@@ -30,6 +30,7 @@ mod mtr;
 mod net;
 mod pages;
 mod parts;
+mod scenes;
 mod settings;
 use matrix::{Grid, affected, cell, elsewhere, problems, tally};
 
@@ -495,6 +496,7 @@ fn App() -> impl IntoView {
                     }}</p>
                 }.into_any(),
                 (View::Map, _) => view! { <mappage::MapPage/> }.into_any(),
+                (View::Scenes, _) => view! { <scenes::ScenesPage/> }.into_any(),
                 (v, _) => (move || match devices.get() {
                     Some(Ok(d)) => match v {
                         View::Routing => view! { <Routing d=d/> }.into_any(),
@@ -502,7 +504,7 @@ fn App() -> impl IntoView {
                         View::Meters => view! { <MeterView d=d/> }.into_any(),
                         View::Clock => view! { <ClockView d=d/> }.into_any(),
                         View::Network => view! { <NetworkView d=d/> }.into_any(),
-                        View::Map => ().into_any(),
+                        View::Map | View::Scenes => ().into_any(),
                     },
                     _ => ().into_any(),
                 }).into_any(),
@@ -526,18 +528,20 @@ enum View {
     Meters,
     Clock,
     Network,
+    Scenes,
     Changes,
 }
 
 impl View {
     /// The views in the sidebar's order.
     /// The Overview and Devices pages live on the Map now (#130).
-    const ALL: [View; 6] = [
+    const ALL: [View; 7] = [
         View::Map,
         View::Routing,
         View::Meters,
         View::Clock,
         View::Network,
+        View::Scenes,
         View::Changes,
     ];
 
@@ -548,6 +552,7 @@ impl View {
             View::Meters => "meters",
             View::Clock => "clock",
             View::Network => "network",
+            View::Scenes => "scenes",
             View::Changes => "changes",
         }
     }
@@ -559,6 +564,7 @@ impl View {
             View::Meters => "Meters",
             View::Clock => "Clock",
             View::Network => "Network",
+            View::Scenes => "Scenes",
             View::Changes => "Changes",
         }
     }
@@ -599,6 +605,7 @@ fn icon(v: View) -> impl IntoView {
         View::Meters => "M5 20V10M10 20V4M15 20v-7M20 20V8",
         View::Clock => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 3",
         View::Network => "M12 3v6M5 21v-4h14v4M12 9v8M5 13h14M5 13v4M19 13v4",
+        View::Scenes => "M4 5h16v4H4zM4 15h16v4H4zM8 9v6M16 9v6",
         View::Changes => "M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3",
     };
     view! {
@@ -1003,6 +1010,7 @@ fn change_target(e: &ChangeEntry) -> String {
             e.rx_channel, e.rx_device
         ),
         ("multicast", _) => format!("new multicast flow @ {}", e.rx_device),
+        ("scene", w) => format!("scene {w}: {}", e.rx_label),
         ("place", "order") => format!("order of the places on the Map: {}", e.rx_label),
         ("place", _) => format!("place on the Map @ {}", e.rx_device),
         ("status", "mdns") => format!("mDNS sender {} ({})", e.rx_label, e.rx_device),
@@ -1727,7 +1735,7 @@ fn change_row(e: &ChangeEntry) -> AnyView {
     let when = pages::time_text(e.at as i64);
     let names = matches!(
         e.kind.as_str(),
-        "rename" | "setting" | "multicast" | "status" | "place"
+        "rename" | "setting" | "multicast" | "status" | "place" | "scene"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names { name_text(n) } else { source_text(s) }

@@ -21,7 +21,13 @@ pub struct SceneRow {
     /// The channel's label when the scene was saved (for reading only).
     pub rx_label: String,
     pub source: Option<Source>,
+    /// "Managed elsewhere" and why (`switched by camera-box's config`): the
+    /// row is shown and compared with the live state, never applied.
+    pub elsewhere: Option<String>,
 }
+
+/// The longest "managed elsewhere" note kept.
+pub const ELSEWHERE_MAX: usize = 120;
 
 /// A device's ARC address when the scene was saved: a different one now
 /// may be another device under the same name.
@@ -87,8 +93,14 @@ pub struct PreviewRow {
     /// As the device reports it now; `None` also when it is not read.
     pub now: Option<Source>,
     pub scene: Option<Source>,
-    /// A switch sends this row (it differs from the scene).
+    /// A switch sends this row (it differs from the scene and is not
+    /// managed elsewhere).
     pub change: bool,
+    /// The live state differs from the scene (also for a row managed
+    /// elsewhere, which a switch does not send).
+    pub differs: bool,
+    /// The row's "managed elsewhere" note, when it has one.
+    pub elsewhere: Option<String>,
     /// What may go wrong with this row.
     pub warnings: Vec<String>,
 }
@@ -116,8 +128,10 @@ pub struct ApplyRow {
     pub rx_label: String,
     /// What the scene asked for.
     pub asked: Option<Source>,
-    /// `changed` (sent), `kept` (already as the scene), `failed`.
+    /// `changed` (sent), `kept` (already as the scene), `failed`, or
+    /// `elsewhere` (managed elsewhere: compared, never sent).
     pub action: String,
+    pub elsewhere: Option<String>,
     /// The subscription read back after the switch.
     pub after: Option<Source>,
     /// The subscription's state read back (`connected`, `pending`,
@@ -138,9 +152,11 @@ pub struct ApplyTotals {
     pub changed: usize,
     pub kept: usize,
     pub failed: usize,
-    /// Rows read back as the scene asks.
+    /// Rows managed elsewhere (not sent, not in `ok` / `not_ok`).
+    pub elsewhere: usize,
+    /// Rows this switch owns read back as the scene asks.
     pub ok: usize,
-    /// Rows not as the scene asks after the switch.
+    /// Rows this switch owns not as the scene asks after it.
     pub not_ok: usize,
 }
 

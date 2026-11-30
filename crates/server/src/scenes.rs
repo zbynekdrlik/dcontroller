@@ -26,11 +26,14 @@ use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
 
 /// How many times a switch reads its receivers back while a subscription
-/// it sent is still being set up, and how long it waits between reads: a
-/// new unicast flow takes a moment; one that never resolves (its source is
-/// not on the network) is reported as it stands after the last read.
-pub const SETTLE_READS: usize = 10;
-pub const SETTLE_EVERY: Duration = Duration::from_millis(500);
+/// it sent is still being set up, and how long it waits between reads. A
+/// new unicast flow takes a while: dstack's own device took 7.6 s to ask
+/// for the flow of a subscription set 0.3 s after the same one was removed
+/// (E2E, 30.11.2026), Dante hardware resolves in seconds too. One that
+/// never resolves (its source is not on the network) is reported as it
+/// stands after the last read; reads stop as soon as nothing is pending.
+pub const SETTLE_READS: usize = 15;
+pub const SETTLE_EVERY: Duration = Duration::from_secs(1);
 /// The longest `at` label of a switch (the browser's local time).
 pub const AT_MAX: usize = 40;
 /// The most receivers one scene covers.
@@ -80,6 +83,24 @@ pub fn valid_name(name: &str) -> Result<String, String> {
         return Err("a scene name cannot hold control characters".into());
     }
     Ok(n.to_owned())
+}
+
+/// A row's "managed elsewhere" note as typed: trimmed, blank = none,
+/// refused when too long or with control characters.
+pub fn valid_elsewhere(note: Option<&str>) -> Result<Option<String>, String> {
+    let Some(n) = note.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if n.chars().count() > api::ELSEWHERE_MAX {
+        return Err(format!(
+            "a \"managed elsewhere\" note has at most {} characters",
+            api::ELSEWHERE_MAX
+        ));
+    }
+    if n.chars().any(char::is_control) {
+        return Err("a \"managed elsewhere\" note cannot hold control characters".into());
+    }
+    Ok(Some(n.to_owned()))
 }
 
 /// The chosen receivers (blank and repeated names, case aside, dropped).
@@ -145,6 +166,7 @@ pub fn rows_of(
                 rx_channel: r.channel,
                 rx_label: r.label.clone(),
                 source: r.source.clone(),
+                elsewhere: None,
             });
         }
     }
@@ -275,14 +297,21 @@ pub fn preview(
                 w.push(line.clone());
                 push_once(&mut warnings, line);
             }
-            let change = !(matches!(ch, Some(Some(_))) && change::same(&now, &r.source));
+            let differs = !(matches!(ch, Some(Some(_))) && change::same(&now, &r.source));
+            if differs && let Some(note) = &r.elsewhere {
+                w.push(format!(
+                    "managed elsewhere ({note}): differs from the scene, not sent"
+                ));
+            }
             api::PreviewRow {
                 rx_device: r.rx_device.clone(),
                 rx_channel: r.rx_channel,
                 rx_label: r.rx_label.clone(),
                 now,
                 scene: r.source.clone(),
-                change,
+                change: differs && r.elsewhere.is_none(),
+                differs,
+                elsewhere: r.elsewhere.clone(),
                 warnings: w,
             }
         })
@@ -329,6 +358,7 @@ pub fn outcome(
         rx_label: row.rx_label.clone(),
         asked: row.source.clone(),
         action: action.to_owned(),
+        elsewhere: row.elsewhere.clone(),
         message: message.to_owned(),
         ..api::ApplyRow::default()
     };
@@ -358,14 +388,16 @@ pub fn outcome(
 /// The totals of a switch's rows.
 pub fn totals(rows: &[api::ApplyRow]) -> api::ApplyTotals {
     let n = |a: &str| rows.iter().filter(|r| r.action == a).count();
-    let ok = rows.iter().filter(|r| r.ok).count();
+    let owned = rows.iter().filter(|r| r.action != "elsewhere");
+    let ok = owned.clone().filter(|r| r.ok).count();
     api::ApplyTotals {
         rows: rows.len(),
         changed: n("changed"),
         kept: n("kept"),
         failed: n("failed"),
+        elsewhere: n("elsewhere"),
         ok,
-        not_ok: rows.len() - ok,
+        not_ok: owned.count() - ok,
     }
 }
 
@@ -519,6 +551,9 @@ impl Scenes {
                 "the receivers report another state than the one shown: look at it again".into(),
             ));
         }
+        for (row, asked) in scene.rows.iter_mut().zip(&req.rows) {
+            row.elsewhere = valid_elsewhere(asked.elsewhere.as_deref()).map_err(refuse)?;
+        }
         scene.saved_at = u64::try_from(unix_now()).unwrap_or(0);
         scene.saved_by = user.to_owned();
         let done = store.add_scene(&scene);
@@ -579,7 +614,18 @@ impl Scenes {
         let mut before = String::new();
         if p.changes > 0 {
             // The way back: the receivers as they are now, saved first.
-            let (rows, addresses, missing) = rows_of(&now, &scene.devices);
+            let (mut rows, addresses, missing) = rows_of(&now, &scene.devices);
+            // A row managed elsewhere stays so on the way back.
+            for r in &mut rows {
+                r.elsewhere = scene
+                    .rows
+                    .iter()
+                    .find(|x| {
+                        x.rx_device.eq_ignore_ascii_case(&r.rx_device)
+                            && x.rx_channel == r.rx_channel
+                    })
+                    .and_then(|x| x.elsewhere.clone());
+            }
             if !missing.is_empty() {
                 warn!(name = %scene.name, missing = ?missing, "scene: receivers not in the way back (not listed or not read)");
             }
@@ -617,6 +663,16 @@ impl Scenes {
         }
         let mut done: Vec<(api::SceneRow, String, String)> = Vec::new();
         for (row, pr) in scene.rows.iter().zip(&p.rows) {
+            if let Some(note) = &row.elsewhere {
+                info!(rx_device = %row.rx_device, rx_channel = row.rx_channel, %note, differs = pr.differs,
+                    "scene: row managed elsewhere, not sent");
+                done.push((
+                    row.clone(),
+                    "elsewhere".into(),
+                    format!("managed elsewhere: {note}"),
+                ));
+                continue;
+            }
             if !pr.change {
                 info!(rx_device = %row.rx_device, rx_channel = row.rx_channel, "scene: row kept (already as the scene)");
                 done.push((row.clone(), "kept".into(), "already as the scene".into()));
@@ -752,6 +808,7 @@ mod tests {
             rx_channel: ch,
             rx_label: label.into(),
             source: s,
+            elsewhere: None,
         }
     }
 
@@ -987,6 +1044,7 @@ mod tests {
                 changed: 2,
                 kept: 1,
                 failed: 1,
+                elsewhere: 0,
                 ok: 2,
                 not_ok: 2
             }
@@ -1040,5 +1098,51 @@ mod tests {
         assert!(st.delete_scene("SNV").unwrap());
         assert!(!st.delete_scene("snv").unwrap());
         assert_eq!(st.scene("snv").unwrap(), None);
+    }
+
+    #[test]
+    fn a_row_managed_elsewhere_is_compared_never_sent_and_counted_apart() {
+        let mut far = row("rx-a", 2, "R", src("Out 2", "tx-a"));
+        far.elsewhere = Some("switched by camera-box's config".into());
+        let scene = api::Scene {
+            name: "mixed".into(),
+            devices: vec!["rx-a".into()],
+            rows: vec![row("rx-a", 1, "L", None), far.clone()],
+            ..api::Scene::default()
+        };
+        let p = preview(&scene, &site(), &[]);
+        assert_eq!(p.changes, 1);
+        assert!(p.rows[0].change && p.rows[0].differs);
+        assert!(!p.rows[1].change);
+        assert!(p.rows[1].differs);
+        assert_eq!(
+            p.rows[1].elsewhere.as_deref(),
+            Some("switched by camera-box's config")
+        );
+        assert!(
+            p.rows[1]
+                .warnings
+                .iter()
+                .any(|w| w.contains("managed elsewhere"))
+        );
+        // As the scene asks: no warning, still not sent.
+        let mut same = site();
+        same.devices[0].channels.as_mut().unwrap().rx[0].source = src("Out 2", "tx-a");
+        let q = preview(&scene, &same, &[]);
+        assert!(!q.rows[1].differs && !q.rows[1].change && q.rows[1].warnings.is_empty());
+        // Read back and compared, but outside the switch's ok / not ok.
+        let back = Ok(vec![rx(2, "R", None, None)]);
+        let r = outcome(&far, "elsewhere", "managed elsewhere", Some(&back));
+        assert!(!r.ok);
+        assert_eq!(r.elsewhere, far.elsewhere);
+        let t = totals(&[
+            r,
+            outcome(&row("rx-a", 1, "L", None), "kept", "x", Some(&back)),
+        ]);
+        assert_eq!((t.elsewhere, t.ok, t.not_ok, t.rows), (1, 0, 1, 2));
+        assert_eq!(valid_elsewhere(Some("  ")), Ok(None));
+        assert_eq!(valid_elsewhere(Some(" cam ")), Ok(Some("cam".into())));
+        assert!(valid_elsewhere(Some(&"x".repeat(api::ELSEWHERE_MAX + 1))).is_err());
+        assert!(valid_elsewhere(Some("a\nb")).is_err());
     }
 }

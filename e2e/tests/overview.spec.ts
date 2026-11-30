@@ -18,7 +18,7 @@ test("the old pages' links land on the Map, which holds what they showed", async
   await expect(page.locator(".page-head h1")).toHaveText("Map");
   await expect(page.getByTestId("tab-overview")).toHaveCount(0);
   await expect(page.getByTestId("tab-devices")).toHaveCount(0);
-  await expect(page.locator(".nav-item")).toHaveText(["Map", "Routing", "Meters", "Clock", "Network", "Changes"]);
+  await expect(page.locator(".nav-item")).toHaveText(["Map", "Routing", "Meters", "Clock", "Network", "Scenes", "Changes"]);
 
   // The Links table: the device's own connection with its late seconds,
   // the figure the server counts for it.
