@@ -67,11 +67,21 @@ jobs:
         with:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@v2
+      # The release archive is kept in the Actions cache by its pinned hash:
+      # GitHub's release download failed twice in a row (HTTP 618, #168),
+      # and a run should not depend on it once the archive is cached.
+      - name: Cache the trunk archive
+        uses: actions/cache@v4
+        with:
+          path: trunk.tgz
+          key: trunk-${{ env.TRUNK_VERSION }}-${{ env.TRUNK_SHA256 }}
       - name: Install trunk
         run: |
           set -euo pipefail
-          base=https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION
-          curl -fsSL -o trunk.tgz "$base/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          if [ ! -f trunk.tgz ]; then
+            base=https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o trunk.tgz "$base/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          fi
           echo "$TRUNK_SHA256  trunk.tgz" | sha256sum -c -
           tar xzf trunk.tgz -C /usr/local/bin trunk
           trunk --version
@@ -103,11 +113,21 @@ jobs:
         with:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@v2
+      # The release archive is kept in the Actions cache by its pinned hash:
+      # GitHub's release download failed twice in a row (HTTP 618, #168),
+      # and a run should not depend on it once the archive is cached.
+      - name: Cache the trunk archive
+        uses: actions/cache@v4
+        with:
+          path: trunk.tgz
+          key: trunk-${{ env.TRUNK_VERSION }}-${{ env.TRUNK_SHA256 }}
       - name: Install trunk
         run: |
           set -euo pipefail
-          base=https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION
-          curl -fsSL -o trunk.tgz "$base/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          if [ ! -f trunk.tgz ]; then
+            base=https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o trunk.tgz "$base/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          fi
           echo "$TRUNK_SHA256  trunk.tgz" | sha256sum -c -
           tar xzf trunk.tgz -C /usr/local/bin trunk
       - name: Tag the release (push to main)

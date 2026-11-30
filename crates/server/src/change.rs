@@ -32,7 +32,8 @@ pub struct Changes {
     lock: Mutex<()>,
 }
 
-fn same(a: &Option<api::Source>, b: &Option<api::Source>) -> bool {
+/// The same subscription, names compared case aside (as Dante does).
+pub fn same(a: &Option<api::Source>, b: &Option<api::Source>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => {

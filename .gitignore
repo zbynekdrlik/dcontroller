@@ -10,3 +10,4 @@
 /e2e/.run
 .playwright-mcp/
 __pycache__/
+trunk.tgz

@@ -18,6 +18,8 @@ mDNS alarms to dstack (#88, dstack #286, the owner's wish: alarms go to dstack, 
 
 Writes: only in `crates/server/src/change.rs`, one at a time, each confirmed in a page dialog, read back and logged to `changes.jsonl` with the Access user. They cover subscriptions (`/api/subscription`), renames (`/api/rename`) and settings (`/api/setting`: latency, sample rate, encoding). Tests write only to dstack's own device in E2E.
 
+Scenes (#168): a scene is a name and every RX channel of chosen receivers with its source or none, stored in the history DB (schema step 12, tables `scene` + `scene_last`; site data, never in the repo). `crates/server/src/scenes.rs` holds the logic (draft, preview, plan, switch, read-back; store in `scenes/store.rs`), `crates/web/src/scenes.rs` the Scenes page. Draft, preview, save and switch read the receivers live over ARC first (the background read is up to 30 s old). A switch runs only on a confirmed click and only when the live state still gives the preview's count of changes; it saves the receivers' state as `before <scene> <time>` (the way back), sends each differing row through `Changes::apply` (logged with the user), keeps going past a failed row, then reads the receivers back (up to 15 reads, 1 s apart, while a row is pending) without touching the shown state, so the periodic read still logs changes made elsewhere. The server keeps the last scene switched to; the page shows every row that differs from it now (an app restart can bring an old subscription back) and offers "switch again", never on its own. A refusal (name taken, state moved) is a `200` with `ok: false`, so the browser logs no error. Renames, latency, clock and multicast are never part of a scene. The dcontroller scene is the only thing that switches the patch (owner, 30.11.2026).
+
 Dante protocol APIs requested in priority order: zbynekdrlik/dstack#16.
 
 ## Machines
@@ -30,7 +32,7 @@ Dante NIC: the box has a Dante leg (a VLAN on its one NIC, dstack `docs/two-netw
 
 ## What else acts on the machines
 
-Dante Controller on Windows PCs and every Dante consumer (iemmixer, dasio, SongPlayer) act on the same devices. Do not change what they own. dantesync is the clock and belongs to dstack.
+Dante Controller on Windows PCs and every Dante consumer (iemmixer, dasio, SongPlayer) act on the same devices. The patch (which source each receiver takes) belongs to dcontroller: its scenes are the only thing that switches it (owner, 30.11.2026, #168). Another app may still bring an old subscription back from its own config when it restarts; the Scenes page shows that against the last switch, and only an operator's click sets it again. Do not change their own settings (latency, names, clock). dantesync is the clock and belongs to dstack.
 
 ## How to run a test
 

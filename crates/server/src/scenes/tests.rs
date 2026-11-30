@@ -1,0 +1,516 @@
+//! Unit tests of the scenes' pure parts and their store.
+use super::*;
+
+fn src(c: &str, d: &str) -> Option<api::Source> {
+    Some(api::Source {
+        channel: c.into(),
+        device: d.into(),
+    })
+}
+
+fn rx(ch: u16, label: &str, s: Option<api::Source>, state: Option<&str>) -> api::RxChannel {
+    api::RxChannel {
+        channel: ch,
+        label: label.into(),
+        status: state.map(|s| format!("status {s}")),
+        state: state.map(Into::into),
+        source: s,
+    }
+}
+
+fn dev(name: &str, address: &str, rx: Vec<api::RxChannel>) -> api::Device {
+    api::Device {
+        name: name.into(),
+        address: address.into(),
+        channels: Some(api::Channels { tx: vec![], rx }),
+        ..api::Device::default()
+    }
+}
+
+fn net(devices: Vec<api::Device>) -> api::Devices {
+    api::Devices {
+        enabled: true,
+        devices,
+        ..api::Devices::default()
+    }
+}
+
+fn row(d: &str, ch: u16, label: &str, s: Option<api::Source>) -> api::SceneRow {
+    api::SceneRow {
+        rx_device: d.into(),
+        rx_channel: ch,
+        rx_label: label.into(),
+        source: s,
+    }
+}
+
+fn site() -> api::Devices {
+    net(vec![
+        dev(
+            "rx-a",
+            "10.0.0.2:4440",
+            vec![
+                rx(2, "R", None, None),
+                rx(1, "L", src("Out 1", "tx-a"), Some("connected")),
+            ],
+        ),
+        dev("tx-a", "10.0.0.3:4440", vec![]),
+    ])
+}
+
+#[test]
+fn names_are_trimmed_and_checked() {
+    assert_eq!(valid_name("  snv "), Ok("snv".into()));
+    assert!(valid_name("   ").is_err());
+    assert!(valid_name("a\nb").is_err());
+    assert!(valid_name(&"x".repeat(api::SCENE_NAME_MAX)).is_ok());
+    assert!(valid_name(&"x".repeat(api::SCENE_NAME_MAX + 1)).is_err());
+    assert_eq!(
+        device_names(&["a".into(), " A ".into(), "".into(), "b".into()]),
+        Ok(vec!["a".into(), "b".into()])
+    );
+    assert!(device_names(&[" ".into()]).is_err());
+}
+
+#[test]
+fn a_draft_holds_every_rx_channel_by_number_and_the_addresses() {
+    let s = draft(&site(), "snv", &["RX-A".into()]).unwrap();
+    assert_eq!(
+        s.rows,
+        vec![
+            row("rx-a", 1, "L", src("Out 1", "tx-a")),
+            row("rx-a", 2, "R", None)
+        ]
+    );
+    assert_eq!(
+        s.addresses
+            .iter()
+            .map(|a| (a.device.as_str(), a.address.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("rx-a", "10.0.0.2:4440"), ("tx-a", "10.0.0.3:4440")]
+    );
+    let err = draft(&site(), "snv", &["rx-a".into(), "gone".into()]).unwrap_err();
+    assert!(err.contains("gone"), "{err}");
+    // A listed device not read yet has no rows to save.
+    let mut d = site();
+    d.devices[0].channels = None;
+    assert!(draft(&d, "snv", &["rx-a".into()]).is_err());
+}
+
+#[test]
+fn rows_compare_case_aside_and_by_source() {
+    let a = vec![row("rx-a", 1, "L", src("Out 1", "tx-a"))];
+    let b = vec![row("RX-A", 1, "other label", src("out 1", "TX-A"))];
+    assert!(same_rows(&a, &b));
+    assert!(!same_rows(&a, &[row("rx-a", 1, "L", None)]));
+    assert!(!same_rows(&a, &[]));
+}
+
+#[test]
+fn the_preview_marks_rows_to_change_and_leaves_matching_rows() {
+    let scene = api::Scene {
+        name: "mixed".into(),
+        devices: vec!["rx-a".into()],
+        rows: vec![
+            row("rx-a", 1, "L", src("OUT 1", "TX-A")),
+            row("rx-a", 2, "R", src("Out 2", "tx-a")),
+        ],
+        addresses: vec![api::SceneAddress {
+            device: "rx-a".into(),
+            address: "10.0.0.2:4440".into(),
+        }],
+        ..api::Scene::default()
+    };
+    let p = preview(&scene, &site(), &[]);
+    assert_eq!(p.changes, 1);
+    assert!(!p.rows[0].change);
+    assert!(p.rows[1].change);
+    assert_eq!(p.rows[1].now, None);
+    assert_eq!(p.rows[1].scene, src("Out 2", "tx-a"));
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert!(p.rows.iter().all(|r| r.warnings.is_empty()));
+    assert_eq!(p.note, NOTE);
+}
+
+#[test]
+fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
+    let scene = api::Scene {
+        name: "mixed".into(),
+        devices: vec!["rx-a".into(), "rx-off".into(), "rx-new".into()],
+        rows: vec![
+            row("rx-a", 1, "Left", src("Out 1", "tx-gone")),
+            row("rx-a", 9, "Nine", None),
+            row("rx-off", 1, "In", None),
+        ],
+        addresses: vec![api::SceneAddress {
+            device: "rx-a".into(),
+            address: "10.0.0.9:4440".into(),
+        }],
+        ..api::Scene::default()
+    };
+    let absent = vec![api::Absent {
+        device: api::Device {
+            name: "rx-off".into(),
+            ..api::Device::default()
+        },
+        last_seen: 1,
+        ago_s: 600,
+    }];
+    let p = preview(&scene, &site(), &absent);
+    let all = p.warnings.join(" | ");
+    assert!(
+        all.contains("rx-off is offline (last listed 10 min ago)"),
+        "{all}"
+    );
+    assert!(all.contains("rx-new is not on the network"), "{all}");
+    assert!(
+        all.contains("rx-a answers at 10.0.0.2:4440 now, at 10.0.0.9:4440"),
+        "{all}"
+    );
+    assert!(
+        all.contains("source tx-gone is not on the network"),
+        "{all}"
+    );
+    assert!(p.rows[0].change);
+    assert!(
+        p.rows[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("labelled \"L\" now"))
+    );
+    assert!(
+        p.rows[1]
+            .warnings
+            .iter()
+            .any(|w| w.contains("no RX channel 9"))
+    );
+    assert!(
+        p.rows[2]
+            .warnings
+            .iter()
+            .any(|w| w == "the receiver is not on the network: this row cannot be set")
+    );
+    // Rows a switch cannot set are marked, not counted as changes.
+    assert!(!p.rows[0].missing && p.rows[1].missing && p.rows[2].missing);
+    assert_eq!(p.changes, 1);
+}
+
+#[test]
+fn the_way_back_gets_a_free_name() {
+    assert_eq!(
+        before_name("snv", " 1. 12. 2026 20:15:03 ", &[]),
+        "before snv 1. 12. 2026 20:15:03"
+    );
+    let taken = vec![
+        "BEFORE snv 20:15".to_owned(),
+        "before snv 20:15 (2)".to_owned(),
+    ];
+    assert_eq!(before_name("snv", "20:15", &taken), "before snv 20:15 (3)");
+    assert!(before_name("snv", "", &[]).starts_with("before snv "));
+    let long = "9".repeat(AT_MAX + 10);
+    assert_eq!(
+        before_name("s", &long, &[]).len(),
+        "before s ".len() + AT_MAX
+    );
+}
+
+#[test]
+fn a_row_is_ok_only_as_the_scene_asks_and_connected() {
+    let r = row("rx-a", 1, "L", src("Out 1", "tx-a"));
+    let back = |s, st| Ok(vec![rx(1, "L", s, st)]);
+    let ok = outcome(
+        &r,
+        "changed",
+        "done",
+        Some(&back(src("out 1", "tx-a"), Some("connected"))),
+    );
+    assert!(ok.ok);
+    assert_eq!(ok.state.as_deref(), Some("connected"));
+    assert_eq!(ok.status.as_deref(), Some("status connected"));
+    let pending = outcome(
+        &r,
+        "changed",
+        "done",
+        Some(&back(src("Out 1", "tx-a"), Some("pending"))),
+    );
+    assert!(!pending.ok);
+    let wrong = outcome(
+        &r,
+        "kept",
+        "already",
+        Some(&back(src("Out 2", "tx-a"), Some("connected"))),
+    );
+    assert!(!wrong.ok);
+    assert_eq!(wrong.after, src("Out 2", "tx-a"));
+    // A row asking for no subscription is ok when none is read back.
+    let none = outcome(
+        &row("rx-a", 1, "L", None),
+        "changed",
+        "done",
+        Some(&back(None, None)),
+    );
+    assert!(none.ok);
+    let unread = outcome(&r, "failed", "refused", Some(&Err("timeout".into())));
+    assert!(!unread.ok);
+    assert_eq!(unread.message, "refused; not read back: timeout");
+    let gone = outcome(
+        &row("rx-a", 7, "x", None),
+        "kept",
+        "already",
+        Some(&back(None, None)),
+    );
+    assert!(!gone.ok);
+    assert!(gone.message.contains("not there"));
+}
+
+#[test]
+fn totals_count_actions_and_results() {
+    let mk = |action: &str, ok: bool| api::ApplyRow {
+        action: action.into(),
+        ok,
+        ..api::ApplyRow::default()
+    };
+    let t = totals(&[
+        mk("changed", true),
+        mk("changed", false),
+        mk("kept", true),
+        mk("failed", false),
+    ]);
+    assert_eq!(
+        t,
+        api::ApplyTotals {
+            rows: 4,
+            changed: 2,
+            kept: 1,
+            failed: 1,
+            ok: 2,
+            not_ok: 2
+        }
+    );
+}
+
+#[test]
+fn a_row_waits_only_while_sent_to_a_listed_source_and_pending() {
+    let d = site();
+    let sent = vec![(
+        row("rx-a", 2, "R", src("Out 2", "tx-a")),
+        "changed".to_owned(),
+    )];
+    let read = |st: &str| {
+        BTreeMap::from([(
+            "rx-a".to_owned(),
+            Ok(vec![rx(2, "R", src("Out 2", "tx-a"), Some(st))]),
+        )])
+    };
+    assert!(settling(&sent, &d, &read("pending")));
+    assert!(!settling(&sent, &d, &read("connected")));
+    let kept = vec![(sent[0].0.clone(), "kept".to_owned())];
+    assert!(!settling(&kept, &d, &read("pending")));
+    let gone = vec![(
+        row("rx-a", 2, "R", src("Out 2", "tx-gone")),
+        "changed".to_owned(),
+    )];
+    assert!(!settling(&gone, &d, &read("pending")));
+}
+
+#[test]
+fn the_store_keeps_scenes_newest_first_and_refuses_a_name_in_use() {
+    let st = Store::memory().unwrap();
+    let mk = |name: &str, at: u64| api::Scene {
+        name: name.into(),
+        saved_at: at,
+        saved_by: "local".into(),
+        devices: vec!["rx-a".into()],
+        rows: vec![row("rx-a", 1, "L", src("Out 1", "tx-a"))],
+        addresses: vec![],
+    };
+    st.add_scene(&mk("snv", 10)).unwrap();
+    st.add_scene(&mk("mixed", 20)).unwrap();
+    assert!(matches!(
+        st.add_scene(&mk("SNV", 30)),
+        Err(SceneError::Refused(_))
+    ));
+    let names: Vec<String> = st.scenes().unwrap().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, vec!["mixed", "snv"]);
+    assert_eq!(st.scene("Snv").unwrap(), Some(mk("snv", 10)));
+    assert!(st.delete_scene("SNV").unwrap());
+    assert!(!st.delete_scene("snv").unwrap());
+    assert_eq!(st.scene("snv").unwrap(), None);
+}
+
+#[test]
+fn the_way_back_name_fits_and_holds_no_control_characters() {
+    let long = "s".repeat(api::SCENE_NAME_MAX);
+    let n = before_name(&long, "30. 11. 2026 21:23:40", &[]);
+    assert!(n.chars().count() <= api::SCENE_NAME_MAX - 5, "{n}");
+    assert!(
+        n.starts_with("before sss") && n.ends_with(" 30. 11. 2026 21:23:40"),
+        "{n}"
+    );
+    let taken = vec![n.clone()];
+    assert!(
+        before_name(&long, "30. 11. 2026 21:23:40", &taken)
+            .chars()
+            .count()
+            <= api::SCENE_NAME_MAX
+    );
+    assert_eq!(before_name("snv", "20:15\n\u{7}", &[]), "before snv 20:15");
+}
+
+fn scene_of(rows: Vec<api::SceneRow>) -> api::Scene {
+    api::Scene {
+        name: "mixed".into(),
+        devices: vec!["rx-a".into(), "rx-b".into()],
+        rows,
+        ..api::Scene::default()
+    }
+}
+
+#[test]
+fn the_plan_sends_only_differing_rows_of_receivers_that_answered() {
+    let scene = scene_of(vec![
+        row("rx-a", 1, "L", src("Out 1", "tx-a")),
+        row("rx-a", 2, "R", src("Out 2", "tx-a")),
+        row("rx-b", 1, "In", None),
+    ]);
+    let p = preview(&scene, &site(), &[]);
+    let steps = plan(&scene, &p);
+    assert_eq!(steps[0], Step::Keep);
+    assert_eq!(steps[1], Step::Send);
+    assert!(
+        matches!(&steps[2], Step::Fail(m) if m == "rx-b: the receiver is not on the network: this row cannot be set; not sent"),
+        "{:?}",
+        steps[2]
+    );
+    // A missing row is no change to count, and is not "kept" either.
+    assert!(p.rows[2].missing && !p.rows[2].change);
+    assert_eq!(p.changes, 1);
+    assert_eq!(steps.len(), 3);
+    assert!(needs_way_back(&steps));
+    assert!(!needs_way_back(&[Step::Keep, Step::Fail("y".into())]));
+}
+
+#[test]
+fn a_failed_row_does_not_stop_the_rest() {
+    let scene = scene_of(vec![
+        row("rx-a", 1, "L", src("Out 1", "tx-a")),
+        row("rx-a", 2, "R", None),
+        row("rx-b", 1, "In", src("Out 3", "tx-a")),
+        row("rx-b", 2, "In 2", None),
+    ]);
+    let steps = vec![
+        Step::Send,
+        Step::Send,
+        Step::Keep,
+        Step::Fail("not read".into()),
+    ];
+    let mut sent = Vec::new();
+    // The network write: the first row is refused by its device.
+    let done = run_steps(&scene, &steps, |c| {
+        sent.push((c.rx_device.clone(), c.rx_channel, c.source.clone()));
+        api::ChangeResult {
+            ok: sent.len() > 1,
+            message: if sent.len() > 1 {
+                "done".into()
+            } else {
+                "device refused".into()
+            },
+            channel: None,
+        }
+    });
+    assert_eq!(
+        sent,
+        vec![
+            ("rx-a".into(), 1, src("Out 1", "tx-a")),
+            ("rx-a".into(), 2, None)
+        ]
+    );
+    let actions: Vec<(&str, &str)> = done
+        .iter()
+        .map(|(_, a, m)| (a.as_str(), m.as_str()))
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            ("failed", "device refused"),
+            ("changed", "done"),
+            ("kept", "already as the scene"),
+            ("failed", "not read")
+        ]
+    );
+}
+
+#[test]
+fn the_difference_from_the_last_switch_is_every_row_that_moved() {
+    let scene = api::Scene {
+        name: "snv".into(),
+        devices: vec!["rx-a".into()],
+        rows: vec![
+            row("rx-a", 1, "L", src("Out 1", "tx-a")),
+            row("rx-a", 2, "R", None),
+        ],
+        ..api::Scene::default()
+    };
+    // Just as the scene: nothing differs.
+    assert!(drift(&preview(&scene, &site(), &[])).is_empty());
+    // An app restart brought back an old subscription on RX 2.
+    let mut moved = site();
+    moved.devices[0].channels.as_mut().unwrap().rx[0].source = src("Old", "tx-a");
+    let d = drift(&preview(&scene, &moved, &[]));
+    assert_eq!(d.len(), 1);
+    assert_eq!(
+        (d[0].rx_channel, d[0].now.clone(), d[0].scene.clone()),
+        (2, src("Old", "tx-a"), None)
+    );
+    // A receiver gone: nothing to switch again, a warning instead.
+    let gone = net(vec![]);
+    let pg = preview(&scene, &gone, &[]);
+    assert!(drift(&pg).is_empty());
+    assert!(
+        pg.warnings
+            .iter()
+            .any(|w| w.contains("rx-a is not on the network"))
+    );
+}
+
+#[test]
+fn the_store_remembers_only_the_last_switch() {
+    let st = Store::memory().unwrap();
+    assert_eq!(st.last_switch().unwrap(), None);
+    st.set_last_switch("snv", 10, "a@x").unwrap();
+    st.set_last_switch("mixed", 20, "b@x").unwrap();
+    assert_eq!(
+        st.last_switch().unwrap(),
+        Some(("mixed".into(), 20, "b@x".into()))
+    );
+    // Deleting another scene keeps it; deleting that one takes it away.
+    st.delete_scene("snv").unwrap();
+    assert!(st.last_switch().unwrap().is_some());
+    st.delete_scene("MIXED").unwrap();
+    assert_eq!(st.last_switch().unwrap(), None);
+}
+
+#[test]
+fn a_switch_is_bound_to_the_rows_its_preview_showed() {
+    let k = |d: &str, c: u16| api::RowKey {
+        rx_device: d.into(),
+        rx_channel: c,
+    };
+    assert!(same_keys(
+        &[k("rx-a", 1), k("rx-b", 2)],
+        &[k("RX-B", 2), k("rx-a", 1)]
+    ));
+    // The same count, other rows: refused.
+    assert!(!same_keys(&[k("rx-a", 1)], &[k("rx-a", 2)]));
+    assert!(!same_keys(&[k("rx-a", 1)], &[]));
+    let scene = api::Scene {
+        name: "x".into(),
+        devices: vec!["rx-a".into()],
+        rows: vec![row("rx-a", 1, "L", None), row("rx-a", 2, "R", None)],
+        ..api::Scene::default()
+    };
+    assert_eq!(
+        changed_keys(&preview(&scene, &site(), &[])),
+        vec![k("rx-a", 1)]
+    );
+}

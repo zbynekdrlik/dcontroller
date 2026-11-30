@@ -20,6 +20,7 @@ fn off() -> dcontroller::Shared {
         history: std::sync::Arc::new(dcontroller::history::Store::memory().unwrap()),
         meters: std::sync::Arc::default(),
         mdns: std::sync::Arc::default(),
+        scenes: std::sync::Arc::default(),
     }
 }
 
@@ -221,4 +222,65 @@ async fn an_extreme_history_range_answers_small_and_does_not_hang() {
             h.t.len()
         );
     }
+}
+
+#[tokio::test]
+async fn scenes_list_empty_and_refuse_unknown_or_unlisted() {
+    let dir = web();
+    let (status, body, _) = get(dir.path(), "/api/scenes").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "[]");
+    let (status, body, _) = get(dir.path(), "/api/scenes/last").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "null");
+    let json = "application/json";
+    // A form post is refused like every other change.
+    let (status, _) = post(
+        dir.path(),
+        "/api/scenes/apply",
+        "text/plain",
+        r#"{"name":"x"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, text) = post(
+        dir.path(),
+        "/api/scenes/apply",
+        json,
+        r#"{"name":"nowhere"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        text.contains(r#""ok":false"#) && text.contains("no scene named"),
+        "{text}"
+    );
+    for uri in ["/api/scenes/preview", "/api/scenes/delete"] {
+        let (status, text) = post(dir.path(), uri, json, r#"{"name":"nowhere"}"#).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {text}");
+        assert!(text.contains("no scene named"), "{uri}: {text}");
+    }
+    // Nothing is saved from a device that is not listed.
+    let (status, text) = post(
+        dir.path(),
+        "/api/scenes/draft",
+        json,
+        r#"{"name":"snv","devices":["stage"]}"#,
+    )
+    .await;
+    // A refusal is an answer the page shows, not an HTTP error.
+    assert_eq!(status, StatusCode::OK);
+    let r: dcontroller_api::SceneReply<dcontroller_api::Scene> =
+        serde_json::from_str(&text).unwrap();
+    assert!(!r.ok && r.value.is_none());
+    assert!(r.message.contains("stage"), "{}", r.message);
+    let (status, _) = post(
+        dir.path(),
+        "/api/scenes/save",
+        json,
+        r#"{"name":" ","devices":["stage"],"rows":[]}"#,
+    )
+    .await;
+    // A request that is not valid is a bad request, not a conflict.
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
