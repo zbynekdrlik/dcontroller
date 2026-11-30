@@ -243,11 +243,19 @@ async fn scenes_list_empty_and_refuse_unknown_or_unlisted() {
     )
     .await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    for uri in [
-        "/api/scenes/preview",
+    let (status, text) = post(
+        dir.path(),
         "/api/scenes/apply",
-        "/api/scenes/delete",
-    ] {
+        json,
+        r#"{"name":"nowhere"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        text.contains(r#""ok":false"#) && text.contains("no scene named"),
+        "{text}"
+    );
+    for uri in ["/api/scenes/preview", "/api/scenes/delete"] {
         let (status, text) = post(dir.path(), uri, json, r#"{"name":"nowhere"}"#).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {text}");
         assert!(text.contains("no scene named"), "{uri}: {text}");

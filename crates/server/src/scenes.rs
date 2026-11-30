@@ -232,11 +232,6 @@ pub fn preview(
                 &mut warnings,
                 format!("receiver {w}: its rows cannot be set"),
             );
-        } else if listed(devices, d).is_some_and(|x| x.channels.is_none()) {
-            push_once(
-                &mut warnings,
-                format!("{d} is listed but not read yet: its rows cannot be compared"),
-            );
         }
     }
     for a in &scene.addresses {
@@ -263,7 +258,12 @@ pub fn preview(
                 .map(|c| c.rx.iter().find(|x| x.channel == r.rx_channel));
             let now = ch.flatten().and_then(|x| x.source.clone());
             match ch {
-                None => w.push("the receiver is not read now".to_owned()),
+                None if listed(devices, &r.rx_device).is_some() => {
+                    w.push("the receiver did not answer: this row cannot be set".to_owned())
+                }
+                None => {
+                    w.push("the receiver is not on the network: this row cannot be set".to_owned())
+                }
                 Some(None) => w.push(format!(
                     "{} has no RX channel {} now",
                     r.rx_device, r.rx_channel
@@ -281,7 +281,8 @@ pub fn preview(
                 w.push(line.clone());
                 push_once(&mut warnings, line);
             }
-            let change = !(matches!(ch, Some(Some(_))) && change::same(&now, &r.source));
+            let missing = !matches!(ch, Some(Some(_)));
+            let change = !missing && !change::same(&now, &r.source);
             api::PreviewRow {
                 rx_device: r.rx_device.clone(),
                 rx_channel: r.rx_channel,
@@ -289,6 +290,7 @@ pub fn preview(
                 now,
                 scene: r.source.clone(),
                 change,
+                missing,
                 warnings: w,
             }
         })
@@ -406,6 +408,28 @@ fn settling(
     })
 }
 
+/// The rows a preview shows as changing.
+pub fn changed_keys(p: &api::ScenePreview) -> Vec<api::RowKey> {
+    p.rows
+        .iter()
+        .filter(|r| r.change)
+        .map(api::PreviewRow::key)
+        .collect()
+}
+
+/// The same rows, in any order, receiver names case aside.
+pub fn same_keys(a: &[api::RowKey], b: &[api::RowKey]) -> bool {
+    let norm = |v: &[api::RowKey]| {
+        let mut v: Vec<(String, u16)> = v
+            .iter()
+            .map(|k| (k.rx_device.to_ascii_lowercase(), k.rx_channel))
+            .collect();
+        v.sort();
+        v
+    };
+    norm(a) == norm(b)
+}
+
 /// The rows of a preview where the live state differs from the scene.
 pub fn drift(p: &api::ScenePreview) -> Vec<api::PreviewRow> {
     p.rows.iter().filter(|r| r.change).cloned().collect()
@@ -422,21 +446,21 @@ pub enum Step {
     Fail(String),
 }
 
-/// The steps of a switch to `scene`: from its preview against the live
-/// state, and the receivers that did not answer the live read (`unread`).
-pub fn plan(scene: &api::Scene, p: &api::ScenePreview, unread: &[String]) -> Vec<Step> {
+/// The steps of a switch to `scene`, from its preview against the live
+/// state: a row whose receiver or channel is not there fails unsent.
+pub fn plan(scene: &api::Scene, p: &api::ScenePreview) -> Vec<Step> {
     scene
         .rows
         .iter()
         .zip(&p.rows)
         .map(|(row, pr)| {
-            if unread
-                .iter()
-                .any(|u| u.eq_ignore_ascii_case(&row.rx_device))
-            {
+            if pr.missing {
                 Step::Fail(format!(
-                    "{} did not answer the read before the switch: not sent",
-                    row.rx_device
+                    "{}: {}; not sent",
+                    row.rx_device,
+                    pr.warnings
+                        .first()
+                        .map_or("the receiver is not there", String::as_str)
                 ))
             } else if pr.change {
                 Step::Send
@@ -694,24 +718,28 @@ impl Scenes {
         req: &api::SceneApply,
     ) -> Result<api::SceneResult, SceneError> {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        info!(%user, name = %req.name, at = %req.at, changes = req.changes, "scene: switch asked");
+        info!(%user, name = %req.name, at = %req.at, rows = ?req.rows, "scene: switch asked");
         let scene = store
             .scene(&req.name)
             .map_err(SceneError::Store)?
-            .ok_or_else(|| SceneError::NotFound(format!("no scene named {:?}", req.name)))?;
+            .ok_or_else(|| {
+                // An answer the page shows (deleted in another tab), not an HTTP error.
+                SceneError::Refused(format!("no scene named {:?}: deleted since?", req.name))
+            })?;
         let (now, unread) = live(dante, &scene.devices);
         let p = preview(&scene, &now, &[]);
         info!(%user, name = %scene.name, rows = p.rows.len(), changes = p.changes, unread = ?unread,
             warnings = ?p.warnings, "scene: switch preview, read live");
-        if p.changes != req.changes {
+        if !same_keys(&changed_keys(&p), &req.rows) {
             let m = format!(
                 "the receivers changed since the preview ({} change(s) now, {} previewed): preview again",
-                p.changes, req.changes
+                p.changes,
+                req.rows.len()
             );
             warn!(%user, name = %scene.name, message = %m, "scene: switch refused");
             return Err(SceneError::Refused(m));
         }
-        let steps = plan(&scene, &p, &unread);
+        let steps = plan(&scene, &p);
         let mut before = String::new();
         if needs_way_back(&steps) {
             // The way back: the receivers as they answered just now.
@@ -747,9 +775,13 @@ impl Scenes {
             before = back.name;
         }
         let done = run_steps(&scene, &steps, |c| changes.apply(dante, user, c));
-        if let Err(e) = store.set_last_switch(&scene.name, unix_now(), user) {
-            warn!(name = %scene.name, error = %e, "scene: last switch not stored");
-        }
+        let last_note = match store.set_last_switch(&scene.name, unix_now(), user) {
+            Ok(()) => String::new(),
+            Err(e) => {
+                warn!(name = %scene.name, error = %e, "scene: last switch not stored");
+                format!("; the last switch was not stored ({e}): its check shows an older one")
+            }
+        };
         let rows = self.read_back(dante, &scene, &done);
         let t = totals(&rows);
         let message = format!(
@@ -765,7 +797,7 @@ impl Scenes {
             } else {
                 format!("; way back: {before}")
             }
-        );
+        ) + &last_note;
         info!(%user, name = %scene.name, %message, "scene: switch done");
         log_scene(
             changes,

@@ -6,24 +6,16 @@
 //! confirmed in a dialog and logged by the server with the user.
 
 use dcontroller_api::{
-    ChannelLevel, LastSwitch, MeterReport, Scene, SceneApply, SceneName, ScenePreview, SceneReply,
-    SceneResult, SceneSave, Source,
+    ChannelLevel, LastSwitch, MeterReport, RowKey, Scene, SceneApply, SceneName, ScenePreview,
+    SceneReply, SceneResult, SceneSave,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::{Ctl, mtr, pages};
+use crate::{Ctl, mtr, pages, source_text};
 
 /// How often a result's levels are read.
 const LEVELS_POLL: std::time::Duration = std::time::Duration::from_millis(1000);
-
-/// A subscription in words.
-pub fn source_text(s: &Option<Source>) -> String {
-    s.as_ref().map_or_else(
-        || "nothing".to_owned(),
-        |s| format!("{} @ {}", s.channel, s.device),
-    )
-}
 
 /// The level of RX channel `channel` of `device` from the meter reports,
 /// as text, and whether it is silent (muted, below the meter's floor or not
@@ -129,8 +121,9 @@ async fn post_empty<Q: serde::Serialize>(url: &str, req: &Q) -> Result<(), Strin
 #[derive(Clone, Debug, PartialEq)]
 enum Ask {
     Save(Scene),
-    /// The scene and the count of changes its preview showed.
-    Switch(String, usize),
+    /// The scene and the rows its preview (or the last switch's check)
+    /// showed as changing.
+    Switch(String, Vec<RowKey>),
     Delete(String),
 }
 
@@ -143,8 +136,9 @@ impl Ask {
                 s.rows.len(),
                 s.devices.join(", ")
             ),
-            Ask::Switch(n, c) => format!(
-                "Switch to scene “{n}”? {c} subscription(s) change; the receivers' state is saved first as the way back."
+            Ask::Switch(n, rows) => format!(
+                "Switch to scene “{n}”? {} subscription(s) change; the receivers' state is saved first as the way back.",
+                rows.len()
             ),
             Ask::Delete(n) => format!("Delete scene “{n}”? The devices are not changed."),
         }
@@ -160,6 +154,9 @@ struct Page {
     draft: RwSignal<Option<Result<Scene, String>>>,
     /// The last scene switched to and what differs from it now.
     last: RwSignal<Option<Result<Option<LastSwitch>, String>>>,
+    /// Which check of the last switch is the newest: an older answer that
+    /// comes later is dropped.
+    last_seq: RwSignal<u32>,
     preview: RwSignal<Option<Result<ScenePreview, String>>>,
     result: RwSignal<Option<Result<SceneResult, String>>>,
     /// When the result came (ms since the epoch): its levels are read for
@@ -183,7 +180,14 @@ fn reload(p: Page) {
 /// the receivers live). Only on the page's opening, after an action and on
 /// a click: never on a timer, and it never switches anything.
 fn check_last(p: Page) {
-    spawn_local(async move { p.last.set(Some(pages::get_json("/api/scenes/last").await)) });
+    let seq = p.last_seq.get_untracked() + 1;
+    p.last_seq.set(seq);
+    spawn_local(async move {
+        let r = pages::get_json("/api/scenes/last").await;
+        if p.last_seq.get_untracked() == seq {
+            p.last.set(Some(r));
+        }
+    });
 }
 
 fn show_preview(p: Page, name: String) {
@@ -222,6 +226,7 @@ pub fn ScenesPage() -> impl IntoView {
         chosen: RwSignal::new(Vec::new()),
         draft: RwSignal::new(None),
         last: RwSignal::new(None),
+        last_seq: RwSignal::new(0),
         preview: RwSignal::new(None),
         result: RwSignal::new(None),
         result_at: RwSignal::new(0.0),
@@ -282,6 +287,7 @@ fn LastPanel(p: Page) -> impl IntoView {
         }.into_any(),
         Some(Ok(Some(l))) => {
             let (name, n) = (l.name.clone(), l.differs.len());
+            let keys: Vec<RowKey> = l.differs.iter().map(dcontroller_api::PreviewRow::key).collect();
             let clean = !l.gone && l.differs.is_empty();
             view! {
                 <section class="panel" data-testid="last-panel">
@@ -293,7 +299,7 @@ fn LastPanel(p: Page) -> impl IntoView {
                         <button data-testid="last-check" on:click=move |_| check_last(p)>"Check again"</button>
                         {(n > 0 && !l.gone).then(|| view! {
                             <button class="primary" data-testid="last-switch-again"
-                                on:click=move |_| p.ask.set(Some(Ask::Switch(name.clone(), n)))>"Switch again…"</button>
+                                on:click=move |_| p.ask.set(Some(Ask::Switch(name.clone(), keys.clone())))>"Switch again…"</button>
                         })}
                     </div>
                     {l.warnings.iter().map(|w| view! { <p class="alarm" data-testid="last-warning">{w.clone()}</p> }).collect_view()}
@@ -449,7 +455,8 @@ fn PreviewPanel(p: Page) -> impl IntoView {
         p.preview.get().map(|pv| match pv {
             Err(e) => view! { <section class="panel"><p class="status error" data-testid="scene-preview-error">{e}</p></section> }.into_any(),
             Ok(pv) => {
-                let (name, changes) = (pv.name.clone(), pv.changes);
+                let name = pv.name.clone();
+                let keys: Vec<RowKey> = pv.rows.iter().filter(|r| r.change).map(dcontroller_api::PreviewRow::key).collect();
                 view! {
                     <section class="panel" data-testid="scene-preview-panel">
                         <div class="panel-head">
@@ -458,7 +465,7 @@ fn PreviewPanel(p: Page) -> impl IntoView {
                             <span class="grow"></span>
                             <button data-testid="scene-preview-close" on:click=move |_| p.preview.set(None)>"Close"</button>
                             <button class="primary" data-testid="scene-switch"
-                                on:click=move |_| p.ask.set(Some(Ask::Switch(name.clone(), changes)))>"Switch…"</button>
+                                on:click=move |_| p.ask.set(Some(Ask::Switch(name.clone(), keys.clone())))>"Switch…"</button>
                         </div>
                         {pv.warnings.iter().map(|w| view! {
                             <p class="alarm" data-testid="scene-warning">{w.clone()}</p>
@@ -571,14 +578,14 @@ async fn run(p: Page, ctl: Ctl, a: Ask) {
                 Err(e) => p.line.set(Some((false, format!("Not saved: {e}")))),
             }
         }
-        Ask::Switch(name, changes) => {
+        Ask::Switch(name, rows) => {
             let at = pages::time_text((js_sys::Date::now() / 1000.0) as i64);
             let r = post_json::<_, SceneReply<SceneResult>>(
                 "/api/scenes/apply",
                 &SceneApply {
                     name: name.clone(),
                     at,
-                    changes,
+                    rows,
                 },
             )
             .await
@@ -595,6 +602,9 @@ async fn run(p: Page, ctl: Ctl, a: Ask) {
                 p.result_at.set(js_sys::Date::now());
                 p.result.set(Some(r));
                 p.preview.set(None);
+            } else {
+                // Refused (the receivers moved): show what a switch would change now.
+                show_preview(p, name);
             }
             ctl.devices.set(Some(crate::fetch_devices().await));
         }
@@ -749,7 +759,7 @@ mod tests {
         pr.change = false;
         assert_eq!(preview_target(&pr), "unchanged");
         assert!(
-            Ask::Switch("snv".into(), 3)
+            Ask::Switch("snv".into(), vec![RowKey::default(); 3])
                 .question()
                 .starts_with("Switch to scene “snv”? 3 subscription(s) change")
         );

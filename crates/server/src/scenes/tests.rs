@@ -184,8 +184,15 @@ fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
             .iter()
             .any(|w| w.contains("no RX channel 9"))
     );
-    assert!(p.rows[2].warnings.iter().any(|w| w.contains("not read")));
-    assert_eq!(p.changes, 3);
+    assert!(
+        p.rows[2]
+            .warnings
+            .iter()
+            .any(|w| w == "the receiver is not on the network: this row cannot be set")
+    );
+    // Rows a switch cannot set are marked, not counted as changes.
+    assert!(!p.rows[0].missing && p.rows[1].missing && p.rows[2].missing);
+    assert_eq!(p.changes, 1);
 }
 
 #[test]
@@ -367,10 +374,17 @@ fn the_plan_sends_only_differing_rows_of_receivers_that_answered() {
         row("rx-b", 1, "In", None),
     ]);
     let p = preview(&scene, &site(), &[]);
-    let steps = plan(&scene, &p, &["RX-B".into()]);
+    let steps = plan(&scene, &p);
     assert_eq!(steps[0], Step::Keep);
     assert_eq!(steps[1], Step::Send);
-    assert!(matches!(&steps[2], Step::Fail(m) if m.contains("rx-b did not answer")));
+    assert!(
+        matches!(&steps[2], Step::Fail(m) if m == "rx-b: the receiver is not on the network: this row cannot be set; not sent"),
+        "{:?}",
+        steps[2]
+    );
+    // A missing row is no change to count, and is not "kept" either.
+    assert!(p.rows[2].missing && !p.rows[2].change);
+    assert_eq!(p.changes, 1);
     assert_eq!(steps.len(), 3);
     assert!(needs_way_back(&steps));
     assert!(!needs_way_back(&[Step::Keep, Step::Fail("y".into())]));
@@ -448,9 +462,15 @@ fn the_difference_from_the_last_switch_is_every_row_that_moved() {
         (d[0].rx_channel, d[0].now.clone(), d[0].scene.clone()),
         (2, src("Old", "tx-a"), None)
     );
-    // A receiver gone: its rows differ (they cannot be as the scene).
+    // A receiver gone: nothing to switch again, a warning instead.
     let gone = net(vec![]);
-    assert_eq!(drift(&preview(&scene, &gone, &[])).len(), 2);
+    let pg = preview(&scene, &gone, &[]);
+    assert!(drift(&pg).is_empty());
+    assert!(
+        pg.warnings
+            .iter()
+            .any(|w| w.contains("rx-a is not on the network"))
+    );
 }
 
 #[test]
@@ -462,5 +482,35 @@ fn the_store_remembers_only_the_last_switch() {
     assert_eq!(
         st.last_switch().unwrap(),
         Some(("mixed".into(), 20, "b@x".into()))
+    );
+    // Deleting another scene keeps it; deleting that one takes it away.
+    st.delete_scene("snv").unwrap();
+    assert!(st.last_switch().unwrap().is_some());
+    st.delete_scene("MIXED").unwrap();
+    assert_eq!(st.last_switch().unwrap(), None);
+}
+
+#[test]
+fn a_switch_is_bound_to_the_rows_its_preview_showed() {
+    let k = |d: &str, c: u16| api::RowKey {
+        rx_device: d.into(),
+        rx_channel: c,
+    };
+    assert!(same_keys(
+        &[k("rx-a", 1), k("rx-b", 2)],
+        &[k("RX-B", 2), k("rx-a", 1)]
+    ));
+    // The same count, other rows: refused.
+    assert!(!same_keys(&[k("rx-a", 1)], &[k("rx-a", 2)]));
+    assert!(!same_keys(&[k("rx-a", 1)], &[]));
+    let scene = api::Scene {
+        name: "x".into(),
+        devices: vec!["rx-a".into()],
+        rows: vec![row("rx-a", 1, "L", None), row("rx-a", 2, "R", None)],
+        ..api::Scene::default()
+    };
+    assert_eq!(
+        changed_keys(&preview(&scene, &site(), &[])),
+        vec![k("rx-a", 1)]
     );
 }

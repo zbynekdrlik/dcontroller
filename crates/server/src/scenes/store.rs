@@ -103,10 +103,18 @@ impl Store {
     }
 
     /// Deletes a scene. Whether it was there.
+    /// The last switch goes with it: a new scene of that name is not the
+    /// one switched to.
     pub fn delete_scene(&self, name: &str) -> Result<bool, String> {
-        self.conn()
+        let db = self.conn();
+        let n = db
             .execute("DELETE FROM scene WHERE name = ?1", params![name])
-            .map(|n| n > 0)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        db.execute(
+            "DELETE FROM scene_last WHERE name = ?1 COLLATE NOCASE",
+            params![name],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(n > 0)
     }
 }

@@ -32,7 +32,7 @@ Dante NIC: the box has a Dante leg (a VLAN on its one NIC, dstack `docs/two-netw
 
 ## What else acts on the machines
 
-Dante Controller on Windows PCs and every Dante consumer (iemmixer, dasio, SongPlayer) act on the same devices. Do not change what they own. dantesync is the clock and belongs to dstack.
+Dante Controller on Windows PCs and every Dante consumer (iemmixer, dasio, SongPlayer) act on the same devices. The patch (which source each receiver takes) belongs to dcontroller: its scenes are the only thing that switches it (owner, 30.11.2026, #168). Another app may still bring an old subscription back from its own config when it restarts; the Scenes page shows that against the last switch, and only an operator's click sets it again. Do not change their own settings (latency, names, clock). dantesync is the clock and belongs to dstack.
 
 ## How to run a test
 

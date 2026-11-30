@@ -81,6 +81,20 @@ test.describe("scenes", () => {
       await expect(page.getByTestId("scene-warning")).toHaveCount(0);
       await expect(page.getByTestId("scene-note")).toContainText("changes only the devices' live state");
 
+      // A receiver that moves between the preview and the confirm: the switch is refused,
+      // nothing is sent or saved, and the preview shows the state now.
+      const scenesBefore = (await page.request.get("/api/scenes").then((r) => r.json())).length;
+      await subscribe(page, { channel: "Mix R", device: DEVICE });
+      await page.getByTestId("scene-switch").click();
+      await confirm(page, /^Switch to scene /);
+      await expect(page.getByTestId("scene-line")).toHaveText(/^Not switched: the receivers changed since the preview/);
+      await expect(page.getByTestId("scene-changes")).toHaveText("0 change(s)");
+      expect((await page.request.get("/api/scenes").then((r) => r.json())).length).toBe(scenesBefore);
+      expect((await stageR(page)).source).toEqual({ channel: "Mix R", device: DEVICE });
+      await subscribe(page, null);
+      await row.getByTestId("scene-preview").click();
+      await expect(page.getByTestId("scene-changes")).toHaveText("1 change(s)");
+
       // Switch, confirmed: the row is read back connected, the rest kept.
       await page.getByTestId("scene-switch").click();
       await confirm(page, new RegExp(`^Switch to scene “${SCENE}”\\? 1 subscription\\(s\\) change`));
@@ -109,6 +123,8 @@ test.describe("scenes", () => {
       const lr = page.locator(`[data-testid="last-row"][data-rx="${DEVICE}/Stage R"]`);
       await expect(lr).toContainText(`Talkback @ ${DEVICE}`);
       await expect(lr).toContainText(`Mix R @ ${DEVICE}`);
+      // Nothing switches it back by itself.
+      await page.waitForTimeout(3_000);
       expect((await stageR(page)).source).toEqual({ channel: "Talkback", device: DEVICE });
       // Switch again: the same confirmation and read-back.
       await page.getByTestId("last-switch-again").click();

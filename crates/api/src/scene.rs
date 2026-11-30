@@ -75,9 +75,26 @@ pub struct SceneName {
 pub struct SceneApply {
     pub name: String,
     pub at: String,
-    /// How many changes the confirmed preview showed: a live state that
-    /// now gives another count is refused (preview again).
-    pub changes: usize,
+    /// The rows the confirmed preview showed as changing: a live state that
+    /// now gives other rows is refused (preview again).
+    pub rows: Vec<RowKey>,
+}
+
+/// One RX channel of a receiver.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RowKey {
+    pub rx_device: String,
+    pub rx_channel: u16,
+}
+
+impl PreviewRow {
+    pub fn key(&self) -> RowKey {
+        RowKey {
+            rx_device: self.rx_device.clone(),
+            rx_channel: self.rx_channel,
+        }
+    }
 }
 
 /// One row of a preview: the channel now and in the scene.
@@ -92,6 +109,9 @@ pub struct PreviewRow {
     pub scene: Option<Source>,
     /// A switch sends this row (the live state differs from the scene).
     pub change: bool,
+    /// The receiver or its channel is not there now (not listed, not
+    /// answering, no such channel): a switch cannot set this row.
+    pub missing: bool,
     /// What may go wrong with this row.
     pub warnings: Vec<String>,
 }
