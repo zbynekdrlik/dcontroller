@@ -11,6 +11,7 @@ pub mod known;
 pub mod latency;
 pub mod mdns;
 pub mod meters;
+pub mod scenes;
 pub mod video;
 
 use std::net::SocketAddr;
@@ -138,6 +139,8 @@ pub struct Shared {
     /// Every configured dsync service node's newest status (#124).
     pub dsync: dsync::Latest,
     pub video: video::Latest,
+    /// Dante patch scene switches, one at a time (#168).
+    pub scenes: std::sync::Arc<scenes::Scenes>,
 }
 
 async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices> {
@@ -222,6 +225,118 @@ fn user(headers: &axum::http::HeaderMap) -> String {
         .filter(|v| !v.is_empty())
         .unwrap_or("local")
         .to_owned()
+}
+
+/// A scene request's error as an HTTP answer, logged.
+fn scene_error(what: &str, e: scenes::SceneError) -> (StatusCode, String) {
+    let code = match &e {
+        scenes::SceneError::NotFound(_) => StatusCode::NOT_FOUND,
+        scenes::SceneError::Refused(_) => StatusCode::CONFLICT,
+        scenes::SceneError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    tracing::warn!(what, status = %code, error = %e, "scene: request not done");
+    (code, e.to_string())
+}
+
+fn task_failed(what: &str, e: tokio::task::JoinError) -> (StatusCode, String) {
+    tracing::error!(what, error = %e, "scene: task failed");
+    (StatusCode::INTERNAL_SERVER_ERROR, "task failed".to_owned())
+}
+
+/// `GET /api/scenes`: every saved scene, the newest first (#168).
+async fn scene_list(
+    State(s): State<Shared>,
+) -> Result<axum::Json<Vec<dcontroller_api::Scene>>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || s.history.scenes())
+        .await
+        .map_err(|e| task_failed("list", e))?
+        .map(axum::Json)
+        .map_err(|e| scene_error("list", scenes::SceneError::Store(e)))
+}
+
+/// `POST /api/scenes/draft`: the rows a save of these receivers would
+/// hold now, to show before the operator confirms. Stores nothing.
+async fn scene_draft(
+    State(s): State<Shared>,
+    axum::Json(req): axum::Json<dcontroller_api::SceneSave>,
+) -> Result<axum::Json<dcontroller_api::Scene>, (StatusCode, String)> {
+    let refused = |m: String| scene_error("draft", scenes::SceneError::Refused(m));
+    let name = scenes::valid_name(&req.name).map_err(refused)?;
+    let names = scenes::device_names(&req.devices).map_err(refused)?;
+    let d = scenes::draft(&dante::snapshot(&s.dante), &name, &names).map_err(refused)?;
+    tracing::info!(%name, devices = ?names, rows = d.rows.len(), "scene: draft");
+    Ok(axum::Json(d))
+}
+
+/// `POST /api/scenes/save`: stores the draft the operator confirmed.
+async fn scene_save(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<dcontroller_api::SceneSave>,
+) -> Result<axum::Json<dcontroller_api::Scene>, (StatusCode, String)> {
+    let who = user(&headers);
+    tokio::task::spawn_blocking(move || s.scenes.save(&s.history, &s.changes, &s.dante, &who, &req))
+        .await
+        .map_err(|e| task_failed("save", e))?
+        .map(axum::Json)
+        .map_err(|e| scene_error("save", e))
+}
+
+/// `POST /api/scenes/preview`: what a switch would change, row by row,
+/// with warnings. Sends nothing.
+async fn scene_preview(
+    State(s): State<Shared>,
+    axum::Json(req): axum::Json<dcontroller_api::SceneName>,
+) -> Result<axum::Json<dcontroller_api::ScenePreview>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || {
+        let scene = s
+            .history
+            .scene(&req.name)
+            .map_err(scenes::SceneError::Store)?
+            .ok_or_else(|| {
+                scenes::SceneError::NotFound(format!("no scene named {:?}", req.name))
+            })?;
+        let now = dante::snapshot(&s.dante);
+        let absent = known::absent(&s.history, &now.devices, history::unix_now());
+        let p = scenes::preview(&scene, &now, &absent);
+        tracing::info!(name = %p.name, rows = p.rows.len(), changes = p.changes,
+            warnings = ?p.warnings, "scene: preview");
+        Ok(p)
+    })
+    .await
+    .map_err(|e| task_failed("preview", e))?
+    .map(axum::Json)
+    .map_err(|e| scene_error("preview", e))
+}
+
+/// `POST /api/scenes/apply`: switches to a scene the operator confirmed.
+async fn scene_apply(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<dcontroller_api::SceneApply>,
+) -> Result<axum::Json<dcontroller_api::SceneResult>, (StatusCode, String)> {
+    let who = user(&headers);
+    tokio::task::spawn_blocking(move || {
+        s.scenes.apply(&s.history, &s.changes, &s.dante, &who, &req)
+    })
+    .await
+    .map_err(|e| task_failed("apply", e))?
+    .map(axum::Json)
+    .map_err(|e| scene_error("apply", e))
+}
+
+/// `POST /api/scenes/delete`: deletes a scene the operator confirmed.
+async fn scene_delete(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<dcontroller_api::SceneName>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let who = user(&headers);
+    tokio::task::spawn_blocking(move || s.scenes.delete(&s.history, &s.changes, &who, &req.name))
+        .await
+        .map_err(|e| task_failed("delete", e))?
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(|e| scene_error("delete", e))
 }
 
 async fn subscription(
@@ -740,6 +855,12 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/meters/{device}", get(meter_report))
         .route("/api/levels", get(levels_report))
         .route("/api/mdns", get(mdns_report))
+        .route("/api/scenes", get(scene_list))
+        .route("/api/scenes/draft", axum::routing::post(scene_draft))
+        .route("/api/scenes/save", axum::routing::post(scene_save))
+        .route("/api/scenes/preview", axum::routing::post(scene_preview))
+        .route("/api/scenes/apply", axum::routing::post(scene_apply))
+        .route("/api/scenes/delete", axum::routing::post(scene_delete))
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))

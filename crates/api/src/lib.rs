@@ -3,6 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod scene;
+pub use scene::*;
+
 /// `GET /api/devices`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Devices {

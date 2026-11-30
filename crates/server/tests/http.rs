@@ -20,6 +20,7 @@ fn off() -> dcontroller::Shared {
         history: std::sync::Arc::new(dcontroller::history::Store::memory().unwrap()),
         meters: std::sync::Arc::default(),
         mdns: std::sync::Arc::default(),
+        scenes: std::sync::Arc::default(),
     }
 }
 
@@ -221,4 +222,49 @@ async fn an_extreme_history_range_answers_small_and_does_not_hang() {
             h.t.len()
         );
     }
+}
+
+#[tokio::test]
+async fn scenes_list_empty_and_refuse_unknown_or_unlisted() {
+    let dir = web();
+    let (status, body, _) = get(dir.path(), "/api/scenes").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "[]");
+    let json = "application/json";
+    // A form post is refused like every other change.
+    let (status, _) = post(
+        dir.path(),
+        "/api/scenes/apply",
+        "text/plain",
+        r#"{"name":"x"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    for uri in [
+        "/api/scenes/preview",
+        "/api/scenes/apply",
+        "/api/scenes/delete",
+    ] {
+        let (status, text) = post(dir.path(), uri, json, r#"{"name":"nowhere"}"#).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {text}");
+        assert!(text.contains("no scene named"), "{uri}: {text}");
+    }
+    // Nothing is saved from a device that is not listed.
+    let (status, text) = post(
+        dir.path(),
+        "/api/scenes/draft",
+        json,
+        r#"{"name":"snv","devices":["stage"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(text.contains("stage"), "{text}");
+    let (status, _) = post(
+        dir.path(),
+        "/api/scenes/save",
+        json,
+        r#"{"name":" ","devices":["stage"],"rows":[]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 }

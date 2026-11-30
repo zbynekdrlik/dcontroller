@@ -101,6 +101,10 @@ const MIGRATIONS: &[&str] = &[
     // when it was last listed, so a device switched off keeps its box.
     "CREATE TABLE known (name TEXT PRIMARY KEY COLLATE NOCASE, last_seen INTEGER NOT NULL,
          record TEXT NOT NULL) WITHOUT ROWID;",
+    // 12: Dante patch scenes (#168): a name and its rows and addresses as
+    // JSON (`api::Scene`), saved from the live state, site data.
+    "CREATE TABLE scene (name TEXT PRIMARY KEY COLLATE NOCASE, saved_at INTEGER NOT NULL,
+         saved_by TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID;",
 ];
 
 /// How long the record of use is kept, and how far back it is counted.
@@ -318,7 +322,7 @@ impl Store {
         Ok(Store { db: Mutex::new(db) })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
