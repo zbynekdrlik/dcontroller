@@ -42,12 +42,83 @@ fn verdict(flows: &[TxFlow], channel: &str) -> (Option<u16>, Verdict) {
         "tascam",
         &[RX_IP],
         &src(channel),
+        Kind::Other,
         Some(Tx {
             device: "iem-mixer",
             channels: &ch,
             flows: Some(&listed),
+            read_failed: false,
         }),
     )
+}
+
+fn verdict_as(flows: &[TxFlow], kind: Kind) -> Verdict {
+    let listed = Flows {
+        slots: 32,
+        flows: flows.to_vec(),
+        unread: 0,
+    };
+    let ch = tx_channels();
+    check(
+        "tascam",
+        &[RX_IP],
+        &src("ch 6"),
+        kind,
+        Some(Tx {
+            device: "iem-mixer",
+            channels: &ch,
+            flows: Some(&listed),
+            read_failed: false,
+        }),
+    )
+    .1
+}
+
+#[test]
+fn a_unicast_subscription_is_not_carried_by_a_multicast_flow_to_others() {
+    // The iemmixer#145 slot is empty in the flow to the Tascam; the same
+    // channel multicast to other receivers does not fill it.
+    let f = [
+        flow(2, &[0, 3, 12, 14], "10.0.0.5:4321", false),
+        flow(3, &[6, 7], "239.255.1.2:4321", true),
+    ];
+    assert_eq!(
+        verdict_as(&f, Kind::Unicast),
+        Verdict::EmptySlot("slot 2 unicast -,3,12,14 -> 10.0.0.5:4321".into())
+    );
+    // A multicast subscription counts only the multicast flows.
+    assert!(
+        matches!(verdict_as(&f, Kind::Multicast), Verdict::Carried(f) if f.contains("multicast"))
+    );
+    let only_unicast = [flow(2, &[6, 3], "10.0.0.5:4321", false)];
+    assert_eq!(verdict_as(&only_unicast, Kind::Multicast), Verdict::NoFlow);
+    // Routed inside the device: never checked.
+    assert!(matches!(
+        verdict_as(&f, Kind::SelfRouted),
+        Verdict::Unknown(_)
+    ));
+}
+
+#[test]
+fn the_status_word_names_how_it_is_taken() {
+    assert_eq!(Kind::of(Some("Subscribed (unicast)")), Kind::Unicast);
+    assert_eq!(Kind::of(Some("Subscribed (multicast)")), Kind::Multicast);
+    assert_eq!(Kind::of(Some("Subscribed (self)")), Kind::SelfRouted);
+    assert_eq!(Kind::of(Some("0x9")), Kind::Other);
+    assert_eq!(Kind::of(None), Kind::Other);
+}
+
+#[test]
+fn a_receiver_s_addresses_are_its_arc_address_and_its_ports() {
+    let port = |ip: &str| api::NetPort {
+        ip: ip.into(),
+        ..api::NetPort::default()
+    };
+    assert_eq!(addresses(RX_IP, None), vec![RX_IP]);
+    assert_eq!(
+        addresses(RX_IP, Some(&[port("10.0.0.5"), port("10.1.0.5"), port("")])),
+        vec![RX_IP, Ipv4Addr::new(10, 1, 0, 5)]
+    );
 }
 
 #[test]
@@ -133,10 +204,12 @@ fn a_flow_to_the_receiver_s_second_address_counts() {
         "tascam",
         &[RX_IP, Ipv4Addr::new(10, 1, 0, 5)],
         &src("ch 6"),
+        Kind::Unicast,
         Some(Tx {
             device: "iem-mixer",
             channels: &ch,
             flows: Some(&listed),
+            read_failed: false,
         }),
     );
     assert!(matches!(v, Verdict::Carried(_)));
@@ -150,12 +223,14 @@ fn what_cannot_be_checked_is_unknown_and_never_bad() {
         device: "iem-mixer",
         channels: &ch,
         flows,
+        read_failed: false,
     };
+    let k = Kind::Other;
     // The transmitter is not listed.
-    let (_, v) = check("tascam", &[RX_IP], &src("ch 6"), None);
+    let (_, v) = check("tascam", &[RX_IP], &src("ch 6"), k, None);
     assert!(matches!(v, Verdict::Unknown(_)) && !v.bad());
     // Its flows were not read.
-    let (n, v) = check("tascam", &[RX_IP], &src("ch 6"), Some(tx(None)));
+    let (n, v) = check("tascam", &[RX_IP], &src("ch 6"), k, Some(tx(None)));
     assert_eq!(n, Some(6));
     assert!(matches!(v, Verdict::Unknown(_)));
     // A record did not read.
@@ -163,15 +238,28 @@ fn what_cannot_be_checked_is_unknown_and_never_bad() {
         unread: 1,
         ..Flows::default()
     };
-    let (_, v) = check("tascam", &[RX_IP], &src("ch 6"), Some(tx(Some(&part))));
+    let (_, v) = check("tascam", &[RX_IP], &src("ch 6"), k, Some(tx(Some(&part))));
     assert!(matches!(v, Verdict::Unknown(_)));
     // The channel's name does not resolve.
-    let (n, v) = check("tascam", &[RX_IP], &src("nope"), Some(tx(Some(&listed))));
+    let (n, v) = check("tascam", &[RX_IP], &src("nope"), k, Some(tx(Some(&listed))));
     assert_eq!(n, None);
     assert!(matches!(v, Verdict::Unknown(_)));
     // Its own channel with no flow to itself (routed inside the device).
-    let (_, v) = check("IEM-mixer", &[RX_IP], &src("ch 6"), Some(tx(Some(&listed))));
+    let (_, v) = check(
+        "IEM-mixer",
+        &[RX_IP],
+        &src("ch 6"),
+        k,
+        Some(tx(Some(&listed))),
+    );
     assert!(matches!(v, Verdict::Unknown(_)));
+    // The transmitter's last read failed: what is kept may be old.
+    let failed = Tx {
+        read_failed: true,
+        ..tx(Some(&listed))
+    };
+    let (_, v) = check("tascam", &[RX_IP], &src("ch 6"), k, Some(failed));
+    assert_eq!(v, Verdict::Unknown("the transmitter's last read failed"));
 }
 
 #[test]
@@ -297,10 +385,48 @@ fn a_flagged_subscription_stays_flagged_while_its_flows_cannot_be_read() {
     assert!(u.entries.is_empty());
     assert!(u.shown["tascam"][0].flagged);
     assert_eq!(u.shown["tascam"][0].state, "empty-slot");
-    // An unknown one that never was flagged is not shown.
+    // An unknown one that never was flagged shows as not checked, and why.
     let mut fresh = Tracker::default();
     let u = fresh.update(&[checked(Verdict::Unknown("x"))], |_| 1, 100);
-    assert!(u.shown.is_empty());
+    assert_eq!(u.shown["tascam"][0].state, "unknown");
+    assert_eq!(u.shown["tascam"][0].note.as_deref(), Some("x"));
+    assert!(!u.shown["tascam"][0].flagged && u.entries.is_empty());
+}
+
+#[test]
+fn a_device_that_does_not_read_again_is_rechecked_fast_only_for_the_watch() {
+    let mut t = Tracker::default();
+    let u = t.update(&[checked(empty())], |_| 1, 100);
+    assert!(!u.recheck.is_empty());
+    // Its reads fail: the counts stay, it stays unconfirmed.
+    let u = t.update(&[checked(empty())], |_| 1, 100 + WATCH.as_secs() - 1);
+    assert!(!u.recheck.is_empty() && u.entries.is_empty());
+    let u = t.update(&[checked(empty())], |_| 1, 100 + WATCH.as_secs());
+    assert!(u.recheck.is_empty() && u.entries.is_empty());
+    // Once both read again at their regular reads, it is flagged.
+    let u = t.update(&[checked(empty())], |_| 2, 300);
+    assert_eq!(u.entries.len(), 1);
+}
+
+#[test]
+fn a_flagged_channel_patched_to_another_source_ends_the_old_flag() {
+    let mut t = Tracker::default();
+    flagged(&mut t);
+    let mut other = checked(empty());
+    other.source.device = "desk".into();
+    let u = t.update(&[other.clone()], |_| 3, 140);
+    assert_eq!(u.entries.len(), 1);
+    assert!(u.entries[0].ok);
+    assert_eq!(
+        u.entries[0].message,
+        "no longer checked: subscribed to another source now"
+    );
+    assert_eq!(u.entries[0].after.as_ref().unwrap().device, "iem-mixer");
+    // The new source is seen anew, then flagged under its own name.
+    assert!(!u.shown["tascam"][0].flagged);
+    let u = t.update(&[other], |_| 4, 143);
+    assert_eq!(u.entries.len(), 1);
+    assert!(!u.entries[0].ok && u.entries[0].message.contains("@ desk"));
 }
 
 #[test]
@@ -312,7 +438,7 @@ fn a_flagged_subscription_that_is_no_longer_connected_is_logged_back() {
     assert!(u.entries[0].ok);
     assert_eq!(
         u.entries[0].message,
-        "no longer checked: the subscription is not connected"
+        "no longer checked: the subscription is not connected, or its receiver is gone"
     );
     assert_eq!(u.entries[0].rx_label, "STEVO inear R");
     // And it is gone: a later bad read is seen anew.
@@ -323,7 +449,7 @@ fn a_flagged_subscription_that_is_no_longer_connected_is_logged_back() {
 // The flow check inside the periodic read's state (`dante::State`).
 mod in_state {
     use super::*;
-    use crate::dante::{Read, State, moved_subscriptions};
+    use crate::dante::{Read, State};
     use dstack::arc::flows::ListForm;
     use dstack::discover::{Change, Device};
     use std::net::SocketAddrV4;
@@ -454,6 +580,68 @@ mod in_state {
     }
 
     #[test]
+    fn a_receiver_whose_last_read_failed_is_not_confirmed() {
+        let mut s = state();
+        let t0 = Instant::now();
+        s.record_read(&dev("tascam", 5), Ok(rx_read("connected")), t0, t0, 10);
+        s.record_read(
+            &dev("iem-mixer", 6),
+            Ok(tx_read(&[0, 3, 12, 14])),
+            t0,
+            t0,
+            10,
+        );
+        s.check_carriage(t0, 10);
+        s.record_read(&dev("tascam", 5), Err("timeout".into()), t0, t0, 12);
+        s.record_read(
+            &dev("iem-mixer", 6),
+            Ok(tx_read(&[0, 3, 12, 14])),
+            t0,
+            t0,
+            12,
+        );
+        assert!(s.check_carriage(t0, 12).is_empty());
+        let shown = shown_of(&s);
+        assert_eq!(shown[0].state, "unknown");
+        assert_eq!(
+            shown[0].note.as_deref(),
+            Some("the receiver's last read failed")
+        );
+    }
+
+    #[test]
+    fn the_watch_ends_and_the_regular_read_comes_back() {
+        let mut s = state();
+        let t0 = Instant::now();
+        s.record_read(&dev("tascam", 5), Ok(rx_read("pending")), t0, t0, 10);
+        s.record_read(&dev("tascam", 5), Ok(rx_read("connected")), t0, t0, 11);
+        // Watched: the next read within FAST.
+        assert!(s.due(t0 + FAST).iter().any(|d| d.name == "tascam"));
+        // A read after the watch ended: due again only after REFRESH.
+        let t1 = t0 + WATCH + FAST;
+        s.record_read(&dev("tascam", 5), Ok(rx_read("connected")), t1, t1, 200);
+        assert!(!s.due(t1 + FAST).iter().any(|d| d.name == "tascam"));
+        assert!(
+            s.due(t1 + crate::dante::REFRESH)
+                .iter()
+                .any(|d| d.name == "tascam")
+        );
+    }
+
+    #[test]
+    fn the_list_form_that_answered_is_kept() {
+        let mut s = state();
+        let t0 = Instant::now();
+        let mut r = tx_read(&[6]);
+        if let Some(Ok((_, form))) = r.flows.as_mut() {
+            *form = ListForm::V27;
+        }
+        s.record_read(&dev("iem-mixer", 6), Ok(r), t0, t0, 10);
+        assert_eq!(s.flow_form("IEM-mixer"), ListForm::V27);
+        assert_eq!(s.flow_form("nobody"), ListForm::V289);
+    }
+
+    #[test]
     fn a_pending_subscription_is_not_checked() {
         let mut s = state();
         let t0 = Instant::now();
@@ -493,11 +681,8 @@ mod in_state {
     fn moved_subscriptions_names_the_transmitters_of_changed_rows() {
         let a = rx_read("pending").channels;
         let b = rx_read("connected").channels;
-        assert_eq!(moved_subscriptions(None, &b), Vec::<String>::new());
-        assert_eq!(moved_subscriptions(Some(&b), &b), Vec::<String>::new());
-        assert_eq!(
-            moved_subscriptions(Some(&a), &b),
-            vec!["iem-mixer".to_owned()]
-        );
+        assert_eq!(moved(None, &b), Vec::<String>::new());
+        assert_eq!(moved(Some(&b), &b), Vec::<String>::new());
+        assert_eq!(moved(Some(&a), &b), vec!["iem-mixer".to_owned()]);
     }
 }

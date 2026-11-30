@@ -2000,6 +2000,7 @@ mod tests {
             flow: Some("slot 1 unicast -,2 -> 10.0.0.5:4321".into()),
             state: "empty-slot".into(),
             flagged: true,
+            note: None,
         }];
         let g = build(&d, None, Span::H1);
         let e = edge(&g, "desk", "amp");

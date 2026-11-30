@@ -105,11 +105,14 @@ pub struct Carriage {
     pub flow: Option<String>,
     /// `carried`, `empty-slot` (the flow to the receiver has an empty slot
     /// and no slot carries it), `missing` (no slot carries it) or
-    /// `no-flow` (no flow goes to the receiver).
+    /// `no-flow` (no flow goes to the receiver), or `unknown` (not
+    /// checked, never flagged: `note` says why).
     pub state: String,
     /// Still not carried after the receiver and the transmitter were both
     /// read again: the alarm.
     pub flagged: bool,
+    /// For `unknown` (not checked): why.
+    pub note: Option<String>,
 }
 
 impl Carriage {
@@ -1229,6 +1232,7 @@ mod tests {
                     flow: Some("slot 1 unicast 1 -> 10.0.0.5:4321".into()),
                     state: "carried".into(),
                     flagged: false,
+                    note: None,
                 }],
             }],
         };

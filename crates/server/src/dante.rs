@@ -459,7 +459,7 @@ impl State {
         let mut moved = Vec::new();
         match result {
             Ok(r) => {
-                moved = moved_subscriptions(e.channels.as_ref(), &r.channels);
+                moved = carriage::moved(e.channels.as_ref(), &r.channels);
                 e.reads += 1;
                 match r.flows {
                     Some(Ok((f, form))) => {
@@ -533,6 +533,13 @@ impl State {
             .collect()
     }
 
+    /// The TX flow list form the listed device `name` answered last.
+    pub fn flow_form(&self, name: &str) -> ListForm {
+        self.devices
+            .get(&name.to_ascii_lowercase())
+            .map_or(ListForm::default(), |e| e.flow_form)
+    }
+
     /// Whether a listed receiver subscribes to `device`: its TX flows are
     /// read with it (#163). With the form to ask first.
     pub fn flows_wanted(&self, device: &Device) -> Option<ListForm> {
@@ -566,14 +573,10 @@ impl State {
             let Some(ch) = e.channels.as_ref() else {
                 continue;
             };
-            let mut addrs = vec![*e.device.arc.ip()];
-            for p in e.network.iter().flat_map(|n| n.iter().flatten()) {
-                if let Ok(ip) = p.ip.parse::<Ipv4Addr>()
-                    && !addrs.contains(&ip)
-                {
-                    addrs.push(ip);
-                }
-            }
+            let addrs = carriage::addresses(
+                *e.device.arc.ip(),
+                e.network.as_ref().and_then(|n| n.as_deref().ok()),
+            );
             for r in &ch.rx {
                 let Some(source) = r.source.as_ref() else {
                     continue;
@@ -589,9 +592,19 @@ impl State {
                             device: &t.device.name,
                             channels: &t.channels.as_ref()?.tx,
                             flows: t.flows.as_ref().and_then(|f| f.as_ref().ok()),
+                            read_failed: t.error.is_some(),
                         })
                     });
-                let (tx_channel, verdict) = carriage::check(&e.device.name, &addrs, source, tx);
+                let (tx_channel, verdict) = if e.error.is_some() {
+                    // Its kept rows may be old: nothing to confirm with.
+                    (
+                        None,
+                        carriage::Verdict::Unknown("the receiver's last read failed"),
+                    )
+                } else {
+                    let kind = carriage::Kind::of(r.status.as_deref());
+                    carriage::check(&e.device.name, &addrs, source, kind, tx)
+                };
                 checked.push(carriage::Checked {
                     rx_device: e.device.name.clone(),
                     rx_channel: r.channel,
@@ -830,30 +843,6 @@ pub struct Read {
     /// Its TX flows and the list form that answered, when a listed
     /// receiver subscribes to it (#163); `None`: not read this time.
     pub flows: Option<Result<(Flows, ListForm), String>>,
-}
-
-/// The transmitters of the subscriptions that changed their state or
-/// source between two reads (#163); nothing for a first read.
-pub fn moved_subscriptions(before: Option<&api::Channels>, after: &api::Channels) -> Vec<String> {
-    let Some(old) = before else {
-        return Vec::new();
-    };
-    let mut out: Vec<String> = Vec::new();
-    for new in &after.rx {
-        let was = old.rx.iter().find(|r| r.channel == new.channel);
-        if was.is_some_and(|w| w.source == new.source && w.state == new.state) {
-            continue;
-        }
-        for s in [was.and_then(|w| w.source.as_ref()), new.source.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            if !out.iter().any(|o| o.eq_ignore_ascii_case(&s.device)) {
-                out.push(s.device.clone());
-            }
-        }
-    }
-    out
 }
 
 /// The network interfaces as the API shows them.

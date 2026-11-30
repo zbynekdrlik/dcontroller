@@ -39,13 +39,15 @@ pub fn of<'a>(checks: &'a [Carriage], r: &RxChannel) -> Option<&'a Carriage> {
 }
 
 /// What the RX row says of its check: the words and whether it is the
-/// alarm. A carried one names its flow; one not yet confirmed says nothing.
+/// alarm. A carried one names its flow, one not checked says why; one not
+/// yet confirmed says nothing.
 pub fn row_text(c: &Carriage) -> Option<(String, bool)> {
     if c.flagged {
         return Some((c.text(), true));
     }
-    match (c.state.as_str(), &c.flow) {
-        ("carried", Some(f)) => Some((format!("flow {f}"), false)),
+    match (c.state.as_str(), &c.flow, &c.note) {
+        ("carried", Some(f), _) => Some((format!("flow {f}"), false)),
+        ("unknown", _, Some(why)) => Some((format!("flow not checked: {why}"), false)),
         _ => None,
     }
 }
@@ -76,6 +78,7 @@ mod tests {
             flow: Some("slot 2 unicast -,3,12,14 -> 10.0.0.5:4321".into()),
             state: state.into(),
             flagged,
+            note: None,
         }
     }
 
@@ -128,6 +131,16 @@ mod tests {
                 .unwrap()
                 .0
                 .ends_with("no flow to the receiver")
+        );
+        let mut unknown = check(1, "unknown", false);
+        unknown.flow = None;
+        unknown.note = Some("the TX channel's name is not found".into());
+        assert_eq!(
+            row_text(&unknown),
+            Some((
+                "flow not checked: the TX channel's name is not found".into(),
+                false
+            ))
         );
     }
 

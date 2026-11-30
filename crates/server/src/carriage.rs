@@ -19,6 +19,8 @@ use std::time::Duration;
 use dcontroller_api as api;
 use dstack::arc::flows::{Flows, TxFlow};
 
+use crate::flows::slots_text;
+
 /// How soon a receiver and its transmitter are read again once a
 /// subscription first reads as not carried.
 pub const RECHECK: Duration = Duration::from_secs(2);
@@ -81,45 +83,81 @@ impl Verdict {
 }
 
 /// The transmitter's side as last read: its name, TX channels and flows
-/// (`None`: not read at its last read, or the read failed).
+/// (`None`: not read at its last read, or the read failed), and whether
+/// its last read failed (what is kept of it may be old).
 #[derive(Debug, Clone, Copy)]
 pub struct Tx<'a> {
     pub device: &'a str,
     pub channels: &'a [api::TxChannel],
     pub flows: Option<&'a Flows>,
+    pub read_failed: bool,
 }
 
-/// A flow with every slot, an empty one as `-`:
-/// `slot 2 unicast -,3,12,14 -> 10.0.0.5:4321`.
-pub fn slots_text(f: &TxFlow) -> String {
-    let ch = f
-        .channels
-        .iter()
-        .map(|&n| {
-            if n == 0 {
-                "-".to_owned()
-            } else {
-                n.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let kind = if f.multicast() {
-        "multicast"
-    } else {
-        "unicast"
-    };
-    let to = f
-        .destinations
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(" ");
-    if to.is_empty() {
-        format!("slot {} {kind} {ch}", f.local_id)
-    } else {
-        format!("slot {} {kind} {ch} -> {to}", f.local_id)
+/// How the receiver says it takes the subscription (its status word).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// `Subscribed (unicast)`: only a unicast flow to the receiver counts.
+    Unicast,
+    /// `Subscribed (multicast)`: only a multicast flow counts.
+    Multicast,
+    /// `Subscribed (self)`: routed inside the device, no flow to check.
+    SelfRouted,
+    /// Another connected word: any flow to it, or a multicast one.
+    Other,
+}
+
+impl Kind {
+    pub fn of(status: Option<&str>) -> Kind {
+        let s = status.unwrap_or_default().to_ascii_lowercase();
+        if s.contains("(unicast)") {
+            Kind::Unicast
+        } else if s.contains("(multicast)") {
+            Kind::Multicast
+        } else if s.contains("(self)") {
+            Kind::SelfRouted
+        } else {
+            Kind::Other
+        }
     }
+}
+
+/// A receiver's addresses: its ARC address and every address of its
+/// network ports as last read (a redundant secondary takes its own flows).
+pub fn addresses(arc: Ipv4Addr, ports: Option<&[api::NetPort]>) -> Vec<Ipv4Addr> {
+    let mut out = vec![arc];
+    for p in ports.unwrap_or_default() {
+        if let Ok(ip) = p.ip.parse::<Ipv4Addr>()
+            && !out.contains(&ip)
+        {
+            out.push(ip);
+        }
+    }
+    out
+}
+
+/// The transmitters of the subscriptions that changed their state or
+/// source between two reads; nothing for a first read. Their connections
+/// are read fast for a while: a flow (re)starts now.
+pub fn moved(before: Option<&api::Channels>, after: &api::Channels) -> Vec<String> {
+    let Some(old) = before else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for new in &after.rx {
+        let was = old.rx.iter().find(|r| r.channel == new.channel);
+        if was.is_some_and(|w| w.source == new.source && w.state == new.state) {
+            continue;
+        }
+        for s in [was.and_then(|w| w.source.as_ref()), new.source.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if !out.iter().any(|o| o.eq_ignore_ascii_case(&s.device)) {
+                out.push(s.device.clone());
+            }
+        }
+    }
+    out
 }
 
 /// The number of the TX channel named `name` (case aside).
@@ -131,20 +169,34 @@ pub fn tx_number(channels: &[api::TxChannel], name: &str) -> Option<u16> {
 }
 
 /// Checks the connected subscription of `rx_device` (at `receiver`, its
-/// addresses) to `source` against the transmitter's flows: the TX
-/// channel's number, when it resolves, and the verdict. A device that takes
-/// its own channel with no flow to itself is not checked: Audinate routes
-/// that inside the device (dstack's own devices make a flow).
+/// addresses) to `source`, taken as `kind`, against the transmitter's
+/// flows: the TX channel's number, when it resolves, and the verdict. A
+/// device that takes its own channel with no flow to itself is not
+/// checked: Audinate routes that inside the device (dstack's own devices
+/// make a flow).
 pub fn check(
     rx_device: &str,
     receiver: &[Ipv4Addr],
     source: &api::Source,
+    kind: Kind,
     tx: Option<Tx>,
 ) -> (Option<u16>, Verdict) {
     let Some(tx) = tx else {
         return (None, Verdict::Unknown("the transmitter is not listed"));
     };
     let number = tx_number(tx.channels, &source.channel);
+    if kind == Kind::SelfRouted {
+        return (
+            number,
+            Verdict::Unknown("its own channel, routed inside the device"),
+        );
+    }
+    if tx.read_failed {
+        return (
+            number,
+            Verdict::Unknown("the transmitter's last read failed"),
+        );
+    }
     let Some(flows) = tx.flows else {
         return (
             number,
@@ -160,21 +212,29 @@ pub fn check(
     let Some(n) = number else {
         return (None, Verdict::Unknown("the TX channel's name is not found"));
     };
-    let to_rx: Vec<&TxFlow> = flows
-        .flows
-        .iter()
-        .filter(|f| !f.multicast() && f.destinations.iter().any(|d| receiver.contains(d.ip())))
-        .collect();
+    // A unicast subscription counts only the flows to the receiver, a
+    // multicast one only the multicast flows (a channel multicast to others
+    // does not fill an empty slot of the unicast flow to this receiver).
+    let to_rx: Vec<&TxFlow> = if kind == Kind::Multicast {
+        Vec::new()
+    } else {
+        flows
+            .flows
+            .iter()
+            .filter(|f| !f.multicast() && f.destinations.iter().any(|d| receiver.contains(d.ip())))
+            .collect()
+    };
+    let multicast = || {
+        flows
+            .flows
+            .iter()
+            .find(|f| f.multicast() && f.channels.contains(&n))
+    };
     let carrier = to_rx
         .iter()
         .copied()
         .find(|f| f.channels.contains(&n))
-        .or_else(|| {
-            flows
-                .flows
-                .iter()
-                .find(|f| f.multicast() && f.channels.contains(&n))
-        });
+        .or_else(|| (kind != Kind::Unicast).then(multicast).flatten());
     let verdict = if let Some(f) = carrier {
         Verdict::Carried(slots_text(f))
     } else if to_rx.is_empty() {
@@ -212,7 +272,16 @@ impl Checked {
             flow: self.verdict.flow(),
             state: self.verdict.state().to_owned(),
             flagged,
+            note: match self.verdict {
+                Verdict::Unknown(why) => Some(why.to_owned()),
+                _ => None,
+            },
         }
+    }
+
+    fn same_source(&self, other: &api::Source) -> bool {
+        self.source.device.eq_ignore_ascii_case(&other.device)
+            && self.source.channel.eq_ignore_ascii_case(&other.channel)
     }
 }
 
@@ -224,6 +293,17 @@ struct Flag {
     rx_device: String,
     /// Its last checked state, shown while it stays flagged.
     shown: api::Carriage,
+}
+
+/// A subscription first read as not carried, not yet confirmed.
+#[derive(Debug, Clone)]
+struct Seen {
+    /// The good-read counts of its receiver and transmitter then.
+    rx_reads: u64,
+    tx_reads: u64,
+    /// When (unix seconds): rechecked fast for [`WATCH`] at most.
+    at: u64,
+    source: api::Source,
 }
 
 /// What one round of checks did.
@@ -242,10 +322,8 @@ pub struct Update {
 /// The confirm-before-alarm state across rounds.
 #[derive(Debug, Default)]
 pub struct Tracker {
-    /// A subscription first read as not carried: the read counts of its
-    /// receiver and transmitter then. It is flagged once both were read
-    /// again and it still reads so.
-    seen: BTreeMap<Key, (u64, u64)>,
+    /// Flagged once both its devices were read again and it still reads so.
+    seen: BTreeMap<Key, Seen>,
     flagged: BTreeMap<Key, Flag>,
 }
 
@@ -263,6 +341,25 @@ impl Tracker {
         for c in checked {
             let key = (c.rx_device.to_ascii_lowercase(), c.rx_channel);
             present.insert(key.clone());
+            // Patched to another source since: what was seen or flagged
+            // was of the old subscription.
+            if self
+                .seen
+                .get(&key)
+                .is_some_and(|s| !c.same_source(&s.source))
+            {
+                self.seen.remove(&key);
+            }
+            if let Some(f) = self.flagged.get(&key)
+                && !c.same_source(&f.shown.source)
+            {
+                let f = self.flagged.remove(&key).expect("present");
+                out.entries.push(gone(
+                    &f,
+                    "no longer checked: subscribed to another source now",
+                    unix,
+                ));
+            }
             let shown = out.shown.entry(key.0.clone()).or_default();
             if c.verdict.bad() {
                 if let Some(f) = self.flagged.get_mut(&key) {
@@ -270,9 +367,10 @@ impl Tracker {
                     shown.push(f.shown.clone());
                     continue;
                 }
-                let now = (reads(&c.rx_device), reads(&c.source.device));
+                let rx_reads = reads(&c.rx_device);
+                let tx_reads = reads(&c.source.device);
                 match self.seen.get(&key) {
-                    Some(&(rx, tx)) if now.0 > rx && now.1 > tx => {
+                    Some(s) if rx_reads > s.rx_reads && tx_reads > s.tx_reads => {
                         self.seen.remove(&key);
                         let view = c.view(true);
                         out.entries.push(entry(c, &view, false, view.text(), unix));
@@ -285,13 +383,26 @@ impl Tracker {
                             },
                         );
                     }
-                    Some(_) => {
-                        out.recheck.insert(c.rx_device.clone());
-                        out.recheck.insert(c.source.device.clone());
+                    Some(s) => {
+                        // A device that does not read again (its reads
+                        // fail) is rechecked fast only for WATCH; then at
+                        // its regular reads.
+                        if unix.saturating_sub(s.at) < WATCH.as_secs() {
+                            out.recheck.insert(c.rx_device.clone());
+                            out.recheck.insert(c.source.device.clone());
+                        }
                         shown.push(c.view(false));
                     }
                     None => {
-                        self.seen.insert(key, now);
+                        self.seen.insert(
+                            key,
+                            Seen {
+                                rx_reads,
+                                tx_reads,
+                                at: unix,
+                                source: c.source.clone(),
+                            },
+                        );
                         out.recheck.insert(c.rx_device.clone());
                         out.recheck.insert(c.source.device.clone());
                         shown.push(c.view(false));
@@ -304,8 +415,9 @@ impl Tracker {
                 Verdict::Unknown(_) => {
                     // A flow read that failed once says nothing new: a
                     // flagged subscription stays flagged as last read.
-                    if let Some(f) = self.flagged.get(&key) {
-                        shown.push(f.shown.clone());
+                    match self.flagged.get(&key) {
+                        Some(f) => shown.push(f.shown.clone()),
+                        None => shown.push(c.view(false)),
                     }
                 }
                 _ => {
@@ -319,33 +431,36 @@ impl Tracker {
             }
         }
         self.seen.retain(|k, _| present.contains(k));
-        let gone: Vec<Key> = self
+        let left: Vec<Key> = self
             .flagged
             .keys()
             .filter(|k| !present.contains(*k))
             .cloned()
             .collect();
-        for k in gone {
+        for k in left {
             let f = self.flagged.remove(&k).expect("listed above");
-            let c = Checked {
-                rx_device: f.rx_device.clone(),
-                rx_channel: f.shown.rx_channel,
-                rx_label: f.shown.rx_label.clone(),
-                source: f.shown.source.clone(),
-                tx_channel: f.shown.tx_channel,
-                verdict: Verdict::Unknown(""),
-            };
-            out.entries.push(entry(
-                &c,
-                &f.shown,
-                true,
-                "no longer checked: the subscription is not connected".to_owned(),
+            out.entries.push(gone(
+                &f,
+                "no longer checked: the subscription is not connected, or its receiver is gone",
                 unix,
             ));
         }
         out.shown.retain(|_, v| !v.is_empty());
         out
     }
+}
+
+/// The entry of a flagged subscription that is no longer checked.
+fn gone(f: &Flag, message: &str, unix: u64) -> api::ChangeEntry {
+    let c = Checked {
+        rx_device: f.rx_device.clone(),
+        rx_channel: f.shown.rx_channel,
+        rx_label: f.shown.rx_label.clone(),
+        source: f.shown.source.clone(),
+        tx_channel: f.shown.tx_channel,
+        verdict: Verdict::Unknown(""),
+    };
+    entry(&c, &f.shown, true, message.to_owned(), unix)
 }
 
 /// The log entry of a subscription flagged (`ok` false) or no longer
