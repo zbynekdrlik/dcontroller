@@ -189,6 +189,7 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
         .filter(|r| r.source.is_some())
         .collect();
     let not_rx = subs.iter().filter(|r| !r.receiving()).count();
+    let uncarried = crate::carriage::flagged(d).len();
     let crow = clock::rows(d);
     let (cline, cwarn) = clock::summary(&crow);
     // The dsync clocks join the Dante ones in the one clock tile (#124): a
@@ -240,12 +241,19 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
             "tile-subs",
             "Subscriptions",
             format!("{}", subs.len()),
-            if not_rx > 0 {
-                format!("{not_rx} not receiving")
-            } else {
-                "all receiving".to_owned()
+            match (not_rx, uncarried) {
+                (0, 0) => "all receiving".to_owned(),
+                (n, 0) => format!("{n} not receiving"),
+                (0, u) => format!("{u} not carried by any live flow"),
+                (n, u) => format!("{n} not receiving · {u} not carried by any live flow"),
             },
-            if not_rx > 0 { "warn" } else { "ok" },
+            if uncarried > 0 {
+                "bad"
+            } else if not_rx > 0 {
+                "warn"
+            } else {
+                "ok"
+            },
             "#routing".to_owned(),
         )
         .into_any(),

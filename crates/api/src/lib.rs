@@ -80,6 +80,55 @@ pub struct Device {
     pub read_at: Option<u64>,
     /// The last read's error, when it failed (the previous read stays).
     pub error: Option<String>,
+    /// Its connected subscriptions checked against the transmitters' TX
+    /// flows (#163): whether a live flow to it carries each one.
+    #[serde(default)]
+    pub carriage: Vec<Carriage>,
+}
+
+/// One connected subscription checked against its transmitter's TX flows
+/// (#163): a receiver can say `Subscribed` while the flow to it carries
+/// the channel in no slot (an empty slot after a transmitter restart).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Carriage {
+    /// The RX channel (from 1) and its label.
+    pub rx_channel: u16,
+    pub rx_label: String,
+    /// The subscribed TX channel and device.
+    pub source: Source,
+    /// The TX channel's number on its device, when its name resolves.
+    pub tx_channel: Option<u16>,
+    /// The flow that carries it, or the flow to the receiver that does
+    /// not (`slot 2 unicast -,3,12,14 -> 10.0.0.5:4321`, `-` an empty
+    /// slot); `None` when no flow goes to the receiver.
+    pub flow: Option<String>,
+    /// `carried`, `empty-slot` (the flow to the receiver has an empty slot
+    /// and no slot carries it), `missing` (no slot carries it) or
+    /// `no-flow` (no flow goes to the receiver).
+    pub state: String,
+    /// Still not carried after the receiver and the transmitter were both
+    /// read again: the alarm.
+    pub flagged: bool,
+}
+
+impl Carriage {
+    /// The alarm's words: receiver channel, TX channel and flow.
+    pub fn text(&self) -> String {
+        let tx = match self.tx_channel {
+            Some(n) => format!(
+                "TX {n} \"{}\" @ {}",
+                self.source.channel, self.source.device
+            ),
+            None => format!("\"{}\" @ {}", self.source.channel, self.source.device),
+        };
+        let why = match (self.state.as_str(), &self.flow) {
+            ("empty-slot", Some(f)) => format!("an empty slot in {f}"),
+            (_, Some(f)) => format!("in no slot of {f}"),
+            _ => "no flow to the receiver".to_owned(),
+        };
+        format!("{} ← {tx}: not carried, {why}", self.rx_label)
+    }
 }
 
 /// A device's settings (ARC 0x1100), each `None` when the device does not
@@ -1169,11 +1218,29 @@ mod tests {
                 network_error: None,
                 read_at: Some(1),
                 error: None,
+                carriage: vec![Carriage {
+                    rx_channel: 1,
+                    rx_label: "In 1".into(),
+                    source: Source {
+                        channel: "Vox".into(),
+                        device: "desk".into(),
+                    },
+                    tx_channel: Some(1),
+                    flow: Some("slot 1 unicast 1 -> 10.0.0.5:4321".into()),
+                    state: "carried".into(),
+                    flagged: false,
+                }],
             }],
         };
         let text = serde_json::to_string(&d).unwrap();
         assert_eq!(serde_json::from_str::<Devices>(&text).unwrap(), d);
         assert!(d.devices[0].channels.as_ref().unwrap().rx[0].receiving());
+    }
+
+    #[test]
+    fn a_device_from_before_the_flow_check_reads_with_no_checks() {
+        let d: Device = serde_json::from_str(r#"{"name":"amp","address":"10.0.0.5:4440","manufacturer":null,"model":null,"channels":null,"settings":null,"info":null,"clock":null,"clock_error":null,"network":null,"network_error":null,"read_at":null,"error":null}"#).unwrap();
+        assert!(d.carriage.is_empty());
     }
 
     #[test]

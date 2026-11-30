@@ -15,6 +15,7 @@ use dcontroller_api::{
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+mod carriage;
 mod changes;
 mod clock;
 mod devlist;
@@ -486,6 +487,12 @@ fn App() -> impl IntoView {
             })}
             {move || md.0.with(|m| m.as_ref().and_then(mdns::floor_alarm)).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="floor-alarm">{line}</p>
+            })}
+            {move || devices.with(|d| match d {
+                Some(Ok(d)) => carriage::alarm(d),
+                _ => None,
+            }).map(|line| view! {
+                <p class="alarm" role="alert" data-testid="carriage-alarm">{line}</p>
             })}
             {move || match page.get() {
                 (_, 0) => view! { <p class="status" data-testid="status">"Loading…"</p> }.into_any(),
@@ -1747,11 +1754,12 @@ fn change_row(e: &ChangeEntry) -> AnyView {
     } else {
         ""
     };
-    let who = if e.user == "outside dcontroller" || e.user == "device status" {
-        view! { <span class="chip info">{e.user.clone()}</span> }.into_any()
-    } else {
-        e.user.clone().into_any()
-    };
+    let who =
+        if e.user == "outside dcontroller" || e.user == "device status" || e.user == "flow check" {
+            view! { <span class="chip info">{e.user.clone()}</span> }.into_any()
+        } else {
+            e.user.clone().into_any()
+        };
     view! {
         <tr data-testid="change-row" data-kind=e.kind.clone() class=class>
             <td>{when}</td>
@@ -2937,7 +2945,10 @@ fn DeviceBody(dev: Device) -> impl IntoView {
             <h3>"Receive"</h3>
             <table class="rx" data-testid="rx-table">
                 <thead><tr><th>"#"</th><th>"Channel"</th><th>"Source"</th><th>"Status"</th></tr></thead>
-                <tbody>{c.rx.into_iter().map(|r| view! { <RxRow r=r/> }).collect_view()}</tbody>
+                <tbody>{c.rx.into_iter().map(|r| {
+                    let check = carriage::of(&dev.carriage, &r).cloned();
+                    view! { <RxRow r=r check=check/> }
+                }).collect_view()}</tbody>
             </table>
             <h3>"Transmit"</h3>
             <ol class="tx" data-testid="tx-list">
@@ -2951,9 +2962,12 @@ fn DeviceBody(dev: Device) -> impl IntoView {
 }
 
 #[component]
-fn RxRow(r: RxChannel) -> impl IntoView {
+fn RxRow(r: RxChannel, check: Option<dcontroller_api::Carriage>) -> impl IntoView {
+    let flow = check.as_ref().and_then(carriage::row_text);
+    let flagged = flow.as_ref().is_some_and(|(_, bad)| *bad);
     let class = match (&r.source, r.state.as_deref()) {
         (None, _) => "status none",
+        (Some(_), _) if flagged => "status err",
         (Some(_), Some("connected")) => "status ok",
         (Some(_), Some("error")) => "status err",
         (Some(_), _) => "status warn",
@@ -2967,7 +2981,13 @@ fn RxRow(r: RxChannel) -> impl IntoView {
             <td>{r.channel}</td>
             <td>{r.label.clone()}</td>
             <td data-testid="rx-source">{source}</td>
-            <td><span class=class data-testid="rx-status">{r.status.clone().unwrap_or_default()}</span></td>
+            <td>
+                <span class=class data-testid="rx-status">{r.status.clone().unwrap_or_default()}</span>
+                {flow.map(|(text, bad)| view! {
+                    <span class=if bad { "carriage bad" } else { "carriage" } data-testid="rx-carriage"
+                        data-state=check.as_ref().map(|c| c.state.clone()).unwrap_or_default()>{text}</span>
+                })}
+            </td>
         </tr>
     }
 }

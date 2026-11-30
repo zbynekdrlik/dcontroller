@@ -229,6 +229,9 @@ pub struct Edge {
     /// How bad, for the worst-first order: lost in the hour, then the
     /// peak's share of the latency (per mille).
     pub weight: (u64, u32),
+    /// Its subscribed channels no live flow carries (#163): the line is
+    /// red whatever its figures say.
+    pub uncarried: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -475,6 +478,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             state,
             label: label.clone(),
             lost: (lost > 0).then(|| format!("{lost} lost")),
+            uncarried: 0,
             title: format!(
                 "{} → {} · {} {} · latency {label} · frames lost {lost}, duplicated {dup}, skipped {skip} in the last {}",
                 video_from(c),
@@ -704,6 +708,21 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                     g.nodes[from].name, dev.name
                 ),
             };
+            // Subscribed channels no live flow carries (#163), only while
+            // the receiver is listed: red, named on the line and in the hover.
+            let bad = if off {
+                Vec::new()
+            } else {
+                crate::carriage::on_link(&dev.carriage, &source)
+            };
+            let mut title = title;
+            for c in &bad {
+                title.push_str(&format!(" · {}", c.text()));
+            }
+            let lost = sum
+                .map(|s| span.late(s))
+                .filter(|&n| n > 0)
+                .map(|n| format!("{} late", num(n)));
             g.edges.push(Edge {
                 sel: Sel::Link {
                     from: g.nodes[from].name.clone(),
@@ -711,14 +730,20 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 },
                 from,
                 to,
-                state: sum.map_or(State::Unknown, |s| link_state(s, span)),
+                state: if bad.is_empty() {
+                    sum.map_or(State::Unknown, |s| link_state(s, span))
+                } else {
+                    State::Bad
+                },
                 label,
-                lost: sum
-                    .map(|s| span.late(s))
-                    .filter(|&n| n > 0)
-                    .map(|n| format!("{} late", num(n))),
+                lost: if bad.is_empty() {
+                    lost
+                } else {
+                    Some(format!("{} not carried", bad.len()))
+                },
                 title,
                 weight: sum.map_or((0, 0), |s| (s.late_1h, per_mille(s))),
+                uncarried: bad.len(),
             });
         }
     }
@@ -794,6 +819,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                     num(under)
                 ),
                 weight: (under, 0),
+                uncarried: 0,
             });
         }
     }
@@ -832,6 +858,8 @@ pub struct Health {
     /// Video connections that lost frames in the window (#124), worst
     /// first: `source → sink` and the frames.
     pub lost_video: Vec<(String, u64)>,
+    /// Those with channels no live flow carries (#163): name and count.
+    pub uncarried: Vec<(String, usize)>,
     /// Those with a peak close to their latency.
     pub warn: usize,
     /// Bridges, and their underruns in the last hour.
@@ -853,6 +881,14 @@ pub fn health(g: &Graph) -> Health {
         match &e.sel {
             Sel::Link { from, to } => {
                 h.links += 1;
+                if e.uncarried > 0 {
+                    h.uncarried.push((format!("{from} → {to}"), e.uncarried));
+                    h.measured += 1;
+                    if e.weight.0 > 0 {
+                        h.lost.push((format!("{from} → {to}"), e.weight.0));
+                    }
+                    continue;
+                }
                 match e.state {
                     State::Unknown => continue,
                     State::Bad => h.lost.push((format!("{from} → {to}"), e.weight.0)),
@@ -1946,6 +1982,48 @@ mod tests {
             }),
             ..Device::default()
         }
+    }
+
+    #[test]
+    fn a_link_with_a_channel_no_live_flow_carries_is_red_and_named() {
+        // #163: the receiver says connected, the flow to it has the slot empty.
+        let mut d = net();
+        let amp = d.devices.iter_mut().find(|x| x.name == "amp").unwrap();
+        amp.carriage = vec![dcontroller_api::Carriage {
+            rx_channel: 2,
+            rx_label: "02".into(),
+            source: Source {
+                channel: "01".into(),
+                device: "desk".into(),
+            },
+            tx_channel: Some(1),
+            flow: Some("slot 1 unicast -,2 -> 10.0.0.5:4321".into()),
+            state: "empty-slot".into(),
+            flagged: true,
+        }];
+        let g = build(&d, None, Span::H1);
+        let e = edge(&g, "desk", "amp");
+        assert_eq!(e.state, State::Bad);
+        assert_eq!(e.lost.as_deref(), Some("1 not carried"));
+        assert!(
+            e.title.contains(
+                "02 ← TX 1 \"01\" @ desk: not carried, an empty slot in slot 1 unicast -,2"
+            ),
+            "{}",
+            e.title
+        );
+        assert_eq!(e.uncarried, 1);
+        // Another link of the same receiver stays as it was.
+        assert_eq!(edge(&g, "player", "desk").uncarried, 0);
+        let h = health(&g);
+        assert_eq!(h.uncarried, [("desk → amp".to_owned(), 1)]);
+        assert!(h.lost.is_empty());
+        assert_eq!(h.clean, 0);
+        // Not yet confirmed: nothing.
+        let amp = d.devices.iter_mut().find(|x| x.name == "amp").unwrap();
+        amp.carriage[0].flagged = false;
+        let g = build(&d, None, Span::H1);
+        assert_eq!(edge(&g, "desk", "amp").state, State::Unknown);
     }
 
     fn net() -> Devices {
