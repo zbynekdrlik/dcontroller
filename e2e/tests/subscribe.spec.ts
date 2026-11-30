@@ -97,7 +97,10 @@ test.describe("subscription changes", () => {
     await openMatrix(page);
     const box = page.getByTestId("sub-problems");
     const problem = page.locator(`[data-testid="sub-problem"][data-rx="Stage R @ ${DEVICE}"]`);
-    await expect(box).toHaveCount(0);
+    // A spec before this one (status.spec ends Stage L's flow) can leave
+    // Stage L briefly not resolved; since the flow check (#163) a device is
+    // read every 3 s after such a change, so the page shows that moment.
+    await expect(box).toHaveCount(0, { timeout: 30_000 });
     const ask = (source: { channel: string; device: string } | null) =>
       page.evaluate(
         (body) =>
