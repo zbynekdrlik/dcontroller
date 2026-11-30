@@ -21,13 +21,7 @@ pub struct SceneRow {
     /// The channel's label when the scene was saved (for reading only).
     pub rx_label: String,
     pub source: Option<Source>,
-    /// "Managed elsewhere" and why (`switched by camera-box's config`): the
-    /// row is shown and compared with the live state, never applied.
-    pub elsewhere: Option<String>,
 }
-
-/// The longest "managed elsewhere" note kept.
-pub const ELSEWHERE_MAX: usize = 120;
 
 /// A device's ARC address when the scene was saved: a different one now
 /// may be another device under the same name.
@@ -81,6 +75,9 @@ pub struct SceneName {
 pub struct SceneApply {
     pub name: String,
     pub at: String,
+    /// How many changes the confirmed preview showed: a live state that
+    /// now gives another count is refused (preview again).
+    pub changes: usize,
 }
 
 /// One row of a preview: the channel now and in the scene.
@@ -93,14 +90,8 @@ pub struct PreviewRow {
     /// As the device reports it now; `None` also when it is not read.
     pub now: Option<Source>,
     pub scene: Option<Source>,
-    /// A switch sends this row (it differs from the scene and is not
-    /// managed elsewhere).
+    /// A switch sends this row (the live state differs from the scene).
     pub change: bool,
-    /// The live state differs from the scene (also for a row managed
-    /// elsewhere, which a switch does not send).
-    pub differs: bool,
-    /// The row's "managed elsewhere" note, when it has one.
-    pub elsewhere: Option<String>,
     /// What may go wrong with this row.
     pub warnings: Vec<String>,
 }
@@ -128,10 +119,8 @@ pub struct ApplyRow {
     pub rx_label: String,
     /// What the scene asked for.
     pub asked: Option<Source>,
-    /// `changed` (sent), `kept` (already as the scene), `failed`, or
-    /// `elsewhere` (managed elsewhere: compared, never sent).
+    /// `changed` (sent), `kept` (already as the scene) or `failed`.
     pub action: String,
-    pub elsewhere: Option<String>,
     /// The subscription read back after the switch.
     pub after: Option<Source>,
     /// The subscription's state read back (`connected`, `pending`,
@@ -152,11 +141,9 @@ pub struct ApplyTotals {
     pub changed: usize,
     pub kept: usize,
     pub failed: usize,
-    /// Rows managed elsewhere (not sent, not in `ok` / `not_ok`).
-    pub elsewhere: usize,
-    /// Rows this switch owns read back as the scene asks.
+    /// Rows read back as the scene asks.
     pub ok: usize,
-    /// Rows this switch owns not as the scene asks after it.
+    /// Rows not as the scene asks after the switch.
     pub not_ok: usize,
 }
 
@@ -169,4 +156,34 @@ pub struct SceneResult {
     pub before: String,
     pub rows: Vec<ApplyRow>,
     pub totals: ApplyTotals,
+}
+
+/// The answer of a scene draft, save or switch: the result, or why it was
+/// refused before anything was stored or sent (a name in use, a state that
+/// moved since it was shown). A refusal is an answer, not an HTTP error:
+/// the page shows it and the browser logs nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneReply<T> {
+    pub ok: bool,
+    pub message: String,
+    pub value: Option<T>,
+}
+
+/// `GET /api/scenes/last`: the last scene switched to (`null` before the
+/// first switch), and every row where the live state now differs from it
+/// (an app restart can bring back an old subscription from its config).
+/// The page offers to switch again; nothing is ever re-applied by itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastSwitch {
+    pub name: String,
+    /// Unix seconds.
+    pub at: u64,
+    pub user: String,
+    /// The scene was deleted since: nothing to compare.
+    pub gone: bool,
+    /// The rows that differ now, as a preview shows them.
+    pub differs: Vec<PreviewRow>,
+    /// The preview's warnings (receivers missing, offline, not answering).
+    pub warnings: Vec<String>,
 }

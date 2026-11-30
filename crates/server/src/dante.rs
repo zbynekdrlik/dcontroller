@@ -836,6 +836,35 @@ pub fn read_channels(c: &mut impl Call) -> Result<api::Channels, ReadError> {
     })
 }
 
+/// Reads the RX channels of the listed device `name` over ARC now, as the
+/// API shows them, without touching the shown state (the periodic read
+/// compares against that to log changes made outside dcontroller). A
+/// change (`change.rs`) reads before and after on the one socket of its
+/// write instead.
+pub fn read_rx_now(dante: &Shared, name: &str) -> Result<Vec<api::RxChannel>, String> {
+    let target = State::target(&dante.read().unwrap_or_else(|e| e.into_inner()), name);
+    let Some((ip, device)) = target else {
+        return Err(format!("{name} is not listed"));
+    };
+    let seq = AtomicU16::new(1);
+    let requests = Requests::default();
+    let stop = AtomicBool::new(false);
+    let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
+        .map_err(|e| format!("socket: {e}"))?;
+    let rx = control::rx_channels(&mut udp).map_err(|e| format!("read: {e}"))?;
+    Ok(rx_view(&rx))
+}
+
+/// Makes the listed devices `names` due for their next periodic read.
+pub fn mark_all_due(dante: &Shared, names: &[String]) {
+    let mut st = dante.write().unwrap_or_else(|e| e.into_inner());
+    for n in names {
+        if let Some((_, d)) = st.target(n) {
+            st.mark_due(&d);
+        }
+    }
+}
+
 /// The RX channels as the API shows them.
 pub fn rx_view(rx: &[control::RxChannel]) -> Vec<api::RxChannel> {
     rx.iter()

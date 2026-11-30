@@ -50,11 +50,15 @@ test.describe("scenes", () => {
       const draftR = page.locator(`[data-testid="draft-row"][data-rx="${DEVICE}/Stage R"]`);
       await expect(draftR).toContainText(`Mix R @ ${DEVICE}`);
       await expect(page.locator('[data-testid="draft-row"]')).toHaveCount(4);
-      // One row is switched by someone else: kept in the scene, never sent.
-      await page
-        .locator(`[data-testid="draft-row"][data-rx="${DEVICE}/Spare 4"]`)
-        .getByTestId("draft-elsewhere")
-        .fill("switched by its app's config");
+      // A state that moves between the rows shown and the confirm is not saved.
+      await subscribe(page, null);
+      await page.getByTestId("scene-save").click();
+      await confirm(page, /^Save scene /);
+      await expect(page.getByTestId("scene-line")).toHaveText(/^Not saved: the receivers report another state/);
+      expect(await page.evaluate(() => fetch("/api/scenes").then((r) => r.json()))).toEqual(before);
+      await subscribe(page, { channel: "Mix R", device: DEVICE });
+      await page.getByTestId("scene-draft").click();
+      await expect(draftR).toContainText(`Mix R @ ${DEVICE}`);
       await page.getByTestId("scene-save").click();
       // Cancel stores nothing.
       await page.getByTestId("scene-cancel").click();
@@ -74,9 +78,6 @@ test.describe("scenes", () => {
       await expect(pr).toContainText(`nothing`);
       await expect(pr).toContainText(`→ Mix R @ ${DEVICE}`);
       await expect(page.locator('[data-testid="preview-row"][data-change="false"]')).toHaveCount(3);
-      const far = page.locator(`[data-testid="preview-row"][data-rx="${DEVICE}/Spare 4"]`);
-      await expect(far).toHaveAttribute("data-elsewhere", "true");
-      await expect(far).toContainText("managed elsewhere (switched by its app's config), not switched");
       await expect(page.getByTestId("scene-warning")).toHaveCount(0);
       await expect(page.getByTestId("scene-note")).toContainText("changes only the devices' live state");
 
@@ -85,31 +86,53 @@ test.describe("scenes", () => {
       await confirm(page, new RegExp(`^Switch to scene “${SCENE}”\\? 1 subscription\\(s\\) change`));
       const result = page.getByTestId("scene-result");
       await expect(page.getByTestId("scene-totals")).toHaveText(
-        "4 rows: 1 changed, 2 kept, 0 failed, 1 managed elsewhere · read back: 3 as the scene, 0 not",
+        "4 rows: 1 changed, 3 kept, 0 failed · read back: 4 as the scene, 0 not",
       );
-      await expect(
-        result.locator(`[data-testid="result-row"][data-rx="${DEVICE}/Spare 4"]`).getByTestId("result-action"),
-      ).toHaveText("managed elsewhere (switched by its app's config)");
       const rr = result.locator(`[data-testid="result-row"][data-rx="${DEVICE}/Stage R"]`);
       await expect(rr).toHaveAttribute("data-ok", "true");
       await expect(rr.getByTestId("result-action")).toHaveText("changed");
       await expect(rr.getByTestId("result-state")).toContainText("connected");
-      // The channel's level comes from the meters: a value, or "no signal".
-      await expect(rr.getByTestId("result-level")).toHaveText(/dB|no signal|muted|CLIP/, { timeout: 20_000 });
+      // The channel's level comes from the meters: a level, or "no signal" when silent.
+      await expect(rr.getByTestId("result-level").locator('[data-testid="level-on"], [data-testid="level-silent"]')).toBeVisible({
+        timeout: 20_000,
+      });
       expect((await stageR(page)).source).toEqual({ channel: "Mix R", device: DEVICE });
 
-      // The way back: its preview shows the change back, and switching restores it.
+      // The last switch is shown, every row as the scene.
+      await expect(page.getByTestId("last-panel")).toContainText(`Last switch: ${SCENE}`);
+      await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
+      // A subscription changes outside the scene (as an app restart would bring an old one back):
+      // the check shows that row, and nothing is switched by itself.
+      await subscribe(page, { channel: "Talkback", device: DEVICE });
+      await page.getByTestId("last-check").click();
+      await expect(page.getByTestId("last-state")).toHaveText("1 row(s) differ from the scene now");
+      const lr = page.locator(`[data-testid="last-row"][data-rx="${DEVICE}/Stage R"]`);
+      await expect(lr).toContainText(`Talkback @ ${DEVICE}`);
+      await expect(lr).toContainText(`Mix R @ ${DEVICE}`);
+      expect((await stageR(page)).source).toEqual({ channel: "Talkback", device: DEVICE });
+      // Switch again: the same confirmation and read-back.
+      await page.getByTestId("last-switch-again").click();
+      await confirm(page, new RegExp(`^Switch to scene “${SCENE}”\\? 1 subscription\\(s\\) change`));
+      await expect(page.getByTestId("scene-totals")).toHaveText(
+        "4 rows: 1 changed, 3 kept, 0 failed · read back: 4 as the scene, 0 not",
+      );
+      await expect(rr.getByTestId("result-state")).toContainText("connected");
+      await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
+      expect((await stageR(page)).source).toEqual({ channel: "Mix R", device: DEVICE });
+
+      // The way back of that switch: its preview shows the change back (to the state
+      // before it), and switching restores it.
       const way = page.getByTestId("scene-way-back");
       await expect(way).toHaveText(new RegExp(`^Way back: before ${SCENE} `));
       const back = ((await way.textContent()) ?? "").replace(/^Way back: /, "");
       await way.click();
       await expect(page.getByTestId("scene-preview-panel")).toContainText(`Preview: ${back}`);
-      await expect(pr).toContainText(`→ nothing`);
+      await expect(pr).toContainText(`→ Talkback @ ${DEVICE}`);
       await page.getByTestId("scene-switch").click();
       await confirm(page, /^Switch to scene “before /);
       await expect(page.getByTestId("scene-totals")).toContainText("1 changed");
-      await expect(page.getByTestId("scene-totals")).toContainText("0 failed, 1 managed elsewhere");
-      await expect.poll(async () => (await stageR(page)).source).toBeNull();
+      await expect(page.getByTestId("scene-totals")).toContainText("0 failed");
+      await expect.poll(async () => (await stageR(page)).source).toEqual({ channel: "Talkback", device: DEVICE });
 
       // The changes log names the scene actions with the user.
       const log = await page.evaluate(() => fetch("/api/changes").then((r) => r.json()));
@@ -123,13 +146,13 @@ test.describe("scenes", () => {
         await confirm(page, new RegExp(`^Delete scene “`));
         await expect(page.locator(`[data-testid="scene-row"][data-name="${name}"]`)).toHaveCount(0);
       }
-      // The "before" scene of the way back stays until deleted.
-      const left = await page.evaluate(() => fetch("/api/scenes").then((r) => r.json()));
+      expect(console_msgs).toEqual([]);
+    } finally {
+      // Leave no scene behind (the way back of the way back too), and Stage R unsubscribed.
+      const left = await page.request.get("/api/scenes").then((r) => r.json());
       for (const s of left) {
         await page.request.post("/api/scenes/delete", { data: { name: s.name } });
       }
-      expect(console_msgs).toEqual([]);
-    } finally {
       await subscribe(page, null);
     }
   });

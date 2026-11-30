@@ -1,0 +1,112 @@
+//! The scenes' table in the history DB (schema step 12): one row per
+//! scene, its rows and addresses as JSON.
+
+use dcontroller_api as api;
+use rusqlite::{OptionalExtension, params};
+use tracing::warn;
+
+use super::SceneError;
+use crate::history::Store;
+
+impl Store {
+    /// Every saved scene, the newest first.
+    pub fn scenes(&self) -> Result<Vec<api::Scene>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare("SELECT name, body FROM scene ORDER BY saved_at DESC, name")
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (name, body) = row.map_err(|e| e.to_string())?;
+            match serde_json::from_str::<api::Scene>(&body) {
+                Ok(s) => out.push(s),
+                Err(e) => {
+                    warn!(scene = %name, error = %e, "scenes: a stored scene does not parse, skipped")
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The scene named `name` (case aside).
+    pub fn scene(&self, name: &str) -> Result<Option<api::Scene>, String> {
+        let body: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT body FROM scene WHERE name = ?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        body.map(|b| serde_json::from_str(&b).map_err(|e| format!("scene {name:?}: {e}")))
+            .transpose()
+    }
+
+    /// Stores a new scene; a name in use (case aside) is refused.
+    pub fn add_scene(&self, s: &api::Scene) -> Result<(), SceneError> {
+        let body = serde_json::to_string(s).map_err(|e| SceneError::Store(e.to_string()))?;
+        let n = self
+            .conn()
+            .execute(
+                "INSERT OR IGNORE INTO scene (name, saved_at, saved_by, body) VALUES (?1, ?2, ?3, ?4)",
+                params![s.name, i64::try_from(s.saved_at).unwrap_or(0), s.saved_by, body],
+            )
+            .map_err(|e| SceneError::Store(e.to_string()))?;
+        if n == 0 {
+            return Err(SceneError::Refused(format!(
+                "a scene named {:?} exists already",
+                s.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// Every stored scene's name, also of one whose body does not parse.
+    pub fn scene_names(&self) -> Result<Vec<String>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare("SELECT name FROM scene")
+            .map_err(|e| e.to_string())?;
+        q.query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Remembers the last scene switched to.
+    pub fn set_last_switch(&self, name: &str, at: i64, user: &str) -> Result<(), String> {
+        self.conn()
+            .execute(
+                "INSERT INTO scene_last (id, name, at, user) VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET name = excluded.name, at = excluded.at,
+                     user = excluded.user",
+                params![name, at, user],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The last scene switched to: its name, when and by whom.
+    pub fn last_switch(&self) -> Result<Option<(String, i64, String)>, String> {
+        self.conn()
+            .query_row(
+                "SELECT name, at, user FROM scene_last WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Deletes a scene. Whether it was there.
+    pub fn delete_scene(&self, name: &str) -> Result<bool, String> {
+        self.conn()
+            .execute("DELETE FROM scene WHERE name = ?1", params![name])
+            .map(|n| n > 0)
+            .map_err(|e| e.to_string())
+    }
+}

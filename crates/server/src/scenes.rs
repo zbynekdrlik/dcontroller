@@ -11,19 +11,18 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU16};
 use std::time::Duration;
 
 use dcontroller_api as api;
-use dstack::arc::client::{REPLY_TIMEOUT, Udp};
-use dstack::arc::control;
-use dstack::ctl::Requests;
-use rusqlite::{OptionalExtension, params};
 use tracing::{info, warn};
 
 use crate::change::{self, Changes};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
+
+mod store;
+#[cfg(test)]
+mod tests;
 
 /// How many times a switch reads its receivers back while a subscription
 /// it sent is still being set up, and how long it waits between reads. A
@@ -47,10 +46,13 @@ pub const NOTE: &str = "A switch changes only the devices' live state: an app th
 /// Why a scene request was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SceneError {
+    /// The request itself is not valid (a name, a list of receivers).
+    Bad(String),
     /// No scene of that name.
     NotFound(String),
-    /// Refused before anything was sent or stored (bad input, a name in
-    /// use, a state that moved since the draft).
+    /// Refused before anything was sent or stored (a name in use, a
+    /// receiver that does not answer, a state that moved since the draft
+    /// or the preview).
     Refused(String),
     /// The store failed.
     Store(String),
@@ -59,9 +61,10 @@ pub enum SceneError {
 impl std::fmt::Display for SceneError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SceneError::NotFound(m) | SceneError::Refused(m) | SceneError::Store(m) => {
-                f.write_str(m)
-            }
+            SceneError::Bad(m)
+            | SceneError::NotFound(m)
+            | SceneError::Refused(m)
+            | SceneError::Store(m) => f.write_str(m),
         }
     }
 }
@@ -83,24 +86,6 @@ pub fn valid_name(name: &str) -> Result<String, String> {
         return Err("a scene name cannot hold control characters".into());
     }
     Ok(n.to_owned())
-}
-
-/// A row's "managed elsewhere" note as typed: trimmed, blank = none,
-/// refused when too long or with control characters.
-pub fn valid_elsewhere(note: Option<&str>) -> Result<Option<String>, String> {
-    let Some(n) = note.map(str::trim).filter(|n| !n.is_empty()) else {
-        return Ok(None);
-    };
-    if n.chars().count() > api::ELSEWHERE_MAX {
-        return Err(format!(
-            "a \"managed elsewhere\" note has at most {} characters",
-            api::ELSEWHERE_MAX
-        ));
-    }
-    if n.chars().any(char::is_control) {
-        return Err("a \"managed elsewhere\" note cannot hold control characters".into());
-    }
-    Ok(Some(n.to_owned()))
 }
 
 /// The chosen receivers (blank and repeated names, case aside, dropped).
@@ -166,7 +151,6 @@ pub fn rows_of(
                 rx_channel: r.channel,
                 rx_label: r.label.clone(),
                 source: r.source.clone(),
-                elsewhere: None,
             });
         }
     }
@@ -297,21 +281,14 @@ pub fn preview(
                 w.push(line.clone());
                 push_once(&mut warnings, line);
             }
-            let differs = !(matches!(ch, Some(Some(_))) && change::same(&now, &r.source));
-            if differs && let Some(note) = &r.elsewhere {
-                w.push(format!(
-                    "managed elsewhere ({note}): differs from the scene, not sent"
-                ));
-            }
+            let change = !(matches!(ch, Some(Some(_))) && change::same(&now, &r.source));
             api::PreviewRow {
                 rx_device: r.rx_device.clone(),
                 rx_channel: r.rx_channel,
                 rx_label: r.rx_label.clone(),
                 now,
                 scene: r.source.clone(),
-                change: differs && r.elsewhere.is_none(),
-                differs,
-                elsewhere: r.elsewhere.clone(),
+                change,
                 warnings: w,
             }
         })
@@ -327,13 +304,25 @@ pub fn preview(
 
 /// The name of the scene a switch saves first: `before <scene> <at>`,
 /// with ` (2)`, ` (3)` … when that name is taken (case aside).
+/// It fits [`api::SCENE_NAME_MAX`] with room for the ` (n)`: the scene's
+/// part is cut, the time kept; control characters in `at` are dropped.
 pub fn before_name(scene: &str, at: &str, taken: &[String]) -> String {
-    let at: String = at.trim().chars().take(AT_MAX).collect();
-    let base = if at.is_empty() {
-        format!("before {scene} {}", unix_now())
+    let at: String = at
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(AT_MAX)
+        .collect();
+    let at = if at.is_empty() {
+        unix_now().to_string()
     } else {
-        format!("before {scene} {at}")
+        at
     };
+    let room = api::SCENE_NAME_MAX - 5 - "before ".len() - 1 - at.chars().count();
+    let part: String = scene.chars().take(room).collect();
+    let base = format!("before {} {at}", part.trim_end());
     let free = |n: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
     if free(&base) {
         return base;
@@ -358,7 +347,6 @@ pub fn outcome(
         rx_label: row.rx_label.clone(),
         asked: row.source.clone(),
         action: action.to_owned(),
-        elsewhere: row.elsewhere.clone(),
         message: message.to_owned(),
         ..api::ApplyRow::default()
     };
@@ -388,16 +376,14 @@ pub fn outcome(
 /// The totals of a switch's rows.
 pub fn totals(rows: &[api::ApplyRow]) -> api::ApplyTotals {
     let n = |a: &str| rows.iter().filter(|r| r.action == a).count();
-    let owned = rows.iter().filter(|r| r.action != "elsewhere");
-    let ok = owned.clone().filter(|r| r.ok).count();
+    let ok = rows.iter().filter(|r| r.ok).count();
     api::ApplyTotals {
         rows: rows.len(),
         changed: n("changed"),
         kept: n("kept"),
         failed: n("failed"),
-        elsewhere: n("elsewhere"),
         ok,
-        not_ok: owned.count() - ok,
+        not_ok: rows.len() - ok,
     }
 }
 
@@ -420,91 +406,115 @@ fn settling(
     })
 }
 
-/// Reads the RX channels of the listed device `name` over ARC and puts
-/// them in the shown state.
-fn read_rx(dante: &Shared, name: &str) -> Result<Vec<api::RxChannel>, String> {
-    let target = dante::State::target(&dante.read().unwrap_or_else(|e| e.into_inner()), name);
-    let Some((ip, device)) = target else {
-        return Err(format!("{name} is not listed"));
-    };
-    let seq = AtomicU16::new(1);
-    let requests = Requests::default();
-    let stop = AtomicBool::new(false);
-    let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
-        .map_err(|e| format!("socket: {e}"))?;
-    let rx = control::rx_channels(&mut udp).map_err(|e| format!("read: {e}"))?;
-    let shown = dante::rx_view(&rx);
-    dante
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .set_rx(&device, shown.clone());
-    Ok(shown)
+/// The rows of a preview where the live state differs from the scene.
+pub fn drift(p: &api::ScenePreview) -> Vec<api::PreviewRow> {
+    p.rows.iter().filter(|r| r.change).cloned().collect()
 }
 
-impl Store {
-    /// Every saved scene, the newest first.
-    pub fn scenes(&self) -> Result<Vec<api::Scene>, String> {
-        let db = self.conn();
-        let mut q = db
-            .prepare("SELECT name, body FROM scene ORDER BY saved_at DESC, name")
-            .map_err(|e| e.to_string())?;
-        let rows = q
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (name, body) = row.map_err(|e| e.to_string())?;
-            match serde_json::from_str::<api::Scene>(&body) {
-                Ok(s) => out.push(s),
-                Err(e) => {
-                    warn!(scene = %name, error = %e, "scenes: a stored scene does not parse, skipped")
+/// What a switch does with one row, decided from the live state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Already as the scene: not sent.
+    Keep,
+    /// Differs: sent through [`Changes::apply`].
+    Send,
+    /// Cannot be sent (its receiver did not answer the live read).
+    Fail(String),
+}
+
+/// The steps of a switch to `scene`: from its preview against the live
+/// state, and the receivers that did not answer the live read (`unread`).
+pub fn plan(scene: &api::Scene, p: &api::ScenePreview, unread: &[String]) -> Vec<Step> {
+    scene
+        .rows
+        .iter()
+        .zip(&p.rows)
+        .map(|(row, pr)| {
+            if unread
+                .iter()
+                .any(|u| u.eq_ignore_ascii_case(&row.rx_device))
+            {
+                Step::Fail(format!(
+                    "{} did not answer the read before the switch: not sent",
+                    row.rx_device
+                ))
+            } else if pr.change {
+                Step::Send
+            } else {
+                Step::Keep
+            }
+        })
+        .collect()
+}
+
+/// A switch saves the way back only when it sends something.
+pub fn needs_way_back(steps: &[Step]) -> bool {
+    steps.contains(&Step::Send)
+}
+
+/// Runs the steps in order: each [`Step::Send`] goes to `send` (the one
+/// subscription path), a failed one does not stop the rest. Gives each
+/// row's action and message.
+pub fn run_steps(
+    scene: &api::Scene,
+    steps: &[Step],
+    mut send: impl FnMut(&api::SubscriptionChange) -> api::ChangeResult,
+) -> Vec<(api::SceneRow, String, String)> {
+    scene
+        .rows
+        .iter()
+        .zip(steps)
+        .map(|(row, step)| {
+            let (action, message) = match step {
+                Step::Keep => ("kept".to_owned(), "already as the scene".to_owned()),
+                Step::Fail(m) => ("failed".to_owned(), m.clone()),
+                Step::Send => {
+                    let r = send(&api::SubscriptionChange {
+                        rx_device: row.rx_device.clone(),
+                        rx_channel: row.rx_channel,
+                        source: row.source.clone(),
+                    });
+                    let action = if r.ok { "changed" } else { "failed" };
+                    (action.to_owned(), r.message)
+                }
+            };
+            info!(rx_device = %row.rx_device, rx_channel = row.rx_channel, asked = ?row.source,
+                %action, %message, "scene: row step");
+            (row.clone(), action, message)
+        })
+        .collect()
+}
+
+/// `devices` with the RX channels of `names` read live from each device
+/// (the background read is up to 30 s old), and the names that did not
+/// answer (listed ones keep their last read; they are reported, not used).
+pub fn live(dante: &Shared, names: &[String]) -> (api::Devices, Vec<String>) {
+    let mut d = dante::snapshot(dante);
+    let mut unread = Vec::new();
+    for n in names {
+        let Some(at) = d
+            .devices
+            .iter()
+            .position(|x| x.name.eq_ignore_ascii_case(n))
+        else {
+            continue;
+        };
+        match dante::read_rx_now(dante, n) {
+            Ok(rx) => {
+                let dev = &mut d.devices[at];
+                match dev.channels.as_mut() {
+                    Some(c) => c.rx = rx,
+                    None => dev.channels = Some(api::Channels { tx: Vec::new(), rx }),
                 }
             }
+            Err(e) => {
+                warn!(device = %n, error = %e, "scene: live read failed");
+                d.devices[at].channels = None;
+                unread.push(n.clone());
+            }
         }
-        Ok(out)
     }
-
-    /// The scene named `name` (case aside).
-    pub fn scene(&self, name: &str) -> Result<Option<api::Scene>, String> {
-        let body: Option<String> = self
-            .conn()
-            .query_row(
-                "SELECT body FROM scene WHERE name = ?1",
-                params![name],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        body.map(|b| serde_json::from_str(&b).map_err(|e| format!("scene {name:?}: {e}")))
-            .transpose()
-    }
-
-    /// Stores a new scene; a name in use (case aside) is refused.
-    pub fn add_scene(&self, s: &api::Scene) -> Result<(), SceneError> {
-        let body = serde_json::to_string(s).map_err(|e| SceneError::Store(e.to_string()))?;
-        let n = self
-            .conn()
-            .execute(
-                "INSERT OR IGNORE INTO scene (name, saved_at, saved_by, body) VALUES (?1, ?2, ?3, ?4)",
-                params![s.name, i64::try_from(s.saved_at).unwrap_or(0), s.saved_by, body],
-            )
-            .map_err(|e| SceneError::Store(e.to_string()))?;
-        if n == 0 {
-            return Err(SceneError::Refused(format!(
-                "a scene named {:?} exists already",
-                s.name
-            )));
-        }
-        Ok(())
-    }
-
-    /// Deletes a scene. Whether it was there.
-    pub fn delete_scene(&self, name: &str) -> Result<bool, String> {
-        self.conn()
-            .execute("DELETE FROM scene WHERE name = ?1", params![name])
-            .map(|n| n > 0)
-            .map_err(|e| e.to_string())
-    }
+    (d, unread)
 }
 
 /// The switches, one at a time.
@@ -526,9 +536,87 @@ fn log_scene(changes: &Changes, user: &str, what: &str, name: &str, ok: bool, me
     });
 }
 
+fn bad(m: String) -> SceneError {
+    SceneError::Bad(m)
+}
+
 impl Scenes {
+    /// The rows a save of `req.devices` would hold, read live. Refused
+    /// when the name is taken or a receiver does not answer.
+    pub fn draft(
+        &self,
+        store: &Store,
+        dante: &Shared,
+        req: &api::SceneSave,
+    ) -> Result<api::Scene, SceneError> {
+        let name = valid_name(&req.name).map_err(bad)?;
+        let names = device_names(&req.devices).map_err(bad)?;
+        if store.scene(&name).map_err(SceneError::Store)?.is_some() {
+            return Err(SceneError::Refused(format!(
+                "a scene named {name:?} exists already"
+            )));
+        }
+        let (now, _) = live(dante, &names);
+        let d = draft(&now, &name, &names).map_err(SceneError::Refused)?;
+        info!(%name, devices = ?names, rows = d.rows.len(), "scene: draft");
+        Ok(d)
+    }
+
+    /// What a switch to `name` would change, against the live state.
+    pub fn preview(
+        &self,
+        store: &Store,
+        dante: &Shared,
+        name: &str,
+    ) -> Result<api::ScenePreview, SceneError> {
+        let scene = store
+            .scene(name)
+            .map_err(SceneError::Store)?
+            .ok_or_else(|| SceneError::NotFound(format!("no scene named {name:?}")))?;
+        let (now, unread) = live(dante, &scene.devices);
+        let absent = crate::known::absent(store, &now.devices, unix_now());
+        let mut p = preview(&scene, &now, &absent);
+        for u in &unread {
+            push_once(
+                &mut p.warnings,
+                format!("{u} did not answer the read: its rows will not be sent"),
+            );
+        }
+        info!(name = %p.name, rows = p.rows.len(), changes = p.changes,
+            warnings = ?p.warnings, "scene: preview");
+        Ok(p)
+    }
+
+    /// The last scene switched to and what differs from it now (read
+    /// live); `None` before the first switch.
+    pub fn last(
+        &self,
+        store: &Store,
+        dante: &Shared,
+    ) -> Result<Option<api::LastSwitch>, SceneError> {
+        let Some((name, at, user)) = store.last_switch().map_err(SceneError::Store)? else {
+            return Ok(None);
+        };
+        let mut out = api::LastSwitch {
+            name: name.clone(),
+            at: u64::try_from(at).unwrap_or(0),
+            user,
+            ..api::LastSwitch::default()
+        };
+        match self.preview(store, dante, &name) {
+            Ok(p) => {
+                out.differs = drift(&p);
+                out.warnings = p.warnings;
+            }
+            Err(SceneError::NotFound(_)) => out.gone = true,
+            Err(e) => return Err(e),
+        }
+        info!(name = %out.name, gone = out.gone, differs = out.differs.len(), "scene: last switch checked");
+        Ok(Some(out))
+    }
+
     /// Saves the scene the operator confirmed: `req.rows` must be what the
-    /// chosen receivers report now. Logged with the user.
+    /// chosen receivers report now (read live). Logged with the user.
     pub fn save(
         &self,
         store: &Store,
@@ -539,20 +627,20 @@ impl Scenes {
     ) -> Result<api::Scene, SceneError> {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, name = %req.name, devices = ?req.devices, rows = req.rows.len(), "scene: save asked");
-        let refuse = |m: String| {
-            warn!(%user, name = %req.name, message = %m, "scene: save refused");
-            SceneError::Refused(m)
+        let refuse = |e: SceneError| {
+            warn!(%user, name = %req.name, error = %e, "scene: save refused");
+            e
         };
-        let name = valid_name(&req.name).map_err(refuse)?;
-        let names = device_names(&req.devices).map_err(refuse)?;
-        let mut scene = draft(&dante::snapshot(dante), &name, &names).map_err(refuse)?;
+        let name = valid_name(&req.name).map_err(bad).map_err(refuse)?;
+        let names = device_names(&req.devices).map_err(bad).map_err(refuse)?;
+        let (now, _) = live(dante, &names);
+        let mut scene = draft(&now, &name, &names)
+            .map_err(SceneError::Refused)
+            .map_err(refuse)?;
         if !same_rows(&scene.rows, &req.rows) {
-            return Err(refuse(
+            return Err(refuse(SceneError::Refused(
                 "the receivers report another state than the one shown: look at it again".into(),
-            ));
-        }
-        for (row, asked) in scene.rows.iter_mut().zip(&req.rows) {
-            row.elsewhere = valid_elsewhere(asked.elsewhere.as_deref()).map_err(refuse)?;
+            )));
         }
         scene.saved_at = u64::try_from(unix_now()).unwrap_or(0);
         scene.saved_by = user.to_owned();
@@ -590,9 +678,13 @@ impl Scenes {
         }
     }
 
-    /// Switches to a scene the operator confirmed: saves the receivers'
-    /// state first, sends each differing row, reads every receiver back.
-    /// Blocking (network); one switch at a time.
+    /// Switches to a scene the operator confirmed after a preview of
+    /// `req.changes` changes: reads its receivers live, refuses when the
+    /// live state now gives another count (preview again), saves the
+    /// receivers' state first as the way back, sends each differing row,
+    /// reads every receiver back. Blocking (network); one switch at a time.
+    /// A manual change between two rows is allowed (each row is one change
+    /// of its own); the read-back shows what the receivers hold at the end.
     pub fn apply(
         &self,
         store: &Store,
@@ -602,39 +694,32 @@ impl Scenes {
         req: &api::SceneApply,
     ) -> Result<api::SceneResult, SceneError> {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        info!(%user, name = %req.name, at = %req.at, "scene: switch asked");
+        info!(%user, name = %req.name, at = %req.at, changes = req.changes, "scene: switch asked");
         let scene = store
             .scene(&req.name)
             .map_err(SceneError::Store)?
             .ok_or_else(|| SceneError::NotFound(format!("no scene named {:?}", req.name)))?;
-        let now = dante::snapshot(dante);
+        let (now, unread) = live(dante, &scene.devices);
         let p = preview(&scene, &now, &[]);
-        info!(%user, name = %scene.name, rows = p.rows.len(), changes = p.changes,
-            warnings = ?p.warnings, "scene: switch preview at the start");
+        info!(%user, name = %scene.name, rows = p.rows.len(), changes = p.changes, unread = ?unread,
+            warnings = ?p.warnings, "scene: switch preview, read live");
+        if p.changes != req.changes {
+            let m = format!(
+                "the receivers changed since the preview ({} change(s) now, {} previewed): preview again",
+                p.changes, req.changes
+            );
+            warn!(%user, name = %scene.name, message = %m, "scene: switch refused");
+            return Err(SceneError::Refused(m));
+        }
+        let steps = plan(&scene, &p, &unread);
         let mut before = String::new();
-        if p.changes > 0 {
-            // The way back: the receivers as they are now, saved first.
-            let (mut rows, addresses, missing) = rows_of(&now, &scene.devices);
-            // A row managed elsewhere stays so on the way back.
-            for r in &mut rows {
-                r.elsewhere = scene
-                    .rows
-                    .iter()
-                    .find(|x| {
-                        x.rx_device.eq_ignore_ascii_case(&r.rx_device)
-                            && x.rx_channel == r.rx_channel
-                    })
-                    .and_then(|x| x.elsewhere.clone());
-            }
+        if needs_way_back(&steps) {
+            // The way back: the receivers as they answered just now.
+            let (rows, addresses, missing) = rows_of(&now, &scene.devices);
             if !missing.is_empty() {
                 warn!(name = %scene.name, missing = ?missing, "scene: receivers not in the way back (not listed or not read)");
             }
-            let taken: Vec<String> = store
-                .scenes()
-                .map_err(SceneError::Store)?
-                .into_iter()
-                .map(|s| s.name)
-                .collect();
+            let taken = store.scene_names().map_err(SceneError::Store)?;
             let back = api::Scene {
                 name: before_name(&scene.name, &req.at, &taken),
                 saved_at: u64::try_from(unix_now()).unwrap_or(0),
@@ -661,76 +746,11 @@ impl Scenes {
             );
             before = back.name;
         }
-        let mut done: Vec<(api::SceneRow, String, String)> = Vec::new();
-        for (row, pr) in scene.rows.iter().zip(&p.rows) {
-            if let Some(note) = &row.elsewhere {
-                info!(rx_device = %row.rx_device, rx_channel = row.rx_channel, %note, differs = pr.differs,
-                    "scene: row managed elsewhere, not sent");
-                done.push((
-                    row.clone(),
-                    "elsewhere".into(),
-                    format!("managed elsewhere: {note}"),
-                ));
-                continue;
-            }
-            if !pr.change {
-                info!(rx_device = %row.rx_device, rx_channel = row.rx_channel, "scene: row kept (already as the scene)");
-                done.push((row.clone(), "kept".into(), "already as the scene".into()));
-                continue;
-            }
-            let r = changes.apply(
-                dante,
-                user,
-                &api::SubscriptionChange {
-                    rx_device: row.rx_device.clone(),
-                    rx_channel: row.rx_channel,
-                    source: row.source.clone(),
-                },
-            );
-            let action = if r.ok { "changed" } else { "failed" };
-            info!(rx_device = %row.rx_device, rx_channel = row.rx_channel, asked = ?row.source,
-                action, message = %r.message, "scene: row sent");
-            done.push((row.clone(), action.into(), r.message));
+        let done = run_steps(&scene, &steps, |c| changes.apply(dante, user, c));
+        if let Err(e) = store.set_last_switch(&scene.name, unix_now(), user) {
+            warn!(name = %scene.name, error = %e, "scene: last switch not stored");
         }
-        // Read back every receiver; again while a sent row is still being set up.
-        let mut read: BTreeMap<String, Result<Vec<api::RxChannel>, String>> = BTreeMap::new();
-        let pairs: Vec<(api::SceneRow, String)> = done
-            .iter()
-            .map(|(r, a, _)| (r.clone(), a.clone()))
-            .collect();
-        for attempt in 1..=SETTLE_READS {
-            for d in &scene.devices {
-                let r = read_rx(dante, d);
-                if let Err(e) = &r {
-                    warn!(device = %d, attempt, error = %e, "scene: read back failed");
-                }
-                read.insert(d.to_ascii_lowercase(), r);
-            }
-            if !settling(&pairs, &dante::snapshot(dante), &read) {
-                info!(name = %scene.name, attempt, "scene: read back settled");
-                break;
-            }
-            if attempt == SETTLE_READS {
-                warn!(name = %scene.name, attempt, "scene: rows still being set up after the last read back");
-            } else {
-                std::thread::sleep(SETTLE_EVERY);
-            }
-        }
-        let rows: Vec<api::ApplyRow> = done
-            .iter()
-            .map(|(row, action, message)| {
-                let out = outcome(
-                    row,
-                    action,
-                    message,
-                    read.get(&row.rx_device.to_ascii_lowercase()),
-                );
-                info!(rx_device = %out.rx_device, rx_channel = out.rx_channel, action = %out.action,
-                    asked = ?out.asked, after = ?out.after, state = ?out.state, status = ?out.status,
-                    ok = out.ok, message = %out.message, "scene: row result");
-                out
-            })
-            .collect();
+        let rows = self.read_back(dante, &scene, &done);
         let t = totals(&rows);
         let message = format!(
             "{} rows: {} changed, {} kept, {} failed; read back {} as the scene, {} not{}",
@@ -762,387 +782,55 @@ impl Scenes {
             totals: t,
         })
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn src(c: &str, d: &str) -> Option<api::Source> {
-        Some(api::Source {
-            channel: c.into(),
-            device: d.into(),
-        })
-    }
-
-    fn rx(ch: u16, label: &str, s: Option<api::Source>, state: Option<&str>) -> api::RxChannel {
-        api::RxChannel {
-            channel: ch,
-            label: label.into(),
-            status: state.map(|s| format!("status {s}")),
-            state: state.map(Into::into),
-            source: s,
-        }
-    }
-
-    fn dev(name: &str, address: &str, rx: Vec<api::RxChannel>) -> api::Device {
-        api::Device {
-            name: name.into(),
-            address: address.into(),
-            channels: Some(api::Channels { tx: vec![], rx }),
-            ..api::Device::default()
-        }
-    }
-
-    fn net(devices: Vec<api::Device>) -> api::Devices {
-        api::Devices {
-            enabled: true,
-            devices,
-            ..api::Devices::default()
-        }
-    }
-
-    fn row(d: &str, ch: u16, label: &str, s: Option<api::Source>) -> api::SceneRow {
-        api::SceneRow {
-            rx_device: d.into(),
-            rx_channel: ch,
-            rx_label: label.into(),
-            source: s,
-            elsewhere: None,
-        }
-    }
-
-    fn site() -> api::Devices {
-        net(vec![
-            dev(
-                "rx-a",
-                "10.0.0.2:4440",
-                vec![
-                    rx(2, "R", None, None),
-                    rx(1, "L", src("Out 1", "tx-a"), Some("connected")),
-                ],
-            ),
-            dev("tx-a", "10.0.0.3:4440", vec![]),
-        ])
-    }
-
-    #[test]
-    fn names_are_trimmed_and_checked() {
-        assert_eq!(valid_name("  snv "), Ok("snv".into()));
-        assert!(valid_name("   ").is_err());
-        assert!(valid_name("a\nb").is_err());
-        assert!(valid_name(&"x".repeat(api::SCENE_NAME_MAX)).is_ok());
-        assert!(valid_name(&"x".repeat(api::SCENE_NAME_MAX + 1)).is_err());
-        assert_eq!(
-            device_names(&["a".into(), " A ".into(), "".into(), "b".into()]),
-            Ok(vec!["a".into(), "b".into()])
-        );
-        assert!(device_names(&[" ".into()]).is_err());
-    }
-
-    #[test]
-    fn a_draft_holds_every_rx_channel_by_number_and_the_addresses() {
-        let s = draft(&site(), "snv", &["RX-A".into()]).unwrap();
-        assert_eq!(
-            s.rows,
-            vec![
-                row("rx-a", 1, "L", src("Out 1", "tx-a")),
-                row("rx-a", 2, "R", None)
-            ]
-        );
-        assert_eq!(
-            s.addresses
-                .iter()
-                .map(|a| (a.device.as_str(), a.address.as_str()))
-                .collect::<Vec<_>>(),
-            vec![("rx-a", "10.0.0.2:4440"), ("tx-a", "10.0.0.3:4440")]
-        );
-        let err = draft(&site(), "snv", &["rx-a".into(), "gone".into()]).unwrap_err();
-        assert!(err.contains("gone"), "{err}");
-        // A listed device not read yet has no rows to save.
-        let mut d = site();
-        d.devices[0].channels = None;
-        assert!(draft(&d, "snv", &["rx-a".into()]).is_err());
-    }
-
-    #[test]
-    fn rows_compare_case_aside_and_by_source() {
-        let a = vec![row("rx-a", 1, "L", src("Out 1", "tx-a"))];
-        let b = vec![row("RX-A", 1, "other label", src("out 1", "TX-A"))];
-        assert!(same_rows(&a, &b));
-        assert!(!same_rows(&a, &[row("rx-a", 1, "L", None)]));
-        assert!(!same_rows(&a, &[]));
-    }
-
-    #[test]
-    fn the_preview_marks_rows_to_change_and_leaves_matching_rows() {
-        let scene = api::Scene {
-            name: "mixed".into(),
-            devices: vec!["rx-a".into()],
-            rows: vec![
-                row("rx-a", 1, "L", src("OUT 1", "TX-A")),
-                row("rx-a", 2, "R", src("Out 2", "tx-a")),
-            ],
-            addresses: vec![api::SceneAddress {
-                device: "rx-a".into(),
-                address: "10.0.0.2:4440".into(),
-            }],
-            ..api::Scene::default()
-        };
-        let p = preview(&scene, &site(), &[]);
-        assert_eq!(p.changes, 1);
-        assert!(!p.rows[0].change);
-        assert!(p.rows[1].change);
-        assert_eq!(p.rows[1].now, None);
-        assert_eq!(p.rows[1].scene, src("Out 2", "tx-a"));
-        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
-        assert!(p.rows.iter().all(|r| r.warnings.is_empty()));
-        assert_eq!(p.note, NOTE);
-    }
-
-    #[test]
-    fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
-        let scene = api::Scene {
-            name: "mixed".into(),
-            devices: vec!["rx-a".into(), "rx-off".into(), "rx-new".into()],
-            rows: vec![
-                row("rx-a", 1, "Left", src("Out 1", "tx-gone")),
-                row("rx-a", 9, "Nine", None),
-                row("rx-off", 1, "In", None),
-            ],
-            addresses: vec![api::SceneAddress {
-                device: "rx-a".into(),
-                address: "10.0.0.9:4440".into(),
-            }],
-            ..api::Scene::default()
-        };
-        let absent = vec![api::Absent {
-            device: api::Device {
-                name: "rx-off".into(),
-                ..api::Device::default()
-            },
-            last_seen: 1,
-            ago_s: 600,
-        }];
-        let p = preview(&scene, &site(), &absent);
-        let all = p.warnings.join(" | ");
-        assert!(
-            all.contains("rx-off is offline (last listed 10 min ago)"),
-            "{all}"
-        );
-        assert!(all.contains("rx-new is not on the network"), "{all}");
-        assert!(
-            all.contains("rx-a answers at 10.0.0.2:4440 now, at 10.0.0.9:4440"),
-            "{all}"
-        );
-        assert!(
-            all.contains("source tx-gone is not on the network"),
-            "{all}"
-        );
-        assert!(p.rows[0].change);
-        assert!(
-            p.rows[0]
-                .warnings
-                .iter()
-                .any(|w| w.contains("labelled \"L\" now"))
-        );
-        assert!(
-            p.rows[1]
-                .warnings
-                .iter()
-                .any(|w| w.contains("no RX channel 9"))
-        );
-        assert!(p.rows[2].warnings.iter().any(|w| w.contains("not read")));
-        assert_eq!(p.changes, 3);
-    }
-
-    #[test]
-    fn the_way_back_gets_a_free_name() {
-        assert_eq!(
-            before_name("snv", " 1. 12. 2026 20:15:03 ", &[]),
-            "before snv 1. 12. 2026 20:15:03"
-        );
-        let taken = vec![
-            "BEFORE snv 20:15".to_owned(),
-            "before snv 20:15 (2)".to_owned(),
-        ];
-        assert_eq!(before_name("snv", "20:15", &taken), "before snv 20:15 (3)");
-        assert!(before_name("snv", "", &[]).starts_with("before snv "));
-        let long = "9".repeat(AT_MAX + 10);
-        assert_eq!(
-            before_name("s", &long, &[]).len(),
-            "before s ".len() + AT_MAX
-        );
-    }
-
-    #[test]
-    fn a_row_is_ok_only_as_the_scene_asks_and_connected() {
-        let r = row("rx-a", 1, "L", src("Out 1", "tx-a"));
-        let back = |s, st| Ok(vec![rx(1, "L", s, st)]);
-        let ok = outcome(
-            &r,
-            "changed",
-            "done",
-            Some(&back(src("out 1", "tx-a"), Some("connected"))),
-        );
-        assert!(ok.ok);
-        assert_eq!(ok.state.as_deref(), Some("connected"));
-        assert_eq!(ok.status.as_deref(), Some("status connected"));
-        let pending = outcome(
-            &r,
-            "changed",
-            "done",
-            Some(&back(src("Out 1", "tx-a"), Some("pending"))),
-        );
-        assert!(!pending.ok);
-        let wrong = outcome(
-            &r,
-            "kept",
-            "already",
-            Some(&back(src("Out 2", "tx-a"), Some("connected"))),
-        );
-        assert!(!wrong.ok);
-        assert_eq!(wrong.after, src("Out 2", "tx-a"));
-        // A row asking for no subscription is ok when none is read back.
-        let none = outcome(
-            &row("rx-a", 1, "L", None),
-            "changed",
-            "done",
-            Some(&back(None, None)),
-        );
-        assert!(none.ok);
-        let unread = outcome(&r, "failed", "refused", Some(&Err("timeout".into())));
-        assert!(!unread.ok);
-        assert_eq!(unread.message, "refused; not read back: timeout");
-        let gone = outcome(
-            &row("rx-a", 7, "x", None),
-            "kept",
-            "already",
-            Some(&back(None, None)),
-        );
-        assert!(!gone.ok);
-        assert!(gone.message.contains("not there"));
-    }
-
-    #[test]
-    fn totals_count_actions_and_results() {
-        let mk = |action: &str, ok: bool| api::ApplyRow {
-            action: action.into(),
-            ok,
-            ..api::ApplyRow::default()
-        };
-        let t = totals(&[
-            mk("changed", true),
-            mk("changed", false),
-            mk("kept", true),
-            mk("failed", false),
-        ]);
-        assert_eq!(
-            t,
-            api::ApplyTotals {
-                rows: 4,
-                changed: 2,
-                kept: 1,
-                failed: 1,
-                elsewhere: 0,
-                ok: 2,
-                not_ok: 2
+    /// Reads every receiver of `scene` back, again while a sent row is
+    /// still being set up, and gives each row's result. The reads do not
+    /// replace the shown state (the background read compares against it
+    /// to log changes made outside dcontroller): the receivers are made
+    /// due for it instead.
+    fn read_back(
+        &self,
+        dante: &Shared,
+        scene: &api::Scene,
+        done: &[(api::SceneRow, String, String)],
+    ) -> Vec<api::ApplyRow> {
+        let mut read: BTreeMap<String, Result<Vec<api::RxChannel>, String>> = BTreeMap::new();
+        let pairs: Vec<(api::SceneRow, String)> = done
+            .iter()
+            .map(|(r, a, _)| (r.clone(), a.clone()))
+            .collect();
+        for attempt in 1..=SETTLE_READS {
+            for d in &scene.devices {
+                let r = dante::read_rx_now(dante, d);
+                if let Err(e) = &r {
+                    warn!(device = %d, attempt, error = %e, "scene: read back failed");
+                }
+                read.insert(d.to_ascii_lowercase(), r);
             }
-        );
-    }
-
-    #[test]
-    fn a_row_waits_only_while_sent_to_a_listed_source_and_pending() {
-        let d = site();
-        let sent = vec![(
-            row("rx-a", 2, "R", src("Out 2", "tx-a")),
-            "changed".to_owned(),
-        )];
-        let read = |st: &str| {
-            BTreeMap::from([(
-                "rx-a".to_owned(),
-                Ok(vec![rx(2, "R", src("Out 2", "tx-a"), Some(st))]),
-            )])
-        };
-        assert!(settling(&sent, &d, &read("pending")));
-        assert!(!settling(&sent, &d, &read("connected")));
-        let kept = vec![(sent[0].0.clone(), "kept".to_owned())];
-        assert!(!settling(&kept, &d, &read("pending")));
-        let gone = vec![(
-            row("rx-a", 2, "R", src("Out 2", "tx-gone")),
-            "changed".to_owned(),
-        )];
-        assert!(!settling(&gone, &d, &read("pending")));
-    }
-
-    #[test]
-    fn the_store_keeps_scenes_newest_first_and_refuses_a_name_in_use() {
-        let st = Store::memory().unwrap();
-        let mk = |name: &str, at: u64| api::Scene {
-            name: name.into(),
-            saved_at: at,
-            saved_by: "local".into(),
-            devices: vec!["rx-a".into()],
-            rows: vec![row("rx-a", 1, "L", src("Out 1", "tx-a"))],
-            addresses: vec![],
-        };
-        st.add_scene(&mk("snv", 10)).unwrap();
-        st.add_scene(&mk("mixed", 20)).unwrap();
-        assert!(matches!(
-            st.add_scene(&mk("SNV", 30)),
-            Err(SceneError::Refused(_))
-        ));
-        let names: Vec<String> = st.scenes().unwrap().into_iter().map(|s| s.name).collect();
-        assert_eq!(names, vec!["mixed", "snv"]);
-        assert_eq!(st.scene("Snv").unwrap(), Some(mk("snv", 10)));
-        assert!(st.delete_scene("SNV").unwrap());
-        assert!(!st.delete_scene("snv").unwrap());
-        assert_eq!(st.scene("snv").unwrap(), None);
-    }
-
-    #[test]
-    fn a_row_managed_elsewhere_is_compared_never_sent_and_counted_apart() {
-        let mut far = row("rx-a", 2, "R", src("Out 2", "tx-a"));
-        far.elsewhere = Some("switched by camera-box's config".into());
-        let scene = api::Scene {
-            name: "mixed".into(),
-            devices: vec!["rx-a".into()],
-            rows: vec![row("rx-a", 1, "L", None), far.clone()],
-            ..api::Scene::default()
-        };
-        let p = preview(&scene, &site(), &[]);
-        assert_eq!(p.changes, 1);
-        assert!(p.rows[0].change && p.rows[0].differs);
-        assert!(!p.rows[1].change);
-        assert!(p.rows[1].differs);
-        assert_eq!(
-            p.rows[1].elsewhere.as_deref(),
-            Some("switched by camera-box's config")
-        );
-        assert!(
-            p.rows[1]
-                .warnings
-                .iter()
-                .any(|w| w.contains("managed elsewhere"))
-        );
-        // As the scene asks: no warning, still not sent.
-        let mut same = site();
-        same.devices[0].channels.as_mut().unwrap().rx[0].source = src("Out 2", "tx-a");
-        let q = preview(&scene, &same, &[]);
-        assert!(!q.rows[1].differs && !q.rows[1].change && q.rows[1].warnings.is_empty());
-        // Read back and compared, but outside the switch's ok / not ok.
-        let back = Ok(vec![rx(2, "R", None, None)]);
-        let r = outcome(&far, "elsewhere", "managed elsewhere", Some(&back));
-        assert!(!r.ok);
-        assert_eq!(r.elsewhere, far.elsewhere);
-        let t = totals(&[
-            r,
-            outcome(&row("rx-a", 1, "L", None), "kept", "x", Some(&back)),
-        ]);
-        assert_eq!((t.elsewhere, t.ok, t.not_ok, t.rows), (1, 0, 1, 2));
-        assert_eq!(valid_elsewhere(Some("  ")), Ok(None));
-        assert_eq!(valid_elsewhere(Some(" cam ")), Ok(Some("cam".into())));
-        assert!(valid_elsewhere(Some(&"x".repeat(api::ELSEWHERE_MAX + 1))).is_err());
-        assert!(valid_elsewhere(Some("a\nb")).is_err());
+            if !settling(&pairs, &dante::snapshot(dante), &read) {
+                info!(name = %scene.name, attempt, "scene: read back settled");
+                break;
+            }
+            if attempt == SETTLE_READS {
+                warn!(name = %scene.name, attempt, "scene: rows still being set up after the last read back");
+            } else {
+                std::thread::sleep(SETTLE_EVERY);
+            }
+        }
+        dante::mark_all_due(dante, &scene.devices);
+        done.iter()
+            .map(|(row, action, message)| {
+                let out = outcome(
+                    row,
+                    action,
+                    message,
+                    read.get(&row.rx_device.to_ascii_lowercase()),
+                );
+                info!(rx_device = %out.rx_device, rx_channel = out.rx_channel, action = %out.action,
+                    asked = ?out.asked, after = ?out.after, state = ?out.state, status = ?out.status,
+                    ok = out.ok, message = %out.message, "scene: row result");
+                out
+            })
+            .collect()
     }
 }

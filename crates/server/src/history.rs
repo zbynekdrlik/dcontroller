@@ -102,9 +102,12 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE known (name TEXT PRIMARY KEY COLLATE NOCASE, last_seen INTEGER NOT NULL,
          record TEXT NOT NULL) WITHOUT ROWID;",
     // 12: Dante patch scenes (#168): a name and its rows and addresses as
-    // JSON (`api::Scene`), saved from the live state, site data.
+    // JSON (`api::Scene`), saved from the live state, site data; and the
+    // last scene switched to (one row), to show what moved since.
     "CREATE TABLE scene (name TEXT PRIMARY KEY COLLATE NOCASE, saved_at INTEGER NOT NULL,
-         saved_by TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID;",
+         saved_by TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID;
+     CREATE TABLE scene_last (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL,
+         at INTEGER NOT NULL, user TEXT NOT NULL);",
 ];
 
 /// How long the record of use is kept, and how far back it is counted.

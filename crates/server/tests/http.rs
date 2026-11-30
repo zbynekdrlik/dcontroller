@@ -230,6 +230,9 @@ async fn scenes_list_empty_and_refuse_unknown_or_unlisted() {
     let (status, body, _) = get(dir.path(), "/api/scenes").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "[]");
+    let (status, body, _) = get(dir.path(), "/api/scenes/last").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "null");
     let json = "application/json";
     // A form post is refused like every other change.
     let (status, _) = post(
@@ -257,8 +260,12 @@ async fn scenes_list_empty_and_refuse_unknown_or_unlisted() {
         r#"{"name":"snv","devices":["stage"]}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(text.contains("stage"), "{text}");
+    // A refusal is an answer the page shows, not an HTTP error.
+    assert_eq!(status, StatusCode::OK);
+    let r: dcontroller_api::SceneReply<dcontroller_api::Scene> =
+        serde_json::from_str(&text).unwrap();
+    assert!(!r.ok && r.value.is_none());
+    assert!(r.message.contains("stage"), "{}", r.message);
     let (status, _) = post(
         dir.path(),
         "/api/scenes/save",
@@ -266,5 +273,6 @@ async fn scenes_list_empty_and_refuse_unknown_or_unlisted() {
         r#"{"name":" ","devices":["stage"],"rows":[]}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    // A request that is not valid is a bad request, not a conflict.
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

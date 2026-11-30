@@ -6,8 +6,8 @@
 //! confirmed in a dialog and logged by the server with the user.
 
 use dcontroller_api::{
-    ChannelLevel, MeterReport, Scene, SceneApply, SceneName, ScenePreview, SceneResult, SceneSave,
-    Source,
+    ChannelLevel, LastSwitch, MeterReport, Scene, SceneApply, SceneName, ScenePreview, SceneReply,
+    SceneResult, SceneSave, Source,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -50,40 +50,38 @@ pub fn receivers(d: &dcontroller_api::Devices) -> Vec<String> {
 
 /// What the preview's "In the scene" cell says for a row.
 pub fn preview_target(r: &dcontroller_api::PreviewRow) -> String {
-    match (&r.elsewhere, r.change) {
-        (Some(n), _) => format!(
-            "{} · managed elsewhere ({n}), not switched",
-            source_text(&r.scene)
-        ),
-        (None, true) => format!("→ {}", source_text(&r.scene)),
-        (None, false) => "unchanged".to_owned(),
+    if r.change {
+        format!("→ {}", source_text(&r.scene))
+    } else {
+        "unchanged".to_owned()
     }
 }
 
-/// The save request with the typed "managed elsewhere" notes on its rows.
-pub fn with_notes(
-    mut req: SceneSave,
-    notes: &std::collections::BTreeMap<(String, u16), String>,
-) -> SceneSave {
-    for r in &mut req.rows {
-        r.elsewhere = notes
-            .get(&(r.rx_device.clone(), r.rx_channel))
-            .map(|n| n.trim().to_owned())
-            .filter(|n| !n.is_empty());
+/// A draft's, save's or switch's answer: its value, or why it was refused.
+pub fn reply<T>(r: SceneReply<T>) -> Result<T, String> {
+    match (r.ok, r.value) {
+        (true, Some(v)) => Ok(v),
+        (true, None) => Err("the server answered without a result".into()),
+        (false, _) => Err(r.message),
     }
-    req
+}
+
+/// How the receivers stand against the last scene switched to.
+pub fn last_state(l: &LastSwitch) -> String {
+    if l.gone {
+        "the scene was deleted since".to_owned()
+    } else if l.differs.is_empty() {
+        "every row is as the scene".to_owned()
+    } else {
+        format!("{} row(s) differ from the scene now", l.differs.len())
+    }
 }
 
 /// A result's summary line.
 pub fn totals_text(r: &SceneResult) -> String {
     let t = &r.totals;
-    let far = if t.elsewhere > 0 {
-        format!(", {} managed elsewhere", t.elsewhere)
-    } else {
-        String::new()
-    };
     format!(
-        "{} rows: {} changed, {} kept, {} failed{far} · read back: {} as the scene, {} not",
+        "{} rows: {} changed, {} kept, {} failed · read back: {} as the scene, {} not",
         t.rows, t.changed, t.kept, t.failed, t.ok, t.not_ok
     )
 }
@@ -117,16 +115,21 @@ async fn post_empty<Q: serde::Serialize>(url: &str, req: &Q) -> Result<(), Strin
         .await
         .map_err(|e| e.to_string())?;
     if res.ok() {
-        Ok(())
-    } else {
-        Err(res.text().await.unwrap_or_default())
+        return Ok(());
     }
+    let why = res.text().await.unwrap_or_default();
+    Err(if why.is_empty() {
+        format!("server answered {}", res.status())
+    } else {
+        why
+    })
 }
 
 /// A confirmation the operator is asked for.
 #[derive(Clone, Debug, PartialEq)]
 enum Ask {
     Save(Scene),
+    /// The scene and the count of changes its preview showed.
     Switch(String, usize),
     Delete(String),
 }
@@ -148,24 +151,39 @@ impl Ask {
     }
 }
 
+/// The page's state, shared by its parts.
 #[derive(Clone, Copy)]
 struct Page {
     list: RwSignal<Option<Result<Vec<Scene>, String>>>,
     name: RwSignal<String>,
     chosen: RwSignal<Vec<String>>,
     draft: RwSignal<Option<Result<Scene, String>>>,
-    /// "Managed elsewhere" notes typed into the draft, by (receiver, channel).
-    notes: RwSignal<std::collections::BTreeMap<(String, u16), String>>,
+    /// The last scene switched to and what differs from it now.
+    last: RwSignal<Option<Result<Option<LastSwitch>, String>>>,
     preview: RwSignal<Option<Result<ScenePreview, String>>>,
     result: RwSignal<Option<Result<SceneResult, String>>>,
+    /// When the result came (ms since the epoch): its levels are read for
+    /// [`LEVELS_FOR_MS`] after it.
+    result_at: RwSignal<f64>,
     levels: RwSignal<Vec<MeterReport>>,
     ask: RwSignal<Option<Ask>>,
     busy: RwSignal<bool>,
     line: RwSignal<Option<(bool, String)>>,
 }
 
+/// How long a result's levels are read.
+const LEVELS_FOR_MS: f64 = 60_000.0;
+
 fn reload(p: Page) {
     spawn_local(async move { p.list.set(Some(pages::get_json("/api/scenes").await)) });
+    check_last(p);
+}
+
+/// Reads the last switch and what differs from it now (the server reads
+/// the receivers live). Only on the page's opening, after an action and on
+/// a click: never on a timer, and it never switches anything.
+fn check_last(p: Page) {
+    spawn_local(async move { p.last.set(Some(pages::get_json("/api/scenes/last").await)) });
 }
 
 fn show_preview(p: Page, name: String) {
@@ -177,37 +195,44 @@ fn show_preview(p: Page, name: String) {
     });
 }
 
+/// The receivers of the result shown, while its levels are still read.
+fn level_devices(p: Page) -> Vec<String> {
+    if js_sys::Date::now() - p.result_at.get_untracked() > LEVELS_FOR_MS {
+        return Vec::new();
+    }
+    p.result.with_untracked(|r| match r {
+        Some(Ok(r)) => {
+            let mut v: Vec<String> = Vec::new();
+            for row in &r.rows {
+                if !v.iter().any(|x| x.eq_ignore_ascii_case(&row.rx_device)) {
+                    v.push(row.rx_device.clone());
+                }
+            }
+            v
+        }
+        _ => Vec::new(),
+    })
+}
+
 #[component]
 pub fn ScenesPage() -> impl IntoView {
-    let ctl = expect_context::<Ctl>();
     let p = Page {
         list: RwSignal::new(None),
         name: RwSignal::new(String::new()),
         chosen: RwSignal::new(Vec::new()),
         draft: RwSignal::new(None),
-        notes: RwSignal::new(Default::default()),
+        last: RwSignal::new(None),
         preview: RwSignal::new(None),
         result: RwSignal::new(None),
+        result_at: RwSignal::new(0.0),
         levels: RwSignal::new(Vec::new()),
         ask: RwSignal::new(None),
         busy: RwSignal::new(false),
         line: RwSignal::new(None),
     };
     reload(p);
-    // A result's receivers' levels, while it is shown.
     let poll = move || {
-        let names: Vec<String> = p.result.with_untracked(|r| match r {
-            Some(Ok(r)) => {
-                let mut v: Vec<String> = Vec::new();
-                for row in &r.rows {
-                    if !v.iter().any(|x| x.eq_ignore_ascii_case(&row.rx_device)) {
-                        v.push(row.rx_device.clone());
-                    }
-                }
-                v
-            }
-            _ => Vec::new(),
-        });
+        let names = level_devices(p);
         if names.is_empty() {
             return;
         }
@@ -230,86 +255,73 @@ pub fn ScenesPage() -> impl IntoView {
     if let Ok(h) = set_interval_with_handle(poll, LEVELS_POLL) {
         on_cleanup(move || h.clear());
     }
+    view! {
+        {move || p.line.get().map(|(ok, text)| view! {
+            <div class=if ok { "result ok" } else { "result err" } data-testid="scene-line"
+                on:click=move |_| p.line.set(None)>{text}</div>
+        })}
+        <LastPanel p=p/>
+        <ResultPanel p=p/>
+        <PreviewPanel p=p/>
+        <ListPanel p=p/>
+        <SavePanel p=p/>
+        <AskDialog p=p/>
+    }
+}
 
-    let draft = move |_| {
-        let req = SceneSave {
-            name: p.name.get_untracked(),
-            devices: p.chosen.get_untracked(),
-            rows: Vec::new(),
-        };
-        spawn_local(async move {
-            p.draft
-                .set(Some(post_json("/api/scenes/draft", &req).await));
-        });
-    };
-    let confirm = move |_| {
-        let Some(a) = p.ask.get_untracked() else {
-            return;
-        };
-        p.busy.set(true);
-        spawn_local(async move {
-            match a {
-                Ask::Save(s) => {
-                    let req = SceneSave {
-                        name: s.name.clone(),
-                        devices: s.devices.clone(),
-                        rows: s.rows.clone(),
-                    };
-                    let req = with_notes(req, &p.notes.get_untracked());
-                    match post_json::<_, Scene>("/api/scenes/save", &req).await {
-                        Ok(saved) => {
-                            p.line
-                                .set(Some((true, format!("Saved scene “{}”", saved.name))));
-                            p.draft.set(None);
-                            p.notes.set(Default::default());
-                            p.name.set(String::new());
-                        }
-                        Err(e) => p.line.set(Some((false, format!("Not saved: {e}")))),
-                    }
-                }
-                Ask::Switch(name, _) => {
-                    let at = pages::time_text((js_sys::Date::now() / 1000.0) as i64);
-                    let r = post_json::<_, SceneResult>(
-                        "/api/scenes/apply",
-                        &SceneApply {
-                            name: name.clone(),
-                            at,
-                        },
-                    )
-                    .await;
-                    p.line.set(Some(match &r {
-                        Ok(r) => (
-                            r.totals.failed == 0 && r.totals.not_ok == 0,
-                            format!("Switched to “{}”: {}", r.name, totals_text(r)),
-                        ),
-                        Err(e) => (false, format!("Not switched: {e}")),
-                    }));
-                    p.levels.set(Vec::new());
-                    p.result.set(Some(r));
-                    p.preview.set(None);
-                    ctl.devices.set(Some(crate::fetch_devices().await));
-                }
-                Ask::Delete(name) => {
-                    match post_empty("/api/scenes/delete", &SceneName { name: name.clone() }).await
-                    {
-                        Ok(()) => {
-                            p.line.set(Some((true, format!("Deleted scene “{name}”"))));
-                            if p.preview
-                                .with_untracked(|x| matches!(x, Some(Ok(v)) if v.name == name))
-                            {
-                                p.preview.set(None);
-                            }
-                        }
-                        Err(e) => p.line.set(Some((false, format!("Not deleted: {e}")))),
-                    }
-                }
-            }
-            reload(p);
-            p.busy.set(false);
-            p.ask.set(None);
-        });
-    };
+/// The last scene switched to, and every row where the live state differs
+/// from it now, with "switch again" through the same confirmation,
+/// preview count and read-back.
+#[component]
+fn LastPanel(p: Page) -> impl IntoView {
+    move || {
+        match p.last.get() {
+        None | Some(Ok(None)) => ().into_any(),
+        Some(Err(e)) => view! {
+            <section class="panel"><p class="status error" data-testid="last-error">{format!("Last switch not readable: {e}")}</p></section>
+        }.into_any(),
+        Some(Ok(Some(l))) => {
+            let (name, n) = (l.name.clone(), l.differs.len());
+            let clean = !l.gone && l.differs.is_empty();
+            view! {
+                <section class="panel" data-testid="last-panel">
+                    <div class="panel-head">
+                        <h2>{format!("Last switch: {}", l.name)}</h2>
+                        <span class="muted">{format!("{} · {}", pages::time_text(l.at as i64), l.user)}</span>
+                        <span class=if clean { "chip ok" } else { "chip warn" } data-testid="last-state">{last_state(&l)}</span>
+                        <span class="grow"></span>
+                        <button data-testid="last-check" on:click=move |_| check_last(p)>"Check again"</button>
+                        {(n > 0 && !l.gone).then(|| view! {
+                            <button class="primary" data-testid="last-switch-again"
+                                on:click=move |_| p.ask.set(Some(Ask::Switch(name.clone(), n)))>"Switch again…"</button>
+                        })}
+                    </div>
+                    {l.warnings.iter().map(|w| view! { <p class="alarm" data-testid="last-warning">{w.clone()}</p> }).collect_view()}
+                    {(n > 0).then(|| view! {
+                        <p class="status">"An app restart can bring back an old subscription from its own config. Nothing is switched again without your click."</p>
+                        <table class="grid" data-testid="last-table">
+                            <thead><tr><th>"Receiver"</th><th>"RX"</th><th>"Now"</th><th>"In the scene"</th></tr></thead>
+                            <tbody>
+                            {l.differs.iter().map(|r| view! {
+                                <tr data-testid="last-row" data-rx=format!("{}/{}", r.rx_device, r.rx_label)>
+                                    <td>{r.rx_device.clone()}</td>
+                                    <td>{format!("{} {}", r.rx_channel, r.rx_label)}</td>
+                                    <td>{source_text(&r.now)}</td>
+                                    <td>{source_text(&r.scene)}</td>
+                                </tr>
+                            }).collect_view()}
+                            </tbody>
+                        </table>
+                    })}
+                </section>
+            }.into_any()
+        }
+    }
+    }
+}
 
+#[component]
+fn ListPanel(p: Page) -> impl IntoView {
     let list_view = move || {
         match p.list.get() {
         None => view! { <p class="status">"Loading…"</p> }.into_any(),
@@ -342,7 +354,29 @@ pub fn ScenesPage() -> impl IntoView {
         }.into_any(),
     }
     };
+    view! {
+        <section class="panel" data-testid="scenes-panel">
+            <div class="panel-head"><h2>"Scenes"</h2></div>
+            {list_view}
+        </section>
+    }
+}
 
+#[component]
+fn SavePanel(p: Page) -> impl IntoView {
+    let ctl = expect_context::<Ctl>();
+    let draft = move |_| {
+        let req = SceneSave {
+            name: p.name.get_untracked(),
+            devices: p.chosen.get_untracked(),
+            rows: Vec::new(),
+        };
+        spawn_local(async move {
+            p.draft.set(Some(
+                post_json("/api/scenes/draft", &req).await.and_then(reply),
+            ));
+        });
+    };
     let chooser = move || {
         let names = ctl.devices.with(|d| match d {
             Some(Ok(d)) => receivers(d),
@@ -367,7 +401,6 @@ pub fn ScenesPage() -> impl IntoView {
             })
             .collect_view()
     };
-
     let draft_view = move || {
         p.draft.get().map(|d| match d {
             Err(e) => view! { <p class="status error" data-testid="scene-draft-error">{e}</p> }.into_any(),
@@ -375,25 +408,14 @@ pub fn ScenesPage() -> impl IntoView {
                 let save = s.clone();
                 view! {
                     <table class="grid" data-testid="scene-draft-rows">
-                        <thead><tr><th>"Receiver"</th><th>"RX"</th><th>"Subscribed to"</th><th>"Managed elsewhere (never switched)"</th></tr></thead>
+                        <thead><tr><th>"Receiver"</th><th>"RX"</th><th>"Subscribed to"</th></tr></thead>
                         <tbody>
-                        {s.rows.iter().map(|r| {
-                            let key = (r.rx_device.clone(), r.rx_channel);
-                            let k2 = key.clone();
-                            view! {
-                                <tr data-testid="draft-row" data-rx=format!("{}/{}", r.rx_device, r.rx_label)>
-                                    <td>{r.rx_device.clone()}</td>
-                                    <td>{format!("{} {}", r.rx_channel, r.rx_label)}</td>
-                                    <td>{source_text(&r.source)}</td>
-                                    <td><input data-testid="draft-elsewhere" maxlength="120"
-                                        placeholder="e.g. switched by its app's config"
-                                        prop:value=move || p.notes.with_untracked(|n| n.get(&key).cloned().unwrap_or_default())
-                                        on:input=move |ev| {
-                                            let v = event_target_value(&ev);
-                                            p.notes.update(|n| { n.insert(k2.clone(), v); });
-                                        } /></td>
-                                </tr>
-                            }
+                        {s.rows.iter().map(|r| view! {
+                            <tr data-testid="draft-row" data-rx=format!("{}/{}", r.rx_device, r.rx_label)>
+                                <td>{r.rx_device.clone()}</td>
+                                <td>{format!("{} {}", r.rx_channel, r.rx_label)}</td>
+                                <td>{source_text(&r.source)}</td>
+                            </tr>
                         }).collect_view()}
                         </tbody>
                     </table>
@@ -405,8 +427,25 @@ pub fn ScenesPage() -> impl IntoView {
             }
         })
     };
+    view! {
+        <section class="panel" data-testid="scene-save-panel">
+            <div class="panel-head"><h2>"Save a scene"</h2></div>
+            <p class="status">"Choose the receivers; every RX channel of each is saved with what it is subscribed to now (or nothing). Renames, latency, clock and multicast flows are never part of a scene."</p>
+            <div class="panel-head">
+                <input data-testid="scene-name" placeholder="Scene name" maxlength="80"
+                    prop:value=move || p.name.get()
+                    on:input=move |ev| { p.draft.set(None); p.name.set(event_target_value(&ev)); } />
+                <button data-testid="scene-draft" on:click=draft>"Show rows"</button>
+            </div>
+            <div class="panel-head" data-testid="scene-devices">{chooser}</div>
+            {draft_view}
+        </section>
+    }
+}
 
-    let preview_view = move || {
+#[component]
+fn PreviewPanel(p: Page) -> impl IntoView {
+    move || {
         p.preview.get().map(|pv| match pv {
             Err(e) => view! { <section class="panel"><p class="status error" data-testid="scene-preview-error">{e}</p></section> }.into_any(),
             Ok(pv) => {
@@ -430,7 +469,7 @@ pub fn ScenesPage() -> impl IntoView {
                             <tbody>
                             {pv.rows.iter().map(|r| view! {
                                 <tr data-testid="preview-row" data-rx=format!("{}/{}", r.rx_device, r.rx_label)
-                                    data-change=r.change.to_string() data-elsewhere=r.elsewhere.is_some().to_string()
+                                    data-change=r.change.to_string()
                                     class=if r.change { "sel" } else { "" }>
                                     <td>{r.rx_device.clone()}</td>
                                     <td>{format!("{} {}", r.rx_channel, r.rx_label)}</td>
@@ -445,9 +484,12 @@ pub fn ScenesPage() -> impl IntoView {
                 }.into_any()
             }
         })
-    };
+    }
+}
 
-    let result_view = move || {
+#[component]
+fn ResultPanel(p: Page) -> impl IntoView {
+    move || {
         p.result.get().map(|r| match r {
             Err(e) => view! { <section class="panel"><p class="status error" data-testid="scene-result-error">{e}</p></section> }.into_any(),
             Ok(r) => {
@@ -481,10 +523,7 @@ pub fn ScenesPage() -> impl IntoView {
                                         <td>{row.rx_device.clone()}</td>
                                         <td>{format!("{} {}", row.rx_channel, row.rx_label)}</td>
                                         <td>{source_text(&row.asked)}</td>
-                                        <td data-testid="result-action">{match &row.elsewhere {
-                                            Some(n) => format!("managed elsewhere ({n})"),
-                                            None => row.action.clone(),
-                                        }}</td>
+                                        <td data-testid="result-action">{row.action.clone()}</td>
                                         <td>{source_text(&row.after)}</td>
                                         <td data-testid="result-state">{match (&row.state, &row.status) {
                                             (Some(s), Some(t)) => format!("{s} · {t}"),
@@ -493,8 +532,8 @@ pub fn ScenesPage() -> impl IntoView {
                                             (None, None) => "–".to_owned(),
                                         }}</td>
                                         <td data-testid="result-level">{move || match level() {
-                                            Some((t, true)) => view! { <span class="chip warn">{format!("no signal ({t})")}</span> }.into_any(),
-                                            Some((t, false)) => view! { <span class="chip ok">{t}</span> }.into_any(),
+                                            Some((t, true)) => view! { <span class="chip warn" data-testid="level-silent">{format!("no signal ({t})")}</span> }.into_any(),
+                                            Some((t, false)) => view! { <span class="chip ok" data-testid="level-on">{t}</span> }.into_any(),
                                             None => view! { <span>"–"</span> }.into_any(),
                                         }}</td>
                                         <td>{row.message.clone()}</td>
@@ -507,9 +546,90 @@ pub fn ScenesPage() -> impl IntoView {
                 }.into_any()
             }
         })
-    };
+    }
+}
 
-    let ask_view = move || {
+/// Runs the confirmed action.
+async fn run(p: Page, ctl: Ctl, a: Ask) {
+    match a {
+        Ask::Save(s) => {
+            let req = SceneSave {
+                name: s.name.clone(),
+                devices: s.devices.clone(),
+                rows: s.rows.clone(),
+            };
+            match post_json::<_, SceneReply<Scene>>("/api/scenes/save", &req)
+                .await
+                .and_then(reply)
+            {
+                Ok(saved) => {
+                    p.line
+                        .set(Some((true, format!("Saved scene “{}”", saved.name))));
+                    p.draft.set(None);
+                    p.name.set(String::new());
+                }
+                Err(e) => p.line.set(Some((false, format!("Not saved: {e}")))),
+            }
+        }
+        Ask::Switch(name, changes) => {
+            let at = pages::time_text((js_sys::Date::now() / 1000.0) as i64);
+            let r = post_json::<_, SceneReply<SceneResult>>(
+                "/api/scenes/apply",
+                &SceneApply {
+                    name: name.clone(),
+                    at,
+                    changes,
+                },
+            )
+            .await
+            .and_then(reply);
+            p.line.set(Some(match &r {
+                Ok(r) => (
+                    r.totals.failed == 0 && r.totals.not_ok == 0,
+                    format!("Switched to “{}”: {}", r.name, totals_text(r)),
+                ),
+                Err(e) => (false, format!("Not switched: {e}")),
+            }));
+            if r.is_ok() {
+                p.levels.set(Vec::new());
+                p.result_at.set(js_sys::Date::now());
+                p.result.set(Some(r));
+                p.preview.set(None);
+            }
+            ctl.devices.set(Some(crate::fetch_devices().await));
+        }
+        Ask::Delete(name) => {
+            match post_empty("/api/scenes/delete", &SceneName { name: name.clone() }).await {
+                Ok(()) => {
+                    p.line.set(Some((true, format!("Deleted scene “{name}”"))));
+                    if p.preview
+                        .with_untracked(|x| matches!(x, Some(Ok(v)) if v.name == name))
+                    {
+                        p.preview.set(None);
+                    }
+                }
+                Err(e) => p.line.set(Some((false, format!("Not deleted: {e}")))),
+            }
+        }
+    }
+}
+
+#[component]
+fn AskDialog(p: Page) -> impl IntoView {
+    let ctl = expect_context::<Ctl>();
+    let confirm = move |_| {
+        let Some(a) = p.ask.get_untracked() else {
+            return;
+        };
+        p.busy.set(true);
+        spawn_local(async move {
+            run(p, ctl, a).await;
+            reload(p);
+            p.busy.set(false);
+            p.ask.set(None);
+        });
+    };
+    move || {
         p.ask.get().map(|a| {
             let busy = p.busy.get();
             view! {
@@ -526,32 +646,6 @@ pub fn ScenesPage() -> impl IntoView {
                 </div>
             }
         })
-    };
-
-    view! {
-        {move || p.line.get().map(|(ok, text)| view! {
-            <div class=if ok { "result ok" } else { "result err" } data-testid="scene-line"
-                on:click=move |_| p.line.set(None)>{text}</div>
-        })}
-        {result_view}
-        {preview_view}
-        <section class="panel" data-testid="scenes-panel">
-            <div class="panel-head"><h2>"Scenes"</h2></div>
-            {list_view}
-        </section>
-        <section class="panel" data-testid="scene-save-panel">
-            <div class="panel-head"><h2>"Save a scene"</h2></div>
-            <p class="status">"Choose the receivers; every RX channel of each is saved with what it is subscribed to now (or nothing). Renames, latency, clock and multicast flows are never part of a scene."</p>
-            <div class="panel-head">
-                <input data-testid="scene-name" placeholder="Scene name" maxlength="80"
-                    prop:value=move || p.name.get()
-                    on:input=move |ev| { p.draft.set(None); p.name.set(event_target_value(&ev)); } />
-                <button data-testid="scene-draft" on:click=draft>"Show rows"</button>
-            </div>
-            <div class="panel-head" data-testid="scene-devices">{chooser}</div>
-            {draft_view}
-        </section>
-        {ask_view}
     }
 }
 
@@ -637,7 +731,6 @@ mod tests {
                 changed: 2,
                 kept: 1,
                 failed: 1,
-                elsewhere: 0,
                 ok: 3,
                 not_ok: 1,
             },
@@ -655,25 +748,6 @@ mod tests {
         assert_eq!(preview_target(&pr), "→ nothing");
         pr.change = false;
         assert_eq!(preview_target(&pr), "unchanged");
-        pr.elsewhere = Some("cam".into());
-        assert_eq!(
-            preview_target(&pr),
-            "nothing · managed elsewhere (cam), not switched"
-        );
-        let r2 = SceneResult {
-            totals: ApplyTotals {
-                rows: 2,
-                elsewhere: 1,
-                kept: 1,
-                ok: 1,
-                ..Default::default()
-            },
-            ..SceneResult::default()
-        };
-        assert_eq!(
-            totals_text(&r2),
-            "2 rows: 0 changed, 1 kept, 0 failed, 1 managed elsewhere · read back: 1 as the scene, 0 not"
-        );
         assert!(
             Ask::Switch("snv".into(), 3)
                 .question()
@@ -682,23 +756,38 @@ mod tests {
     }
 
     #[test]
-    fn typed_notes_go_on_their_rows_and_blank_ones_do_not() {
-        let row = |ch: u16| dcontroller_api::SceneRow {
-            rx_device: "rx".into(),
-            rx_channel: ch,
+    fn a_reply_is_its_value_or_its_refusal() {
+        let ok = SceneReply {
+            ok: true,
+            message: String::new(),
+            value: Some(3),
+        };
+        assert_eq!(reply(ok), Ok(3));
+        let no: SceneReply<u8> = SceneReply {
+            ok: false,
+            message: "preview again".into(),
+            value: None,
+        };
+        assert_eq!(reply(no), Err("preview again".into()));
+        let empty: SceneReply<u8> = SceneReply {
+            ok: true,
+            message: String::new(),
+            value: None,
+        };
+        assert!(reply(empty).is_err());
+    }
+
+    #[test]
+    fn the_last_switch_reads_plainly() {
+        let mut l = LastSwitch {
+            name: "snv".into(),
+            user: "op@x".into(),
             ..Default::default()
         };
-        let req = SceneSave {
-            rows: vec![row(1), row(2), row(3)],
-            ..Default::default()
-        };
-        let notes = std::collections::BTreeMap::from([
-            (("rx".to_owned(), 1), " its app ".to_owned()),
-            (("rx".to_owned(), 2), "  ".to_owned()),
-        ]);
-        let out = with_notes(req, &notes);
-        assert_eq!(out.rows[0].elsewhere.as_deref(), Some("its app"));
-        assert_eq!(out.rows[1].elsewhere, None);
-        assert_eq!(out.rows[2].elsewhere, None);
+        assert_eq!(last_state(&l), "every row is as the scene");
+        l.differs = vec![Default::default(), Default::default()];
+        assert_eq!(last_state(&l), "2 row(s) differ from the scene now");
+        l.gone = true;
+        assert_eq!(last_state(&l), "the scene was deleted since");
     }
 }
