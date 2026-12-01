@@ -93,9 +93,41 @@ pub fn source_level(
         .cloned()
 }
 
+/// The Meters head after the device's name: its frames and the last
+/// one's age, or while the watch starts the server's note (#178; an older
+/// server sends none).
+pub fn head(r: &MeterReport) -> String {
+    match r.age_ms {
+        Some(a) => format!(" · {} frames · last {} ms ago", r.frames, a),
+        None => format!(
+            " · {}",
+            r.note
+                .as_deref()
+                .unwrap_or("waiting for the first meter frame")
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_head_shows_the_frames_or_the_servers_starting_note() {
+        let mut r = MeterReport {
+            frames: 3,
+            age_ms: Some(120),
+            ..MeterReport::default()
+        };
+        assert_eq!(head(&r), " · 3 frames · last 120 ms ago");
+        r = MeterReport {
+            note: Some("meter starting: no frame from dsg yet".into()),
+            ..MeterReport::default()
+        };
+        assert_eq!(head(&r), " · meter starting: no frame from dsg yet");
+        r.note = None;
+        assert_eq!(head(&r), " · waiting for the first meter frame");
+    }
 
     #[test]
     fn a_receiver_without_meters_is_shown_at_its_source_level() {

@@ -92,9 +92,13 @@ test("one meter read of a device nobody watched gives its levels", async ({ requ
     ["--config", config, "--ip", "10.199.0.3", "--clock", "system", "--control", resolve(run, "fresh-control.sock")],
     { stdio: "ignore" },
   );
+  // A dstack-dev that cannot start fails the test, never hangs it.
+  const spawnError = new Promise<never>((_, fail) => child.once("error", fail));
+  spawnError.catch(() => {});
   const listed = async () =>
     (await request.get("/api/devices").then((r) => r.json())).devices.some((d: { name: string }) => d.name === FRESH);
   try {
+    await Promise.race([new Promise((ok) => child.once("spawn", ok)), spawnError]);
     await expect
       .poll(
         async () =>
@@ -104,18 +108,21 @@ test("one meter read of a device nobody watched gives its levels", async ({ requ
       )
       .toBe(2);
     // The one read: it starts the watch and answers with the first frame.
+    // dstack-dev sends its first frame on its next 1 s tick, so it lands
+    // ~0.2-1 s into the server's 1.5 s wait: a margin of ~0.5 s by design.
+    // A miss here is a regression of the wait, not a flake.
     const r = await request.get(`/api/meters/${FRESH}`).then((x) => x.json());
-    expect(r.error).toBeNull();
-    expect(r.note).toBeNull();
     expect(r.frames).toBeGreaterThan(0);
     expect(r.age_ms).not.toBeNull();
+    expect(r.error).toBeNull();
+    expect(r.note).toBeNull();
     expect(r.tx.map((c: { label: string }) => c.label)).toEqual(["Out L", "Out R"]);
     expect(r.rx.map((c: { label: string }) => c.label)).toEqual(["In L", "In R"]);
   } finally {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.pid !== undefined) {
       const exited = new Promise((x) => child.once("exit", x));
       child.kill("SIGTERM");
-      await exited;
+      await Promise.race([exited, spawnError]);
     }
     await expect.poll(listed, { timeout: 90_000, intervals: [2_000] }).toBe(false);
     await request.post("/api/forget", { data: { device: FRESH } });

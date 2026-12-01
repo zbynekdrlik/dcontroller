@@ -161,10 +161,22 @@ struct Watch {
 struct Open {
     slot: Arc<Slot>,
     started: Instant,
-    /// This request started the watch: it waits for the first frame.
-    new: bool,
     tx: Vec<(u16, String)>,
     rx: Vec<(u16, String)>,
+}
+
+/// Waits until each watch still in its first [`FIRST_FRAME`] (by its
+/// `started`) has a frame or an error, or until `deadline`, whichever comes
+/// first: one deadline for all, so a list of new watches waits no longer
+/// than one (#178). A watch past its first [`FIRST_FRAME`] is not waited
+/// for (it has its error or its frames by then, or the note says why not).
+fn wait_first_frames<'a>(
+    watches: impl IntoIterator<Item = (&'a Slot, Instant)>,
+    deadline: Instant,
+) {
+    for (slot, started) in watches {
+        slot.wait_first(deadline.min(started + FIRST_FRAME));
+    }
 }
 
 /// What a report says while a watch has no frame and no error yet: the
@@ -223,16 +235,17 @@ impl Watches {
     }
 
     /// The levels of each of `names`, in order, starting a watch for each
-    /// that has none. The watches this call started are waited for once,
-    /// all against one [`FIRST_FRAME`] deadline, until each has its first
-    /// frame or an error (#178): a one-shot reader gets levels, and a list
-    /// of new devices waits no longer than one.
+    /// that has none. Every watch still in its first [`FIRST_FRAME`] with
+    /// no frame and no error is waited for (#178), the ones this call
+    /// started and the ones another reader started a moment ago, all
+    /// against one deadline: a one-shot reader gets levels, and a list of
+    /// new devices waits no longer than one.
     pub fn reports(self: &Arc<Self>, dante: &Shared, names: &[String]) -> Vec<api::MeterReport> {
         let opened: Vec<Result<Open, String>> = names.iter().map(|n| self.open(dante, n)).collect();
-        let deadline = Instant::now() + FIRST_FRAME;
-        for o in opened.iter().flatten().filter(|o| o.new) {
-            o.slot.wait_first(deadline);
-        }
+        wait_first_frames(
+            opened.iter().flatten().map(|o| (&*o.slot, o.started)),
+            Instant::now() + FIRST_FRAME,
+        );
         names
             .iter()
             .zip(opened)
@@ -265,7 +278,6 @@ impl Watches {
             return Ok(Open {
                 slot: Arc::clone(&w.slot),
                 started: w.started,
-                new: false,
                 tx,
                 rx,
             });
@@ -296,14 +308,31 @@ impl Watches {
         info!(device = %device.name, port, at = %meter_at(&device), cmc_record = device.cmc.is_some(), "meters: watch started");
         let me = Arc::clone(self);
         let theirs = Arc::clone(&slot);
-        std::thread::Builder::new()
+        let thread_key = key.clone();
+        if let Err(e) = std::thread::Builder::new()
             .name("meters".into())
-            .spawn(move || me.run(&key, SocketAddrV4::new(ip, port), &iface, &device, &theirs))
-            .expect("spawn a meters thread");
+            .spawn(move || {
+                me.run(
+                    &thread_key,
+                    SocketAddrV4::new(ip, port),
+                    &iface,
+                    &device,
+                    &theirs,
+                )
+            })
+        {
+            // No thread, no watch: a later request tries again rather
+            // than finding a watch that never gets a frame.
+            self.map
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            warn!(device = %name, error = %e, "meters: no watch thread");
+            return Err(format!("{name}'s meter watch could not start: {e}"));
+        }
         Ok(Open {
             slot,
             started,
-            new: true,
             tx,
             rx,
         })
@@ -376,6 +405,8 @@ impl Watches {
         {
             warn!(device = %device.name, error = %e, "meters: stop not sent");
         }
+        // A request between the last `asked_lately` and this removal gets
+        // this ending watch's last view; the next one starts a new watch.
         self.map
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -583,6 +614,43 @@ mod tests {
         let r = view("dsg", &slot.lock(), started, &[], &[]);
         assert_eq!(r.error.as_deref(), Some("subscribe: refused"));
         assert_eq!(r.note, None);
+    }
+
+    #[test]
+    fn silent_new_watches_wait_together_against_one_deadline() {
+        let (a, b) = (Slot::default(), Slot::default());
+        let t = Instant::now();
+        wait_first_frames([(&a, t), (&b, t)], t + Duration::from_millis(300));
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(300), "{waited:?}");
+        // One wait for both, not one each (600 ms).
+        assert!(waited < Duration::from_millis(550), "{waited:?}");
+    }
+
+    #[test]
+    fn a_watch_another_reader_just_started_is_waited_for_its_first_frame() {
+        let slot = Arc::new(Slot::default());
+        let started = Instant::now();
+        let feeder = Arc::clone(&slot);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            feeder.update(|d| d.frames += 1);
+        });
+        wait_first_frames([(&*slot, started)], Instant::now() + FIRST_FRAME);
+        t.join().unwrap();
+        assert_eq!(slot.lock().frames, 1);
+        assert!(started.elapsed() < FIRST_FRAME);
+    }
+
+    #[test]
+    fn a_watch_past_its_first_frame_time_is_not_waited_for() {
+        let slot = Slot::default();
+        let long_ago = Instant::now()
+            .checked_sub(FIRST_FRAME * 2)
+            .expect("an instant 3 s back");
+        let t = Instant::now();
+        wait_first_frames([(&slot, long_ago)], t + FIRST_FRAME);
+        assert!(t.elapsed() < Duration::from_millis(100));
     }
 
     #[test]
