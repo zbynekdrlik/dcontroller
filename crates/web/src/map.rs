@@ -507,6 +507,30 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
     }
 }
 
+/// What keeps the video network from being seen (#124): its node list not
+/// read, or nodes that do not answer; `None` while every node answers.
+/// Without it a switched-off rig would only leave an empty Video view.
+pub fn video_trouble(v: &dcontroller_api::VideoReport) -> Option<String> {
+    if let Some(e) = &v.discovery_error {
+        return Some(format!("video node list not read: {e}"));
+    }
+    // A node the reader has not asked yet (`video.rs` names it so) is no
+    // trouble.
+    let silent: Vec<&dcontroller_api::VideoNode> = v
+        .nodes
+        .iter()
+        .filter(|n| n.error.as_deref().is_some_and(|e| e != "not asked yet"))
+        .collect();
+    let first = silent.first()?;
+    let names: Vec<&str> = silent.iter().map(|n| n.name.as_str()).collect();
+    Some(format!(
+        "video node{} not answering: {} ({})",
+        if silent.len() == 1 { "" } else { "s" },
+        names.join(", "),
+        first.error.as_deref().unwrap_or_default()
+    ))
+}
+
 /// A camera node's frames lost at its capture in a window (#124).
 pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
     match span {
@@ -1844,6 +1868,42 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["in", "cg"]);
+    }
+
+    #[test]
+    fn an_unread_node_list_or_a_silent_video_node_is_named() {
+        use dcontroller_api::{VideoNode, VideoReport};
+        let node = |name: &str, error: Option<&str>| VideoNode {
+            name: name.into(),
+            kind: "cambox".into(),
+            error: error.map(str::to_owned),
+            ..VideoNode::default()
+        };
+        let mut v = VideoReport {
+            nodes: vec![node("cam1", None), node("cam2", None)],
+            ..VideoReport::default()
+        };
+        assert_eq!(video_trouble(&v), None);
+        v.nodes[0].error = Some("not asked yet".into());
+        assert_eq!(video_trouble(&v), None);
+        v.nodes[0].error = None;
+        // No video configured: nothing to say.
+        assert_eq!(video_trouble(&VideoReport::default()), None);
+        v.nodes[1].error = Some("HTTP 404".into());
+        assert_eq!(
+            video_trouble(&v).unwrap(),
+            "video node not answering: cam2 (HTTP 404)"
+        );
+        v.nodes[0].error = Some("no route".into());
+        assert_eq!(
+            video_trouble(&v).unwrap(),
+            "video nodes not answering: cam1, cam2 (no route)"
+        );
+        v.discovery_error = Some("No route to host".into());
+        assert_eq!(
+            video_trouble(&v).unwrap(),
+            "video node list not read: No route to host"
+        );
     }
 
     #[test]

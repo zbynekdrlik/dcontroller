@@ -1122,6 +1122,11 @@ pub fn MapPage() -> impl IntoView {
             Some(Ok(v)) => map::capture_losses(v, m.span.get()),
             _ => Vec::new(),
         });
+        // A video network that cannot be seen (its list or nodes silent).
+        let video_trouble = m.video.with(|v| match v {
+            Some(Ok(v)) => map::video_trouble(v),
+            _ => None,
+        });
         let (class, sub) = if let Some((name, n)) = hl.uncarried.first() {
             let more = match hl.uncarried.len() {
                 1 => String::new(),
@@ -1162,6 +1167,8 @@ pub fn MapPage() -> impl IntoView {
                     map::num(*n)
                 ),
             )
+        } else if let Some(t) = &video_trouble {
+            ("warn", t.clone())
         } else if hl.warn > 0 {
             (
                 "warn",
@@ -1406,6 +1413,14 @@ pub fn MapPage() -> impl IntoView {
             </span>
             <span class="status" data-testid="status">{status}</span>
         </div>
+        // On the Video view, why it may be empty or short (#124).
+        {move || (m.layer.get() == map::Layer::Video && m.view.get() != MapView::Devices)
+            .then(|| m.video.with(|v| match v {
+                Some(Ok(v)) => map::video_trouble(v),
+                _ => None,
+            }))
+            .flatten()
+            .map(|line| view! { <p class="trouble" data-testid="map-video-trouble">{line}</p> })}
         <section class="panel" data-testid="map-links-panel"
             style=move || if m.view.get() == MapView::Links { "" } else { "display:none" }>
             {move || (m.view.get() == MapView::Links).then(table)}
