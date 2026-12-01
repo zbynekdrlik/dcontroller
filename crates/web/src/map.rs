@@ -490,6 +490,48 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             weight: (lost, u32::try_from(dup + skip).unwrap_or(u32::MAX)),
         });
     }
+    // A camera's own loss at its capture as its box's badge (#124).
+    for n in &v.nodes {
+        let Some(c) = &n.capture else { continue };
+        if let Some(b) = g.nodes.iter_mut().find(|b| {
+            b.kind != NodeKind::Asio && b.badge.is_none() && b.name.eq_ignore_ascii_case(&n.name)
+        }) {
+            b.badge = Some(capture_badge(c, span));
+        }
+    }
+}
+
+/// A camera node's frames lost at its capture in a window (#124).
+pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
+    match span {
+        Span::M5 => c.lost_5m,
+        Span::H1 => c.lost_1h,
+        Span::H3 => c.lost_3h,
+        Span::H24 => c.lost_24h,
+    }
+}
+
+/// A camera's box badge: its capture clean, or the frames it lost there.
+pub fn capture_badge(c: &dcontroller_api::VideoCapture, span: Span) -> (String, bool) {
+    match capture_lost(c, span) {
+        0 => ("capture ok".to_owned(), true),
+        n => (format!("capture {} lost", num(n)), false),
+    }
+}
+
+/// The camera nodes that lost frames at their capture in the window, the
+/// most first: for the rig's health strip.
+pub fn capture_losses(v: &dcontroller_api::VideoReport, span: Span) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = v
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let lost = capture_lost(n.capture.as_ref()?, span);
+            (lost > 0).then(|| (n.name.clone(), lost))
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
 }
 
 /// Which network the Map shows (#124): the Dante audio network or the
@@ -1777,6 +1819,70 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["in", "cg"]);
+    }
+
+    #[test]
+    fn a_cameras_capture_loss_is_its_boxs_badge_and_a_line_in_the_strip() {
+        use dcontroller_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
+        let mut g = build(&net(), None, Span::H1);
+        let node = |name: &str, kind: &str, capture| VideoNode {
+            name: name.into(),
+            kind: kind.into(),
+            capture,
+            ..VideoNode::default()
+        };
+        let lost = |m5, h1| VideoCapture {
+            lost_5m: m5,
+            lost_1h: h1,
+            lost_3h: h1,
+            lost_24h: h1,
+        };
+        let conn = |id: &str, source: &str| VideoConn {
+            id: id.into(),
+            node: "strih".into(),
+            source: source.into(),
+            sink: "strih".into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            latency_ms: Some(36.0),
+            ..VideoConn::default()
+        };
+        let v = VideoReport {
+            nodes: vec![
+                node("cam2", "cambox", Some(lost(0, 1200))),
+                node("cam3", "cambox", Some(lost(0, 0))),
+                node("cam9", "cambox", Some(lost(4, 4))),
+                node("strih", "obs", None),
+            ],
+            connections: vec![conn("a", "cam2"), conn("b", "cam3")],
+            ..VideoReport::default()
+        };
+        with_video(&mut g, &v, Span::H1);
+        let badge = |name: &str| {
+            g.nodes
+                .iter()
+                .find(|n| n.name == name)
+                .and_then(|n| n.badge.clone())
+        };
+        assert_eq!(
+            badge("cam2"),
+            Some(("capture 1 200 lost".to_owned(), false))
+        );
+        assert_eq!(badge("cam3"), Some(("capture ok".to_owned(), true)));
+        // An OBS box counts no capture: no badge.
+        assert_eq!(badge("strih"), None);
+        // A camera with no line has no box; the strip still names it.
+        assert!(g.nodes.iter().all(|n| n.name != "cam9"));
+        assert_eq!(
+            capture_losses(&v, Span::H1),
+            [("cam2".to_owned(), 1200), ("cam9".to_owned(), 4)]
+        );
+        assert_eq!(capture_losses(&v, Span::M5), [("cam9".to_owned(), 4)]);
+        // In 5 minutes cam2 lost nothing: its badge says so.
+        let mut g5 = build(&net(), None, Span::M5);
+        with_video(&mut g5, &v, Span::M5);
+        let b = g5.nodes.iter().find(|n| n.name == "cam2").unwrap();
+        assert_eq!(b.badge, Some(("capture ok".to_owned(), true)));
     }
 
     #[test]

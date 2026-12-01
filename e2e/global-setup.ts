@@ -8,9 +8,12 @@ import { DSYNC, VIDEO, run, root, routed } from "./env";
 // the fields (the ones it says are no health, `offset_ns` and `settled`,
 // included: the server must not read them). `schema` is the contract's
 // version: absent on an older dsync, 2 on one this dcontroller does not read.
+// A spec can make it lose its lock and get it back (`GET /lock?locked=0`,
+// `?locked=1`), for the alarm a lost lock raises on every page (#124).
 // camera-box's node list and its two nodes (#124 phase 1), as its draft
 // contract names the fields (camera-box#1540). The OBS node's input loses
-// one frame per read from its fourth read on.
+// one frame per read from its fourth read on; the cambox loses one frame
+// per read at its own capture from its fourth read on.
 function startVideo(): Promise<Server[]> {
   const listen = (at: string, answer: (url: string) => object | null): Promise<Server> => {
     const [host, port] = at.split(":");
@@ -29,6 +32,7 @@ function startVideo(): Promise<Server[]> {
     });
   };
   let reads = 0;
+  let camReads = 0;
   const list = listen(VIDEO.list, (url) =>
     url === "/video-nodes.json"
       ? {
@@ -45,13 +49,15 @@ function startVideo(): Promise<Server[]> {
     const head = { schema: 1, read_at: new Date().toISOString(), run_start: "2026-11-20T00:00:00Z", run_id: "e2e:1" };
     // A cambox's read as camera-box 1.8.19 serves it: its outputs, the same
     // flows their receivers report, and an NDI output whose sink is null.
-    if (url === "/cam.json")
+    if (url === "/cam.json") {
+      camReads += 1;
       return {
         ...head,
         node: VIDEO.cam,
         kind: "cambox",
-        capture_frames: 1000,
-        capture_lost: 0,
+        counters_since: "2026-11-20T00:00:01Z",
+        capture_frames: camReads * 500,
+        capture_lost: Math.max(0, camReads - 3),
         capture_dropped: 0,
         capture_corrupted: 0,
         connections: [
@@ -59,6 +65,7 @@ function startVideo(): Promise<Server[]> {
           { id: `jxs:${VIDEO.cam}->10.199.0.9:7002`, kind: "jxs", direction: "out", source: VIDEO.cam, sink: "10.199.0.9:7002", sink_input: null, stream_name: null, latency_ms: 16, frames_sent: 1000, counters_since: "2026-11-20T00:00:01Z" },
         ],
       };
+    }
     if (url !== "/obs.json") return null;
     reads += 1;
     return {
@@ -110,7 +117,13 @@ function startDsync(at: string, schema: number | null): Promise<Server> {
   const [host, port] = at.split(":");
   return new Promise((ok, fail) => {
     const server = createServer((req, res) => {
-      if (req.url === "/status") {
+      const lock = /^\/lock\?locked=([01])$/.exec(req.url ?? "");
+      if (lock) {
+        status.ptp_phase_locked = lock[1] === "1";
+        status.mode = lock[1] === "1" ? "LOCK" : "ACQ";
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      } else if (req.url === "/status") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(status));
       } else {

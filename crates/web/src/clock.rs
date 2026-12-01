@@ -133,6 +133,28 @@ pub fn dsync_silent(d: &Devices, c: &Clocks) -> Vec<String> {
         .collect()
 }
 
+/// The alarm line every page shows while a dsync clock has lost its lock
+/// (#124), `None` while none has: a device whose clock has no usable time
+/// (its follower or the PC's service not locked), and a service node that
+/// answers and says it is not locked, has dsync's own clock alarm on, or a
+/// phase error at dsync's line. A node that does not answer is no lost
+/// lock (it may be off: the Clock page and its tile say so), a travelling
+/// node never alarms, and a node on a newer schema is not misread.
+pub fn lock_alarm(c: &Clocks) -> Option<String> {
+    let devices = c.nodes.iter().filter_map(|n| {
+        let (state, why) = n.health();
+        (state == "bad").then(|| format!("{} ({why})", n.device))
+    });
+    let services = c.services.iter().filter_map(|n| {
+        let newer = n.schema.is_some_and(|s| s > dcontroller_api::DSYNC_SCHEMA);
+        let (state, why) = n.health();
+        (state == "bad" && n.error.is_none() && !newer)
+            .then(|| format!("{} ({why})", node_label(&n.node)))
+    });
+    let lost: Vec<String> = devices.chain(services).collect();
+    (!lost.is_empty()).then(|| format!("dsync clock lost its lock: {}", lost.join(", ")))
+}
+
 /// A service node as the page names it: without dsync's own port.
 pub fn node_label(node: &str) -> &str {
     node.strip_suffix(":8898").unwrap_or(node)
@@ -245,6 +267,70 @@ pub fn service_summary(c: &Clocks) -> (String, bool) {
 mod tests {
     use super::*;
     use dcontroller_api::Device;
+
+    #[test]
+    fn a_lost_lock_is_an_alarm_and_a_silent_or_travelling_node_is_not() {
+        use dcontroller_api::{DsyncNode, Follower};
+        let svc = |name: &str, locked: bool| DsyncNode {
+            node: name.into(),
+            ptp_phase_locked: Some(locked),
+            ptp_phase_error_us: Some(2.0),
+            mode: Some("LOCK".into()),
+            ..DsyncNode::default()
+        };
+        let dev = |name: &str, locked: bool| ClockNode {
+            device: name.into(),
+            source: "follower".into(),
+            ready: true,
+            follower: Some(Follower {
+                locked,
+                settled: true,
+                ..Follower::default()
+            }),
+            ..ClockNode::default()
+        };
+        let mut c = Clocks {
+            nodes: vec![dev("dsg", true)],
+            services: vec![svc("mbc.lan:8898", true)],
+            ..Clocks::default()
+        };
+        assert_eq!(lock_alarm(&c), None);
+        assert_eq!(lock_alarm(&Clocks::default()), None);
+        // Silent, travelling and away, on a newer schema: no lost lock.
+        c.services.push(DsyncNode {
+            error: Some("no route".into()),
+            ..svc("iem.lan:8898", true)
+        });
+        c.services.push(DsyncNode {
+            error: Some("no route".into()),
+            may_be_off: true,
+            ..svc("laptop:8898", false)
+        });
+        c.services.push(DsyncNode {
+            schema: Some(2),
+            ..svc("newer:8898", true)
+        });
+        assert_eq!(lock_alarm(&c), None);
+        // A service that says it is not locked, one over dsync's phase line,
+        // one with its own alarm, and a device whose follower lost it.
+        c.services.push(DsyncNode {
+            mode: Some("ACQ".into()),
+            ..svc("foh.lan:8898", false)
+        });
+        c.services.push(DsyncNode {
+            ptp_phase_error_us: Some(51.0),
+            ..svc("far.lan:8898", true)
+        });
+        c.services.push(DsyncNode {
+            alarm: Some("holdover".into()),
+            ..svc("alarm.lan:8898", true)
+        });
+        c.nodes.push(dev("mbc-snv", false));
+        assert_eq!(
+            lock_alarm(&c).unwrap(),
+            "dsync clock lost its lock: mbc-snv (follower not locked), foh.lan (PTP not locked (mode ACQ)), far.lan (phase error 51.0 µs (dsync alarms at 50)), alarm.lan (clock alarm: holdover)"
+        );
+    }
 
     #[test]
     fn service_nodes_read_troubles_first_in_the_configs_order() {

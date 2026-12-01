@@ -1116,6 +1116,12 @@ pub fn MapPage() -> impl IntoView {
         let [devices, subs, clock, network] =
             pages::device_tiles(&d, clocks.as_ref().and_then(|c| c.as_ref().ok()));
         let (hl, worst) = all.with(|g| (map::health(g), map::worst(g).map(|e| e.sel.hash())));
+        // A camera's own loss at its capture (#124): no connection's, so
+        // named after the connections'.
+        let capture = m.video.with(|v| match v {
+            Some(Ok(v)) => map::capture_losses(v, m.span.get()),
+            _ => Vec::new(),
+        });
         let (class, sub) = if let Some((name, n)) = hl.uncarried.first() {
             let more = match hl.uncarried.len() {
                 1 => String::new(),
@@ -1143,6 +1149,18 @@ pub fn MapPage() -> impl IntoView {
             (
                 "bad",
                 format!("losing video: {name} ({} frames lost){more}", map::num(*n)),
+            )
+        } else if let Some((name, n)) = capture.first() {
+            let more = match capture.len() {
+                1 => String::new(),
+                k => format!(" and {} more", k - 1),
+            };
+            (
+                "bad",
+                format!(
+                    "camera losing frames: {name} ({} lost at capture){more}",
+                    map::num(*n)
+                ),
             )
         } else if hl.warn > 0 {
             (
