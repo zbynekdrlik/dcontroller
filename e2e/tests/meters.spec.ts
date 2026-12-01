@@ -106,6 +106,7 @@ test("one meter read of a device nobody watched gives its levels", async ({ requ
     // The one read: it starts the watch and answers with the first frame.
     const r = await request.get(`/api/meters/${FRESH}`).then((x) => x.json());
     expect(r.error).toBeNull();
+    expect(r.note).toBeNull();
     expect(r.frames).toBeGreaterThan(0);
     expect(r.age_ms).not.toBeNull();
     expect(r.tx.map((c: { label: string }) => c.label)).toEqual(["Out L", "Out R"]);

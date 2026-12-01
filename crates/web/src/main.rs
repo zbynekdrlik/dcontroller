@@ -964,7 +964,13 @@ fn meter_report_view(r: MeterReport) -> AnyView {
     // every other page.
     let head = match r.age_ms {
         Some(a) => format!(" · {} frames · last {} ms ago", r.frames, a),
-        None => " · waiting for the first meter frame".to_owned(),
+        // The server says why while its watch starts (#178).
+        None => format!(
+            " · {}",
+            r.note
+                .as_deref()
+                .unwrap_or("waiting for the first meter frame")
+        ),
     };
     let error = r
         .error

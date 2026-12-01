@@ -489,6 +489,10 @@ pub struct MeterReport {
     pub rx: Vec<ChannelLevel>,
     /// Why there are no levels, when there are none.
     pub error: Option<String>,
+    /// While the watch has neither a frame nor an error yet (#178): it
+    /// runs, the first frame is not here. Absent in older servers' answers.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// One channel's level in a meter frame.
@@ -1220,6 +1224,22 @@ mod tests {
         };
         assert_eq!(p.dante_to_asio_us(), 2167);
         assert_eq!(p.asio_to_dante_us(), 1834);
+    }
+
+    #[test]
+    fn a_meter_report_from_an_older_server_has_no_note() {
+        let r: MeterReport = serde_json::from_str(
+            r#"{"device":"dsg","age_ms":null,"frames":0,"tx":[],"rx":[],"error":null}"#,
+        )
+        .unwrap();
+        assert_eq!(r.note, None);
+        let r = MeterReport {
+            note: Some("meter starting".into()),
+            ..MeterReport::default()
+        };
+        let text = serde_json::to_string(&r).unwrap();
+        assert!(text.contains(r#""note":"meter starting""#), "{text}");
+        assert_eq!(serde_json::from_str::<MeterReport>(&text).unwrap(), r);
     }
 
     #[test]

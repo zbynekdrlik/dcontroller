@@ -638,24 +638,20 @@ pub struct LevelsQuery {
 
 /// The meter reports of several devices in one answer (the routing
 /// matrix's bars): each starts or keeps its device's watch, as
-/// `/api/meters/{device}` does.
+/// `/api/meters/{device}` does; the watches it starts are waited for once,
+/// up to `meters::FIRST_FRAME` for all of them together (#178).
 async fn levels_report(
     State(s): State<Shared>,
     axum::extract::Query(q): axum::extract::Query<LevelsQuery>,
 ) -> Result<axum::Json<Vec<dcontroller_api::MeterReport>>, StatusCode> {
     let names = meters::names(&q.devices);
-    tokio::task::spawn_blocking(move || {
-        names
-            .iter()
-            .map(|n| s.meters.report(&s.dante, n))
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map(axum::Json)
-    .map_err(|e| {
-        tracing::error!(error = %e, "levels: task failed");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })
+    tokio::task::spawn_blocking(move || s.meters.reports(&s.dante, &names))
+        .await
+        .map(axum::Json)
+        .map_err(|e| {
+            tracing::error!(error = %e, "levels: task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
 }
 
 async fn rename(
