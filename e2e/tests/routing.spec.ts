@@ -133,8 +133,8 @@ test.describe("routing matrix", () => {
     const txBar = txDev.getByTestId("lvl");
     const rxBar = rxDev.getByTestId("lvl");
     // Folded: one bar each, naming the loudest channel and its level.
-    await expect(txBar).toHaveAttribute("title", /^(Mix L|Mix R|Talkback|Click) < -60 dB$/, { timeout: 30_000 });
-    await expect(rxBar).toHaveAttribute("title", /^(Stage L|Stage R|Spare 3|Spare 4) < -60 dB$/);
+    await expect(txBar).toHaveAttribute("title", /^(1 · Mix L|2 · Mix R|3 · Talkback|4 · Click) < -60 dB$/, { timeout: 30_000 });
+    await expect(rxBar).toHaveAttribute("title", /^(1 · Stage L|2 · Stage R|3 · Spare 3|4 · Spare 4) < -60 dB$/);
     await expect(txBar).toHaveAttribute("data-dir", "tx");
     await expect(rxBar).toHaveAttribute("data-dir", "rx");
     // Silence fills nothing.
@@ -152,12 +152,12 @@ test.describe("routing matrix", () => {
     await expect(txBar).toHaveCount(0);
     await expect(rxBar).toHaveCount(0);
     const mixL = matrix.locator(`[data-testid="tx-channel-head"][data-name="${DEVICE}/Mix L"]`).getByTestId("lvl");
-    await expect(mixL).toHaveAttribute("title", "Mix L < -60 dB");
+    await expect(mixL).toHaveAttribute("title", "1 · Mix L < -60 dB");
     await expect(mixL).toHaveClass(/\bv\b/);
     await expect(mixL.locator("span")).toHaveAttribute("style", "height: 0.0%");
     await expect(matrix.locator('[data-testid="tx-channel-head"] [data-testid="lvl"]')).toHaveCount(4);
     const stageR = matrix.locator(`[data-testid="rx-channel-head"][data-name="${DEVICE}/Stage R"]`).getByTestId("lvl");
-    await expect(stageR).toHaveAttribute("title", "Stage R < -60 dB");
+    await expect(stageR).toHaveAttribute("title", "2 · Stage R < -60 dB");
     await expect(matrix.locator('[data-testid="rx-channel-head"] [data-testid="lvl"]')).toHaveCount(4);
     expect(console_msgs).toEqual([]);
   });

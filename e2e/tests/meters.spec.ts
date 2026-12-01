@@ -23,7 +23,7 @@ test("the meters tab subscribes to the chosen device and shows its channel level
   await expect(allRow).toContainText("4 RX");
   await expect(allRow.locator('[data-testid="lvl"][data-dir="tx"]')).toHaveAttribute(
     "title",
-    /^(Mix L|Mix R|Talkback|Click) < -60 dB$/,
+    /^(1 · Mix L|2 · Mix R|3 · Talkback|4 · Click) < -60 dB$/,
     { timeout: 30_000 },
   );
   await expect(allRow.locator('[data-testid="lvl"][data-dir="rx"]')).toHaveCount(1);
