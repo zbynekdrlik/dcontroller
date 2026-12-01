@@ -45,8 +45,11 @@ test("two devices with one name are an alarm on every page, on the map and in th
   const since = Math.floor(Date.now() / 1000);
 
   // No duplicate yet: no alarm.
+  const read = () => page.waitForResponse((r) => r.url().endsWith("/api/devices") && r.ok());
+  const first = read();
   await page.goto("/#routing");
-  await expect(page.getByTestId("status")).toHaveCount(0, { timeout: 15_000 });
+  await first;
+  await read();
   await expect(page.getByTestId("same-name-alarm")).toHaveCount(0);
   expect((await api()).same_names).toEqual([]);
 
