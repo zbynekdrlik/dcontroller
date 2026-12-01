@@ -1207,6 +1207,14 @@ mod tests {
     }
 
     #[test]
+    fn devices_from_an_older_server_have_no_same_names() {
+        let d: Devices =
+            serde_json::from_str(r#"{"enabled":true,"interface":null,"error":null,"devices":[]}"#)
+                .unwrap();
+        assert!(d.same_names.is_empty());
+    }
+
+    #[test]
     fn devices_round_trip_through_json() {
         let d = Devices {
             enabled: true,
@@ -1220,6 +1228,17 @@ mod tests {
                 },
                 last_seen: 1_700_000_050,
                 ago_s: 60,
+            }],
+            same_names: vec![SameName {
+                name: "strih-obs".into(),
+                devices: vec![SameNameDevice {
+                    instance: "strih-obs (2)".into(),
+                    addresses: vec!["10.0.0.7".into()],
+                    arc: Some("10.0.0.7:4440".into()),
+                    device_id: Some("001dc10000000007".into()),
+                    first_seen: 1_700_000_000,
+                    last_seen: 1_700_000_030,
+                }],
             }],
             devices: vec![Device {
                 name: "stage-box".into(),
