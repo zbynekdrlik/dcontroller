@@ -2112,6 +2112,9 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
         .iter()
         .map(|t| {
             let open = txo.contains(&t.device);
+            // Opened by the search: a click would only change what shows
+            // once the search is cleared.
+            let forced = found.open_tx.contains(&t.device);
             let span = if open { t.channels.len() } else { 1 };
             let name = t.device.clone();
             let label = t.device.clone();
@@ -2124,7 +2127,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                 <th class=if open { "txdev open" } else { "txdev folded" } colspan=span
                     rowspan=if open { 1 } else { 2 }
                     data-testid="tx-device" data-name=name_attr title=t.device.clone()
-                    on:click=move |_| flip(tx_open, &name)>
+                    on:click=move |_| if !forced { flip(tx_open, &name) }>
                     <span>{label}</span>
                     <NoMeters device=t.device.clone()/>
                     {bar}
@@ -2156,6 +2159,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
     let mut rows = Vec::new();
     for r in &shown.rx {
         let open = rxo.contains(&r.device);
+        let forced = found.open_rx.contains(&r.device);
         let name = r.device.clone();
         let label = r.device.clone();
         let name_attr = r.device.clone();
@@ -2221,7 +2225,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
         rows.push(view! {
             <tr class="rxdev">
                 <th class=if open { "rxname open" } else { "rxname" } data-testid="rx-device" data-name=name_attr
-                    on:click=move |_| flip(rx_open, &name)>
+                    on:click=move |_| if !forced { flip(rx_open, &name) }>
                     <span>{label}</span>
                     <NoMeters device=r.device.clone()/>
                     {badge}

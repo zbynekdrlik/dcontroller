@@ -221,8 +221,8 @@ test.describe("routing matrix", () => {
     );
     await page.getByTestId("cancel-change").click();
 
-    // Search by number: channel 3 on each side, nothing else; it keeps the
-    // focus while the matrix is redrawn on its device poll.
+    // Search by number: channel 3 on each side, nothing else; the box
+    // keeps its focus while each keystroke rebuilds the matrix.
     const find = page.getByTestId("routing-find");
     await find.fill("3");
     await expect(matrix.locator('[data-testid="tx-channel-head"] > span:first-child')).toHaveText(["3 · Talkback"]);
@@ -232,7 +232,8 @@ test.describe("routing matrix", () => {
     // By name, case aside; a search for nothing says so.
     await find.fill("mix");
     await expect(matrix.locator('[data-testid="tx-channel-head"] > span:first-child')).toHaveText(["1 · Mix L", "2 · Mix R"]);
-    await expect(matrix.locator('[data-testid="rx-channel-head"]')).toHaveCount(0);
+    // No RX channel answers: every receiver stays, to route the found source to.
+    await expect(matrix.locator('[data-testid="rx-channel-head"]')).toHaveCount(4);
     await find.fill("no such channel");
     await expect(page.getByTestId("routing-find-none")).toHaveText("No channel or device answers “no such channel”.");
     // Emptied: everything as the user left it (both devices open).

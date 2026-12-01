@@ -191,8 +191,17 @@ impl Grid {
                 ..Found::default()
             };
         }
+        // Digits name a device only as a whole word of its name (`dsg 1`),
+        // never every name holding the digit; text is any part of it.
         let lq = q.to_lowercase();
-        let named = |d: &str| d.to_lowercase().contains(&lq);
+        let digits = q.bytes().all(|b| b.is_ascii_digit());
+        let named = |d: &str| {
+            if digits {
+                d.split(|c: char| !c.is_alphanumeric()).any(|w| w == q)
+            } else {
+                d.to_lowercase().contains(&lq)
+            }
+        };
         let mut f = Found::default();
         for t in &self.tx {
             if named(&t.device) {
@@ -229,6 +238,14 @@ impl Grid {
                     channels: keep,
                 });
             }
+        }
+        // A side with no answer stays whole and as the user left it: a
+        // search for a source still shows every receiver to route it to.
+        // Neither side answering leaves the grid empty.
+        match (f.grid.tx.is_empty(), f.grid.rx.is_empty()) {
+            (true, false) => f.grid.tx = self.tx.clone(),
+            (false, true) => f.grid.rx = self.rx.clone(),
+            _ => {}
         }
         f
     }
@@ -812,15 +829,27 @@ mod tests {
         );
         assert_eq!(f.open_tx, vec!["desk".to_string()]);
         assert_eq!(f.open_rx, vec!["stage".to_string()]);
-        // A name, case aside; the side with no answer goes.
+        // A name, case aside; the side with no answer stays whole, so the
+        // found source can still be routed to any receiver.
         let f = g.find("mix l");
         assert_eq!(f.grid.tx[0].numbers, vec![1]);
-        assert!(f.grid.rx.is_empty());
+        assert_eq!(f.grid.rx, g.rx);
+        assert!(f.open_rx.is_empty());
         // A device's name keeps it whole and as the user left it.
         let f = g.find("STAGE");
         assert_eq!(f.grid.rx[0].channels.len(), 4);
         assert!(f.open_rx.is_empty());
-        assert!(f.grid.tx.is_empty());
+        assert_eq!(f.grid.tx, g.tx);
+        // Digits name a device only as a word of its name.
+        let mut d = site();
+        d.devices[0].name = "desk 2".into();
+        d.devices.push(device("desk12", &["A", "B", "C"], vec![]));
+        let g2 = Grid::of(&d);
+        let f = g2.find("2");
+        let desk = f.grid.tx.iter().find(|t| t.device == "desk 2").unwrap();
+        assert_eq!(desk.channels.len(), 2, "named: whole");
+        let other = f.grid.tx.iter().find(|t| t.device == "desk12").unwrap();
+        assert_eq!(other.numbers, vec![2], "not named by 12: channel 2 only");
         assert_eq!(g.find("nothing like it").grid, Grid::default());
     }
 }

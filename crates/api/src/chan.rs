@@ -3,6 +3,8 @@
 //! every page, the confirm dialog and the log's words:
 //! `1 · STREAM master L`, and with its device `dsg 1 · STREAM master L`.
 
+use std::collections::BTreeMap;
+
 use crate::{Devices, Source, TxChannel};
 
 /// A channel: `1 · STREAM master L`.
@@ -30,6 +32,11 @@ pub fn source_in(tx: Option<&[TxChannel]>, s: &Source) -> String {
     }
 }
 
+/// An [`Index`] key: both names in ASCII lower case.
+fn key(device: &str, label: &str) -> (String, String) {
+    (device.to_ascii_lowercase(), label.to_ascii_lowercase())
+}
+
 /// Dante compares device and channel names case aside.
 fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
@@ -37,25 +44,23 @@ fn same(a: &str, b: &str) -> bool {
 
 /// The TX channel numbers of the listed devices by (device, label): a
 /// subscription names its source by label only, so a source's number is
-/// looked up here.
+/// looked up here. Keyed by both names in ASCII lower case (Dante
+/// compares them case aside), so the matrix asks it per cell for nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Index {
-    tx: Vec<(String, String, u16)>,
+    tx: BTreeMap<(String, String), u16>,
 }
 
 impl Index {
     pub fn of(d: &Devices) -> Index {
-        Index {
-            tx: d
-                .devices
-                .iter()
-                .filter_map(|dev| dev.channels.as_ref().map(|c| (dev, c)))
-                .flat_map(|(dev, c)| {
-                    c.tx.iter()
-                        .map(|t| (dev.name.clone(), t.label.clone(), t.channel))
-                })
-                .collect(),
+        let mut tx = BTreeMap::new();
+        for dev in &d.devices {
+            for t in dev.channels.iter().flat_map(|c| &c.tx) {
+                // The first of two same names on a device, as a list read.
+                tx.entry(key(&dev.name, &t.label)).or_insert(t.channel);
+            }
         }
+        Index { tx }
     }
 
     /// [`Index::of`] a device list that may not be there (yet).
@@ -65,10 +70,7 @@ impl Index {
 
     /// The number of TX channel `label` of `device`.
     pub fn tx(&self, device: &str, label: &str) -> Option<u16> {
-        self.tx
-            .iter()
-            .find(|(d, l, _)| same(d, device) && same(l, label))
-            .map(|(_, _, n)| *n)
+        self.tx.get(&key(device, label)).copied()
     }
 
     /// A source: `dsg 1 · STREAM master L` (`dsg ? · …` when not known).
