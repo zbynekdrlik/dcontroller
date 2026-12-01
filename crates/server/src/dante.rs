@@ -23,7 +23,7 @@ use dstack::info::client::{
 };
 use tracing::{debug, info, warn};
 
-use crate::carriage;
+use crate::{carriage, samename};
 
 /// How often a listed device is read again.
 pub const REFRESH: Duration = Duration::from_secs(30);
@@ -49,6 +49,8 @@ pub struct State {
     carriage: crate::carriage::Tracker,
     /// Per receiver (lower case): its checked subscriptions.
     carried: BTreeMap<String, Vec<api::Carriage>>,
+    /// dstack's same-name warning as last asked (#169).
+    same_names: Vec<api::SameName>,
 }
 
 #[derive(Debug)]
@@ -267,6 +269,7 @@ impl State {
             devices: BTreeMap::new(),
             carriage: carriage::Tracker::default(),
             carried: BTreeMap::new(),
+            same_names: Vec::new(),
         }
     }
 
@@ -282,6 +285,7 @@ impl State {
             devices: BTreeMap::new(),
             carriage: carriage::Tracker::default(),
             carried: BTreeMap::new(),
+            same_names: Vec::new(),
         }
     }
 
@@ -397,6 +401,11 @@ impl State {
             e.pending_status
                 .extend(found.into_iter().filter(|c| c.kind == STATUS));
         }
+    }
+
+    /// Stores dstack's same-name warning (#169), as shown on every page.
+    pub fn set_same_names(&mut self, list: Vec<api::SameName>) {
+        self.same_names = list;
     }
 
     /// Marks that dcontroller itself is changing `device` now: a read begun
@@ -762,6 +771,7 @@ impl State {
             started_at: self.started_at,
             // Filled by the server from what it remembers (`history`).
             absent: Vec::new(),
+            same_names: self.same_names.clone(),
             devices: self
                 .devices
                 .values()
@@ -1116,6 +1126,8 @@ const ADDRESS_CHECK: Duration = Duration::from_secs(10);
 
 fn supervise(iface: &str, state: &Shared, stop: &Arc<AtomicBool>, sink: &ChangeSink) {
     let mut last_error = String::new();
+    // Kept across discovery restarts: a restart is no end of a warning.
+    let mut same = samename::Tracker::default();
     let mut off = |e: String| {
         if e != last_error {
             warn!(interface = %iface, error = %e, "dante: discovery off, retrying every {}s", RETRY.as_secs());
@@ -1132,7 +1144,7 @@ fn supervise(iface: &str, state: &Shared, stop: &Arc<AtomicBool>, sink: &ChangeS
                 continue;
             }
         };
-        let (discovery, changes) = match Discovery::start(ip) {
+        let started = match Discovery::start(ip) {
             Ok(d) => d,
             Err(e) => {
                 off(format!("discovery did not start on {ip}: {e}"));
@@ -1156,7 +1168,7 @@ fn supervise(iface: &str, state: &Shared, stop: &Arc<AtomicBool>, sink: &ChangeS
             }
         }
         *write(state) = on;
-        let ended = run(iface, ip, discovery, changes, state, stop, sink);
+        let ended = run(iface, ip, started, state, stop, sink, &mut same);
         if let Some(why) = ended {
             off(why);
             sleep_unless_stopped(RETRY, stop);
@@ -1177,13 +1189,16 @@ fn sleep_unless_stopped(d: Duration, stop: &AtomicBool) {
 fn run(
     iface: &str,
     ip: Ipv4Addr,
-    discovery: Discovery,
-    changes: std::sync::mpsc::Receiver<Change>,
+    (discovery, changes): (Discovery, std::sync::mpsc::Receiver<Change>),
     state: &Shared,
     stop: &AtomicBool,
     sink: &ChangeSink,
+    same: &mut samename::Tracker,
 ) -> Option<String> {
     let seq = AtomicU16::new(1);
+    let begun = Instant::now();
+    let mut asked: Option<Instant> = None;
+    same.restarted();
     let requests = Requests::default();
     let mut checked = Instant::now();
     let mut ended = None;
@@ -1201,6 +1216,11 @@ fn run(
                     break;
                 }
             }
+        }
+        // Asked here, before the changes: a burst of them must not hold it.
+        if asked.is_none_or(|a| a.elapsed() >= samename::ASK) {
+            asked = Some(Instant::now());
+            ask_same_names(&discovery, state, sink, same, begun.elapsed());
         }
         match changes.recv_timeout(TICK) {
             Ok(change) => {
@@ -1284,6 +1304,30 @@ fn run(
     }
     info!(interface = %iface, %ip, why = ?ended, "dante: discovery stopped");
     ended
+}
+
+/// Asks discovery which names two or more devices answer under (#169),
+/// stores the list for the page and logs each start and end.
+fn ask_same_names(
+    discovery: &Discovery,
+    state: &Shared,
+    sink: &ChangeSink,
+    same: &mut samename::Tracker,
+    running: Duration,
+) {
+    let list = samename::view(&discovery.same_names());
+    let found = same.take(&list, unix_now(), running);
+    for e in &found {
+        if e.ok {
+            info!(name = %e.rx_device, addresses = %e.rx_label, "dante: same-name warning cleared");
+        } else {
+            warn!(name = %e.rx_device, addresses = %e.rx_label, "dante: two or more devices answer under one name");
+        }
+    }
+    write(state).set_same_names(list);
+    if !found.is_empty() {
+        sink(&found);
+    }
 }
 
 fn read(s: &Shared) -> std::sync::RwLockReadGuard<'_, State> {

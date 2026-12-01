@@ -31,6 +31,7 @@ mod mtr;
 mod net;
 mod pages;
 mod parts;
+mod samename;
 mod scenes;
 mod settings;
 use matrix::{Grid, affected, cell, elsewhere, problems, tally};
@@ -498,6 +499,13 @@ fn App() -> impl IntoView {
                 _ => None,
             }).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="carriage-alarm">{line}</p>
+            })}
+            {move || devices.with(|d| match d {
+                Some(Ok(d)) => samename::alarm(d),
+                _ => None,
+            }).map(|line| view! {
+                <p class="alarm" role="alert" data-testid="same-name-alarm">{line}
+                    <span class="alarm-note" data-testid="same-name-blind">{samename::BLIND}</span></p>
             })}
             {move || match page.get() {
                 (_, 0) => view! { <p class="status" data-testid="status">"Loading…"</p> }.into_any(),
@@ -1030,6 +1038,7 @@ fn change_target(e: &ChangeEntry) -> String {
             format!("96 s browser {} ({})", e.rx_label, e.rx_device)
         }
         ("status", "network-floor") => format!("dstack {} at {}", e.rx_device, e.rx_label),
+        ("status", "same-name") => format!("same name {} ({})", e.rx_device, e.rx_label),
         ("status", _) => format!(
             "{} @ {} \u{2190} {}",
             e.rx_label,
@@ -3070,6 +3079,7 @@ mod tests {
             error: error.map(Into::into),
             devices: vec![Device::default(); n],
             absent: Vec::new(),
+            same_names: Vec::new(),
         }
     }
 

@@ -281,6 +281,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* The mDNS flood alarm (#86): on every page while a source is over the cap. */
 .alarm { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; background: var(--bad-soft); color: var(--bad); border-left: 3px solid var(--bad); font-weight: 600; overflow-wrap: anywhere; }
 .alarm a { color: inherit; }
+.alarm .alarm-note { display: block; margin-top: 4px; font-weight: 400; font-size: 0.85rem; color: var(--text); opacity: 0.85; }
 .trouble { margin: 0 0 12px; padding: 8px 14px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); border-left: 3px solid var(--warn); overflow-wrap: anywhere; }
 h2.sub { font-size: 1.05rem; margin: 20px 0 8px; }
 /* A device card's latency chip (#106): a button, the chosen one outlined. */
@@ -324,6 +325,7 @@ svg.map .node.missing { cursor: grab; }
 svg.map .node.asio:hover rect, svg.map .node.missing:hover rect { stroke: var(--border); stroke-width: 1.2; }
 svg.map .node text { pointer-events: none; fill: var(--text); font-size: 13.5px; font-weight: 650; }
 svg.map .node text.sub { fill: var(--muted); font-size: 11px; font-weight: 400; }
+svg.map .node text.sub.bad { fill: var(--bad); font-weight: 700; }
 svg.map .node text.badge { fill: var(--muted); font-size: 10px; font-weight: 700; }
 svg.map .node text.badge.bad { fill: var(--bad); }
 /* The video network (#124): its lines dashed, its boxes' edge dashed. */

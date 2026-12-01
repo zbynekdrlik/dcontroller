@@ -26,6 +26,52 @@ pub struct Devices {
     /// box, its place and its last subscriptions.
     #[serde(default)]
     pub absent: Vec<Absent>,
+    /// Names two or more devices answer under at once (#169): dstack's
+    /// warning (`Discovery::same_names`, dstack#527), never derived here.
+    #[serde(default)]
+    pub same_names: Vec<SameName>,
+}
+
+/// Two or more devices answering under one Dante name at once (#169).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SameName {
+    /// The name, case aside (as the first answer has it).
+    pub name: String,
+    /// Each device answering under it, by device id.
+    pub devices: Vec<SameNameDevice>,
+}
+
+impl SameName {
+    /// Each device's addresses, as the warning and its log entry name
+    /// them: `a, b / c` (its ARC address when no source was heard).
+    pub fn addresses(&self) -> String {
+        self.devices
+            .iter()
+            .map(|d| match d.addresses.as_slice() {
+                [] => d.arc.clone().unwrap_or_else(|| "no address".to_owned()),
+                a => a.join(", "),
+            })
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+}
+
+/// One of the devices of a [`SameName`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SameNameDevice {
+    /// Its mDNS instance name (`X (2)` after an mDNS conflict's rename).
+    pub instance: String,
+    /// The addresses its answers came from.
+    pub addresses: Vec<String>,
+    /// Its ARC address (`ip:port`), when heard.
+    pub arc: Option<String>,
+    /// Its device id (hex), the `_netaudio-cmc` record's `id`.
+    pub device_id: Option<String>,
+    /// When it was first and last heard (unix seconds).
+    pub first_seen: u64,
+    pub last_seen: u64,
 }
 
 /// A device that was on the network and is not now.
@@ -1176,6 +1222,14 @@ mod tests {
     }
 
     #[test]
+    fn devices_from_an_older_server_have_no_same_names() {
+        let d: Devices =
+            serde_json::from_str(r#"{"enabled":true,"interface":null,"error":null,"devices":[]}"#)
+                .unwrap();
+        assert!(d.same_names.is_empty());
+    }
+
+    #[test]
     fn devices_round_trip_through_json() {
         let d = Devices {
             enabled: true,
@@ -1189,6 +1243,17 @@ mod tests {
                 },
                 last_seen: 1_700_000_050,
                 ago_s: 60,
+            }],
+            same_names: vec![SameName {
+                name: "strih-obs".into(),
+                devices: vec![SameNameDevice {
+                    instance: "strih-obs (2)".into(),
+                    addresses: vec!["10.0.0.7".into()],
+                    arc: Some("10.0.0.7:4440".into()),
+                    device_id: Some("001dc10000000007".into()),
+                    first_seen: 1_700_000_000,
+                    last_seen: 1_700_000_030,
+                }],
             }],
             devices: vec![Device {
                 name: "stage-box".into(),

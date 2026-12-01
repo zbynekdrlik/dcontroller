@@ -1044,6 +1044,11 @@ pub fn MapPage() -> impl IntoView {
                 if dev.is_none() && all.with(|g| map::node_of(g, &name).is_none()) {
                     return ().into_any();
                 }
+                // Two or more devices answer under this name (#169).
+                let twins = ctl.devices.with(|d| match d {
+                    Some(Ok(d)) => crate::samename::of(d, &name).cloned(),
+                    _ => None,
+                });
                 // Its connections: into it, out of it, inside it.
                 let groups: Vec<(&'static str, &'static str, Vec<Row>)> = all.with(|g| {
                     let Some(n) = map::node_of(g, &name) else {
@@ -1092,6 +1097,12 @@ pub fn MapPage() -> impl IntoView {
                     {tables}
                     {none.then(|| view! { <p class="muted" data-testid="map-dev-none">"No connection: nothing is subscribed to this device and it is subscribed to nothing."</p> })}
                     <h3 class="sub">"Device"</h3>
+                    {twins.map(|s| view! {
+                        <p class="alarm" data-testid="map-dev-same-name">
+                            {format!("Same name: {}. This card may mix what each of them says.", crate::samename::one(&s))}
+                            <span class="alarm-note">{crate::samename::BLIND}</span>
+                        </p>
+                    })}
                     <PlaceEdit device=name.clone()/>
                     {match (dev, absent) {
                         (Some(dev), _) => view! {

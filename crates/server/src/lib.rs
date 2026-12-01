@@ -12,6 +12,7 @@ pub mod known;
 pub mod latency;
 pub mod mdns;
 pub mod meters;
+pub mod samename;
 pub mod scenes;
 pub mod video;
 
