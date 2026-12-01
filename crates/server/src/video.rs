@@ -89,8 +89,40 @@ pub struct NodeRead {
     pub schema: Option<u64>,
     #[serde(default, deserialize_with = "text")]
     pub run_id: String,
+    /// A camera node's own counters (camera-box 1.8.19 on, cambox only):
+    /// frames lost, dropped and corrupted at its capture, since
+    /// `counters_since`.
+    #[serde(default)]
+    pub capture_lost: Option<u64>,
+    #[serde(default)]
+    pub capture_dropped: Option<u64>,
+    #[serde(default)]
+    pub capture_corrupted: Option<u64>,
+    #[serde(default, deserialize_with = "text")]
+    pub counters_since: String,
     #[serde(default)]
     pub connections: Vec<ConnRead>,
+}
+
+/// The id a camera node's own loss is stored under, next to its
+/// connections in the history's `video` table (#124).
+pub fn capture_id(node: &str) -> String {
+    format!("capture:{node}")
+}
+
+/// A camera node's capture counters as one loss, or `None` when the node
+/// counts none (an OBS box).
+pub fn capture_of(n: &NodeRead) -> Option<Counters> {
+    let all = [n.capture_lost, n.capture_dropped, n.capture_corrupted];
+    if all.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(Counters {
+        run_id: n.run_id.clone(),
+        since: n.counters_since.clone(),
+        lost: all.iter().map(|c| c.unwrap_or(0)).sum(),
+        ..Counters::default()
+    })
 }
 
 fn schema_ok(schema: Option<u64>) -> Result<(), String> {
@@ -254,6 +286,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                             kind: l.kind.clone(),
                                             age_s: None,
                                             error: Some("not asked yet".into()),
+                                            capture: None,
                                         },
                                         None,
                                     )
@@ -288,6 +321,24 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     }
                     st.nodes[slot].1 = Some(Instant::now());
                     misses.insert(l.name.clone(), 0);
+                    // The camera's own loss, stored like a connection's.
+                    if let Some(now) = capture_of(&r) {
+                        let id = capture_id(&l.name);
+                        let (lost, _, _) = delta(counters.get(&id), &now);
+                        counters.insert(id.clone(), now);
+                        let p = api::VideoPoint {
+                            t,
+                            lost,
+                            ..api::VideoPoint::default()
+                        };
+                        if let Err(e) = history.add_video(&id, &p) {
+                            warn!(node = %l.name, error = %e, "video: capture loss not stored");
+                        }
+                        if lost > 0 {
+                            warn!(node = %l.name, lost, "video: frames lost at capture");
+                        }
+                        st.nodes[slot].0.capture = Some(api::VideoCapture::default());
+                    }
                     for c in r.connections {
                         let now = Counters::of(&r.run_id, &c);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
@@ -340,7 +391,7 @@ pub fn report(
     history: &crate::history::Store,
     now: i64,
 ) -> Result<api::VideoReport, String> {
-    let (discovery_error, nodes, seen): (Option<String>, Vec<api::VideoNode>, Vec<Seen>) = {
+    let (discovery_error, mut nodes, seen): (Option<String>, Vec<api::VideoNode>, Vec<Seen>) = {
         let st = latest.read().unwrap_or_else(|e| e.into_inner());
         (
             st.discovery_error.clone(),
@@ -354,6 +405,18 @@ pub fn report(
             st.conns.values().cloned().collect(),
         )
     };
+    // A camera node's own loss, from what was stored of it.
+    for n in &mut nodes {
+        if n.capture.is_some() {
+            let w = history.video_windows(&capture_id(&n.name), now)?;
+            n.capture = Some(api::VideoCapture {
+                lost_1h: w[0].0,
+                lost_3h: w[1].0,
+                lost_24h: w[2].0,
+                lost_5m: w[3].0,
+            });
+        }
+    }
     let mut connections = Vec::with_capacity(seen.len());
     for s in seen {
         let w = history.video_windows(&s.conn.id, now)?;
@@ -489,6 +552,75 @@ mod tests {
         let jxs = &n.connections[1];
         assert_eq!(jxs.sink, "10.77.9.202:7002");
         assert_eq!(jxs.latency_ms, Some(15.969));
+    }
+
+    #[test]
+    fn a_cambox_reads_its_capture_loss_and_an_obs_box_has_none() {
+        let n = parse_node(CAM).unwrap();
+        let c = capture_of(&n).unwrap();
+        // capture_lost 169 + capture_dropped 0 + capture_corrupted 0.
+        assert_eq!(
+            (c.run_id.as_str(), c.since.as_str(), c.lost),
+            ("7ccc8e30:8366881", "2026-11-27T18:58:29Z", 169)
+        );
+        let more = parse_node(
+            &CAM.replace(r#""capture_dropped":0"#, r#""capture_dropped":6"#)
+                .replace(r#""capture_corrupted":0"#, r#""capture_corrupted":7"#),
+        )
+        .unwrap();
+        let after = capture_of(&more).unwrap();
+        assert_eq!(after.lost, 182);
+        // Only what the read added counts, as for a connection.
+        assert_eq!(delta(Some(&c), &after), (13, 0, 0));
+        assert_eq!(capture_of(&parse_node(OBS).unwrap()), None);
+        assert_eq!(capture_id("cam2"), "capture:cam2");
+    }
+
+    #[test]
+    fn the_report_gives_a_camera_its_capture_loss_by_window() {
+        let history = crate::history::Store::memory().unwrap();
+        let now = 1_800_000_000;
+        let p = |t, lost| api::VideoPoint {
+            t,
+            lost,
+            ..api::VideoPoint::default()
+        };
+        history
+            .add_video(&capture_id("cam2"), &p(now - 60, 3))
+            .unwrap();
+        history
+            .add_video(&capture_id("cam2"), &p(now - 1800, 4))
+            .unwrap();
+        history
+            .add_video(&capture_id("cam2"), &p(now - 7200, 5))
+            .unwrap();
+        let node = |name: &str, capture| {
+            (
+                api::VideoNode {
+                    name: name.into(),
+                    kind: "cambox".into(),
+                    capture,
+                    ..api::VideoNode::default()
+                },
+                None,
+            )
+        };
+        let latest: Latest = Arc::default();
+        latest.write().unwrap().nodes = vec![
+            node("cam2", Some(api::VideoCapture::default())),
+            node("strih", None),
+        ];
+        let r = report(&latest, &history, now).unwrap();
+        assert_eq!(
+            r.nodes[0].capture,
+            Some(api::VideoCapture {
+                lost_5m: 3,
+                lost_1h: 7,
+                lost_3h: 12,
+                lost_24h: 12
+            })
+        );
+        assert_eq!(r.nodes[1].capture, None);
     }
 
     #[test]
