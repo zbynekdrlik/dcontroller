@@ -1,0 +1,11 @@
+# A Dante device no meter watch has seen (#178): meters.spec.ts starts it
+# on the namespace's third address for a one-shot meter read, then stops
+# and forgets it. state_file is appended by the spec.
+name = "dc-e2e-fresh"
+manufacturer = "dcontroller-e2e"
+model = "fresh-box"
+sample_rate = 48000
+encoding = 24
+latency_ns = 5000000
+rx = ["In L", "In R"]
+tx = ["Out L", "Out R"]
