@@ -71,7 +71,7 @@ test.describe("renames", () => {
     const matrix = await openMatrix(page);
     await matrix.locator(`[data-testid="tx-channel-head"][data-name="${DEVICE}/Mix L"]`).click();
     await expect(page.getByTestId("rename-affected")).toContainText(`1 subscription(s) use this name`);
-    await expect(page.getByTestId("rename-affected")).toContainText(`Stage L @ ${DEVICE}`);
+    await expect(page.getByTestId("rename-affected")).toContainText(`${DEVICE} 1 · Stage L`);
     await page.getByTestId("rename-input").fill("Main L");
     await page.getByTestId("rename-cancel").click();
     await expect(page.getByTestId("rename-dialog")).toHaveCount(0);
@@ -101,7 +101,7 @@ test.describe("renames", () => {
     await card.getByTestId("rename-device").click();
     await expect(page.getByTestId("rename-title")).toHaveText(`Rename device ${DEVICE}`);
     await expect(page.getByTestId("rename-reset")).toHaveCount(0);
-    await expect(page.getByTestId("rename-affected")).toContainText(`Stage L @ ${DEVICE}`);
+    await expect(page.getByTestId("rename-affected")).toContainText(`${DEVICE} 1 · Stage L`);
     await rename(page, "dc-e2e-renamed");
     // Its records change name: discovery lists it under the new one.
     await page.goto("/#map/devices");

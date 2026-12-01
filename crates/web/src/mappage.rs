@@ -740,9 +740,11 @@ pub fn MapPage() -> impl IntoView {
         move || {
             shown.get().map(|s| match s {
             map::Sel::Link { from, to } => {
+                // Both sides numbered (#176): `1 · Mix L → 3 · Stage R`.
                 let pairs: Vec<String> = ctl.devices.with(|d| match d {
-                    Some(Ok(d)) => d
-                        .devices
+                    Some(Ok(d)) => {
+                        let ix = chan::Index::of(d);
+                        d.devices
                         .iter()
                         .find(|x| hist::same_name(&x.name, &to))
                         .and_then(|x| x.channels.as_ref())
@@ -750,12 +752,18 @@ pub fn MapPage() -> impl IntoView {
                             c.rx.iter()
                                 .filter_map(|r| {
                                     let s = r.source.as_ref()?;
-                                    hist::same_name(&s.device, &from)
-                                        .then(|| format!("{} → {}", s.channel, r.label))
+                                    hist::same_name(&s.device, &from).then(|| {
+                                        format!(
+                                            "{} → {}",
+                                            ix.source_channel(s),
+                                            chan::channel(r.channel, &r.label)
+                                        )
+                                    })
                                 })
                                 .collect()
                         })
-                        .unwrap_or_default(),
+                        .unwrap_or_default()
+                    }
                     _ => Vec::new(),
                 });
                 let n = pairs.len();

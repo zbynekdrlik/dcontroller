@@ -48,7 +48,7 @@ test.describe("scenes", () => {
       await page.locator(`[data-testid="scene-device"][data-name="${DEVICE}"]`).click();
       await page.getByTestId("scene-draft").click();
       const draftR = page.locator(`[data-testid="draft-row"][data-rx="${DEVICE}/Stage R"]`);
-      await expect(draftR).toContainText(`Mix R @ ${DEVICE}`);
+      await expect(draftR).toContainText(`${DEVICE} 2 · Mix R`);
       await expect(page.locator('[data-testid="draft-row"]')).toHaveCount(4);
       // A state that moves between the rows shown and the confirm is not saved.
       await subscribe(page, null);
@@ -58,7 +58,7 @@ test.describe("scenes", () => {
       expect(await page.evaluate(() => fetch("/api/scenes").then((r) => r.json()))).toEqual(before);
       await subscribe(page, { channel: "Mix R", device: DEVICE });
       await page.getByTestId("scene-draft").click();
-      await expect(draftR).toContainText(`Mix R @ ${DEVICE}`);
+      await expect(draftR).toContainText(`${DEVICE} 2 · Mix R`);
       await page.getByTestId("scene-save").click();
       // Cancel stores nothing.
       await page.getByTestId("scene-cancel").click();
@@ -76,7 +76,7 @@ test.describe("scenes", () => {
       const pr = page.locator(`[data-testid="preview-row"][data-rx="${DEVICE}/Stage R"]`);
       await expect(pr).toHaveAttribute("data-change", "true");
       await expect(pr).toContainText(`nothing`);
-      await expect(pr).toContainText(`→ Mix R @ ${DEVICE}`);
+      await expect(pr).toContainText(`→ ${DEVICE} 2 · Mix R`);
       await expect(page.locator('[data-testid="preview-row"][data-change="false"]')).toHaveCount(3);
       await expect(page.getByTestId("scene-warning")).toHaveCount(0);
       await expect(page.getByTestId("scene-note")).toContainText("changes only the devices' live state");
@@ -121,8 +121,8 @@ test.describe("scenes", () => {
       await page.getByTestId("last-check").click();
       await expect(page.getByTestId("last-state")).toHaveText("1 row(s) differ from the scene now");
       const lr = page.locator(`[data-testid="last-row"][data-rx="${DEVICE}/Stage R"]`);
-      await expect(lr).toContainText(`Talkback @ ${DEVICE}`);
-      await expect(lr).toContainText(`Mix R @ ${DEVICE}`);
+      await expect(lr).toContainText(`${DEVICE} 3 · Talkback`);
+      await expect(lr).toContainText(`${DEVICE} 2 · Mix R`);
       // Nothing switches it back by itself.
       await page.waitForTimeout(3_000);
       expect((await stageR(page)).source).toEqual({ channel: "Talkback", device: DEVICE });
@@ -143,7 +143,7 @@ test.describe("scenes", () => {
       const back = ((await way.textContent()) ?? "").replace(/^Way back: /, "");
       await way.click();
       await expect(page.getByTestId("scene-preview-panel")).toContainText(`Preview: ${back}`);
-      await expect(pr).toContainText(`→ Talkback @ ${DEVICE}`);
+      await expect(pr).toContainText(`→ ${DEVICE} 3 · Talkback`);
       await page.getByTestId("scene-switch").click();
       await confirm(page, /^Switch to scene “before /);
       await expect(page.getByTestId("scene-totals")).toContainText("1 changed");

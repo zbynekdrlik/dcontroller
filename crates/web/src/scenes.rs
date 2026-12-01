@@ -13,6 +13,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::{Ctl, mtr, pages, source_text};
+use dcontroller_api::chan;
 
 /// How often a result's levels are read.
 const LEVELS_POLL: std::time::Duration = std::time::Duration::from_millis(1000);
@@ -31,6 +32,15 @@ pub fn level_of(reports: &[MeterReport], device: &str, channel: u16) -> Option<(
     Some((mtr::text(l), silent))
 }
 
+/// The TX numbers of the listed devices, so a row's source reads
+/// `dsg 1 · STREAM master L` (#176). Untracked: the page is outside the
+/// device poll, and its rows are drawn after the list is in.
+fn index() -> chan::Index {
+    expect_context::<Ctl>()
+        .devices
+        .with_untracked(|d| chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok())))
+}
+
 /// The receivers to offer for a scene: listed devices with RX channels.
 pub fn receivers(d: &dcontroller_api::Devices) -> Vec<String> {
     d.devices
@@ -41,9 +51,9 @@ pub fn receivers(d: &dcontroller_api::Devices) -> Vec<String> {
 }
 
 /// What the preview's "In the scene" cell says for a row.
-pub fn preview_target(r: &dcontroller_api::PreviewRow) -> String {
+pub fn preview_target(ix: &chan::Index, r: &dcontroller_api::PreviewRow) -> String {
     if r.change {
-        format!("→ {}", source_text(&r.scene))
+        format!("→ {}", source_text(ix, &r.scene))
     } else {
         "unchanged".to_owned()
     }
@@ -286,6 +296,7 @@ fn LastPanel(p: Page) -> impl IntoView {
             <section class="panel"><p class="status error" data-testid="last-error">{format!("Last switch not readable: {e}")}</p></section>
         }.into_any(),
         Some(Ok(Some(l))) => {
+            let ix = index();
             let (name, n) = (l.name.clone(), l.differs.len());
             let keys: Vec<RowKey> = l.differs.iter().map(dcontroller_api::PreviewRow::key).collect();
             let clean = !l.gone && l.differs.is_empty();
@@ -311,9 +322,9 @@ fn LastPanel(p: Page) -> impl IntoView {
                             {l.differs.iter().map(|r| view! {
                                 <tr data-testid="last-row" data-rx=format!("{}/{}", r.rx_device, r.rx_label)>
                                     <td>{r.rx_device.clone()}</td>
-                                    <td>{format!("{} {}", r.rx_channel, r.rx_label)}</td>
-                                    <td>{source_text(&r.now)}</td>
-                                    <td>{source_text(&r.scene)}</td>
+                                    <td>{chan::channel(r.rx_channel, &r.rx_label)}</td>
+                                    <td>{source_text(&ix, &r.now)}</td>
+                                    <td>{source_text(&ix, &r.scene)}</td>
                                 </tr>
                             }).collect_view()}
                             </tbody>
@@ -411,6 +422,7 @@ fn SavePanel(p: Page) -> impl IntoView {
         p.draft.get().map(|d| match d {
             Err(e) => view! { <p class="status error" data-testid="scene-draft-error">{e}</p> }.into_any(),
             Ok(s) => {
+                let ix = index();
                 let save = s.clone();
                 view! {
                     <table class="grid" data-testid="scene-draft-rows">
@@ -419,8 +431,8 @@ fn SavePanel(p: Page) -> impl IntoView {
                         {s.rows.iter().map(|r| view! {
                             <tr data-testid="draft-row" data-rx=format!("{}/{}", r.rx_device, r.rx_label)>
                                 <td>{r.rx_device.clone()}</td>
-                                <td>{format!("{} {}", r.rx_channel, r.rx_label)}</td>
-                                <td>{source_text(&r.source)}</td>
+                                <td>{chan::channel(r.rx_channel, &r.rx_label)}</td>
+                                <td>{source_text(&ix, &r.source)}</td>
                             </tr>
                         }).collect_view()}
                         </tbody>
@@ -455,6 +467,7 @@ fn PreviewPanel(p: Page) -> impl IntoView {
         p.preview.get().map(|pv| match pv {
             Err(e) => view! { <section class="panel"><p class="status error" data-testid="scene-preview-error">{e}</p></section> }.into_any(),
             Ok(pv) => {
+                let ix = index();
                 let name = pv.name.clone();
                 let keys: Vec<RowKey> = pv.rows.iter().filter(|r| r.change).map(dcontroller_api::PreviewRow::key).collect();
                 view! {
@@ -479,9 +492,9 @@ fn PreviewPanel(p: Page) -> impl IntoView {
                                     data-change=r.change.to_string()
                                     class=if r.change { "sel" } else { "" }>
                                     <td>{r.rx_device.clone()}</td>
-                                    <td>{format!("{} {}", r.rx_channel, r.rx_label)}</td>
-                                    <td>{source_text(&r.now)}</td>
-                                    <td>{preview_target(r)}</td>
+                                    <td>{chan::channel(r.rx_channel, &r.rx_label)}</td>
+                                    <td>{source_text(&ix, &r.now)}</td>
+                                    <td>{preview_target(&ix, r)}</td>
                                     <td>{r.warnings.join("; ")}</td>
                                 </tr>
                             }).collect_view()}
@@ -500,6 +513,7 @@ fn ResultPanel(p: Page) -> impl IntoView {
         p.result.get().map(|r| match r {
             Err(e) => view! { <section class="panel"><p class="status error" data-testid="scene-result-error">{e}</p></section> }.into_any(),
             Ok(r) => {
+                let ix = index();
                 let back = r.before.clone();
                 view! {
                     <section class="panel" data-testid="scene-result">
@@ -528,10 +542,10 @@ fn ResultPanel(p: Page) -> impl IntoView {
                                     <tr data-testid="result-row" data-rx=format!("{}/{}", row.rx_device, row.rx_label)
                                         data-ok=row.ok.to_string() class=if row.ok { "" } else { "err" }>
                                         <td>{row.rx_device.clone()}</td>
-                                        <td>{format!("{} {}", row.rx_channel, row.rx_label)}</td>
-                                        <td>{source_text(&row.asked)}</td>
+                                        <td>{chan::channel(row.rx_channel, &row.rx_label)}</td>
+                                        <td>{source_text(&ix, &row.asked)}</td>
                                         <td data-testid="result-action">{row.action.clone()}</td>
-                                        <td>{source_text(&row.after)}</td>
+                                        <td>{source_text(&ix, &row.after)}</td>
                                         <td data-testid="result-state">{match (&row.state, &row.status) {
                                             (Some(s), Some(t)) => format!("{s} · {t}"),
                                             (Some(s), None) => s.clone(),
@@ -734,7 +748,7 @@ mod tests {
 
     #[test]
     fn texts_read_plainly() {
-        assert_eq!(source_text(&None), "nothing");
+        assert_eq!(source_text(&chan::Index::default(), &None), "nothing");
         let r = SceneResult {
             totals: ApplyTotals {
                 rows: 4,
@@ -755,9 +769,9 @@ mod tests {
             scene: None,
             ..Default::default()
         };
-        assert_eq!(preview_target(&pr), "→ nothing");
+        assert_eq!(preview_target(&chan::Index::default(), &pr), "→ nothing");
         pr.change = false;
-        assert_eq!(preview_target(&pr), "unchanged");
+        assert_eq!(preview_target(&chan::Index::default(), &pr), "unchanged");
         assert!(
             Ask::Switch("snv".into(), vec![RowKey::default(); 3])
                 .question()

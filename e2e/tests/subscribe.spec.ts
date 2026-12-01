@@ -37,7 +37,7 @@ test.describe("subscription changes", () => {
     const matrix = await openMatrix(page);
     const logBefore = await page.evaluate(() => fetch("/api/changes").then((r) => r.json()));
     await matrix.locator(`[data-testid="cell"][data-rx="${DEVICE}/Stage R"][data-tx="${DEVICE}/Mix R"]`).click();
-    await expect(page.getByTestId("confirm-text")).toHaveText(`Subscribe Stage R @ ${DEVICE} to Mix R @ ${DEVICE}?`);
+    await expect(page.getByTestId("confirm-text")).toHaveText(`Subscribe ${DEVICE} 2 · Stage R to ${DEVICE} 2 · Mix R?`);
     await page.getByTestId("cancel-change").click();
     await expect(page.getByTestId("confirm-dialog")).toHaveCount(0);
     expect((await stageR(page)).source).toBeNull();
@@ -65,8 +65,8 @@ test.describe("subscription changes", () => {
     await nav(page, "changes");
     const row = page.locator('[data-testid="change-row"]:not([data-kind="status"])').first();
     await expect(row).toContainText("local");
-    await expect(row).toContainText(`Stage R @ ${DEVICE}`);
-    await expect(row).toContainText(`Mix R @ ${DEVICE}`);
+    await expect(row).toContainText(`${DEVICE} 2 · Stage R`);
+    await expect(row).toContainText(`${DEVICE} 2 · Mix R`);
     await expect(row).toContainText("nothing");
 
     // A click on the subscribed cross-point offers its removal.
@@ -74,7 +74,7 @@ test.describe("subscription changes", () => {
     await expect(cell).toHaveText("●");
     await cell.click();
     await expect(page.getByTestId("confirm-text")).toHaveText(
-      `Remove the subscription of Stage R @ ${DEVICE} (now Mix R @ ${DEVICE})?`,
+      `Remove the subscription of ${DEVICE} 2 · Stage R (now ${DEVICE} 2 · Mix R)?`,
     );
     await page.getByTestId("confirm-change").click();
     await expect(page.getByTestId("change-result")).toHaveText(/^Done: /);
@@ -96,7 +96,7 @@ test.describe("subscription changes", () => {
     test.setTimeout(90_000);
     await openMatrix(page);
     const box = page.getByTestId("sub-problems");
-    const problem = page.locator(`[data-testid="sub-problem"][data-rx="Stage R @ ${DEVICE}"]`);
+    const problem = page.locator(`[data-testid="sub-problem"][data-rx="${DEVICE} 2 · Stage R"]`);
     // A spec before this one (status.spec ends Stage L's flow) can leave
     // Stage L briefly not resolved; since the flow check (#163) a device is
     // read every 3 s after such a change, so the page shows that moment.
@@ -139,7 +139,7 @@ test.describe("subscription changes", () => {
     // A click opens the details: which channel, from where, what the device says.
     await summary.click();
     await expect(problem).toBeVisible();
-    await expect(problem.locator(".p-what")).toHaveText(`Stage R @ ${DEVICE} \u2190 Nowhere @ ${DEVICE}`);
+    await expect(problem.locator(".p-what")).toHaveText(`${DEVICE} 2 · Stage R \u2190 ${DEVICE} ? · Nowhere`);
     await expect(problem.locator(".p-status")).toHaveText(st.status);
     await expect(problem).toHaveClass(st.state === "error" ? /\berr\b/ : /\bwarn\b/);
 

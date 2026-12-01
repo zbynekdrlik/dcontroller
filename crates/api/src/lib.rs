@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod chan;
 mod scene;
 pub use scene::*;
 
@@ -165,18 +166,18 @@ impl Carriage {
     /// The alarm's words: receiver channel, TX channel and flow.
     pub fn text(&self) -> String {
         let tx = match self.tx_channel {
-            Some(n) => format!(
-                "TX {n} \"{}\" @ {}",
-                self.source.channel, self.source.device
-            ),
-            None => format!("\"{}\" @ {}", self.source.channel, self.source.device),
+            Some(n) => chan::on(&self.source.device, n, &self.source.channel),
+            None => chan::unnumbered(&self.source.device, &self.source.channel),
         };
         let why = match (self.state.as_str(), &self.flow) {
             ("empty-slot", Some(f)) => format!("an empty slot in {f}"),
             (_, Some(f)) => format!("in no slot of {f}"),
             _ => "no flow to the receiver".to_owned(),
         };
-        format!("{} ← {tx}: not carried, {why}", self.rx_label)
+        format!(
+            "{} ← {tx}: not carried, {why}",
+            chan::channel(self.rx_channel, &self.rx_label)
+        )
     }
 }
 

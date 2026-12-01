@@ -4,7 +4,7 @@
 //! connection (source device into receiver), from its stop to its return;
 //! every other entry stays a row of its own. Pure, tested on the host.
 
-use dcontroller_api::ChangeEntry;
+use dcontroller_api::{ChangeEntry, chan};
 
 /// One connection not receiving, from its first channel's stop to its
 /// last channel's return.
@@ -13,7 +13,8 @@ pub struct Outage {
     /// The source device and the receiver.
     pub from: String,
     pub to: String,
-    /// The channels hit, as `RX label ← TX channel`, in the order they stopped.
+    /// The channels hit, as `n · RX label ← n · TX label` (#176), in the order
+    /// they stopped.
     pub channels: Vec<String>,
     /// Unix seconds; `None` when the log holds only the return.
     pub start: Option<u64>,
@@ -80,8 +81,9 @@ fn flip(e: &ChangeEntry) -> bool {
 }
 
 /// `entries` (newest first, as the server lists them) as rows, newest
-/// first: status flips folded into outages, the rest one to one.
-pub fn fold(entries: &[ChangeEntry]) -> Vec<Item> {
+/// first: status flips folded into outages, the rest one to one. `ix`
+/// numbers the TX channels.
+pub fn fold(entries: &[ChangeEntry], ix: &chan::Index) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     // Per connection: its open outage's place, and the channels still down.
     let mut open: Vec<((String, String), usize, Vec<u16>)> = Vec::new();
@@ -99,8 +101,8 @@ pub fn fold(entries: &[ChangeEntry]) -> Vec<Item> {
         let key = (from.to_lowercase(), e.rx_device.to_lowercase());
         let channel = format!(
             "{} ← {}",
-            e.rx_label,
-            source.map_or("?", |s| s.channel.as_str())
+            chan::channel(e.rx_channel, &e.rx_label),
+            source.map_or_else(|| "?".to_owned(), |s| ix.source_channel(s))
         );
         let at = open.iter().position(|(k, _, _)| *k == key);
         if e.ok {
@@ -200,12 +202,15 @@ pub fn device_of(e: &ChangeEntry) -> Option<&str> {
     }
 }
 
-/// `text` around the device `name` in it (the first `@ name`, else the last
-/// `name`): what comes before and after, so the name itself can be a link.
+/// `text` around the device `name` in it (the first `@ name`, else `name`
+/// at the start, as a channel of it reads (`desk 1 · Mix L`, #176), else
+/// the last `name`): what comes before and after, so the name itself can
+/// be a link.
 pub fn around<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     let at = text
         .find(&format!("@ {name}"))
         .map(|i| i + 2)
+        .or_else(|| text.starts_with(&format!("{name} ")).then_some(0))
         .or_else(|| text.rfind(name))?;
     Some((&text[..at], &text[at + name.len()..]))
 }
@@ -235,6 +240,12 @@ mod tests {
             Some(("rename device ", ""))
         );
         assert_eq!(around("latency @ amp", "desk"), None);
+        // A channel of the device is written device first (#176): the
+        // receiver's name, not one in a label or in the source.
+        assert_eq!(
+            around("stage 2 · stage mic ← stage 1 · Mix L", "stage"),
+            Some(("", " 2 · stage mic ← stage 1 · Mix L"))
+        );
     }
 
     use super::*;
@@ -291,13 +302,33 @@ mod tests {
             status(130, "amp", 1, "desk", true, ""),
             status(131, "amp", 2, "DESK", true, ""),
         ]);
-        let items = fold(&entries);
+        let items = fold(&entries, &chan::Index::default());
         assert_eq!(items.len(), 2);
         let Item::Outage(o) = &items[0] else {
             panic!("the outage ended last, so it is on top: {items:?}");
         };
         assert_eq!((o.from.as_str(), o.to.as_str()), ("desk", "amp"));
-        assert_eq!(o.channels, ["In 1 ← Out 1", "In 2 ← Out 2"]);
+        // Numbered on both sides (#176); the TX number comes from the
+        // device list, `?` without it.
+        assert_eq!(o.channels, ["1 · In 1 ← ? · Out 1", "2 · In 2 ← ? · Out 2"]);
+        let desk = dcontroller_api::Devices {
+            devices: vec![dcontroller_api::Device {
+                name: "desk".into(),
+                channels: Some(dcontroller_api::Channels {
+                    tx: vec![dcontroller_api::TxChannel {
+                        channel: 9,
+                        label: "Out 1".into(),
+                    }],
+                    rx: Vec::new(),
+                }),
+                ..dcontroller_api::Device::default()
+            }],
+            ..dcontroller_api::Devices::default()
+        };
+        let Item::Outage(o) = &fold(&entries, &chan::Index::of(&desk))[0] else {
+            panic!("the outage");
+        };
+        assert_eq!(o.channels, ["1 · In 1 ← 9 · Out 1", "2 · In 2 ← ? · Out 2"]);
         assert_eq!(
             (o.start, o.end, o.seconds()),
             (Some(100), Some(131), Some(31))
@@ -316,7 +347,7 @@ mod tests {
             // Another connection of the same receiver is its own outage.
             status(121, "amp", 3, "player", false, "No more flows (Tx)"),
         ]);
-        let items = fold(&entries);
+        let items = fold(&entries, &chan::Index::default());
         assert_eq!(items.len(), 2);
         let Item::Outage(newer) = &items[0] else {
             panic!()
@@ -339,7 +370,7 @@ mod tests {
             status(200, "amp", 1, "desk", false, "Unresolved"),
             status(260, "amp", 1, "desk", true, ""),
         ]);
-        let spans: Vec<Option<u64>> = fold(&entries)
+        let spans: Vec<Option<u64>> = fold(&entries, &chan::Index::default())
             .iter()
             .map(|i| match i {
                 Item::Outage(o) => o.seconds(),
@@ -354,20 +385,23 @@ mod tests {
         let mut alarm = change(50, "status");
         alarm.what = "mdns".into();
         let entries = log(vec![alarm.clone(), status(60, "amp", 1, "desk", true, "")]);
-        let items = fold(&entries);
+        let items = fold(&entries, &chan::Index::default());
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0], Item::Outage(o) if o.start.is_none() && o.end == Some(60)));
         assert_eq!(items[1], Item::Alarm(alarm));
         assert!(items[1].is_status());
-        assert!(fold(&[]).is_empty());
+        assert!(fold(&[], &chan::Index::default()).is_empty());
     }
 
     #[test]
     fn an_item_concerns_its_receiver_and_its_sources() {
-        let items = fold(&log(vec![
-            status(100, "amp", 1, "desk", false, "Unresolved"),
-            change(110, "rename"),
-        ]));
+        let items = fold(
+            &log(vec![
+                status(100, "amp", 1, "desk", false, "Unresolved"),
+                change(110, "rename"),
+            ]),
+            &chan::Index::default(),
+        );
         let Item::Outage(_) = &items[1] else { panic!() };
         assert!(items[1].concerns("AMP") && items[1].concerns("desk"));
         assert!(!items[1].concerns("player"));

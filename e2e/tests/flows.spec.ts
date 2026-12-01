@@ -57,7 +57,7 @@ test.describe("TX flows", () => {
     // dstack's device states 32 flow slots.
     await expect(card.getByTestId("flows-count")).toHaveText("2 of 32 TX flows", { timeout: 15_000 });
     const rows = card.locator('[data-testid="flow-row"][data-kind="unicast"]');
-    await expect(rows.getByTestId("flow-channels")).toHaveText(["Mix L (1)", "Mix R (2)"]);
+    await expect(rows.getByTestId("flow-channels")).toHaveText(["1 · Mix L", "2 · Mix R"]);
     await expect(rows.getByTestId("flow-to")).toHaveText([DEVICE, DEVICE]);
     // A unicast flow is the receiver's: no Delete on it, and the server
     // refuses one before sending anything.
@@ -105,7 +105,7 @@ test.describe("TX flows", () => {
     // Listed back as a multicast flow to its group, with a Delete button.
     const mc = card.locator('[data-testid="flow-row"][data-kind="multicast"]');
     await expect(mc).toHaveCount(1, { timeout: 15_000 });
-    await expect(mc.getByTestId("flow-channels")).toHaveText("Mix L (1), Mix R (2)");
+    await expect(mc.getByTestId("flow-channels")).toHaveText("1 · Mix L, 2 · Mix R");
     await expect(mc.getByTestId("flow-to")).toHaveText(/^239\.255\.\d+\.\d+:4321$/);
     await expect(card.getByTestId("flows-count")).toHaveText("3 of 32 TX flows");
 
@@ -113,7 +113,7 @@ test.describe("TX flows", () => {
     const del = page.getByTestId("flow-delete-dialog");
     await mc.getByTestId("flow-delete").click();
     await expect(del.getByTestId("flow-delete-question")).toHaveText(
-      /^Delete multicast flow slot 3 on dc-e2e-device \(Mix L \(1\), Mix R \(2\) to 239\.255\.\d+\.\d+:4321\)\? Receivers subscribed to it stop receiving\.$/,
+      /^Delete multicast flow slot 3 on dc-e2e-device \(1 · Mix L, 2 · Mix R to 239\.255\.\d+\.\d+:4321\)\? Receivers subscribed to it stop receiving\.$/,
     );
     const beforeDelete = await changes(page);
     await del.getByTestId("flow-delete-cancel").click();

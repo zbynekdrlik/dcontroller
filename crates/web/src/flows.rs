@@ -2,7 +2,7 @@
 //! the device that holds their address, and the create question. Pure, so
 //! it is tested on the host.
 
-use dcontroller_api::{Devices, TxFlow};
+use dcontroller_api::{Devices, TxFlow, chan};
 
 /// At most this many channels in one flow (dstack `MAX_FLOW_CHANNELS`).
 pub const MAX_CHANNELS: usize = 8;
@@ -12,7 +12,7 @@ pub const MAX_CHANNELS: usize = 8;
 pub struct Row {
     pub slot: u16,
     pub multicast: bool,
-    /// The channels, `label (n)` each.
+    /// The channels, `n · label` each (#176: as every page writes them).
     pub channels: String,
     /// Where it goes: a group, or the receiving devices by name.
     pub to: String,
@@ -41,11 +41,11 @@ fn holder(d: &Devices, dest: &str) -> String {
     }
 }
 
-/// The label of TX channel `n` of `tx`, else its number.
+/// TX channel `n` of `tx` as `n · label`, else its number alone.
 fn label(tx: &[(u16, String)], n: u16) -> String {
     tx.iter()
         .find(|(c, _)| *c == n)
-        .map_or_else(|| n.to_string(), |(_, l)| format!("{l} ({n})"))
+        .map_or_else(|| n.to_string(), |(_, l)| chan::channel(n, l))
 }
 
 pub fn rows(flows: &[TxFlow], tx: &[(u16, String)], d: &Devices) -> Vec<Row> {
@@ -167,9 +167,9 @@ mod tests {
             r[0].to,
             "band, 10.0.0.99:4321, strih / intercom (10.0.0.40)"
         );
-        assert_eq!(r[0].channels, "HAND 1 (1)");
+        assert_eq!(r[0].channels, "1 · HAND 1");
         assert_eq!(r[1].to, "239.255.1.2:4321");
-        assert_eq!(r[1].channels, "HAND 1 (1), PETA (2)");
+        assert_eq!(r[1].channels, "1 · HAND 1, 2 · PETA");
         assert!(r[1].multicast);
     }
 
@@ -190,18 +190,18 @@ mod tests {
         let r = Row {
             slot: 3,
             multicast: true,
-            channels: "HAND 1 (1), PETA (2)".into(),
+            channels: "1 · HAND 1, 2 · PETA".into(),
             to: "239.255.1.2:4321".into(),
         };
         assert_eq!(
             delete_question("mics", &r),
-            "Delete multicast flow slot 3 on mics (HAND 1 (1), PETA (2) to 239.255.1.2:4321)? Receivers subscribed to it stop receiving."
+            "Delete multicast flow slot 3 on mics (1 · HAND 1, 2 · PETA to 239.255.1.2:4321)? Receivers subscribed to it stop receiving."
         );
     }
 
     #[test]
     fn the_question_names_device_and_channels() {
         let q = question("mics", &[1, 3], &tx());
-        assert!(q.starts_with("Create a multicast flow on mics with HAND 1 (1), 3?"));
+        assert!(q.starts_with("Create a multicast flow on mics with 1 · HAND 1, 3?"));
     }
 }

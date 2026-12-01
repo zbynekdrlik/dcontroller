@@ -247,12 +247,15 @@ impl Changes {
                     (None, true) => "done, read back from the device".into(),
                     (None, false) => format!(
                         "the device answered OK but reports {} now",
-                        after_src
-                            .as_ref()
-                            .map_or("no subscription".into(), |s| format!(
-                                "{} @ {}",
-                                s.channel, s.device
-                            ))
+                        after_src.as_ref().map_or("no subscription".into(), |s| {
+                            // Numbered as on the page (#176).
+                            let tx = dante
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .channels(&s.device)
+                                .map(|c| c.tx);
+                            api::chan::source_in(tx.as_deref(), s)
+                        })
                     ),
                 };
                 let shown = dante::rx_view(&after);
