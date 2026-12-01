@@ -28,7 +28,7 @@ pub fn alarm(d: &Devices) -> Option<String> {
         n => format!(" (and {} more)", n - 1),
     };
     Some(format!(
-        "Subscribed, but no live flow carries it: {} @ {rx}{more}",
+        "Subscribed, but no live flow carries it: {rx} {}{more}",
         c.text()
     ))
 }
@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(
             alarm(&devices(vec![check(1, "empty-slot", true)])).as_deref(),
             Some(
-                "Subscribed, but no live flow carries it: in 1 ← TX 6 \"ch 6\" @ iem-mixer: not carried, an empty slot in slot 2 unicast -,3,12,14 -> 10.0.0.5:4321 @ tascam"
+                "Subscribed, but no live flow carries it: tascam 1 · in 1 ← iem-mixer 6 · ch 6: not carried, an empty slot in slot 2 unicast -,3,12,14 -> 10.0.0.5:4321"
             )
         );
         let two = alarm(&devices(vec![
@@ -108,7 +108,8 @@ mod tests {
             check(2, "no-flow", true),
         ]))
         .unwrap();
-        assert!(two.ends_with("@ tascam (and 1 more)"), "{two}");
+        assert!(two.contains(": tascam 1 · in 1 ← "), "{two}");
+        assert!(two.ends_with(" (and 1 more)"), "{two}");
         assert!(two.contains("in no slot of slot 2"), "{two}");
     }
 

@@ -58,10 +58,10 @@ test.describe("devices", () => {
     const rx = card.getByTestId("rx-channel");
     await expect(rx).toHaveCount(4);
     await expect(rx.nth(0)).toContainText("Stage L");
-    await expect(rx.nth(0).getByTestId("rx-source")).toHaveText(`Mix L @ ${DEVICE}`);
+    await expect(rx.nth(0).getByTestId("rx-source")).toHaveText(`${DEVICE} 1 · Mix L`);
     await expect(rx.nth(0).getByTestId("rx-status")).not.toBeEmpty();
     await expect(rx.nth(1).getByTestId("rx-source")).toHaveText("");
-    await expect(card.getByTestId("tx-channel")).toHaveText(["Mix L", "Mix R", "Talkback", "Click"]);
+    await expect(card.getByTestId("tx-channel")).toHaveText(["1 · Mix L", "2 · Mix R", "3 · Talkback", "4 · Click"]);
 
     // The page shows what the server read, not something of its own.
     const api = await page.evaluate(() => fetch("/api/devices").then((r) => r.json()));

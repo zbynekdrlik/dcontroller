@@ -2283,9 +2283,8 @@ mod tests {
         assert_eq!(e.state, State::Bad);
         assert_eq!(e.lost.as_deref(), Some("1 not carried"));
         assert!(
-            e.title.contains(
-                "02 ← TX 1 \"01\" @ desk: not carried, an empty slot in slot 1 unicast -,2"
-            ),
+            e.title
+                .contains("2 · 02 ← desk 1 · 01: not carried, an empty slot in slot 1 unicast -,2"),
             "{}",
             e.title
         );

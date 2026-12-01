@@ -46,8 +46,8 @@ test("the meters tab subscribes to the chosen device and shows its channel level
   const rx = page.getByTestId("mtr-rx").getByTestId("mtr-channel");
   await expect(tx).toHaveCount(4);
   await expect(rx).toHaveCount(4);
-  await expect(tx.locator(".mlabel")).toHaveText(["Mix L", "Mix R", "Talkback", "Click"]);
-  await expect(rx.locator(".mlabel")).toHaveText(["Stage L", "Stage R", "Spare 3", "Spare 4"]);
+  await expect(tx.locator(".mlabel")).toHaveText(["1 · Mix L", "2 · Mix R", "3 · Talkback", "4 · Click"]);
+  await expect(rx.locator(".mlabel")).toHaveText(["1 · Stage L", "2 · Stage R", "3 · Spare 3", "4 · Spare 4"]);
   // Silence reads below the bar's floor, the bar empty.
   await expect(tx.first().getByTestId("mtr-value")).toHaveText("< -60 dB");
   await expect(page.getByTestId("mtr-error")).toHaveCount(0);

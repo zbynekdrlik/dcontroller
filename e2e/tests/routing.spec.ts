@@ -31,7 +31,7 @@ test.describe("routing matrix", () => {
     // Open the receiver: one row per RX channel; the collapsed TX device names the source channel.
     await matrix.locator(`[data-testid="rx-device"][data-name="${DEVICE}"]`).click();
     const stageL = matrix.locator(`[data-testid="cell"][data-rx="${DEVICE}/Stage L"][data-tx="${DEVICE}"]`);
-    await expect(stageL).toHaveText("Mix L");
+    await expect(stageL).toHaveText("1 · Mix L");
     await expect(matrix.locator(`[data-testid="cell"][data-rx="${DEVICE}/Stage R"][data-tx="${DEVICE}"]`)).toHaveText("");
 
     // Open the transmitter: one column per TX channel; the dot sits at Stage L × Mix L only.
@@ -185,6 +185,66 @@ test.describe("routing matrix", () => {
     for (let i = 0; i < 2; i++) await page.waitForResponse((r) => r.url().endsWith("/api/devices"));
     await page.waitForTimeout(300);
     expect(await page.locator(".matrix-wrap").evaluate((e) => ({ y: e.scrollTop, x: e.scrollLeft }))).toEqual(at);
+    expect(console_msgs).toEqual([]);
+  });
+
+  test("every channel shows its number, the confirm dialog names both and the search finds a number (#176)", async ({ page }) => {
+    await page.goto("/#routing");
+    const matrix = page.getByTestId("matrix");
+    await expect(matrix.locator(`[data-testid="cell"][data-rx="${DEVICE}"][data-tx="${DEVICE}"]`)).toHaveText("1", {
+      timeout: 30_000,
+    });
+    await matrix.locator(`[data-testid="rx-device"][data-name="${DEVICE}"]`).click();
+    await matrix.locator(`[data-testid="tx-device"][data-name="${DEVICE}"]`).click();
+    // TX and RX headers: `n · name`, in the device's own numbering.
+    await expect(matrix.locator('[data-testid="tx-channel-head"] > span:first-child')).toHaveText([
+      "1 · Mix L",
+      "2 · Mix R",
+      "3 · Talkback",
+      "4 · Click",
+    ]);
+    await expect(matrix.locator('[data-testid="rx-channel-head"] > span:first-child')).toHaveText([
+      "1 · Stage L",
+      "2 · Stage R",
+      "3 · Spare 3",
+      "4 · Spare 4",
+    ]);
+    // A click on a cross-point: the question names both channel numbers. Cancelled, nothing changes.
+    await matrix.locator(`[data-testid="cell"][data-rx="${DEVICE}/Spare 4"][data-tx="${DEVICE}/Talkback"]`).click();
+    await expect(page.getByTestId("confirm-text")).toHaveText(`Subscribe ${DEVICE} 4 · Spare 4 to ${DEVICE} 3 · Talkback?`);
+    await page.getByTestId("cancel-change").click();
+    await expect(page.getByTestId("confirm-dialog")).toHaveCount(0);
+    // Changing the source of Stage L: the current one is numbered too.
+    await matrix.locator(`[data-testid="cell"][data-rx="${DEVICE}/Stage L"][data-tx="${DEVICE}/Click"]`).click();
+    await expect(page.getByTestId("confirm-text")).toHaveText(
+      `Change ${DEVICE} 1 · Stage L from ${DEVICE} 1 · Mix L to ${DEVICE} 4 · Click?`,
+    );
+    await page.getByTestId("cancel-change").click();
+
+    // Search by number: channel 3 on each side, nothing else; it keeps the
+    // focus while the matrix is redrawn on its device poll.
+    const find = page.getByTestId("routing-find");
+    await find.fill("3");
+    await expect(matrix.locator('[data-testid="tx-channel-head"] > span:first-child')).toHaveText(["3 · Talkback"]);
+    await expect(matrix.locator('[data-testid="rx-channel-head"] > span:first-child')).toHaveText(["3 · Spare 3"]);
+    await page.waitForResponse((r) => r.url().endsWith("/api/devices"));
+    await expect(find).toBeFocused();
+    // By name, case aside; a search for nothing says so.
+    await find.fill("mix");
+    await expect(matrix.locator('[data-testid="tx-channel-head"] > span:first-child')).toHaveText(["1 · Mix L", "2 · Mix R"]);
+    await expect(matrix.locator('[data-testid="rx-channel-head"]')).toHaveCount(0);
+    await find.fill("no such channel");
+    await expect(page.getByTestId("routing-find-none")).toHaveText("No channel or device answers “no such channel”.");
+    // Emptied: everything as the user left it (both devices open).
+    await find.fill("");
+    await expect(matrix.locator('[data-testid="tx-channel-head"]')).toHaveCount(4);
+    await expect(matrix.locator('[data-testid="rx-channel-head"]')).toHaveCount(4);
+    // The device card numbers its source and its TX channels the same way.
+    await page.goto(`/#map/device/${DEVICE}`);
+    const card = page.getByTestId("map-device-body");
+    await expect(card.getByTestId("rx-channel").first().getByTestId("rx-source")).toHaveText(`${DEVICE} 1 · Mix L`, {
+      timeout: 30_000,
+    });
     expect(console_msgs).toEqual([]);
   });
 

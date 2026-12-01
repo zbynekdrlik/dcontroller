@@ -321,7 +321,7 @@ fn a_bad_verdict_is_flagged_only_after_both_devices_read_again() {
     assert_eq!(e.after, Some(src("ch 6")));
     assert_eq!(
         e.message,
-        "STEVO inear R ← TX 6 \"ch 6\" @ iem-mixer: not carried, an empty slot in slot 2 unicast -,3,12,14 -> 10.0.0.5:4321"
+        "2 · STEVO inear R ← iem-mixer 6 · ch 6: not carried, an empty slot in slot 2 unicast -,3,12,14 -> 10.0.0.5:4321"
     );
     assert!(u.shown["tascam"][0].flagged);
     assert!(u.recheck.is_empty());
@@ -426,7 +426,7 @@ fn a_flagged_channel_patched_to_another_source_ends_the_old_flag() {
     assert!(!u.shown["tascam"][0].flagged);
     let u = t.update(&[other], |_| 4, 143);
     assert_eq!(u.entries.len(), 1);
-    assert!(!u.entries[0].ok && u.entries[0].message.contains("@ desk"));
+    assert!(!u.entries[0].ok && u.entries[0].message.contains("← desk "));
 }
 
 #[test]
@@ -552,7 +552,7 @@ mod in_state {
         );
         let log = s.check_carriage(t1, 12);
         assert_eq!(log.len(), 1);
-        assert!(!log[0].ok && log[0].message.contains("TX 6"));
+        assert!(!log[0].ok && log[0].message.contains("iem-mixer 6 · "));
         let shown = shown_of(&s);
         assert!(shown[0].flagged);
         assert_eq!(

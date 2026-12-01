@@ -10,7 +10,7 @@ use std::time::Duration;
 use dcontroller_api::{
     ChangeEntry, ChangeResult, ChannelLevel, Device, Devices, Info, Mdns, MeterReport,
     MulticastCreate, MulticastDelete, Rename, RenameTarget, RxChannel, SettingChange, Settings,
-    Source, SubscriptionChange, TxFlows,
+    Source, SubscriptionChange, TxFlows, chan,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -64,6 +64,7 @@ fn App() -> impl IntoView {
         scroll: StoredValue::new((0, 0)),
         problems: StoredValue::new(false),
         hover: RwSignal::new(String::new()),
+        find: RwSignal::new(String::new()),
     });
     let view_now = RwSignal::new(View::from_hash());
     let ctl = Ctl {
@@ -517,14 +518,22 @@ fn App() -> impl IntoView {
                 }.into_any(),
                 (View::Map, _) => view! { <mappage::MapPage/> }.into_any(),
                 (View::Scenes, _) => view! { <scenes::ScenesPage/> }.into_any(),
+                // The search box stays outside the matrix, which is built
+                // again on every change, so it keeps its focus (#176).
+                (View::Routing, _) => view! {
+                    <RoutingFind/>
+                    {move || match devices.get() {
+                        Some(Ok(d)) => view! { <Routing d=d/> }.into_any(),
+                        _ => ().into_any(),
+                    }}
+                }.into_any(),
                 (v, _) => (move || match devices.get() {
                     Some(Ok(d)) => match v {
-                        View::Routing => view! { <Routing d=d/> }.into_any(),
                         View::Changes => view! { <ChangeLog/> }.into_any(),
                         View::Meters => view! { <MeterView d=d/> }.into_any(),
                         View::Clock => view! { <ClockView d=d/> }.into_any(),
                         View::Network => view! { <NetworkView d=d/> }.into_any(),
-                        View::Map | View::Scenes => ().into_any(),
+                        View::Map | View::Scenes | View::Routing => ().into_any(),
                     },
                     _ => ().into_any(),
                 }).into_any(),
@@ -828,7 +837,7 @@ fn level_bar(
                         mtr::text(&l)
                     )
                 } else {
-                    format!("{} {}", l.label, mtr::text(&l))
+                    format!("{} {}", chan::channel(l.channel, &l.label), mtr::text(&l))
                 }
             },
         )
@@ -940,7 +949,7 @@ fn meter_column(title: &'static str, id: &'static str, levels: Vec<ChannelLevel>
                 let style = format!("width: {:.1}%", mtr::fill(&l));
                 view! {
                     <div class="mrow" data-testid="mtr-channel">
-                        <span class="mlabel">{l.label.clone()}</span>
+                        <span class="mlabel">{chan::channel(l.channel, &l.label)}</span>
                         <span class="mbar"><span class=mtr::class(&l) style=style></span></span>
                         <span class="mval" data-testid="mtr-value">{mtr::text(&l)}</span>
                     </div>
@@ -979,14 +988,27 @@ struct Pending {
     rx_channel: u16,
     rx_label: String,
     current: Option<Source>,
+    /// The current source's TX channel number, when known.
+    current_n: Option<u16>,
     /// `None` = remove the subscription.
     target: Option<Source>,
+    /// The clicked TX channel's number (also for a removal: it is the
+    /// current one).
+    target_n: u16,
 }
 
-/// What a click on the cross-point of `rc` and TX channel `tx_channel` of
-/// `tx_device` asks for: the subscription to it, or its removal when the
-/// channel already takes exactly it.
-fn pending_for(rx_device: &str, rc: &RxChannel, tx_device: &str, tx_channel: &str) -> Pending {
+/// What a click on the cross-point of `rc` and TX channel `tx_number`
+/// `tx_channel` of `tx_device` asks for: the subscription to it, or its
+/// removal when the channel already takes exactly it. `ix` numbers the
+/// current source.
+fn pending_for(
+    ix: &chan::Index,
+    rx_device: &str,
+    rc: &RxChannel,
+    tx_device: &str,
+    tx_number: u16,
+    tx_channel: &str,
+) -> Pending {
     let hit = rc.source.as_ref().is_some_and(|s| {
         s.device.eq_ignore_ascii_case(tx_device) && s.channel.eq_ignore_ascii_case(tx_channel)
     });
@@ -995,10 +1017,15 @@ fn pending_for(rx_device: &str, rc: &RxChannel, tx_device: &str, tx_channel: &st
         rx_channel: rc.channel,
         rx_label: rc.label.clone(),
         current: rc.source.clone(),
+        current_n: rc
+            .source
+            .as_ref()
+            .and_then(|s| ix.tx(&s.device, &s.channel)),
         target: (!hit).then(|| Source {
             channel: tx_channel.to_owned(),
             device: tx_device.to_owned(),
         }),
+        target_n: tx_number,
     }
 }
 
@@ -1008,8 +1035,8 @@ fn name_text(n: &Option<String>) -> String {
 
 /// [`change_target`] with the device's name a link to its place on the Map
 /// (#123), as on every other page.
-fn target_view(e: &ChangeEntry) -> AnyView {
-    let text = change_target(e);
+fn target_view(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
+    let text = change_target(ix, e);
     match changes::device_of(e).and_then(|d| changes::around(&text, d).map(|p| (d, p))) {
         Some((d, (before, after))) => {
             view! { {before.to_owned()}{pages::dev_link(d)}{after.to_owned()} }.into_any()
@@ -1018,8 +1045,8 @@ fn target_view(e: &ChangeEntry) -> AnyView {
     }
 }
 
-/// What a logged change changed, in words.
-fn change_target(e: &ChangeEntry) -> String {
+/// What a logged change changed, in words; `ix` numbers a source (#176).
+fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
     match (e.kind.as_str(), e.what.as_str()) {
         ("rename", "device") => format!("rename device {}", e.rx_device),
         ("rename", "tx") => format!("rename TX {} @ {}", e.rx_channel, e.rx_device),
@@ -1040,35 +1067,41 @@ fn change_target(e: &ChangeEntry) -> String {
         ("status", "network-floor") => format!("dstack {} at {}", e.rx_device, e.rx_label),
         ("status", "same-name") => format!("same name {} ({})", e.rx_device, e.rx_label),
         ("status", _) => format!(
-            "{} @ {} \u{2190} {}",
-            e.rx_label,
-            e.rx_device,
-            source_text(&e.after)
+            "{} \u{2190} {}",
+            chan::on(&e.rx_device, e.rx_channel, &e.rx_label),
+            source_text(ix, &e.after)
         ),
-        _ => format!("{} @ {}", e.rx_label, e.rx_device),
+        _ => chan::on(&e.rx_device, e.rx_channel, &e.rx_label),
     }
 }
 
-fn source_text(s: &Option<Source>) -> String {
-    s.as_ref().map_or_else(
-        || "nothing".to_owned(),
-        |s| format!("{} @ {}", s.channel, s.device),
-    )
+/// A source as every page writes it (`dsg 1 · STREAM master L`), or
+/// `nothing`; `ix` gives its TX number (#176).
+fn source_text(ix: &chan::Index, s: &Option<Source>) -> String {
+    ix.source_or_nothing(s.as_ref())
 }
 
-/// The confirmation question for `p`.
+/// A source with its TX number already known (`None`: not known).
+fn numbered(s: &Source, n: Option<u16>) -> String {
+    match n {
+        Some(n) => chan::on(&s.device, n, &s.channel),
+        None => chan::unnumbered(&s.device, &s.channel),
+    }
+}
+
+/// The confirmation question for `p`: both channels with their numbers.
 fn question(p: &Pending) -> String {
-    let rx = format!("{} @ {}", p.rx_label, p.rx_device);
+    let rx = chan::on(&p.rx_device, p.rx_channel, &p.rx_label);
+    let now = p
+        .current
+        .as_ref()
+        .map_or_else(|| "nothing".to_owned(), |s| numbered(s, p.current_n));
     match (&p.current, &p.target) {
-        (_, None) => format!(
-            "Remove the subscription of {rx} (now {})?",
-            source_text(&p.current)
-        ),
-        (None, Some(_)) => format!("Subscribe {rx} to {}?", source_text(&p.target)),
-        (Some(_), Some(_)) => format!(
-            "Change {rx} from {} to {}?",
-            source_text(&p.current),
-            source_text(&p.target)
+        (_, None) => format!("Remove the subscription of {rx} (now {now})?"),
+        (None, Some(t)) => format!("Subscribe {rx} to {}?", numbered(t, Some(p.target_n))),
+        (Some(_), Some(t)) => format!(
+            "Change {rx} from {now} to {}?",
+            numbered(t, Some(p.target_n))
         ),
     }
 }
@@ -1650,7 +1683,7 @@ fn MulticastDialog() -> impl IntoView {
                                                     m.chosen.sort_unstable();
                                                 }
                                             })/>
-                                        {format!(" {l} ({n})")}
+                                        {format!(" {}", chan::channel(n, l))}
                                     </label>
                                 }
                             }).collect_view()}
@@ -1752,14 +1785,18 @@ async fn fetch_changes() -> Result<Vec<ChangeEntry>, String> {
 
 /// The changes log, newest first.
 /// One logged change or network alarm, as its own row.
-fn change_row(e: &ChangeEntry) -> AnyView {
+fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     let when = pages::time_text(e.at as i64);
     let names = matches!(
         e.kind.as_str(),
         "rename" | "setting" | "multicast" | "status" | "place" | "scene"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
-        if names { name_text(n) } else { source_text(s) }
+        if names {
+            name_text(n)
+        } else {
+            source_text(ix, s)
+        }
     };
     let class = if !e.ok {
         "err"
@@ -1778,7 +1815,7 @@ fn change_row(e: &ChangeEntry) -> AnyView {
         <tr data-testid="change-row" data-kind=e.kind.clone() class=class>
             <td>{when}</td>
             <td>{who}</td>
-            <td>{target_view(e)}</td>
+            <td>{target_view(ix, e)}</td>
             <td>{cell(&e.name_before, &e.before)}</td>
             <td>{cell(&e.name_asked, &e.requested)}</td>
             <td>{cell(&e.name_after, &e.after)}</td>
@@ -1866,7 +1903,12 @@ fn ChangeLog() -> impl IntoView {
         Some(Err(e)) => view! { <p class="status error">{format!("Changes not readable: {e}")}</p> }.into_any(),
         Some(Ok(v)) if v.is_empty() => view! { <p class="status" data-testid="changes-empty">"No changes yet. Changes made here, and changes seen on the network (made in Dante Controller, on a mixer or a device itself), show up in this list."</p> }.into_any(),
         Some(Ok(v)) => {
-            let mut items = changes::fold(&v);
+            // The log names a source by its label: its number is today's
+            // (#176), from the device list.
+            let ix = expect_context::<Ctl>()
+                .devices
+                .with_untracked(|d| chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok())));
+            let mut items = changes::fold(&v, &ix);
             if let Some(name) = &only {
                 items.retain(|i| i.concerns(name));
             }
@@ -1886,7 +1928,7 @@ fn ChangeLog() -> impl IntoView {
                 .into_iter()
                 .take(max)
                 .map(|i| match i {
-                    changes::Item::Change(e) | changes::Item::Alarm(e) => change_row(e),
+                    changes::Item::Change(e) | changes::Item::Alarm(e) => change_row(&ix, e),
                     changes::Item::Outage(o) => outage_row(o),
                 })
                 .collect_view();
@@ -1940,6 +1982,24 @@ struct Expanded {
     problems: StoredValue<bool>,
     /// The hovered cross-point's row and column highlight (a CSS rule).
     hover: RwSignal<String>,
+    /// The Routing page's search: a channel number or a part of a channel
+    /// or device name (#176).
+    find: RwSignal<String>,
+}
+
+/// The Routing page's search box (#176), outside the matrix.
+#[component]
+fn RoutingFind() -> impl IntoView {
+    let find = expect_context::<Expanded>().find;
+    view! {
+        <div class="bar">
+            <input class="find" type="search" data-testid="routing-find"
+                placeholder="find a channel: number or name"
+                aria-label="Find a channel by its number or name, or a device"
+                prop:value=move || find.get()
+                on:input=move |ev| find.set(event_target_value(&ev))/>
+        </div>
+    }
 }
 
 fn flip(set: RwSignal<BTreeSet<String>>, name: &str) {
@@ -2003,20 +2063,37 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
             </details>
         }
     });
+    // `grid` is every channel (what a source is looked up in); `shown` is
+    // what the search leaves (#176).
     let grid = Grid::of(d);
+    let ix = chan::Index::of(d);
     let Expanded {
         tx: tx_open,
         rx: rx_open,
         scroll,
         hover,
+        find,
         ..
     } = ex;
+    let query = find.get();
+    let found = grid.find(&query);
+    let shown = &found.grid;
     let ctl = expect_context::<Ctl>();
     let states = expect_context::<LinkStates>().0.get();
-    let txo = tx_open.get();
-    let rxo = rx_open.get();
+    let mut txo = tx_open.get();
+    txo.extend(found.open_tx.iter().cloned());
+    let mut rxo = rx_open.get();
+    rxo.extend(found.open_rx.iter().cloned());
+    let none =
+        (!query.trim().is_empty() && shown.tx.is_empty() && shown.rx.is_empty()).then(|| {
+            view! {
+                <p class="status" data-testid="routing-find-none">
+                    {format!("No channel or device answers \u{201c}{}\u{201d}.", query.trim())}
+                </p>
+            }
+        });
     // Column plan: (device index, None) for a collapsed device, (device, Some(channel)) per open channel.
-    let cols: Vec<(usize, Option<usize>)> = grid
+    let cols: Vec<(usize, Option<usize>)> = shown
         .tx
         .iter()
         .enumerate()
@@ -2030,7 +2107,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
             }
         })
         .collect();
-    let head_devices = grid
+    let head_devices = shown
         .tx
         .iter()
         .map(|t| {
@@ -2059,14 +2136,14 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
         .iter()
         .map(|&(i, c)| match c {
             Some(c) => {
-                let t = &grid.tx[i];
+                let t = &shown.tx[i];
                 let ask = RenameAsk::tx(d, &t.device, t.numbers[c], &t.channels[c]);
                 view! {
                     <th class="txch rename" data-testid="tx-channel-head"
                         data-name=format!("{}/{}", t.device, t.channels[c])
                         title="Rename this TX channel"
                         on:click=move |_| ctl.renaming.set(Some(ask.clone()))>
-                        <span>{t.channels[c].clone()}</span>
+                        <span>{chan::channel(t.numbers[c], &t.channels[c])}</span>
                         {level_bar(&t.device, true, Some(t.numbers[c]), true, Vec::new())}
                     </th>
                 }
@@ -2077,7 +2154,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
         })
         .collect_view();
     let mut rows = Vec::new();
-    for r in &grid.rx {
+    for r in &shown.rx {
         let open = rxo.contains(&r.device);
         let name = r.device.clone();
         let label = r.device.clone();
@@ -2100,7 +2177,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
         let cells = cols
             .iter()
             .map(|&(i, c)| {
-                let t = &grid.tx[i];
+                let t = &shown.tx[i];
                 let ch = c.map(|c| t.channels[c].as_str());
                 let x = cell(&r.channels, &t.device, ch);
                 let n = x.count();
@@ -2158,7 +2235,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                 let cells = cols
                     .iter()
                     .map(|&(i, c)| {
-                        let t = &grid.tx[i];
+                        let t = &shown.tx[i];
                         let ch = c.map(|c| t.channels[c].as_str());
                         let x = cell(std::slice::from_ref(rc), &t.device, ch);
                         let tx_attr = match ch {
@@ -2167,12 +2244,14 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                         };
                         // A collapsed TX device shows which of its channels feeds this one.
                         let text = match (ch, &rc.source) {
-                            (None, Some(s)) if x.count() > 0 => s.channel.clone(),
+                            (None, Some(s)) if x.count() > 0 => ix.source_channel(s),
                             (Some(_), _) if x.count() > 0 => "●".into(),
                             _ => String::new(),
                         };
                         // Channel by channel, a click asks for a change.
-                        let ask = ch.map(|ch| pending_for(&r.device, rc, &t.device, ch));
+                        let ask = c.map(|c| {
+                            pending_for(&ix, &r.device, rc, &t.device, t.numbers[c], &t.channels[c])
+                        });
                         let class = if ask.is_some() { format!("{} pick", x.class()) } else { x.class().to_owned() };
                         view! {
                             <td class=class data-testid="cell"
@@ -2192,7 +2271,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                                     let ask = RenameAsk::rx(&r.device, rc.channel, &rc.label);
                                     move |_| ctl.renaming.set(Some(ask.clone()))
                                 }>
-                                <span>{rc.label.clone()}</span>
+                                <span>{chan::channel(rc.channel, &rc.label)}</span>
                                 {level_bar(&r.device, false, Some(rc.channel), false, matrix::source_of(&grid, rc).into_iter().collect())}
                             </th>
                             {cells}
@@ -2227,6 +2306,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
     });
     view! {
         <p class="status" data-testid="status">{line}</p>
+        {none}
         {trouble}
         <div class="matrix-wrap" node_ref=wrap
             on:scroll=move |ev| {
@@ -2959,15 +3039,21 @@ fn DeviceBody(dev: Device) -> impl IntoView {
             <h3>"Receive"</h3>
             <table class="rx" data-testid="rx-table">
                 <thead><tr><th>"#"</th><th>"Channel"</th><th>"Source"</th><th>"Status"</th></tr></thead>
-                <tbody>{c.rx.into_iter().map(|r| {
-                    let check = carriage::of(&dev.carriage, &r).cloned();
-                    view! { <RxRow r=r check=check/> }
-                }).collect_view()}</tbody>
+                <tbody>{
+                    let ix = expect_context::<Ctl>()
+                        .devices
+                        .with_untracked(|d| chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok())));
+                    c.rx.into_iter().map(|r| {
+                        let check = carriage::of(&dev.carriage, &r).cloned();
+                        let source = r.source.as_ref().map_or_else(String::new, |s| ix.source(s));
+                        view! { <RxRow r=r check=check source=source/> }
+                    }).collect_view()
+                }</tbody>
             </table>
             <h3>"Transmit"</h3>
             <ol class="tx" data-testid="tx-list">
                 {c.tx.clone().into_iter().map(|t| view! {
-                    <li data-testid="tx-channel" value=t.channel>{t.label}</li>
+                    <li data-testid="tx-channel" value=t.channel>{chan::channel(t.channel, &t.label)}</li>
                 }).collect_view()}
             </ol>
             <TxFlowsBox device=flows_name.clone() tx=c.tx.iter().map(|t| (t.channel, t.label.clone())).collect()/>
@@ -2976,7 +3062,12 @@ fn DeviceBody(dev: Device) -> impl IntoView {
 }
 
 #[component]
-fn RxRow(r: RxChannel, check: Option<dcontroller_api::Carriage>) -> impl IntoView {
+fn RxRow(
+    r: RxChannel,
+    check: Option<dcontroller_api::Carriage>,
+    /// The source with its TX number (#176), empty when none.
+    source: String,
+) -> impl IntoView {
     let flow = check.as_ref().and_then(carriage::row_text);
     let flagged = flow.as_ref().is_some_and(|(_, bad)| *bad);
     let class = match (&r.source, r.state.as_deref()) {
@@ -2986,10 +3077,6 @@ fn RxRow(r: RxChannel, check: Option<dcontroller_api::Carriage>) -> impl IntoVie
         (Some(_), Some("error")) => "status err",
         (Some(_), _) => "status warn",
     };
-    let source = r
-        .source
-        .as_ref()
-        .map_or_else(String::new, |s| format!("{} @ {}", s.channel, s.device));
     view! {
         <tr data-testid="rx-channel">
             <td>{r.channel}</td>
@@ -3025,7 +3112,7 @@ mod tests {
             ..ChangeEntry::default()
         };
         assert_eq!(
-            change_target(&e),
+            change_target(&chan::Index::default(), &e),
             "mDNS sender 10.0.0.7 (mixer, this server)"
         );
     }
@@ -3039,9 +3126,15 @@ mod tests {
             rx_label: "10.0.0.7".into(),
             ..ChangeEntry::default()
         };
-        assert_eq!(change_target(&e), "96 s browser 10.0.0.7 (PC-Studio)");
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "96 s browser 10.0.0.7 (PC-Studio)"
+        );
         e.what = "network-floor".into();
-        assert_eq!(change_target(&e), "dstack PC-Studio at 10.0.0.7");
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "dstack PC-Studio at 10.0.0.7"
+        );
     }
 
     #[test]
@@ -3049,6 +3142,7 @@ mod tests {
         let e = ChangeEntry {
             kind: "status".into(),
             rx_device: "band".into(),
+            rx_channel: 4,
             rx_label: "Hand1 Mic".into(),
             after: Some(Source {
                 channel: "HAND 1 01".into(),
@@ -3056,10 +3150,23 @@ mod tests {
             }),
             ..ChangeEntry::default()
         };
+        // Both channels carry their numbers (#176); the source's comes from
+        // the device list, `?` while it is not there.
         assert_eq!(
-            change_target(&e),
-            "Hand1 Mic @ band \u{2190} HAND 1 01 @ wireless-mics-01"
+            change_target(&chan::Index::default(), &e),
+            "band 4 · Hand1 Mic \u{2190} wireless-mics-01 ? · HAND 1 01"
         );
+        let ix = chan::Index::of(&site());
+        assert_eq!(
+            change_target(&ix, &e),
+            "band 4 · Hand1 Mic \u{2190} wireless-mics-01 7 · HAND 1 01"
+        );
+        // A subscription change reads as its receiver's channel.
+        let sub = ChangeEntry {
+            kind: "subscription".into(),
+            ..e.clone()
+        };
+        assert_eq!(change_target(&ix, &sub), "band 4 · Hand1 Mic");
     }
 
     #[test]
@@ -3130,9 +3237,36 @@ mod tests {
         }
     }
 
+    /// A transmitter `desk` (Mix L = 1, Vox = 5) and `wireless-mics-01`
+    /// (HAND 1 01 = 7).
+    fn site() -> Devices {
+        let dev = |name: &str, tx: &[(u16, &str)]| Device {
+            name: name.into(),
+            channels: Some(dcontroller_api::Channels {
+                tx: tx
+                    .iter()
+                    .map(|&(channel, l)| dcontroller_api::TxChannel {
+                        channel,
+                        label: l.into(),
+                    })
+                    .collect(),
+                rx: Vec::new(),
+            }),
+            ..Device::default()
+        };
+        Devices {
+            devices: vec![
+                dev("desk", &[(1, "Mix L"), (5, "Vox")]),
+                dev("wireless-mics-01", &[(7, "HAND 1 01")]),
+            ],
+            ..Devices::default()
+        }
+    }
+
     #[test]
     fn a_click_on_an_empty_channel_asks_to_subscribe() {
-        let p = pending_for("stage", &rc(None), "desk", "Mix L");
+        let ix = chan::Index::of(&site());
+        let p = pending_for(&ix, "stage", &rc(None), "desk", 1, "Mix L");
         assert_eq!(p.rx_channel, 3);
         assert_eq!(
             p.target,
@@ -3141,25 +3275,41 @@ mod tests {
                 device: "desk".into()
             })
         );
-        assert_eq!(question(&p), "Subscribe In 3 @ stage to Mix L @ desk?");
+        // #176: both channel numbers in the question.
+        assert_eq!(question(&p), "Subscribe stage 3 · In 3 to desk 1 · Mix L?");
     }
 
     #[test]
     fn a_click_on_the_current_source_asks_to_remove_it_case_aside() {
-        let p = pending_for("stage", &rc(Some(("mix l", "DESK"))), "desk", "Mix L");
+        let ix = chan::Index::of(&site());
+        let p = pending_for(
+            &ix,
+            "stage",
+            &rc(Some(("mix l", "DESK"))),
+            "desk",
+            1,
+            "Mix L",
+        );
         assert_eq!(p.target, None);
         assert_eq!(
             question(&p),
-            "Remove the subscription of In 3 @ stage (now mix l @ DESK)?"
+            "Remove the subscription of stage 3 · In 3 (now DESK 1 · mix l)?"
         );
     }
 
     #[test]
     fn a_click_on_another_source_asks_to_change_it() {
-        let p = pending_for("stage", &rc(Some(("Vox", "desk"))), "desk", "Mix L");
+        let ix = chan::Index::of(&site());
+        let p = pending_for(&ix, "stage", &rc(Some(("Vox", "desk"))), "desk", 1, "Mix L");
         assert_eq!(
             question(&p),
-            "Change In 3 @ stage from Vox @ desk to Mix L @ desk?"
+            "Change stage 3 · In 3 from desk 5 · Vox to desk 1 · Mix L?"
+        );
+        // A current source not on the network: its number is not known.
+        let p = pending_for(&ix, "stage", &rc(Some(("Mic", "gone"))), "desk", 1, "Mix L");
+        assert_eq!(
+            question(&p),
+            "Change stage 3 · In 3 from gone ? · Mic to desk 1 · Mix L?"
         );
     }
 

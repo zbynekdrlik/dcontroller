@@ -2,7 +2,7 @@
 //! device or channel level, from the server's device list. Pure, so it is
 //! tested on the host.
 
-use dcontroller_api::{Device, Devices, Links, RxChannel};
+use dcontroller_api::{Device, Devices, Links, RxChannel, chan};
 
 use crate::map::{self, State};
 
@@ -168,6 +168,72 @@ impl Grid {
     }
 }
 
+/// What the Routing page's search leaves of the grid (#176).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub grid: Grid,
+    /// Devices shown open because some of their channels answer the search
+    /// (only those channels are left in `grid`).
+    pub open_tx: Vec<String>,
+    pub open_rx: Vec<String>,
+}
+
+impl Grid {
+    /// The devices and channels answering search `q` (see [`chan::matches`]):
+    /// a device whose name holds `q` stays whole; else only its channels
+    /// that answer, and it shows open; a device with neither goes. An empty
+    /// search keeps everything as it is.
+    pub fn find(&self, q: &str) -> Found {
+        let q = q.trim();
+        if q.is_empty() {
+            return Found {
+                grid: self.clone(),
+                ..Found::default()
+            };
+        }
+        let lq = q.to_lowercase();
+        let named = |d: &str| d.to_lowercase().contains(&lq);
+        let mut f = Found::default();
+        for t in &self.tx {
+            if named(&t.device) {
+                f.grid.tx.push(t.clone());
+                continue;
+            }
+            let keep: Vec<usize> = (0..t.channels.len())
+                .filter(|&i| chan::matches(q, t.numbers[i], &t.channels[i]))
+                .collect();
+            if !keep.is_empty() {
+                f.open_tx.push(t.device.clone());
+                f.grid.tx.push(Tx {
+                    device: t.device.clone(),
+                    channels: keep.iter().map(|&i| t.channels[i].clone()).collect(),
+                    numbers: keep.iter().map(|&i| t.numbers[i]).collect(),
+                });
+            }
+        }
+        for r in &self.rx {
+            if named(&r.device) {
+                f.grid.rx.push(r.clone());
+                continue;
+            }
+            let keep: Vec<RxChannel> = r
+                .channels
+                .iter()
+                .filter(|c| chan::matches(q, c.channel, &c.label))
+                .cloned()
+                .collect();
+            if !keep.is_empty() {
+                f.open_rx.push(r.device.clone());
+                f.grid.rx.push(Rx {
+                    device: r.device.clone(),
+                    channels: keep,
+                });
+            }
+        }
+        f
+    }
+}
+
 /// The cross-point of `rx` channels (a whole device, or one channel) and
 /// transmitter `tx_device`, all its channels (`tx_channel` `None`) or one.
 pub fn cell<'a>(
@@ -250,7 +316,7 @@ pub fn source_of(grid: &Grid, r: &RxChannel) -> Option<(String, u16)> {
     Some((t.device.to_ascii_lowercase(), t.numbers[i]))
 }
 
-/// The RX channels (as `label @ device`) whose subscription names TX
+/// The RX channels (as `device n · label`) whose subscription names TX
 /// channel `tx_channel` of `tx_device` (`None`: any of its channels): what
 /// a rename of that channel or device leaves unresolved.
 pub fn affected(d: &Devices, tx_device: &str, tx_channel: Option<&str>) -> Vec<String> {
@@ -262,15 +328,16 @@ pub fn affected(d: &Devices, tx_device: &str, tx_channel: Option<&str>) -> Vec<S
                 let s = r.source.as_ref()?;
                 let hit =
                     same(&s.device, tx_device) && tx_channel.is_none_or(|t| same(&s.channel, t));
-                hit.then(|| format!("{} @ {}", r.label, dev.name))
+                hit.then(|| chan::on(&dev.name, r.channel, &r.label))
             })
         })
         .collect()
 }
 
 /// Subscriptions of `rx` to devices that are not transmitters in the grid
-/// (offline, or not read yet): (RX channel label, source text).
-pub fn elsewhere<'a>(grid: &Grid, rx: &'a Rx) -> Vec<(&'a str, String)> {
+/// (offline, or not read yet): (RX channel `n · label`, source text, its
+/// number not known: `device ? · label`).
+pub fn elsewhere(grid: &Grid, rx: &Rx) -> Vec<(String, String)> {
     rx.channels
         .iter()
         .filter_map(|r| {
@@ -278,7 +345,12 @@ pub fn elsewhere<'a>(grid: &Grid, rx: &'a Rx) -> Vec<(&'a str, String)> {
             let known = grid.tx.iter().any(|t| {
                 same(&t.device, &s.device) && t.channels.iter().any(|c| same(c, &s.channel))
             });
-            (!known).then(|| (r.label.as_str(), format!("{} @ {}", s.channel, s.device)))
+            (!known).then(|| {
+                (
+                    chan::channel(r.channel, &r.label),
+                    chan::unnumbered(&s.device, &s.channel),
+                )
+            })
         })
         .collect()
 }
@@ -287,9 +359,9 @@ pub fn elsewhere<'a>(grid: &Grid, rx: &'a Rx) -> Vec<(&'a str, String)> {
 /// and Dante's status for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
-    /// `label @ device` of the RX channel.
+    /// `device n · label` of the RX channel.
     pub rx: String,
-    /// `channel @ device` it asks for.
+    /// `device n · label` it asks for (`?` for a number not known).
     pub source: String,
     /// Dante's status text, such as "No more unicast flows (Tx)".
     pub status: String,
@@ -348,6 +420,8 @@ pub fn tally(p: &[Problem]) -> (usize, usize, usize) {
 /// kind first, then by receiver in the server's order.
 pub fn problems(d: &Devices) -> Vec<Problem> {
     let online = |name: &str| d.devices.iter().any(|x| same(&x.name, name));
+    let ix = chan::Index::of(d);
+    let ix = &ix;
     let mut out: Vec<Problem> = d
         .devices
         .iter()
@@ -356,8 +430,8 @@ pub fn problems(d: &Devices) -> Vec<Problem> {
             c.rx.iter().filter_map(move |r| {
                 let s = r.source.as_ref()?;
                 (!r.receiving()).then(|| Problem {
-                    rx: format!("{} @ {}", r.label, dev.name),
-                    source: format!("{} @ {}", s.channel, s.device),
+                    rx: chan::on(&dev.name, r.channel, &r.label),
+                    source: ix.source(s),
                     status: r.status.clone().unwrap_or_else(|| "no status".into()),
                     kind: if r.state.as_deref() == Some("error") {
                         Kind::Failing
@@ -506,7 +580,15 @@ mod tests {
                         label: l.to_string(),
                     })
                     .collect(),
-                rx,
+                // Numbered from 1, as the devices number them.
+                rx: rx
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, mut r)| {
+                        r.channel = i as u16 + 1;
+                        r
+                    })
+                    .collect(),
             }),
             ..Device::default()
         }
@@ -552,21 +634,21 @@ mod tests {
             p,
             vec![
                 Problem {
-                    rx: "In 9 @ iem".into(),
-                    source: "Mix R @ desk".into(),
+                    rx: "iem 1 · In 9".into(),
+                    source: "desk 2 · Mix R".into(),
                     status: "No more unicast flows (Tx)".into(),
                     kind: Kind::Failing,
                 },
                 Problem {
-                    rx: "In 2 @ stage".into(),
-                    source: "mix r @ DESK".into(),
+                    rx: "stage 2 · In 2".into(),
+                    source: "DESK 2 · mix r".into(),
                     status: "unresolved".into(),
                     kind: Kind::Unresolved,
                 },
                 // "gone" is not on the network: offline, no error.
                 Problem {
-                    rx: "In 4 @ stage".into(),
-                    source: "Vox @ gone".into(),
+                    rx: "stage 4 · In 4".into(),
+                    source: "gone ? · Vox".into(),
                     status: "unresolved".into(),
                     kind: Kind::Offline,
                 },
@@ -576,7 +658,7 @@ mod tests {
         // Receiving and unsubscribed channels are no problem.
         assert!(
             p.iter()
-                .all(|x| !x.rx.starts_with("In 1") && !x.rx.starts_with("In 3"))
+                .all(|x| !x.rx.ends_with("In 1") && !x.rx.ends_with("In 3"))
         );
     }
 
@@ -690,11 +772,11 @@ mod tests {
         let d = site();
         assert_eq!(
             affected(&d, "desk", Some("Mix L")),
-            vec!["In 1 @ stage".to_string()]
+            vec!["stage 1 · In 1".to_string()]
         );
         assert_eq!(
             affected(&d, "DESK", Some("MIX R")),
-            vec!["In 2 @ stage".to_string()]
+            vec!["stage 2 · In 2".to_string()]
         );
         assert_eq!(affected(&d, "desk", None).len(), 2);
         assert!(affected(&d, "desk", Some("Talkback")).is_empty());
@@ -706,7 +788,39 @@ mod tests {
         let g = Grid::of(&site());
         assert_eq!(
             elsewhere(&g, &g.rx[0]),
-            vec![("In 4", "Vox @ gone".to_string())]
+            vec![("4 · In 4".to_string(), "gone ? · Vox".to_string())]
         );
+    }
+
+    #[test]
+    fn the_search_keeps_channels_by_number_or_name_and_devices_by_name() {
+        let g = Grid::of(&site());
+        // Nothing asked: all of it, nothing forced open.
+        assert_eq!(g.find("  ").grid, g);
+        assert!(g.find("").open_tx.is_empty());
+        // A number: that channel on each side, its device shown open.
+        let f = g.find("2");
+        assert_eq!(f.grid.tx[0].channels, vec!["Mix R".to_string()]);
+        assert_eq!(f.grid.tx[0].numbers, vec![2]);
+        assert_eq!(
+            f.grid.rx[0]
+                .channels
+                .iter()
+                .map(|c| c.channel)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert_eq!(f.open_tx, vec!["desk".to_string()]);
+        assert_eq!(f.open_rx, vec!["stage".to_string()]);
+        // A name, case aside; the side with no answer goes.
+        let f = g.find("mix l");
+        assert_eq!(f.grid.tx[0].numbers, vec![1]);
+        assert!(f.grid.rx.is_empty());
+        // A device's name keeps it whole and as the user left it.
+        let f = g.find("STAGE");
+        assert_eq!(f.grid.rx[0].channels.len(), 4);
+        assert!(f.open_rx.is_empty());
+        assert!(f.grid.tx.is_empty());
+        assert_eq!(g.find("nothing like it").grid, Grid::default());
     }
 }
