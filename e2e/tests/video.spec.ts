@@ -64,6 +64,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(camBadge).toHaveClass(/\bbad\b/);
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"] [data-testid="map-node-capture"]`)).toHaveCount(0);
   await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/link/"]')).toHaveCount(0);
+  // Every video node answers: no note on why the view would be short.
+  await expect(page.getByTestId("map-video-trouble")).toHaveCount(0);
   await expect(page.locator(".legend")).toContainText("frames lost in the last");
   const line = map.locator(`[data-testid="map-edge"][data-edge="#map/video/${encodeURIComponent(VIDEO.conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}"]`);
   await expect(line).toHaveClass(/\bvideo\b/);
