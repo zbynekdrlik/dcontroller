@@ -962,10 +962,7 @@ fn meter_column(title: &'static str, id: &'static str, levels: Vec<ChannelLevel>
 fn meter_report_view(r: MeterReport) -> AnyView {
     // The device's name leads to its place on the Map (#123), as on
     // every other page.
-    let head = match r.age_ms {
-        Some(a) => format!(" · {} frames · last {} ms ago", r.frames, a),
-        None => " · waiting for the first meter frame".to_owned(),
-    };
+    let head = mtr::head(&r);
     let error = r
         .error
         .clone()

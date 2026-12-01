@@ -1,5 +1,8 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { nav } from "../env";
+import { spawn } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { nav, root, run } from "../env";
 
 // The device global-setup.ts runs: dstack's own Dante device binary. It
 // answers a meter subscription with a frame a second (silence: -126 dBFS).
@@ -71,4 +74,57 @@ test("the meters tab subscribes to the chosen device and shows its channel level
   await expect(page).toHaveURL(new RegExp(`#meters/${DEVICE}$`));
   await expect(page.getByTestId("mtr-tx").getByTestId("mtr-channel")).toHaveCount(4, { timeout: 15_000 });
   expect(msgs).toEqual([]);
+});
+
+// The first read of a device's meters starts its watch (#178): one GET on
+// a device nobody watched gives its levels, not an empty report that looks
+// like metering is down. A device of its own, so no earlier spec's watch
+// is still running for it.
+test("one meter read of a device nobody watched gives its levels", async ({ request }) => {
+  test.setTimeout(240_000);
+  const FRESH = "dc-e2e-fresh";
+  const config = resolve(run, "fresh-device.toml");
+  const state = resolve(run, "fresh-state.toml");
+  rmSync(state, { force: true });
+  writeFileSync(config, readFileSync(resolve(root, "e2e/fixtures/fresh-device.toml"), "utf8") + `state_file = "${state}"\n`);
+  const child = spawn(
+    resolve(root, "target/debug/dstack-dev"),
+    ["--config", config, "--ip", "10.199.0.3", "--clock", "system", "--control", resolve(run, "fresh-control.sock")],
+    { stdio: "ignore" },
+  );
+  // A dstack-dev that cannot start fails the test, never hangs it.
+  const spawnError = new Promise<never>((_, fail) => child.once("error", fail));
+  spawnError.catch(() => {});
+  const listed = async () =>
+    (await request.get("/api/devices").then((r) => r.json())).devices.some((d: { name: string }) => d.name === FRESH);
+  try {
+    await Promise.race([new Promise((ok) => child.once("spawn", ok)), spawnError]);
+    await expect
+      .poll(
+        async () =>
+          (await request.get("/api/devices").then((r) => r.json())).devices.find((d: { name: string }) => d.name === FRESH)
+            ?.channels?.tx?.length ?? 0,
+        { timeout: 60_000 },
+      )
+      .toBe(2);
+    // The one read: it starts the watch and answers with the first frame.
+    // dstack-dev sends its first frame on its next 1 s tick, so it lands
+    // ~0.2-1 s into the server's 1.5 s wait: a margin of ~0.5 s by design.
+    // A miss here is a regression of the wait, not a flake.
+    const r = await request.get(`/api/meters/${FRESH}`).then((x) => x.json());
+    expect(r.frames).toBeGreaterThan(0);
+    expect(r.age_ms).not.toBeNull();
+    expect(r.error).toBeNull();
+    expect(r.note).toBeNull();
+    expect(r.tx.map((c: { label: string }) => c.label)).toEqual(["Out L", "Out R"]);
+    expect(r.rx.map((c: { label: string }) => c.label)).toEqual(["In L", "In R"]);
+  } finally {
+    if (child.exitCode === null && child.pid !== undefined) {
+      const exited = new Promise((x) => child.once("exit", x));
+      child.kill("SIGTERM");
+      await Promise.race([exited, spawnError]);
+    }
+    await expect.poll(listed, { timeout: 90_000, intervals: [2_000] }).toBe(false);
+    await request.post("/api/forget", { data: { device: FRESH } });
+  }
 });

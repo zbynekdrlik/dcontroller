@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddrV4;
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use dcontroller_api as api;
@@ -28,6 +28,10 @@ use crate::dante::Shared;
 pub const IDLE: Duration = Duration::from_secs(15);
 /// No frame for this long renews the subscription.
 pub const STALE: Duration = Duration::from_secs(5);
+/// How long a request that starts a watch waits for its first frame
+/// (#178). Devices send about every 0.5 s (dstack's own device every 1 s);
+/// the first came ~0.2 s after the start on the site's hardware.
+pub const FIRST_FRAME: Duration = Duration::from_millis(1500);
 /// How long the watch waits for a frame before it looks around.
 const TICK: Duration = Duration::from_millis(500);
 /// The controller name the device sees.
@@ -115,10 +119,105 @@ struct Watched {
     error: Option<String>,
 }
 
+/// A watch's gathered data and the signal its thread gives on every frame
+/// and every error, which a starting request waits on (#178).
+#[derive(Debug, Default)]
+struct Slot {
+    data: Mutex<Watched>,
+    came: Condvar,
+}
+
+impl Slot {
+    fn lock(&self) -> MutexGuard<'_, Watched> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes the data and wakes whoever waits for the first frame.
+    fn update(&self, f: impl FnOnce(&mut Watched)) {
+        f(&mut self.lock());
+        self.came.notify_all();
+    }
+
+    /// Waits until a frame or an error came, or until `deadline`.
+    fn wait_first(&self, deadline: Instant) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let guard = self.lock();
+        drop(
+            self.came
+                .wait_timeout_while(guard, left, |d| d.frames == 0 && d.error.is_none())
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+    }
+}
+
 struct Watch {
     asked: Instant,
+    started: Instant,
     port: u16,
-    data: Arc<Mutex<Watched>>,
+    slot: Arc<Slot>,
+}
+
+/// A device's watch as one request sees it.
+struct Open {
+    slot: Arc<Slot>,
+    started: Instant,
+    tx: Vec<(u16, String)>,
+    rx: Vec<(u16, String)>,
+}
+
+/// Waits until each watch still in its first [`FIRST_FRAME`] (by its
+/// `started`) has a frame or an error, or until `deadline`, whichever comes
+/// first: one deadline for all, so a list of new watches waits no longer
+/// than one (#178). A watch past its first [`FIRST_FRAME`] is not waited
+/// for (it has its error or its frames by then, or the note says why not).
+fn wait_first_frames<'a>(
+    watches: impl IntoIterator<Item = (&'a Slot, Instant)>,
+    deadline: Instant,
+) {
+    for (slot, started) in watches {
+        slot.wait_first(deadline.min(started + FIRST_FRAME));
+    }
+}
+
+/// What a report says while a watch has no frame and no error yet: the
+/// watch runs, the first frame is not here (#178), never an empty answer
+/// that looks like silence.
+pub fn starting_note(name: &str, since: Duration) -> String {
+    format!(
+        "meter starting: no frame from {name} yet (watch started {} ms ago; devices send about every 0.5 s, ask again)",
+        since.as_millis()
+    )
+}
+
+/// The report of `name` from what its watch gathered.
+fn view(
+    name: &str,
+    d: &Watched,
+    started: Instant,
+    tx: &[(u16, String)],
+    rx: &[(u16, String)],
+) -> api::MeterReport {
+    let note = (d.frames == 0 && d.error.is_none()).then(|| starting_note(name, started.elapsed()));
+    api::MeterReport {
+        device: name.to_owned(),
+        age_ms: d
+            .last
+            .as_ref()
+            .map(|(t, _)| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)),
+        frames: d.frames,
+        tx: d
+            .last
+            .as_ref()
+            .map(|(_, f)| levels(&f.tx, tx))
+            .unwrap_or_default(),
+        rx: d
+            .last
+            .as_ref()
+            .map(|(_, f)| levels(&f.rx, rx))
+            .unwrap_or_default(),
+        error: d.error.clone(),
+        note,
+    }
 }
 
 /// The watches, by device name (case aside).
@@ -130,6 +229,39 @@ pub struct Watches {
 impl Watches {
     /// The levels of `name`, starting a watch when none runs.
     pub fn report(self: &Arc<Self>, dante: &Shared, name: &str) -> api::MeterReport {
+        self.reports(dante, &[name.to_owned()])
+            .pop()
+            .unwrap_or_default()
+    }
+
+    /// The levels of each of `names`, in order, starting a watch for each
+    /// that has none. Every watch still in its first [`FIRST_FRAME`] with
+    /// no frame and no error is waited for (#178), the ones this call
+    /// started and the ones another reader started a moment ago, all
+    /// against one deadline: a one-shot reader gets levels, and a list of
+    /// new devices waits no longer than one.
+    pub fn reports(self: &Arc<Self>, dante: &Shared, names: &[String]) -> Vec<api::MeterReport> {
+        let opened: Vec<Result<Open, String>> = names.iter().map(|n| self.open(dante, n)).collect();
+        wait_first_frames(
+            opened.iter().flatten().map(|o| (&*o.slot, o.started)),
+            Instant::now() + FIRST_FRAME,
+        );
+        names
+            .iter()
+            .zip(opened)
+            .map(|(name, o)| match o {
+                Ok(o) => view(name, &o.slot.lock(), o.started, &o.tx, &o.rx),
+                Err(error) => api::MeterReport {
+                    device: name.clone(),
+                    error: Some(error),
+                    ..api::MeterReport::default()
+                },
+            })
+            .collect()
+    }
+
+    /// `name`'s watch, started when none runs; why not when it cannot be.
+    fn open(self: &Arc<Self>, dante: &Shared, name: &str) -> Result<Open, String> {
         let (target, iface, channels) = {
             let st = dante.read().unwrap_or_else(|e| e.into_inner());
             (st.target(name), st.interface(), st.channels(name))
@@ -139,68 +271,71 @@ impl Watches {
         };
         let tx = labels(|c| c.tx.iter().map(|t| (t.channel, t.label.clone())).collect());
         let rx = labels(|c| c.rx.iter().map(|r| (r.channel, r.label.clone())).collect());
-        let view = |d: &Watched| api::MeterReport {
-            device: name.to_owned(),
-            age_ms: d
-                .last
-                .as_ref()
-                .map(|(t, _)| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)),
-            frames: d.frames,
-            tx: d
-                .last
-                .as_ref()
-                .map(|(_, f)| levels(&f.tx, &tx))
-                .unwrap_or_default(),
-            rx: d
-                .last
-                .as_ref()
-                .map(|(_, f)| levels(&f.rx, &rx))
-                .unwrap_or_default(),
-            error: d.error.clone(),
-        };
         let key = name.to_ascii_lowercase();
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(w) = map.get_mut(&key) {
             w.asked = Instant::now();
-            return view(&w.data.lock().unwrap_or_else(|e| e.into_inner()));
+            return Ok(Open {
+                slot: Arc::clone(&w.slot),
+                started: w.started,
+                tx,
+                rx,
+            });
         }
         let (Some((ip, device)), Some(iface)) = (target, iface) else {
-            return api::MeterReport {
-                device: name.to_owned(),
-                error: Some(format!(
-                    "{name} is not listed (discovery off or device gone)"
-                )),
-                ..api::MeterReport::default()
-            };
+            return Err(format!(
+                "{name} is not listed (discovery off or device gone)"
+            ));
         };
         let Some(port) = free_port(map.values().map(|w| w.port)) else {
-            return api::MeterReport {
-                device: name.to_owned(),
-                error: Some(format!(
-                    "{} devices' meters are open already, the most at once; close one",
-                    PORTS.clone().count()
-                )),
-                ..api::MeterReport::default()
-            };
+            return Err(format!(
+                "{} devices' meters are open already, the most at once; close one",
+                PORTS.clone().count()
+            ));
         };
-        let data = Arc::new(Mutex::new(Watched::default()));
+        let slot = Arc::new(Slot::default());
+        let started = Instant::now();
         map.insert(
             key.clone(),
             Watch {
-                asked: Instant::now(),
+                asked: started,
+                started,
                 port,
-                data: Arc::clone(&data),
+                slot: Arc::clone(&slot),
             },
         );
         drop(map);
         info!(device = %device.name, port, at = %meter_at(&device), cmc_record = device.cmc.is_some(), "meters: watch started");
         let me = Arc::clone(self);
-        let report = view(&data.lock().unwrap_or_else(|e| e.into_inner()));
-        std::thread::Builder::new()
+        let theirs = Arc::clone(&slot);
+        let thread_key = key.clone();
+        if let Err(e) = std::thread::Builder::new()
             .name("meters".into())
-            .spawn(move || me.run(&key, SocketAddrV4::new(ip, port), &iface, &device, &data))
-            .expect("spawn a meters thread");
-        report
+            .spawn(move || {
+                me.run(
+                    &thread_key,
+                    SocketAddrV4::new(ip, port),
+                    &iface,
+                    &device,
+                    &theirs,
+                )
+            })
+        {
+            // No thread, no watch: a later request tries again rather
+            // than finding a watch that never gets a frame.
+            self.map
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            warn!(device = %name, error = %e, "meters: no watch thread");
+            return Err(format!("{name}'s meter watch could not start: {e}"));
+        }
+        Ok(Open {
+            slot,
+            started,
+            tx,
+            rx,
+        })
     }
 
     fn asked_lately(&self, key: &str) -> bool {
@@ -211,18 +346,11 @@ impl Watches {
             .is_some_and(|w| w.asked.elapsed() < IDLE)
     }
 
-    fn run(
-        &self,
-        key: &str,
-        bind: SocketAddrV4,
-        iface: &str,
-        device: &Device,
-        data: &Mutex<Watched>,
-    ) {
+    fn run(&self, key: &str, bind: SocketAddrV4, iface: &str, device: &Device, slot: &Slot) {
         let at = meter_at(device);
         let set_error = |e: String| {
             warn!(device = %device.name, error = %e, "meters: no subscription");
-            data.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e);
+            slot.update(|d| d.error = Some(e));
         };
         let mut sub: Option<(Meter, std::sync::mpsc::Receiver<Frame>, Instant)> = None;
         while self.asked_lately(key) {
@@ -241,10 +369,11 @@ impl Watches {
             match frames.recv_timeout(TICK) {
                 Ok(f) if ours(&f, device.device_id) => {
                     *since = Instant::now();
-                    let mut d = data.lock().unwrap_or_else(|e| e.into_inner());
-                    d.frames += 1;
-                    d.error = None;
-                    d.last = Some((Instant::now(), f));
+                    slot.update(|d| {
+                        d.frames += 1;
+                        d.error = None;
+                        d.last = Some((Instant::now(), f));
+                    });
                 }
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -254,15 +383,15 @@ impl Watches {
                 }
             }
             if since.elapsed() >= STALE {
-                let mut d = data.lock().unwrap_or_else(|e| e.into_inner());
-                if d.error.is_none() {
-                    d.error = Some(format!(
-                        "no meter frames from {} for {} s: subscription renewed",
-                        device.name,
-                        STALE.as_secs()
-                    ));
-                }
-                drop(d);
+                slot.update(|d| {
+                    if d.error.is_none() {
+                        d.error = Some(format!(
+                            "no meter frames from {} for {} s: subscription renewed",
+                            device.name,
+                            STALE.as_secs()
+                        ));
+                    }
+                });
                 info!(device = %device.name, "meters: no frames, renewing the subscription");
                 if let Some((m, _, _)) = sub.take()
                     && let Err(e) = m.stop()
@@ -276,11 +405,13 @@ impl Watches {
         {
             warn!(device = %device.name, error = %e, "meters: stop not sent");
         }
+        // A request between the last `asked_lately` and this removal gets
+        // this ending watch's last view; the next one starts a new watch.
         self.map
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(key);
-        let frames = data.lock().unwrap_or_else(|e| e.into_inner()).frames;
+        let frames = slot.lock().frames;
         info!(device = %device.name, frames, "meters: watch ended (nobody asked for {}s)", IDLE.as_secs());
     }
 }
@@ -408,6 +539,126 @@ mod tests {
             "10.0.0.30:8802".parse().unwrap()
         );
         assert_eq!(meter_at(&at(None)), "10.0.0.30:8800".parse().unwrap());
+    }
+
+    fn frame() -> Frame {
+        Frame {
+            device_id: [1; 8],
+            tx: vec![41],
+            rx: vec![],
+        }
+    }
+
+    #[test]
+    fn a_starting_read_waits_for_the_first_frame_and_gives_its_levels() {
+        let slot = Arc::new(Slot::default());
+        let started = Instant::now();
+        let feeder = Arc::clone(&slot);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            feeder.update(|d| {
+                d.frames += 1;
+                d.last = Some((Instant::now(), frame()));
+            });
+        });
+        slot.wait_first(started + FIRST_FRAME);
+        let waited = started.elapsed();
+        t.join().unwrap();
+        assert!(waited >= Duration::from_millis(200), "{waited:?}");
+        assert!(
+            waited < FIRST_FRAME,
+            "woke on the frame, not the deadline: {waited:?}"
+        );
+        let r = view("dsg", &slot.lock(), started, &[(1, "Mix L".into())], &[]);
+        assert_eq!(r.frames, 1);
+        assert!(r.age_ms.is_some());
+        assert_eq!(r.tx[0].label, "Mix L");
+        assert_eq!(r.tx[0].dbfs, Some(-20.0));
+        assert_eq!((r.error, r.note), (None, None));
+    }
+
+    #[test]
+    fn a_starting_read_with_no_frame_in_time_says_so_plainly() {
+        let slot = Slot::default();
+        let started = Instant::now();
+        slot.wait_first(started + Duration::from_millis(150));
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(150), "{waited:?}");
+        assert!(waited < Duration::from_secs(1), "bounded: {waited:?}");
+        let r = view("dsg", &slot.lock(), started, &[], &[]);
+        assert_eq!((r.frames, r.age_ms, r.error.as_deref()), (0, None, None));
+        let note = r.note.expect("a note while the watch starts");
+        assert!(
+            note.starts_with("meter starting: no frame from dsg yet (watch started "),
+            "{note}"
+        );
+        // Not an error: the matrix's "no meters" reads `error` (web mtr::no_meters).
+        assert_eq!(
+            starting_note("dsg", Duration::from_millis(1500)),
+            "meter starting: no frame from dsg yet (watch started 1500 ms ago; devices send about every 0.5 s, ask again)"
+        );
+    }
+
+    #[test]
+    fn an_error_ends_the_wait_at_once_and_no_note_hides_it() {
+        let slot = Arc::new(Slot::default());
+        let started = Instant::now();
+        let feeder = Arc::clone(&slot);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            feeder.update(|d| d.error = Some("subscribe: refused".into()));
+        });
+        slot.wait_first(started + Duration::from_secs(5));
+        t.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let r = view("dsg", &slot.lock(), started, &[], &[]);
+        assert_eq!(r.error.as_deref(), Some("subscribe: refused"));
+        assert_eq!(r.note, None);
+    }
+
+    #[test]
+    fn silent_new_watches_wait_together_against_one_deadline() {
+        let (a, b) = (Slot::default(), Slot::default());
+        let t = Instant::now();
+        wait_first_frames([(&a, t), (&b, t)], t + Duration::from_millis(300));
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(300), "{waited:?}");
+        // One wait for both, not one each (600 ms).
+        assert!(waited < Duration::from_millis(550), "{waited:?}");
+    }
+
+    #[test]
+    fn a_watch_another_reader_just_started_is_waited_for_its_first_frame() {
+        let slot = Arc::new(Slot::default());
+        let started = Instant::now();
+        let feeder = Arc::clone(&slot);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            feeder.update(|d| d.frames += 1);
+        });
+        wait_first_frames([(&*slot, started)], Instant::now() + FIRST_FRAME);
+        t.join().unwrap();
+        assert_eq!(slot.lock().frames, 1);
+        assert!(started.elapsed() < FIRST_FRAME);
+    }
+
+    #[test]
+    fn a_watch_past_its_first_frame_time_is_not_waited_for() {
+        let slot = Slot::default();
+        let long_ago = Instant::now()
+            .checked_sub(FIRST_FRAME * 2)
+            .expect("an instant 3 s back");
+        let t = Instant::now();
+        wait_first_frames([(&slot, long_ago)], t + FIRST_FRAME);
+        assert!(t.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_deadline_already_past_does_not_wait() {
+        let slot = Slot::default();
+        let t = Instant::now();
+        slot.wait_first(t);
+        assert!(t.elapsed() < Duration::from_millis(100));
     }
 
     #[test]
