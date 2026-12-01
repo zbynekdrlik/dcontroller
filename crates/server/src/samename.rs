@@ -68,32 +68,35 @@ pub fn addresses(s: &api::SameName) -> String {
 /// The names warned about now, to log when one starts and when it ends.
 #[derive(Debug, Default)]
 pub struct Tracker {
-    /// By lower-case name: the last view of it.
-    shown: BTreeMap<String, api::SameName>,
+    /// By lower-case name: the last view of it, and whether the running
+    /// discovery has named it (a name kept from before a restart has not).
+    shown: BTreeMap<String, (api::SameName, bool)>,
 }
 
 impl Tracker {
+    /// A new discovery starts: the names shown so far are kept, but it has
+    /// not heard them yet.
+    pub fn restarted(&mut self) {
+        for (_, heard) in self.shown.values_mut() {
+            *heard = false;
+        }
+    }
+
     /// Takes the list of now (`at` unix seconds) and returns a log entry
     /// (`ok` false) per name that starts being used twice and one (`ok`
     /// true) per name that no longer is. A name whose devices change while
     /// it stays twice logs nothing.
     ///
-    /// `running` is how long this discovery has run: before [`SETTLE`] an
-    /// empty list changes nothing (a restarted discovery has not heard the
-    /// duplicates yet), so a restart logs no false end.
+    /// `running` is how long this discovery has run: a name kept from
+    /// before a restart that it has not named yet ends only after
+    /// [`SETTLE`] (a duplicate shows 30 s to about 2 min after discovery
+    /// starts hearing it), so a restart logs no false end.
     pub fn take(
         &mut self,
         now: &[api::SameName],
         at: u64,
         running: Duration,
     ) -> Vec<api::ChangeEntry> {
-        if now.is_empty() && running < SETTLE {
-            return Vec::new();
-        }
-        self.update(now, at)
-    }
-
-    fn update(&mut self, now: &[api::SameName], at: u64) -> Vec<api::ChangeEntry> {
         let mut out = Vec::new();
         let mut next = BTreeMap::new();
         for s in now {
@@ -111,21 +114,26 @@ impl Tracker {
                     at,
                 ));
             }
-            next.insert(key, s.clone());
+            next.insert(key, (s.clone(), true));
         }
-        for (key, s) in &self.shown {
-            if !next.contains_key(key) {
-                out.push(entry(
-                    s,
-                    true,
-                    format!(
-                        "only one device answers as {} again (was: {})",
-                        s.name,
-                        addresses(s)
-                    ),
-                    at,
-                ));
+        for (key, (s, heard)) in std::mem::take(&mut self.shown) {
+            if next.contains_key(&key) {
+                continue;
             }
+            if !heard && running < SETTLE {
+                next.insert(key, (s, false));
+                continue;
+            }
+            out.push(entry(
+                &s,
+                true,
+                format!(
+                    "only one device answers as {} again (was: {})",
+                    s.name,
+                    addresses(&s)
+                ),
+                at,
+            ));
         }
         self.shown = next;
         out
@@ -215,7 +223,7 @@ mod tests {
     fn the_log_gets_one_entry_when_a_name_starts_and_one_when_it_ends() {
         let mut t = Tracker::default();
         let v = view(&twins());
-        let started = t.update(&v, 1000);
+        let started = t.take(&v, 1000, SETTLE);
         assert_eq!(started.len(), 2);
         let e = started.iter().find(|e| e.rx_device == "strih-obs").unwrap();
         assert_eq!(
@@ -228,33 +236,52 @@ mod tests {
         // The same names again (a device's last answer moved): nothing new.
         let mut moved = v.clone();
         moved[0].devices[0].last_seen = 999;
-        assert!(t.update(&moved, 1005).is_empty());
+        assert!(t.take(&moved, 1005, SETTLE).is_empty());
         // The name's case changed in dstack's list: still the same name.
         moved[1].name = "STRIH-obs".into();
-        assert!(t.update(&moved, 1010).is_empty());
+        assert!(t.take(&moved, 1010, SETTLE).is_empty());
         // Amp is gone: one entry, ok, naming what it was.
-        let ended = t.update(&moved[1..], 1015);
+        let ended = t.take(&moved[1..], 1015, SETTLE);
         assert_eq!(ended.len(), 1);
         assert_eq!((ended[0].rx_device.as_str(), ended[0].ok), ("Amp", true));
         assert!(ended[0].message.contains("192.0.2.30 / 192.0.2.40"));
-        assert!(t.update(&[], 1020).iter().all(|e| e.ok));
-        assert!(t.update(&[], 1025).is_empty());
+        assert!(t.take(&[], 1020, SETTLE).iter().all(|e| e.ok));
+        assert!(t.take(&[], 1025, SETTLE).is_empty());
     }
 
     #[test]
-    fn a_new_discovery_s_empty_lists_end_nothing_until_it_has_settled() {
+    fn a_name_heard_by_the_running_discovery_ends_at_once() {
+        // A server just started: the duplicate is named, then one stops.
         let mut t = Tracker::default();
         let v = view(&twins());
-        assert_eq!(t.take(&v, 1000, Duration::from_secs(1)).len(), 2);
-        // Discovery restarted: its first empty lists are no end.
+        assert_eq!(t.take(&v, 1000, Duration::from_secs(40)).len(), 2);
+        let ended = t.take(&v[1..], 1100, Duration::from_secs(140));
+        assert_eq!(ended.len(), 1);
+        assert_eq!((ended[0].rx_device.as_str(), ended[0].ok), ("Amp", true));
+        assert_eq!(t.take(&[], 1105, Duration::from_secs(145)).len(), 1);
+    }
+
+    #[test]
+    fn after_a_restart_a_name_not_heard_again_ends_only_once_settled() {
+        let mut t = Tracker::default();
+        let v = view(&twins());
+        assert_eq!(t.take(&v, 1000, SETTLE).len(), 2);
+        t.restarted();
+        // The new discovery has not heard them yet: no end.
         assert!(t.take(&[], 1005, Duration::from_secs(5)).is_empty());
+        // It names one again: nothing new; the other still waits.
+        assert!(t.take(&v[1..], 1100, Duration::from_secs(60)).is_empty());
         assert!(
-            t.take(&[], 1100, SETTLE - Duration::from_secs(1))
+            t.take(&v[1..], 1150, SETTLE - Duration::from_secs(1))
                 .is_empty()
         );
-        // Heard again while settling: still the same names, nothing new.
-        assert!(t.take(&v, 1110, Duration::from_secs(60)).is_empty());
-        // Settled and still empty: now they end.
-        assert_eq!(t.take(&[], 1300, SETTLE).len(), 2);
+        // Settled without hearing Amp: it ends.
+        let ended = t.take(&v[1..], 1200, SETTLE);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].rx_device, "Amp");
+        // strih-obs was heard again since the restart: it ends at once.
+        t.restarted();
+        assert!(t.take(&v[1..], 1300, Duration::from_secs(1)).is_empty());
+        assert_eq!(t.take(&[], 1305, Duration::from_secs(6)).len(), 1);
     }
 }

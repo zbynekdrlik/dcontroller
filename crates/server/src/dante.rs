@@ -1198,6 +1198,7 @@ fn run(
     let seq = AtomicU16::new(1);
     let begun = Instant::now();
     let mut asked: Option<Instant> = None;
+    same.restarted();
     let requests = Requests::default();
     let mut checked = Instant::now();
     let mut ended = None;
