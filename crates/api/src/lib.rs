@@ -42,6 +42,21 @@ pub struct SameName {
     pub devices: Vec<SameNameDevice>,
 }
 
+impl SameName {
+    /// Each device's addresses, as the warning and its log entry name
+    /// them: `a, b / c` (its ARC address when no source was heard).
+    pub fn addresses(&self) -> String {
+        self.devices
+            .iter()
+            .map(|d| match d.addresses.as_slice() {
+                [] => d.arc.clone().unwrap_or_else(|| "no address".to_owned()),
+                a => a.join(", "),
+            })
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+}
+
 /// One of the devices of a [`SameName`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

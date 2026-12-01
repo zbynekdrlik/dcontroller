@@ -13,19 +13,6 @@ pub const BLIND: &str = "dcontroller hears only devices that answer mDNS on its 
      duplicate shows 30 s to about 2 min after it appears and clears 120 s after one stops \
      answering. Nothing is changed on any device.";
 
-/// Each device's addresses: `a, b / c` (its ARC address when no source
-/// was heard).
-pub fn addresses(s: &SameName) -> String {
-    s.devices
-        .iter()
-        .map(|d| match d.addresses.as_slice() {
-            [] => d.arc.clone().unwrap_or_else(|| "no address".to_owned()),
-            a => a.join(", "),
-        })
-        .collect::<Vec<_>>()
-        .join(" / ")
-}
-
 /// One name in the alarm: `"X": 2 devices (a / b)`, with an mDNS
 /// conflict's rename (`X (2)`) named too.
 pub fn one(s: &SameName) -> String {
@@ -44,7 +31,7 @@ pub fn one(s: &SameName) -> String {
         "\u{201c}{}\u{201d}: {} devices ({}){mdns}",
         s.name,
         s.devices.len(),
-        addresses(s)
+        s.addresses()
     )
 }
 
@@ -128,7 +115,7 @@ mod tests {
         d.same_names[0].devices[1].addresses.clear();
         d.same_names[0].devices[0].addresses.clear();
         d.same_names[0].devices[0].arc = None;
-        assert_eq!(addresses(&d.same_names[0]), "no address / 192.0.2.20:4440");
+        assert_eq!(d.same_names[0].addresses(), "no address / 192.0.2.20:4440");
     }
 
     #[test]

@@ -1217,6 +1217,11 @@ fn run(
                 }
             }
         }
+        // Asked here, before the changes: a burst of them must not hold it.
+        if asked.is_none_or(|a| a.elapsed() >= samename::ASK) {
+            asked = Some(Instant::now());
+            ask_same_names(&discovery, state, sink, same, begun.elapsed());
+        }
         match changes.recv_timeout(TICK) {
             Ok(change) => {
                 match &change {
@@ -1236,10 +1241,6 @@ fn run(
                 ended = Some("discovery ended".to_owned());
                 break;
             }
-        }
-        if asked.is_none_or(|a| a.elapsed() >= samename::ASK) {
-            asked = Some(Instant::now());
-            ask_same_names(&discovery, state, sink, same, begun.elapsed());
         }
         let due = read(state).due(Instant::now());
         for device in due {

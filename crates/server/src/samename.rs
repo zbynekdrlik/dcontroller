@@ -53,18 +53,6 @@ pub fn view(list: &[SameName]) -> Vec<api::SameName> {
     out
 }
 
-/// Each device's addresses, as the warning names them: `a, b / c`.
-pub fn addresses(s: &api::SameName) -> String {
-    s.devices
-        .iter()
-        .map(|d| match d.addresses.as_slice() {
-            [] => d.arc.clone().unwrap_or_else(|| "no address".to_owned()),
-            a => a.join(", "),
-        })
-        .collect::<Vec<_>>()
-        .join(" / ")
-}
-
 /// The names warned about now, to log when one starts and when it ends.
 #[derive(Debug, Default)]
 pub struct Tracker {
@@ -109,7 +97,7 @@ impl Tracker {
                         "{} devices answer as {}: {} (dcontroller changes nothing)",
                         s.devices.len(),
                         s.name,
-                        addresses(s)
+                        s.addresses()
                     ),
                     at,
                 ));
@@ -130,7 +118,7 @@ impl Tracker {
                 format!(
                     "only one device answers as {} again (was: {})",
                     s.name,
-                    addresses(&s)
+                    s.addresses()
                 ),
                 at,
             ));
@@ -147,7 +135,7 @@ fn entry(s: &api::SameName, ok: bool, message: String, at: u64) -> api::ChangeEn
         kind: crate::dante::STATUS.into(),
         what: WHAT.into(),
         rx_device: s.name.clone(),
-        rx_label: addresses(s),
+        rx_label: s.addresses(),
         ok,
         message,
         ..api::ChangeEntry::default()
@@ -207,7 +195,7 @@ mod tests {
         assert_eq!(d.arc.as_deref(), Some("192.0.2.20:4440"));
         assert_eq!(d.device_id.as_deref(), Some("001dc10000000002"));
         assert_eq!((d.first_seen, d.last_seen), (100, 160));
-        assert_eq!(addresses(&v[1]), "192.0.2.10 / 192.0.2.20");
+        assert_eq!(v[1].addresses(), "192.0.2.10 / 192.0.2.20");
     }
 
     #[test]
@@ -216,7 +204,7 @@ mod tests {
         s.devices[0].addresses.clear();
         s.devices[1].addresses.clear();
         s.devices[1].arc = None;
-        assert_eq!(addresses(&s), "192.0.2.30:4440 / no address");
+        assert_eq!(s.addresses(), "192.0.2.30:4440 / no address");
     }
 
     #[test]

@@ -1771,7 +1771,10 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             if hit(n) { " hit" } else { "" },
             esc(&n.name),
             esc(place_at(p.cols[i])),
-            esc(&n.name),
+            esc(&match n.same_name {
+                Some(count) => format!("{} (same name: {count} devices)", n.name),
+                None => n.name.clone(),
+            }),
             r.x,
             r.y,
             r.w,
@@ -1959,6 +1962,10 @@ mod tests {
             "{out}"
         );
         assert!(out.contains(">same name: 3 devices</text>"), "{out}");
+        assert!(
+            out.contains("<title>desk (same name: 3 devices)</title>"),
+            "{out}"
+        );
         // Without the warning no box says it.
         let g = build(&net(), None, Span::H1);
         assert!(!svg(&g, &layout(&g), None).contains("same name"));
