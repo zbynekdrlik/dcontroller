@@ -26,6 +26,37 @@ pub struct Devices {
     /// box, its place and its last subscriptions.
     #[serde(default)]
     pub absent: Vec<Absent>,
+    /// Names two or more devices answer under at once (#169): dstack's
+    /// warning (`Discovery::same_names`, dstack#527), never derived here.
+    #[serde(default)]
+    pub same_names: Vec<SameName>,
+}
+
+/// Two or more devices answering under one Dante name at once (#169).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SameName {
+    /// The name, case aside (as the first answer has it).
+    pub name: String,
+    /// Each device answering under it, by device id.
+    pub devices: Vec<SameNameDevice>,
+}
+
+/// One of the devices of a [`SameName`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SameNameDevice {
+    /// Its mDNS instance name (`X (2)` after an mDNS conflict's rename).
+    pub instance: String,
+    /// The addresses its answers came from.
+    pub addresses: Vec<String>,
+    /// Its ARC address (`ip:port`), when heard.
+    pub arc: Option<String>,
+    /// Its device id (hex), the `_netaudio-cmc` record's `id`.
+    pub device_id: Option<String>,
+    /// When it was first and last heard (unix seconds).
+    pub first_seen: u64,
+    pub last_seen: u64,
 }
 
 /// A device that was on the network and is not now.

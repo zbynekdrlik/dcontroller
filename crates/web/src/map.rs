@@ -210,6 +210,9 @@ pub struct Node {
     /// A camera's own loss at its capture (#124): the word and whether it
     /// is clean; `None` for a box that counts none.
     pub capture: Option<(String, bool)>,
+    /// How many devices answer under its name, when more than one (#169,
+    /// dstack's warning): its box says so in red.
+    pub same_name: Option<usize>,
     /// For an ASIO side: its bridge's node.
     pub of: Option<usize>,
     /// TX and RX channel counts (the column of a device with no connection).
@@ -463,6 +466,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             badge: None,
             dsync: None,
             capture: None,
+            same_name: None,
             of: None,
             tx: 0,
             rx: 0,
@@ -674,6 +678,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             badge,
             dsync: None,
             capture: None,
+            same_name: None,
             of: None,
             tx,
             rx,
@@ -701,6 +706,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             badge: None,
             dsync: None,
             capture: None,
+            same_name: None,
             of: None,
             tx: a.device.channels.as_ref().map_or(1, |c| c.tx.len()),
             rx: a.device.channels.as_ref().map_or(0, |c| c.rx.len()),
@@ -744,6 +750,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                         badge: None,
                         dsync: None,
                         capture: None,
+                        same_name: None,
                         of: None,
                         tx: 1,
                         rx: 0,
@@ -837,6 +844,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             badge: None,
             dsync: None,
             capture: None,
+            same_name: None,
             of: Some(dev),
             tx: 0,
             rx: 0,
@@ -897,6 +905,15 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 weight: (under, 0),
                 uncarried: 0,
             });
+        }
+    }
+    for s in &d.same_names {
+        if let Some(n) = g
+            .nodes
+            .iter_mut()
+            .find(|n| n.kind != NodeKind::Asio && n.name.eq_ignore_ascii_case(&s.name))
+        {
+            n.same_name = Some(s.devices.len());
         }
     }
     g
@@ -1721,13 +1738,28 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
                 esc(text)
             )
         });
+        // Two devices with its name (#169): said where its second line is.
+        let third = match n.same_name {
+            Some(count) => format!(
+                r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
+                r.x + 12.0,
+                r.y + 52.0,
+                esc(&format!("same name: {count} devices"))
+            ),
+            None => format!(
+                r#"<text class="sub" x="{:.1}" y="{:.1}">{}</text>"#,
+                r.x + 12.0,
+                r.y + 52.0,
+                esc(&short(&n.lines[1], 32))
+            ),
+        };
         let room = if n.badge.is_some() || n.capture.is_some() {
             17
         } else {
             24
         };
         s.push_str(&format!(
-            r#"<g class="node{kind}{}{}{}" data-testid="map-node" data-node="{}" data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{badge}{dsync}{capture}</g>"#,
+            r#"<g class="node{kind}{}{}{}" data-testid="map-node" data-node="{}" data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}</g>"#,
             if device == Some(i) {
                 " sel"
             } else if ends.contains(&i) {
@@ -1750,9 +1782,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             r.x + 12.0,
             r.y + 39.0,
             esc(&short(&n.lines[0], 32)),
-            r.x + 12.0,
-            r.y + 52.0,
-            esc(&short(&n.lines[1], 32)),
+            third,
         ));
     }
     s.push_str("</svg>");
@@ -1904,6 +1934,34 @@ mod tests {
             video_trouble(&v).unwrap(),
             "video node list not read: No route to host"
         );
+    }
+
+    #[test]
+    fn a_name_two_devices_answer_under_is_said_in_red_on_its_box() {
+        let mut d = net();
+        d.same_names = vec![dcontroller_api::SameName {
+            name: "DESK".into(),
+            devices: vec![Default::default(), Default::default(), Default::default()],
+        }];
+        let g = build(&d, None, Span::H1);
+        let desk = g.nodes.iter().find(|n| n.name == "desk").unwrap();
+        assert_eq!(desk.same_name, Some(3));
+        assert!(
+            g.nodes
+                .iter()
+                .filter(|n| n.name != "desk")
+                .all(|n| n.same_name.is_none())
+        );
+        let out = svg(&g, &layout(&g), None);
+        assert_eq!(
+            out.matches(r#"data-testid="map-node-same-name""#).count(),
+            1,
+            "{out}"
+        );
+        assert!(out.contains(">same name: 3 devices</text>"), "{out}");
+        // Without the warning no box says it.
+        let g = build(&net(), None, Span::H1);
+        assert!(!svg(&g, &layout(&g), None).contains("same name"));
     }
 
     #[test]

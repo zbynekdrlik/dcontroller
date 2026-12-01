@@ -1,0 +1,11 @@
+# Two dstack devices with one name (#169): samename.spec.ts runs this twice,
+# on the namespace's third and fourth addresses (so two device ids).
+# state_file is appended by the spec.
+name = "dc-e2e-twin"
+manufacturer = "dcontroller-e2e"
+model = "twin-box"
+sample_rate = 48000
+encoding = 24
+latency_ns = 5000000
+rx = ["In L", "In R"]
+tx = ["Out L", "Out R"]
