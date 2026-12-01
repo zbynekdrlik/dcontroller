@@ -693,6 +693,21 @@ pub struct VideoNode {
     pub age_s: Option<i64>,
     /// Why the last ask failed (or its schema is newer than read here).
     pub error: Option<String>,
+    /// A camera node's own loss (#124): frames lost, dropped and corrupted
+    /// at its capture; `None` for a node that counts none (an OBS box).
+    #[serde(default)]
+    pub capture: Option<VideoCapture>,
+}
+
+/// A camera node's frames lost at its capture (`capture_lost` +
+/// `capture_dropped` + `capture_corrupted`) in the last 5 minutes, hour,
+/// 3 hours and day.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoCapture {
+    pub lost_5m: u64,
+    pub lost_1h: u64,
+    pub lost_3h: u64,
+    pub lost_24h: u64,
 }
 
 /// One video connection: a source into a sink, as the node that reports it

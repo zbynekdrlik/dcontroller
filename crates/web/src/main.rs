@@ -274,18 +274,17 @@ fn App() -> impl IntoView {
         },
         pages::OVERVIEW_POLL,
     );
-    // The devices' dsync clock figures, while the clock view is open (#124).
+    // The devices' and the service nodes' dsync clocks (#124), on every
+    // page: a lost lock is an alarm wherever one looks.
     let clk = Clk(RwSignal::new(None));
     provide_context(clk);
     let load_clocks = move || {
-        // The clock page, and the pages whose clock tile counts dsync too.
-        if matches!(view_now.get_untracked(), View::Clock | View::Map) {
-            spawn_local(async move {
-                clk.0.set(Some(
-                    pages::get_json::<dcontroller_api::Clocks>("/api/clocks").await,
-                ));
-            });
-        }
+        spawn_local(async move {
+            let new = Some(pages::get_json::<dcontroller_api::Clocks>("/api/clocks").await);
+            if clk.0.with_untracked(|o| *o != new) {
+                clk.0.set(new);
+            }
+        });
     };
     Effect::new(move |_| {
         view_now.track();
@@ -487,6 +486,12 @@ fn App() -> impl IntoView {
             })}
             {move || md.0.with(|m| m.as_ref().and_then(mdns::floor_alarm)).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="floor-alarm">{line}</p>
+            })}
+            {move || clk.0.with(|c| match c {
+                Some(Ok(c)) => clock::lock_alarm(c),
+                _ => None,
+            }).map(|line| view! {
+                <p class="alarm" role="alert" data-testid="dsync-alarm"><a href="#clock">{line}</a></p>
             })}
             {move || devices.with(|d| match d {
                 Some(Ok(d)) => carriage::alarm(d),

@@ -280,6 +280,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .result.err { background: #42161a; color: var(--bad); border: 1px solid #7a2a30; }
 /* The mDNS flood alarm (#86): on every page while a source is over the cap. */
 .alarm { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; background: var(--bad-soft); color: var(--bad); border-left: 3px solid var(--bad); font-weight: 600; overflow-wrap: anywhere; }
+.alarm a { color: inherit; }
 h2.sub { font-size: 1.05rem; margin: 20px 0 8px; }
 /* A device card's latency chip (#106): a button, the chosen one outlined. */
 button.chip { border: 0; font: inherit; font-size: 0.78rem; cursor: pointer; }

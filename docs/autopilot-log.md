@@ -1,3 +1,4 @@
 # autopilot log
 
 - #168 (Dante patch scenes, code part): commits 2c94498, fae7783, 6ff3ea2, 6a467db on PR #170. Tests: scenes::tests (store, draft, preview, plan, run_steps, drift, row keys), the http scenes route test, E2E scenes.spec.ts. Addendum 2 (managed elsewhere) was built, then removed per addendum 3 (last switch + switch again). Every scene step reads the receivers live over ARC first; refusals are 200 SceneReply.
+- #163 (flow check: subscribed but no live flow carries it): commits f1be620, 2d8837b, f4a6dc1, 13e2659, 4b80d92, merged as 87ee216 (v0.1.119). Tests: carriage::tests (check verdicts, Kind, tracker confirm/flag/clear, watch bounds, in_state), web carriage + map uncarried link, E2E carriage.spec.ts (self-flow carried). Decisions: verdict by the status word (unicast/multicast/self), confirm after both devices read again, 3 s watch for 2 min after an event, unknown never flagged and shown as not checked.
