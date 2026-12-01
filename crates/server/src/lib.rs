@@ -1,6 +1,7 @@
 //! dcontroller server: serves the built PWA and a small JSON API.
 
 pub mod bridge;
+pub mod carriage;
 pub mod change;
 pub mod clocks;
 pub mod dante;

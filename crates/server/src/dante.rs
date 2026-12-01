@@ -15,12 +15,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dcontroller_api as api;
 use dstack::arc::client::{Exchange, REPLY_TIMEOUT, ReadError, Udp, read_directory};
 use dstack::arc::control::{self, Call};
+use dstack::arc::flows::{Flows, ListForm};
 use dstack::ctl::Requests;
 use dstack::discover::{Change, Device, Discovery};
 use dstack::info::client::{
     self as info_client, Board, ClockStatus, NetInterface, Product, SampleRate,
 };
 use tracing::{debug, info, warn};
+
+use crate::carriage;
 
 /// How often a listed device is read again.
 pub const REFRESH: Duration = Duration::from_secs(30);
@@ -42,6 +45,10 @@ pub struct State {
     interface: Option<String>,
     error: Option<String>,
     devices: BTreeMap<String, Entry>,
+    /// Whether live flows carry the connected subscriptions (#163).
+    carriage: crate::carriage::Tracker,
+    /// Per receiver (lower case): its checked subscriptions.
+    carried: BTreeMap<String, Vec<api::Carriage>>,
 }
 
 #[derive(Debug)]
@@ -70,6 +77,16 @@ struct Entry {
     /// Status changes a read outside the periodic loop found (after our own
     /// change), logged with the next periodic read.
     pending_status: Vec<api::ChangeEntry>,
+    /// Its TX flows at the last read, while a listed receiver subscribes to
+    /// it (#163); `None` when not read then. The list form that answered
+    /// is asked first next time.
+    flows: Option<Result<Flows, String>>,
+    flow_form: ListForm,
+    /// Its good reads so far: a flow check is confirmed by a later read.
+    reads: u64,
+    /// Until when it is read every [`carriage::FAST`] instead of every
+    /// [`REFRESH`] (#163).
+    watch_until: Option<Instant>,
 }
 
 /// Who a change seen on the network is logged as.
@@ -248,6 +265,8 @@ impl State {
             interface,
             error,
             devices: BTreeMap::new(),
+            carriage: carriage::Tracker::default(),
+            carried: BTreeMap::new(),
         }
     }
 
@@ -261,6 +280,8 @@ impl State {
             interface: Some(interface),
             error: None,
             devices: BTreeMap::new(),
+            carriage: carriage::Tracker::default(),
+            carried: BTreeMap::new(),
         }
     }
 
@@ -305,6 +326,9 @@ impl State {
                     }
                     return;
                 }
+                // A transmitter that re-announces (a restart) may come back
+                // with its flows changed: watch it and its receivers (#163).
+                let watched = self.listeners(&device.name);
                 match self.devices.get_mut(&key) {
                     Some(e) => {
                         e.device = device;
@@ -313,7 +337,7 @@ impl State {
                     }
                     None => {
                         self.devices.insert(
-                            key,
+                            key.clone(),
                             Entry {
                                 device,
                                 seen_at: unix,
@@ -325,12 +349,20 @@ impl State {
                                 own_at: None,
                                 down: BTreeSet::new(),
                                 pending_status: Vec::new(),
+                                flows: None,
+                                flow_form: ListForm::default(),
+                                reads: 0,
+                                watch_until: None,
                                 read_at: None,
                                 error: None,
                                 due: None,
                             },
                         );
                     }
+                }
+                if !watched.is_empty() {
+                    let name = self.devices.get(&key).map(|e| e.device.name.clone());
+                    self.watch(watched.iter().cloned().chain(name), Instant::now());
                 }
             }
             Change::Removed(name) => {
@@ -421,10 +453,27 @@ impl State {
             e.due = None;
             return Vec::new();
         }
-        e.due = Some(now + REFRESH);
+        let watched = e.watch_until.is_some_and(|w| w > now);
+        e.due = Some(now + if watched { carriage::FAST } else { REFRESH });
         let mut found = Vec::new();
+        let mut moved = Vec::new();
         match result {
             Ok(r) => {
+                moved = carriage::moved(e.channels.as_ref(), &r.channels);
+                e.reads += 1;
+                match r.flows {
+                    Some(Ok((f, form))) => {
+                        e.flows = Some(Ok(f));
+                        e.flow_form = form;
+                    }
+                    Some(Err(err)) => {
+                        if !matches!(&e.flows, Some(Err(was)) if *was == err) {
+                            warn!(device = %device.name, error = %err, "dante: TX flows not read");
+                        }
+                        e.flows = Some(Err(err));
+                    }
+                    None => e.flows = None,
+                }
                 found = detect(
                     &device.name,
                     (e.channels.as_ref(), e.settings.as_ref()),
@@ -458,7 +507,128 @@ impl State {
             }
             Err(err) => e.error = Some(err),
         }
+        if !moved.is_empty() {
+            // A subscription that changed its state or source: watch its
+            // receiver and transmitter, a flow (re)starts now (#163).
+            let me = device.name.clone();
+            self.watch(moved.into_iter().chain([me]), now);
+        }
         found
+    }
+
+    /// The listed devices with a subscription to `name` (case aside).
+    fn listeners(&self, name: &str) -> Vec<String> {
+        self.devices
+            .values()
+            .filter(|e| {
+                e.channels.as_ref().is_some_and(|c| {
+                    c.rx.iter().any(|r| {
+                        r.source
+                            .as_ref()
+                            .is_some_and(|s| s.device.eq_ignore_ascii_case(name))
+                    })
+                })
+            })
+            .map(|e| e.device.name.clone())
+            .collect()
+    }
+
+    /// The TX flow list form the listed device `name` answered last.
+    pub fn flow_form(&self, name: &str) -> ListForm {
+        self.devices
+            .get(&name.to_ascii_lowercase())
+            .map_or(ListForm::default(), |e| e.flow_form)
+    }
+
+    /// Whether a listed receiver subscribes to `device`: its TX flows are
+    /// read with it (#163). With the form to ask first.
+    pub fn flows_wanted(&self, device: &Device) -> Option<ListForm> {
+        let e = self.devices.get(&device.name.to_ascii_lowercase())?;
+        (!self.listeners(&device.name).is_empty()).then_some(e.flow_form)
+    }
+
+    /// Reads the devices `names` every [`carriage::FAST`] for the next
+    /// [`carriage::WATCH`], the next read within [`carriage::FAST`].
+    pub fn watch(&mut self, names: impl IntoIterator<Item = String>, now: Instant) {
+        for n in names {
+            if let Some(e) = self.devices.get_mut(&n.to_ascii_lowercase()) {
+                if !e.watch_until.is_some_and(|w| w > now) {
+                    info!(device = %e.device.name, s = carriage::WATCH.as_secs(), "dante: watching flows");
+                }
+                e.watch_until = Some(now + carriage::WATCH);
+                let soon = now + carriage::FAST;
+                e.due = Some(e.due.map_or(soon, |d| d.min(soon)));
+            }
+        }
+    }
+
+    /// Checks every connected subscription against its transmitter's last
+    /// read flows (#163): the log entries of subscriptions flagged or no
+    /// longer flagged. A subscription first read as not carried makes its
+    /// receiver and transmitter due within [`carriage::RECHECK`] and
+    /// watched.
+    pub fn check_carriage(&mut self, now: Instant, unix: u64) -> Vec<api::ChangeEntry> {
+        let mut checked = Vec::new();
+        for e in self.devices.values() {
+            let Some(ch) = e.channels.as_ref() else {
+                continue;
+            };
+            let addrs = carriage::addresses(
+                *e.device.arc.ip(),
+                e.network.as_ref().and_then(|n| n.as_deref().ok()),
+            );
+            for r in &ch.rx {
+                let Some(source) = r.source.as_ref() else {
+                    continue;
+                };
+                if r.state.as_deref() != Some("connected") {
+                    continue;
+                }
+                let tx = self
+                    .devices
+                    .get(&source.device.to_ascii_lowercase())
+                    .and_then(|t| {
+                        Some(carriage::Tx {
+                            device: &t.device.name,
+                            channels: &t.channels.as_ref()?.tx,
+                            flows: t.flows.as_ref().and_then(|f| f.as_ref().ok()),
+                            read_failed: t.error.is_some(),
+                        })
+                    });
+                let (tx_channel, verdict) = if e.error.is_some() {
+                    // Its kept rows may be old: nothing to confirm with.
+                    (
+                        None,
+                        carriage::Verdict::Unknown("the receiver's last read failed"),
+                    )
+                } else {
+                    let kind = carriage::Kind::of(r.status.as_deref());
+                    carriage::check(&e.device.name, &addrs, source, kind, tx)
+                };
+                checked.push(carriage::Checked {
+                    rx_device: e.device.name.clone(),
+                    rx_channel: r.channel,
+                    rx_label: r.label.clone(),
+                    source: source.clone(),
+                    tx_channel,
+                    verdict,
+                });
+            }
+        }
+        let devices = &self.devices;
+        let reads = |n: &str| devices.get(&n.to_ascii_lowercase()).map_or(0, |e| e.reads);
+        let up = self.carriage.update(&checked, reads, unix);
+        self.carried = up.shown;
+        if !up.recheck.is_empty() {
+            self.watch(up.recheck.iter().cloned(), now);
+            let soon = now + carriage::RECHECK;
+            for n in &up.recheck {
+                if let Some(e) = self.devices.get_mut(&n.to_ascii_lowercase()) {
+                    e.due = Some(e.due.map_or(soon, |d| d.min(soon)));
+                }
+            }
+        }
+        up.entries
     }
 
     /// Our address and the ARC of the listed device `name` (case aside),
@@ -618,6 +788,11 @@ impl State {
                     network_error: e.network.clone().and_then(Result::err),
                     read_at: e.read_at,
                     error: e.error.clone(),
+                    carriage: self
+                        .carried
+                        .get(&e.device.name.to_ascii_lowercase())
+                        .cloned()
+                        .unwrap_or_default(),
                 })
                 .collect(),
         }
@@ -665,6 +840,9 @@ pub struct Read {
     pub clock: Option<Result<api::Clock, String>>,
     /// `None`: not read this time (the last one stays).
     pub network: Option<Result<Vec<api::NetPort>, String>>,
+    /// Its TX flows and the list form that answered, when a listed
+    /// receiver subscribes to it (#163); `None`: not read this time.
+    pub flows: Option<Result<(Flows, ListForm), String>>,
 }
 
 /// The network interfaces as the API shows them.
@@ -818,6 +996,7 @@ pub fn read_device(c: &mut impl Call, name: &str) -> Result<Read, ReadError> {
         info: None,
         clock: None,
         network: None,
+        flows: None,
     })
 }
 
@@ -1050,6 +1229,7 @@ fn run(
             }
             let started = Instant::now();
             let want_info = read(state).needs_info(&device);
+            let want_flows = read(state).flows_wanted(&device);
             let result = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, stop)
                 .map_err(|e| format!("socket: {e}"))
                 .and_then(|mut udp| {
@@ -1059,6 +1239,12 @@ fn run(
                     }
                     r.clock = Some(read_clock(ip, &device));
                     r.network = Some(read_network(ip, &device));
+                    if let Some(form) = want_flows {
+                        r.flows = Some(
+                            dstack::arc::flows::read_tx_flows(&mut udp, form)
+                                .map_err(|e| e.to_string()),
+                        );
+                    }
                     Ok(r)
                 });
             match &result {
@@ -1067,6 +1253,7 @@ fn run(
                     settings = ?r.settings,
                     clock = ?r.clock,
                     network = ?r.network,
+                    flows = ?r.flows.as_ref().map(|f| f.as_ref().map(|(f, _)| f.flows.len())),
                     ms = started.elapsed().as_millis() as u64, "dante: channels read")
                 }
                 Err(e) => warn!(device = %device.name, error = %e, "dante: channel read failed"),
@@ -1078,6 +1265,17 @@ fn run(
             if !found.is_empty() {
                 info!(device = %device.name, changes = found.len(), "dante: changes made outside dcontroller");
                 sink(&found);
+            }
+            let flagged = write(state).check_carriage(Instant::now(), unix);
+            for e in &flagged {
+                if e.ok {
+                    info!(device = %e.rx_device, channel = e.rx_channel, message = %e.message, "dante: flow check cleared");
+                } else {
+                    warn!(device = %e.rx_device, channel = e.rx_channel, message = %e.message, "dante: subscription not carried by any live flow");
+                }
+            }
+            if !flagged.is_empty() {
+                sink(&flagged);
             }
         }
     }
@@ -1137,6 +1335,7 @@ mod tests {
             info: None,
             clock: None,
             network: None,
+            flows: None,
         }
     }
 
@@ -1258,6 +1457,7 @@ mod tests {
             info: None,
             clock: None,
             network: None,
+            flows: None,
         };
         let now = Instant::now();
         s.record(
@@ -1731,6 +1931,7 @@ mod tests {
                 info: None,
                 clock: None,
                 network: None,
+                flows: None,
             }),
             now,
             1,

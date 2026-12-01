@@ -11,7 +11,7 @@ use dstack::arc::flows::{self, Flows, MAX_FLOW_CHANNELS};
 use dstack::ctl::Requests;
 use tracing::{info, warn};
 
-use crate::dante::{self, Shared};
+use crate::dante::Shared;
 
 /// A flow as the page reads it.
 pub fn to_api(f: &flows::TxFlow) -> api::TxFlow {
@@ -78,12 +78,28 @@ pub fn validate(req: &api::MulticastCreate, tx: &[u16]) -> Result<(), String> {
 
 /// The flow text the log keeps: `slot 3 multicast 1,2 -> 239.255.1.2:4321`.
 pub fn text(f: &flows::TxFlow) -> String {
+    describe(f, false)
+}
+
+/// A flow with every channel slot, an empty one as `-` (#163):
+/// `slot 2 unicast -,3,12,14 -> 10.0.0.5:4321`.
+pub fn slots_text(f: &flows::TxFlow) -> String {
+    describe(f, true)
+}
+
+/// A flow in words; an empty channel slot (0) as `-`, or left out.
+fn describe(f: &flows::TxFlow, empty: bool) -> String {
     let ch = f
         .channels
         .iter()
-        // 0: an empty channel slot of the flow.
-        .filter(|&&n| n != 0)
-        .map(ToString::to_string)
+        .filter(|&&n| empty || n != 0)
+        .map(|&n| {
+            if n == 0 {
+                "-".to_owned()
+            } else {
+                n.to_string()
+            }
+        })
         .collect::<Vec<_>>()
         .join(",");
     let to = f
@@ -106,7 +122,10 @@ pub fn text(f: &flows::TxFlow) -> String {
 
 /// Lists `device`'s TX flows (one ARC request).
 pub fn list(dante: &Shared, device: &str) -> Result<api::TxFlows, String> {
-    let target = dante::State::target(&dante.read().unwrap_or_else(|e| e.into_inner()), device);
+    let (target, form) = {
+        let st = dante.read().unwrap_or_else(|e| e.into_inner());
+        (st.target(device), st.flow_form(device))
+    };
     let Some((ip, dev)) = target else {
         return Err(format!(
             "{device} is not listed (discovery off or device gone)"
@@ -117,8 +136,9 @@ pub fn list(dante: &Shared, device: &str) -> Result<api::TxFlows, String> {
     let stop = AtomicBool::new(false);
     let mut udp = Udp::open(ip, dev.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
         .map_err(|e| format!("socket: {e}"))?;
-    match flows::list_tx_flows(&mut udp) {
-        Ok(f) => {
+    // The list form the periodic read found it answers (ARC 2.8.9 or 2.7).
+    match flows::read_tx_flows(&mut udp, form) {
+        Ok((f, _)) => {
             info!(device = %dev.name, flows = f.flows.len(), slots = f.slots, unread = f.unread, "flows: listed");
             Ok(api::TxFlows {
                 device: dev.name.clone(),
