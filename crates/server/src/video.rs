@@ -105,7 +105,8 @@ pub struct NodeRead {
 }
 
 /// The id a camera node's own loss is stored under, next to its
-/// connections in the history's `video` table (#124).
+/// connections in the history's `video` table (#124): one row per read,
+/// as a connection's, so a cambox adds one row per read to its outputs'.
 pub fn capture_id(node: &str) -> String {
     format!("capture:{node}")
 }
@@ -321,8 +322,13 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     }
                     st.nodes[slot].1 = Some(Instant::now());
                     misses.insert(l.name.clone(), 0);
-                    // The camera's own loss, stored like a connection's.
-                    if let Some(now) = capture_of(&r) {
+                    // The camera's own loss, stored like a connection's;
+                    // the node counts one only while its read carries it
+                    // (the report fills in the windows).
+                    let capture = capture_of(&r);
+                    st.nodes[slot].0.capture =
+                        capture.as_ref().map(|_| api::VideoCapture::default());
+                    if let Some(now) = capture {
                         let id = capture_id(&l.name);
                         let (lost, _, _) = delta(counters.get(&id), &now);
                         counters.insert(id.clone(), now);
@@ -337,7 +343,6 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         if lost > 0 {
                             warn!(node = %l.name, lost, "video: frames lost at capture");
                         }
-                        st.nodes[slot].0.capture = Some(api::VideoCapture::default());
                     }
                     for c in r.connections {
                         let now = Counters::of(&r.run_id, &c);

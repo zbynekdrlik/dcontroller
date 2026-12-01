@@ -207,6 +207,9 @@ pub struct Node {
     /// Its own dsync clock (the device's follower or its PC's service,
     /// #124): the word and whether it is good; `None` when it gives none.
     pub dsync: Option<(String, bool)>,
+    /// A camera's own loss at its capture (#124): the word and whether it
+    /// is clean; `None` for a box that counts none.
+    pub capture: Option<(String, bool)>,
     /// For an ASIO side: its bridge's node.
     pub of: Option<usize>,
     /// TX and RX channel counts (the column of a device with no connection).
@@ -459,6 +462,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             lines: [what, String::new()],
             badge: None,
             dsync: None,
+            capture: None,
             of: None,
             tx: 0,
             rx: 0,
@@ -490,13 +494,15 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             weight: (lost, u32::try_from(dup + skip).unwrap_or(u32::MAX)),
         });
     }
-    // A camera's own loss at its capture as its box's badge (#124).
+    // A camera's own loss at its capture on its box (#124).
     for n in &v.nodes {
         let Some(c) = &n.capture else { continue };
-        if let Some(b) = g.nodes.iter_mut().find(|b| {
-            b.kind != NodeKind::Asio && b.badge.is_none() && b.name.eq_ignore_ascii_case(&n.name)
-        }) {
-            b.badge = Some(capture_badge(c, span));
+        if let Some(b) = g
+            .nodes
+            .iter_mut()
+            .find(|b| b.kind != NodeKind::Asio && b.name.eq_ignore_ascii_case(&n.name))
+        {
+            b.capture = Some(capture_badge(c, span));
         }
     }
 }
@@ -643,6 +649,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             lines: [what, format!("{tx} TX · {rx} RX")],
             badge,
             dsync: None,
+            capture: None,
             of: None,
             tx,
             rx,
@@ -669,6 +676,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             ],
             badge: None,
             dsync: None,
+            capture: None,
             of: None,
             tx: a.device.channels.as_ref().map_or(1, |c| c.tx.len()),
             rx: a.device.channels.as_ref().map_or(0, |c| c.rx.len()),
@@ -711,6 +719,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                         lines: ["not on the network".to_owned(), String::new()],
                         badge: None,
                         dsync: None,
+                        capture: None,
                         of: None,
                         tx: 1,
                         rx: 0,
@@ -803,6 +812,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             ],
             badge: None,
             dsync: None,
+            capture: None,
             of: Some(dev),
             tx: 0,
             rx: 0,
@@ -1676,9 +1686,24 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
                 esc(text)
             )
         });
-        let room = if n.badge.is_some() { 17 } else { 24 };
+        // A camera's capture state: where the clock's badge is, or under
+        // it on a box that has both.
+        let capture = n.capture.as_ref().map_or(String::new(), |(text, good)| {
+            format!(
+                r#"<text class="badge{}" data-testid="map-node-capture" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
+                if *good { "" } else { " bad" },
+                r.x + r.w - 10.0,
+                r.y + if n.badge.is_some() { 36.0 } else { 20.0 },
+                esc(text)
+            )
+        });
+        let room = if n.badge.is_some() || n.capture.is_some() {
+            17
+        } else {
+            24
+        };
         s.push_str(&format!(
-            r#"<g class="node{kind}{}{}{}" data-testid="map-node" data-node="{}" data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{badge}{dsync}</g>"#,
+            r#"<g class="node{kind}{}{}{}" data-testid="map-node" data-node="{}" data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{badge}{dsync}{capture}</g>"#,
             if device == Some(i) {
                 " sel"
             } else if ends.contains(&i) {
@@ -1862,7 +1887,7 @@ mod tests {
             g.nodes
                 .iter()
                 .find(|n| n.name == name)
-                .and_then(|n| n.badge.clone())
+                .and_then(|n| n.capture.clone())
         };
         assert_eq!(
             badge("cam2"),
@@ -1882,7 +1907,27 @@ mod tests {
         let mut g5 = build(&net(), None, Span::M5);
         with_video(&mut g5, &v, Span::M5);
         let b = g5.nodes.iter().find(|n| n.name == "cam2").unwrap();
-        assert_eq!(b.badge, Some(("capture ok".to_owned(), true)));
+        assert_eq!(b.capture, Some(("capture ok".to_owned(), true)));
+        // A box that already has its clock's badge (a Dante device of the
+        // same name) keeps both, each in its own place.
+        let mut gd = build(&net(), None, Span::H1);
+        let d = gd
+            .nodes
+            .iter()
+            .position(|n| n.kind == NodeKind::Device)
+            .unwrap();
+        gd.nodes[d].badge = Some(("leader".to_owned(), true));
+        let dev = gd.nodes[d].name.clone();
+        let both = VideoReport {
+            nodes: vec![node(&dev, "cambox", Some(lost(2, 2)))],
+            ..VideoReport::default()
+        };
+        with_video(&mut gd, &both, Span::H1);
+        let n = gd.nodes.iter().find(|n| n.name == dev).unwrap();
+        assert!(n.badge.is_some());
+        assert_eq!(n.capture, Some(("capture 2 lost".to_owned(), false)));
+        let out = svg(&gd, &layout(&gd), None);
+        assert!(out.contains(r#"data-testid="map-node-capture""#), "{out}");
     }
 
     #[test]

@@ -135,13 +135,19 @@ pub fn dsync_silent(d: &Devices, c: &Clocks) -> Vec<String> {
 
 /// The alarm line every page shows while a dsync clock has lost its lock
 /// (#124), `None` while none has: a device whose clock has no usable time
-/// (its follower or the PC's service not locked), and a service node that
-/// answers and says it is not locked, has dsync's own clock alarm on, or a
-/// phase error at dsync's line. A node that does not answer is no lost
-/// lock (it may be off: the Clock page and its tile say so), a travelling
-/// node never alarms, and a node on a newer schema is not misread.
+/// (its follower not locked, the PC's service it polls not locked or not
+/// answering it), and a service node that answers and says it is not
+/// locked, has dsync's own clock alarm on, or a phase error at dsync's
+/// line. A service node that does not answer is no lost lock (it may be
+/// off: the Clock page and its tile say so), so a travelling node that is
+/// away never alarms (one that answers does, like any); a device whose
+/// service poll has not run yet is not judged, and a node on a newer
+/// schema is not misread.
 pub fn lock_alarm(c: &Clocks) -> Option<String> {
     let devices = c.nodes.iter().filter_map(|n| {
+        if n.source == "service" && n.service.is_none() {
+            return None;
+        }
         let (state, why) = n.health();
         (state == "bad").then(|| format!("{} ({why})", n.device))
     });
@@ -325,10 +331,34 @@ mod tests {
             alarm: Some("holdover".into()),
             ..svc("alarm.lan:8898", true)
         });
+        // A device on the PC's service whose poll has not run yet: not in
+        // the line below.
+        c.nodes.push(ClockNode {
+            device: "sp".into(),
+            source: "service".into(),
+            ready: true,
+            ..ClockNode::default()
+        });
         c.nodes.push(dev("mbc-snv", false));
+        // A device whose PC's service does not answer it.
+        c.nodes.push(ClockNode {
+            device: "sp2".into(),
+            source: "service".into(),
+            ready: true,
+            service: Some(dcontroller_api::ServicePoll {
+                poll: "no reply".into(),
+                ..dcontroller_api::ServicePoll::default()
+            }),
+            ..ClockNode::default()
+        });
+        // A travelling node that is there and lost its lock.
+        c.services.push(DsyncNode {
+            may_be_off: true,
+            ..svc("trip:8898", false)
+        });
         assert_eq!(
             lock_alarm(&c).unwrap(),
-            "dsync clock lost its lock: mbc-snv (follower not locked), foh.lan (PTP not locked (mode ACQ)), far.lan (phase error 51.0 µs (dsync alarms at 50)), alarm.lan (clock alarm: holdover)"
+            "dsync clock lost its lock: mbc-snv (follower not locked), sp2 (dsync service: no reply), foh.lan (PTP not locked (mode ACQ)), far.lan (phase error 51.0 µs (dsync alarms at 50)), alarm.lan (clock alarm: holdover), trip (PTP not locked (mode LOCK))"
         );
     }
 

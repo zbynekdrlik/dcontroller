@@ -17,10 +17,15 @@ test("a dsync clock that lost its lock is an alarm on every page, gone once it l
 
   const up = async () =>
     (await (await page.request.get("/api/clocks")).json()).services.find((s: { node: string }) => s.node === DSYNC.up);
-  await page.goto("/#routing");
-  // Locked, with the other stand-ins silent or newer: no alarm.
   await expect.poll(async () => (await up())?.ptp_phase_locked, { timeout: 30_000 }).toBe(true);
-  await expect(page.getByTestId("dsync-alarm")).toHaveCount(0, { timeout: 15_000 });
+  // Locked, with the other stand-ins silent or newer: no alarm, once the
+  // page has read the clocks (twice, so the first read is drawn).
+  const read = () => page.waitForResponse((r) => r.url().endsWith("/api/clocks") && r.ok());
+  const first = read();
+  await page.goto("/#routing");
+  await first;
+  await read();
+  await expect(page.getByTestId("dsync-alarm")).toHaveCount(0);
   try {
     expect(await lock(false)).toEqual({ ok: true });
     await expect.poll(async () => (await up())?.ptp_phase_locked, { timeout: 30_000 }).toBe(false);

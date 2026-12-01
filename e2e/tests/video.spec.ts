@@ -59,10 +59,10 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"]`)).toHaveClass(/\bvideo\b/, { timeout: 30_000 });
   // The camera's own loss is its box's badge, red; the OBS box has none.
-  const camBadge = map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"] text.badge`);
+  const camBadge = map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"] [data-testid="map-node-capture"]`);
   await expect(camBadge).toHaveText(/^capture [1-9][\d ]* lost$/, { timeout: 20_000 });
   await expect(camBadge).toHaveClass(/\bbad\b/);
-  await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"] text.badge`)).toHaveCount(0);
+  await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"] [data-testid="map-node-capture"]`)).toHaveCount(0);
   await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/link/"]')).toHaveCount(0);
   await expect(page.locator(".legend")).toContainText("frames lost in the last");
   const line = map.locator(`[data-testid="map-edge"][data-edge="#map/video/${encodeURIComponent(VIDEO.conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}"]`);
