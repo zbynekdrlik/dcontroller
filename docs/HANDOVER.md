@@ -42,6 +42,8 @@ Dante NIC: the box has a Dante leg (a VLAN on its one NIC, dstack `docs/two-netw
 
 Dante Controller on Windows PCs and every Dante consumer (iemmixer, dasio, SongPlayer) act on the same devices. The patch (which source each receiver takes) belongs to dcontroller: its scenes are the only thing that switches it (owner, 30.11.2026, #168). Another app may still bring an old subscription back from its own config when it restarts; the Scenes page shows that against the last switch, and only an operator's click sets it again. Do not change their own settings (latency, names, clock). dantesync is the clock and belongs to dstack.
 
+Other projects' sessions cannot rename or repatch through netaudio: an airuleset hook refuses it on every account except dcontroller (airuleset#1402). A refused session opens a dcontroller ticket (what, why, "Requested by <repo>#N") and tells dcontroller by peer message. When dcontroller hands a project its own device's layout, it cites that ticket, and the project runs each change as its own command with the trailing comment `# airuleset:dante-ok dcontroller#<N>`.
+
 ## How to run a test
 
 - Rust: `cargo test --workspace`; lint `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and the same clippy with `-p dcontroller-web --target wasm32-unknown-unknown`.
