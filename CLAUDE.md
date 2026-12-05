@@ -14,3 +14,4 @@ Web Dante controller, so Dante control does not depend on a Windows PC with Dant
 - Start here: `docs/HANDOVER.md`
 - E2E → `.claude/rules/e2e.md` (auto-loads on `e2e/**`)
 - Web app → `.claude/rules/web.md` (auto-loads on `crates/web/**`)
+- Deploy → `.claude/rules/deploy.md` (auto-loads on `deploy/**`)
