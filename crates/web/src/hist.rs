@@ -665,6 +665,16 @@ mod tests {
         );
         assert_eq!(j["sources"][0]["late"], serde_json::json!([0, 3, 3]));
         assert_eq!(j["lateName"], "frames lost, duplicated or skipped");
+        // Under the cursor each count apart, the owner's question (5.12):
+        // how many frames lost, how many copies.
+        assert_eq!(
+            j["sources"][0]["lateText"],
+            serde_json::json!([
+                "",
+                "lost 2 · duplicated 1 · skipped 0",
+                "lost 0 · duplicated 0 · skipped 3"
+            ])
+        );
     }
 
     #[test]
@@ -698,6 +708,10 @@ mod tests {
         assert_eq!(v["sources"][0]["late"], serde_json::json!([0, 1, 1]));
         assert_eq!(v["thresholds"][0]["value"], 50.0);
         assert_eq!(v["lateName"], "no lock");
+        assert_eq!(
+            v["sources"][0]["lateText"],
+            serde_json::json!(["", "no lock", "no lock"])
+        );
         assert_eq!(dsync_lost(&h), (2, 3));
     }
 
