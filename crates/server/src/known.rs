@@ -50,14 +50,19 @@ fn clock_id(d: &api::Device) -> Option<&str> {
 /// `listed` is `gone` under another name: the same ARC address and the same
 /// clock id. A rename keeps both; another device on the same host has
 /// another port, and another box that took the address another clock id.
-fn renamed_to<'a>(gone: &api::Device, listed: &'a [api::Device]) -> Option<&'a api::Device> {
+fn renamed_to<'a>(
+    gone: &api::Device,
+    mut listed: impl Iterator<Item = &'a api::Device>,
+) -> Option<&'a api::Device> {
     let id = clock_id(gone)?;
     if gone.address.is_empty() {
         return None;
     }
-    listed
-        .iter()
-        .find(|l| l.address == gone.address && clock_id(l) == Some(id))
+    listed.find(|l| {
+        !l.name.eq_ignore_ascii_case(&gone.name)
+            && l.address == gone.address
+            && clock_id(l) == Some(id)
+    })
 }
 
 /// The devices remembered that `listed` does not hold (case aside, and not
@@ -70,21 +75,35 @@ pub fn absent(store: &Store, listed: &[api::Device], now: i64) -> Vec<api::Absen
             return Vec::new();
         }
     };
+    // A box remembered under an older name too: the name it was last seen
+    // with is the one (seen later under the other name = renamed).
+    let renamed_later = |d: &api::Device, seen: i64| {
+        renamed_to(
+            d,
+            known
+                .iter()
+                .filter(|(_, other)| *other > seen)
+                .map(|(k, _)| k),
+        )
+    };
     let mut out: Vec<api::Absent> = known
-        .into_iter()
+        .iter()
         .filter(|(d, _)| !listed.iter().any(|l| l.name.eq_ignore_ascii_case(&d.name)))
-        .filter(|(d, _)| match renamed_to(d, listed) {
-            Some(l) => {
-                tracing::debug!(
-                    old = %d.name,
-                    new = %l.name,
-                    address = %d.address,
-                    "known devices: renamed, not absent"
-                );
-                false
+        .filter(|(d, seen)| {
+            match renamed_to(d, listed.iter()).or_else(|| renamed_later(d, *seen)) {
+                Some(l) => {
+                    tracing::debug!(
+                        old = %d.name,
+                        new = %l.name,
+                        address = %d.address,
+                        "known devices: renamed, not absent"
+                    );
+                    false
+                }
+                None => true,
             }
-            None => true,
         })
+        .cloned()
         .map(|(device, last_seen)| api::Absent {
             device,
             last_seen: u64::try_from(last_seen).unwrap_or(0),

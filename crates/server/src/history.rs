@@ -1886,7 +1886,10 @@ mod tests {
         st.remember(300, &listed).unwrap();
         let a = crate::known::absent(&st, &[], 400);
         let names: Vec<&str> = a.iter().map(|a| a.device.name.as_str()).collect();
-        assert_eq!(names, ["desk", "listen-room", "player-2", "mixer", "player"]);
+        assert_eq!(
+            names,
+            ["desk", "listen-room", "player-2", "mixer", "player"]
+        );
     }
 
     #[test]
