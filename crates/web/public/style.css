@@ -371,7 +371,7 @@ svg.map.dense .edge:hover path.line, svg.map.dense .edge.sel path.line { stroke-
 /* "Problems only" (#122): the good lines and the calm devices step back;
    a pointed or chosen one comes back. */
 svg.map.problems .edge.quiet { opacity: 0.1; }
-svg.map.problems .edge.quiet:hover, svg.map.problems .edge.quiet.sel, svg.map.problems .edge.quiet.focus { opacity: 1; }
+svg.map.problems .edge.quiet:hover, svg.map.problems .edge.quiet.sel { opacity: 1; }
 svg.map .node.calm { opacity: 0.3; }
 svg.map .node.calm:hover, svg.map .node.calm.sel, svg.map .node.calm.rel { opacity: 1; }
 /* A chosen device: only its connections and their other ends stay bright. */
@@ -412,6 +412,8 @@ svg.map .node.sel rect { stroke: var(--accent); stroke-width: 2.4; }
 svg.map.has-device .edge:not(.of) { opacity: 0.12; }
 svg.map.has-device .edge.of { opacity: 1; }
 svg.map.has-device .edge.of path.line { stroke-width: 3; }
+/* Problems only beats a chosen device: its good lines stay back too (owner 5.12). */
+svg.map.problems .edge.quiet:not(.sel):not(:hover) { opacity: 0.1; }
 svg.map .edge.quiet.of .lbl { display: inline; }
 table.grid tr.click { cursor: pointer; }
 /* A choice scrolls its detail to the top of the window (#142): the panel

@@ -1881,6 +1881,15 @@ mod tests {
         let a = crate::known::absent(&st, &listed, 200);
         let names: Vec<&str> = a.iter().map(|a| a.device.name.as_str()).collect();
         assert_eq!(names, ["mixer", "player"]);
+        // The renamed box remembered under its new name, then switched off:
+        // it is absent once, under the name it was last seen with.
+        st.remember(300, &listed).unwrap();
+        let a = crate::known::absent(&st, &[], 400);
+        let names: Vec<&str> = a.iter().map(|a| a.device.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["desk", "listen-room", "player-2", "mixer", "player"]
+        );
     }
 
     #[test]

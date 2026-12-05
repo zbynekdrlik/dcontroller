@@ -91,6 +91,22 @@ function startVideo(): Promise<Server[]> {
           decoder_opens: 1,
           counters_since: "2026-11-20T00:00:02Z",
         },
+        // OBS's Dante audio, as camera-box reports it: no video line (#124,
+        // owner 5.12); its loss is said on the OBS box.
+        {
+          id: `dante:${VIDEO.obs}:dante-input`,
+          source: null,
+          sink: VIDEO.obs,
+          sink_input: "dante-input",
+          kind: "dante",
+          direction: "in",
+          latency_ms: null,
+          frames_received: reads * 500,
+          frames_lost: reads * 7,
+          frames_duplicated: 0,
+          frames_skipped: 0,
+          counters_since: "2026-11-20T00:00:02Z",
+        },
       ],
     };
   });

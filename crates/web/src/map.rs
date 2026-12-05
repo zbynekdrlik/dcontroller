@@ -444,7 +444,7 @@ pub fn video_from(c: &dcontroller_api::VideoConn) -> &str {
 /// receiver's), coloured by the window as a Dante line. A sender's `out`
 /// connection is the same flow seen from the other end, no line of its
 /// own; an input without a named source starts at a box named after the
-/// input.
+/// input. OBS's Dante audio draws nothing: its loss is the box's second line.
 pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
     let node = |g: &mut Graph, name: &str| -> usize {
         if let Some(i) = g
@@ -473,7 +473,11 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         });
         g.nodes.len() - 1
     };
-    for c in v.connections.iter().filter(|c| c.direction == "in") {
+    for c in v
+        .connections
+        .iter()
+        .filter(|c| c.direction == "in" && c.kind != "dante")
+    {
         let from = node(g, video_from(c));
         let to = node(g, &c.sink);
         let state = video_state(c, span);
@@ -497,6 +501,19 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             ),
             weight: (lost, u32::try_from(dup + skip).unwrap_or(u32::MAX)),
         });
+    }
+    // OBS's Dante audio (`dante`) is no video line (owner 5.12: a box named
+    // after the input on the Video view is odd); its loss is said on the box.
+    for c in v
+        .connections
+        .iter()
+        .filter(|c| c.direction == "in" && c.kind == "dante")
+    {
+        let (lost, _, _) = video_window(c, span);
+        if lost > 0 {
+            let to = node(g, &c.sink);
+            g.nodes[to].lines[1] = format!("Dante audio: {} lost", num(lost));
+        }
     }
     // A camera's own loss at its capture on its box (#124).
     for n in &v.nodes {
@@ -1794,6 +1811,45 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_obs_boxs_dante_audio_is_no_video_line_and_its_loss_is_on_the_box() {
+        use dcontroller_api::{VideoConn, VideoReport};
+        // Owner 5.12: a "dante-input" box and line on the Video view is
+        // odd and unclear; OBS's Dante audio is no video connection.
+        let conn = |id: &str, kind: &str, input: &str, lost_1h| VideoConn {
+            id: id.into(),
+            node: "strih".into(),
+            sink: "strih".into(),
+            sink_input: input.into(),
+            kind: kind.into(),
+            direction: "in".into(),
+            lost_1h,
+            ..VideoConn::default()
+        };
+        let v = VideoReport {
+            connections: vec![
+                conn("d", "dante", "dante-input", 40768),
+                conn("n", "ndi", "CG-obs", 0),
+            ],
+            ..VideoReport::default()
+        };
+        let mut g = Graph::default();
+        with_video(&mut g, &v, Span::H1);
+        let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["CG-obs", "strih"]);
+        assert_eq!(g.edges.len(), 1);
+        assert!(matches!(&g.edges[0].sel, Sel::Video { id } if id == "n"));
+        assert_eq!(g.nodes[1].lines[1], "Dante audio: 40 768 lost");
+        // No loss: nothing said.
+        let v = VideoReport {
+            connections: vec![conn("d", "dante", "dante-input", 0)],
+            ..VideoReport::default()
+        };
+        let mut g = Graph::default();
+        with_video(&mut g, &v, Span::H1);
+        assert!(g.nodes.is_empty() && g.edges.is_empty());
+    }
+
     #[test]
     fn the_audio_and_the_video_layer_each_keep_their_own_connections() {
         use dcontroller_api::{VideoConn, VideoReport};
