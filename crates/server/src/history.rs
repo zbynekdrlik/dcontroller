@@ -1849,6 +1849,41 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_device_is_not_absent_under_its_old_name() {
+        let st = Store::memory().unwrap();
+        let dev = |name: &str, address: &str, clock_id: &str| api::Device {
+            name: name.into(),
+            address: address.into(),
+            clock: Some(api::Clock {
+                id: clock_id.into(),
+                ..api::Clock::default()
+            }),
+            ..api::Device::default()
+        };
+        st.remember(
+            100,
+            &[
+                dev("listen", "10.0.0.5:4440", "aa:aa:aa:aa:aa:01"),
+                dev("player", "10.0.0.6:4440", "aa:aa:aa:aa:aa:02"),
+                dev("mixer", "10.0.0.7:4440", "aa:aa:aa:aa:aa:03"),
+            ],
+        )
+        .unwrap();
+        let listed = [
+            // The same box (address and clock id), renamed: not absent.
+            dev("listen-room", "10.0.0.5:4440", "aa:aa:aa:aa:aa:01"),
+            // Another device on the same host (same clock id, another
+            // port): `player` is still gone.
+            dev("player-2", "10.0.0.6:4442", "aa:aa:aa:aa:aa:02"),
+            // Another box that took the old address: `mixer` is gone.
+            dev("desk", "10.0.0.7:4440", "bb:bb:bb:bb:bb:03"),
+        ];
+        let a = crate::known::absent(&st, &listed, 200);
+        let names: Vec<&str> = a.iter().map(|a| a.device.name.as_str()).collect();
+        assert_eq!(names, ["mixer", "player"]);
+    }
+
+    #[test]
     fn a_device_keeps_its_place_and_a_place_its_position() {
         let st = Store::memory().unwrap();
         assert_eq!(st.places().unwrap(), api::Places::default());
