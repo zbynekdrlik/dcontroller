@@ -444,7 +444,7 @@ pub fn video_from(c: &dcontroller_api::VideoConn) -> &str {
 /// receiver's), coloured by the window as a Dante line. A sender's `out`
 /// connection is the same flow seen from the other end, no line of its
 /// own; an input without a named source starts at a box named after the
-/// input.
+/// input. OBS's Dante audio draws nothing: its loss is the box's second line.
 pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
     let node = |g: &mut Graph, name: &str| -> usize {
         if let Some(i) = g
@@ -473,7 +473,11 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         });
         g.nodes.len() - 1
     };
-    for c in v.connections.iter().filter(|c| c.direction == "in") {
+    for c in v
+        .connections
+        .iter()
+        .filter(|c| c.direction == "in" && c.kind != "dante")
+    {
         let from = node(g, video_from(c));
         let to = node(g, &c.sink);
         let state = video_state(c, span);
@@ -497,6 +501,19 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             ),
             weight: (lost, u32::try_from(dup + skip).unwrap_or(u32::MAX)),
         });
+    }
+    // OBS's Dante audio (`dante`) is no video line (owner 5.12: a box named
+    // after the input on the Video view is odd); its loss is said on the box.
+    for c in v
+        .connections
+        .iter()
+        .filter(|c| c.direction == "in" && c.kind == "dante")
+    {
+        let (lost, _, _) = video_window(c, span);
+        if lost > 0 {
+            let to = node(g, &c.sink);
+            g.nodes[to].lines[1] = format!("Dante audio: {} lost", num(lost));
+        }
     }
     // A camera's own loss at its capture on its box (#124).
     for n in &v.nodes {

@@ -76,6 +76,9 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/video/"]')).toHaveCount(1);
   await expect(map.locator('[data-testid="map-node"][data-node="10.199.0.9:7002"]')).toHaveCount(0);
   await expect(map.locator('[data-testid="map-node"][data-node=""]')).toHaveCount(0);
+  // OBS's Dante audio is no box and no line here; its loss is on the OBS box.
+  await expect(map.locator('[data-testid="map-node"][data-node="dante-input"]')).toHaveCount(0);
+  await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"]`)).toContainText(/Dante audio: [1-9][\d ]* lost/, { timeout: 20_000 });
 
   // A click: its detail and its chart.
   await line.locator(".lbl").click({ force: true });
