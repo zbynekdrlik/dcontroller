@@ -1795,6 +1795,45 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
 #[cfg(test)]
 mod tests {
     #[test]
+    fn an_obs_boxs_dante_audio_is_no_video_line_and_its_loss_is_on_the_box() {
+        use dcontroller_api::{VideoConn, VideoReport};
+        // Owner 5.12: a "dante-input" box and line on the Video view is
+        // odd and unclear; OBS's Dante audio is no video connection.
+        let conn = |id: &str, kind: &str, input: &str, lost_1h| VideoConn {
+            id: id.into(),
+            node: "strih".into(),
+            sink: "strih".into(),
+            sink_input: input.into(),
+            kind: kind.into(),
+            direction: "in".into(),
+            lost_1h,
+            ..VideoConn::default()
+        };
+        let v = VideoReport {
+            connections: vec![
+                conn("d", "dante", "dante-input", 40768),
+                conn("n", "ndi", "CG-obs", 0),
+            ],
+            ..VideoReport::default()
+        };
+        let mut g = Graph::default();
+        with_video(&mut g, &v, Span::H1);
+        let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["CG-obs", "strih"]);
+        assert_eq!(g.edges.len(), 1);
+        assert!(matches!(&g.edges[0].sel, Sel::Video { id } if id == "n"));
+        assert_eq!(g.nodes[1].lines[1], "Dante audio: 40 768 lost");
+        // No loss: nothing said.
+        let v = VideoReport {
+            connections: vec![conn("d", "dante", "dante-input", 0)],
+            ..VideoReport::default()
+        };
+        let mut g = Graph::default();
+        with_video(&mut g, &v, Span::H1);
+        assert!(g.nodes.is_empty() && g.edges.is_empty());
+    }
+
+    #[test]
     fn the_audio_and_the_video_layer_each_keep_their_own_connections() {
         use dcontroller_api::{VideoConn, VideoReport};
         let mut g = build(&net(), None, Span::H1);
