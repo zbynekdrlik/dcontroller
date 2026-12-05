@@ -330,6 +330,18 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   const good = states.filter((s) => s === "ok" || s === "unknown").length;
   await expect(map.locator('[data-testid="map-edge"].quiet')).toHaveCount(good);
   if (good > 0) await expect(map.locator('[data-testid="map-edge"].quiet').first()).toHaveCSS("opacity", "0.1");
+  // A device chosen while showing problems: its good lines stay back too
+  // (owner 5.12: "problems only" showed a green line without errors).
+  await node(DEVICE).click();
+  await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
+  await expect(map.locator('[data-testid="map-edge"].quiet.focus').first()).toBeAttached();
+  await page.mouse.move(0, 0);
+  const lit = await map
+    .locator('[data-testid="map-edge"].quiet')
+    .evaluateAll((es) => es.filter((e) => getComputedStyle(e).opacity !== "0.1").map((e) => e.getAttribute("data-edge")));
+  expect(lit).toEqual([]);
+  await node(DEVICE).click();
+  await expect(page).toHaveURL(/#map$/);
   await page.getByTestId("map-problems").click();
   await expect(map.locator(".quiet")).toHaveCount(0);
 
