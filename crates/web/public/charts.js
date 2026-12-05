@@ -144,7 +144,8 @@
   }
 
   function build(el, d, width) {
-    const fmt = (v) => (v == null ? "–" : `${v.toFixed(2)} ms`);
+    const unit = d.unit || "ms";
+    const fmt = (v) => (v == null ? "–" : `${v.toFixed(2)} ${unit}`);
     const axis = axisStyle();
     const series = [{ value: (_, t) => (t == null ? "–" : `${when(fmtDate, t)} ${when(fmtSeconds, t)}`) }];
     for (const s of d.sources) {
@@ -154,7 +155,12 @@
         width: 1.5,
         points: { show: d.t.length < 120 },
         spanGaps: false,
-        value: (_, v, __, i) => fmt(v) + (i != null && s.late[i] ? ` · ${s.late[i]} late` : ""),
+        // A bar's own words (each count apart), else its count of late packets.
+        value: (_, v, __, i) => {
+          if (i == null || !s.late[i]) return fmt(v);
+          const words = s.lateText && s.lateText[i];
+          return `${fmt(v)} · ${words || `${s.late[i]} late`}`;
+        },
       });
     }
     for (const th of d.thresholds) {
