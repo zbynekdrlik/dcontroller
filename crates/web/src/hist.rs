@@ -240,6 +240,10 @@ struct ChartSource {
     values: Vec<Option<f64>>,
     /// The damage: late packets per bucket.
     late: Vec<u64>,
+    /// What a bucket's bar holds, in words, under the cursor (empty: none,
+    /// or the count with "late"). A bar that sums several counts says each.
+    #[serde(rename = "lateText", skip_serializing_if = "Vec::is_empty")]
+    late_text: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -317,6 +321,7 @@ fn chart_json_for(h: &History, height: u32, one_link: bool) -> String {
                 .map(|v| v.map(|us| f64::from(us) / 1000.0))
                 .collect(),
             late: s.late.clone(),
+            late_text: Vec::new(),
         })
         .collect();
     let mut lats: Vec<u32> = groups.iter().flat_map(|s| s.latencies.clone()).collect();
@@ -488,6 +493,7 @@ fn bridge_chart(b: &Bridge, height: u32, only: Option<bool>) -> String {
                 .map(|p| us(p).map(|v| f64::from(v) / 1000.0))
                 .collect(),
             late,
+            late_text: Vec::new(),
         };
     type Pick = fn(&BridgePoint) -> Option<u32>;
     let (dante, asio): (Pick, Pick) = if card {
@@ -583,6 +589,20 @@ pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: 
                 .iter()
                 .map(|p| p.lost + p.duplicated + p.skipped)
                 .collect(),
+            late_text: v
+                .points
+                .iter()
+                .map(|p| {
+                    if p.lost + p.duplicated + p.skipped == 0 {
+                        String::new()
+                    } else {
+                        format!(
+                            "lost {} · duplicated {} · skipped {}",
+                            p.lost, p.duplicated, p.skipped
+                        )
+                    }
+                })
+                .collect(),
         }],
         thresholds: Vec::new(),
         late_name: "frames lost, duplicated or skipped",
@@ -610,6 +630,17 @@ pub fn dsync_chart_json(h: &dcontroller_api::DsyncHistory, label: &str, height: 
                 .map(|p| p.phase_error_us.map(f64::abs))
                 .collect(),
             late: h.points.iter().map(|p| u64::from(p.lost())).collect(),
+            late_text: h
+                .points
+                .iter()
+                .map(|p| {
+                    if p.lost() {
+                        "no lock".to_owned()
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect(),
         }],
         thresholds: vec![Threshold {
             label: format!(
@@ -665,6 +696,16 @@ mod tests {
         );
         assert_eq!(j["sources"][0]["late"], serde_json::json!([0, 3, 3]));
         assert_eq!(j["lateName"], "frames lost, duplicated or skipped");
+        // Under the cursor each count apart, the owner's question (5.12):
+        // how many frames lost, how many copies.
+        assert_eq!(
+            j["sources"][0]["lateText"],
+            serde_json::json!([
+                "",
+                "lost 2 · duplicated 1 · skipped 0",
+                "lost 0 · duplicated 0 · skipped 3"
+            ])
+        );
     }
 
     #[test]
@@ -698,6 +739,10 @@ mod tests {
         assert_eq!(v["sources"][0]["late"], serde_json::json!([0, 1, 1]));
         assert_eq!(v["thresholds"][0]["value"], 50.0);
         assert_eq!(v["lateName"], "no lock");
+        assert_eq!(
+            v["sources"][0]["lateText"],
+            serde_json::json!(["", "no lock", "no lock"])
+        );
         assert_eq!(dsync_lost(&h), (2, 3));
     }
 

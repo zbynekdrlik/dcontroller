@@ -108,6 +108,43 @@ test.describe("latency history", () => {
     expect(console_msgs).toEqual([]);
   });
 
+  test("a bar's own words under the cursor: each count apart, the unit of the chart", async ({ page }) => {
+    await page.goto("/#map");
+    // A video connection's bar sums frames lost, duplicated and skipped; the
+    // legend says each apart (owner 5.12: how many lost, how many copies).
+    const box = page.locator("#words-test");
+    await page.evaluate(() => {
+      const el = document.createElement("div");
+      el.id = "words-test";
+      el.style.width = "800px";
+      document.body.appendChild(el);
+      (window as any).dcChart.latency(el, JSON.stringify({
+        t: [1000, 1060, 1120],
+        unit: "µs",
+        floor: 0,
+        height: 280,
+        thresholds: [],
+        lateName: "frames lost, duplicated or skipped",
+        sources: [{
+          label: "cam3 → strih",
+          color: "#60a5fa",
+          values: [13.5, 14, 13.8],
+          late: [0, 12, 0],
+          lateText: ["", "lost 9 · duplicated 2 · skipped 1", ""],
+        }],
+      }));
+    });
+    await expect(box.locator("canvas")).toHaveCount(1);
+    await page.evaluate(() => {
+      const u = (document.getElementById("words-test") as any)._dc;
+      u.setCursor({ left: u.valToPos(1060, "x"), top: 10 });
+    });
+    const legend = box.locator(".u-legend");
+    await expect(legend).toContainText("14.00 µs · lost 9 · duplicated 2 · skipped 1");
+    await expect(legend).not.toContainText("late");
+    expect(console_msgs).toEqual([]);
+  });
+
   test("charts a connection device to device: late packets as the verdict, the margin per source, ranges and zoom", async ({ page }) => {
     // Latency lives on the Map since #130: an old latency link lands on the
     // receiver there; its connection's line shows the chart.
