@@ -1281,7 +1281,32 @@ fn run(
             let unix = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            let found = write(state).record_read(&device, result, started, Instant::now(), unix);
+            let mut found =
+                write(state).record_read(&device, result, started, Instant::now(), unix);
+            if crate::who::wanted(&found) {
+                // Who asked for it, from the device's own record (#175).
+                let record =
+                    crate::who::read_record(ip, *device.arc.ip(), device.device_id, INFO_WAIT);
+                match &record {
+                    Ok(r) => {
+                        info!(device = %device.name, held = r.changes.len(), newest = r.newest, "dante: subscription change record read")
+                    }
+                    Err(e) => {
+                        info!(device = %device.name, error = %e, "dante: no subscription change record: unknown controller")
+                    }
+                }
+                let st = read(state);
+                crate::who::attribute(&mut found, &record, |at| {
+                    if at == ip {
+                        return Some("this dcontroller".to_owned());
+                    }
+                    let names = st.names_at(at);
+                    (!names.is_empty()).then(|| names.join(", "))
+                });
+                for e in found.iter().filter(|e| e.controller.is_some()) {
+                    info!(device = %device.name, channel = e.rx_channel, controller = ?e.controller, "dante: outside subscription change by");
+                }
+            }
             if !found.is_empty() {
                 info!(device = %device.name, changes = found.len(), "dante: changes made outside dcontroller");
                 sink(&found);

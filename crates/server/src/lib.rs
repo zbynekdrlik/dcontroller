@@ -16,6 +16,7 @@ pub mod othernet;
 pub mod samename;
 pub mod scenes;
 pub mod video;
+pub mod who;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};

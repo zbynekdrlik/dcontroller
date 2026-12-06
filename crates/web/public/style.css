@@ -453,3 +453,4 @@ table.changes td:first-child { white-space: nowrap; }
    instead of pushing the page wider (#123, seen with a wider font). */
 .panel-head > *, .bar > * { min-width: 0; max-width: 100%; }
 table.meters-all .lvl { width: 9rem; margin-left: 0; }
+.who-by { color: var(--muted); font-size: 0.85em; margin-top: 2px; }

@@ -33,6 +33,8 @@ ip addr add 10.199.0.2/24 dev e2e0
 ip addr add 10.199.0.3/24 dev e2e0
 # A fourth: with the third, two devices with one name (#169).
 ip addr add 10.199.0.4/24 dev e2e0
+# A fifth: another controller that re-patches the test device (#175).
+ip addr add 10.199.0.6/24 dev e2e0
 # Another network the server only listens on (#188): a device that moved
 # off the Dante network is heard there.
 ip link add e2e1 type dummy

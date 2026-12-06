@@ -451,6 +451,13 @@ pub struct ChangeEntry {
     pub after: Option<Source>,
     pub ok: bool,
     pub message: String,
+    /// For a subscription changed outside dcontroller: the controller that
+    /// asked for it, `ip:port` as the device recorded it, then the Dante
+    /// device at that IP in brackets when one is listed (#175). `None` when
+    /// the device keeps no such record (no dstack device, or an older one)
+    /// or its record does not hold the change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
 }
 
 /// `GET /api/places`: where the owner put each device on the Map (#122),
