@@ -215,12 +215,24 @@ pub type Latest = Arc<RwLock<State>>;
 /// OBS dropped cam1/4/6/7, and the Map kept their lines): what `node` no
 /// longer reports goes.
 fn keep_reported(conns: &mut HashMap<String, Seen>, node: &str, ids: &[&str]) {
-    let _ = (conns, node, ids);
+    conns.retain(|id, s| {
+        let keep = s.node != node || ids.contains(&id.as_str());
+        if !keep {
+            info!(node = %node, conn = %id, "video: connection no longer reported");
+        }
+        keep
+    });
 }
 
 /// A node off the list has no connections.
 fn keep_listed(conns: &mut HashMap<String, Seen>, nodes: &[&str]) {
-    let _ = (conns, nodes);
+    conns.retain(|id, s| {
+        let keep = nodes.contains(&s.node.as_str());
+        if !keep {
+            info!(node = %s.node, conn = %id, "video: node off the list, connection gone");
+        }
+        keep
+    });
 }
 
 fn ask(agent: &ureq::Agent, url: &str) -> Result<String, String> {
@@ -306,6 +318,8 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                 })
                         })
                         .collect();
+                    let names: Vec<&str> = nodes.iter().map(|l| l.name.as_str()).collect();
+                    keep_listed(&mut st.conns, &names);
                     listed = nodes;
                 }
                 Err(e) => {
@@ -356,6 +370,9 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                             warn!(node = %l.name, lost, "video: frames lost at capture");
                         }
                     }
+                    let ids: Vec<String> = r.connections.iter().map(|c| c.id.clone()).collect();
+                    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    keep_reported(&mut st.conns, &l.name, &ids);
                     for c in r.connections {
                         let now = Counters::of(&r.run_id, &c);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
