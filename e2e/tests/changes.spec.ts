@@ -114,14 +114,16 @@ test("a subscription changed from another controller names its address", async (
   await expect(page.getByTestId("map-what")).toContainText("4 TX · 4 RX", { timeout: 30_000 });
   const devices = await page.evaluate(() => fetch("/api/devices").then((r) => r.json()));
   const arc = devices.devices.find((d: { name: string }) => d.name === DEVICE).address;
-  // RX 4 "Spare 4" starts unsubscribed; the test leaves it so.
-  expect(subscribe(arc, 4, "Click", DEVICE)).toBe(`Click@${DEVICE}\n`);
+  // RX 4 "Spare 4" starts unsubscribed; the test leaves it so. Its source
+  // is a device nobody runs: no flow starts, so the device's flows (and the
+  // later specs' slots and connections) stay as they were.
+  expect(subscribe(arc, 4, "Far 1", "dc-e2e-nobody")).toBe("Far 1@dc-e2e-nobody\n");
   try {
     const entry = () =>
       page.evaluate(() =>
         fetch("/api/changes")
           .then((r) => r.json())
-          .then((log: any[]) => log.find((e) => e.kind === "subscription" && e.rx_channel === 4 && e.after?.channel === "Click")),
+          .then((log: any[]) => log.find((e) => e.kind === "subscription" && e.rx_channel === 4 && e.after?.channel === "Far 1")),
       );
     await expect.poll(entry, { timeout: 45_000, intervals: [2_000] }).toMatchObject({
       user: "outside dcontroller",
@@ -134,7 +136,7 @@ test("a subscription changed from another controller names its address", async (
     const row = page
       .getByTestId("change-row")
       .filter({ hasText: "outside dcontroller" })
-      .filter({ hasText: "Click" })
+      .filter({ hasText: "Far 1" })
       .first();
     await expect(row.getByTestId("change-controller")).toHaveText(`by ${logged.controller}`);
   } finally {
