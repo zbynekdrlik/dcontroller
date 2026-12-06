@@ -47,20 +47,27 @@ fn clock_id(d: &api::Device) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// `listed` is `gone` under another name: the same ARC address and the same
-/// clock id. A rename keeps both; another device on the same host has
+/// The port of an ARC address `ip:port`.
+fn port(address: &str) -> Option<&str> {
+    address
+        .rsplit_once(':')
+        .map(|(_, p)| p)
+        .filter(|p| !p.is_empty())
+}
+
+/// `listed` is `gone` under another name: the same clock id on the same ARC
+/// port. A rename keeps both, even with a new address (6.12: strih-obs on
+/// .103 became strih-pp-obs on .202); another device on the same host has
 /// another port, and another box that took the address another clock id.
 fn renamed_to<'a>(
     gone: &api::Device,
     mut listed: impl Iterator<Item = &'a api::Device>,
 ) -> Option<&'a api::Device> {
     let id = clock_id(gone)?;
-    if gone.address.is_empty() {
-        return None;
-    }
+    let at = port(&gone.address)?;
     listed.find(|l| {
         !l.name.eq_ignore_ascii_case(&gone.name)
-            && l.address == gone.address
+            && port(&l.address) == Some(at)
             && clock_id(l) == Some(id)
     })
 }

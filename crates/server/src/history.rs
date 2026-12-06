@@ -1912,6 +1912,7 @@ mod tests {
                 dev("listen", "10.0.0.5:4440", "aa:aa:aa:aa:aa:01"),
                 dev("player", "10.0.0.6:4440", "aa:aa:aa:aa:aa:02"),
                 dev("mixer", "10.0.0.7:4440", "aa:aa:aa:aa:aa:03"),
+                dev("obs", "10.0.0.8:4440", "aa:aa:aa:aa:aa:04"),
             ],
         )
         .unwrap();
@@ -1923,6 +1924,9 @@ mod tests {
             dev("player-2", "10.0.0.6:4442", "aa:aa:aa:aa:aa:02"),
             // Another box that took the old address: `mixer` is gone.
             dev("desk", "10.0.0.7:4440", "bb:bb:bb:bb:bb:03"),
+            // Renamed and given another address (6.12, strih-obs became
+            // strih-pp-obs on .202): the same clock id on the same port.
+            dev("obs-pp", "10.0.0.20:4440", "aa:aa:aa:aa:aa:04"),
         ];
         let a = crate::known::absent(&st, &listed, 200);
         let names: Vec<&str> = a.iter().map(|a| a.device.name.as_str()).collect();
@@ -1934,7 +1938,14 @@ mod tests {
         let names: Vec<&str> = a.iter().map(|a| a.device.name.as_str()).collect();
         assert_eq!(
             names,
-            ["desk", "listen-room", "player-2", "mixer", "player"]
+            [
+                "desk",
+                "listen-room",
+                "obs-pp",
+                "player-2",
+                "mixer",
+                "player"
+            ]
         );
     }
 
