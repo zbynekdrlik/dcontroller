@@ -115,6 +115,7 @@ pub fn absent(store: &Store, listed: &[api::Device], now: i64) -> Vec<api::Absen
             device,
             last_seen: u64::try_from(last_seen).unwrap_or(0),
             ago_s: u64::try_from(now - last_seen).unwrap_or(0),
+            elsewhere: None,
         })
         .collect();
     out.sort_by(|a, b| {

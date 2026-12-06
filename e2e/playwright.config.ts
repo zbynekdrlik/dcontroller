@@ -9,7 +9,7 @@ import { DSYNC, VIDEO, root, routed, run } from "./env";
 // namespace, never on a real network (dcontroller #95: a run on dev1 put
 // them on the site's Dante network). Checked before the server starts.
 const seen = Object.keys(networkInterfaces()).sort();
-if (process.env.DC_E2E_NETNS !== "1" || seen.join(",") !== "e2e0,lo") {
+if (process.env.DC_E2E_NETNS !== "1" || seen.join(",") !== "e2e0,e2e1,lo") {
   throw new Error(
     `E2E runs only inside e2e/isolated.sh (dcontroller #95): this one sees ${seen.join(", ")}, so its packets would reach a real network`,
   );
@@ -25,7 +25,7 @@ rmSync(changes, { force: true });
 for (const f of [history, `${history}-wal`, `${history}-shm`]) rmSync(f, { force: true });
 writeFileSync(
   config,
-  `bind = "127.0.0.1:${port}"\nweb_dir = "${resolve(root, "crates/web/dist")}"\ndante_interface = "${routed.iface}"\nchanges_log = "${changes}"\nhistory_db = "${history}"\ndsync_nodes = ["${DSYNC.up}", "${DSYNC.down}", "${DSYNC.old}", "${DSYNC.newer}"]\nvideo_nodes_url = "http://${VIDEO.list}/video-nodes.json"\n`,
+  `bind = "127.0.0.1:${port}"\nweb_dir = "${resolve(root, "crates/web/dist")}"\ndante_interface = "${routed.iface}"\nchanges_log = "${changes}"\nhistory_db = "${history}"\ndsync_nodes = ["${DSYNC.up}", "${DSYNC.down}", "${DSYNC.old}", "${DSYNC.newer}"]\nvideo_nodes_url = "http://${VIDEO.list}/video-nodes.json"\nother_networks = ["e2e1"]\n`,
 );
 
 export default defineConfig({

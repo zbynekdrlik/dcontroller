@@ -773,6 +773,59 @@ test("a device switched off keeps its box on the map until it is forgotten", asy
   expect(msgs).toEqual([]);
 });
 
+// #188, 6.12.2026: the choir's AVIO played from the untagged LAN while the
+// Map said it was not on the network. A device that moves off the Dante
+// network to another one the server listens on (e2e1 here) is "seen on
+// another network", with its address there.
+test("a device that moved to another network the server hears is seen there, not gone", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const MOVED = "dc-e2e-moved";
+  const config = resolve(run, "moved-device.toml");
+  const state = resolve(run, "moved-state.toml");
+  rmSync(state, { force: true });
+  writeFileSync(config, readFileSync(resolve(root, "e2e/fixtures/moved-device.toml"), "utf8") + `state_file = "${state}"\n`);
+  const start = (ip: string) =>
+    spawn(resolve(root, "target/debug/dstack-dev"), ["--config", config, "--ip", ip, "--clock", "system", "--control", resolve(run, "moved-control.sock")], {
+      stdio: "ignore",
+    });
+  const devices = async () => page.request.get("/api/devices").then((r) => r.json());
+  let child = start("10.199.0.3");
+  try {
+    // On the Dante network, read, and written down (every 30 s).
+    await expect
+      .poll(async () => (await devices()).devices.find((d: any) => d.name === MOVED)?.channels?.rx?.length ?? 0, { timeout: 60_000 })
+      .toBe(2);
+    await page.waitForTimeout(35_000);
+    // Moved: off the Dante network, on the other one.
+    let exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    await exited;
+    child = start("10.198.0.5");
+    await expect
+      .poll(async () => (await devices()).absent.find((a: any) => a.device.name === MOVED)?.elsewhere ?? null, { timeout: 90_000, intervals: [2_000] })
+      .toEqual({ address: "10.198.0.5", interface: "e2e1" });
+    // Never listed (nor controlled) from there.
+    expect((await devices()).devices.some((d: any) => d.name === MOVED)).toBe(false);
+
+    await page.goto("/#map");
+    const box = page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${MOVED}"]`);
+    await expect(box).toContainText("on another network", { timeout: 30_000 });
+    await expect(box).toContainText("heard at 10.198.0.5");
+    await box.locator("rect").first().click({ force: true });
+    await expect(page.getByTestId("map-dev-elsewhere")).toContainText("Seen on another network · 10.198.0.5 on e2e1");
+    expect(msgs).toEqual([]);
+  } finally {
+    child.kill("SIGTERM");
+    await expect.poll(async () => (await devices()).absent.find((a: any) => a.device.name === MOVED)?.elsewhere ?? null, { timeout: 90_000, intervals: [2_000] }).toBeNull().catch(() => undefined);
+    await page.request.post("/api/forget", { data: { device: MOVED } });
+  }
+});
+
 test("on a phone the map opens on the connections' table and no page scrolls sideways", async ({ page }) => {
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {

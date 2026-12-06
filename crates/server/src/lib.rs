@@ -12,6 +12,7 @@ pub mod known;
 pub mod latency;
 pub mod mdns;
 pub mod meters;
+pub mod othernet;
 pub mod samename;
 pub mod scenes;
 pub mod video;
@@ -66,6 +67,12 @@ pub struct Config {
     /// video network read.
     #[serde(default)]
     pub video_nodes_url: Option<String>,
+    /// Other networks the box hears Dante devices on (#188): interfaces
+    /// (the untagged LAN), listened on with mDNS queries only, never used
+    /// for control. A device remembered but now heard there shows as "seen
+    /// on another network". A site fact: in the box's config.
+    #[serde(default)]
+    pub other_networks: Vec<String>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -143,6 +150,8 @@ pub struct Shared {
     pub video: video::Latest,
     /// Dante patch scene switches, one at a time (#168).
     pub scenes: std::sync::Arc<scenes::Scenes>,
+    /// Dante devices heard on the other networks (#188).
+    pub elsewhere: othernet::Heard,
 }
 
 async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices> {
@@ -157,6 +166,11 @@ async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices
                 tracing::error!(error = %e, "known devices: task failed");
                 Vec::new()
             });
+    // Heard on another network instead (#188).
+    othernet::mark(
+        &mut d.absent,
+        &s.elsewhere.read().unwrap_or_else(|e| e.into_inner()),
+    );
     axum::Json(d)
 }
 
