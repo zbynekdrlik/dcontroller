@@ -113,3 +113,49 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(page.locator('[data-testid="map-links"] [data-edge^="#map/link/"]').first()).toBeVisible();
   expect(msgs).toEqual([]);
 });
+
+// A camera that is no part of the editing rig leaves the Map (#182, owner
+// 5.12: cam2 has another role, yet stood on the Map with its errors).
+test("a video node left out of the Map: its box and lines go, the Video view lists it, it comes back", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  page.on("dialog", (d) => d.accept());
+  const leftOut = async () => (await (await page.request.get("/api/video")).json()).left_out;
+  try {
+    await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
+    const map = page.getByTestId("map");
+    const cam = map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"]`);
+    await expect(cam).toBeVisible({ timeout: 60_000 });
+    await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/video/"]')).toHaveCount(1);
+    await expect(page.getByTestId("map-left-out")).toHaveCount(0);
+
+    // Its card, and the way off the Map.
+    await cam.locator("rect").first().click({ force: true });
+    await expect(page.getByTestId("map-video-node")).toContainText("cambox");
+    await page.getByTestId("map-leave-out").click();
+    await expect.poll(leftOut).toEqual([VIDEO.cam]);
+    await expect(cam).toHaveCount(0, { timeout: 15_000 });
+    await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/video/"]')).toHaveCount(0);
+    const listed = page.getByTestId("map-left-out-node");
+    await expect(listed).toHaveAttribute("data-node", VIDEO.cam);
+    // Logged with the changes.
+    const changes = await (await page.request.get("/api/changes")).json();
+    const rows = JSON.stringify(changes);
+    expect(rows).toContain("leave out of the Map");
+
+    // Back on the Map.
+    await listed.getByTestId("map-put-back").click();
+    await expect.poll(leftOut).toEqual([]);
+    await expect(cam).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("map-left-out")).toHaveCount(0);
+    expect(msgs).toEqual([]);
+  } finally {
+    // Later specs expect the camera on the Map.
+    await page.request.post("/api/video/leave-out", { data: { node: VIDEO.cam, out: false } });
+  }
+});

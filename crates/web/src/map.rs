@@ -446,6 +446,13 @@ pub fn video_from(c: &dcontroller_api::VideoConn) -> &str {
 /// own; an input without a named source starts at a box named after the
 /// input. OBS's Dante audio draws nothing: its loss is the box's second line.
 pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
+    // A node left out of the Map (#182) draws nothing: no box, no line it
+    // sends, receives or reports, no badge.
+    let kept = |c: &&dcontroller_api::VideoConn| {
+        ![c.node.as_str(), video_from(c), c.sink.as_str()]
+            .iter()
+            .any(|n| left_out(v, n))
+    };
     let node = |g: &mut Graph, name: &str| -> usize {
         if let Some(i) = g
             .nodes
@@ -477,6 +484,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         .connections
         .iter()
         .filter(|c| c.direction == "in" && c.kind != "dante")
+        .filter(kept)
     {
         let from = node(g, video_from(c));
         let to = node(g, &c.sink);
@@ -508,6 +516,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         .connections
         .iter()
         .filter(|c| c.direction == "in" && c.kind == "dante")
+        .filter(kept)
     {
         let (lost, _, _) = video_window(c, span);
         if lost > 0 {
@@ -516,7 +525,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         }
     }
     // A camera's own loss at its capture on its box (#124).
-    for n in &v.nodes {
+    for n in v.nodes.iter().filter(|n| !left_out(v, &n.name)) {
         let Some(c) = &n.capture else { continue };
         if let Some(b) = g
             .nodes
@@ -526,6 +535,11 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             b.capture = Some(capture_badge(c, span));
         }
     }
+}
+
+/// `name` is left out of the Map (#182), the case aside.
+pub fn left_out(v: &dcontroller_api::VideoReport, name: &str) -> bool {
+    v.left_out.iter().any(|x| x.eq_ignore_ascii_case(name))
 }
 
 /// What keeps the video network from being seen (#124): its node list not
@@ -541,6 +555,7 @@ pub fn video_trouble(v: &dcontroller_api::VideoReport) -> Option<String> {
         .nodes
         .iter()
         .filter(|n| n.error.as_deref().is_some_and(|e| e != "not asked yet"))
+        .filter(|n| !left_out(v, &n.name))
         .collect();
     let first = silent.first()?;
     let names: Vec<&str> = silent.iter().map(|n| n.name.as_str()).collect();
@@ -1054,10 +1069,17 @@ pub fn node_of(g: &Graph, name: &str) -> Option<usize> {
     })
 }
 
+/// The video node's box `name` names (#182): chosen for its card.
+pub fn video_node_of(g: &Graph, name: &str) -> Option<usize> {
+    g.nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::Video && n.name.eq_ignore_ascii_case(name))
+}
+
 /// Whether the network has what `sel` names.
 pub fn has(g: &Graph, sel: &Sel) -> bool {
     match sel {
-        Sel::Device { name } => node_of(g, name).is_some(),
+        Sel::Device { name } => node_of(g, name).is_some() || video_node_of(g, name).is_some(),
         _ => edge_of(g, sel).is_some(),
     }
 }
@@ -1811,6 +1833,57 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_video_node_left_out_draws_nothing_and_raises_nothing() {
+        use dcontroller_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
+        // Owner 5.12: cam2 has another role, not the editing rig, yet it
+        // stood on the Map with its errors.
+        let conn = |id: &str, source: &str, lost_1h| VideoConn {
+            id: id.into(),
+            node: "strih".into(),
+            source: source.into(),
+            sink: "strih".into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            lost_1h,
+            ..VideoConn::default()
+        };
+        let node = |name: &str, error: Option<&str>| VideoNode {
+            name: name.into(),
+            kind: "cambox".into(),
+            error: error.map(Into::into),
+            capture: Some(VideoCapture {
+                lost_1h: 5,
+                ..VideoCapture::default()
+            }),
+            ..VideoNode::default()
+        };
+        let mut v = VideoReport {
+            nodes: vec![node("cam2", Some("No route to host")), node("cam3", None)],
+            connections: vec![
+                conn("a", "cam2", 9),
+                conn("b", "cam3", 0),
+                // cam2's own outputs, reported by cam2.
+                VideoConn {
+                    node: "cam2".into(),
+                    ..conn("c", "cam2", 0)
+                },
+            ],
+            ..VideoReport::default()
+        };
+        assert!(video_trouble(&v).unwrap().contains("cam2"));
+        v.left_out = vec!["CAM2".into()];
+        let mut g = Graph::default();
+        with_video(&mut g, &v, Span::H1);
+        let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["cam3", "strih"]);
+        assert_eq!(g.edges.len(), 1);
+        assert!(matches!(&g.edges[0].sel, Sel::Video { id } if id == "b"));
+        assert!(health(&g).lost_video.is_empty());
+        assert_eq!(video_trouble(&v), None);
+        assert!(left_out(&v, "cam2") && !left_out(&v, "cam3"));
+    }
+
     #[test]
     fn an_obs_boxs_dante_audio_is_no_video_line_and_its_loss_is_on_the_box() {
         use dcontroller_api::{VideoConn, VideoReport};

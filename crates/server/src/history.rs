@@ -108,6 +108,9 @@ const MIGRATIONS: &[&str] = &[
          saved_by TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID;
      CREATE TABLE scene_last (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL,
          at INTEGER NOT NULL, user TEXT NOT NULL);",
+    // 13: the video nodes left out of the Map (#182), who and when.
+    "CREATE TABLE video_left_out (node TEXT PRIMARY KEY COLLATE NOCASE, at INTEGER NOT NULL,
+         user TEXT NOT NULL) WITHOUT ROWID;",
 ];
 
 /// How long the record of use is kept, and how far back it is counted.
@@ -479,6 +482,35 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// The video nodes left out of the Map (#182), by name.
+    pub fn left_out(&self) -> Result<Vec<String>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare("SELECT node FROM video_left_out ORDER BY node")
+            .map_err(|e| e.to_string())?;
+        let rows: Result<Vec<String>, _> = q
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect();
+        rows.map_err(|e| e.to_string())
+    }
+
+    /// Leaves a video node out of the Map (`out`) or puts it back. Whether
+    /// that changed anything.
+    pub fn set_left_out(&self, node: &str, out: bool, at: i64, user: &str) -> Result<bool, String> {
+        let db = self.conn();
+        let n = if out {
+            db.execute(
+                "INSERT OR IGNORE INTO video_left_out (node, at, user) VALUES (?1, ?2, ?3)",
+                params![node, at, user],
+            )
+        } else {
+            db.execute("DELETE FROM video_left_out WHERE node = ?1", params![node])
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(n > 0)
     }
 
     /// Forgets a device and takes its place away. Whether it was known.
@@ -1846,6 +1878,20 @@ mod tests {
         assert!(!st.forget("obs-pc").unwrap());
         assert!(crate::known::absent(&st, &listed, 260).is_empty());
         assert!(st.places().unwrap().places.is_empty());
+    }
+
+    #[test]
+    fn a_video_node_is_left_out_of_the_map_and_put_back() {
+        let st = Store::memory().unwrap();
+        assert!(st.left_out().unwrap().is_empty());
+        assert!(st.set_left_out("cam2", true, 100, "owner").unwrap());
+        // Once is enough, the case aside.
+        assert!(!st.set_left_out("CAM2", true, 110, "owner").unwrap());
+        assert!(st.set_left_out("cam9", true, 120, "owner").unwrap());
+        assert_eq!(st.left_out().unwrap(), ["cam2", "cam9"]);
+        assert!(st.set_left_out("Cam2", false, 130, "owner").unwrap());
+        assert!(!st.set_left_out("cam2", false, 140, "owner").unwrap());
+        assert_eq!(st.left_out().unwrap(), ["cam9"]);
     }
 
     #[test]

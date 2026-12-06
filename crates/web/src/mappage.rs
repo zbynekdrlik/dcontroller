@@ -115,6 +115,115 @@ fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
     }
 }
 
+/// Leaves a video node out of the Map, or puts it back (#182).
+async fn send_leave_out(node: &str, out: bool) -> Result<(), String> {
+    let req = dcontroller_api::LeaveOut {
+        node: node.to_owned(),
+        out,
+    };
+    let r = gloo_net::http::Request::post("/api/video/leave-out")
+        .json(&req)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if r.ok() {
+        Ok(())
+    } else {
+        Err(format!("server answered {}", r.status()))
+    }
+}
+
+/// A video node's card (#182): what it is, and the way to leave it out of
+/// the Map when it is no part of the editing rig (explicit, confirmed,
+/// logged).
+#[component]
+fn VideoNodeCard(name: String) -> impl IntoView {
+    let m = expect_context::<MapCtl>();
+    let node = StoredValue::new(name.clone());
+    let note = RwSignal::new(String::new());
+    let kind = m.video.with_untracked(|v| match v {
+        Some(Ok(v)) => v
+            .nodes
+            .iter()
+            .find(|n| n.name.eq_ignore_ascii_case(&name))
+            .map(|n| n.kind.clone()),
+        _ => None,
+    });
+    let leave = move |_| {
+        let node = node.get_value();
+        let ask = format!(
+            "Leave {node} out of the Map? Its box, its lines and its warnings go; it is still read. \"Put back\" on the Video view brings it back."
+        );
+        if !window().confirm_with_message(&ask).unwrap_or(false) {
+            return;
+        }
+        spawn_local(async move {
+            match send_leave_out(&node, true).await {
+                Ok(()) => {
+                    note.set(format!("{node} left out of the Map"));
+                    load_links(m);
+                    let _ = window().location().set_hash("#map");
+                }
+                Err(e) => note.set(format!("Not left out: {e}")),
+            }
+        });
+    };
+    view! {
+        <div class="panel" data-testid="map-video-node">
+            <p><b>{format!("Video node{}", kind.map(|k| format!(" · {k}")).unwrap_or_default())}</b></p>
+            <p class="muted small">"Reported by camera-box. A camera with another role than the editing rig can leave the Map."</p>
+            <button class="act" data-testid="map-leave-out" on:click=leave>{format!("Leave {name} out of the Map")}</button>
+            <span class="muted small" data-testid="map-leave-out-note">{move || note.get()}</span>
+        </div>
+    }
+}
+
+/// The video nodes left out of the Map (#182), each with the way back.
+#[component]
+fn LeftOut() -> impl IntoView {
+    let m = expect_context::<MapCtl>();
+    let note = RwSignal::new(String::new());
+    let names = move || {
+        m.video.with(|v| match v {
+            Some(Ok(v)) => v.left_out.clone(),
+            _ => Vec::new(),
+        })
+    };
+    move || {
+        let names = names();
+        (!names.is_empty()).then(|| {
+            view! {
+                <p class="muted small" data-testid="map-left-out">
+                    "Left out of the Map: "
+                    {names.into_iter().map(|n| {
+                        let node = n.clone();
+                        let back = move |_| {
+                            let node = node.clone();
+                            spawn_local(async move {
+                                match send_leave_out(&node, false).await {
+                                    Ok(()) => {
+                                        note.set(format!("{node} back on the Map"));
+                                        load_links(m);
+                                    }
+                                    Err(e) => note.set(format!("Not put back: {e}")),
+                                }
+                            });
+                        };
+                        view! {
+                            <span class="left-out" data-testid="map-left-out-node" data-node=n.clone()>
+                                {n.clone()}" "
+                                <button class="act small" data-testid="map-put-back" on:click=back>"Put back on the Map"</button>
+                            </span>
+                        }
+                    }).collect_view()}
+                    <span data-testid="map-left-out-note">{move || note.get()}</span>
+                </p>
+            }
+        })
+    }
+}
+
 async fn send_place_order(
     req: &dcontroller_api::PlaceOrder,
 ) -> Result<dcontroller_api::Places, String> {
@@ -1049,6 +1158,11 @@ pub fn MapPage() -> impl IntoView {
                         .cloned(),
                     _ => None,
                 });
+                // A video node (#182): its card, with the way off the Map.
+                let video_box = all.with(|g| map::video_node_of(g, &name).is_some());
+                if dev.is_none() && video_box {
+                    return view! { <VideoNodeCard name=name.clone()/> }.into_any();
+                }
                 if dev.is_none() && all.with(|g| map::node_of(g, &name).is_none()) {
                     return ().into_any();
                 }
@@ -1440,6 +1554,8 @@ pub fn MapPage() -> impl IntoView {
             }))
             .flatten()
             .map(|line| view! { <p class="trouble" data-testid="map-video-trouble">{line}</p> })}
+        {move || (m.layer.get() == map::Layer::Video && m.view.get() != MapView::Devices)
+            .then(|| view! { <LeftOut/> })}
         <section class="panel" data-testid="map-links-panel"
             style=move || if m.view.get() == MapView::Links { "" } else { "display:none" }>
             {move || (m.view.get() == MapView::Links).then(table)}
