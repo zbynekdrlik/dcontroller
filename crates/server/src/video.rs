@@ -456,6 +456,7 @@ pub fn report(
         discovery_error,
         nodes,
         connections,
+        left_out: history.left_out()?,
     })
 }
 

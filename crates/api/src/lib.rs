@@ -732,6 +732,19 @@ pub struct VideoReport {
     pub discovery_error: Option<String>,
     pub nodes: Vec<VideoNode>,
     pub connections: Vec<VideoConn>,
+    /// The video nodes left out of the Map on this box (#182): not part of
+    /// the editing rig (a camera with another role).
+    #[serde(default)]
+    pub left_out: Vec<String>,
+}
+
+/// `POST /api/video/leave-out` (#182): a video node leaves the Map
+/// (`out`), or comes back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LeaveOut {
+    pub node: String,
+    pub out: bool,
 }
 
 /// A video node (a cambox, an OBS box) as discovery names it.

@@ -218,6 +218,49 @@ async fn forget(
     })
 }
 
+/// `POST /api/video/leave-out` (#182): a video node leaves the Map, or
+/// comes back; logged with the changes. It stays read: only the Map leaves
+/// it out.
+async fn leave_out(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<dcontroller_api::LeaveOut>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let who = user(&headers);
+    if req.node.is_empty() || req.node.chars().count() > 64 {
+        return Err((StatusCode::BAD_REQUEST, "not a video node name".to_owned()));
+    }
+    tokio::task::spawn_blocking(move || {
+        let at = history::unix_now();
+        let done = s.history.set_left_out(&req.node, req.out, at, &who);
+        let what = if req.out { "leave out of the Map" } else { "put back on the Map" };
+        tracing::info!(node = %req.node, out = req.out, user = %who, result = ?done, "video: {what}");
+        s.changes.log_made(&dcontroller_api::ChangeEntry {
+            at: u64::try_from(at).unwrap_or(0),
+            user: who,
+            kind: "video".to_owned(),
+            what: what.to_owned(),
+            rx_device: req.node.clone(),
+            ok: done.is_ok(),
+            message: match &done {
+                Ok(true) if req.out => "left out: no box, no line, no warning on the Map".to_owned(),
+                Ok(true) => "back on the Map".to_owned(),
+                Ok(false) => "no change: it was so already".to_owned(),
+                Err(e) => format!("not changed: {e}"),
+            },
+            ..dcontroller_api::ChangeEntry::default()
+        });
+        done
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "leave-out: task failed");
+        (StatusCode::INTERNAL_SERVER_ERROR, "task failed".to_owned())
+    })?
+    .map(|_| StatusCode::NO_CONTENT)
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
 /// The user Cloudflare Access let in (its header); `local` without Access.
 /// The server binds loopback only, so only the tunnel sets this header.
 fn user(headers: &axum::http::HeaderMap) -> String {
@@ -865,6 +908,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/bridge/{device}", get(bridge_report))
         .route("/api/dsync/{node}", get(dsync_report))
         .route("/api/video", get(video_now))
+        .route("/api/video/leave-out", axum::routing::post(leave_out))
         .route("/api/video/{conn}", get(video_report))
         .route("/api/overview", get(overview))
         .route("/api/links", get(links))
