@@ -34,6 +34,7 @@ mod parts;
 mod samename;
 mod scenes;
 mod settings;
+mod textbudget;
 use matrix::{Grid, affected, cell, elsewhere, problems, tally};
 
 const VERSION: &str = env!("DC_VERSION");
@@ -931,7 +932,6 @@ fn MeterView(d: Devices) -> impl IntoView {
                         <tbody>{rows}</tbody>
                     </table>
                     </div>
-                    <p class="muted small">"Every device's loudest channel now. A click on a device shows each of its channels."</p>
                 }.into_any()
             }
             (Some(_), None) => view! { <p class="status" data-testid="mtr-wait">"Subscribing…"</p> }.into_any(),
@@ -1743,7 +1743,7 @@ fn UsageTable(usage: RwSignal<Option<Result<dcontroller_api::Usage, String>>>) -
             view! { <p class="status" data-testid="usage-empty">"Nothing opened yet."</p> }.into_any()
         }
         Some(Ok(u)) => view! {
-            <p class="status" data-testid="usage-summary">{format!("What was opened in the app in the last {} days, the most first.", u.days)}</p>
+            <p class="status" data-testid="usage-summary">{format!("Opened in the last {} days", u.days)}</p>
             <div class="table-wrap">
             <table class="grid" data-testid="usage-table">
                 <thead><tr><th>"Page"</th><th>"What"</th><th class="num">"Times"</th><th>"Last"</th></tr></thead>
@@ -1905,51 +1905,57 @@ fn ChangeLog() -> impl IntoView {
     move || {
         let only = only.get();
         match list.get() {
-        None => view! { <p class="status">"Loading…"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="status error">{format!("Changes not readable: {e}")}</p> }.into_any(),
-        Some(Ok(v)) if v.is_empty() => view! { <p class="status" data-testid="changes-empty">"No changes yet. Changes made here, and changes seen on the network (made in Dante Controller, on a mixer or a device itself), show up in this list."</p> }.into_any(),
-        Some(Ok(v)) => {
-            // The log names a source by its label: its number is today's
-            // (#176), from the device list.
-            let ix = expect_context::<Ctl>()
-                .devices
-                .with_untracked(|d| chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok())));
-            let mut items = changes::fold(&v, &ix);
-            if let Some(name) = &only {
-                items.retain(|i| i.concerns(name));
+            None => view! { <p class="status">"Loading…"</p> }.into_any(),
+            Some(Err(e)) => {
+                view! { <p class="status error">{format!("Changes not readable: {e}")}</p> }
+                    .into_any()
             }
-            let made = items.iter().filter(|i| !i.is_status()).count();
-            let status = items.len() - made;
-            let f = filter.get();
-            let visible: Vec<&changes::Item> = items
-                .iter()
-                .filter(|i| match f {
-                    1 => !i.is_status(),
-                    2 => i.is_status(),
-                    _ => true,
-                })
-                .collect();
-            let (total, max) = (visible.len(), limit.get());
-            let rows = visible
-                .into_iter()
-                .take(max)
-                .map(|i| match i {
-                    changes::Item::Change(e) | changes::Item::Alarm(e) => change_row(&ix, e),
-                    changes::Item::Outage(o) => outage_row(o),
-                })
-                .collect_view();
-            let seg = move |k: u8, label: String, id: &'static str| {
-                view! {
-                    <button data-testid=id class=move || if filter.get() == k { "seg on" } else { "seg" }
-                        on:click=move |_| { limit.set(CHANGES_PAGE); filter.set(k); }>{label}</button>
+            Some(Ok(v)) if v.is_empty() => {
+                view! { <p class="status" data-testid="changes-empty">"No changes yet."</p> }
+                    .into_any()
+            }
+            Some(Ok(v)) => {
+                // The log names a source by its label: its number is today's
+                // (#176), from the device list.
+                let ix = expect_context::<Ctl>().devices.with_untracked(|d| {
+                    chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok()))
+                });
+                let mut items = changes::fold(&v, &ix);
+                if let Some(name) = &only {
+                    items.retain(|i| i.concerns(name));
                 }
-            };
-            let older = (total > max).then(|| view! {
+                let made = items.iter().filter(|i| !i.is_status()).count();
+                let status = items.len() - made;
+                let f = filter.get();
+                let visible: Vec<&changes::Item> = items
+                    .iter()
+                    .filter(|i| match f {
+                        1 => !i.is_status(),
+                        2 => i.is_status(),
+                        _ => true,
+                    })
+                    .collect();
+                let (total, max) = (visible.len(), limit.get());
+                let rows = visible
+                    .into_iter()
+                    .take(max)
+                    .map(|i| match i {
+                        changes::Item::Change(e) | changes::Item::Alarm(e) => change_row(&ix, e),
+                        changes::Item::Outage(o) => outage_row(o),
+                    })
+                    .collect_view();
+                let seg = move |k: u8, label: String, id: &'static str| {
+                    view! {
+                        <button data-testid=id class=move || if filter.get() == k { "seg on" } else { "seg" }
+                            on:click=move |_| { limit.set(CHANGES_PAGE); filter.set(k); }>{label}</button>
+                    }
+                };
+                let older = (total > max).then(|| view! {
                 <button class="act" data-testid="changes-older" on:click=move |_| limit.update(|l| *l += CHANGES_PAGE)>
                     {format!("Show older ({} more)", total - max)}
                 </button>
             });
-            view! {
+                view! {
                 <div class="bar">
                     <div class="seg-group" data-testid="changes-filter">
                         {seg(0, format!("All {}", items.len()), "changes-all")}
@@ -1961,7 +1967,6 @@ fn ChangeLog() -> impl IntoView {
                         <span class="chip info" data-testid="changes-only">{format!("only {name}")}</span>
                         <a class="act" href="#changes" data-testid="changes-every">"every device"</a>
                     })}
-                    <span class="muted small">"A connection that stopped and received again is one line, with how long it took."</span>
                 </div>
                 {(f == 3).then(|| view! { <UsageTable usage=usage/> })}
                 <div class="table-wrap" style=if f == 3 { "display:none" } else { "" }>
@@ -1972,8 +1977,8 @@ fn ChangeLog() -> impl IntoView {
                 </div>
                 {older}
             }.into_any()
+            }
         }
-    }
     }
 }
 
@@ -2902,7 +2907,7 @@ fn DsyncChart() -> impl IntoView {
         (_, None) => "Reading its states…".to_owned(),
         (_, Some(Err(e))) => format!("Not readable: {e}"),
         (Some(n), Some(Ok(h))) if h.points.is_empty() => format!(
-            "Nothing stored for {} in this range: dcontroller stores a node's state every 10 s from v0.1.102 on.",
+            "Nothing stored for {} in this range.",
             clock::node_label(&n)
         ),
         (_, Some(Ok(h))) => match hist::dsync_lost(&h) {

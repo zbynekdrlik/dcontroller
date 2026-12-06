@@ -72,6 +72,9 @@ test("the map is the start page: every device a box, every connection a line, a 
     new RegExp(`^(${want(sum.late_24h, sum.peak_24h_us, sum.latency_24h_us)}|bad)$`),
   );
   await expect(page.locator(".legend")).toContainText("in the last 24 hours");
+  // #192: the legend is the colour key only; how to click and drag is its hover.
+  await expect(page.locator(".legend")).not.toContainText("click a device");
+  await expect(page.locator(".legend")).toHaveAttribute("title", /Click a device/);
   await page.getByTestId("map-span-1h").click();
   await expect(page.locator(".legend")).toContainText("in the last hour");
 

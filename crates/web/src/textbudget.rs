@@ -1,0 +1,97 @@
+//! The pages show state, values and actions, not standing explanations
+//! (#192, owner 6.12.2026: "extremne vela informacii ktore isto nikto
+//! nebude nikdy citat"). An explanation that helps is a hover (`title`) on
+//! the element it explains. This test counts the long sentences the page
+//! code can put on screen (outside a `title`, a comment or a test) and
+//! fails when there are more than the confirm dialogs and warnings that
+//! need them.
+
+#[cfg(test)]
+mod tests {
+    /// The page code, as compiled.
+    const SOURCES: &[(&str, &str)] = &[
+        ("carriage.rs", include_str!("carriage.rs")),
+        ("changes.rs", include_str!("changes.rs")),
+        ("clock.rs", include_str!("clock.rs")),
+        ("devlist.rs", include_str!("devlist.rs")),
+        ("flows.rs", include_str!("flows.rs")),
+        ("hist.rs", include_str!("hist.rs")),
+        ("lat.rs", include_str!("lat.rs")),
+        ("main.rs", include_str!("main.rs")),
+        ("map.rs", include_str!("map.rs")),
+        ("mappage.rs", include_str!("mappage.rs")),
+        ("matrix.rs", include_str!("matrix.rs")),
+        ("mdns.rs", include_str!("mdns.rs")),
+        ("mtr.rs", include_str!("mtr.rs")),
+        ("net.rs", include_str!("net.rs")),
+        ("pages.rs", include_str!("pages.rs")),
+        ("parts.rs", include_str!("parts.rs")),
+        ("samename.rs", include_str!("samename.rs")),
+        ("scenes.rs", include_str!("scenes.rs")),
+        ("settings.rs", include_str!("settings.rs")),
+    ];
+
+    /// Confirm dialogs (what will change) and warnings about a change.
+    const BUDGET: usize = 12;
+
+    /// The string literals of `line` that read as a sentence of 60
+    /// characters or more.
+    fn long(line: &str) -> Vec<String> {
+        line.split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|lit| {
+                lit.starts_with(|c: char| c.is_ascii_uppercase())
+                    && lit.chars().count() >= 60
+                    && lit
+                        .split(' ')
+                        .filter(|w| w.len() >= 3 && w.chars().all(|c| c.is_ascii_alphabetic()))
+                        .count()
+                        >= 5
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn standing() -> Vec<String> {
+        let mut out = Vec::new();
+        for (file, text) in SOURCES {
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            for line in code.lines() {
+                let t = line.trim_start();
+                if t.starts_with("//") || t.contains("title=") {
+                    continue;
+                }
+                out.extend(long(line).into_iter().map(|l| format!("{file}: {l}")));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_pages_carry_no_more_long_sentences_than_their_confirms_need() {
+        let found = standing();
+        assert!(
+            found.len() <= BUDGET,
+            "{} long sentences on the pages (budget {BUDGET}); make it a hover (`title`) or a few words:\n{}",
+            found.len(),
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_long_sentence_is_counted_and_a_short_one_is_not() {
+        assert_eq!(
+            long(
+                r#"<p>"Every device. A click shows its detail below, with its chart and more."</p>"#
+            )
+            .len(),
+            1
+        );
+        assert!(long(r#"<p>"No changes yet."</p>"#).is_empty());
+        assert!(
+            long(r#"x = "M3 4h6v5H3zM15 4h6v5h-6zM9 15h6v5H9zM9 6.5h6M6 9v3.5a2 2 0 0 0 2 2h1";"#)
+                .is_empty()
+        );
+    }
+}
