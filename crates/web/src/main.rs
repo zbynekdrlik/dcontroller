@@ -419,7 +419,11 @@ fn App() -> impl IntoView {
     load_mdns();
     let _ = set_interval_with_handle(load_mdns, POLL);
     // The far senders' bridges (#190), for the Network page.
-    let far_now = FarNow(RwSignal::new(None));
+    let far_now = FarNow(
+        RwSignal::new(None),
+        RwSignal::new(String::new()),
+        RwSignal::new(false),
+    );
     provide_context(far_now);
     let load_far = move || {
         spawn_local(async move {
@@ -765,9 +769,15 @@ async fn fetch_far() -> Result<dcontroller_api::Far, String> {
     res.json().await.map_err(|e| e.to_string())
 }
 
-/// The far senders' bridges' last read (#190), for the Network page.
+/// The far senders' bridges' last read (#190), for the Network page, and
+/// the last action's answer and whether one runs (they outlive the part,
+/// which is laid out again when its state changes).
 #[derive(Clone, Copy)]
-struct FarNow(RwSignal<Option<dcontroller_api::Far>>);
+struct FarNow(
+    RwSignal<Option<dcontroller_api::Far>>,
+    RwSignal<String>,
+    RwSignal<bool>,
+);
 
 async fn fetch_version() -> Result<String, String> {
     let res = gloo_net::http::Request::get("/api/version")
@@ -2661,9 +2671,7 @@ fn links_table(d: &Devices) -> AnyView {
 /// minute's losses, and its start, restart or stop (confirmed, logged).
 #[component]
 fn FarSenders() -> impl IntoView {
-    let FarNow(now) = expect_context::<FarNow>();
-    let note = RwSignal::new(String::new());
-    let busy = RwSignal::new(false);
+    let FarNow(now, note, busy) = expect_context::<FarNow>();
     let act = move |b: dcontroller_api::FarBridge, action: &'static str| {
         if busy.get_untracked()
             || !window()
