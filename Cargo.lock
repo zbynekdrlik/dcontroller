@@ -92,6 +92,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio-codec-algorithms"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1254ebf6529f3763c491acfb5ab6e960809e3c75a38584cc664f8c5667fb7107"
+
+[[package]]
+name = "audioadapter"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1292ef9edf681b7426ed089004b021a42896492f58bd0c909ad44e5faec9ac4"
+
+[[package]]
+name = "audioadapter-buffers"
+version = "5.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46289a81a3bfa26d0f8b2415f8ca9decde9a66308a150568af5c102381b3c8ce"
+dependencies = [
+ "audioadapter",
+ "audioadapter-sample",
+ "num-traits",
+]
+
+[[package]]
+name = "audioadapter-sample"
+version = "5.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5258faecf4edbe35ec483bda9b1f7438e6b391891819269c6b5461aeaa0e8d7d"
+dependencies = [
+ "audio-codec-algorithms",
+ "num-traits",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -178,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "buildver"
-version = "0.1.133"
+version = "0.1.134"
 
 [[package]]
 name = "bumpalo"
@@ -341,13 +374,14 @@ dependencies = [
 
 [[package]]
 name = "dcontroller"
-version = "0.1.133"
+version = "0.1.134"
 dependencies = [
  "anyhow",
  "axum",
  "buildver",
  "dcontroller-api",
  "dstack",
+ "dstack-far",
  "http-body-util",
  "if-addrs 0.15.0",
  "rusqlite",
@@ -365,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "dcontroller-api"
-version = "0.1.133"
+version = "0.1.134"
 dependencies = [
  "serde",
  "serde_json",
@@ -373,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "dcontroller-web"
-version = "0.1.133"
+version = "0.1.134"
 dependencies = [
  "buildver",
  "console_error_panic_hook",
@@ -420,6 +454,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlink"
+version = "0.6.252"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.252#08032a144d738102af545b107506870a7f51ae93"
+dependencies = [
+ "dstack",
+ "dstack-audio-io",
+ "dstack-resample",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
 name = "drain_filter_polyfill"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -427,8 +473,8 @@ checksum = "669a445ee724c5c69b1b06fe0b63e70a1c84bc9bb7d9696cd4f4e3ec45050408"
 
 [[package]]
 name = "dstack"
-version = "0.6.250"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.250#4817297eb02e6faa8d5def09c056798a10540254"
+version = "0.6.252"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.252#08032a144d738102af545b107506870a7f51ae93"
 dependencies = [
  "dstack-audio-io",
  "dsync-ptp",
@@ -450,8 +496,27 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "0.6.250"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.250#4817297eb02e6faa8d5def09c056798a10540254"
+version = "0.6.252"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.252#08032a144d738102af545b107506870a7f51ae93"
+
+[[package]]
+name = "dstack-far"
+version = "0.6.252"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.252#08032a144d738102af545b107506870a7f51ae93"
+dependencies = [
+ "dlink",
+ "dstack",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "dstack-resample"
+version = "0.6.252"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.252#08032a144d738102af545b107506870a7f51ae93"
+dependencies = [
+ "rubato",
+]
 
 [[package]]
 name = "dsync-ptp"
@@ -1249,7 +1314,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "mdns-sd"
 version = "0.21.6"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.250#4817297eb02e6faa8d5def09c056798a10540254"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.252#08032a144d738102af545b107506870a7f51ae93"
 dependencies = [
  "fastrand",
  "flume",
@@ -1329,6 +1394,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "num-traits"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
+dependencies = [
+ "autocfg",
 ]
 
 [[package]]
@@ -1600,6 +1683,20 @@ dependencies = [
  "quote",
  "syn 3.0.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rubato"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc1e951b9f5432ec1422f4dcfa5733fc501265902612edf5ef8bd8ecdd960930"
+dependencies = [
+ "audioadapter",
+ "audioadapter-buffers",
+ "num-integer",
+ "num-traits",
+ "visibility",
+ "windowfunctions",
 ]
 
 [[package]]
@@ -2443,6 +2540,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "visibility"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d674d135b4a8c1d7e813e2f8d1c9a58308aee4a680323066025e53132218bd91"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "walkdir"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2565,6 +2673,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "windowfunctions"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90628d739333b7c5d2ee0b70210b97b8cddc38440c682c96fd9e2c24c2db5f3a"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
