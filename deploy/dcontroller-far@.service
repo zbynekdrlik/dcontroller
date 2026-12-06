@@ -1,0 +1,39 @@
+[Unit]
+Description=dcontroller far bridge for %i (a far sender's audio into Dante)
+Documentation=https://github.com/zbynekdrlik/dcontroller/issues/190
+Wants=network-online.target
+After=network-online.target dsync.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=dcontroller
+Group=dcontroller
+# Its own process, not the server's: a dcontroller deploy restarts the
+# server and leaves the bridges playing (#190).
+ExecStart=/opt/dcontroller/dcontroller far-bridge /etc/dcontroller/config.toml %i
+Restart=on-failure
+RestartSec=2
+Environment=RUST_LOG=info
+# The status file and the Dante device's settings: /var/lib/dcontroller/far.
+StateDirectory=dcontroller dcontroller/far
+StateDirectoryMode=0750
+# Audio: the Dante device's media threads ask for real-time priority.
+AmbientCapabilities=CAP_SYS_NICE
+CapabilityBoundingSet=CAP_SYS_NICE
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

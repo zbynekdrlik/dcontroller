@@ -25,7 +25,51 @@ fn main() -> anyhow::Result<()> {
         println!("{}", cfg.bind);
         return Ok(());
     }
+    // `--far-senders <path>`: the far senders the config hosts bridges for,
+    // one a line (#190): the installer enables their units.
+    if first.as_deref() == Some(std::ffi::OsStr::new("--far-senders")) {
+        let cfg = Config::load(&config_path(args.next())?)?;
+        for b in &cfg.far_bridges {
+            println!("{}", b.sender);
+        }
+        return Ok(());
+    }
+    // `far-bridge <path> <sender>`: one far sender's bridge (#190), run by
+    // `dcontroller-far@<sender>.service`.
+    if first.as_deref() == Some(std::ffi::OsStr::new("far-bridge")) {
+        let path = config_path(args.next())?;
+        let sender = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .context("far-bridge <config> <sender>: no sender")?;
+        return far_bridge(&path, &sender);
+    }
     serve(config_path(first)?)
+}
+
+fn far_bridge(path: &std::path::Path, sender: &str) -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+    let cfg = Config::load(path)?;
+    info!(version = VERSION, config = %path.display(), sender, "far bridge: starting");
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    std::thread::Builder::new()
+        .name("far-signal".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime for the signal wait");
+            rt.block_on(shutdown_signal());
+            info!("far bridge: SIGTERM");
+            flag.store(true, Ordering::Relaxed);
+        })
+        .context("the signal thread")?;
+    dcontroller::far::run::run(&cfg, sender, &stop)
 }
 
 #[tokio::main]
@@ -93,7 +137,20 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&elsewhere),
         Arc::clone(&stop),
     );
+    let far = Arc::new(dcontroller::FarSetup {
+        bridges: cfg.far_bridges.clone(),
+        dir: cfg.far_dir.clone(),
+        control: cfg.far_control.clone(),
+        watch: Arc::default(),
+    });
+    dcontroller::far::start(
+        far.bridges.clone(),
+        far.dir.clone(),
+        Arc::clone(&far.watch),
+        Arc::clone(&stop),
+    );
     let shared = dcontroller::Shared {
+        far,
         elsewhere,
         clocks,
         dsync,

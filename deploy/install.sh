@@ -133,6 +133,35 @@ echo "dcontroller $served active"
 # The rollback needed the previous release only until the new one answered.
 rm -rf "$opt/dcontroller.old" "$opt/web.old" "$unit.old"
 
+# The far senders' bridges (#190): their template unit and the server's
+# right to start, stop and restart them (polkit, that unit only). A running
+# bridge keeps running: its audio goes on across the deploy, and it takes
+# this release on the page's Restart. A configured bridge that does not run
+# is started; one no longer configured is stopped and disabled.
+install -m 0644 "$src/dcontroller-far@.service" /etc/systemd/system/dcontroller-far@.service
+install -d -m 0755 /etc/polkit-1/rules.d
+install -m 0644 "$src/dcontroller-far.rules" /etc/polkit-1/rules.d/50-dcontroller-far.rules
+systemctl daemon-reload
+senders=$("$opt/dcontroller" --far-senders "$cfg")
+for s in $senders; do
+    systemctl enable -q "dcontroller-far@$s.service"
+    if systemctl is-active -q "dcontroller-far@$s.service"; then
+        echo "far bridge $s: running, left as it is"
+    else
+        systemctl start "dcontroller-far@$s.service"
+        echo "far bridge $s: started"
+    fi
+done
+known=$( { systemctl list-units --all --plain --no-legend 'dcontroller-far@*.service' | awk '{print $1}'
+    ls /etc/systemd/system/multi-user.target.wants/ 2>/dev/null | grep '^dcontroller-far@.*\.service$' || true; } | sort -u)
+for u in $known; do
+    s=${u#dcontroller-far@}; s=${s%.service}
+    if ! grep -qx -- "$s" <<<"$senders"; then
+        systemctl disable --now -q "$u"
+        echo "far bridge $s: no longer configured, stopped and disabled"
+    fi
+done
+
 # The Dante NIC guard, when installed: this release's rules (a new release
 # may open or close ports), for the config's interface. Routing is left as
 # dante-guard.sh set it.

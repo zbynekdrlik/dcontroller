@@ -20,6 +20,7 @@ mod changes;
 mod clock;
 mod devlist;
 mod drag;
+mod far;
 mod flows;
 mod hist;
 mod lat;
@@ -417,6 +418,28 @@ fn App() -> impl IntoView {
     };
     load_mdns();
     let _ = set_interval_with_handle(load_mdns, POLL);
+    // The far senders' bridges (#190), for the Network page.
+    let far_now = FarNow(
+        RwSignal::new(None),
+        RwSignal::new(String::new()),
+        RwSignal::new(false),
+    );
+    provide_context(far_now);
+    let load_far = move || {
+        spawn_local(async move {
+            match fetch_far().await {
+                Ok(f) => {
+                    let new = Some(f);
+                    if far_now.0.with_untracked(|o| *o != new) {
+                        far_now.0.set(new);
+                    }
+                }
+                Err(e) => leptos::logging::log!("far: {e}"),
+            }
+        })
+    };
+    load_far();
+    let _ = set_interval_with_handle(load_far, POLL);
     // A tab open across a deploy keeps running the old app: when the
     // server answers another version, load the new one, once no dialog
     // or change is open.
@@ -734,6 +757,27 @@ async fn fetch_mdns() -> Result<Mdns, String> {
 /// The last mDNS meter read, for the alarm and the Network page.
 #[derive(Clone, Copy)]
 struct MdnsNow(RwSignal<Option<Mdns>>);
+
+async fn fetch_far() -> Result<dcontroller_api::Far, String> {
+    let res = gloo_net::http::Request::get("/api/far")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !res.ok() {
+        return Err(format!("server answered {}", res.status()));
+    }
+    res.json().await.map_err(|e| e.to_string())
+}
+
+/// The far senders' bridges' last read (#190), for the Network page, and
+/// the last action's answer and whether one runs (they outlive the part,
+/// which is laid out again when its state changes).
+#[derive(Clone, Copy)]
+struct FarNow(
+    RwSignal<Option<dcontroller_api::Far>>,
+    RwSignal<String>,
+    RwSignal<bool>,
+);
 
 async fn fetch_version() -> Result<String, String> {
     let res = gloo_net::http::Request::get("/api/version")
@@ -2511,6 +2555,14 @@ fn parts_view(parts: Vec<Part>) -> AnyView {
 #[component]
 fn NetworkView(d: Devices) -> impl IntoView {
     let md = expect_context::<MdnsNow>();
+    let fn_ = expect_context::<FarNow>();
+    // The far senders' part (#190), only when the box hosts bridges.
+    let far_state = Memo::new(move |_| {
+        fn_.0.with(|f| match f {
+            Some(f) if f.bridges.is_empty() => None,
+            f => Some(far::state(f.as_ref())),
+        })
+    });
     let (_, slow) = net::summary(&net::rows(&d));
     // The parts' states: the page is laid out again only when one changes.
     let states = Memo::new(move |_| {
@@ -2533,7 +2585,7 @@ fn NetworkView(d: Devices) -> impl IntoView {
     });
     move || {
         let [senders, browsers, floor] = states.get();
-        parts_view(vec![
+        let mut parts = vec![
             Part {
                 id: "links",
                 title: "Interfaces",
@@ -2558,7 +2610,16 @@ fn NetworkView(d: Devices) -> impl IntoView {
                 state: floor,
                 body: view! { <MdnsFloor/> }.into_any(),
             },
-        ])
+        ];
+        if let Some(state) = far_state.get() {
+            parts.push(Part {
+                id: "far",
+                title: "Far senders",
+                state,
+                body: view! { <FarSenders/> }.into_any(),
+            });
+        }
+        parts_view(parts)
     }
 }
 
@@ -2604,6 +2665,92 @@ fn links_table(d: &Devices) -> AnyView {
         </table></div>
     }
     .into_any()
+}
+
+/// The far senders' bridges (#190): each bridge's state, buffer and last
+/// minute's losses, and its start, restart or stop (confirmed, logged).
+#[component]
+fn FarSenders() -> impl IntoView {
+    let FarNow(now, note, busy) = expect_context::<FarNow>();
+    let act = move |b: dcontroller_api::FarBridge, action: &'static str| {
+        if busy.get_untracked()
+            || !window()
+                .confirm_with_message(&far::question(&b, action))
+                .unwrap_or(false)
+        {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let req = dcontroller_api::FarAction {
+                sender: b.sender.clone(),
+                action: action.to_owned(),
+            };
+            let res: Result<dcontroller_api::FarReply, String> = async {
+                let r = gloo_net::http::Request::post("/api/far")
+                    .json(&req)
+                    .map_err(|e| e.to_string())?
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !r.ok() {
+                    return Err(format!("server answered {}", r.status()));
+                }
+                r.json().await.map_err(|e| e.to_string())
+            }
+            .await;
+            note.set(match res {
+                Ok(r) => r.message,
+                Err(e) => format!("{}: {e}", b.device),
+            });
+            if let Ok(f) = fetch_far().await {
+                now.set(Some(f));
+            }
+            busy.set(false);
+        });
+    };
+    move || {
+        let Some(f) = now.get() else {
+            return view! { <p class="status">"Reading…"</p> }.into_any();
+        };
+        let rows = parts::trouble_first(f.bridges, |b| b.state == "bad" || b.state == "warn");
+        view! {
+            <div class="clock-wrap"><table class="clock" data-testid="far-table">
+                <thead><tr>
+                    <th>"Bridge"</th><th>"Sender"</th><th>"State"</th>
+                    <th title="Buffer fill of its size">"Buffer"</th><th>"ppm"</th>
+                    <th title="Last minute: recovered by a resend / too late / concealed (frames) / player underruns">"Last minute"</th>
+                    <th></th>
+                </tr></thead>
+                <tbody>
+                    {rows.into_iter().map(|b| {
+                        let class = match b.state.as_str() { "bad" => "warn", "warn" => "warn", _ => "" };
+                        let hover = format!("dsend --bridge {}", b.stream);
+                        let buttons = far::actions(&b).iter().map(|a| {
+                            let a: &'static str = a;
+                            let row = b.clone();
+                            view! {
+                                <button class="small" data-testid=format!("far-{a}") disabled=move || busy.get()
+                                    on:click=move |_| act(row.clone(), a)>{far::title(a)}</button>
+                            }
+                        }).collect_view();
+                        view! {
+                            <tr class=class data-testid="far-row" data-sender=b.sender.clone() data-state=b.state.clone()>
+                                <td>{pages::dev_link(&b.device)}</td>
+                                <td title=hover data-testid="far-sender">{format!("{} → {}", b.sender_ip, b.stream)}</td>
+                                <td data-testid="far-state">{far::word(&b)}</td>
+                                <td data-testid="far-buffer">{far::buffer(&b)}</td>
+                                <td>{if b.playing { format!("{:.1}", b.ppm) } else { "–".to_owned() }}</td>
+                                <td data-testid="far-minute">{far::minute(&b)}</td>
+                                <td>{buttons}</td>
+                            </tr>
+                        }
+                    }).collect_view()}
+                </tbody>
+            </table></div>
+            <p class="status" data-testid="far-note">{move || note.get()}</p>
+        }.into_any()
+    }
 }
 
 /// A sender's row: `warn` over the cap.
