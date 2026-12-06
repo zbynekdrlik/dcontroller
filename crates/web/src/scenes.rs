@@ -315,7 +315,7 @@ fn LastPanel(p: Page) -> impl IntoView {
                     </div>
                     {l.warnings.iter().map(|w| view! { <p class="alarm" data-testid="last-warning">{w.clone()}</p> }).collect_view()}
                     {(n > 0).then(|| view! {
-                        <p class="status">"An app restart can bring back an old subscription from its own config. Nothing is switched again without your click."</p>
+                        <p class="status" title="Nothing is switched again without your click.">"An app restart can bring back an old subscription."</p>
                         <table class="grid" data-testid="last-table">
                             <thead><tr><th>"Receiver"</th><th>"RX"</th><th>"Now"</th><th>"In the scene"</th></tr></thead>
                             <tbody>
@@ -344,7 +344,7 @@ fn ListPanel(p: Page) -> impl IntoView {
         None => view! { <p class="status">"Loading…"</p> }.into_any(),
         Some(Err(e)) => view! { <p class="status error">{format!("Scenes not readable: {e}")}</p> }.into_any(),
         Some(Ok(v)) if v.is_empty() => view! {
-            <p class="status" data-testid="scenes-empty">"No scenes yet. Save one from the receivers' current subscriptions below."</p>
+            <p class="status" data-testid="scenes-empty">"No scenes yet."</p>
         }.into_any(),
         Some(Ok(v)) => view! {
             <table class="grid" data-testid="scenes-table">
@@ -448,7 +448,7 @@ fn SavePanel(p: Page) -> impl IntoView {
     view! {
         <section class="panel" data-testid="scene-save-panel">
             <div class="panel-head"><h2>"Save a scene"</h2></div>
-            <p class="status">"Choose the receivers; every RX channel of each is saved with what it is subscribed to now (or nothing). Renames, latency, clock and multicast flows are never part of a scene."</p>
+            <p class="status" title="Every RX channel of each chosen receiver is saved with what it is subscribed to now. Renames, latency, clock and multicast flows are never part of a scene.">"Choose the receivers."</p>
             <div class="panel-head">
                 <input data-testid="scene-name" placeholder="Scene name" maxlength="80"
                     prop:value=move || p.name.get()

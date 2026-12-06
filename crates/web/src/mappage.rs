@@ -108,11 +108,11 @@ fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
         <div class="panel absent" data-testid="map-dev-absent">
             {absent.elsewhere.as_ref().map(|e| view! {
                 <p data-testid="map-dev-elsewhere"><b>"Seen on another network"</b>
-                    {format!(" · {} on {}. Not the Dante network: dcontroller does not control it there.", e.address, e.interface)}</p>
+                    <span title="Not the Dante network: dcontroller does not control it there.">{format!(" · {} on {}", e.address, e.interface)}</span></p>
             })}
             <p><b>"Not on the network"</b>{format!(" · last seen {}", map::ago_text(absent.ago_s))}
                 <span class="muted">{format!(" ({})", pages::time_text(absent.last_seen as i64))}</span></p>
-            <p class="muted small">{format!("{what} · its last record: the subscriptions it had then are its lines, not measured")}</p>
+            <p class="muted small" title="Its lines are the subscriptions it had when last seen, not measured.">{format!("{what} · last record")}</p>
             <button class="act" data-testid="map-forget" on:click=forget>{format!("Forget {}", absent.device.name)}</button>
             <span class="muted small" data-testid="map-forget-note">{move || note.get()}</span>
         </div>
@@ -176,8 +176,8 @@ fn VideoNodeCard(name: String) -> impl IntoView {
     view! {
         <div class="panel" data-testid="map-video-node">
             <p><b>{format!("Video node{}", kind.map(|k| format!(" · {k}")).unwrap_or_default())}</b></p>
-            <p class="muted small">"Reported by camera-box. A camera with another role than the editing rig can leave the Map."</p>
-            <button class="act" data-testid="map-leave-out" on:click=leave>{format!("Leave {name} out of the Map")}</button>
+            <button class="act" data-testid="map-leave-out" on:click=leave
+                title="Reported by camera-box. A camera with another role than the editing rig can leave the Map.">{format!("Leave {name} out of the Map")}</button>
             <span class="muted small" data-testid="map-leave-out-note">{move || note.get()}</span>
         </div>
     }
@@ -923,7 +923,7 @@ pub fn MapPage() -> impl IntoView {
     let chosen_by = move || {
         let auto =
             shown.get().is_some() && !all.with(|g| m.chosen.get().is_some_and(|c| map::has(g, &c)));
-        auto.then(|| view! { <span class="muted small" data-testid="map-auto">"the worst connection now · click a line for another"</span> })
+        auto.then(|| view! { <span class="muted small" data-testid="map-auto" title="Click a line for another.">"worst now"</span> })
     };
     // The figures over the chosen range, then the last hour and day.
     let tiles = move || {
@@ -981,7 +981,7 @@ pub fn MapPage() -> impl IntoView {
                         let one = hist::only_source(&hd, &from);
                         let Some(s) = hist::by_source(&one).into_iter().next() else {
                             return view! {
-                                <p class="status" data-testid="map-nothing">{format!("Nothing recorded for {from} → {to} in this range: {to} reports no packet times for it, or the recorder only started.")}</p>
+                                <p class="status" data-testid="map-nothing">{format!("Nothing recorded for {from} → {to} in this range.")}</p>
                             }.into_any();
                         };
                         let lat = s.latencies.iter().map(|&l| hist::ms(l)).collect::<Vec<_>>().join(", ");
@@ -1221,7 +1221,7 @@ pub fn MapPage() -> impl IntoView {
                     .collect_view();
                 view! {
                     {tables}
-                    {none.then(|| view! { <p class="muted" data-testid="map-dev-none">"No connection: nothing is subscribed to this device and it is subscribed to nothing."</p> })}
+                    {none.then(|| view! { <p class="muted" data-testid="map-dev-none">"No connection."</p> })}
                     <h3 class="sub">"Device"</h3>
                     {twins.map(|s| view! {
                         <p class="alarm" data-testid="map-dev-same-name">
@@ -1236,7 +1236,7 @@ pub fn MapPage() -> impl IntoView {
                         }.into_any(),
                         (None, Some(a)) => view! { <AbsentDevice absent=a/> }.into_any(),
                         (None, None) => view! {
-                            <p class="muted" data-testid="map-dev-absent">"Not on the network: a device subscribes to it, and this server has never seen it."</p>
+                            <p class="muted" data-testid="map-dev-absent">"Not on the network: never seen."</p>
                         }.into_any(),
                     }}
                 }.into_any()
@@ -1407,7 +1407,6 @@ pub fn MapPage() -> impl IntoView {
                 <tbody>{rows.into_iter().map(|r| { let sel = on.as_deref() == Some(r.hash.as_str()); row_marked(r, sel) }).collect_view()}</tbody>
             </table>
             </div>
-            <p class="muted small">"Every connection, the worst on top. A click shows its chart below."</p>
         }
         .into_any()
     };
@@ -1486,7 +1485,6 @@ pub fn MapPage() -> impl IntoView {
                 <tbody>{rows}</tbody>
             </table>
             </div>
-            <p class="muted small">"Every device. A click shows its detail below."</p>
         }
         .into_any()
     };
@@ -1573,19 +1571,14 @@ pub fn MapPage() -> impl IntoView {
             <div class="map-wrap" data-testid="map" data-drag="1" node_ref=map_ref on:click=click
                 on:mouseover=move |ev| focus(ev, true) on:mouseout=move |ev| focus(ev, false)
                 inner_html=drawing></div>
-            <div class="legend">
-                <span><i class="ok"></i>"no late packets"</span>
-                <span><i class="warn"></i>"peak close to the latency"</span>
-                <span><i class="bad"></i>{move || match m.layer.get() {
-                    map::Layer::Audio => format!("late packets (underruns for a bridge) in the last {}: audio lost", m.span.get().words()),
+            <div class="legend" title="Number on a line: the receiver's latency. Click a device: only its connections stay bright. Drag a device or a place's name to move it.">
+                <span title="No late packets in the window chosen on the right."><i class="ok"></i>"ok"</span>
+                <span title="The latest packet came close to the receiver's latency."><i class="warn"></i>"near the latency"</span>
+                <span title="Late packets (underruns for a bridge): audio lost."><i class="bad"></i>{move || match m.layer.get() {
+                    map::Layer::Audio => format!("lost in the last {}", m.span.get().words()),
                     map::Layer::Video => format!("frames lost in the last {}", m.span.get().words()),
                 }}</span>
-                <span>"colours speak of the window on the right of the tabs: 5 min, 1 h, 3 h or 24 h"</span>
                 <span><i class="unknown"></i>"not measured"</span>
-                <span>"number on a line: the receiver's latency for that connection"</span>
-                <span>"click a device: only its connections stay bright; click it again for all"</span>
-                <span>"drag a device: to another place, to a new one, or up and down in its place"</span>
-                <span>"drag a place's name: the place moves among the places"</span>
             </div>
         </section>
         <section class="panel" data-testid="map-detail"
@@ -1602,10 +1595,8 @@ pub fn MapPage() -> impl IntoView {
             <p class="muted small" data-testid="map-what">{what}</p>
             {tiles}
             <div class="chart" node_ref=chart_ref data-testid="map-chart"
+                title="How late packets arrive (a bridge: how long it holds a sample). Red bars: audio lost. Drag to zoom in; double-click to zoom out."
                 style=move || if has_chart.get() { "" } else { "display:none" }></div>
-            <p class="muted small hint" style=move || if has_chart.get() { "" } else { "display:none" }>
-                "The line: how late packets arrive (a bridge: how long it holds a sample). Red bars at the bottom: audio lost at that time. Drag across the chart to zoom in; double-click to zoom out."
-            </p>
             {below}
         </section>
     }
