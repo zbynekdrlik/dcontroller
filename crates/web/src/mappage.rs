@@ -1159,11 +1159,7 @@ pub fn MapPage() -> impl IntoView {
                     _ => None,
                 });
                 // A video node (#182): its card, with the way off the Map.
-                let video_box = all.with(|g| {
-                    g.nodes.iter().any(|n| {
-                        n.kind == map::NodeKind::Video && n.name.eq_ignore_ascii_case(&name)
-                    })
-                });
+                let video_box = all.with(|g| map::video_node_of(g, &name).is_some());
                 if dev.is_none() && video_box {
                     return view! { <VideoNodeCard name=name.clone()/> }.into_any();
                 }

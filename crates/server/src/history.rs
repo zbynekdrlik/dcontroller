@@ -490,12 +490,11 @@ impl Store {
         let mut q = db
             .prepare("SELECT node FROM video_left_out ORDER BY node")
             .map_err(|e| e.to_string())?;
-        let rows = q
+        let rows: Result<Vec<String>, _> = q
             .query_map([], |r| r.get(0))
             .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<String>, _>>()
-            .map_err(|e| e.to_string());
-        rows
+            .collect();
+        rows.map_err(|e| e.to_string())
     }
 
     /// Leaves a video node out of the Map (`out`) or puts it back. Whether

@@ -1069,10 +1069,17 @@ pub fn node_of(g: &Graph, name: &str) -> Option<usize> {
     })
 }
 
+/// The video node's box `name` names (#182): chosen for its card.
+pub fn video_node_of(g: &Graph, name: &str) -> Option<usize> {
+    g.nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::Video && n.name.eq_ignore_ascii_case(name))
+}
+
 /// Whether the network has what `sel` names.
 pub fn has(g: &Graph, sel: &Sel) -> bool {
     match sel {
-        Sel::Device { name } => node_of(g, name).is_some(),
+        Sel::Device { name } => node_of(g, name).is_some() || video_node_of(g, name).is_some(),
         _ => edge_of(g, sel).is_some(),
     }
 }
