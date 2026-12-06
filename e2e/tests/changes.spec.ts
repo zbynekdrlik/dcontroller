@@ -93,3 +93,66 @@ test("a channel renamed outside dcontroller shows in Changes", async ({ page }) 
   }
   expect(msgs).toEqual([]);
 });
+
+// #175: a subscription changed from another controller's address shows
+// that address. The test device is a dstack device, which keeps who asked
+// for each subscription change; the helper re-patches it from 10.199.0.6
+// (isolated.sh), not from the server's own address.
+const OTHER = "10.199.0.6";
+const subscribe = (arc: string, rx: number, ch: string, dev: string) =>
+  execFileSync(resolve(root, "target/debug/examples/arc_subscribe"), [OTHER, arc, String(rx), ch, dev]).toString();
+
+test("a subscription changed from another controller names its address", async ({ page }) => {
+  test.setTimeout(150_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+
+  await page.goto(`/#map/device/${DEVICE}`);
+  await expect(page.getByTestId("map-what")).toContainText("4 TX · 4 RX", { timeout: 30_000 });
+  const devices = await page.evaluate(() => fetch("/api/devices").then((r) => r.json()));
+  const arc = devices.devices.find((d: { name: string }) => d.name === DEVICE).address;
+  // RX 4 "Spare 4" starts unsubscribed; the test leaves it so. Its source
+  // is a device nobody runs: no flow starts, so the device's flows (and the
+  // later specs' slots and connections) stay as they were.
+  expect(subscribe(arc, 4, "Far 1", "dc-e2e-nobody")).toBe("Far 1@dc-e2e-nobody\n");
+  try {
+    const entry = () =>
+      page.evaluate(() =>
+        fetch("/api/changes")
+          .then((r) => r.json())
+          .then((log: any[]) => log.find((e) => e.kind === "subscription" && e.rx_channel === 4 && e.after?.channel === "Far 1")),
+      );
+    await expect.poll(entry, { timeout: 45_000, intervals: [2_000] }).toMatchObject({
+      user: "outside dcontroller",
+      rx_device: DEVICE,
+      message: "seen on the network: changed outside dcontroller",
+    });
+    const logged = await entry();
+    expect(logged.controller).toMatch(/^10\.199\.0\.6:\d+$/);
+    await nav(page, "changes");
+    const row = page
+      .getByTestId("change-row")
+      .filter({ hasText: "outside dcontroller" })
+      .filter({ hasText: "Far 1" })
+      .first();
+    await expect(row.getByTestId("change-controller")).toHaveText(`by ${logged.controller}`);
+  } finally {
+    expect(subscribe(arc, 4, "-", "-")).toBe("none\n");
+  }
+  // The removal, from the same address, is named too.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() =>
+          fetch("/api/changes")
+            .then((r) => r.json())
+            .then((log: any[]) => log.find((e) => e.kind === "subscription" && e.rx_channel === 4 && !e.after)?.controller),
+        ),
+      { timeout: 45_000, intervals: [2_000] },
+    )
+    .toMatch(/^10\.199\.0\.6:\d+$/);
+  expect(msgs).toEqual([]);
+});
