@@ -6,6 +6,7 @@ pub mod change;
 pub mod clocks;
 pub mod dante;
 pub mod dsync;
+pub mod far;
 pub mod flows;
 pub mod history;
 pub mod known;
@@ -74,6 +75,17 @@ pub struct Config {
     /// on another network". A site fact: in the box's config.
     #[serde(default)]
     pub other_networks: Vec<String>,
+    /// The far senders' bridges this box hosts (#190), one process each
+    /// (`dcontroller-far@<sender>.service`). Site facts: in the box's config.
+    #[serde(default)]
+    pub far_bridges: Vec<far::BridgeConfig>,
+    /// Where each bridge writes its status and keeps its Dante settings.
+    #[serde(default = "far::default_dir")]
+    pub far_dir: PathBuf,
+    /// The command that starts, stops or restarts a bridge, `{action}` and
+    /// `{sender}` replaced (default: systemctl on the template unit).
+    #[serde(default = "far::default_control")]
+    pub far_control: Vec<String>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -92,6 +104,7 @@ impl Config {
     /// Parses a config file's text.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let cfg: Self = toml::from_str(text)?;
+        far::check(&cfg.far_bridges, &cfg.far_control).map_err(anyhow::Error::msg)?;
         if !cfg.bind.ip().is_loopback() && !cfg.allow_remote {
             anyhow::bail!(
                 "bind {} is not loopback; the server has no login of its own and must sit behind \
@@ -153,6 +166,84 @@ pub struct Shared {
     pub scenes: std::sync::Arc<scenes::Scenes>,
     /// Dante devices heard on the other networks (#188).
     pub elsewhere: othernet::Heard,
+    /// The far senders' bridges (#190): their config, status files and
+    /// samples.
+    pub far: std::sync::Arc<FarSetup>,
+}
+
+/// The far bridges' part of the config and their samples (#190).
+#[derive(Debug, Default)]
+pub struct FarSetup {
+    pub bridges: Vec<far::BridgeConfig>,
+    pub dir: PathBuf,
+    pub control: Vec<String>,
+    pub watch: std::sync::Arc<far::Watch>,
+}
+
+/// `GET /api/far`: every configured far sender's bridge (#190).
+async fn far_report(
+    State(s): State<Shared>,
+) -> Result<axum::Json<dcontroller_api::Far>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        s.far
+            .watch
+            .report(&s.far.bridges, &s.far.dir, far::run::now_ms())
+    })
+    .await
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "far: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
+
+/// `POST /api/far`: start, stop or restart a far sender's bridge (#190), a
+/// confirmed, logged change. A refusal is `ok: false`, logged too.
+async fn far_action(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<dcontroller_api::FarAction>,
+) -> Result<axum::Json<dcontroller_api::FarReply>, StatusCode> {
+    let who = user(&headers);
+    tokio::task::spawn_blocking(move || {
+        let snap = dante::snapshot(&s.dante);
+        let leg = snap
+            .interface
+            .as_deref()
+            .and_then(|i| dante::interface_ipv4(i).ok());
+        let device = s
+            .far
+            .bridges
+            .iter()
+            .find(|b| b.sender == req.sender)
+            .map_or_else(|| req.sender.clone(), far::BridgeConfig::device);
+        if let Some(why) = far::refusal(&s.far.bridges, &req, &snap.devices, leg) {
+            tracing::warn!(sender = %req.sender, action = %req.action, %why, "far bridge: refused");
+            s.changes.log_made(&dcontroller_api::ChangeEntry {
+                at: u64::try_from(history::unix_now()).unwrap_or(0),
+                user: who,
+                kind: "far-bridge".to_owned(),
+                what: req.action.clone(),
+                rx_device: device,
+                ok: false,
+                message: format!("refused: {why}"),
+                ..dcontroller_api::ChangeEntry::default()
+            });
+            return dcontroller_api::FarReply {
+                ok: false,
+                message: why,
+            };
+        }
+        let (reply, entry) = far::act(&s.far.control, &req, &device, &who);
+        s.changes.log_made(&entry);
+        reply
+    })
+    .await
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "far action: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices> {
@@ -936,6 +1027,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/meters/{device}", get(meter_report))
         .route("/api/levels", get(levels_report))
         .route("/api/mdns", get(mdns_report))
+        .route("/api/far", get(far_report).post(far_action))
         .route("/api/scenes", get(scene_list))
         .route("/api/scenes/last", get(scene_last))
         .route("/api/scenes/draft", axum::routing::post(scene_draft))

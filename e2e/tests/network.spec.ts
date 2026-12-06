@@ -43,9 +43,11 @@ test("the network tab lists every device's interfaces as the server read them", 
     /^mDNS senders(ok|in trouble|no data)$/,
     /^96 s browsers(ok|check|no data)$/,
     /^dstack network floor(ok|in trouble|no data)$/,
+    // The suite's config hosts a far sender's bridge (#190).
+    /^Far senders(ok|check|in trouble|no data)$/,
   ]);
   const parts = page.getByTestId("part");
-  await expect(parts).toHaveCount(4);
+  await expect(parts).toHaveCount(5);
   await expect(page.locator('[data-testid="part"][data-part="links"] h2')).toHaveText("Interfaces");
   await expect(page.locator('[data-testid="part"][data-part="links"]').getByTestId("network-table")).toBeVisible();
   const ranks = await parts.evaluateAll((els) =>

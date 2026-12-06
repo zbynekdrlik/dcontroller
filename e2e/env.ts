@@ -49,3 +49,15 @@ export async function nav(page: import("@playwright/test").Page, slug: string) {
   await page.getByTestId("menu-button").click();
   await page.getByTestId(`tab-${slug}`).click();
 }
+
+// A far sender's bridge (#190): the server hosts one for `sender`, a Dante
+// device `<sender>-bridge` on the routed address (Dante's default ports are
+// the test device's), its stream on e2e1 (`isolated.sh`), where the stand-in
+// sender (`target/debug/examples/far_send`) sends from `senderIp`. The
+// server starts and stops it with `e2e/far-ctl.sh` (systemd's stand-in).
+export const FAR = {
+  sender: "e2e-nb",
+  device: "e2e-nb-bridge",
+  senderIp: "10.198.0.1",
+  stream: "10.198.0.5:4790",
+} as const;

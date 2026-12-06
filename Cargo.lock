@@ -380,6 +380,7 @@ dependencies = [
  "axum",
  "buildver",
  "dcontroller-api",
+ "dlink",
  "dstack",
  "dstack-far",
  "http-body-util",

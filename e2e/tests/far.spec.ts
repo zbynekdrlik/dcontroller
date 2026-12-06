@@ -1,0 +1,83 @@
+import { test, expect, type ConsoleMessage } from "@playwright/test";
+import { spawn } from "node:child_process";
+import { resolve } from "node:path";
+import { FAR, nav, root } from "../env";
+
+// A far sender's bridge (#190): the server hosts it as a process of its
+// own (`e2e/far-ctl.sh` stands in for systemd), started and stopped from
+// the Network page; a far sender's tone (`examples/far_send`) plays into
+// its Dante device; a lossy stream warns.
+const SEND = resolve(root, "target/debug/examples/far_send");
+
+function send(seconds: number, dropEvery?: number): Promise<void> {
+  const args = [`${FAR.senderIp}:0`, FAR.stream, String(seconds), ...(dropEvery ? [String(dropEvery)] : [])];
+  return new Promise((ok, fail) => {
+    const c = spawn(SEND, args, { stdio: "ignore" });
+    c.once("error", fail);
+    c.once("exit", (code) => (code === 0 ? ok() : fail(new Error(`far_send exited with ${code}`))));
+  });
+}
+
+test("a far sender's bridge starts, plays, warns on loss and stops from the Network page", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  page.on("dialog", (d) => d.accept());
+  const far = async () => (await (await page.request.get("/api/far")).json()).bridges[0];
+  const devices = async () => (await (await page.request.get("/api/devices")).json()).devices.map((d: any) => d.name);
+  const changes = async () => (await (await page.request.get("/api/changes")).json()) as any[];
+
+  await page.goto("/");
+  await nav(page, "network");
+  const part = page.locator('[data-testid="part"][data-part="far"]');
+  await expect(part.locator("h2")).toHaveText("Far senders");
+  const row = part.locator(`[data-testid="far-row"][data-sender="${FAR.sender}"]`);
+  try {
+    // Not running yet: the part is in trouble, the row offers Start.
+    await expect(row.getByTestId("far-state")).toHaveText("not running", { timeout: 15_000 });
+    await expect(page.locator('[data-testid="part-chip"][data-part="far"]')).toHaveAttribute("data-state", "bad");
+    await expect(row.getByTestId("far-sender")).toHaveAttribute("title", `dsend --bridge ${FAR.stream}`);
+
+    await row.getByTestId("far-start").click();
+    await expect(part.getByTestId("far-note")).toHaveText(`${FAR.device}: started`);
+    await expect(row.getByTestId("far-state")).toHaveText("waiting for the sender", { timeout: 15_000 });
+    // A Dante device of its own on the network.
+    await expect.poll(devices, { timeout: 60_000, intervals: [2_000] }).toContain(FAR.device);
+
+    // The sender's tone plays through the far buffer.
+    const playing = send(12);
+    await expect(row.getByTestId("far-state")).toHaveText("playing", { timeout: 15_000 });
+    await expect(row.getByTestId("far-buffer")).toHaveText(/^\d+ \/ 300 ms$/);
+    const b = await far();
+    expect(b.playing).toBe(true);
+    expect(b.total.received).toBeGreaterThan(0);
+    await playing;
+
+    // A stream that loses packets no resend brings: concealed, a warning.
+    const lossy = send(12, 10);
+    await expect(row).toHaveAttribute("data-state", "warn", { timeout: 15_000 });
+    await expect(row.getByTestId("far-state")).toContainText("concealed");
+    await expect(page.locator('[data-testid="part-chip"][data-part="far"]')).toHaveAttribute("data-state", "warn");
+    expect((await far()).minute.concealed).toBeGreaterThan(0);
+    await lossy;
+
+    // Stopped from the page: not running at once (its status file goes).
+    await row.getByTestId("far-stop").click();
+    await expect(part.getByTestId("far-note")).toHaveText(`${FAR.device}: stopped`);
+    await expect(row.getByTestId("far-state")).toHaveText("not running", { timeout: 15_000 });
+    await expect(row.getByTestId("far-start")).toBeVisible();
+
+    // Both changes are logged, by whom and how they went.
+    const logged = (await changes()).filter((e: any) => e.kind === "far-bridge" && e.rx_device === FAR.device);
+    expect(logged.map((e: any) => [e.what, e.ok])).toEqual(expect.arrayContaining([["start", true], ["stop", true]]));
+  } finally {
+    await page.request.post("/api/far", { data: { sender: FAR.sender, action: "stop" } });
+    // Off the list, then forgotten, so later specs see no extra box.
+    await expect.poll(devices, { timeout: 120_000, intervals: [2_000] }).not.toContain(FAR.device);
+    await page.request.post("/api/forget", { data: { device: FAR.device } });
+  }
+  expect(msgs).toEqual([]);
+});

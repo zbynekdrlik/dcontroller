@@ -1494,3 +1494,77 @@ pub struct MdnsSender {
     pub devices: Vec<String>,
     pub per_s: f64,
 }
+
+/// `GET /api/far`: the far senders' bridges dcontroller hosts (#190). A far
+/// sender (a PC on Wi-Fi, dsend `--bridge`) sends its audio over routed IP
+/// to a bridge on this box, which plays it into a Dante TX device of its
+/// own (dstack's `dstack-far`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Far {
+    /// One per configured far sender, in the config's order.
+    pub bridges: Vec<FarBridge>,
+}
+
+/// One far sender's bridge.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FarBridge {
+    /// The far sender's name (the config's `sender`).
+    pub sender: String,
+    /// The bridge's Dante device name, `<sender>-bridge`.
+    pub device: String,
+    /// The far sender's address: the bridge takes only its datagrams.
+    pub sender_ip: String,
+    /// Where the bridge listens for the stream (`dsend --bridge <this>`).
+    pub stream: String,
+    /// Its process writes its status (within the last 5 s).
+    pub running: bool,
+    /// Why it ended by itself, when it did.
+    pub ended: Option<String>,
+    /// A stream plays (the sender sends).
+    pub playing: bool,
+    /// The far buffer and its fill now, ms.
+    pub buffer_ms: f64,
+    pub fill_ms: f64,
+    /// The release line's rate move against the sender's clock, ppm.
+    pub ppm: f64,
+    /// The counts of the last minute, and since the bridge started.
+    pub minute: FarCounts,
+    pub total: FarCounts,
+    /// `ok`, `warn`, `bad`, or `idle` (running, no stream).
+    pub state: String,
+    /// What is wrong, in a few words; empty when nothing is.
+    pub note: String,
+}
+
+/// A bridge's counts (dstack-far's far buffer and player).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarCounts {
+    /// Packets that came.
+    pub received: u64,
+    /// Packets missing at first.
+    pub lost: u64,
+    /// Missing packets a resend brought in time.
+    pub recovered: u64,
+    /// Packets that came after their release.
+    pub too_late: u64,
+    /// Packets never heard: played as silence.
+    pub concealed: u64,
+    /// The Dante player's FIFO ran dry.
+    pub underruns: u64,
+}
+
+/// `POST /api/far`: start, stop or restart a far sender's bridge (#190).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarAction {
+    pub sender: String,
+    /// `start`, `stop` or `restart`.
+    pub action: String,
+}
+
+/// `POST /api/far`'s answer: always 200, `ok: false` with the reason for a
+/// refusal (the page shows it; no error status the browser would log).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarReply {
+    pub ok: bool,
+    pub message: String,
+}

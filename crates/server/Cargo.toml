@@ -12,6 +12,8 @@ anyhow = "1"
 dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.252" }
 # The far sender's bridge (#190, dstack #543): one process per far sender.
 dstack-far = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.252" }
+# The bridge's Dante device settings (ports, place, clock), dstack-far's own.
+dlink = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.252" }
 dcontroller-api = { path = "../api" }
 # The Dante interface's IPv4 address; already in the tree through dstack.
 if-addrs = "0.15"
