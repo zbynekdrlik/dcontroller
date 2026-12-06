@@ -731,10 +731,17 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         g.nodes.push(Node {
             name: a.device.name.clone(),
             kind: NodeKind::Missing,
-            lines: [
-                "not on the network".to_owned(),
-                format!("last seen {}", ago_text(a.ago_s)),
-            ],
+            lines: match &a.elsewhere {
+                // Heard on another network the box listens on (#188).
+                Some(e) => [
+                    "on another network".to_owned(),
+                    format!("heard at {}", e.address),
+                ],
+                None => [
+                    "not on the network".to_owned(),
+                    format!("last seen {}", ago_text(a.ago_s)),
+                ],
+            },
             badge: None,
             dsync: None,
             capture: None,
@@ -2554,6 +2561,7 @@ mod tests {
             device: off,
             last_seen: 1000,
             ago_s: 2 * 3600 + 60,
+            elsewhere: None,
         }];
         let g = build(&d, Some(&links()), Span::H1);
         let i = node_of(&g, "obs-pc").expect("its box stays");
@@ -2569,6 +2577,22 @@ mod tests {
         let e = edge(&g, "player", "obs-pc");
         assert_eq!(e.state, State::Unknown);
         assert!(e.title.contains("2 channels"));
+        // Heard on another network instead (#188, 6.12: the choir's AVIO
+        // played from the LAN while the Map said it was gone).
+        d.absent[0].elsewhere = Some(dcontroller_api::Elsewhere {
+            address: "10.77.9.167".into(),
+            interface: "enp2s0".into(),
+        });
+        let g = build(&d, Some(&links()), Span::H1);
+        let i = node_of(&g, "obs-pc").unwrap();
+        assert_eq!(
+            g.nodes[i].lines,
+            [
+                "on another network".to_owned(),
+                "heard at 10.77.9.167".to_owned()
+            ]
+        );
+        d.absent[0].elsewhere = None;
         // A source it subscribed to that is gone too is one box, not two.
         d.absent[0].device = dev("obs-pc", 0, &[Some("gone")]);
         let g = build(&d, None, Span::H1);

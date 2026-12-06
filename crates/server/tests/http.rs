@@ -21,6 +21,7 @@ fn off() -> dcontroller::Shared {
         meters: std::sync::Arc::default(),
         mdns: std::sync::Arc::default(),
         scenes: std::sync::Arc::default(),
+        elsewhere: std::sync::Arc::default(),
     }
 }
 

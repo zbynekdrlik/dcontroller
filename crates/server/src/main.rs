@@ -87,7 +87,14 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&history),
         Arc::clone(&stop),
     );
+    let elsewhere = dcontroller::othernet::Heard::default();
+    dcontroller::othernet::start(
+        cfg.other_networks.clone(),
+        Arc::clone(&elsewhere),
+        Arc::clone(&stop),
+    );
     let shared = dcontroller::Shared {
+        elsewhere,
         clocks,
         dsync,
         video,

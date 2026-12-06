@@ -33,5 +33,11 @@ ip addr add 10.199.0.2/24 dev e2e0
 ip addr add 10.199.0.3/24 dev e2e0
 # A fourth: with the third, two devices with one name (#169).
 ip addr add 10.199.0.4/24 dev e2e0
+# Another network the server only listens on (#188): a device that moved
+# off the Dante network is heard there.
+ip link add e2e1 type dummy
+ip link set e2e1 multicast on up
+ip addr add 10.198.0.1/24 dev e2e1
+ip addr add 10.198.0.5/24 dev e2e1
 ip route add default via 10.199.0.254 dev e2e0 onlink
 exec "$@"

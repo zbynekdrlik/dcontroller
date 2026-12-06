@@ -155,6 +155,7 @@ fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
         },
         last_seen: 1,
         ago_s: 600,
+        elsewhere: None,
     }];
     let p = preview(&scene, &site(), &absent);
     let all = p.warnings.join(" | ");

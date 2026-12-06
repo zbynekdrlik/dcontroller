@@ -84,6 +84,19 @@ pub struct Absent {
     /// When it was last listed (unix seconds), and how long ago that is.
     pub last_seen: u64,
     pub ago_s: u64,
+    /// Heard now on another network the box listens on (#188), not on the
+    /// Dante network: never controlled from there.
+    #[serde(default)]
+    pub elsewhere: Option<Elsewhere>,
+}
+
+/// Where a device is heard instead of the Dante network (#188).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Elsewhere {
+    /// Its address there.
+    pub address: String,
+    /// The box's interface it is heard on.
+    pub interface: String,
 }
 
 /// `POST /api/forget`: a device that is gone for good leaves the Map.
@@ -1277,6 +1290,7 @@ mod tests {
                 },
                 last_seen: 1_700_000_050,
                 ago_s: 60,
+                elsewhere: None,
             }],
             same_names: vec![SameName {
                 name: "strih-obs".into(),

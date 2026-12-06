@@ -106,6 +106,10 @@ fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
     };
     view! {
         <div class="panel absent" data-testid="map-dev-absent">
+            {absent.elsewhere.as_ref().map(|e| view! {
+                <p data-testid="map-dev-elsewhere"><b>"Seen on another network"</b>
+                    {format!(" · {} on {}. Not the Dante network: dcontroller does not control it there.", e.address, e.interface)}</p>
+            })}
             <p><b>"Not on the network"</b>{format!(" · last seen {}", map::ago_text(absent.ago_s))}
                 <span class="muted">{format!(" ({})", pages::time_text(absent.last_seen as i64))}</span></p>
             <p class="muted small">{format!("{what} · its last record: the subscriptions it had then are its lines, not measured")}</p>
