@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map transport mockup</title>
+<style>
+:root {
+  --bg: #0b0f17; --surface: #111827; --surface-2: #162032; --border: #23314a;
+  --text: #e6ebf5; --muted: #8b97ad; --accent: #5b9dff;
+  --ok: #34d399; --warn: #fbbf24; --bad: #f87171;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+h1 { font-size: 16px; margin: 0 12px 0 0; }
+.group { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.group span.lbl { color: var(--muted); font-size: 12px; margin-right: 4px; }
+button { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+button.on { color: var(--text); border-color: var(--accent); background: rgb(91 157 255 / 14%); }
+button svg { display: block; }
+main { padding: 12px 16px; }
+.wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow-x: auto; }
+svg.map { display: block; min-width: 900px; width: 100%; height: auto; }
+.node rect { fill: var(--surface-2); stroke: var(--border); }
+.node text { fill: var(--text); font-size: 13px; }
+.node text.sub { fill: var(--muted); font-size: 11px; }
+.edge path { fill: none; stroke-width: 2.2; }
+.edge.ok path { stroke: var(--ok); }
+.edge.warn path { stroke: var(--warn); }
+.edge.bad path { stroke: var(--bad); }
+.tag rect { fill: var(--bg); stroke: currentColor; }
+.tag text { font: 700 10px var(--mono); fill: currentColor; letter-spacing: .04em; }
+.edge.ok .tag { color: var(--ok); } .edge.warn .tag { color: var(--warn); } .edge.bad .tag { color: var(--bad); }
+.hover-tags .edge .tag { opacity: 0; transition: opacity .1s; }
+.hover-tags .edge:hover .tag { opacity: 1; }
+.edge:hover path { stroke-width: 4; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; color: var(--muted); font-size: 12px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.note { margin-top: 16px; padding: 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted); font-size: 13px; }
+.note b { color: var(--text); }
+@media (max-width: 600px) { header { padding: 12px 16px; } main { padding: 12px 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mapa · ukážka typov spojení</h1>
+  <div class="group" id="kinds"><span class="lbl">Spojenia</span></div>
+  <div class="group"><span class="lbl">Štítky</span>
+    <button id="tags-always" class="on">na čiare</button>
+    <button id="tags-hover">iba pri myši</button>
+  </div>
+</header>
+<main>
+  <div class="wrap" id="wrap"><svg class="map" id="map" viewBox="0 0 1000 560"></svg></div>
+  <div class="legend" id="legend"></div>
+  <div class="note">
+    <b>Farba = stav</b> (zelená v poriadku, oranžová problém, ktorý ešte nepočuť, červená výpadok). <b>Typ = vzor čiary + štítok.</b>
+    Spojenie ew-dx-mics-01 → iem-mixer je v ukážke zelené: dnes svieti oranžovo iba preto, že špička je na 94 % nastavenej latencie, hoci žiadny paket neprišiel neskoro.
+    Zapni a vypni typy hore a prepni štítky na „iba pri myši“, ak je toho na mape veľa.
+  </div>
+</main>
+<script>
+const KINDS = {
+  dante:  { tag: "DANTE",  dash: "",        width: 2.2, label: "Dante" },
+  vban:   { tag: "VBAN",   dash: "9 5",     width: 2.2, label: "VBAN" },
+  jxs:    { tag: "JXS",    dash: "",        width: 5,   label: "JPEG XS" },
+  ndi:    { tag: "NDI",    dash: "2 5",     width: 3,   label: "NDI" },
+  webrtc: { tag: "WebRTC", dash: "12 4 2 4", width: 2.2, label: "WebRTC" },
+};
+const NODES = {
+  foh:   { x: 30,  y: 30,  t: "foh-abl-yamaha-accelerator", s: "Dante" },
+  band:  { x: 30,  y: 110, t: "band-asio-dante", s: "Dante" },
+  ew:    { x: 30,  y: 190, t: "ew-dx-mics-01", s: "Dante" },
+  cam2:  { x: 30,  y: 300, t: "cam2", s: "cambox" },
+  cam3:  { x: 30,  y: 380, t: "cam3", s: "cambox" },
+  cam5:  { x: 30,  y: 460, t: "cam5", s: "cambox" },
+  iem:   { x: 400, y: 70,  t: "iem-mixer", s: "Dante" },
+  hub:   { x: 400, y: 250, t: "strih-snv-intercom", s: "intercom hub" },
+  strih: { x: 400, y: 420, t: "strih-snv", s: "OBS" },
+  rep:   { x: 760, y: 30,  t: "repraciky-zbor", s: "Dante" },
+  ph1:   { x: 760, y: 190, t: "telefón kameraman 1", s: "telefón" },
+  ph2:   { x: 760, y: 270, t: "telefón režia", s: "telefón" },
+  stream:{ x: 760, y: 420, t: "stream-snv", s: "OBS" },
+};
+const W = 210, H = 46;
+const EDGES = [
+  ["foh", "iem", "dante", "ok"], ["band", "iem", "dante", "ok"], ["ew", "iem", "dante", "ok"],
+  ["foh", "rep", "dante", "ok"], ["foh", "hub", "dante", "ok"], ["band", "hub", "dante", "ok"],
+  ["cam2", "hub", "vban", "ok"], ["cam3", "hub", "vban", "ok"], ["cam5", "hub", "vban", "warn"], ["strih", "hub", "vban", "ok"],
+  ["hub", "ph1", "webrtc", "ok"], ["hub", "ph2", "webrtc", "ok"],
+  ["cam2", "strih", "jxs", "ok"], ["cam3", "strih", "jxs", "ok"], ["cam5", "strih", "jxs", "bad"],
+  ["strih", "stream", "ndi", "ok"],
+];
+const on = new Set(Object.keys(KINDS));
+const NS = "http://www.w3.org/2000/svg";
+const el = (n, a = {}) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
+function draw() {
+  const svg = document.getElementById("map");
+  svg.replaceChildren();
+  const used = new Set();
+  EDGES.forEach(([a, b, k, st], i) => {
+    if (!on.has(k)) return;
+    used.add(a); used.add(b);
+    const A = NODES[a], B = NODES[b], kd = KINDS[k];
+    const x1 = A.x + W, y1 = A.y + H / 2, x2 = B.x, y2 = B.y + H / 2;
+    const off = ((i % 3) - 1) * 6;
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 + off;
+    const g = el("g", { class: "edge " + st });
+    const title = el("title"); title.textContent = `${kd.label} · ${A.t} → ${B.t}${st === "ok" ? "" : st === "warn" ? " · straty 0,2 %" : " · výpadok"}`;
+    g.append(title);
+    g.append(el("path", { d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, "stroke-dasharray": kd.dash, "stroke-width": kd.width }));
+    const tw = kd.tag.length * 7 + 10;
+    const tg = el("g", { class: "tag", transform: `translate(${mx - tw / 2},${my - 9})` });
+    tg.append(el("rect", { width: tw, height: 18, rx: 9 }));
+    const tx = el("text", { x: tw / 2, y: 13, "text-anchor": "middle" }); tx.textContent = kd.tag;
+    tg.append(tx); g.append(tg); svg.append(g);
+  });
+  for (const id in NODES) {
+    if (!used.has(id)) continue;
+    const n = NODES[id];
+    const g = el("g", { class: "node", transform: `translate(${n.x},${n.y})` });
+    g.append(el("rect", { width: W, height: H, rx: 10 }));
+    const t = el("text", { x: 12, y: 20 }); t.textContent = n.t;
+    const s = el("text", { x: 12, y: 36, class: "sub" }); s.textContent = n.s;
+    g.append(t, s); svg.append(g);
+  }
+}
+function swatch(k) {
+  const kd = KINDS[k];
+  const s = el("svg", { width: 28, height: 10 });
+  s.append(el("line", { x1: 0, y1: 5, x2: 28, y2: 5, stroke: "currentColor", "stroke-width": kd.width, "stroke-dasharray": kd.dash }));
+  return s;
+}
+const kinds = document.getElementById("kinds");
+for (const k in KINDS) {
+  const b = document.createElement("button");
+  b.className = "on"; b.append(swatch(k), KINDS[k].label);
+  b.onclick = () => { on.has(k) ? on.delete(k) : on.add(k); b.classList.toggle("on"); draw(); };
+  kinds.append(b);
+}
+const legend = document.getElementById("legend");
+legend.innerHTML = '<span><i style="background:var(--ok)"></i>v poriadku</span><span><i style="background:var(--warn)"></i>problém, ešte nepočuť</span><span><i style="background:var(--bad)"></i>výpadok</span>';
+const wrap = document.getElementById("wrap");
+const ta = document.getElementById("tags-always"), th = document.getElementById("tags-hover");
+ta.onclick = () => { wrap.classList.remove("hover-tags"); ta.classList.add("on"); th.classList.remove("on"); };
+th.onclick = () => { wrap.classList.add("hover-tags"); th.classList.add("on"); ta.classList.remove("on"); };
+draw();
+</script>
+</body>
