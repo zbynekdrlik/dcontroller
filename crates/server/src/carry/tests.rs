@@ -740,16 +740,24 @@ fn a_rename_back_that_fails_leaves_every_input_on_the_new_name() {
     }
     let w = whats(&r);
     assert!(w.contains(&("restore name".to_string(), false)));
+    // Their move was what failed: the step says where they stay.
+    let st = r.steps.iter().find(|s| s.what == "restore store").unwrap();
+    assert!(!st.ok);
+    assert!(
+        st.message
+            .starts_with("place, scenes and history stay under mics"),
+        "{}",
+        st.message
+    );
     let last = r.steps.last().unwrap();
     assert_eq!(
         (last.what.as_str(), last.ok),
         ("restore read back", true),
         "{last:?}"
     );
-    assert!(
-        last.message.contains("at wireless-mics"),
-        "{}",
-        last.message
+    assert_eq!(
+        last.message,
+        "4 subscription(s) at wireless-mics, the name was not put back"
     );
     assert!(
         r.rows
@@ -782,6 +790,68 @@ fn a_rename_back_that_fails_part_way_moves_the_rest_on_to_the_new_name() {
         r.steps
     );
     assert!(!r.steps.last().unwrap().ok);
+}
+
+#[test]
+fn a_rename_back_that_fails_early_carries_the_rows_not_reached_and_the_stored_names() {
+    let mut net = Net::new();
+    net.refuse_back = true;
+    // band 6 is refused on the way: nothing else was reached.
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan();
+    let n = std::cell::Cell::new(0);
+    let r = run(&mut net, &p, 5, stored(&n, Ok("moved".into())));
+    assert!(!r.ok && r.restored);
+    assert_eq!(r.name, "wireless-mics");
+    // The rows the run never reached go on to the new name.
+    assert_eq!(
+        net.sources("band")[1],
+        Some(("Hand mic".into(), "wireless-mics".into()))
+    );
+    assert_eq!(
+        net.sources("foh")[0],
+        Some(("Hand mic".into(), "wireless-mics".into()))
+    );
+    for (d, ch) in [("band", 7), ("foh", 1)] {
+        let row = r
+            .rows
+            .iter()
+            .find(|x| x.rx_device == d && x.rx_channel == ch)
+            .unwrap();
+        assert!(row.ok, "{row:?}");
+    }
+    // And so do the stored names, once.
+    assert_eq!(n.get(), 1);
+    let st = r.steps.iter().find(|s| s.what == "restore store").unwrap();
+    assert!(st.ok, "{st:?}");
+    // band 6, refused again, is said so and read back as not there.
+    assert!(
+        r.steps
+            .iter()
+            .any(|s| s.what == "restore subscription" && !s.ok && s.message.contains("band 6"))
+    );
+    let last = r.steps.last().unwrap();
+    assert!(!last.ok);
+    assert!(
+        last.message
+            .starts_with("not at wireless-mics, the name was not put back: band 6"),
+        "{}",
+        last.message
+    );
+}
+
+#[test]
+fn a_case_only_rename_answered_with_an_error_but_taken_is_not_called_unchanged() {
+    let mut net = Net::new();
+    net.refuse_rename = true;
+    // The device took the new case and still answered with an error.
+    net.rename_reads = Some(Some("Mics".into()));
+    let mut p = net.plan();
+    p.name = "Mics".into();
+    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    assert!(!r.ok);
+    assert!(r.restored, "{r:?}");
+    assert_eq!(r.name, "Mics");
 }
 
 #[test]
