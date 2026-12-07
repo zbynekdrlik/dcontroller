@@ -786,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn affected_lists_the_receivers_naming_a_channel_or_device() {
+    fn affected_lists_the_receivers_naming_a_tx_channel() {
         let d = site();
         assert_eq!(
             affected(&d, "desk", "Mix L"),

@@ -157,25 +157,38 @@ pub fn outcome(p: &RenamePlan, r: Result<RenameReply<RenameResult>, String>) -> 
         || "stopped".to_owned(),
         |s| format!("stopped at {}: {}", s.what, s.message),
     );
+    let restore = || res.steps.iter().filter(|s| s.what.starts_with("restore"));
+    let failed_restore = || {
+        restore()
+            .filter(|s| !s.ok)
+            .map(|s| s.message.clone())
+            .collect::<Vec<_>>()
+    };
     let back = if !res.restored {
         String::new()
-    } else if res
-        .steps
-        .iter()
-        .filter(|s| s.what.starts_with("restore"))
-        .all(|s| s.ok)
-    {
+    } else if res.name != p.device {
+        // The rename back failed: the receivers moved on to the new name.
+        let mut said: Vec<String> = restore()
+            .filter(|s| !s.ok && s.what != "restore read back")
+            .map(|s| s.message.clone())
+            .collect();
+        said.extend(
+            restore()
+                .filter(|s| s.what == "restore read back")
+                .map(|s| s.message.clone()),
+        );
+        format!(
+            "; not put back, the device stays {}: {}",
+            res.name,
+            said.join("; ")
+        )
+    } else if restore().all(|s| s.ok) {
         format!("; put back, the device is {}", res.name)
     } else {
         format!(
             "; put back only in part, the device is {}: {}",
             res.name,
-            res.steps
-                .iter()
-                .filter(|s| s.what.starts_with("restore") && !s.ok)
-                .map(|s| s.message.clone())
-                .collect::<Vec<_>>()
-                .join("; ")
+            failed_restore().join("; ")
         )
     };
     line(false, failed + &back)
@@ -287,9 +300,16 @@ pub fn RenameDialog() -> impl IntoView {
             let r =
                 crate::scenes::post_json::<_, RenameReply<RenameResult>>("/api/rename/device", &p)
                     .await;
+            // The card follows the device's name, also when a failed run
+            // left it on the new one.
+            let now = r
+                .as_ref()
+                .ok()
+                .and_then(|x| x.value.as_ref())
+                .map(|v| v.name.clone());
             let line = outcome(&p, r);
-            if line.ok {
-                follow(&p.device, &p.name);
+            if let Some(n) = now.filter(|n| *n != p.device) {
+                follow(&p.device, &n);
             }
             ctl.result.set(Some(line));
             ctl.devices.set(Some(fetch_devices().await));
@@ -542,11 +562,7 @@ mod tests {
                     "iem 3 · Vocal 02: device refused: busy",
                 ),
                 step("restore name", true, "done"),
-                step(
-                    "restore read back",
-                    true,
-                    "2 subscription(s) at mics as before",
-                ),
+                step("restore read back", true, "2 subscription(s) back at mics"),
             ],
             ..RenameResult::default()
         };
@@ -560,10 +576,38 @@ mod tests {
         part.steps[3] = step(
             "restore read back",
             false,
-            "not as before: iem 3 · Vocal 02 (Unresolved)",
+            "not back at mics: iem 3 · Vocal 02 (Unresolved)",
         );
         assert!(outcome(&plan(), reply(true, "", Some(part)))
             .message
-            .ends_with("; put back only in part, the device is mics: not as before: iem 3 · Vocal 02 (Unresolved)"));
+            .ends_with("; put back only in part, the device is mics: not back at mics: iem 3 · Vocal 02 (Unresolved)"));
+        // The rename back failed: the receivers and the stored names went
+        // on to the new name (the server's own step texts).
+        let on = RenameResult {
+            name: "wireless-mics".into(),
+            ok: false,
+            restored: true,
+            steps: vec![
+                step("rename", true, "done"),
+                step("read back", true, "2 subscription(s) at wireless-mics"),
+                step("store", false, "the stored names did not move: disk full"),
+                step("restore name", false, "device refused: no"),
+                step(
+                    "restore store",
+                    false,
+                    "place, scenes and history stay under mics: their move failed",
+                ),
+                step(
+                    "restore read back",
+                    true,
+                    "2 subscription(s) at wireless-mics, the name was not put back",
+                ),
+            ],
+            ..RenameResult::default()
+        };
+        assert_eq!(
+            outcome(&plan(), reply(true, "", Some(on))).message,
+            "stopped at store: the stored names did not move: disk full; not put back, the device stays wireless-mics: device refused: no; place, scenes and history stay under mics: their move failed; 2 subscription(s) at wireless-mics, the name was not put back"
+        );
     }
 }
