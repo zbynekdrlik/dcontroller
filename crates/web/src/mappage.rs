@@ -1429,9 +1429,10 @@ pub fn MapPage() -> impl IntoView {
             (
                 "warn",
                 format!(
-                    "no late packets in the last {} · {} video lines with frames duplicated or skipped",
+                    "no late packets in the last {} · {} video {} with frames duplicated or skipped",
                     m.span.get().words(),
-                    hl.warn
+                    hl.warn,
+                    if hl.warn == 1 { "line" } else { "lines" }
                 ),
             )
         } else if hl.measured == 0 {

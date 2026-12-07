@@ -963,10 +963,10 @@ test("a connection with its peak close to the latency and no late packet is gree
     await page.locator(`[data-testid="map-range"][data-range="${s}"]`).click();
     await expect(line).toHaveAttribute("data-state", "ok");
   }
-  // The headroom stays a figure on the line's hover, never a colour or a
-  // count in the rig's line; the Audio legend has no amber key.
+  // The headroom stays a figure on the line's hover, never a colour (the
+  // rig line's count is map::tests' `h.warn`); the Audio legend has no
+  // amber key.
   await expect(line.locator("title")).toContainText("worst peak 9.40 ms at latency 10.00 ms");
-  await expect(page.getByTestId("map-tiles-top").getByTestId("tile-connections")).not.toContainText("close to the latency");
   await expect(page.locator(".legend")).not.toContainText("near the latency");
   await expect(page.locator(".legend i.warn")).toHaveCount(0);
   expect(msgs).toEqual([]);

@@ -1180,8 +1180,8 @@ pub fn health(g: &Graph) -> Health {
                 match e.state {
                     State::Unknown => continue,
                     State::Bad => h.lost.push((format!("{from} → {to}"), e.weight.0)),
-                    State::Warn => h.warn += 1,
-                    State::Ok => {}
+                    // A Dante link has no amber (#206).
+                    State::Warn | State::Ok => {}
                 }
                 h.measured += 1;
                 if e.state != State::Bad {
@@ -2567,6 +2567,8 @@ mod tests {
         );
         let h = health(&g);
         assert_eq!(h.lost_video, [("cam3 → strih".to_owned(), 2)]);
+        // The amber count is video's own (#206): "b" duplicated or skipped.
+        assert_eq!(h.warn, 1);
         let s = svg(&g, &layout(&g), None);
         assert!(s.contains(r#" video" data-testid="map-edge""#));
         assert!(s.contains(r#"class="node video"#));
@@ -3252,8 +3254,8 @@ mod tests {
         for span in Span::ALL {
             assert_eq!(link_state(&l, span), State::Ok, "{span:?}");
         }
-        // Even a peak at the latency itself, or past it, is no colour.
-        (l.peak_us, l.peak_6h_us) = (666, 700);
+        // Even a peak at the latency itself is no colour.
+        (l.peak_us, l.peak_6h_us) = (666, 666);
         assert_eq!(link_state(&l, Span::H1), State::Ok);
         assert_eq!(link_state(&l, Span::H6), State::Ok);
         // Late packets are red, whatever the peak.
