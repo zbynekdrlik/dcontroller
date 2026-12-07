@@ -197,6 +197,8 @@ pub fn span(seconds: u64) -> String {
 pub fn device_of(e: &ChangeEntry) -> Option<&str> {
     match (e.kind.as_str(), e.what.as_str()) {
         ("status", "mdns" | "mdns-browser" | "network-floor") => None,
+        // A rig service (#197) is no Dante device.
+        ("service", _) => None,
         _ if e.rx_device.is_empty() => None,
         _ => Some(&e.rx_device),
     }

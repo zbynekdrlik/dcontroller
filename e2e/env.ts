@@ -61,3 +61,14 @@ export const FAR = {
   senderIp: "10.198.0.1",
   stream: "10.198.0.5:4790",
 } as const;
+
+// A rig service under the common contract (#197, airuleset
+// rules/av-rig-services.md): an external network service, so the suite
+// stands a test double in for it (`global-setup.ts`). It listens on the
+// test device's address, so its box stands under that device's on the Map.
+// `/_test/touch` stands in for another client's save (the ETag moves),
+// `/_test/reset` puts its first config back.
+export const SERVICE = {
+  at: `${routed.ip}:18790`,
+  device: "dc-e2e-device",
+} as const;

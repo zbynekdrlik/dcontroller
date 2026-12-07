@@ -41,6 +41,8 @@ pub enum Sel {
     Device { name: String },
     /// A video connection camera-box's nodes report (#124 phase 1), by id.
     Video { id: String },
+    /// A rig service (#197), by its id (`host:port`).
+    Service { id: String },
 }
 
 /// Where a link to a page the Map took over lands (#130): the Overview on
@@ -117,6 +119,7 @@ impl Sel {
             ),
             Sel::Device { name } => format!("#map/device/{}", encode(name)),
             Sel::Video { id } => format!("#map/video/{}", encode(id)),
+            Sel::Service { id } => format!("#map/service/{}", encode(id)),
         }
     }
 
@@ -124,9 +127,10 @@ impl Sel {
     pub fn from_hash(hash: &str) -> Option<Sel> {
         let mut parts = hash.strip_prefix("#map/")?.split('/');
         let (kind, a) = (parts.next()?, parts.next()?);
-        if kind == "device" || kind == "video" {
+        if kind == "device" || kind == "video" || kind == "service" {
             return match (parts.next(), kind) {
                 (None, "device") => Some(Sel::Device { name: decode(a)? }),
+                (None, "service") => Some(Sel::Service { id: decode(a)? }),
                 (None, _) => Some(Sel::Video { id: decode(a)? }),
                 (Some(_), _) => None,
             };
@@ -158,6 +162,8 @@ impl Sel {
             Sel::Device { name } => Some(name),
             // Its own history (`/api/video/<id>`), not a device's.
             Sel::Video { .. } => None,
+            // Its own status and settings (#197), no history.
+            Sel::Service { .. } => None,
         }
     }
 
@@ -179,6 +185,7 @@ impl Sel {
             ) => a.eq_ignore_ascii_case(b) && x == y,
             (Sel::Device { name: a }, Sel::Device { name: b }) => a.eq_ignore_ascii_case(b),
             (Sel::Video { id: a }, Sel::Video { id: b }) => a == b,
+            (Sel::Service { id: a }, Sel::Service { id: b }) => a.eq_ignore_ascii_case(b),
             _ => false,
         }
     }
@@ -194,6 +201,9 @@ pub enum NodeKind {
     Asio,
     /// A video node camera-box reports (#124) that is no Dante device.
     Video,
+    /// A rig service under the common contract (#197): its name is its id
+    /// (`host:port`), under its host's box when the map has one.
+    Service,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +223,11 @@ pub struct Node {
     /// How many devices answer under its name, when more than one (#169,
     /// dstack's warning): its box says so in red.
     pub same_name: Option<usize>,
-    /// For an ASIO side: its bridge's node.
+    /// A rig service's own health (#197): its box's colour. `None` for
+    /// every other box.
+    pub health: Option<State>,
+    /// For an ASIO side: its bridge's node; for a rig service (#197): the
+    /// box of its host. An attached box stands under that one.
     pub of: Option<usize>,
     /// TX and RX channel counts (the column of a device with no connection).
     pub tx: usize,
@@ -474,6 +488,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             dsync: None,
             capture: None,
             same_name: None,
+            health: None,
             of: None,
             tx: 0,
             rx: 0,
@@ -616,7 +631,7 @@ impl Layer {
         match sel {
             Sel::Link { .. } | Sel::Bridge { .. } => Some(Layer::Audio),
             Sel::Video { .. } => Some(Layer::Video),
-            Sel::Device { .. } => None,
+            Sel::Device { .. } | Sel::Service { .. } => None,
         }
     }
 }
@@ -633,6 +648,8 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
         .iter()
         .enumerate()
         .map(|(i, n)| match layer {
+            // A rig service stands where its host stands (#197).
+            _ if n.kind == NodeKind::Service => true,
             Layer::Audio => n.kind != NodeKind::Video,
             Layer::Video => {
                 n.kind == NodeKind::Video
@@ -711,6 +728,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             dsync: None,
             capture: None,
             same_name: None,
+            health: None,
             of: None,
             tx,
             rx,
@@ -746,6 +764,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             dsync: None,
             capture: None,
             same_name: None,
+            health: None,
             of: None,
             tx: a.device.channels.as_ref().map_or(1, |c| c.tx.len()),
             rx: a.device.channels.as_ref().map_or(0, |c| c.rx.len()),
@@ -790,6 +809,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                         dsync: None,
                         capture: None,
                         same_name: None,
+                        health: None,
                         of: None,
                         tx: 1,
                         rx: 0,
@@ -884,6 +904,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             dsync: None,
             capture: None,
             same_name: None,
+            health: None,
             of: Some(dev),
             tx: 0,
             rx: 0,
@@ -1056,7 +1077,7 @@ pub fn health(g: &Graph) -> Health {
                     h.clean += 1;
                 }
             }
-            Sel::Device { .. } => {}
+            Sel::Device { .. } | Sel::Service { .. } => {}
         }
     }
     h
@@ -1083,10 +1104,18 @@ pub fn video_node_of(g: &Graph, name: &str) -> Option<usize> {
         .position(|n| n.kind == NodeKind::Video && n.name.eq_ignore_ascii_case(name))
 }
 
+/// A rig service's box (#197), by its id.
+pub fn service_node_of(g: &Graph, id: &str) -> Option<usize> {
+    g.nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::Service && n.name.eq_ignore_ascii_case(id))
+}
+
 /// Whether the network has what `sel` names.
 pub fn has(g: &Graph, sel: &Sel) -> bool {
     match sel {
         Sel::Device { name } => node_of(g, name).is_some() || video_node_of(g, name).is_some(),
+        Sel::Service { id } => service_node_of(g, id).is_some(),
         _ => edge_of(g, sel).is_some(),
     }
 }
@@ -1191,7 +1220,7 @@ fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>) {
             names.push(p.clone());
         }
     }
-    let alone = |n: &Node| n.kind != NodeKind::Asio && of(n).is_none();
+    let alone = |n: &Node| n.of.is_none() && of(n).is_none();
     if g.nodes.iter().any(alone) {
         names.push(NO_PLACE.to_owned());
     }
@@ -1205,7 +1234,9 @@ fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>) {
         .nodes
         .iter()
         .map(|n| match n.of {
-            Some(bridge) if n.kind == NodeKind::Asio => col(&g.nodes[bridge]),
+            // An attached box (an ASIO side, a rig service) stands with
+            // the box it is attached to.
+            Some(host) => col(&g.nodes[host]),
             _ => col(n),
         })
         .collect();
@@ -1327,7 +1358,7 @@ pub fn layout(g: &Graph) -> Placed {
     // A column's order: its devices (an ASIO side follows its bridge).
     let mut order: Vec<Vec<usize>> = vec![Vec::new(); xs.len()];
     for (i, n) in g.nodes.iter().enumerate() {
-        if n.kind != NodeKind::Asio {
+        if n.of.is_none() {
             order[cols[i]].push(i);
         }
     }
@@ -1342,7 +1373,15 @@ pub fn layout(g: &Graph) -> Placed {
     for col in &mut order {
         col.sort_by_key(|&i| (rank(i), lower(i)));
     }
-    let asio_of = |i: usize| g.nodes.iter().position(|n| n.of == Some(i));
+    // The boxes attached to a box, in the graph's order: its ASIO side (with
+    // room for the bridge's two lines), then its rig services (#197).
+    let attached = |i: usize| -> Vec<usize> {
+        let mut a: Vec<usize> = (0..g.nodes.len())
+            .filter(|&k| g.nodes[k].of == Some(i))
+            .collect();
+        a.sort_by_key(|&k| g.nodes[k].kind != NodeKind::Asio);
+        a
+    };
     let place = |order: &[Vec<usize>]| -> (Vec<Rect>, f64) {
         let mut rects = vec![
             Rect {
@@ -1364,8 +1403,10 @@ pub fn layout(g: &Graph) -> Placed {
                     h: BOX_H,
                 };
                 y += BOX_H + GAP;
-                if let Some(a) = asio_of(i) {
-                    y += ASIO_GAP - GAP;
+                for a in attached(i) {
+                    if g.nodes[a].kind == NodeKind::Asio {
+                        y += ASIO_GAP - GAP;
+                    }
                     rects[a] = Rect {
                         x: xs[c],
                         y,
@@ -1754,6 +1795,22 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             NodeKind::Missing => " missing",
             NodeKind::Asio => " asio",
             NodeKind::Video => " video",
+            NodeKind::Service => " service",
+        };
+        // A rig service's box (#197) is coloured by its own health and
+        // carries its id; its name line is the app it says it is.
+        let health = n
+            .health
+            .map_or_else(String::new, |h| format!(" {}", h.class()));
+        let service = if n.kind == NodeKind::Service {
+            format!(r#" data-service="{}""#, esc(&n.name))
+        } else {
+            String::new()
+        };
+        let (name_line, sub_line) = if n.kind == NodeKind::Service {
+            (&n.lines[0], &n.name)
+        } else {
+            (&n.name, &n.lines[0])
         };
         let badge = n.badge.as_ref().map_or(String::new(), |(text, good)| {
             format!(
@@ -1805,7 +1862,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             24
         };
         s.push_str(&format!(
-            r#"<g class="node{kind}{}{}{}" data-testid="map-node" data-node="{}" data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}</g>"#,
+            r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service} data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}</g>"#,
             if device == Some(i) {
                 " sel"
             } else if ends.contains(&i) {
@@ -1827,10 +1884,10 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             r.h,
             r.x + 12.0,
             r.y + 22.0,
-            esc(&short(&n.name, room)),
+            esc(&short(name_line, room)),
             r.x + 12.0,
             r.y + 39.0,
-            esc(&short(&n.lines[0], 32)),
+            esc(&short(sub_line, 32)),
             third,
         ));
     }

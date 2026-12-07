@@ -1,0 +1,432 @@
+//! A rig service's panel on the Map (#197): its health, problems and status
+//! fields, and its settings form drawn from its schema (`svcform.rs`). A
+//! save is explicit: a dialog lists the changed fields, then the server
+//! sends it with the ETag it was read with, reads it back and logs it. A
+//! refusal (412 stale, 400 a field) shows in the service's own words.
+//!
+//! The form's state lives in [`SvcCtl`] (a context), not in the component:
+//! the Map's detail is drawn again whenever its choice changes.
+
+use std::collections::BTreeMap;
+
+use dcontroller_api::service::{self as svc, Changed, ServiceForm, ServiceSave, ServiceSaved};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::Value;
+
+use crate::mappage::MapCtl;
+use crate::pages;
+use crate::svcform::{self, Field, Kind};
+
+/// The settings form of the service shown, and its save.
+#[derive(Clone, Copy)]
+pub struct SvcCtl {
+    /// The service whose form was read, and what it answered.
+    pub form: RwSignal<Option<(String, Result<ServiceForm, String>)>>,
+    /// The config as edited.
+    pub draft: RwSignal<Value>,
+    /// Inputs that do not read as their field's value: the field's key and
+    /// why.
+    pub bad: RwSignal<BTreeMap<String, String>>,
+    /// The changes the confirm dialog asks about.
+    pub ask: RwSignal<Option<Vec<Changed>>>,
+    pub busy: RwSignal<bool>,
+    /// The last save's or check's words, and whether they are good news.
+    pub note: RwSignal<Option<(bool, String)>>,
+}
+
+impl SvcCtl {
+    pub fn new() -> Self {
+        SvcCtl {
+            form: RwSignal::new(None),
+            draft: RwSignal::new(Value::Null),
+            bad: RwSignal::new(BTreeMap::new()),
+            ask: RwSignal::new(None),
+            busy: RwSignal::new(false),
+            note: RwSignal::new(None),
+        }
+    }
+}
+
+fn url(id: &str) -> String {
+    format!(
+        "/api/services/{}/config",
+        String::from(js_sys::encode_uri_component(id))
+    )
+}
+
+/// Reads the service's config, schema and picker lists; the draft starts
+/// from the config read.
+pub fn load(c: SvcCtl, id: String) {
+    c.form.set(Some((id.clone(), Err("reading".to_owned()))));
+    spawn_local(async move {
+        let r = pages::get_json::<ServiceForm>(&url(&id)).await;
+        if c.form
+            .with_untracked(|f| f.as_ref().map(|f| f.0 != id).unwrap_or(true))
+        {
+            return;
+        }
+        c.draft
+            .set(r.as_ref().ok().map_or(Value::Null, |f| f.config.clone()));
+        c.bad.set(BTreeMap::new());
+        c.form.set(Some((id, r)));
+    });
+}
+
+async fn send(id: &str, body: &ServiceSave) -> Result<ServiceSaved, String> {
+    let res = gloo_net::http::Request::put(&url(id))
+        .json(body)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !res.ok() {
+        return Err(format!("server answered {}", res.status()));
+    }
+    res.json().await.map_err(|e| e.to_string())
+}
+
+/// A change's name: its field's label when the schema names it.
+fn label_of(fields: &[Field], c: &Changed) -> String {
+    fields
+        .iter()
+        .find(|f| f.key() == c.path)
+        .map_or_else(|| c.path.clone(), |f| f.label.clone())
+}
+
+/// One field's input, bound to the draft.
+fn input(c: SvcCtl, f: Field, sources: Value) -> impl IntoView {
+    let key = f.key();
+    let path = f.path.clone();
+    let now = move || c.draft.with(|d| svcform::shown(svc::get(d, &path)));
+    let field = StoredValue::new(f.clone());
+    let set = move |text: String| {
+        let f = field.get_value();
+        match svcform::parse(&f, &text) {
+            Ok(v) => {
+                c.draft.update(|d| {
+                    svc::set(d, &f.path, v);
+                });
+                c.bad.update(|b| {
+                    b.remove(&f.key());
+                });
+            }
+            Err(e) => c.bad.update(|b| {
+                b.insert(f.key(), e);
+            }),
+        }
+    };
+    let k = key.clone();
+    let body = match &f.kind {
+        Kind::Bool => view! {
+            <input type="checkbox" data-testid="svc-input" data-path=key.clone()
+                prop:checked=move || now() == "true"
+                on:change=move |ev| set(event_target_checked(&ev).to_string())/>
+        }
+        .into_any(),
+        Kind::Choice(_) | Kind::Picker(_) => {
+            let listed = match &f.kind {
+                Kind::Picker(src) => svcform::options(&sources, src),
+                Kind::Choice(o) => o.iter().map(|v| svcform::shown(Some(v))).collect(),
+                _ => Vec::new(),
+            };
+            let opts = move || {
+                let cur = now();
+                svcform::choices(&field.get_value(), listed.clone(), &cur)
+                    .into_iter()
+                    .map(|o| {
+                        let on = o == cur;
+                        let text = if o.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            o.clone()
+                        };
+                        view! { <option value=o selected=on>{text}</option> }
+                    })
+                    .collect_view()
+            };
+            view! {
+                <select data-testid="svc-input" data-path=key.clone()
+                    on:change=move |ev| set(event_target_value(&ev))>{opts}</select>
+            }
+            .into_any()
+        }
+        Kind::Number { integer } => {
+            let step = if *integer { "1" } else { "any" };
+            view! {
+                <input type="number" step=step data-testid="svc-input" data-path=key.clone()
+                    min=f.min.map(|x| x.to_string()) max=f.max.map(|x| x.to_string())
+                    prop:value=now on:change=move |ev| set(event_target_value(&ev))/>
+            }
+            .into_any()
+        }
+        Kind::Text | Kind::Json => view! {
+            <input type="text" data-testid="svc-input" data-path=key.clone()
+                prop:value=now on:change=move |ev| set(event_target_value(&ev))/>
+        }
+        .into_any(),
+    };
+    let unit = f
+        .unit
+        .clone()
+        .map(|u| format!(" ({u})"))
+        .unwrap_or_default();
+    let hint = if f.hint.is_empty() {
+        f.key()
+    } else {
+        f.hint.clone()
+    };
+    view! {
+        <label class="svc-field" title=hint>
+            <span>{f.label.clone()}{unit}</span>
+            {body}
+            {move || c.bad.with(|b| b.get(&k).cloned()).map(|e| view! {
+                <span class="err small" data-testid="svc-field-error">{e}</span>
+            })}
+        </label>
+    }
+}
+
+/// The status part: health, problems, the service's own fields.
+#[component]
+fn Status(id: String) -> impl IntoView {
+    let m = expect_context::<MapCtl>();
+    let id = StoredValue::new(id);
+    let now = move || {
+        m.services.with(|s| match s {
+            Some(Ok(all)) => all
+                .iter()
+                .find(|x| x.id.eq_ignore_ascii_case(&id.get_value()))
+                .cloned(),
+            _ => None,
+        })
+    };
+    move || {
+        let Some(s) = now() else {
+            return view! { <p class="status" data-testid="svc-gone">"not configured on this box"</p> }
+                .into_any();
+        };
+        let (state, why) = s.state();
+        let chip = match state {
+            "unknown" => "chip none".to_owned(),
+            st => format!("chip {st}"),
+        };
+        let head = [s.app.clone(), s.version.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let run = s.run_id.clone().map(|r| {
+            view! { <span class="muted small" title="run id">{r}</span> }
+        });
+        let problems = (!s.problems.is_empty()).then(|| {
+            view! {
+                <ul class="svc-problems" data-testid="svc-problems">
+                    {s.problems.iter().map(|p| view! { <li>{p.clone()}</li> }).collect_view()}
+                </ul>
+            }
+        });
+        // With no problem listed, a state that is not ok says why.
+        let why = (s.problems.is_empty() && state != "ok")
+            .then(|| view! { <p class="status" data-testid="svc-why">{why}</p> });
+        let rows = s.own_fields();
+        let table = (!rows.is_empty()).then(|| {
+            view! {
+                <div class="table-wrap">
+                <table class="grid svc-status" data-testid="svc-status">
+                    <tbody>{rows.into_iter().map(|(k, v)| view! {
+                        <tr><th>{k}</th><td>{v}</td></tr>
+                    }).collect_view()}</tbody>
+                </table>
+                </div>
+            }
+        });
+        view! {
+            <p class="svc-head">
+                <span class=chip data-testid="svc-health" data-state=state>{state}</span>
+                <b data-testid="svc-app">{head}</b>
+                {run}
+            </p>
+            {problems}
+            {why}
+            {table}
+        }
+        .into_any()
+    }
+}
+
+/// The confirm dialog: every changed field, before and after.
+#[component]
+fn Confirm(id: String, fields: Vec<Field>) -> impl IntoView {
+    let c = expect_context::<SvcCtl>();
+    let id = StoredValue::new(id);
+    let fields = StoredValue::new(fields);
+    let save = move |_| {
+        let id = id.get_value();
+        let etag = c.form.with_untracked(|f| {
+            f.as_ref()
+                .and_then(|(_, r)| r.as_ref().ok())
+                .and_then(|f| f.etag.clone())
+                .unwrap_or_default()
+        });
+        let body = ServiceSave {
+            config: c.draft.get_untracked(),
+            etag,
+        };
+        c.busy.set(true);
+        spawn_local(async move {
+            match send(&id, &body).await {
+                Ok(r) if r.ok => {
+                    // The form shows what was read back.
+                    c.draft.set(r.config.clone());
+                    c.form.update(|f| {
+                        if let Some((_, Ok(form))) = f {
+                            form.config = r.config.clone();
+                            form.etag = r.etag.clone();
+                        }
+                    });
+                    c.note.set(Some((true, r.message)));
+                }
+                // A refusal keeps the draft and the ETag it was read with:
+                // "Read again" takes what the service holds now.
+                Ok(r) => c.note.set(Some((false, r.message))),
+                Err(e) => c.note.set(Some((false, format!("not saved: {e}")))),
+            }
+            c.ask.set(None);
+            c.busy.set(false);
+        });
+    };
+    move || {
+        c.ask.get().map(|list| {
+            let busy = c.busy.get();
+            let rows = fields.with_value(|f| {
+                list.iter()
+                    .map(|ch| {
+                        let name = label_of(f, ch);
+                        view! {
+                            <li data-testid="svc-change">
+                                {format!("{name}: {} → {}", ch.before, ch.after)}
+                            </li>
+                        }
+                    })
+                    .collect_view()
+            });
+            view! {
+                <div class="modal-back">
+                    <div class="modal" role="dialog" data-testid="svc-confirm">
+                        <p>{format!("Save to {}:", id.get_value())}</p>
+                        <ul class="svc-changes">{rows}</ul>
+                        <div class="buttons">
+                            <button data-testid="svc-confirm-cancel" disabled=busy
+                                on:click=move |_| c.ask.set(None)>"Cancel"</button>
+                            <button class="primary" data-testid="svc-confirm-save" disabled=busy
+                                on:click=save>{if busy { "Saving…" } else { "Save" }}</button>
+                        </div>
+                    </div>
+                </div>
+            }
+        })
+    }
+}
+
+/// The settings part: the form, Save and Read again.
+#[component]
+fn Settings(id: String) -> impl IntoView {
+    let c = expect_context::<SvcCtl>();
+    let id = StoredValue::new(id);
+    // Read on open, and again only for another service.
+    if c.form
+        .with_untracked(|f| f.as_ref().is_none_or(|(x, _)| *x != id.get_value()))
+    {
+        c.note.set(None);
+        c.ask.set(None);
+        load(c, id.get_value());
+    }
+    let reload = move |_| {
+        c.note.set(None);
+        load(c, id.get_value());
+    };
+    let save = move |_| {
+        let bad = c
+            .bad
+            .with_untracked(|b| b.values().cloned().collect::<Vec<_>>());
+        if !bad.is_empty() {
+            c.note.set(Some((false, bad.join("; "))));
+            return;
+        }
+        let before = c.form.with_untracked(|f| {
+            f.as_ref()
+                .and_then(|(_, r)| r.as_ref().ok())
+                .map(|f| f.config.clone())
+        });
+        let Some(before) = before else { return };
+        let list = c.draft.with_untracked(|d| svc::diff(&before, d));
+        if list.is_empty() {
+            c.note.set(Some((true, "nothing changed".to_owned())));
+        } else {
+            c.note.set(None);
+            c.ask.set(Some(list));
+        }
+    };
+    let body = move || {
+        c.form.with(|f| match f {
+            None => ().into_any(),
+            Some((_, Err(e))) if e == "reading" => {
+                view! { <p class="status" data-testid="svc-reading">"Reading the settings…"</p> }.into_any()
+            }
+            Some((_, Err(e))) => view! {
+                <p class="status error" data-testid="svc-form-error">{format!("not read: {e}")}</p>
+            }
+            .into_any(),
+            Some((_, Ok(form))) if !form.ok => view! {
+                <p class="status error" data-testid="svc-form-error">{form.message.clone()}</p>
+            }
+            .into_any(),
+            Some((_, Ok(form))) => {
+                let fields = svcform::fields(&form.schema);
+                let errors = (!form.sources_errors.is_empty()).then(|| {
+                    view! {
+                        <p class="status warn small" data-testid="svc-sources-errors"
+                            title="What the service could not list">{form.sources_errors.join("; ")}</p>
+                    }
+                });
+                let inputs = fields
+                    .iter()
+                    .cloned()
+                    .map(|f| input(c, f, form.sources.clone()))
+                    .collect_view();
+                view! {
+                    {errors}
+                    <div class="svc-form" data-testid="svc-form">{inputs}</div>
+                    <Confirm id=id.get_value() fields=fields/>
+                }
+                .into_any()
+            }
+        })
+    };
+    view! {
+        <h3 class="sub">"Settings"</h3>
+        {body}
+        <p class="actions">
+            <button class="primary" data-testid="svc-save" on:click=save
+                title="Lists the changed fields to confirm, then sends them">"Save"</button>
+            <button data-testid="svc-reload" on:click=reload
+                title="Drops the edits and reads what the service holds now">"Read again"</button>
+        </p>
+        {move || c.note.get().map(|(good, text)| view! {
+            <p class=if good { "status ok" } else { "status error" } data-testid="svc-note">{text}</p>
+        })}
+    }
+}
+
+/// A rig service's whole panel.
+#[component]
+pub fn ServicePanel(id: String) -> impl IntoView {
+    let (status, settings) = (id.clone(), id.clone());
+    view! {
+        <div class="svc-panel" data-testid="svc-panel" data-service=id>
+            <Status id=status/>
+            <Settings id=settings/>
+        </div>
+    }
+}

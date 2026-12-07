@@ -155,7 +155,7 @@ fn target(d: &Drag, x: f64, y: f64) -> Option<Target> {
                     continue;
                 }
                 let place = area.get_attribute("data-place").unwrap_or_default();
-                let mut boxes: Vec<Stack> = all(&d.wrap, "svg.map g.node:not(.asio)")
+                let mut boxes: Vec<Stack> = all(&d.wrap, "svg.map g.node:not(.asio):not(.service)")
                     .into_iter()
                     .filter(|n| n.get_attribute("data-place").unwrap_or_default() == place)
                     .filter(|n| n.get_attribute("data-node").as_deref() != Some(name.as_str()))
@@ -342,7 +342,7 @@ pub fn install(wrap: Element, on_drop: impl Fn(Dropped) + 'static) {
             }
             let what = if let Ok(Some(title)) = t.closest("svg.map text.col-title[data-place]") {
                 What::Place(title.get_attribute("data-place").unwrap_or_default())
-            } else if let Ok(Some(node)) = t.closest("svg.map g.node:not(.asio)") {
+            } else if let Ok(Some(node)) = t.closest("svg.map g.node:not(.asio):not(.service)") {
                 What::Device(node.get_attribute("data-node").unwrap_or_default())
             } else {
                 return;
