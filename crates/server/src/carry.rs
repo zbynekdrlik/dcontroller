@@ -1,0 +1,466 @@
+//! A device rename that carries along everything naming the device (#164,
+//! owner 7.12.2026): a receiver subscribes by `<TX label>@<device>`, so a
+//! bare rename leaves every receiver of it unresolved, and the Map place,
+//! the scenes and the history kept under the old name stay behind.
+//!
+//! `POST /api/rename/device/plan` reads every listed receiver live and
+//! lists what would change: the receiver channels subscribed to the device,
+//! the receivers not on the network that name it, the scenes, the place
+//! and the history. The page shows it; on the operator's confirm, `POST
+//! /api/rename/device` plans again live, refuses when that differs from
+//! the confirmed plan, and runs it ([`run::run`]): rename, re-subscribe
+//! each channel to the same TX label at the new name, read back until the
+//! connected ones are connected again, move the stored names. A failed
+//! step stops it and puts back the old name and subscriptions. Every Dante
+//! write goes through the change log's one path (read back, logged with
+//! the user); the run itself is logged too, and its restore.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU16};
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use dcontroller_api as api;
+use dstack::arc::client::{REPLY_TIMEOUT, Udp};
+use dstack::arc::control;
+use dstack::ctl::Requests;
+use dstack::device::valid_device_name;
+use dstack::discover::Device;
+use tracing::{info, warn};
+
+use crate::change::Changes;
+use crate::dante::{self, Shared};
+use crate::history::{Store, unix_now};
+
+pub mod run;
+pub mod store;
+#[cfg(test)]
+mod tests;
+
+/// How many times a run reads the receivers back after re-subscribing
+/// them, and how long it waits between reads: Dante hardware resolves a
+/// renamed source in seconds, dstack's own device took up to ~8 s for a
+/// new flow (E2E, #168). Reads stop as soon as every row is there.
+pub const SETTLE_READS: usize = 20;
+pub const SETTLE_EVERY: Duration = Duration::from_secs(1);
+
+/// The plan of renaming `req.device` to `req.name`, from `devices` (every
+/// listed receiver read just now, and the remembered ones in `absent`),
+/// the saved scenes, the places and the history kept under the old name.
+/// Refused when the name is not one Dante takes or is taken, or a listed
+/// device did not answer its read.
+pub fn plan(
+    devices: &api::Devices,
+    scenes: &[api::Scene],
+    places: &api::Places,
+    history: api::HistoryKeys,
+    req: &api::DeviceRename,
+) -> Result<api::RenamePlan, String> {
+    let (old, new) = (req.device.trim(), req.name.trim());
+    let Some(dev) = devices
+        .devices
+        .iter()
+        .find(|d| d.name.eq_ignore_ascii_case(old))
+    else {
+        return Err(format!(
+            "{old} is not listed (discovery off or device gone)"
+        ));
+    };
+    if !valid_device_name(new) {
+        return Err(format!(
+            "not a Dante device name: {new:?} (1 to 31 of A-Z a-z 0-9 and -, no - at either end)"
+        ));
+    }
+    if new == dev.name {
+        return Err(format!("{new} is its name already"));
+    }
+    let unread: Vec<&str> = devices
+        .devices
+        .iter()
+        .filter(|d| d.channels.is_none())
+        .map(|d| d.name.as_str())
+        .collect();
+    if !unread.is_empty() {
+        return Err(format!(
+            "not read just now: {}; nothing changed, ask again",
+            unread.join(", ")
+        ));
+    }
+    let taken = |n: &str| n.eq_ignore_ascii_case(new) && !n.eq_ignore_ascii_case(old);
+    if devices.devices.iter().any(|d| taken(&d.name)) {
+        return Err(format!(
+            "{new} is the name of another device on the network"
+        ));
+    }
+    if devices.absent.iter().any(|a| taken(&a.device.name)) {
+        return Err(format!(
+            "{new} is the name of a device remembered as switched off: forget it on the Map first"
+        ));
+    }
+    let names_old = |r: &api::RxChannel| {
+        r.source
+            .as_ref()
+            .filter(|s| s.device.eq_ignore_ascii_case(old))
+            .map(|s| s.channel.clone())
+    };
+    let subscriptions = devices
+        .devices
+        .iter()
+        .flat_map(|d| {
+            d.channels.iter().flat_map(|c| &c.rx).filter_map(|r| {
+                names_old(r).map(|channel| api::Carried {
+                    rx_device: d.name.clone(),
+                    rx_channel: r.channel,
+                    rx_label: r.label.clone(),
+                    channel,
+                    state: r.state.clone(),
+                })
+            })
+        })
+        .collect();
+    let not_carried = devices
+        .absent
+        .iter()
+        .flat_map(|a| {
+            a.device
+                .channels
+                .iter()
+                .flat_map(|c| &c.rx)
+                .filter(|r| names_old(r).is_some())
+                .map(|r| api::chan::on(&a.device.name, r.channel, &r.label))
+        })
+        .collect();
+    let scenes = scenes
+        .iter()
+        .map(|s| api::SceneRefs {
+            name: s.name.clone(),
+            refs: store::scene_refs(s, old),
+        })
+        .filter(|s| s.refs > 0)
+        .collect();
+    let place = places
+        .places
+        .iter()
+        .find(|p| p.device.eq_ignore_ascii_case(old))
+        .map(|p| p.place.clone());
+    Ok(api::RenamePlan {
+        device: dev.name.clone(),
+        name: new.to_owned(),
+        subscriptions,
+        not_carried,
+        scenes,
+        place,
+        history,
+    })
+}
+
+/// Why the live plan is not the one the operator confirmed (`None`: the
+/// same rename, rows, scenes and place; states and history counts move).
+pub fn changed_since(confirmed: &api::RenamePlan, live: &api::RenamePlan) -> Option<String> {
+    if !confirmed.device.eq_ignore_ascii_case(&live.device) || confirmed.name != live.name {
+        return Some("another rename than the plan".into());
+    }
+    let rows = |p: &api::RenamePlan| {
+        let mut v: Vec<(String, u16, String)> = p
+            .subscriptions
+            .iter()
+            .map(|r| {
+                (
+                    r.rx_device.to_ascii_lowercase(),
+                    r.rx_channel,
+                    r.channel.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    if rows(confirmed) != rows(live) {
+        return Some(format!(
+            "the subscriptions to {} changed since the plan ({} now, {} planned)",
+            live.device,
+            live.subscriptions.len(),
+            confirmed.subscriptions.len()
+        ));
+    }
+    let scenes = |p: &api::RenamePlan| {
+        let mut v: Vec<String> = p
+            .scenes
+            .iter()
+            .map(|s| s.name.to_ascii_lowercase())
+            .collect();
+        v.sort();
+        v
+    };
+    if scenes(confirmed) != scenes(live) {
+        return Some("the scenes naming it changed since the plan".into());
+    }
+    if confirmed.place != live.place {
+        return Some("its place on the Map changed since the plan".into());
+    }
+    if confirmed.not_carried != live.not_carried {
+        return Some("the receivers off the network naming it changed since the plan".into());
+    }
+    None
+}
+
+/// The live Dante side of a run: every write through the change log
+/// ([`Changes::apply_to`], [`Changes::rename_to`]: read back, logged with
+/// the user), each device at its ARC as listed when the run began, the
+/// renamed one under either name.
+struct Live<'a> {
+    dante: &'a Shared,
+    changes: &'a Changes,
+    user: &'a str,
+    targets: BTreeMap<String, (Ipv4Addr, Device)>,
+    old: String,
+    new: String,
+}
+
+impl Live<'_> {
+    fn target(&self, name: &str) -> Option<(Ipv4Addr, Device)> {
+        let key = if name.eq_ignore_ascii_case(&self.new) {
+            &self.old
+        } else {
+            name
+        };
+        self.targets.get(&key.to_ascii_lowercase()).cloned()
+    }
+}
+
+impl run::Dante for Live<'_> {
+    fn read_rx(&mut self, device: &str) -> Result<Vec<api::RxChannel>, String> {
+        let (ip, d) = self
+            .target(device)
+            .ok_or_else(|| format!("{device} was not listed when the run began"))?;
+        let seq = AtomicU16::new(1);
+        let requests = Requests::default();
+        let stop = AtomicBool::new(false);
+        let mut udp = Udp::open(ip, d.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
+            .map_err(|e| format!("socket: {e}"))?;
+        let rx = control::rx_channels(&mut udp).map_err(|e| format!("read: {e}"))?;
+        Ok(dante::rx_view(&rx))
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+        let req = api::Rename {
+            device: from.to_owned(),
+            target: api::RenameTarget::Device,
+            name: Some(to.to_owned()),
+        };
+        self.changes
+            .rename_to(self.dante, self.user, &req, self.target(from))
+    }
+
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
+        let target = self.target(&change.rx_device);
+        self.changes.apply_to(self.dante, self.user, change, target)
+    }
+
+    fn wait(&mut self) {
+        std::thread::sleep(SETTLE_EVERY);
+    }
+}
+
+/// The run's log line: what was asked, how it ended, the restore apart.
+fn log(changes: &Changes, user: &str, plan: &api::RenamePlan, r: &api::RenameResult) {
+    let first_failed = r
+        .steps
+        .iter()
+        .find(|s| !s.ok)
+        .map(|s| format!("{}: {}", s.what, s.message));
+    let message = match (&first_failed, r.ok) {
+        (_, true) => format!(
+            "renamed; {} subscription(s) at {} read back{}",
+            plan.subscriptions.len(),
+            plan.name,
+            r.steps
+                .iter()
+                .find(|s| s.what == "store")
+                .map(|s| format!("; {}", s.message))
+                .unwrap_or_default()
+        ),
+        (Some(f), false) => format!("stopped at {f}"),
+        (None, false) => "stopped".into(),
+    };
+    let entry =
+        |what: &str, before: &str, asked: &str, ok: bool, message: String| api::ChangeEntry {
+            at: u64::try_from(unix_now()).unwrap_or(0),
+            user: user.to_owned(),
+            kind: "rename".to_owned(),
+            what: what.to_owned(),
+            rx_device: plan.device.clone(),
+            name_before: Some(before.to_owned()),
+            name_asked: Some(asked.to_owned()),
+            name_after: Some(r.name.clone()),
+            ok,
+            message,
+            ..api::ChangeEntry::default()
+        };
+    changes.log_made(&entry("carry", &plan.device, &plan.name, r.ok, message));
+    if r.restored {
+        let steps: Vec<&api::RenameStep> = r
+            .steps
+            .iter()
+            .filter(|s| s.what.starts_with("restore"))
+            .collect();
+        let ok = steps.iter().all(|s| s.ok);
+        let message = steps
+            .iter()
+            .map(|s| format!("{}: {}", s.what, s.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        changes.log_made(&entry("restore", &plan.name, &plan.device, ok, message));
+    }
+}
+
+/// Carried renames, one at a time.
+#[derive(Debug, Default)]
+pub struct Carry {
+    lock: Mutex<()>,
+}
+
+impl Carry {
+    /// Plans a rename from the live state: every listed device that has RX
+    /// channels (or was not read yet) is read now.
+    pub fn plan(
+        &self,
+        store: &Store,
+        dante: &Shared,
+        req: &api::DeviceRename,
+    ) -> Result<api::RenamePlan, String> {
+        let names: Vec<String> = dante::snapshot(dante)
+            .devices
+            .iter()
+            .filter(|d| d.channels.as_ref().is_none_or(|c| !c.rx.is_empty()))
+            .map(|d| d.name.clone())
+            .collect();
+        let (mut devices, unread) = crate::scenes::live(dante, &names);
+        devices.absent = crate::known::absent(store, &devices.devices, unix_now());
+        let scenes = store
+            .scenes()
+            .map_err(|e| format!("scenes not read: {e}"))?;
+        let places = store
+            .places()
+            .map_err(|e| format!("places not read: {e}"))?;
+        let history = store
+            .history_keys(req.device.trim())
+            .map_err(|e| format!("history not read: {e}"))?;
+        let p = plan(&devices, &scenes, &places, history, req);
+        match &p {
+            Ok(p) => info!(device = %p.device, name = %p.name, rows = p.subscriptions.len(),
+                not_carried = p.not_carried.len(), scenes = p.scenes.len(), place = ?p.place,
+                history = ?p.history, "carry: planned"),
+            Err(m) => warn!(device = %req.device, name = %req.name, unread = ?unread, message = %m,
+                "carry: plan refused"),
+        }
+        p
+    }
+
+    /// Runs the plan the operator confirmed, after planning again live: a
+    /// plan that moved since is refused (`Err`, nothing changed).
+    pub fn run(
+        &self,
+        store: &Store,
+        changes: &Changes,
+        dante: &Shared,
+        user: &str,
+        confirmed: &api::RenamePlan,
+    ) -> Result<api::RenameResult, String> {
+        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        info!(%user, device = %confirmed.device, name = %confirmed.name,
+            rows = confirmed.subscriptions.len(), "carry: asked");
+        let ask = api::DeviceRename {
+            device: confirmed.device.clone(),
+            name: confirmed.name.clone(),
+        };
+        let live = self.plan(store, dante, &ask)?;
+        if let Some(why) = changed_since(confirmed, &live) {
+            warn!(%user, device = %live.device, %why, "carry: refused, the plan moved");
+            return Err(format!("{why}: look at it again; nothing changed"));
+        }
+        let listed: Vec<String> = dante::snapshot(dante)
+            .devices
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        let targets = {
+            let st = dante.read().unwrap_or_else(|e| e.into_inner());
+            listed
+                .iter()
+                .filter_map(|n| st.target(n).map(|t| (n.to_ascii_lowercase(), t)))
+                .collect()
+        };
+        let mut d = Live {
+            dante,
+            changes,
+            user,
+            targets,
+            old: live.device.clone(),
+            new: live.name.clone(),
+        };
+        let result = run::run(&mut d, &live, SETTLE_READS, || {
+            store.carry_name(&live.device, &live.name).map(|m| m.text())
+        });
+        let mut due: Vec<String> = live
+            .subscriptions
+            .iter()
+            .map(|r| r.rx_device.clone())
+            .collect();
+        due.push(live.device.clone());
+        due.push(live.name.clone());
+        dante::mark_all_due(dante, &due);
+        info!(%user, device = %live.device, name = %live.name, ok = result.ok,
+            restored = result.restored, now = %result.name, "carry: done");
+        log(changes, user, &live, &result);
+        Ok(result)
+    }
+}
+
+fn reply<T>(r: Result<T, String>) -> api::RenameReply<T> {
+    match r {
+        Ok(v) => api::RenameReply {
+            ok: true,
+            message: String::new(),
+            value: Some(v),
+        },
+        Err(message) => api::RenameReply {
+            ok: false,
+            message,
+            value: None,
+        },
+    }
+}
+
+/// `POST /api/rename/device/plan`: what the rename would change, read live.
+pub async fn plan_route(
+    State(s): State<crate::Shared>,
+    axum::Json(req): axum::Json<api::DeviceRename>,
+) -> Result<axum::Json<api::RenameReply<api::RenamePlan>>, StatusCode> {
+    tokio::task::spawn_blocking(move || s.carry.plan(&s.history, &s.dante, &req))
+        .await
+        .map(|r| axum::Json(reply(r)))
+        .map_err(|e| {
+            tracing::error!(error = %e, "carry plan: task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
+/// `POST /api/rename/device`: runs the plan the operator confirmed.
+pub async fn run_route(
+    State(s): State<crate::Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<api::RenamePlan>,
+) -> Result<axum::Json<api::RenameReply<api::RenameResult>>, StatusCode> {
+    let who = crate::user(&headers);
+    tokio::task::spawn_blocking(move || s.carry.run(&s.history, &s.changes, &s.dante, &who, &req))
+        .await
+        .map(|r| axum::Json(reply(r)))
+        .map_err(|e| {
+            tracing::error!(error = %e, "carry run: task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}

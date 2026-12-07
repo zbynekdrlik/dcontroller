@@ -1,0 +1,906 @@
+//! Unit tests of a carried rename (#164): the plan, the run and its
+//! restore over a stand-in Dante network, and the stored names' move.
+
+use std::collections::BTreeMap;
+
+use rusqlite::params;
+
+use super::run::{Dante, run};
+use super::store::{rename_in_scene, renamed_sources, renamed_target, scene_refs};
+use super::*;
+
+fn src(c: &str, d: &str) -> Option<api::Source> {
+    Some(api::Source {
+        channel: c.into(),
+        device: d.into(),
+    })
+}
+
+fn rx(ch: u16, label: &str, s: Option<api::Source>, state: Option<&str>) -> api::RxChannel {
+    api::RxChannel {
+        channel: ch,
+        label: label.into(),
+        status: state.map(|s| format!("status {s}")),
+        state: state.map(Into::into),
+        source: s,
+    }
+}
+
+fn dev(name: &str, rx: Vec<api::RxChannel>) -> api::Device {
+    api::Device {
+        name: name.into(),
+        address: format!("10.0.0.{}:4440", name.len()),
+        channels: Some(api::Channels { tx: vec![], rx }),
+        ..api::Device::default()
+    }
+}
+
+/// The SNV case of 7.12.2026: two mics on `mics`, three receivers.
+fn site() -> api::Devices {
+    api::Devices {
+        enabled: true,
+        devices: vec![
+            dev("mics", vec![]),
+            dev(
+                "band",
+                vec![
+                    rx(6, "PETKA mic", src("PETKA mic", "mics"), Some("connected")),
+                    rx(
+                        7,
+                        "HAND 1 mic",
+                        src("HAND 1 mic", "mics"),
+                        Some("connected"),
+                    ),
+                    rx(8, "Click", src("Click", "player"), Some("connected")),
+                ],
+            ),
+            dev(
+                "foh",
+                vec![rx(
+                    1,
+                    "Hand 1",
+                    src("HAND 1 mic", "MICS"),
+                    Some("connected"),
+                )],
+            ),
+            dev(
+                "iem",
+                vec![rx(
+                    3,
+                    "PETA mic 02",
+                    src("PETKA mic", "mics"),
+                    Some("pending"),
+                )],
+            ),
+        ],
+        absent: vec![api::Absent {
+            device: dev(
+                "stage",
+                vec![rx(2, "Spare", src("PETKA mic", "mics"), None)],
+            ),
+            ..api::Absent::default()
+        }],
+        ..api::Devices::default()
+    }
+}
+
+fn scene(name: &str, rows: Vec<api::SceneRow>) -> api::Scene {
+    api::Scene {
+        name: name.into(),
+        devices: rows.iter().map(|r| r.rx_device.clone()).collect(),
+        rows,
+        ..api::Scene::default()
+    }
+}
+
+fn srow(d: &str, ch: u16, s: Option<api::Source>) -> api::SceneRow {
+    api::SceneRow {
+        rx_device: d.into(),
+        rx_channel: ch,
+        rx_label: format!("{d} {ch}"),
+        source: s,
+    }
+}
+
+fn ask(device: &str, name: &str) -> api::DeviceRename {
+    api::DeviceRename {
+        device: device.into(),
+        name: name.into(),
+    }
+}
+
+fn places() -> api::Places {
+    api::Places {
+        places: vec![api::Place {
+            device: "Mics".into(),
+            place: "STAGE".into(),
+            before: None,
+        }],
+        names: vec!["STAGE".into()],
+    }
+}
+
+#[test]
+fn the_plan_lists_every_receiver_scene_place_and_the_ones_off_the_network() {
+    let scenes = vec![
+        scene(
+            "mixed",
+            vec![
+                srow("foh", 1, src("HAND 1 mic", "mics")),
+                srow("band", 6, src("PETKA mic", "mics")),
+            ],
+        ),
+        scene("other", vec![srow("band", 8, src("Click", "player"))]),
+    ];
+    let history = api::HistoryKeys {
+        flows: 3,
+        ..api::HistoryKeys::default()
+    };
+    let p = plan(
+        &site(),
+        &scenes,
+        &places(),
+        history.clone(),
+        &ask("mics", "wireless-mics"),
+    )
+    .unwrap();
+    assert_eq!(p.device, "mics");
+    assert_eq!(p.name, "wireless-mics");
+    let rows: Vec<(&str, u16, &str, Option<&str>)> = p
+        .subscriptions
+        .iter()
+        .map(|r| {
+            (
+                r.rx_device.as_str(),
+                r.rx_channel,
+                r.channel.as_str(),
+                r.state.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("band", 6, "PETKA mic", Some("connected")),
+            ("band", 7, "HAND 1 mic", Some("connected")),
+            ("foh", 1, "HAND 1 mic", Some("connected")),
+            ("iem", 3, "PETKA mic", Some("pending")),
+        ]
+    );
+    assert_eq!(p.not_carried, vec!["stage 2 · Spare".to_string()]);
+    assert_eq!(
+        p.scenes,
+        vec![api::SceneRefs {
+            name: "mixed".into(),
+            refs: 2
+        }]
+    );
+    assert_eq!(p.place.as_deref(), Some("STAGE"));
+    assert_eq!(p.history, history);
+}
+
+#[test]
+fn a_plan_is_refused_for_a_bad_name_a_taken_one_or_an_unread_device() {
+    let none = |d: &api::Devices, a: api::DeviceRename| {
+        plan(
+            d,
+            &[],
+            &api::Places::default(),
+            api::HistoryKeys::default(),
+            &a,
+        )
+        .unwrap_err()
+    };
+    let s = site();
+    assert!(none(&s, ask("nobody", "x")).contains("nobody is not listed"));
+    assert!(none(&s, ask("mics", "wireless mics")).contains("not a Dante device name"));
+    assert!(none(&s, ask("mics", "-mics")).contains("not a Dante device name"));
+    assert!(none(&s, ask("mics", "mics")).contains("is its name already"));
+    assert!(none(&s, ask("mics", "FOH")).contains("another device on the network"));
+    assert!(none(&s, ask("mics", "Stage")).contains("remembered as switched off"));
+    let mut unread = site();
+    unread.devices[2].channels = None;
+    assert_eq!(
+        none(&unread, ask("mics", "wireless-mics")),
+        "not read just now: foh; nothing changed, ask again"
+    );
+    // A case-only rename is one.
+    let p = plan(
+        &s,
+        &[],
+        &api::Places::default(),
+        api::HistoryKeys::default(),
+        &ask("MICS", "Mics"),
+    )
+    .unwrap();
+    assert_eq!((p.device.as_str(), p.name.as_str()), ("mics", "Mics"));
+}
+
+#[test]
+fn a_confirmed_plan_runs_only_when_the_live_one_is_the_same() {
+    let p = plan(
+        &site(),
+        &[],
+        &places(),
+        api::HistoryKeys::default(),
+        &ask("mics", "wireless-mics"),
+    )
+    .unwrap();
+    let mut live = p.clone();
+    // States and history counts move by themselves.
+    live.subscriptions[3].state = Some("connected".into());
+    live.history.flows = 9;
+    assert_eq!(changed_since(&p, &live), None);
+    let mut moved = p.clone();
+    moved.subscriptions.pop();
+    assert_eq!(
+        changed_since(&p, &moved).unwrap(),
+        "the subscriptions to mics changed since the plan (3 now, 4 planned)"
+    );
+    let mut placed = p.clone();
+    placed.place = None;
+    assert!(changed_since(&p, &placed).unwrap().contains("place"));
+    let mut scened = p.clone();
+    scened.scenes.push(api::SceneRefs {
+        name: "new".into(),
+        refs: 1,
+    });
+    assert!(changed_since(&p, &scened).unwrap().contains("scenes"));
+    let mut other = p.clone();
+    other.name = "mics-2".into();
+    assert!(
+        changed_since(&p, &other)
+            .unwrap()
+            .contains("another rename")
+    );
+}
+
+/// A stand-in Dante network: one renamed device (`tx`, with TX channels
+/// and, when it is a receiver too, its own RX in `rx` under its name) and
+/// receivers. A subscription is connected when its source names `tx`'s
+/// current name and a channel it has, after `settle` reads.
+struct Net {
+    tx: String,
+    tx_channels: Vec<String>,
+    rx: BTreeMap<String, Vec<api::RxChannel>>,
+    /// Reads left before a fresh subscription connects.
+    pending: BTreeMap<(String, u16), usize>,
+    settle: usize,
+    refuse_rename: bool,
+    /// The name a rename reads back instead of the real one.
+    rename_reads: Option<Option<String>>,
+    refuse_subscribe: Vec<(String, u16)>,
+    never_connects: Vec<(String, u16)>,
+    calls: Vec<String>,
+}
+
+impl Net {
+    fn new() -> Self {
+        let mut rx = BTreeMap::new();
+        let s = |c: &str| src(c, "mics");
+        rx.insert(
+            "band".to_string(),
+            vec![
+                rx_(6, "PETKA mic", s("PETKA mic")),
+                rx_(7, "HAND 1 mic", s("HAND 1 mic")),
+            ],
+        );
+        rx.insert("foh".to_string(), vec![rx_(1, "Hand 1", s("HAND 1 mic"))]);
+        // The renamed device hears itself: Dante moves that one by itself.
+        rx.insert("mics".to_string(), vec![rx_(1, "Loop", s("PETKA mic"))]);
+        Net {
+            tx: "mics".into(),
+            tx_channels: vec!["PETKA mic".into(), "HAND 1 mic".into()],
+            rx,
+            pending: BTreeMap::new(),
+            settle: 2,
+            refuse_rename: false,
+            rename_reads: None,
+            refuse_subscribe: Vec::new(),
+            never_connects: Vec::new(),
+            calls: Vec::new(),
+        }
+    }
+
+    fn plan(&self) -> api::RenamePlan {
+        let mut devices: Vec<api::Device> =
+            self.rx.keys().map(|n| dev(n, self.read_now(n))).collect();
+        devices.push(dev("iem", vec![]));
+        let d = api::Devices {
+            devices,
+            ..api::Devices::default()
+        };
+        plan(
+            &d,
+            &[],
+            &api::Places::default(),
+            api::HistoryKeys::default(),
+            &ask("mics", "wireless-mics"),
+        )
+        .unwrap()
+    }
+
+    fn key(&self, device: &str) -> String {
+        // The renamed device's RX is kept under its first name.
+        if device.eq_ignore_ascii_case(&self.tx) {
+            "mics".into()
+        } else {
+            device.to_ascii_lowercase()
+        }
+    }
+
+    fn read_now(&self, device: &str) -> Vec<api::RxChannel> {
+        let k = self.key(device);
+        self.rx[&k]
+            .iter()
+            .map(|c| {
+                let mut c = c.clone();
+                let Some(s) = &c.source else {
+                    return c;
+                };
+                let up = s.device.eq_ignore_ascii_case(&self.tx)
+                    && self.tx_channels.contains(&s.channel)
+                    && !self.never_connects.contains(&(k.clone(), c.channel))
+                    && self
+                        .pending
+                        .get(&(k.clone(), c.channel))
+                        .is_none_or(|n| *n == 0);
+                let (state, status) = if up {
+                    ("connected", "Subscribed (unicast)")
+                } else {
+                    ("pending", "Unresolved")
+                };
+                c.state = Some(state.into());
+                c.status = Some(status.into());
+                c
+            })
+            .collect()
+    }
+
+    fn sources(&self, device: &str) -> Vec<Option<(String, String)>> {
+        self.rx[device]
+            .iter()
+            .map(|c| {
+                c.source
+                    .as_ref()
+                    .map(|s| (s.channel.clone(), s.device.clone()))
+            })
+            .collect()
+    }
+}
+
+fn rx_(ch: u16, label: &str, s: Option<api::Source>) -> api::RxChannel {
+    rx(ch, label, s, None)
+}
+
+impl Dante for Net {
+    fn read_rx(&mut self, device: &str) -> Result<Vec<api::RxChannel>, String> {
+        self.calls.push(format!("read {device}"));
+        let out = self.read_now(device);
+        let k = self.key(device);
+        for ((d, _), n) in &mut self.pending {
+            if *d == k {
+                *n = n.saturating_sub(1);
+            }
+        }
+        Ok(out)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+        self.calls.push(format!("rename {from} -> {to}"));
+        let ok = !self.refuse_rename;
+        if ok {
+            let old = std::mem::replace(&mut self.tx, to.to_owned());
+            // Its own subscriptions move with it, as Dante devices do.
+            for c in self.rx.get_mut("mics").into_iter().flatten() {
+                if let Some(s) = c
+                    .source
+                    .as_mut()
+                    .filter(|s| s.device.eq_ignore_ascii_case(&old))
+                {
+                    to.clone_into(&mut s.device);
+                }
+            }
+        }
+        let back = self
+            .rename_reads
+            .clone()
+            .unwrap_or_else(|| Some(self.tx.clone()));
+        (
+            api::ChangeResult {
+                ok,
+                message: if ok {
+                    format!("done, read back from the device: {to}")
+                } else {
+                    "device refused: no".into()
+                },
+                channel: None,
+            },
+            back,
+        )
+    }
+
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
+        let k = self.key(&change.rx_device);
+        let s = change.source.as_ref().unwrap();
+        self.calls.push(format!(
+            "subscribe {k} {} <- {}@{}",
+            change.rx_channel, s.channel, s.device
+        ));
+        if self
+            .refuse_subscribe
+            .contains(&(k.clone(), change.rx_channel))
+        {
+            return api::ChangeResult {
+                ok: false,
+                message: "device refused: busy".into(),
+                channel: None,
+            };
+        }
+        let ch = self
+            .rx
+            .get_mut(&k)
+            .unwrap()
+            .iter_mut()
+            .find(|c| c.channel == change.rx_channel)
+            .unwrap();
+        ch.source.clone_from(&change.source);
+        self.pending.insert((k, change.rx_channel), self.settle);
+        api::ChangeResult {
+            ok: true,
+            message: "done, read back from the device".into(),
+            channel: None,
+        }
+    }
+
+    fn wait(&mut self) {
+        self.calls.push("wait".into());
+    }
+}
+
+fn stored(
+    calls: &std::cell::Cell<usize>,
+    r: Result<String, String>,
+) -> impl FnOnce() -> Result<String, String> + '_ {
+    move || {
+        calls.set(calls.get() + 1);
+        r
+    }
+}
+
+fn whats(r: &api::RenameResult) -> Vec<(String, bool)> {
+    r.steps.iter().map(|s| (s.what.clone(), s.ok)).collect()
+}
+
+#[test]
+fn a_run_renames_resubscribes_reads_back_and_moves_the_stored_names() {
+    let mut net = Net::new();
+    let p = net.plan();
+    assert_eq!(p.subscriptions.len(), 4);
+    let n = std::cell::Cell::new(0);
+    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    assert!(r.ok, "{r:?}");
+    assert!(!r.restored);
+    assert_eq!(r.name, "wireless-mics");
+    assert_eq!(n.get(), 1);
+    assert_eq!(net.tx, "wireless-mics");
+    for d in ["band", "foh", "mics"] {
+        assert!(
+            net.sources(d)
+                .iter()
+                .all(|s| s.as_ref().is_some_and(|(_, dev)| dev == "wireless-mics")),
+            "{d}: {:?}",
+            net.sources(d)
+        );
+    }
+    // Its own subscription moved by itself: checked, never sent.
+    assert!(!net.calls.iter().any(|c| c.starts_with("subscribe mics")));
+    assert_eq!(
+        net.calls
+            .iter()
+            .filter(|c| c.starts_with("subscribe"))
+            .count(),
+        3
+    );
+    assert!(
+        r.rows
+            .iter()
+            .all(|row| row.ok && row.state.as_deref() == Some("connected"))
+    );
+    assert_eq!(
+        r.rows[0].asked,
+        src("PETKA mic", "wireless-mics"),
+        "{:?}",
+        r.rows[0]
+    );
+    let w = whats(&r);
+    assert_eq!(w.first(), Some(&("rename".to_string(), true)));
+    assert_eq!(
+        w[w.len() - 2..],
+        [("read back".to_string(), true), ("store".to_string(), true)]
+    );
+    // Read back again while a fresh subscription was still pending.
+    assert!(net.calls.contains(&"wait".to_string()));
+}
+
+#[test]
+fn a_refused_subscription_restores_the_name_and_every_row_sent() {
+    let mut net = Net::new();
+    net.refuse_subscribe = vec![("band".into(), 7)];
+    let p = net.plan();
+    let n = std::cell::Cell::new(0);
+    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    assert!(!r.ok);
+    assert!(r.restored);
+    assert_eq!(n.get(), 0, "nothing stored");
+    assert_eq!(r.name, "mics");
+    assert_eq!(net.tx, "mics");
+    for d in ["band", "foh", "mics"] {
+        assert!(
+            net.sources(d)
+                .iter()
+                .all(|s| s.as_ref().is_some_and(|(_, dev)| dev == "mics")),
+            "{d}: {:?}",
+            net.sources(d)
+        );
+    }
+    // band 6 went, band 7 was refused: both are sent back; foh 1 was never sent.
+    let restores: Vec<&String> = net
+        .calls
+        .iter()
+        .skip_while(|c| !c.starts_with("rename wireless-mics -> mics"))
+        .filter(|c| c.starts_with("subscribe"))
+        .collect();
+    assert_eq!(
+        restores,
+        vec![
+            "subscribe band 6 <- PETKA mic@mics",
+            "subscribe band 7 <- HAND 1 mic@mics"
+        ]
+    );
+    assert!(!net.calls.iter().any(|c| c.starts_with("subscribe foh")));
+    let w = whats(&r);
+    assert!(w.contains(&("subscription".to_string(), false)));
+    assert!(w.contains(&("restore name".to_string(), true)));
+    assert_eq!(w.last(), Some(&("restore read back".to_string(), true)));
+    assert!(
+        r.rows
+            .iter()
+            .all(|row| row.ok && row.asked.as_ref().unwrap().device == "mics")
+    );
+}
+
+#[test]
+fn a_connected_input_that_does_not_connect_again_restores_everything() {
+    let mut net = Net::new();
+    let p = net.plan();
+    assert_eq!(p.subscriptions[2].state.as_deref(), Some("connected"));
+    net.never_connects = vec![("foh".into(), 1)];
+    let n = std::cell::Cell::new(0);
+    let r = run(&mut net, &p, 5, stored(&n, Ok("moved".into())));
+    assert!(!r.ok && r.restored);
+    assert_eq!(n.get(), 0);
+    assert_eq!(net.tx, "mics");
+    let failed = r.steps.iter().find(|s| !s.ok).unwrap();
+    assert_eq!(failed.what, "read back");
+    assert!(
+        failed.message.contains("foh 1 · Hand 1 (Unresolved)"),
+        "{}",
+        failed.message
+    );
+    // Read back at most 5 times, then the restore.
+    assert_eq!(
+        net.calls
+            .iter()
+            .take_while(|c| !c.starts_with("rename wireless-mics"))
+            .filter(|c| c.as_str() == "read foh")
+            .count(),
+        1 + 5
+    );
+    assert!(
+        net.sources("foh")[0]
+            .as_ref()
+            .is_some_and(|(_, d)| d == "mics")
+    );
+    // foh never connects (stand-in): the restore says so honestly.
+    assert_eq!(r.steps.last().unwrap().what, "restore read back");
+    assert!(!r.steps.last().unwrap().ok);
+}
+
+#[test]
+fn a_failed_store_restores_the_dante_side() {
+    let mut net = Net::new();
+    let p = net.plan();
+    let r = run(&mut net, &p, 20, || Err("disk full".into()));
+    assert!(!r.ok && r.restored);
+    assert_eq!(net.tx, "mics");
+    assert_eq!(
+        r.steps.iter().find(|s| !s.ok).unwrap().message,
+        "the stored names did not move: disk full"
+    );
+    assert_eq!(
+        net.calls
+            .iter()
+            .skip_while(|c| !c.starts_with("rename wireless-mics -> mics"))
+            .filter(|c| c.starts_with("subscribe"))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn a_refused_rename_that_reads_back_the_old_name_changes_nothing_more() {
+    let mut net = Net::new();
+    net.refuse_rename = true;
+    let p = net.plan();
+    let n = std::cell::Cell::new(0);
+    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    assert!(!r.ok && !r.restored);
+    assert_eq!(n.get(), 0);
+    assert_eq!(net.calls, vec!["rename mics -> wireless-mics"]);
+}
+
+#[test]
+fn a_rename_whose_name_was_not_read_back_is_put_back_anyway() {
+    let mut net = Net::new();
+    net.rename_reads = Some(None);
+    net.refuse_rename = true;
+    let p = net.plan();
+    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    assert!(!r.ok && r.restored);
+    assert_eq!(net.calls[0], "rename mics -> wireless-mics");
+    assert!(
+        net.calls
+            .contains(&"rename wireless-mics -> mics".to_string())
+    );
+    assert!(!net.calls.iter().any(|c| c.starts_with("subscribe")));
+}
+
+#[test]
+fn a_row_changed_since_the_plan_is_not_sent_and_stops_the_run() {
+    let mut net = Net::new();
+    let p = net.plan();
+    // Someone re-patched foh 1 between the plan and the run.
+    net.rx.get_mut("foh").unwrap()[0].source = src("Click", "player");
+    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    assert!(!r.ok && r.restored);
+    let failed = r.steps.iter().find(|s| !s.ok).unwrap();
+    assert!(
+        failed
+            .message
+            .contains("changed since the plan (now Click at player)"),
+        "{}",
+        failed.message
+    );
+    // Its new source is left alone.
+    assert_eq!(
+        net.sources("foh")[0],
+        Some(("Click".into(), "player".into()))
+    );
+}
+
+#[test]
+fn scenes_flows_and_views_name_the_device_case_aside() {
+    let mut s = scene(
+        "mixed",
+        vec![
+            srow("foh", 1, src("HAND 1 mic", "MICS")),
+            srow("mics", 1, src("Loop", "mics")),
+        ],
+    );
+    s.addresses.push(api::SceneAddress {
+        device: "mics".into(),
+        address: "10.0.0.4:4440".into(),
+    });
+    assert_eq!(scene_refs(&s, "mics"), 1 + 1 + 2 + 1);
+    assert_eq!(rename_in_scene(&mut s, "mics", "wireless-mics"), 5);
+    assert_eq!(scene_refs(&s, "mics"), 0);
+    assert_eq!(s.devices, ["foh", "wireless-mics"]);
+    assert_eq!(s.rows[0].source, src("HAND 1 mic", "wireless-mics"));
+
+    let v = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(renamed_sources(&v(&["desk"]), "mics", "x"), None);
+    assert_eq!(
+        renamed_sources(&v(&["desk", "MICS"]), "mics", "wireless-mics"),
+        Some(v(&["desk", "wireless-mics"]))
+    );
+    assert_eq!(
+        renamed_sources(&v(&["mics", "wireless-mics"]), "mics", "wireless-mics"),
+        Some(v(&["wireless-mics"]))
+    );
+
+    assert_eq!(
+        renamed_target("device/mics", "mics", "w"),
+        Some("device/w".into())
+    );
+    assert_eq!(
+        renamed_target("link/MICS/foh", "mics", "w"),
+        Some("link/w/foh".into())
+    );
+    assert_eq!(
+        renamed_target("link/foh/mics", "mics", "w"),
+        Some("link/foh/w".into())
+    );
+    assert_eq!(
+        renamed_target("bridge/mics/to-dante", "mics", "w"),
+        Some("bridge/w/to-dante".into())
+    );
+    assert_eq!(renamed_target("device/mics-2", "mics", "w"), None);
+    assert_eq!(renamed_target("video/mics", "mics", "w"), None);
+    assert_eq!(renamed_target("", "mics", "w"), None);
+}
+
+fn count(st: &Store, sql: &str, p: &str) -> i64 {
+    st.conn().query_row(sql, params![p], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn the_stored_names_move_in_one_go_and_the_latency_history_stays_whole() {
+    use crate::history::{FlowInfo, Sample};
+    let st = Store::memory().unwrap();
+    let t0 = 1_800_000_000;
+    // mics heard as a receiver (its own history) and as foh's source.
+    st.add(
+        "mics",
+        &[Sample {
+            slot: 1,
+            t: t0,
+            peak_us: 500,
+            late: 1,
+        }],
+    )
+    .unwrap();
+    let flow = |s: &str| FlowInfo {
+        latency_us: 1000,
+        rate: 48000,
+        channels: vec!["Hand 1".into()],
+        sources: vec![s.into()],
+    };
+    st.set_flow("foh", 1, &flow("mics"), t0).unwrap();
+    st.set_flow("foh", 2, &flow("player"), t0).unwrap();
+    st.set_place("mics", "STAGE", None).unwrap();
+    st.add_scene(&scene(
+        "mixed",
+        vec![srow("foh", 1, src("HAND 1 mic", "mics"))],
+    ))
+    .unwrap();
+    st.add_scene(&scene(
+        "other",
+        vec![srow("foh", 2, src("Click", "player"))],
+    ))
+    .unwrap();
+    st.remember(t0, &[dev("mics", vec![])]).unwrap();
+    for target in ["device/mics", "link/mics/foh", "device/foh"] {
+        st.record_use(
+            t0,
+            "u",
+            &api::UseEvent {
+                view: "map".into(),
+                target: target.into(),
+            },
+        )
+        .unwrap();
+    }
+    // The recorder already wrote a second under the new name.
+    st.add(
+        "wireless-mics",
+        &[
+            Sample {
+                slot: 1,
+                t: t0,
+                peak_us: 700,
+                late: 2,
+            },
+            Sample {
+                slot: 1,
+                t: t0 + 1,
+                peak_us: 300,
+                late: 0,
+            },
+        ],
+    )
+    .unwrap();
+
+    let keys = st.history_keys("mics").unwrap();
+    assert_eq!(
+        keys,
+        api::HistoryKeys {
+            receiver: true,
+            flows: 1,
+            known: true,
+            uses: 2
+        }
+    );
+    let m = st.carry_name("mics", "wireless-mics").unwrap();
+    assert_eq!(m.place.as_deref(), Some("STAGE"));
+    assert_eq!(m.scenes, ["mixed"]);
+    assert!(m.receiver && m.known);
+    assert_eq!((m.flows, m.uses), (1, 2));
+    assert!(m.text().contains("place STAGE; scenes mixed"));
+
+    let places = st.places().unwrap();
+    assert_eq!(places.places.len(), 1);
+    assert_eq!(places.places[0].device, "wireless-mics");
+    let mixed = st.scene("mixed").unwrap().unwrap();
+    assert_eq!(mixed.rows[0].source, src("HAND 1 mic", "wireless-mics"));
+    assert_eq!(
+        st.scene("other").unwrap().unwrap().rows[0].source,
+        src("Click", "player")
+    );
+    // One device row, under the new name, with both seconds: the first
+    // merged (peak the larger, late added), the second kept.
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM device WHERE name = ?1 COLLATE NOCASE",
+            "mics"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM device WHERE name = ?1",
+            "wireless-mics"
+        ),
+        1
+    );
+    let (peak, late): (i64, i64) = st
+        .conn()
+        .query_row(
+            "SELECT s.peak, s.late FROM second s JOIN device d ON d.id = s.device WHERE d.name = ?1 AND s.t = ?2",
+            params!["wireless-mics", t0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((peak, late), (700, 3));
+    let all = |sql: &str| -> i64 { st.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(all("SELECT COUNT(*) FROM second"), 2);
+    assert_eq!(
+        all("SELECT COUNT(*) FROM second WHERE device NOT IN (SELECT id FROM device)"),
+        0
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM flow WHERE sources = ?1",
+            r#"["wireless-mics"]"#
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM flow WHERE sources = ?1",
+            r#"["player"]"#
+        ),
+        1
+    );
+    assert_eq!(
+        count(&st, "SELECT COUNT(*) FROM known WHERE name = ?1", "mics"),
+        0
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM usage WHERE target LIKE '%' || ?1 || '%'",
+            "wireless-mics"
+        ),
+        2
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM usage WHERE target = ?1",
+            "device/foh"
+        ),
+        1
+    );
+    assert_eq!(
+        st.history_keys("mics").unwrap(),
+        api::HistoryKeys::default()
+    );
+    // Nothing kept under the old name: a second move has nothing to do.
+    let again = st.carry_name("mics", "wireless-mics").unwrap();
+    assert_eq!(again, super::store::Moved::default());
+}

@@ -1,0 +1,103 @@
+//! A device rename that carries along everything that names the device
+//! (#164): the receivers subscribed to it, its place on the Map, the saved
+//! scenes that name it and the history kept under its name.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ApplyRow, SceneReply};
+
+/// The answer of a carried rename's plan and run: a refusal is a `200`
+/// with `ok: false` and the reason, as a scene's (the browser logs nothing).
+pub type RenameReply<T> = SceneReply<T>;
+
+/// `POST /api/rename/device/plan`: what renaming `device` to `name` would
+/// change, read live.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceRename {
+    pub device: String,
+    pub name: String,
+}
+
+/// One receiver channel subscribed to the device: re-subscribed to the same
+/// TX channel at the new name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Carried {
+    pub rx_device: String,
+    /// From 1.
+    pub rx_channel: u16,
+    pub rx_label: String,
+    /// The TX channel's label (it stays).
+    pub channel: String,
+    /// Its state when planned (`connected`, `pending`, ...): a connected
+    /// one must be connected again after the rename.
+    pub state: Option<String>,
+}
+
+/// A saved scene that names the device, and how many times.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneRefs {
+    pub name: String,
+    pub refs: usize,
+}
+
+/// The history kept under the device's name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryKeys {
+    /// Its own latency history as a receiver.
+    pub receiver: bool,
+    /// Flow records of receivers that name it as a source (the Latency
+    /// page's series per source device).
+    pub flows: usize,
+    /// Its last record (its box while it is switched off).
+    pub known: bool,
+    /// Views of it in the record of use (`device/…`, `link/…`, `bridge/…`).
+    pub uses: usize,
+}
+
+/// `POST /api/rename/device/plan`'s answer, and the body of `POST
+/// /api/rename/device`: the plan the operator confirmed. A run whose live
+/// state now gives another plan is refused, nothing changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenamePlan {
+    pub device: String,
+    pub name: String,
+    pub subscriptions: Vec<Carried>,
+    /// Receivers not on the network whose last read names the device, as
+    /// `rx 3 · Label`: they cannot be re-subscribed now.
+    pub not_carried: Vec<String>,
+    pub scenes: Vec<SceneRefs>,
+    /// Its place on the Map.
+    pub place: Option<String>,
+    pub history: HistoryKeys,
+}
+
+/// One step of a run, in the order it ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenameStep {
+    /// `rename`, `subscription`, `read back`, `store`, `restore name`,
+    /// `restore subscription`, `restore read back`.
+    pub what: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+/// `POST /api/rename/device`'s result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenameResult {
+    /// The device's name read back at the end.
+    pub name: String,
+    pub ok: bool,
+    /// A step failed and what had changed was put back.
+    pub restored: bool,
+    pub steps: Vec<RenameStep>,
+    /// Each carried subscription as read back at the end (`asked`: the
+    /// source it should have now).
+    pub rows: Vec<ApplyRow>,
+}

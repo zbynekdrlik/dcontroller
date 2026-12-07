@@ -168,6 +168,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         meters: Arc::default(),
         mdns,
         scenes: Arc::default(),
+        carry: Arc::default(),
     };
     axum::serve(listener, app(&cfg.web_dir, shared))
         .with_graceful_shutdown(async {

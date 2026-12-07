@@ -6,6 +6,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU16};
@@ -16,6 +17,7 @@ use dstack::arc::client::{REPLY_TIMEOUT, Udp, read_directory};
 use dstack::arc::control::{self, WriteError};
 use dstack::ctl::Requests;
 use dstack::device::{valid_channel_name, valid_device_name};
+use dstack::discover::Device;
 use dstack::info::client as info_client;
 use tracing::{info, warn};
 
@@ -152,6 +154,24 @@ impl Changes {
         user: &str,
         req: &api::SubscriptionChange,
     ) -> api::ChangeResult {
+        let target = dante::State::target(
+            &dante.read().unwrap_or_else(|e| e.into_inner()),
+            &req.rx_device,
+        );
+        self.apply_to(dante, user, req, target)
+    }
+
+    /// As [`Changes::apply`], sent to the receiver's ARC at `target` (as
+    /// listed when the caller looked it up; `None`: not listed). A carried
+    /// rename (#164) keeps its targets while discovery may list a renamed
+    /// device under either name.
+    pub(crate) fn apply_to(
+        &self,
+        dante: &Shared,
+        user: &str,
+        req: &api::SubscriptionChange,
+        target: Option<(Ipv4Addr, Device)>,
+    ) -> api::ChangeResult {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, rx_device = %req.rx_device, rx_channel = req.rx_channel,
             source = ?req.source, "change: asked");
@@ -163,10 +183,6 @@ impl Changes {
                 channel: None,
             };
         }
-        let target = dante::State::target(
-            &dante.read().unwrap_or_else(|e| e.into_inner()),
-            &req.rx_device,
-        );
         let Some((ip, device)) = target else {
             let message = format!(
                 "{} is not listed (discovery off or device gone)",
@@ -328,23 +344,54 @@ impl Changes {
     /// Runs one confirmed rename by `user`: reads the name, sends the new
     /// one, reads it back, logs it and makes the device due for a fresh read.
     pub fn rename(&self, dante: &Shared, user: &str, req: &api::Rename) -> api::ChangeResult {
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        info!(%user, device = %req.device, target = ?req.target, name = ?req.name, "rename: asked");
-        let refuse = |message: String| {
-            warn!(%user, %message, "rename: refused before sending");
-            api::ChangeResult {
+        if matches!(req.target, api::RenameTarget::Device) {
+            // A bare device rename leaves every receiver of it unresolved (#164).
+            let message = format!(
+                "a device is renamed with its subscriptions, scenes and place carried along: \
+                 POST /api/rename/device/plan, then /api/rename/device ({})",
+                req.device
+            );
+            warn!(%user, device = %req.device, %message, "rename: refused before sending");
+            return api::ChangeResult {
                 ok: false,
                 message,
                 channel: None,
-            }
-        };
-        if let Err(m) = validate_rename(req) {
-            return refuse(m);
+            };
         }
         let target = dante::State::target(
             &dante.read().unwrap_or_else(|e| e.into_inner()),
             &req.device,
         );
+        self.rename_to(dante, user, req, target).0
+    }
+
+    /// As [`Changes::rename`], sent to the device's ARC at `target` (as
+    /// listed when the caller looked it up; `None`: not listed); also a
+    /// device rename, which only the carried rename asks for (#164). Gives
+    /// the result and the name read back after it.
+    pub(crate) fn rename_to(
+        &self,
+        dante: &Shared,
+        user: &str,
+        req: &api::Rename,
+        target: Option<(Ipv4Addr, Device)>,
+    ) -> (api::ChangeResult, Option<String>) {
+        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        info!(%user, device = %req.device, target = ?req.target, name = ?req.name, "rename: asked");
+        let refuse = |message: String| {
+            warn!(%user, %message, "rename: refused before sending");
+            (
+                api::ChangeResult {
+                    ok: false,
+                    message,
+                    channel: None,
+                },
+                None,
+            )
+        };
+        if let Err(m) = validate_rename(req) {
+            return refuse(m);
+        }
         let Some((ip, device)) = target else {
             return refuse(format!(
                 "{} is not listed (discovery off or device gone)",
@@ -409,6 +456,7 @@ impl Changes {
             name_asked: req.name.clone(),
             ..api::ChangeEntry::default()
         };
+        let mut read_back = None;
         let result = match run() {
             Err(message) => api::ChangeResult {
                 ok: false,
@@ -416,6 +464,7 @@ impl Changes {
                 channel: None,
             },
             Ok((before, after, send_error)) => {
+                read_back.clone_from(&after);
                 entry.rx_label = before.clone().unwrap_or_default();
                 entry.name_before = before;
                 entry.name_after = after.clone();
@@ -426,10 +475,12 @@ impl Changes {
                         None => after.is_some(),
                     };
                 if let (true, api::RenameTarget::Device, Some(new)) = (ok, &req.target, &after) {
+                    // The name it had (a carried rename's way back starts from the new one).
+                    let old = entry.name_before.as_deref().unwrap_or(&device.name);
                     dante
                         .write()
                         .unwrap_or_else(|e| e.into_inner())
-                        .own_rename(&device.name, new);
+                        .own_rename(old, new);
                 }
                 let message = match (&send_error, ok) {
                     (Some(e), _) => e.clone(),
@@ -473,7 +524,7 @@ impl Changes {
         if let Err(e) = self.append(&entry) {
             warn!(error = %e, "changes log: entry not written (it is in the journal above)");
         }
-        result
+        (result, read_back)
     }
 }
 
