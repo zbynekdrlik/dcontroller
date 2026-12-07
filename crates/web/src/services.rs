@@ -1,15 +1,20 @@
 //! Rig services on the Map (#197): a box per configured service, coloured
 //! by the service's own health, standing under the box of its host when
-//! the Map has one. Pure, so it is tested on the host.
+//! the Map has one; a line per leg its status reports (#198), from its box
+//! to what the leg reaches. Pure, so it is tested on the host.
 
 use dcontroller_api::Devices;
-use dcontroller_api::service::Service;
+use dcontroller_api::service::{Link, Service};
 
-use crate::map::{Graph, Node, NodeKind, State};
+use crate::map::{self, Edge, Graph, LegLine, Node, NodeKind, Sel, State};
 
 /// A service's state word as the Map's colour.
 pub fn state_of(s: &Service) -> State {
-    match s.state().0 {
+    word_state(s.state().0)
+}
+
+fn word_state(word: &str) -> State {
+    match word {
         "ok" => State::Ok,
         "warn" => State::Warn,
         "bad" => State::Bad,
@@ -43,9 +48,86 @@ pub fn host_box(g: &Graph, host: &str, d: &Devices) -> Option<usize> {
     })
 }
 
+/// The box a leg's `to` names (#198): a Dante device, a video node, or
+/// another service by its id or (when only one has it) its app; the names'
+/// case aside. Never the leg's own service, never a leg's own box.
+pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Option<usize> {
+    let by_app = || {
+        let mut named = services
+            .iter()
+            .filter(|s| s.app.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(to)));
+        match (named.next(), named.next()) {
+            (Some(s), None) => map::service_node_of(g, &s.id),
+            _ => None,
+        }
+    };
+    map::node_of(g, to)
+        .or_else(|| map::video_node_of(g, to))
+        .or_else(|| map::service_node_of(g, to))
+        .or_else(by_app)
+        .filter(|&i| i != from)
+}
+
+/// One service's legs into the graph: a line from its box (`from`) to what
+/// each reaches, else to a small box of the leg's own under the service
+/// (one per name: two legs to one phone share it). Coloured by the leg's
+/// own health, styled by its kind, an arrow per way.
+fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
+    for l in s.links() {
+        let to = match leg_target(g, services, from, &l.to) {
+            Some(i) => i,
+            None => own_box(g, from, &l),
+        };
+        let state = word_state(l.state());
+        g.edges.push(Edge {
+            sel: Sel::Leg {
+                service: s.id.clone(),
+                id: l.id.clone(),
+            },
+            from,
+            to,
+            state,
+            label: l.kind.clone(),
+            lost: None,
+            title: l.title(),
+            weight: (0, 0),
+            uncarried: 0,
+            leg: Some(LegLine {
+                kind: l.kind.clone(),
+                arrows: l.arrows(),
+            }),
+        });
+    }
+}
+
+/// The leg's own box under its service, made when missing.
+fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
+    if let Some(i) = g.nodes.iter().position(|n| {
+        n.kind == NodeKind::Leg && n.of == Some(service) && n.name.eq_ignore_ascii_case(&l.to)
+    }) {
+        return i;
+    }
+    g.nodes.push(Node {
+        name: l.to.clone(),
+        kind: NodeKind::Leg,
+        lines: [l.kind.clone(), String::new()],
+        badge: None,
+        dsync: None,
+        capture: None,
+        same_name: None,
+        health: None,
+        app: None,
+        of: Some(service),
+        tx: 0,
+        rx: 0,
+    });
+    g.nodes.len() - 1
+}
+
 /// Every service into the graph: its box (its name is its id), under its
 /// host's box when there is one, its lines the app and version and its
-/// first problem (or why it says nothing).
+/// first problem (or why it says nothing); then every service's legs, once
+/// all the boxes a leg may reach are there.
 pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
     for s in services {
         let of = host_box(g, &s.host, d);
@@ -63,10 +145,16 @@ pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
             capture: None,
             same_name: None,
             health: Some(state_of(s)),
+            app: s.app.clone(),
             of,
             tx: 0,
             rx: 0,
         });
+    }
+    for s in services {
+        if let Some(from) = map::service_node_of(g, &s.id) {
+            with_legs(g, services, s, from);
+        }
     }
 }
 
@@ -112,6 +200,7 @@ mod tests {
             capture: None,
             same_name: None,
             health: None,
+            app: None,
             of: None,
             tx: 0,
             rx: 0,
@@ -226,6 +315,198 @@ mod tests {
             "{svg}"
         );
         assert!(svg.contains(r#"<g class="node service ok sel calm" data-testid="map-node" data-node="10.9.9.8:1""#), "{svg}");
+    }
+
+    /// The intercom's hub at the stage box's address, with its legs.
+    fn hub(links: serde_json::Value) -> Service {
+        let mut s = svc("10.0.7.21:8790", "ok");
+        s.app = Some("intercom".into());
+        s.status = serde_json::json!({"app": "intercom", "health": "ok", "links": links});
+        s
+    }
+
+    #[test]
+    fn a_leg_reaches_the_box_the_map_knows_else_one_of_its_own() {
+        let (mut g, d) = graph();
+        let links = serde_json::json!([
+            {"id": "desk", "to": "STAGE-IO", "kind": "dante", "direction": "both", "health": "ok"},
+            {"id": "cam2", "to": "cambox2", "kind": "vban", "direction": "both", "health": "warn",
+                "detail": "48 kHz · 12 ms", "problems": ["loss 2%"]},
+            {"id": "screen", "to": "vdisplay", "kind": "hdmi", "direction": "down", "health": "bad"},
+            {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "ok"},
+            {"id": "ana2", "to": "phone-ana", "kind": "webrtc", "direction": "up"},
+            {"id": "self", "to": "intercom", "kind": "alsa"}
+        ]);
+        let display = svc("10.9.9.9:8790", "ok");
+        let services = [hub(links), display];
+        with_services(&mut g, &services, &d);
+        let from = map::service_node_of(&g, "10.0.7.21:8790").unwrap();
+        let leg = |id: &str| {
+            g.edges
+                .iter()
+                .find(|e| {
+                    e.sel
+                        == Sel::Leg {
+                            service: "10.0.7.21:8790".into(),
+                            id: id.into(),
+                        }
+                })
+                .unwrap()
+        };
+        let name = |i: usize| (g.nodes[i].name.as_str(), g.nodes[i].kind);
+        assert_eq!(
+            name(leg("desk").to),
+            ("stage-io", NodeKind::Device),
+            "a Dante device, case aside"
+        );
+        assert_eq!(
+            name(leg("cam2").to),
+            ("cambox2", NodeKind::Video),
+            "a video node"
+        );
+        assert_eq!(
+            name(leg("screen").to),
+            ("10.9.9.9:8790", NodeKind::Service),
+            "another service by its app"
+        );
+        assert_eq!(
+            name(leg("ana").to),
+            ("phone-ana", NodeKind::Leg),
+            "a free label: a box of its own"
+        );
+        assert_eq!(
+            leg("ana").to,
+            leg("ana2").to,
+            "two legs to one phone share its box"
+        );
+        assert_eq!(g.nodes[leg("ana").to].of, Some(from), "under its service");
+        // Its own app is itself: never a line to its own box.
+        assert_eq!(name(leg("self").to), ("intercom", NodeKind::Leg));
+        assert!(
+            g.edges
+                .iter()
+                .filter(|e| e.leg.is_some())
+                .all(|e| e.from == from)
+        );
+        // Coloured by the leg's own health, never the service's.
+        assert_eq!(leg("cam2").state, State::Warn);
+        assert_eq!(leg("screen").state, State::Bad);
+        assert_eq!(leg("ana2").state, State::Unknown);
+        assert_eq!(leg("cam2").title, "48 kHz · 12 ms\nloss 2%");
+        assert_eq!(leg("cam2").label, "vban");
+        assert_eq!(leg("ana").leg.as_ref().unwrap().arrows, (true, false));
+        assert_eq!(leg("screen").leg.as_ref().unwrap().arrows, (false, true));
+        assert_eq!(leg("self").leg.as_ref().unwrap().class(), "alsa");
+        // A service with no links draws no leg.
+        let (mut g2, d2) = graph();
+        with_services(&mut g2, &[svc("10.9.9.9:8790", "warn")], &d2);
+        assert!(g2.edges.iter().all(|e| e.leg.is_none()));
+    }
+
+    #[test]
+    fn the_intercom_view_keeps_the_intercom_its_legs_and_what_they_reach() {
+        let (mut g, d) = graph();
+        let links = serde_json::json!([
+            {"id": "cam2", "to": "cambox2", "kind": "vban", "direction": "both", "health": "ok"},
+            {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "bad",
+                "detail": "opus 32 kbit/s", "problems": ["no packets for 4 s"]}
+        ]);
+        // The hub at a host that is no box: it stands alone.
+        let mut h = hub(links);
+        h.id = "10.0.7.99:8790".into();
+        h.host = "10.0.7.99".into();
+        let other = svc("10.0.7.21:9000", "ok");
+        with_services(&mut g, &[h, other], &d);
+        let ic = map::only(&g, map::Layer::Intercom);
+        let names: Vec<&str> = ic.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["cambox2", "10.0.7.99:8790", "phone-ana"]);
+        assert_eq!(ic.edges.len(), 2);
+        assert!(ic.edges.iter().all(|e| e.leg.is_some()));
+        let phone = ic.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
+        assert_eq!(ic.nodes[phone].of, Some(1), "under its service, re-indexed");
+        // The Audio and Video views stay as they were: no legs there.
+        for layer in [map::Layer::Audio, map::Layer::Video] {
+            let v = map::only(&g, layer);
+            assert!(v.edges.iter().all(|e| e.leg.is_none()), "{layer:?}");
+            assert!(v.nodes.iter().all(|n| n.kind != NodeKind::Leg), "{layer:?}");
+        }
+        // Drawn: the leg's kind, its colour, its arrow at the hub's end, its
+        // hover; the phone's box chooses its leg.
+        let p = map::layout(&ic);
+        assert!(p.nodes[phone].y > p.nodes[1].y, "the phone under its hub");
+        assert_eq!(p.nodes[phone].x, p.nodes[1].x);
+        let svg = map::svg(&ic, &p, None);
+        assert!(
+            svg.contains(r##"<g class="edge bad leg leg-webrtc" data-testid="map-edge" data-edge="#map/leg/10.0.7.99%3A8790/ana" data-from="10.0.7.99:8790" data-to="phone-ana" data-state="bad" data-kind="webrtc" data-direction="up"><path class="line" d=""##),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r#"marker-start="url(#map-arrow-start-bad)"/>"#),
+            "{svg}"
+        );
+        assert!(
+            svg.contains("<title>opus 32 kbit/s\nno packets for 4 s</title>"),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r#"data-direction="both"><path class="line""#)
+                && svg.contains(
+                    r#"marker-start="url(#map-arrow-start-ok)" marker-end="url(#map-arrow-ok)"/>"#
+                ),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r##"<g class="node leg" data-testid="map-node" data-node="phone-ana" data-edge="#map/leg/10.0.7.99%3A8790/ana""##),
+            "{svg}"
+        );
+        // A leg chosen is in the Intercom view, and only there.
+        let sel = Sel::Leg {
+            service: "10.0.7.99:8790".into(),
+            id: "ana".into(),
+        };
+        assert!(map::has(&ic, &sel));
+        assert!(!map::has(&map::only(&g, map::Layer::Audio), &sel));
+        assert_eq!(map::Layer::of(&sel), Some(map::Layer::Intercom));
+    }
+
+    #[test]
+    fn a_service_under_its_host_keeps_its_legs_under_it_in_its_column() {
+        let (mut g, d) = graph();
+        let links = serde_json::json!([
+            {"id": "a", "to": "phone-a", "kind": "webrtc", "direction": "up", "health": "ok"},
+            {"id": "desk", "to": "stage-io", "kind": "dante", "direction": "both", "health": "ok"}
+        ]);
+        with_services(&mut g, &[hub(links)], &d);
+        let ic = map::only(&g, map::Layer::Intercom);
+        let at = |n: &str| ic.nodes.iter().position(|x| x.name == n).unwrap();
+        let p = map::layout(&ic);
+        let (dev, hub, phone) = (at("stage-io"), at("10.0.7.21:8790"), at("phone-a"));
+        assert_eq!(ic.nodes[hub].of, Some(dev), "its host is a leg's end: kept");
+        assert!(p.nodes[dev].y < p.nodes[hub].y && p.nodes[hub].y < p.nodes[phone].y);
+        assert_eq!(p.nodes[phone].x, p.nodes[dev].x);
+        assert!(
+            p.nodes[phone].h < p.nodes[hub].h,
+            "a leg's own box is small"
+        );
+    }
+
+    #[test]
+    fn a_leg_selection_round_trips_through_the_hash() {
+        let sel = Sel::Leg {
+            service: "hub:8790".into(),
+            id: "cam 1".into(),
+        };
+        assert_eq!(sel.hash(), "#map/leg/hub%3A8790/cam%201");
+        assert_eq!(Sel::from_hash(&sel.hash()), Some(sel.clone()));
+        assert_eq!(sel.device(), None);
+        assert!(sel.same(&Sel::Leg {
+            service: "HUB:8790".into(),
+            id: "cam 1".into()
+        }));
+        assert!(!sel.same(&Sel::Leg {
+            service: "hub:8790".into(),
+            id: "cam 2".into()
+        }));
     }
 
     #[test]

@@ -188,11 +188,64 @@ fn input(c: SvcCtl, f: Field, sources: Value) -> impl IntoView {
     }
 }
 
-/// The status part: health, problems, the service's own fields.
+/// The legs part (#198): a row per leg the service reports, the chosen one
+/// marked; each row chooses its leg on the Map.
+fn legs(s: &svc::Service, chosen: Option<&str>) -> Option<impl IntoView + use<>> {
+    let all = s.links();
+    if all.is_empty() {
+        return None;
+    }
+    let rows = all
+        .into_iter()
+        .map(|l| {
+            let on = chosen == Some(l.id.as_str());
+            let hash = crate::map::Sel::Leg {
+                service: s.id.clone(),
+                id: l.id.clone(),
+            }
+            .hash();
+            let state = l.state();
+            let chip = match state {
+                "unknown" => "chip none".to_owned(),
+                st => format!("chip {st}"),
+            };
+            let way = match l.arrows() {
+                (true, true) => "both",
+                (true, false) => "up",
+                (false, true) => "down",
+                (false, false) => "",
+            };
+            view! {
+                <tr class=if on { "sel" } else { "" } data-testid="svc-leg" data-leg=l.id.clone()
+                    data-state=state>
+                    <th><a href=hash>{l.id.clone()}</a></th>
+                    <td>{l.to.clone()}</td>
+                    <td>{l.kind.clone()}</td>
+                    <td>{way}</td>
+                    <td><span class=chip>{state}</span></td>
+                    <td>{l.detail.clone()}</td>
+                    <td>{l.problems.join("; ")}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    Some(view! {
+        <div class="table-wrap">
+        <table class="grid svc-legs" data-testid="svc-legs">
+            <thead><tr><th>"leg"</th><th>"to"</th><th>"kind"</th><th>"way"</th>
+                <th>"health"</th><th>"values"</th><th>"problems"</th></tr></thead>
+            <tbody>{rows}</tbody>
+        </table>
+        </div>
+    })
+}
+
+/// The status part: health, problems, the service's own fields, its legs.
 #[component]
-fn Status(id: String) -> impl IntoView {
+fn Status(id: String, leg: Option<String>) -> impl IntoView {
     let m = expect_context::<MapCtl>();
     let id = StoredValue::new(id);
+    let leg = StoredValue::new(leg);
     let now = move || {
         m.services.with(|s| match s {
             Some(Ok(all)) => all
@@ -242,6 +295,7 @@ fn Status(id: String) -> impl IntoView {
                 </div>
             }
         });
+        let legs = leg.with_value(|l| legs(&s, l.as_deref()));
         view! {
             <p class="svc-head">
                 <span class=chip data-testid="svc-health" data-state=state>{state}</span>
@@ -250,6 +304,7 @@ fn Status(id: String) -> impl IntoView {
             </p>
             {problems}
             {why}
+            {legs}
             {table}
         }
         .into_any()
@@ -418,13 +473,13 @@ fn Settings(id: String) -> impl IntoView {
     }
 }
 
-/// A rig service's whole panel.
+/// A rig service's whole panel; with `leg` (#198), that leg marked.
 #[component]
-pub fn ServicePanel(id: String) -> impl IntoView {
+pub fn ServicePanel(id: String, leg: Option<String>) -> impl IntoView {
     let (status, settings) = (id.clone(), id.clone());
     view! {
         <div class="svc-panel" data-testid="svc-panel" data-service=id>
-            <Status id=status/>
+            <Status id=status leg=leg/>
             <Settings id=settings/>
         </div>
     }
