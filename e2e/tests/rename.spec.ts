@@ -123,6 +123,9 @@ test.describe("renames", () => {
       return r.value;
     };
 
+    // Read before the spawn: an await between spawn() and its "spawn" listener misses the event.
+    const placeBefore =
+      (await api("/api/places")).places.find((p: { device: string }) => p.device === DEVICE)?.place ?? "";
     const config = resolve(run, "listener-device.toml");
     const state = resolve(run, "listener-state.toml");
     rmSync(state, { force: true });
@@ -134,8 +137,6 @@ test.describe("renames", () => {
     );
     const spawnError = new Promise<never>((_, fail) => child.once("error", fail));
     spawnError.catch(() => {});
-    const places = await api("/api/places");
-    const placeBefore = places.places.find((p: { device: string }) => p.device === DEVICE)?.place ?? "";
     try {
       await Promise.race([new Promise((ok) => child.once("spawn", ok)), spawnError]);
       await expect.poll(async () => (await device(LISTENER))?.channels?.rx?.length ?? 0, { timeout: 60_000 }).toBe(2);
