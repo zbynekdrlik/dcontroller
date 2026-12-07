@@ -404,6 +404,32 @@ mod tests {
     }
 
     #[test]
+    fn the_intercom_view_keeps_a_hub_that_names_itself_intercom_hub() {
+        // The live hub on strih-snv (intercom v1.9.50) reports
+        // `app: "intercom-hub"` (#198): its box and legs are the view.
+        let (mut g, d) = graph();
+        let links = serde_json::json!([
+            {"id": "cam2", "to": "cambox2", "kind": "vban", "direction": "both", "health": "ok"}
+        ]);
+        let mut h = hub(links);
+        h.app = Some("intercom-hub".into());
+        h.status["app"] = serde_json::json!("intercom-hub");
+        with_services(&mut g, &[h], &d);
+        let ic = map::only(&g, map::Layer::Intercom);
+        let names: Vec<&str> = ic.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert!(names.contains(&"10.0.7.21:8790"), "{names:?}");
+        assert!(names.contains(&"cambox2"), "{names:?}");
+        assert_eq!(ic.edges.len(), 1);
+        assert!(ic.edges.iter().all(|e| e.leg.is_some()));
+        // Another app is still left out.
+        let (mut g2, d2) = graph();
+        let mut other = hub(serde_json::json!([{"id": "x", "to": "cambox2", "kind": "vban"}]));
+        other.app = Some("vdisplay".into());
+        with_services(&mut g2, &[other], &d2);
+        assert!(map::only(&g2, map::Layer::Intercom).edges.is_empty());
+    }
+
+    #[test]
     fn the_intercom_view_keeps_the_intercom_its_legs_and_what_they_reach() {
         let (mut g, d) = graph();
         let links = serde_json::json!([
