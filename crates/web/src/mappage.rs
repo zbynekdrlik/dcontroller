@@ -413,12 +413,16 @@ enum Kind {
     Dante,
     Bridge,
     Video,
+    /// A rig service's leg (#198): its own health, as its service reports
+    /// it.
+    Leg,
 }
 
 fn kind_of(sel: &map::Sel) -> Kind {
     match sel {
         map::Sel::Bridge { .. } => Kind::Bridge,
         map::Sel::Video { .. } => Kind::Video,
+        map::Sel::Leg { .. } => Kind::Leg,
         _ => Kind::Dante,
     }
 }
@@ -428,6 +432,9 @@ fn kind_of(sel: &map::Sel) -> Kind {
 fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
     let span = expect_context::<MapCtl>().span.get_untracked();
     match (state, kind) {
+        (map::State::Ok, Kind::Leg) => ("chip ok", "ok".to_owned()),
+        (map::State::Warn, Kind::Leg) => ("chip warn", "warn".to_owned()),
+        (map::State::Bad, Kind::Leg) => ("chip bad", "bad".to_owned()),
         (map::State::Bad, Kind::Dante) => (
             "chip bad",
             format!("late packets in the last {}", span.words()),
@@ -445,8 +452,30 @@ fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
         (map::State::Ok, Kind::Dante) => ("chip ok", "no late packets".to_owned()),
         (map::State::Ok, Kind::Video) => ("chip ok", "no frames lost".to_owned()),
         (map::State::Ok, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
+        (map::State::Unknown, Kind::Leg) => ("chip none", "unknown".to_owned()),
         (map::State::Unknown, _) => ("chip none", "not measured".to_owned()),
     }
+}
+
+/// A rig service's leg (#198) as the service last reported it.
+fn leg_of(
+    m: MapCtl,
+    service: &str,
+    id: &str,
+) -> Option<(
+    dcontroller_api::service::Service,
+    dcontroller_api::service::Link,
+)> {
+    m.services.with(|s| {
+        let s = s
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|x| x.id.eq_ignore_ascii_case(service))?;
+        let l = s.links().into_iter().find(|l| l.id == id)?;
+        Some((s.clone(), l))
+    })
 }
 
 /// A video connection's words: what it carries and who reports it.
@@ -604,21 +633,23 @@ pub fn MapPage() -> impl IntoView {
     });
     // What the schema and the Links table show: one layer (#124).
     let graph = Memo::new(move |_| all.with(|g| map::only(g, m.layer.get())));
-    // A thing chosen that only the other network has (a link, the back
-    // button) switches the view to it; the switch's own click lets go of it
-    // first, so this never undoes the click.
+    // A thing chosen that only another view has (a link, the back
+    // button) switches the view to the first that has it; the switch's own
+    // click lets go of it first, so this never undoes the click.
     Effect::new(move |_| {
         let Some(c) = m.chosen.get() else {
             return;
         };
         let now = m.layer.get_untracked();
-        let other = match now {
-            map::Layer::Audio => map::Layer::Video,
-            map::Layer::Video => map::Layer::Audio,
-        };
-        let flip =
-            all.with(|g| !map::has(&map::only(g, now), &c) && map::has(&map::only(g, other), &c));
-        if flip {
+        let other = all.with(|g| {
+            if map::has(&map::only(g, now), &c) {
+                return None;
+            }
+            map::Layer::ALL
+                .into_iter()
+                .find(|&l| l != now && map::has(&map::only(g, l), &c))
+        });
+        if let Some(other) = other {
             m.layer.set(other);
         }
     });
@@ -817,7 +848,7 @@ pub fn MapPage() -> impl IntoView {
         Some(map::Sel::Video { .. }) => m
             .video_hist
             .with(|v| matches!(v, Some(Ok(v)) if !v.points.is_empty())),
-        Some(map::Sel::Service { .. }) | None => false,
+        Some(map::Sel::Service { .. } | map::Sel::Leg { .. }) | None => false,
     });
     Effect::new(move |_| {
         let sel = shown.get();
@@ -876,6 +907,10 @@ pub fn MapPage() -> impl IntoView {
                     _ => id,
                 }
             }
+            map::Sel::Leg { service, id } => match leg_of(m, &service, &id) {
+                Some((s, l)) => format!("{} → {} · {}", s.name(), l.to, l.kind),
+                None => format!("{service} → {id}"),
+            },
             map::Sel::Bridge { device, to_dante } => {
                 let name = all.with(|g| {
                     map::edge_of(
@@ -957,7 +992,7 @@ pub fn MapPage() -> impl IntoView {
                     )
                 },
             ),
-            map::Sel::Service { .. } => String::new(),
+            map::Sel::Service { .. } | map::Sel::Leg { .. } => String::new(),
             map::Sel::Device { name } => all.with(|g| {
                 map::node_of(g, &name).map_or_else(String::new, |n| {
                     let node = &g.nodes[n];
@@ -985,7 +1020,9 @@ pub fn MapPage() -> impl IntoView {
             return ().into_any();
         };
         match sel {
-            map::Sel::Device { .. } | map::Sel::Service { .. } => ().into_any(),
+            map::Sel::Device { .. } | map::Sel::Service { .. } | map::Sel::Leg { .. } => {
+                ().into_any()
+            }
             map::Sel::Video { id } => {
                 let c = video_of(m, &id);
                 let last = c.as_ref().map_or_else(String::new, |c| {
@@ -1176,7 +1213,13 @@ pub fn MapPage() -> impl IntoView {
                     {fields}
                 }.into_any()
             }
-            map::Sel::Service { id } => view! { <crate::svcpanel::ServicePanel id=id/> }.into_any(),
+            map::Sel::Service { id } => {
+                view! { <crate::svcpanel::ServicePanel id=id leg=None/> }.into_any()
+            }
+            // A leg (#198): its service's panel, the leg marked.
+            map::Sel::Leg { service, id } => {
+                view! { <crate::svcpanel::ServicePanel id=service leg=Some(id)/> }.into_any()
+            }
             map::Sel::Bridge { device, .. } => {
                 // Its two ways now (#117), as the Devices page showed them.
                 let lines = h
@@ -1307,7 +1350,14 @@ pub fn MapPage() -> impl IntoView {
         let clocks = expect_context::<Clk>().0.get();
         let [devices, subs, clock, network] =
             pages::device_tiles(&d, clocks.as_ref().and_then(|c| c.as_ref().ok()));
-        let (hl, worst) = all.with(|g| (map::health(g), map::worst(g).map(|e| e.sel.hash())));
+        // The worst Dante or video connection: a service's leg (#198) is
+        // the Intercom view's, never the rig's tile.
+        let (hl, worst) = all.with(|g| {
+            (
+                map::health(g),
+                map::worst_connection(g).map(|e| e.sel.hash()),
+            )
+        });
         // A camera's own loss at its capture (#124): no connection's, so
         // named after the connections'.
         let capture = m.video.with(|v| match v {
@@ -1582,6 +1632,7 @@ pub fn MapPage() -> impl IntoView {
                 style=move || if m.view.get() == MapView::Devices { "display:none" } else { "" }>
                 {layer(map::Layer::Audio, "Audio", "map-layer-audio")}
                 {layer(map::Layer::Video, "Video", "map-layer-video")}
+                {layer(map::Layer::Intercom, "Intercom", "map-layer-intercom")}
             </div>
             // What the colours speak of: the last hour, 3 hours or day.
             <div class="seg-group" data-testid="map-span" title="The window the colours of the connections speak of">
@@ -1626,15 +1677,29 @@ pub fn MapPage() -> impl IntoView {
             <div class="map-wrap" data-testid="map" data-drag="1" node_ref=map_ref on:click=click
                 on:mouseover=move |ev| focus(ev, true) on:mouseout=move |ev| focus(ev, false)
                 inner_html=drawing></div>
-            <div class="legend" title="Number on a line: the receiver's latency. Click a device: only its connections stay bright. Drag a device or a place's name to move it.">
-                <span title="No late packets in the window chosen on the right."><i class="ok"></i>"ok"</span>
-                <span title="The latest packet came close to the receiver's latency."><i class="warn"></i>"near the latency"</span>
-                <span title="Late packets (underruns for a bridge): audio lost."><i class="bad"></i>{move || match m.layer.get() {
-                    map::Layer::Audio => format!("lost in the last {}", m.span.get().words()),
-                    map::Layer::Video => format!("frames lost in the last {}", m.span.get().words()),
-                }}</span>
-                <span><i class="unknown"></i>"not measured"</span>
-            </div>
+            {move || if m.layer.get() == map::Layer::Intercom {
+                // A leg's colour is its own health as its service says it (#198).
+                view! {
+                    <div class="legend" data-testid="map-legend-intercom" title="Text on a line: the leg's kind. Click a line: its service's panel.">
+                        <span title="The service says this leg is ok."><i class="ok"></i>"ok"</span>
+                        <span title="The service warns about this leg."><i class="warn"></i>"warn"</span>
+                        <span title="The service says this leg is bad."><i class="bad"></i>"bad"</span>
+                        <span title="The service names no health for this leg."><i class="unknown"></i>"unknown"</span>
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <div class="legend" title="Number on a line: the receiver's latency. Click a device: only its connections stay bright. Drag a device or a place's name to move it.">
+                        <span title="No late packets in the window chosen on the right."><i class="ok"></i>"ok"</span>
+                        <span title="The latest packet came close to the receiver's latency."><i class="warn"></i>"near the latency"</span>
+                        <span title="Late packets (underruns for a bridge): audio lost."><i class="bad"></i>{move || match m.layer.get() {
+                            map::Layer::Video => format!("frames lost in the last {}", m.span.get().words()),
+                            _ => format!("lost in the last {}", m.span.get().words()),
+                        }}</span>
+                        <span><i class="unknown"></i>"not measured"</span>
+                    </div>
+                }.into_any()
+            }}
         </section>
         <section class="panel" data-testid="map-detail"
             style=move || if shown.get().is_some() { "" } else { "display:none" }>

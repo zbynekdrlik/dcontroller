@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, SERVICE, VIDEO, run, root, routed } from "./env";
+import { DSYNC, INTERCOM, SERVICE, VIDEO, run, root, routed } from "./env";
 
 // The stand-in dsync service node: its status, as dsync's contract names
 // the fields (the ones it says are no health, `offset_ns` and `settled`,
@@ -185,6 +185,52 @@ function startService(at: string): Promise<Server> {
   });
 }
 
+// The intercom hub's test double (#198): status only, its legs in
+// `links`. Each leg's health is the hub's own word; `POST
+// /_test/link?id=<leg>&health=<word>` sets one (a "bad" leg carries a
+// problem), `POST /_test/reset` puts all back to "ok". Its config and
+// schema answer 404, as the real read-only hubs do.
+function startIntercom(at: string): Promise<Server> {
+  const legs = () => [
+    { id: "desk", to: SERVICE.device, kind: "dante", direction: "both", health: "ok", problems: [] as string[], detail: "48 kHz · RX 4 / TX 0" },
+    { id: "screen", to: "e2e-display", kind: "hdmi", direction: "down", health: "ok", problems: [] as string[], detail: "1920x1080@50" },
+    { id: "cam", to: VIDEO.cam, kind: "vban", direction: "both", health: "ok", problems: [] as string[], detail: "48 kHz · 12 ms · loss 0%" },
+    { id: "phone", to: INTERCOM.phone, kind: "webrtc", direction: "up", health: "ok", problems: [] as string[], detail: "opus 32 kbit/s · 40 ms" },
+  ];
+  let links = legs();
+  const [host, port] = at.split(":");
+  return new Promise((ok, fail) => {
+    const server = createServer((req, res) => {
+      const send = (code: number, body: object) => {
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      req.resume();
+      req.on("end", () => {
+        const url = new URL(req.url ?? "/", "http://x");
+        const at = `${req.method} ${url.pathname}`;
+        if (at === "GET /api/status")
+          send(200, { app: "intercom", version: "0.4.0", run_id: "e2e-hub", health: "ok", problems: [], links, clients: 2 });
+        else if (at === "POST /_test/link") {
+          const leg = links.find((l) => l.id === url.searchParams.get("id"));
+          const health = url.searchParams.get("health") ?? "";
+          if (!leg) send(404, { error: "no such leg" });
+          else {
+            leg.health = health;
+            leg.problems = health === "bad" ? ["no packets for 4 s"] : [];
+            send(200, { ok: true });
+          }
+        } else if (at === "POST /_test/reset") {
+          links = legs();
+          send(200, { ok: true });
+        } else send(404, { error: "not found" });
+      });
+    });
+    server.once("error", fail);
+    server.listen(Number(port), host, () => ok(server));
+  });
+}
+
 function startDsync(at: string, schema: number | null): Promise<Server> {
   const status = {
     ...(schema === null ? {} : { schema }),
@@ -283,8 +329,9 @@ export default async function globalSetup() {
   ];
   const video = await startVideo();
   const service = await startService(SERVICE.at);
+  const intercom = await startIntercom(INTERCOM.at);
   return async () => {
-    for (const s of [...dsync, ...video, service]) await new Promise((done) => s.close(done));
+    for (const s of [...dsync, ...video, service, intercom]) await new Promise((done) => s.close(done));
     for (const [c, what] of [
       [child, "dstack-dev"],
       [bridge, "bridge_device"],

@@ -8,9 +8,75 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// A leg's arrows (at the service's end, at the far end) as its way:
+/// `up`, `down`, `both`, or empty for none.
+pub fn way(arrows: (bool, bool)) -> &'static str {
+    match arrows {
+        (true, true) => "both",
+        (true, false) => "up",
+        (false, true) => "down",
+        (false, false) => "",
+    }
+}
+
 /// The status fields the contract names; every other field of a status is
 /// the service's own and is shown as it is.
-pub const CONTRACT_FIELDS: [&str; 5] = ["app", "version", "run_id", "health", "problems"];
+pub const CONTRACT_FIELDS: [&str; 6] = ["app", "version", "run_id", "health", "problems", "links"];
+
+/// One leg a service reports in its status's optional `links` (#198): what
+/// it reaches (`to`, as the Map knows it or a free label), how (`kind`:
+/// `vban`, `dante`, `webrtc`, `alsa`, `hdmi`), which way (`direction`:
+/// `up` to the service, `down` from it, `both`), and its own health,
+/// problems and one line of values. Never derived here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub id: String,
+    pub to: String,
+    pub kind: String,
+    pub direction: String,
+    pub health: Option<String>,
+    pub problems: Vec<String>,
+    pub detail: String,
+}
+
+impl Link {
+    /// Its state word: `ok`, `warn`, `bad` as the service says, else
+    /// `unknown`.
+    pub fn state(&self) -> &'static str {
+        match self.health.as_deref() {
+            Some("ok") => "ok",
+            Some("warn") => "warn",
+            Some("bad") => "bad",
+            _ => "unknown",
+        }
+    }
+
+    /// The arrows its line carries: (at the service's end, at the far
+    /// end). `up` comes to the service, `down` leaves it.
+    pub fn arrows(&self) -> (bool, bool) {
+        match self.direction.as_str() {
+            "up" => (true, false),
+            "down" => (false, true),
+            "both" => (true, true),
+            _ => (false, false),
+        }
+    }
+
+    /// Its way as one word: `up`, `down`, `both`, or empty for none.
+    pub fn way(&self) -> &'static str {
+        way(self.arrows())
+    }
+
+    /// The hover text: its values, then each problem on a line.
+    pub fn title(&self) -> String {
+        std::iter::once(self.detail.as_str())
+            .chain(self.problems.iter().map(String::as_str))
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
 
 /// `GET /api/services`: one configured service as last read.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +131,47 @@ impl Service {
     /// Its name on the Map: the app it says it is, else its id.
     pub fn name(&self) -> String {
         self.app.clone().unwrap_or_else(|| self.id.clone())
+    }
+
+    /// The legs its status reports (#198), in its order. An entry with no
+    /// `to` is no leg; one with no `id` is known by its `to`; a second
+    /// entry with an id already seen is left out (the Map's address of a
+    /// leg is its id). Fields of the wrong type read as missing.
+    pub fn links(&self) -> Vec<Link> {
+        let Some(all) = self.status.get("links").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let word = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        let mut out: Vec<Link> = Vec::new();
+        for v in all {
+            let Some(to) = word(v, "to").filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            let id = word(v, "id")
+                .filter(|i| !i.is_empty())
+                .unwrap_or_else(|| to.clone());
+            if out.iter().any(|l| l.id == id) {
+                continue;
+            }
+            out.push(Link {
+                id,
+                to,
+                kind: word(v, "kind").unwrap_or_default(),
+                direction: word(v, "direction").unwrap_or_default(),
+                health: word(v, "health"),
+                problems: v
+                    .get("problems")
+                    .and_then(Value::as_array)
+                    .map(|p| {
+                        p.iter()
+                            .filter_map(|x| x.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                detail: word(v, "detail").unwrap_or_default(),
+            });
+        }
+        out
     }
 
     /// The status fields beyond the contract's, in the service's order, as
@@ -301,6 +408,55 @@ mod tests {
                 ("out".to_owned(), r#"{"mode":"1080p50"}"#.to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_services_links_are_read_from_its_status_and_never_judged() {
+        let s = Service {
+            status: json!({"app": "intercom", "health": "ok", "links": [
+                {"id": "cam1", "to": "cam1", "kind": "vban", "direction": "both", "health": "warn",
+                    "problems": ["loss 2%"], "detail": "48 kHz · 12 ms"},
+                {"to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "ok"},
+                {"id": "nothing", "kind": "alsa"},
+                {"id": "cam1", "to": "cam9", "kind": "vban"},
+                {"id": "odd", "to": "hdmi-1", "health": 3, "problems": ["x", 1], "detail": null},
+                "not a leg"
+            ], "fps": 1}),
+            ..Service::default()
+        };
+        let l = s.links();
+        let ids: Vec<&str> = l.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["cam1", "phone-ana", "odd"],
+            "no `to`: no leg; a second cam1: left out"
+        );
+        assert_eq!(l[0].to, "cam1");
+        assert_eq!(l[0].kind, "vban");
+        assert_eq!(l[0].state(), "warn");
+        assert_eq!(l[0].arrows(), (true, true));
+        assert_eq!(l[0].title(), "48 kHz · 12 ms\nloss 2%");
+        assert_eq!(l[1].id, "phone-ana", "no id: known by its `to`");
+        assert_eq!(l[1].arrows(), (true, false));
+        assert_eq!((l[0].way(), l[1].way(), l[2].way()), ("both", "up", ""));
+        assert_eq!(l[1].title(), "");
+        assert_eq!(l[2].state(), "unknown", "a health that is no word");
+        assert_eq!(l[2].problems, ["x"]);
+        assert_eq!(l[2].arrows(), (false, false));
+        let down = Link {
+            direction: "down".into(),
+            ..Link::default()
+        };
+        assert_eq!(down.arrows(), (false, true));
+        // `links` is the contract's: not shown again as an own field.
+        assert_eq!(s.own_fields(), vec![("fps".to_owned(), "1".to_owned())]);
+        // No links at all, or not a list: none.
+        assert!(Service::default().links().is_empty());
+        let odd = Service {
+            status: json!({"links": {"cam1": 1}}),
+            ..Service::default()
+        };
+        assert!(odd.links().is_empty());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { SERVICE, nav } from "../env";
+import { INTERCOM, SERVICE, VIDEO, nav } from "../env";
 
 // A rig service on the Map (#197): its box under its host's, coloured by
 // its own health; its panel shows the status and a settings form drawn
@@ -123,6 +123,135 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     await expect(rows.filter({ hasText: "HTTP 400" })).toHaveCount(1);
   } finally {
     await svc("/_test/reset", { method: "POST" });
+  }
+  expect(msgs).toEqual([]);
+});
+
+// A service's legs on the Map (#198): the intercom hub's `links`, each an
+// edge from its box to what the leg reaches (a Dante device, another
+// service, a video node, else a small box of its own), styled by kind,
+// coloured by the leg's own health, an arrow per way, its values and
+// problems on hover; the Intercom view shows only that. The hub is the
+// suite's test double (`global-setup.ts` `startIntercom`).
+test("an intercom's legs are drawn on the Map and its view shows only them", async ({ page }) => {
+  test.setTimeout(180_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const hub = (path: string) => fetch(`http://${INTERCOM.at}${path}`, { method: "POST" });
+  await hub("/_test/reset");
+  try {
+    const legs = async () =>
+      ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === INTERCOM.at)?.status?.links?.length ?? 0;
+    await expect.poll(legs, { timeout: 30_000, intervals: [1_000] }).toBe(4);
+
+    await page.goto("/#map");
+    const map = page.getByTestId("map");
+    const box = map.locator(`g.node.service[data-service="${INTERCOM.at}"]`);
+    await expect(box).toContainText("intercom 0.4.0", { timeout: 30_000 });
+    // The Audio view is as it was: the hub's box, none of its legs.
+    await expect(page.getByTestId("map-layer-audio")).toHaveAttribute("aria-pressed", "true");
+    await expect(map.locator("g.edge.leg")).toHaveCount(0);
+    await expect(map.locator("g.node.leg")).toHaveCount(0);
+
+    await page.getByTestId("map-layer-intercom").click();
+    await expect(page.getByTestId("map-layer-intercom")).toHaveAttribute("aria-pressed", "true");
+    // Only the intercom: its legs, the boxes they reach; no Dante line.
+    await expect(map.locator("g.edge.leg")).toHaveCount(4, { timeout: 30_000 });
+    await expect(map.locator("g.edge:not(.leg)")).toHaveCount(0);
+    await expect(map.locator("g.node.asio")).toHaveCount(0);
+    // The boxes no leg reaches are gone: the test device, the hub, the
+    // display service, the camera and the phone stay.
+    await expect(map.locator("g.node")).toHaveCount(5);
+    await expect(page.getByTestId("map-legend-intercom")).toBeVisible();
+    const edge = (id: string) => map.locator(`g.edge[data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/${id}"]`);
+    // Each leg ends at what the map knows by its `to`.
+    await expect(edge("desk")).toHaveAttribute("data-to", SERVICE.device);
+    await expect(edge("screen")).toHaveAttribute("data-to", SERVICE.at);
+    await expect(edge("cam")).toHaveAttribute("data-to", VIDEO.cam);
+    await expect(edge("phone")).toHaveAttribute("data-to", INTERCOM.phone);
+    await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveCount(1);
+    await expect(map.locator(`g.node.service[data-service="${SERVICE.at}"]`)).toHaveCount(1);
+    // Styled by kind, an arrow per way, coloured by the leg's own health.
+    await expect(edge("phone")).toHaveClass(/\bleg-webrtc\b/);
+    await expect(edge("desk")).toHaveClass(/\bleg-dante\b/);
+    await expect(edge("phone")).toHaveAttribute("data-direction", "up");
+    await expect(edge("desk")).toHaveAttribute("data-direction", "both");
+    await expect(edge("screen")).toHaveAttribute("data-direction", "down");
+    const line = (id: string) => edge(id).locator("path.line");
+    await expect(line("phone")).toHaveAttribute("marker-start", "url(#map-arrow-start-ok)");
+    expect(await line("phone").getAttribute("marker-end")).toBeNull();
+    await expect(line("screen")).toHaveAttribute("marker-end", "url(#map-arrow-ok)");
+    expect(await line("screen").getAttribute("marker-start")).toBeNull();
+    await expect(line("desk")).toHaveAttribute("marker-start", "url(#map-arrow-start-ok)");
+    await expect(line("desk")).toHaveAttribute("marker-end", "url(#map-arrow-ok)");
+    await expect(edge("phone")).toHaveAttribute("data-state", "ok");
+    const colour = (id: string) => line(id).evaluate((el) => getComputedStyle(el).stroke);
+    const ok = await colour("phone");
+    // The hover: the leg's values.
+    const title = (id: string) => edge(id).locator("path.hit title");
+    await expect(title("phone")).toHaveText("opus 32 kbit/s · 40 ms");
+
+    // The hub says one leg went bad: that line turns red, the others stay.
+    await hub("/_test/link?id=phone&health=bad");
+    await expect(edge("phone")).toHaveAttribute("data-state", "bad", { timeout: 30_000 });
+    await expect(edge("phone")).toHaveClass(/\bbad\b/);
+    await expect(edge("desk")).toHaveAttribute("data-state", "ok");
+    await expect(line("phone")).toHaveAttribute("marker-start", "url(#map-arrow-start-bad)");
+    expect(await colour("phone")).not.toBe(ok);
+    expect(await colour("desk")).toBe(ok);
+    await expect(title("phone")).toHaveText("opus 32 kbit/s · 40 ms\nno packets for 4 s");
+    // The hub's own box is its own word: still ok.
+    await expect(box).toHaveClass(/\bok\b/);
+
+    // Choosing the leg opens the hub's panel with that leg marked.
+    await edge("phone").locator("path.hit").click({ force: true });
+    await expect(page).toHaveURL(/#map\/leg\//);
+    const panel = page.getByTestId("svc-panel");
+    await expect(panel).toHaveAttribute("data-service", INTERCOM.at);
+    await expect(panel.getByTestId("svc-app")).toHaveText("intercom 0.4.0");
+    const row = panel.locator('[data-testid="svc-leg"][data-leg="phone"]');
+    await expect(row).toHaveClass(/\bsel\b/);
+    await expect(row).toHaveAttribute("data-state", "bad");
+    await expect(row).toContainText("no packets for 4 s");
+    await expect(panel.getByTestId("svc-leg")).toHaveCount(4);
+    await expect(panel.locator('[data-testid="svc-leg"].sel')).toHaveCount(1);
+    // `links` is the contract's: not again among the hub's own fields.
+    await expect(panel.getByTestId("svc-status")).toContainText("clients");
+    await expect(panel.getByTestId("svc-status")).not.toContainText("links");
+    await expect(edge("phone")).toHaveClass(/\bsel\b/);
+    // A row chooses another leg; the leg's own box chooses its leg.
+    await panel.locator('[data-testid="svc-leg"][data-leg="desk"] a').click();
+    await expect(panel.locator('[data-testid="svc-leg"][data-leg="desk"]')).toHaveClass(/\bsel\b/);
+    await expect(edge("desk")).toHaveClass(/\bsel\b/);
+    await map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`).click();
+    await expect(panel.locator('[data-testid="svc-leg"][data-leg="phone"]')).toHaveClass(/\bsel\b/);
+
+    // A leg's own box is no device: dragging it gives it no place.
+    const phoneBox = await map.locator(`g.node.leg[data-node="${INTERCOM.phone}"] rect`).boundingBox();
+    expect(phoneBox).not.toBeNull();
+    const [px, py] = [phoneBox!.x + phoneBox!.width / 2, phoneBox!.y + phoneBox!.height / 2];
+    await page.mouse.move(px, py);
+    await page.mouse.down();
+    await page.mouse.move(px + 120, py + 40, { steps: 8 });
+    await page.mouse.move(px + 260, py + 60, { steps: 8 });
+    await page.mouse.up();
+    const places = (await (await page.request.get("/api/places")).json()).places as { device: string }[];
+    expect(places.map((p) => p.device)).not.toContain(INTERCOM.phone);
+
+    // Back to Audio: the legs go, the chosen leg is let go.
+    await page.getByTestId("map-layer-audio").click();
+    await expect(map.locator("g.edge.leg")).toHaveCount(0);
+    await expect(page).not.toHaveURL(/#map\/leg\//);
+    // A link to a leg opens the Intercom view by itself.
+    await page.goto(`/#map/leg/${encodeURIComponent(INTERCOM.at)}/screen`);
+    await expect(page.getByTestId("map-layer-intercom")).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
+    await expect(page.locator('[data-testid="svc-leg"][data-leg="screen"]')).toHaveClass(/\bsel\b/, { timeout: 30_000 });
+    await expect(edge("screen")).toHaveClass(/\bsel\b/);
+  } finally {
+    await hub("/_test/reset");
   }
   expect(msgs).toEqual([]);
 });

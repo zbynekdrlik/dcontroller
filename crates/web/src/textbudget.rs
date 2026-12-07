@@ -29,7 +29,10 @@ mod tests {
         ("parts.rs", include_str!("parts.rs")),
         ("samename.rs", include_str!("samename.rs")),
         ("scenes.rs", include_str!("scenes.rs")),
+        ("services.rs", include_str!("services.rs")),
         ("settings.rs", include_str!("settings.rs")),
+        ("svcform.rs", include_str!("svcform.rs")),
+        ("svcpanel.rs", include_str!("svcpanel.rs")),
     ];
 
     /// Confirm dialogs (what will change) and warnings about a change.

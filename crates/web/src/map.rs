@@ -43,6 +43,8 @@ pub enum Sel {
     Video { id: String },
     /// A rig service (#197), by its id (`host:port`).
     Service { id: String },
+    /// A leg a rig service reports (#198): the service's id and the leg's.
+    Leg { service: String, id: String },
 }
 
 /// Where a link to a page the Map took over lands (#130): the Overview on
@@ -120,6 +122,7 @@ impl Sel {
             Sel::Device { name } => format!("#map/device/{}", encode(name)),
             Sel::Video { id } => format!("#map/video/{}", encode(id)),
             Sel::Service { id } => format!("#map/service/{}", encode(id)),
+            Sel::Leg { service, id } => format!("#map/leg/{}/{}", encode(service), encode(id)),
         }
     }
 
@@ -148,6 +151,10 @@ impl Sel {
                 device: decode(a)?,
                 to_dante: b == "to-dante",
             }),
+            ("leg", _) => Some(Sel::Leg {
+                service: decode(a)?,
+                id: decode(b)?,
+            }),
             _ => None,
         }
     }
@@ -162,8 +169,9 @@ impl Sel {
             Sel::Device { name } => Some(name),
             // Its own history (`/api/video/<id>`), not a device's.
             Sel::Video { .. } => None,
-            // Its own status and settings (#197), no history.
-            Sel::Service { .. } => None,
+            // Its own status and settings (#197), no history; a leg's
+            // too (#198).
+            Sel::Service { .. } | Sel::Leg { .. } => None,
         }
     }
 
@@ -186,6 +194,9 @@ impl Sel {
             (Sel::Device { name: a }, Sel::Device { name: b }) => a.eq_ignore_ascii_case(b),
             (Sel::Video { id: a }, Sel::Video { id: b }) => a == b,
             (Sel::Service { id: a }, Sel::Service { id: b }) => a.eq_ignore_ascii_case(b),
+            (Sel::Leg { service: a, id: x }, Sel::Leg { service: b, id: y }) => {
+                a.eq_ignore_ascii_case(b) && x == y
+            }
             _ => false,
         }
     }
@@ -204,6 +215,9 @@ pub enum NodeKind {
     /// A rig service under the common contract (#197): its name is its id
     /// (`host:port`), under its host's box when the map has one.
     Service,
+    /// What a rig service's leg reaches that the map has no box for (#198):
+    /// a phone, an ALSA or HDMI leg. A small box under its service.
+    Leg,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,8 +240,12 @@ pub struct Node {
     /// A rig service's own health (#197): its box's colour. `None` for
     /// every other box.
     pub health: Option<State>,
+    /// A rig service's app as it names itself (#198: the Intercom view
+    /// keeps the `intercom` ones). `None` for every other box.
+    pub app: Option<String>,
     /// For an ASIO side: its bridge's node; for a rig service (#197): the
-    /// box of its host. An attached box stands under that one.
+    /// box of its host; for a leg's own box (#198): its service. An
+    /// attached box stands under that one.
     pub of: Option<usize>,
     /// TX and RX channel counts (the column of a device with no connection).
     pub tx: usize,
@@ -252,6 +270,30 @@ pub struct Edge {
     /// Its subscribed channels no live flow carries (#163): the line is
     /// red whatever its figures say.
     pub uncarried: usize,
+    /// A rig service's leg (#198): how its line is drawn.
+    pub leg: Option<LegLine>,
+}
+
+/// A rig service's leg as the Map draws it (#198): its kind (the line's
+/// style) and its arrows (at the service's end, at the far end).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegLine {
+    pub kind: String,
+    pub arrows: (bool, bool),
+}
+
+/// The kinds of leg the Map styles; any other is drawn as `other`.
+pub const LEG_KINDS: [&str; 5] = ["vban", "dante", "webrtc", "alsa", "hdmi"];
+
+impl LegLine {
+    /// The line's style class.
+    pub fn class(&self) -> &str {
+        LEG_KINDS
+            .iter()
+            .find(|k| **k == self.kind)
+            .copied()
+            .unwrap_or("other")
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -489,6 +531,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             capture: None,
             same_name: None,
             health: None,
+            app: None,
             of: None,
             tx: 0,
             rx: 0,
@@ -514,6 +557,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             label: label.clone(),
             lost: (lost > 0).then(|| format!("{lost} lost")),
             uncarried: 0,
+            leg: None,
             title: format!(
                 "{} → {} · {} {} · latency {label} · frames lost {lost}, duplicated {dup}, skipped {skip} in the last {}",
                 video_from(c),
@@ -622,6 +666,9 @@ pub enum Layer {
     #[default]
     Audio,
     Video,
+    /// The intercom (#198): the services whose app is `intercom`, their
+    /// legs and what the legs reach.
+    Intercom,
 }
 
 impl Layer {
@@ -631,23 +678,46 @@ impl Layer {
         match sel {
             Sel::Link { .. } | Sel::Bridge { .. } => Some(Layer::Audio),
             Sel::Video { .. } => Some(Layer::Video),
+            Sel::Leg { .. } => Some(Layer::Intercom),
             Sel::Device { .. } | Sel::Service { .. } => None,
         }
     }
+
+    pub const ALL: [Layer; 3] = [Layer::Audio, Layer::Video, Layer::Intercom];
 }
 
+/// The app whose services the Intercom view shows (#198).
+pub const INTERCOM: &str = "intercom";
+
 /// `g` with only `layer`'s connections. Audio keeps every box but the
-/// video nodes (a device with no connection still stands); Video keeps the
-/// video nodes and the boxes a video line ends at, a Dante device among
-/// them.
+/// video nodes and the legs' own boxes (a device with no connection still
+/// stands); Video keeps the video nodes and the boxes a video line ends at,
+/// a Dante device among them; Intercom (#198) keeps the `intercom`
+/// services, their legs and what the legs reach, a service whose host is
+/// not kept standing alone.
 pub fn only(g: &Graph, layer: Layer) -> Graph {
     let video = |e: &Edge| matches!(e.sel, Sel::Video { .. });
-    let keep_edge = |e: &Edge| video(e) == (layer == Layer::Video);
+    let intercom = |i: usize| {
+        g.nodes[i].kind == NodeKind::Service && g.nodes[i].app.as_deref() == Some(INTERCOM)
+    };
+    let keep_edge = |e: &Edge| match layer {
+        Layer::Audio => !video(e) && e.leg.is_none(),
+        Layer::Video => video(e),
+        Layer::Intercom => e.leg.is_some() && intercom(e.from),
+    };
     let keep: Vec<bool> = g
         .nodes
         .iter()
         .enumerate()
         .map(|(i, n)| match layer {
+            Layer::Intercom => {
+                intercom(i)
+                    || g.edges
+                        .iter()
+                        .any(|e| keep_edge(e) && (e.from == i || e.to == i))
+            }
+            // A leg's own box shows with its leg only.
+            _ if n.kind == NodeKind::Leg => false,
             // A rig service stands where its host stands (#197).
             _ if n.kind == NodeKind::Service => true,
             Layer::Audio => n.kind != NodeKind::Video,
@@ -662,13 +732,14 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
     let mut at = vec![usize::MAX; g.nodes.len()];
     let mut nodes = Vec::new();
     for (i, n) in g.nodes.iter().enumerate() {
-        if keep[i] && n.of.is_none_or(|b| keep[b]) {
+        let host_kept = n.of.is_none_or(|b| keep[b]);
+        if keep[i] && (host_kept || layer == Layer::Intercom) {
             at[i] = nodes.len();
             nodes.push(n.clone());
         }
     }
     for n in &mut nodes {
-        n.of = n.of.map(|b| at[b]);
+        n.of = n.of.map(|b| at[b]).filter(|&b| b != usize::MAX);
     }
     let edges = g
         .edges
@@ -729,6 +800,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             same_name: None,
             health: None,
+            app: None,
             of: None,
             tx,
             rx,
@@ -765,6 +837,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             same_name: None,
             health: None,
+            app: None,
             of: None,
             tx: a.device.channels.as_ref().map_or(1, |c| c.tx.len()),
             rx: a.device.channels.as_ref().map_or(0, |c| c.rx.len()),
@@ -810,6 +883,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                         capture: None,
                         same_name: None,
                         health: None,
+                        app: None,
                         of: None,
                         tx: 1,
                         rx: 0,
@@ -885,6 +959,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 title,
                 weight: sum.map_or((0, 0), |s| (s.late_1h, per_mille(s))),
                 uncarried: bad.len(),
+                leg: None,
             });
         }
     }
@@ -905,6 +980,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             same_name: None,
             health: None,
+            app: None,
             of: Some(dev),
             tx: 0,
             rx: 0,
@@ -964,6 +1040,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 ),
                 weight: (under, 0),
                 uncarried: 0,
+                leg: None,
             });
         }
     }
@@ -984,6 +1061,18 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
 pub fn worst(g: &Graph) -> Option<&Edge> {
     g.edges
         .iter()
+        .fold(None, |best: Option<&Edge>, e| match best {
+            Some(b) if (b.state, b.weight) >= (e.state, e.weight) => Some(b),
+            _ => Some(e),
+        })
+}
+
+/// The worst Dante or video connection, as [`worst`], a rig service's leg
+/// (#198) aside: the rig's tile speaks of the connections the Map measures.
+pub fn worst_connection(g: &Graph) -> Option<&Edge> {
+    g.edges
+        .iter()
+        .filter(|e| e.leg.is_none())
         .fold(None, |best: Option<&Edge>, e| match best {
             Some(b) if (b.state, b.weight) >= (e.state, e.weight) => Some(b),
             _ => Some(e),
@@ -1077,7 +1166,9 @@ pub fn health(g: &Graph) -> Health {
                     h.clean += 1;
                 }
             }
-            Sel::Device { .. } | Sel::Service { .. } => {}
+            // A leg (#198): its health is its own, as its service reports
+            // it; no figure to count here.
+            Sel::Device { .. } | Sel::Service { .. } | Sel::Leg { .. } => {}
         }
     }
     h
@@ -1151,6 +1242,8 @@ pub const WIDTH: f64 = 1300.0;
 const COL_X: [f64; 4] = [30.0, 385.0, 740.0, 1075.0];
 const BOX_W: f64 = 195.0;
 const BOX_H: f64 = 58.0;
+/// A leg's own box (#198): one line, its name.
+const LEG_H: f64 = 30.0;
 const GAP: f64 = 26.0;
 /// Room between a bridge and its ASIO side, for the two lines' labels.
 const ASIO_GAP: f64 = 72.0;
@@ -1233,10 +1326,11 @@ fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>) {
     let cols = g
         .nodes
         .iter()
-        .map(|n| match n.of {
-            // An attached box (an ASIO side, a rig service) stands with
-            // the box it is attached to.
-            Some(host) => col(&g.nodes[host]),
+        .enumerate()
+        .map(|(i, n)| match n.of {
+            // An attached box (an ASIO side, a rig service, a leg's own
+            // box) stands with the box it hangs from at the top.
+            Some(_) => col(&g.nodes[root(g, i)]),
             _ => col(n),
         })
         .collect();
@@ -1244,6 +1338,18 @@ fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>) {
         .map(|c| PLACE_EDGE + c as f64 * PLACE_PITCH)
         .collect();
     (cols, xs, names)
+}
+
+/// The box `i` hangs from at the top: itself when it is attached to none.
+/// A loop in `of` (none is built) stops after as many steps as boxes.
+fn root(g: &Graph, mut i: usize) -> usize {
+    for _ in 0..g.nodes.len() {
+        match g.nodes[i].of {
+            Some(up) => i = up,
+            None => break,
+        }
+    }
+    i
 }
 
 /// Each node's column by its part: only sending (0), only receiving (3),
@@ -1309,9 +1415,9 @@ fn columns(g: &Graph) -> Vec<usize> {
             break;
         }
     }
-    for (i, n) in g.nodes.iter().enumerate() {
-        if let Some(of) = n.of {
-            cols[i] = cols[of];
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].of.is_some() {
+            cols[i] = cols[root(g, i)];
         }
     }
     cols
@@ -1374,7 +1480,8 @@ pub fn layout(g: &Graph) -> Placed {
         col.sort_by_key(|&i| (rank(i), lower(i)));
     }
     // The boxes attached to a box, in the graph's order: its ASIO side (with
-    // room for the bridge's two lines), then its rig services (#197).
+    // room for the bridge's two lines), then its rig services (#197), each
+    // followed by its legs' own boxes (#198).
     let attached = |i: usize| -> Vec<usize> {
         let mut a: Vec<usize> = (0..g.nodes.len())
             .filter(|&k| g.nodes[k].of == Some(i))
@@ -1396,24 +1503,25 @@ pub fn layout(g: &Graph) -> Placed {
         for (c, col) in order.iter().enumerate() {
             let mut y = 0.0;
             for &i in col {
-                rects[i] = Rect {
-                    x: xs[c],
-                    y,
-                    w: BOX_W,
-                    h: BOX_H,
-                };
-                y += BOX_H + GAP;
-                for a in attached(i) {
-                    if g.nodes[a].kind == NodeKind::Asio {
+                // The box, then what hangs from it, depth first.
+                let mut todo = vec![i];
+                while let Some(k) = todo.pop() {
+                    if g.nodes[k].kind == NodeKind::Asio {
                         y += ASIO_GAP - GAP;
                     }
-                    rects[a] = Rect {
+                    let h = if g.nodes[k].kind == NodeKind::Leg {
+                        LEG_H
+                    } else {
+                        BOX_H
+                    };
+                    rects[k] = Rect {
                         x: xs[c],
                         y,
                         w: BOX_W,
-                        h: BOX_H,
+                        h,
                     };
-                    y += BOX_H + GAP;
+                    y += h + GAP;
+                    todo.extend(attached(k).into_iter().rev());
                 }
             }
             heights[c] = (y - GAP).max(0.0);
@@ -1467,7 +1575,11 @@ pub fn layout(g: &Graph) -> Placed {
         Right,
     }
     let sides = |e: &Edge| -> Option<(Side, Side)> {
-        if !matches!(e.sel, Sel::Link { .. } | Sel::Video { .. }) || e.from == e.to {
+        if !matches!(
+            e.sel,
+            Sel::Link { .. } | Sel::Video { .. } | Sel::Leg { .. }
+        ) || e.from == e.to
+        {
             return None;
         }
         Some(match cols[e.from].cmp(&cols[e.to]) {
@@ -1715,6 +1827,10 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         s.push_str(&format!(
             r#"<marker id="map-arrow-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
         ));
+        // A leg coming to its service (#198): the arrow at the line's start.
+        s.push_str(&format!(
+            r#"<marker id="map-arrow-start-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
+        ));
     }
     s.push_str("</defs>");
     // A place's name as the page's script reads it off an area or a box
@@ -1766,8 +1882,40 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         let lost = e.lost.as_ref().map_or(String::new(), |t| {
             format!(r#"<tspan class="lost"> · {}</tspan>"#, esc(t))
         });
+        // A rig service's leg (#198): styled by its kind, an arrow per way.
+        let (leg, leg_attrs, arrows) = match &e.leg {
+            None => (
+                String::new(),
+                String::new(),
+                format!(r#" marker-end="url(#map-arrow-{class})""#),
+            ),
+            Some(l) => {
+                let (start, end) = l.arrows;
+                let dir = match dcontroller_api::service::way(l.arrows) {
+                    "" => "none",
+                    w => w,
+                };
+                (
+                    format!(" leg leg-{}", l.class()),
+                    format!(r#" data-kind="{}" data-direction="{dir}""#, l.class()),
+                    format!(
+                        "{}{}",
+                        if start {
+                            format!(r#" marker-start="url(#map-arrow-start-{class})""#)
+                        } else {
+                            String::new()
+                        },
+                        if end {
+                            format!(r#" marker-end="url(#map-arrow-{class})""#)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                )
+            }
+        };
         s.push_str(&format!(
-            r#"<g class="edge {class}{}{}{}{}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"><path class="line" d="{}" marker-end="url(#map-arrow-{class})"/><g class="lbl"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g><path class="hit" d="{}"><title>{}</title></path></g>"#,
+            r#"<g class="edge {class}{}{}{}{}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/><g class="lbl"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g><path class="hit" d="{}"><title>{}</title></path></g>"#,
             if on(e) { " sel" } else { "" },
             if of(e) { " of" } else { "" },
             if show.problems && good(e) {
@@ -1798,12 +1946,39 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     }
     for (i, n) in g.nodes.iter().enumerate() {
         let r = p.nodes[i];
+        if n.kind == NodeKind::Leg {
+            // A leg's own box (#198): its name; a click chooses its leg.
+            let leg = g
+                .edges
+                .iter()
+                .find(|e| e.to == i && e.leg.is_some())
+                .map_or(String::new(), |e| {
+                    format!(r#" data-edge="{}""#, esc(&e.sel.hash()))
+                });
+            s.push_str(&format!(
+                r#"<g class="node leg{}{}" data-testid="map-node" data-node="{}"{leg} data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="8"/><text class="name" x="{:.1}" y="{:.1}">{}</text></g>"#,
+                if ends.contains(&i) { " rel" } else { "" },
+                if hit(n) { " hit" } else { "" },
+                esc(&n.name),
+                esc(place_at(p.cols[i])),
+                esc(&n.name),
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                r.x + 12.0,
+                r.y + 19.0,
+                esc(&short(&n.name, 26)),
+            ));
+            continue;
+        }
         let kind = match n.kind {
             NodeKind::Device => "",
             NodeKind::Missing => " missing",
             NodeKind::Asio => " asio",
             NodeKind::Video => " video",
             NodeKind::Service => " service",
+            NodeKind::Leg => " leg",
         };
         // A rig service's box (#197) is coloured by its own health and
         // carries its id; its name line is the app it says it is.
