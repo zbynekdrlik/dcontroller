@@ -115,8 +115,8 @@ pub fn point(cell: Cell, link: Option<State>, span: map::Span) -> (&'static str,
     };
     let (rank, past) = match link {
         Some(State::Bad) => (2, format!("late packets in the last {}", span.words())),
-        Some(State::Warn) => (1, "peak close to the latency".to_owned()),
-        Some(State::Ok) => (0, "no late packets".to_owned()),
+        // A Dante link is never amber (#206): no late packets is green.
+        Some(State::Ok | State::Warn) => (0, "no late packets".to_owned()),
         Some(State::Unknown) | None => (0, "latency not measured".to_owned()),
     };
     let own = match cell {

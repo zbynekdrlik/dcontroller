@@ -13,7 +13,8 @@ pub enum State {
     /// Nothing recorded for it.
     Unknown,
     Ok,
-    /// A peak at 90 % of the latency, or frames duplicated or skipped.
+    /// Trouble not yet lost: frames duplicated or skipped (video), or a
+    /// rig service's own warning. A Dante link has none (#206).
     Warn,
     /// Late packets (underruns for a bridge, frames lost for video) in
     /// the window.
@@ -484,16 +485,15 @@ pub struct Figures {
     pub late: u64,
 }
 
-/// A connection's state in a window, as the mockup named it (#142): red,
-/// late packets in it; amber, a peak at 90 % of the latency or more in
-/// it; green otherwise. Late packets earlier than the window are no
-/// colour.
+/// A connection's state in a window: red with late packets in it, green
+/// otherwise. Late packets earlier than the window are no colour. Its
+/// headroom (the peak against the latency) is a figure in the hover, the
+/// Links table and the chart, never a colour: amber on a line that plays
+/// fine only scares (owner, 7.12.2026, #206; #142 had amber at 90 %).
+/// A Dante link reports nothing short of a late packet, so it has no amber.
 pub fn link_state(l: &LinkSummary, span: Span) -> State {
-    let (peak, lat) = span.peak(l);
     if span.late(l) > 0 {
         State::Bad
-    } else if lat > 0 && u64::from(peak) * 10 >= u64::from(lat) * 9 {
-        State::Warn
     } else {
         State::Ok
     }
@@ -1155,7 +1155,8 @@ pub struct Health {
     pub lost_video: Vec<(String, u64)>,
     /// Those with channels no live flow carries (#163): name and count.
     pub uncarried: Vec<(String, usize)>,
-    /// Those with a peak close to their latency.
+    /// Video connections with frames duplicated or skipped in the window
+    /// (a Dante link has no amber, #206).
     pub warn: usize,
     /// Bridges, and their underruns in the last hour.
     pub bridges: usize,
