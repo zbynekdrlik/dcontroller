@@ -269,7 +269,9 @@ test("vdisplay's card, connector and mode are picked within each other and saved
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
   });
   page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
-  const vd = (path: string, init?: RequestInit) => fetch(`http://${VDISPLAY.at}${path}`, init);
+  // The spec's own reads say who they are, so they are told apart.
+  const vd = (path: string, init?: RequestInit) =>
+    fetch(`http://${VDISPLAY.at}${path}`, { ...init, headers: { "user-agent": "e2e-spec" } });
   await vd("/_test/reset", { method: "POST" });
   try {
     const state = async () =>
@@ -338,7 +340,10 @@ test("vdisplay's card, connector and mode are picked within each other and saved
     await expect(opts("output.connector")).toHaveText(["auto", "HDMI-A-1", "DP-1"]);
 
     // Every request named dcontroller and its version, the save too.
-    const agents = (await (await vd("/_test/agents")).json()) as string[];
+    const asked = async () => ((await (await vd("/_test/agents")).json()) as string[]).filter((a) => !a.endsWith(" e2e-spec"));
+    // The reader's status ask comes every 2 s.
+    await expect.poll(async () => (await asked()).some((a) => a.startsWith("GET /api/status ")), { timeout: 10_000 }).toBe(true);
+    const agents = await asked();
     expect(agents.some((a) => a.startsWith("PUT /api/config "))).toBe(true);
     for (const a of agents) expect(a).toMatch(/ dcontroller\/\d+\.\d+\.\d+$/);
   } finally {
