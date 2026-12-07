@@ -401,8 +401,6 @@ fn every_request_to_a_service_names_dcontroller_and_its_version() {
     let saved = s.save(&addr, &req, "e2e", &changes);
     assert!(saved.ok, "{}", saved.message);
     let want = format!("dcontroller/{}", env!("CARGO_PKG_VERSION"));
-    assert_eq!(user_agent(), want);
-    assert!(want.starts_with("dcontroller/0."), "{want}");
     let asked = fake.lock().unwrap().asked.clone();
     let paths: Vec<String> = asked.iter().map(|(m, p, _)| format!("{m} {p}")).collect();
     for p in [

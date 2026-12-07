@@ -141,7 +141,10 @@ fn input(
                 let cur = now();
                 let f = field.get_value();
                 let listed = c.draft.with(|d| {
-                    sources.with_value(|src| svcform::listed(&f, src, d).unwrap_or_default())
+                    all.with_value(|all| {
+                        sources
+                            .with_value(|src| svcform::listed(&f, all, src, d).unwrap_or_default())
+                    })
                 });
                 let empty = svcform::empty_name(&f);
                 svcform::choices(&f, listed, &cur)
@@ -153,7 +156,10 @@ fn input(
                         } else {
                             o.clone()
                         };
-                        view! { <option value=o selected=on>{text}</option> }
+                        // The property, not only the attribute: an option the
+                        // operator picked once ignores its attribute, and
+                        // `settle` can move the value under it.
+                        view! { <option value=o selected=on prop:selected=on>{text}</option> }
                     })
                     .collect_view()
             };

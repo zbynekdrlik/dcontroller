@@ -258,7 +258,15 @@ pub fn options(sources: &Value, key: &str, field: Option<&str>) -> Vec<String> {
     sources
         .get(key)
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|i| item_text(i, field)).collect())
+        .map(|a| {
+            let mut out: Vec<String> = Vec::new();
+            for t in a.iter().filter_map(|i| item_text(i, field)) {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+            out
+        })
         .unwrap_or_default()
 }
 
@@ -305,6 +313,9 @@ fn steps(spec: &str) -> Option<Vec<Step>> {
                 None => (p, None),
                 Some((key, rest)) => {
                     let inner = rest.strip_suffix(']')?.trim();
+                    if inner.contains(['[', ']']) {
+                        return None;
+                    }
                     let pick = if inner.is_empty() {
                         Pick::All
                     } else {
@@ -338,15 +349,23 @@ pub fn depends_on(spec: &str) -> Vec<Vec<String>> {
 }
 
 /// The names an `x-options-in` path lists for `config` now, without
-/// repeats; `None` when the sources do not carry its list at all (not
-/// read, or the service could not list it). A pick whose config value
-/// matches no item (vdisplay's `auto` card) keeps every item: any of them
-/// may be the one meant.
-pub fn nested(sources: &Value, spec: &str, config: &Value) -> Option<Vec<String>> {
+/// repeats, a list's items by `value_field` (`x-option-value`) when given;
+/// `None` when the sources do not carry its list at all (not read, or the
+/// service could not list it). A pick by a field left at its default or
+/// null (vdisplay's `auto` card: the service chooses) keeps every item,
+/// since any may be the one meant; a value that matches no item (a card
+/// gone) keeps none.
+pub fn nested(
+    sources: &Value,
+    spec: &str,
+    config: &Value,
+    fields: &[Field],
+    value_field: Option<&str>,
+) -> Option<Vec<String>> {
     let steps = steps(spec)?;
     sources.get(&steps.first()?.key)?;
     let mut at: Vec<&Value> = vec![sources];
-    let mut field = None;
+    let mut field = value_field;
     for (n, step) in steps.iter().enumerate() {
         let last = n + 1 == steps.len();
         if step.pick.is_none() && last && n > 0 {
@@ -362,13 +381,19 @@ pub fn nested(sources: &Value, spec: &str, config: &Value) -> Option<Vec<String>
                 match pick {
                     Pick::All => items,
                     Pick::Where { field, at } => {
-                        let want = shown(svc::get(config, at));
+                        let now = svc::get(config, at);
+                        let open = now.is_none_or(Value::is_null)
+                            || fields
+                                .iter()
+                                .find(|f| f.path == *at)
+                                .is_some_and(|f| f.default.as_ref() == now);
+                        let want = shown(now);
                         let kept: Vec<&Value> = items
                             .iter()
                             .copied()
                             .filter(|i| shown(i.get(field)) == want)
                             .collect();
-                        if kept.is_empty() { items } else { kept }
+                        if kept.is_empty() && open { items } else { kept }
                     }
                 }
             }
@@ -388,10 +413,10 @@ pub fn nested(sources: &Value, spec: &str, config: &Value) -> Option<Vec<String>
 /// What a picker or a choice lists for `config` now (before [`choices`]
 /// adds the empty, default and current ones); `None` for a nested picker
 /// whose list the sources do not carry.
-pub fn listed(f: &Field, sources: &Value, config: &Value) -> Option<Vec<String>> {
+pub fn listed(f: &Field, fields: &[Field], sources: &Value, config: &Value) -> Option<Vec<String>> {
     match &f.kind {
         Kind::Picker(key) => Some(options(sources, key, f.option_value.as_deref())),
-        Kind::Nested(spec) => nested(sources, spec, config),
+        Kind::Nested(spec) => nested(sources, spec, config, fields, f.option_value.as_deref()),
         Kind::Choice(o) => Some(o.iter().map(|v| shown(Some(v))).collect()),
         _ => None,
     }
@@ -414,37 +439,51 @@ pub fn empty_name(f: &Field) -> &'static str {
 /// Gives the keys it changed.
 pub fn settle(fields: &[Field], sources: &Value, config: &mut Value, changed: &str) -> Vec<String> {
     let mut moved = vec![changed.to_owned()];
-    let mut out = Vec::new();
-    for f in fields {
-        let Kind::Nested(spec) = &f.kind else {
-            continue;
-        };
-        if !depends_on(spec)
-            .iter()
-            .any(|at| moved.contains(&at.join(".")))
-        {
-            continue;
+    let mut out: Vec<String> = Vec::new();
+    // Again until nothing moves: a child may stand before its parent in
+    // the service's order. Each pass that goes on moves one more field to
+    // its default or first item, so as many passes as fields suffice.
+    for _ in 0..=fields.len() {
+        let mut again = false;
+        for f in fields {
+            let Kind::Nested(spec) = &f.kind else {
+                continue;
+            };
+            if !depends_on(spec)
+                .iter()
+                .any(|at| moved.contains(&at.join(".")))
+            {
+                continue;
+            }
+            let Some(list) = nested(sources, spec, config, fields, f.option_value.as_deref())
+            else {
+                continue;
+            };
+            let now = svc::get(config, &f.path).cloned();
+            let ok = list.contains(&shown(now.as_ref()))
+                || now == f.default
+                || (f.nullable && now.as_ref().is_none_or(Value::is_null));
+            if ok {
+                continue;
+            }
+            let new = match (&f.default, list.first()) {
+                (Some(d), _) => d.clone(),
+                (None, Some(first)) => Value::String(first.clone()),
+                (None, None) if f.nullable => Value::Null,
+                (None, None) => continue,
+            };
+            svc::set(config, &f.path, new);
+            if !moved.contains(&f.key()) {
+                moved.push(f.key());
+            }
+            if !out.contains(&f.key()) {
+                out.push(f.key());
+            }
+            again = true;
         }
-        let Some(list) = nested(sources, spec, config) else {
-            continue;
-        };
-        let now = svc::get(config, &f.path).cloned();
-        let text = shown(now.as_ref());
-        let ok = list.contains(&text)
-            || now == f.default
-            || (f.nullable && now.as_ref().is_none_or(Value::is_null));
-        if ok {
-            continue;
+        if !again {
+            break;
         }
-        let new = match (&f.default, list.first()) {
-            (Some(d), _) => d.clone(),
-            (None, Some(first)) => Value::String(first.clone()),
-            (None, None) if f.nullable => Value::Null,
-            (None, None) => continue,
-        };
-        svc::set(config, &f.path, new);
-        moved.push(f.key());
-        out.push(f.key());
     }
     out
 }
@@ -644,7 +683,7 @@ mod tests {
             (&Kind::Picker("ndi".into()), Some("name"), true)
         );
         assert_eq!(
-            listed(ndi, &sources, &config).unwrap(),
+            listed(ndi, &f, &sources, &config).unwrap(),
             ["CAM-A (Arena - BG)", "CAM-A (Arena - TXT)"]
         );
         // null is the fleet default here, so its choice says so.
@@ -652,16 +691,19 @@ mod tests {
         let card = by(&f, "output.card");
         assert_eq!(card.option_value.as_deref(), Some("path"));
         assert_eq!(
-            listed(card, &sources, &config).unwrap(),
+            listed(card, &f, &sources, &config).unwrap(),
             ["/dev/dri/card0", "/dev/dri/card1"]
         );
         // The schema's field wins over the guess: a card listed by a
         // `name` too still gives its path.
         let both = json!({"cards": [{"name": "Intel", "path": "/dev/dri/card3"}]});
-        assert_eq!(listed(card, &both, &config).unwrap(), ["/dev/dri/card3"]);
+        assert_eq!(
+            listed(card, &f, &both, &config).unwrap(),
+            ["/dev/dri/card3"]
+        );
         // `auto` is no listed card, but the schema's default: offered first.
         assert_eq!(
-            choices(card, listed(card, &sources, &config).unwrap(), "auto"),
+            choices(card, listed(card, &f, &sources, &config).unwrap(), "auto"),
             ["auto", "/dev/dri/card0", "/dev/dri/card1"]
         );
         let pcm = by(&f, "audio.pcm");
@@ -670,7 +712,7 @@ mod tests {
             (None, "none")
         );
         assert_eq!(
-            choices(pcm, listed(pcm, &sources, &config).unwrap(), "pulse")[..3],
+            choices(pcm, listed(pcm, &f, &sources, &config).unwrap(), "pulse")[..3],
             ["default", "null", "lavrate"]
         );
     }
@@ -696,11 +738,11 @@ mod tests {
         );
         // An `auto` card: any card's connectors, any connector's modes.
         assert_eq!(
-            listed(conn, &sources, &config).unwrap(),
+            listed(conn, &f, &sources, &config).unwrap(),
             ["HDMI-A-1", "DP-1", "HDMI-A-2"]
         );
         assert_eq!(
-            listed(mode, &sources, &config).unwrap(),
+            listed(mode, &f, &sources, &config).unwrap(),
             [
                 "1920x1080@60",
                 "1920x1080@50",
@@ -710,22 +752,25 @@ mod tests {
             ]
         );
         assert_eq!(
-            choices(conn, listed(conn, &sources, &config).unwrap(), "auto"),
+            choices(conn, listed(conn, &f, &sources, &config).unwrap(), "auto"),
             ["auto", "HDMI-A-1", "DP-1", "HDMI-A-2"]
         );
         // A chosen card: its own connectors; a chosen connector: its modes.
         config["output"]["card"] = json!("/dev/dri/card1");
-        assert_eq!(listed(conn, &sources, &config).unwrap(), ["HDMI-A-2"]);
+        assert_eq!(listed(conn, &f, &sources, &config).unwrap(), ["HDMI-A-2"]);
         config["output"]["connector"] = json!("HDMI-A-2");
         assert_eq!(
-            listed(mode, &sources, &config).unwrap(),
+            listed(mode, &f, &sources, &config).unwrap(),
             ["3840x2160@30", "1920x1080@50"]
         );
         config["output"]["card"] = json!("/dev/dri/card0");
         config["output"]["connector"] = json!("DP-1");
-        assert!(listed(mode, &sources, &config).unwrap().is_empty());
+        assert!(listed(mode, &f, &sources, &config).unwrap().is_empty());
         // Sources that carry no cards list (not read): no list at all.
-        assert_eq!(listed(conn, &json!({"errors": ["no DRM"]}), &config), None);
+        assert_eq!(
+            listed(conn, &f, &json!({"errors": ["no DRM"]}), &config),
+            None
+        );
     }
 
     #[test]
@@ -776,13 +821,83 @@ mod tests {
             "cards[path].name",
             "cards]",
             ".x",
+            "cards[x=y][]",
         ] {
             assert_eq!(
-                nested(&json!({"cards": []}), bad, &json!({})),
+                nested(&json!({"cards": []}), bad, &json!({}), &[], None),
                 None,
                 "{bad}"
             );
         }
         assert!(depends_on("cards[").is_empty());
+    }
+
+    #[test]
+    fn a_child_before_its_parent_in_the_schema_still_settles() {
+        // The same pickers with mode first and no defaults: the connector
+        // falls back to its first item, then the mode is judged again.
+        let schema = json!({"type": "object", "properties": {"output": {"type": "object",
+        "properties": {
+            "mode": {"type": "string",
+                "x-options-in": "cards[path = output.card].connectors[name = output.connector].modes[]"},
+            "connector": {"type": "string",
+                "x-options-in": "cards[path = output.card].connectors[].name"},
+            "card": {"type": "string", "x-options": "cards", "x-option-value": "path"}
+        }}}});
+        let (_, sources, _) = vdisplay();
+        let f = fields(&schema);
+        let mut config = json!({"output": {"card": "/dev/dri/card1", "connector": "HDMI-A-1",
+            "mode": "1280x720@50"}});
+        let mut moved = settle(&f, &sources, &mut config, "output.card");
+        moved.sort();
+        assert_eq!(moved, ["output.connector", "output.mode"]);
+        assert_eq!(
+            config["output"],
+            json!({"card": "/dev/dri/card1", "connector": "HDMI-A-2", "mode": "3840x2160@30"})
+        );
+    }
+
+    #[test]
+    fn a_parent_value_no_item_has_lists_nothing_unless_it_is_the_default() {
+        let (schema, sources, mut config) = vdisplay();
+        let f = fields(&schema);
+        let conn = by(&f, "output.connector");
+        // A card gone from the box: none of its connectors is known.
+        config["output"]["card"] = json!("/dev/dri/card7");
+        assert_eq!(listed(conn, &f, &sources, &config), Some(vec![]));
+        config["output"]["connector"] = json!("HDMI-A-1");
+        assert_eq!(
+            settle(&f, &sources, &mut config, "output.card"),
+            ["output.connector"]
+        );
+        assert_eq!(config["output"]["connector"], "auto");
+        // A null parent (the service chooses) keeps them all, as auto does.
+        config["output"]["card"] = Value::Null;
+        assert_eq!(
+            listed(conn, &f, &sources, &config).unwrap(),
+            ["HDMI-A-1", "DP-1", "HDMI-A-2"]
+        );
+    }
+
+    #[test]
+    fn a_nested_list_of_objects_takes_the_field_its_schema_names() {
+        let schema = json!({"type": "object", "properties": {"card": {"type": "string",
+            "x-options-in": "cards[]", "x-option-value": "path"}}});
+        let f = fields(&schema);
+        let sources = json!({"cards": [{"name": "Intel", "path": "/dev/dri/card0"},
+            {"name": "Intel", "path": "/dev/dri/card0"}]});
+        assert_eq!(
+            listed(&f[0], &f, &sources, &json!({})).unwrap(),
+            ["/dev/dri/card0"]
+        );
+        // The same for a plain picker: one choice per name, never twice.
+        assert_eq!(
+            options(
+                &json!({"ndi": [{"name": "A"}, {"name": "A"}, "B"]}),
+                "ndi",
+                None
+            ),
+            ["A", "B"]
+        );
     }
 }

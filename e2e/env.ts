@@ -77,6 +77,11 @@ export const SERVICE = {
 // no schema), with `links`, one per leg. Its box also stands under the test
 // device's. `POST /_test/link?id=<leg>&health=<word>` sets a leg's health,
 // `POST /_test/reset` puts every leg back to "ok".
+export const INTERCOM = {
+  at: `${routed.ip}:18791`,
+  phone: "phone-e2e",
+} as const;
+
 // vdisplay's shape (#197, vstack v0.1.33): a double serving vdisplay's own
 // schema and sources (`e2e/fixtures/vdisplay-*.json`, the same files the
 // unit tests read), its box under the test device's too. Its pickers nest:
@@ -85,9 +90,4 @@ export const SERVICE = {
 // defaults back.
 export const VDISPLAY = {
   at: `${routed.ip}:18792`,
-} as const;
-
-export const INTERCOM = {
-  at: `${routed.ip}:18791`,
-  phone: "phone-e2e",
 } as const;

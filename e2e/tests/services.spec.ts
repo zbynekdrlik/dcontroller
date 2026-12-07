@@ -316,6 +316,14 @@ test("vdisplay's card, connector and mode are picked within each other and saved
     await field("output.connector").selectOption("auto");
     await expect(field("output.mode")).toHaveValue("1920x1080@50");
     await field("output.connector").selectOption("HDMI-A-1");
+    // A child reset after the operator picked its auto once (the option's
+    // own pick state no longer follows its attribute): it shows auto again.
+    await field("output.card").selectOption("/dev/dri/card1");
+    await expect(field("output.connector")).toHaveValue("auto");
+    await expect(field("output.connector").locator("option:checked")).toHaveText("auto");
+    await field("output.card").selectOption("/dev/dri/card0");
+    await field("output.connector").selectOption("HDMI-A-1");
+    await field("output.mode").selectOption("1920x1080@50");
 
     await panel.getByTestId("svc-save").click();
     await expect(page.getByTestId("svc-change")).toHaveText([
