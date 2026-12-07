@@ -2996,9 +2996,11 @@ mod tests {
         assert_eq!(bad.lost.as_deref(), Some("67 004 late"));
         assert!(bad.title.contains("2 channels"));
         assert_eq!(edge(&g, "player", "desk").state, State::Ok);
-        // A peak at 95 % of the latency is amber; late packets earlier
-        // than the hour are no colour in the hour (#142)...
-        assert_eq!(edge(&g, "desk", "amp").state, State::Warn);
+        // A peak at 95 % of the latency with no late packet is green: the
+        // headroom is a figure, never a colour (owner, 7.12.2026, #206);
+        // late packets earlier than the hour are no colour in the hour
+        // (#142)...
+        assert_eq!(edge(&g, "desk", "amp").state, State::Ok);
         assert_eq!(edge(&g, "bridge", "stream").state, State::Ok);
         // ...and red in the 6 h window, which counts them (#200).
         let day = build(&net(), Some(&l), Span::H6);
@@ -3029,7 +3031,7 @@ mod tests {
         assert_eq!(worst_first(&g)[0].sel, bad.sel);
         assert_eq!(worst_first(&g).len(), g.edges.len());
         let h = health(&g);
-        assert_eq!((h.links, h.measured, h.clean, h.warn), (7, 4, 3, 1));
+        assert_eq!((h.links, h.measured, h.clean, h.warn), (7, 4, 3, 0));
         assert_eq!(h.lost, [("player → bridge".to_owned(), 67_004)]);
         assert_eq!((h.bridges, h.underruns), (1, 2));
         assert_eq!(health(&Graph::default()), Health::default());
@@ -3235,6 +3237,53 @@ mod tests {
         (l.peak_6h_us, l.latency_6h_us) = (4800, 5000);
         assert_eq!((Span::H6.late(&l), Span::H6.peak(&l)), (9, (4800, 5000)));
         assert_eq!(Span::H6.words(), "6 hours");
+    }
+
+    #[test]
+    fn a_dante_link_is_green_or_red_never_amber_for_its_headroom() {
+        // SNV, 7.12.2026 (#206): ew-dx-mics-01 into iem-mixer, a peak of
+        // 625 µs at a 666 µs latency (94 %), no late packet in any window.
+        // The owner: amber that scares while it plays fine is useless.
+        let mut l = sum("ew-dx-mics-01", "iem-mixer", 666, 625, 0, 0);
+        (l.peak_5m_us, l.latency_5m_us) = (625, 666);
+        (l.peak_3h_us, l.latency_3h_us) = (625, 666);
+        (l.peak_6h_us, l.latency_6h_us) = (625, 666);
+        for span in Span::ALL {
+            assert_eq!(link_state(&l, span), State::Ok, "{span:?}");
+        }
+        // Even a peak at the latency itself, or past it, is no colour.
+        (l.peak_us, l.peak_6h_us) = (666, 700);
+        assert_eq!(link_state(&l, Span::H1), State::Ok);
+        assert_eq!(link_state(&l, Span::H6), State::Ok);
+        // Late packets are red, whatever the peak.
+        l.late_1h = 1;
+        (l.peak_us, l.latency_us) = (100, 666);
+        assert_eq!(link_state(&l, Span::H1), State::Bad);
+        // On the Map: a green line whose hover still names the headroom.
+        let d = Devices {
+            devices: vec![
+                dev("ew-dx-mics-01", 1, &[]),
+                dev("iem-mixer", 0, &[Some("ew-dx-mics-01")]),
+            ],
+            ..Devices::default()
+        };
+        let calm = sum("ew-dx-mics-01", "iem-mixer", 666, 625, 0, 0);
+        let links = Links {
+            links: vec![calm],
+            ..Links::default()
+        };
+        let g = build(&d, Some(&links), Span::H1);
+        let e = edge(&g, "ew-dx-mics-01", "iem-mixer");
+        assert_eq!((e.state, e.lost.as_deref()), (State::Ok, None));
+        assert!(
+            e.title
+                .contains(&format!("worst peak {} at latency {}", ms(625), ms(666))),
+            "{}",
+            e.title
+        );
+        // Nothing to count as "close to the latency" in the rig's line.
+        let h = health(&g);
+        assert_eq!((h.measured, h.clean, h.warn), (1, 1, 0));
     }
 
     #[test]

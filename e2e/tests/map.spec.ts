@@ -65,13 +65,13 @@ test("the map is the start page: every device a box, every connection a line, a 
   const sum = (await page.request.get("/api/links").then((r) => r.json())).links.find(
     (l: any) => l.from === DEVICE && l.to === DEVICE,
   );
-  const want = (late: number, peak: number, lat: number) =>
-    late > 0 ? "bad" : lat > 0 && peak * 10 >= lat * 9 ? "warn" : "ok";
+  // Late packets only: a peak close to the latency is no colour (#206).
+  const want = (late: number) => (late > 0 ? "bad" : "ok");
   await range(21600).click();
   await expect(range(21600)).toHaveClass(/\bon\b/);
   await expect(line).toHaveAttribute(
     "data-state",
-    new RegExp(`^(${want(sum.late_6h, sum.peak_6h_us, sum.latency_6h_us)}|bad)$`),
+    new RegExp(`^(${want(sum.late_6h)}|bad)$`),
   );
   await expect(page.locator(".legend")).toContainText("in the last 6 hours");
   // #192: the legend is the colour key only; how to click and drag is its hover.
@@ -920,5 +920,54 @@ test("on a phone the map opens on the connections' table and no page scrolls sid
     await page.waitForTimeout(500);
     expect(await wide(), `${view} fits the phone's width`).toEqual([]);
   }
+  expect(msgs).toEqual([]);
+});
+
+// #206 (owner, 7.12.2026): a connection that plays fine is green, however
+// close its peak comes to its latency; only late packets colour it. The
+// suite's quiet namespace never brings its own device near its 10 ms, so
+// the server's real /api/links answer is passed on with that one line's
+// peaks set to 94 % of the latency and no late packet: what SNV's
+// ew-dx-mics-01 → iem-mixer showed (625 of 666 µs).
+test("a connection with its peak close to the latency and no late packet is green, its headroom a figure", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await expect
+    .poll(async () => (await page.request.get("/api/links").then((r) => r.json())).links.some((l: any) => l.to === DEVICE), {
+      timeout: 40_000,
+    })
+    .toBe(true);
+  await page.route("**/api/links", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const l of body.links) {
+      if (l.from !== DEVICE || l.to !== DEVICE) continue;
+      for (const w of ["", "_5m", "_3h", "_6h"]) {
+        l[`latency${w}_us`] = 10_000;
+        l[`peak${w}_us`] = 9_400;
+      }
+      for (const k of ["late_5m", "late_1h", "late_3h", "late_6h", "late_s_5m", "late_s_1h", "late_s_3h", "late_s_6h"]) l[k] = 0;
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+
+  await page.goto("/#map");
+  const line = page.getByTestId("map").locator(`[data-testid="map-edge"][data-from="${DEVICE}"][data-to="${DEVICE}"]`);
+  await expect(line).toHaveAttribute("data-state", "ok", { timeout: 40_000 });
+  await expect(line).toHaveClass(/\bok\b/);
+  // Every window: still green.
+  for (const s of [300, 10800, 21600, 3600]) {
+    await page.locator(`[data-testid="map-range"][data-range="${s}"]`).click();
+    await expect(line).toHaveAttribute("data-state", "ok");
+  }
+  // The headroom stays a figure on the line's hover, never a colour or a
+  // count in the rig's line; the Audio legend has no amber key.
+  await expect(line.locator("title")).toContainText("worst peak 9.40 ms at latency 10.00 ms");
+  await expect(page.getByTestId("map-tiles-top").getByTestId("tile-connections")).not.toContainText("close to the latency");
+  await expect(page.locator(".legend")).not.toContainText("near the latency");
+  await expect(page.locator(".legend i.warn")).toHaveCount(0);
   expect(msgs).toEqual([]);
 });
