@@ -1038,16 +1038,16 @@ pub struct LinkSummary {
     pub late_s_3h: u64,
     #[serde(default)]
     pub late_s_6h: u64,
-    /// The last 3 hours as the hour's figures say it (#142): late packets,
-    /// and the peak closest to its flow's latency with that latency. The
-    /// Map colours a connection by the window shown.
-    #[serde(default)]
     /// Late packets in the last 5 minutes, and those minutes' peak closest
     /// to its latency with that latency (0: nothing came): what is wrong
     /// now, not what was wrong within the hour (#122).
+    #[serde(default)]
     pub late_5m: u64,
     pub peak_5m_us: u32,
     pub latency_5m_us: u32,
+    /// The last 3 hours as the hour's figures say it (#142): late packets,
+    /// and the peak closest to its flow's latency with that latency. The
+    /// Map colours a connection by the window shown.
     pub late_3h: u64,
     #[serde(default)]
     pub peak_3h_us: u32,

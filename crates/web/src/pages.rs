@@ -156,7 +156,7 @@ pub(crate) fn dev_links(names: &[String]) -> impl IntoView + use<> {
 
 pub(crate) fn tile(
     id: &'static str,
-    title: &'static str,
+    title: impl Into<String>,
     value: String,
     sub: String,
     class: &'static str,
@@ -167,6 +167,7 @@ pub(crate) fn tile(
     } else {
         "tile-value"
     };
+    let title = title.into();
     let hover = value.clone();
     let whole = sub.clone();
     view! {

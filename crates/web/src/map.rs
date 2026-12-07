@@ -426,8 +426,20 @@ impl Span {
         match self {
             Span::M5 => l.late_s_5m,
             Span::H1 => l.late_s_1h,
-            Span::H3 => l.late_s_3h.max(l.late_s_1h),
-            Span::H6 => l.late_s_6h.max(l.late_s_3h).max(l.late_s_1h),
+            Span::H3 => l.late_s_3h,
+            Span::H6 => l.late_s_6h,
+        }
+    }
+
+    /// A connection's figures in the window, as its row and its line's
+    /// hover show them (#200).
+    pub fn figures(self, l: &LinkSummary) -> Figures {
+        let (peak_us, latency_us) = self.peak(l);
+        Figures {
+            peak_us,
+            latency_us,
+            late_s: self.late_s(l),
+            late: self.late(l),
         }
     }
 
@@ -436,18 +448,8 @@ impl Span {
         match self {
             Span::M5 => (b.to_asio_underruns_5m, b.from_asio_underruns_5m),
             Span::H1 => (b.to_asio_underruns_1h, b.from_asio_underruns_1h),
-            Span::H3 => (
-                b.to_asio_underruns_3h.max(b.to_asio_underruns_1h),
-                b.from_asio_underruns_3h.max(b.from_asio_underruns_1h),
-            ),
-            Span::H6 => (
-                b.to_asio_underruns_6h
-                    .max(b.to_asio_underruns_3h)
-                    .max(b.to_asio_underruns_1h),
-                b.from_asio_underruns_6h
-                    .max(b.from_asio_underruns_3h)
-                    .max(b.from_asio_underruns_1h),
-            ),
+            Span::H3 => (b.to_asio_underruns_3h, b.from_asio_underruns_3h),
+            Span::H6 => (b.to_asio_underruns_6h, b.from_asio_underruns_6h),
         }
     }
 
@@ -469,6 +471,17 @@ impl Span {
             (p, lat)
         }
     }
+}
+
+/// A connection's figures in one window ([`Span::figures`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Figures {
+    /// The window's peak closest to its latency, and that latency.
+    pub peak_us: u32,
+    pub latency_us: u32,
+    /// Seconds with a late packet, and late packets.
+    pub late_s: u64,
+    pub late: u64,
 }
 
 /// A connection's state in a window, as the mockup named it (#142): red,
@@ -959,15 +972,19 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 format!("{channels} channels")
             };
             let title = match sum {
-                Some(s) => format!(
-                    "{} → {} · {chans} · latency {} · worst peak {} · late packets {} in the last {}",
-                    g.nodes[from].name,
-                    dev.name,
-                    ms(s.latency_us),
-                    ms(span.peak(s).0),
-                    num(span.late(s)),
-                    span.words()
-                ),
+                Some(s) => {
+                    let f = span.figures(s);
+                    format!(
+                        "{} → {} · {chans} · latency {} · worst peak {} at latency {} · late packets {} in the last {}",
+                        g.nodes[from].name,
+                        dev.name,
+                        ms(s.latency_us),
+                        ms(f.peak_us),
+                        ms(f.latency_us),
+                        num(f.late),
+                        span.words()
+                    )
+                }
                 None => format!(
                     "{} → {} · {chans} · not measured: the receiver reports no packet times",
                     g.nodes[from].name, dev.name
@@ -2769,12 +2786,6 @@ mod tests {
         assert_eq!(Span::H1.underruns(b), (2, 0));
         assert_eq!(Span::H3.underruns(b), (3, 0));
         assert_eq!(Span::H6.underruns(b), (5, 1));
-        // A server without the longer windows: never below the hour.
-        let old = BridgeSummary {
-            to_asio_underruns_1h: 2,
-            ..BridgeSummary::default()
-        };
-        assert_eq!(Span::H6.underruns(&old), (2, 0));
         let g = build(&net(), Some(&links()), Span::H6);
         let into = g
             .edges
@@ -2816,14 +2827,28 @@ mod tests {
     fn a_lines_hover_and_late_seconds_follow_the_window() {
         let mut l = sum("player", "desk", 1000, 410, 4, 9);
         (l.late_s_5m, l.late_s_1h, l.late_s_3h, l.late_s_6h) = (1, 2, 3, 7);
-        let got: Vec<u64> = Span::ALL.iter().map(|s| s.late_s(&l)).collect();
-        assert_eq!(got, [1, 2, 3, 7]);
-        // A server without the longer windows: never below the hour.
-        let old = LinkSummary {
-            late_s_1h: 2,
-            ..LinkSummary::default()
-        };
-        assert_eq!(Span::H6.late_s(&old), 2);
+        l.late_5m = 1;
+        l.late_3h = 6;
+        (l.peak_5m_us, l.latency_5m_us) = (200, 1000);
+        (l.peak_3h_us, l.latency_3h_us) = (600, 1000);
+        (l.peak_6h_us, l.latency_6h_us) = (1800, 2000);
+        // Each window its own figures: a row and a hover never mix two.
+        let got: Vec<(u32, u32, u64, u64)> = Span::ALL
+            .iter()
+            .map(|s| {
+                let f = s.figures(&l);
+                (f.peak_us, f.latency_us, f.late_s, f.late)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (200, 1000, 1, 1),
+                (410, 1000, 2, 4),
+                (600, 1000, 3, 6),
+                (1800, 2000, 7, 9)
+            ]
+        );
         let links = Links {
             links: vec![l],
             ..Links::default()

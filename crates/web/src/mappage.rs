@@ -558,23 +558,21 @@ fn row_marked(r: Row, on: bool, span: map::Span) -> impl IntoView {
     };
     // The seconds of the window with a late packet (#130: the Overview's
     // column, now here; the window since #200).
-    let late_s = r
-        .sum
-        .as_ref()
-        .map_or_else(dash, |s| map::num(span.late_s(s)));
-    let late_s_class = if r.sum.as_ref().is_some_and(|s| span.late_s(s) > 0) {
+    let f = r.sum.as_ref().map(|s| span.figures(s));
+    let late_s = f.map_or_else(dash, |f| map::num(f.late_s));
+    let late_s_class = if f.is_some_and(|f| f.late_s > 0) {
         "num bad strong"
     } else {
         "num"
     };
-    let (typical, worst, late_n) = match &r.sum {
-        Some(s) => (
+    let (typical, worst, late_n) = match (&r.sum, f) {
+        (Some(s), Some(f)) => (
             hist::ms(s.typical_us),
-            hist::ms(span.peak(s).0),
-            late(span.late(s)).into_any(),
+            hist::ms(f.peak_us),
+            late(f.late).into_any(),
         ),
         // A video or bridge line: what it lost in the window.
-        None => (
+        _ => (
             dash(),
             dash(),
             view! { <td class=if r.lost.is_some() { "num bad strong" } else { "num" } data-testid="late-packets">{r.lost.clone().unwrap_or_else(|| if r.bridge { "0".to_owned() } else { dash() })}</td> }.into_any(),
@@ -1465,12 +1463,7 @@ pub fn MapPage() -> impl IntoView {
         let bridges = (hl.bridges > 0).then(|| {
             pages::tile(
                 "tile-bridges",
-                match m.span.get() {
-                    map::Span::M5 => "Bridge underruns · 5 min",
-                    map::Span::H1 => "Bridge underruns · 1 h",
-                    map::Span::H3 => "Bridge underruns · 3 h",
-                    map::Span::H6 => "Bridge underruns · 6 h",
-                },
+                format!("Bridge underruns · {}", m.span.get().label()),
                 map::num(hl.underruns),
                 match hl.bridges {
                     1 => "1 bridge".to_owned(),
