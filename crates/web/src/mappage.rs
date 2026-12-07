@@ -354,38 +354,40 @@ impl MapView {
 pub fn load_links(m: MapCtl) {
     spawn_local(async move {
         let r = pages::get_json::<Links>("/api/links").await;
-        // The schema is redrawn only when something changed.
+        let p = pages::get_json::<dcontroller_api::Places>("/api/places").await;
+        let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
+        let s = read_services().await;
+        // All four set in one go, each only when it changed: the schema is
+        // drawn again once, not once per answer (its boxes are replaced on
+        // every draw).
         if m.links.with_untracked(|old| old.as_ref() != Some(&r)) {
             m.links.set(Some(r));
         }
-        if let Ok(p) = pages::get_json::<dcontroller_api::Places>("/api/places").await
+        if let Ok(p) = p
             && m.places.with_untracked(|old| old.as_ref() != Some(&p))
         {
             m.places.set(Some(p));
         }
-        let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
         if m.video.with_untracked(|old| old.as_ref() != Some(&v)) {
             m.video.set(Some(v));
         }
-        load_services(m).await;
+        if m.services.with_untracked(|old| old.as_ref() != Some(&s)) {
+            m.services.set(Some(s));
+        }
     });
 }
 
-/// Reads the rig services' state (#197); the Map is drawn again only when
-/// it changed.
-pub async fn load_services(m: MapCtl) {
-    let s = pages::get_json::<Vec<dcontroller_api::service::Service>>("/api/services")
+/// The rig services' state (#197), without the answers' ages: they move
+/// on every read, the state does not.
+async fn read_services() -> Result<Vec<dcontroller_api::service::Service>, String> {
+    pages::get_json::<Vec<dcontroller_api::service::Service>>("/api/services")
         .await
-        // The age moves on every read: the state does not.
         .map(|mut all| {
             for x in &mut all {
                 x.age_s = None;
             }
             all
-        });
-    if m.services.with_untracked(|old| old.as_ref() != Some(&s)) {
-        m.services.set(Some(s));
-    }
+        })
 }
 
 /// Reads the shown video connection's history over `from`..`to`.
