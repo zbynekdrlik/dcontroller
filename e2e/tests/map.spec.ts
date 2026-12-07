@@ -337,7 +337,24 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   // (owner 5.12: "problems only" showed a green line without errors).
   await node(DEVICE).click();
   await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
-  await expect(map.locator('[data-testid="map-edge"].quiet.focus').first()).toBeAttached();
+  // The pointer's lines are marked on hover; the map's SVG is redrawn when
+  // its data changes (dropping the marks), so point again until they show.
+  // Each of the device's lines is quiet exactly when it is good.
+  await expect
+    .poll(
+      async () => {
+        await page.mouse.move(0, 0);
+        await node(DEVICE).hover();
+        return map
+          .locator('[data-testid="map-edge"].focus')
+          .evaluateAll((es) =>
+            es.length > 0 &&
+            es.every((e) => e.classList.contains("quiet") === ["ok", "unknown"].includes(e.getAttribute("data-state") ?? "")),
+          );
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
   await page.mouse.move(0, 0);
   const lit = await map
     .locator('[data-testid="map-edge"].quiet')
