@@ -623,7 +623,7 @@ pub struct History {
 }
 
 /// `GET /api/overview`: every recorded receiver's latency over the last
-/// hour and day, for the overview page.
+/// hour, for the latency dialog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Overview {
     /// Unix seconds the summary ends at.
@@ -641,9 +641,8 @@ pub struct ReceiverSummary {
     /// the flow it came from.
     pub peak_us: u32,
     pub latency_us: u32,
-    /// Late packets in the last hour and the last day.
+    /// Late packets in the last hour.
     pub late_1h: u64,
-    pub late_24h: u64,
     /// Seconds with late packets in the last hour and the last 5 minutes:
     /// how much of the time was hit, not how many packets (one late packet
     /// is a fraction of a millisecond of audio).
@@ -743,7 +742,7 @@ impl DsyncPoint {
 }
 
 /// The video network as camera-box's nodes report it (#124 phase 1): the
-/// nodes and every video connection with its last hour, 3 hours and day.
+/// nodes and every video connection with its windows (5 min, 1 h, 3 h, 6 h).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoReport {
     /// Unix seconds the figures end at.
@@ -786,13 +785,12 @@ pub struct VideoNode {
 
 /// A camera node's frames lost at its capture (`capture_lost` +
 /// `capture_dropped` + `capture_corrupted`) in the last 5 minutes, hour,
-/// 3 hours and day.
+/// 3 hours and 6 hours: the Map's windows (#200).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoCapture {
     pub lost_5m: u64,
     pub lost_1h: u64,
     pub lost_3h: u64,
-    pub lost_24h: u64,
     /// The last 6 hours (#200).
     #[serde(default)]
     pub lost_6h: u64,
@@ -825,9 +823,6 @@ pub struct VideoConn {
     pub lost_5m: u64,
     pub duplicated_5m: u64,
     pub skipped_5m: u64,
-    pub lost_24h: u64,
-    pub duplicated_24h: u64,
-    pub skipped_24h: u64,
     /// The last 6 hours (#200).
     #[serde(default)]
     pub lost_6h: u64,
@@ -1029,16 +1024,23 @@ pub struct LinkSummary {
     /// The mean of the per-second peaks over the hour, µs (the largest
     /// among the flows).
     pub typical_us: u32,
-    /// Late packets in the last hour and the last day.
+    /// Late packets in the last hour.
     pub late_1h: u64,
-    pub late_24h: u64,
     /// Seconds of the last hour with a late packet, as the Overview's
     /// receivers count them (#130).
     #[serde(default)]
     pub late_s_1h: u64,
-    /// The last 3 hours and the last day as the hour's figures say it
-    /// (#142): late packets, and the peak closest to its flow's latency
-    /// with that latency. The Map colours a connection by the window shown.
+    /// The same seconds in the Map's other windows (#200): 5 minutes,
+    /// 3 hours and 6 hours.
+    #[serde(default)]
+    pub late_s_5m: u64,
+    #[serde(default)]
+    pub late_s_3h: u64,
+    #[serde(default)]
+    pub late_s_6h: u64,
+    /// The last 3 hours as the hour's figures say it (#142): late packets,
+    /// and the peak closest to its flow's latency with that latency. The
+    /// Map colours a connection by the window shown.
     #[serde(default)]
     /// Late packets in the last 5 minutes, and those minutes' peak closest
     /// to its latency with that latency (0: nothing came): what is wrong
@@ -1051,10 +1053,6 @@ pub struct LinkSummary {
     pub peak_3h_us: u32,
     #[serde(default)]
     pub latency_3h_us: u32,
-    #[serde(default)]
-    pub peak_24h_us: u32,
-    #[serde(default)]
-    pub latency_24h_us: u32,
     /// The last 6 hours the same way (#200: the Map's longest window).
     #[serde(default)]
     pub late_6h: u64,
@@ -1139,11 +1137,15 @@ pub struct BridgeSummary {
     pub to_asio_underruns_5m: u64,
     #[serde(default)]
     pub from_asio_underruns_5m: u64,
-    /// The same over the last 24 hours (#142).
+    /// The same over the last 3 and 6 hours: the Map's windows (#200).
     #[serde(default)]
-    pub to_asio_underruns_24h: u64,
+    pub to_asio_underruns_3h: u64,
     #[serde(default)]
-    pub from_asio_underruns_24h: u64,
+    pub from_asio_underruns_3h: u64,
+    #[serde(default)]
+    pub to_asio_underruns_6h: u64,
+    #[serde(default)]
+    pub from_asio_underruns_6h: u64,
 }
 
 /// The most buckets a history answer has.

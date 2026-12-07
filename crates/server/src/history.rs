@@ -118,8 +118,12 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX control_use_t ON control_use (t);",
 ];
 
-/// How long the record of use is kept, and how far back it is counted.
+/// How far back the record of use is counted unless asked otherwise.
 pub const USAGE_DAYS: u32 = 30;
+/// How long the record of use is kept, and the longest it is counted
+/// over: a year, so a control used yearly can be judged (#200, airuleset
+/// rules/web-frontend.md).
+pub const USAGE_KEEP_DAYS: u32 = 365;
 /// The longest view or target name kept.
 pub const USAGE_TEXT: usize = 200;
 /// The most control uses one batch may carry (#200); the rest are dropped.
@@ -387,7 +391,7 @@ impl Store {
     /// Stores one read of a bridge device's figures (a second stored twice
     /// keeps the later read).
     /// Records that `user` opened `e` at `now`; drops what is older than
-    /// [`USAGE_DAYS`].
+    /// [`USAGE_KEEP_DAYS`].
     pub fn record_use(&self, now: i64, user: &str, e: &api::UseEvent) -> Result<(), String> {
         let cut = |s: &str| s.chars().take(USAGE_TEXT).collect::<String>();
         let db = self.conn();
@@ -398,14 +402,14 @@ impl Store {
         .map_err(|e| e.to_string())?;
         db.execute(
             "DELETE FROM usage WHERE t < ?1",
-            params![now - i64::from(USAGE_DAYS) * 86_400],
+            params![now - i64::from(USAGE_KEEP_DAYS) * 86_400],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     /// Records a batch of control uses (#200) by `user` at `now`, at most
-    /// [`CONTROL_BATCH`]; drops what is older than [`USAGE_DAYS`]. Returns
+    /// [`CONTROL_BATCH`]; drops what is older than [`USAGE_KEEP_DAYS`]. Returns
     /// how many were stored.
     pub fn record_controls(
         &self,
@@ -441,7 +445,7 @@ impl Store {
             }
             tx.execute(
                 "DELETE FROM control_use WHERE t < ?1",
-                params![now - i64::from(USAGE_DAYS) * 86_400],
+                params![now - i64::from(USAGE_KEEP_DAYS) * 86_400],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -449,9 +453,9 @@ impl Store {
         Ok(n)
     }
 
-    /// Each control and value used in the last [`USAGE_DAYS`], the most
-    /// used first (#200).
-    fn controls(&self, now: i64) -> Result<Vec<api::ControlCount>, String> {
+    /// Each control and value used in the last `days`, the most used
+    /// first (#200).
+    fn controls(&self, now: i64, days: u32) -> Result<Vec<api::ControlCount>, String> {
         let db = self.conn();
         let mut q = db
             .prepare(
@@ -461,7 +465,7 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         let rows = q
-            .query_map(params![now - i64::from(USAGE_DAYS) * 86_400], |r| {
+            .query_map(params![now - i64::from(days) * 86_400], |r| {
                 Ok(api::ControlCount {
                     control: r.get(0)?,
                     value: r.get(1)?,
@@ -704,7 +708,10 @@ impl Store {
         Ok(before)
     }
 
-    pub fn usage(&self, now: i64) -> Result<api::Usage, String> {
+    /// What was opened and used over the last `days` (`None`:
+    /// [`USAGE_DAYS`]), clamped to 1 to [`USAGE_KEEP_DAYS`].
+    pub fn usage(&self, now: i64, days: Option<u32>) -> Result<api::Usage, String> {
+        let days = days.unwrap_or(USAGE_DAYS).clamp(1, USAGE_KEEP_DAYS);
         let db = self.conn();
         let mut q = db
             .prepare(
@@ -713,7 +720,7 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         let rows = q
-            .query_map(params![now - i64::from(USAGE_DAYS) * 86_400], |r| {
+            .query_map(params![now - i64::from(days) * 86_400], |r| {
                 Ok(api::UseCount {
                     view: r.get(0)?,
                     target: r.get(1)?,
@@ -727,9 +734,9 @@ impl Store {
         drop(q);
         drop(db);
         Ok(api::Usage {
-            days: USAGE_DAYS,
+            days,
             rows,
-            controls: self.controls(now)?,
+            controls: self.controls(now, days)?,
         })
     }
 
@@ -754,9 +761,9 @@ impl Store {
     }
 
     /// A video connection's frames lost, duplicated and skipped before
-    /// `now`, in this order: the last hour, 3 hours, day, 5 minutes and
-    /// 6 hours.
-    pub fn video_windows(&self, conn: &str, now: i64) -> Result<[(u64, u64, u64); 5], String> {
+    /// `now`, in this order: the last 5 minutes, hour, 3 hours and 6 hours
+    /// (the Map's windows, #200).
+    pub fn video_windows(&self, conn: &str, now: i64) -> Result<[(u64, u64, u64); 4], String> {
         let db = self.conn();
         let mut q = db
             .prepare_cached(
@@ -764,11 +771,8 @@ impl Store {
                  FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3",
             )
             .map_err(|e| e.to_string())?;
-        let mut out = [(0, 0, 0); 5];
-        for (i, span) in [3600, 3 * 3600, 24 * 3600, 300, 6 * 3600]
-            .into_iter()
-            .enumerate()
-        {
+        let mut out = [(0, 0, 0); 4];
+        for (i, span) in [300, 3600, 3 * 3600, 6 * 3600].into_iter().enumerate() {
             let (a, b, c): (i64, i64, i64) = q
                 .query_row(params![conn, now - span, now], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -1154,8 +1158,8 @@ impl Store {
     }
 
     /// Every receiver with samples in the last hour before `now`: its peak
-    /// against its flow's latency, its late packets over the hour and the
-    /// day, and a sparkline of the hour.
+    /// against its flow's latency, its late packets over the hour, and a
+    /// sparkline of the hour.
     pub fn overview(&self, now: i64) -> Result<api::Overview, String> {
         let hour = now - 3600;
         let step = 3600 / api::SPARK_POINTS;
@@ -1179,10 +1183,10 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let mut late_q = db
             .prepare_cached(
-                "SELECT COALESCE(SUM(CASE WHEN t > ?2 THEN late ELSE 0 END), 0), COALESCE(SUM(late), 0),
-                        COUNT(DISTINCT CASE WHEN t > ?2 AND late > 0 THEN t END),
-                        COUNT(DISTINCT CASE WHEN t > ?4 - 300 AND late > 0 THEN t END)
-                 FROM second WHERE device = ?1 AND t > ?3 AND t <= ?4",
+                "SELECT COALESCE(SUM(late), 0),
+                        COUNT(DISTINCT CASE WHEN late > 0 THEN t END),
+                        COUNT(DISTINCT CASE WHEN t > ?3 - 300 AND late > 0 THEN t END)
+                 FROM second WHERE device = ?1 AND t > ?2 AND t <= ?3",
             )
             .map_err(|e| e.to_string())?;
         let mut per = db
@@ -1199,16 +1203,15 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         for (name, id, flows, last) in devices {
-            let (late_1h, late_24h, late_s_1h, late_s_5m): (i64, i64, i64, i64) = late_q
-                .query_row(params![id, hour, now - 24 * 3600, now], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            let (late_1h, late_s_1h, late_s_5m): (i64, i64, i64) = late_q
+                .query_row(params![id, hour, now], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })
                 .map_err(|e| e.to_string())?;
             let mut r = api::ReceiverSummary {
                 device: name,
                 flows,
                 late_1h: u64::try_from(late_1h).unwrap_or(0),
-                late_24h: u64::try_from(late_24h).unwrap_or(0),
                 late_s_1h: u64::try_from(late_s_1h).unwrap_or(0),
                 late_s_5m: u64::try_from(late_s_5m).unwrap_or(0),
                 spark: vec![None; usize::try_from(api::SPARK_POINTS).unwrap_or(0)],
@@ -1273,7 +1276,8 @@ impl Store {
         let hour = now - 3600;
         // Whole minutes older than the hour come from the minute tier.
         let hour_floor = hour - hour.rem_euclid(60);
-        let day = now - 24 * 3600;
+        // The Map's longest window (#200): nothing older is read.
+        let six = now - 6 * 3600;
         let step = 3600 / api::SPARK_POINTS;
         let points = usize::try_from(api::SPARK_POINTS).unwrap_or(0);
         let db = self.conn();
@@ -1310,14 +1314,14 @@ impl Store {
         let mut older = db
             .prepare_cached(&format!(
                 "SELECT COALESCE(f.sources, '[]'), COALESCE(f.latency_us, 0), x.t >= ?4 AS recent,
-                        SUM(x.late), MAX(x.peak), x.t >= ?5 AS six
+                        SUM(x.late), MAX(x.peak)
                  FROM minute x {FLOW}
                  WHERE x.device = ?1 AND x.t >= ?2 AND x.t < ?3
-                 GROUP BY f.sources, f.latency_us, recent, six"
+                 GROUP BY f.sources, f.latency_us, recent"
             ))
             .map_err(|e| e.to_string())?;
-        // Seconds of the hour with a late packet, per source (#130): two
-        // flows late in the same second count it once.
+        // Seconds with a late packet, per source (#130), over the Map's
+        // windows (#200): two flows late in the same second count it once.
         let mut late_s = db
             .prepare_cached(&format!(
                 "SELECT COALESCE(f.sources, '[]'), x.t FROM second x {FLOW}
@@ -1338,11 +1342,11 @@ impl Store {
             // Per source: its summary, its flows (slot, since) and each
             // flow's sum and count of peaks.
             type Flows = Vec<((u16, i64), u64, u64)>;
-            // The hour's best (share of the latency, peak), and the 3 h and
-            // day's best (share, peak, latency).
+            // The hour's best (share of the latency, peak), and each
+            // window's best (share, peak, latency): 3 hours, 5 minutes and
+            // 6 hours (#200).
             type Best = Option<(u32, u32, u32)>;
-            // The third: the last 5 minutes' best; the fourth: 6 hours' (#200).
-            type Found = (api::LinkSummary, Flows, Option<(u32, u32)>, [Best; 4]);
+            type Found = (api::LinkSummary, Flows, Option<(u32, u32)>, [Best; 3]);
             let mut found: Vec<Found> = Vec::new();
             let rows = per
                 .query_map(params![id, hour, now, step, hour_floor], |r| {
@@ -1378,17 +1382,16 @@ impl Store {
                             },
                             Vec::new(),
                             None,
-                            [None, None, None, None],
+                            [None, None, None],
                         ));
                         found.len() - 1
                     }
                 };
                 let (l, flows, best, spans) = &mut found[i];
-                l.late_24h += count(late);
                 // Everything in the second tier is inside 3 hours.
                 l.late_3h += count(late);
                 l.late_6h += count(late);
-                for i in [0, 1, 3] {
+                for i in [0, 2] {
                     keep_best(&mut spans[i], peak, lat);
                 }
                 if b < 0 {
@@ -1399,7 +1402,7 @@ impl Store {
                 // The hour's last buckets are the last 5 minutes (#122).
                 if b >= api::SPARK_POINTS - 300 / step {
                     l.late_5m += count(late);
-                    keep_best(&mut spans[2], peak, lat);
+                    keep_best(&mut spans[1], peak, lat);
                 }
                 l.age_s = Some(l.age_s.map_or(now - last, |a| a.min(now - last)));
                 match flows.iter_mut().find(|(k, _, _)| *k == flow) {
@@ -1428,60 +1431,68 @@ impl Store {
                 }
             }
             let rows = older
-                .query_map(
-                    params![id, day, hour_floor, now - 3 * 3600, now - 6 * 3600],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, u32>(1)?,
-                            r.get::<_, bool>(2)?,
-                            r.get::<_, i64>(3)?,
-                            r.get::<_, u32>(4)?,
-                            r.get::<_, bool>(5)?,
-                        ))
-                    },
-                )
+                .query_map(params![id, six, hour_floor, now - 3 * 3600], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, u32>(1)?,
+                        r.get::<_, bool>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, u32>(4)?,
+                    ))
+                })
                 .map_err(|e| e.to_string())?;
             for row in rows {
-                let (sources, lat, recent, late, peak, six) = row.map_err(|e| e.to_string())?;
+                let (sources, lat, recent, late, peak) = row.map_err(|e| e.to_string())?;
                 let from = source(&sources);
                 // A connection with nothing in the last hour is not listed.
                 if let Some((l, _, _, spans)) = found
                     .iter_mut()
                     .find(|(l, _, _, _)| l.from.eq_ignore_ascii_case(&from))
                 {
-                    l.late_24h += count(late);
-                    keep_best(&mut spans[1], peak, lat);
+                    // Every row is inside the 6 hours.
+                    l.late_6h += count(late);
+                    keep_best(&mut spans[2], peak, lat);
                     if recent {
                         l.late_3h += count(late);
                         keep_best(&mut spans[0], peak, lat);
                     }
-                    if six {
-                        l.late_6h += count(late);
-                        keep_best(&mut spans[3], peak, lat);
-                    }
                 }
             }
             let rows = late_s
-                .query_map(params![id, hour, now], |r| r.get::<_, String>(0))
+                .query_map(params![id, six, now], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })
                 .map_err(|e| e.to_string())?;
-            let mut seconds: Vec<(String, u64)> = Vec::new();
+            // Per source: late seconds in 5 minutes, the hour, 3 and 6 hours.
+            let mut seconds: Vec<(String, [u64; 4])> = Vec::new();
             for row in rows {
-                let from = source(&row.map_err(|e| e.to_string())?);
-                match seconds
-                    .iter_mut()
-                    .find(|(f, _)| f.eq_ignore_ascii_case(&from))
+                let (text, t) = row.map_err(|e| e.to_string())?;
+                let from = source(&text);
+                let i = match seconds
+                    .iter()
+                    .position(|(f, _)| f.eq_ignore_ascii_case(&from))
                 {
-                    Some((_, n)) => *n += 1,
-                    None => seconds.push((from, 1)),
+                    Some(i) => i,
+                    None => {
+                        seconds.push((from, [0; 4]));
+                        seconds.len() - 1
+                    }
+                };
+                for (n, span) in seconds[i].1.iter_mut().zip([300, 3600, 3 * 3600, 6 * 3600]) {
+                    if t > now - span {
+                        *n += 1;
+                    }
                 }
             }
             for (l, _, _, _) in &mut found {
-                if let Some((_, n)) = seconds
+                if let Some((_, [m5, h1, h3, h6])) = seconds
                     .iter()
                     .find(|(f, _)| f.eq_ignore_ascii_case(&l.from))
                 {
-                    l.late_s_1h = (*n).min(3600);
+                    l.late_s_5m = (*m5).min(300);
+                    l.late_s_1h = (*h1).min(3600);
+                    l.late_s_3h = (*h3).min(3 * 3600);
+                    l.late_s_6h = (*h6).min(6 * 3600);
                 }
             }
             for (mut l, flows, _, spans) in found {
@@ -1492,12 +1503,9 @@ impl Store {
                     (l.peak_3h_us, l.latency_3h_us) = (p, lat);
                 }
                 if let Some((_, p, lat)) = spans[1] {
-                    (l.peak_24h_us, l.latency_24h_us) = (p, lat);
-                }
-                if let Some((_, p, lat)) = spans[2] {
                     (l.peak_5m_us, l.latency_5m_us) = (p, lat);
                 }
-                if let Some((_, p, lat)) = spans[3] {
+                if let Some((_, p, lat)) = spans[2] {
                     (l.peak_6h_us, l.latency_6h_us) = (p, lat);
                 }
                 l.flows = u16::try_from(flows.len()).unwrap_or(u16::MAX);
@@ -1553,15 +1561,18 @@ impl Store {
                     .sum()
             };
             let grown = |count: fn(&api::BridgePoint) -> u64| grown_since(hour, count);
-            let (to_24h, from_24h) = self.bridge_underruns(&device, now - 86_400, now)?;
+            let (to_3h, from_3h) = self.bridge_underruns(&device, now - 3 * 3600, now)?;
+            let (to_6h, from_6h) = self.bridge_underruns(&device, now - 6 * 3600, now)?;
             out.bridges.push(api::BridgeSummary {
                 device,
                 to_asio_underruns_1h: grown(|p| p.to_asio_underruns),
                 from_asio_underruns_1h: grown(|p| p.from_asio_underruns),
                 to_asio_underruns_5m: grown_since(now - 300, |p| p.to_asio_underruns),
                 from_asio_underruns_5m: grown_since(now - 300, |p| p.from_asio_underruns),
-                to_asio_underruns_24h: to_24h,
-                from_asio_underruns_24h: from_24h,
+                to_asio_underruns_3h: to_3h,
+                from_asio_underruns_3h: from_3h,
+                to_asio_underruns_6h: to_6h,
+                from_asio_underruns_6h: from_6h,
                 last,
             });
         }
@@ -1807,21 +1818,18 @@ mod bridge_tests {
             .unwrap();
         st.add_video("other", &p(now, 10.0, 9, 9, 9)).unwrap();
         let w = st.video_windows("jxs:cam3->strih", now).unwrap();
-        // The 5 minutes (the newest loss is 500 s old), then 6 hours (#200):
-        // the losses 2 h ago and in the hour, not the day's duplicates.
-        assert_eq!(w, [(1, 0, 0), (4, 0, 0), (4, 5, 2), (0, 0, 0), (4, 0, 0)]);
-        // 6 hours hold a loss 5 h old that 3 hours do not, 24 h one 7 h old.
+        // 5 minutes (the newest loss is 500 s old), the hour, 3 and 6 hours
+        // (#200): the losses 2 h ago and in the hour, never the duplicates
+        // 20 h ago (no window reaches a day).
+        assert_eq!(w, [(0, 0, 0), (1, 0, 0), (4, 0, 0), (4, 0, 0)]);
+        // 6 hours hold a loss 5 h old that 3 hours do not; none one 7 h old.
         st.add_video("six", &p(now - 7 * 3600, 1.0, 4, 0, 0))
             .unwrap();
         st.add_video("six", &p(now - 5 * 3600, 1.0, 2, 0, 0))
             .unwrap();
         st.add_video("six", &p(now - 100, 1.0, 1, 0, 0)).unwrap();
         let w = st.video_windows("six", now).unwrap();
-        assert_eq!(
-            w.map(|x| x.0),
-            [1, 1, 7, 1, 3],
-            "1 h, 3 h, 24 h, 5 min, 6 h"
-        );
+        assert_eq!(w.map(|x| x.0), [1, 1, 1, 3], "5 min, 1 h, 3 h, 6 h");
         let spark = st.video_spark("jxs:cam3->strih", now).unwrap();
         assert_eq!(spark.len(), 60);
         assert!(spark.iter().flatten().all(|v| (40.0..=42.0).contains(v)));
@@ -1890,21 +1898,25 @@ mod bridge_tests {
     }
 
     #[test]
-    fn a_bridges_day_of_underruns_counts_past_the_hour_and_across_a_restart() {
+    fn a_bridges_underruns_per_window_count_past_the_hour_and_across_a_restart() {
         let st = Store::memory().unwrap();
         let now = 100_000;
-        // Older than a day: not counted, only the base of the next read.
-        st.add_bridge("dsg", &point(now - 90_000, 4)).unwrap();
-        st.add_bridge("dsg", &point(now - 80_000, 6)).unwrap();
-        st.add_bridge("dsg", &point(now - 40_000, 9)).unwrap();
+        // Older than 6 hours (#200): in no window.
+        st.add_bridge("dsg", &point(now - 30_000, 4)).unwrap();
+        // A window's first read is its base.
+        st.add_bridge("dsg", &point(now - 20_000, 6)).unwrap();
+        st.add_bridge("dsg", &point(now - 15_000, 7)).unwrap();
+        st.add_bridge("dsg", &point(now - 9000, 8)).unwrap();
         st.add_bridge("dsg", &point(now - 3000, 9)).unwrap();
         let mut again = point(now - 20, 2);
         again.run_start_unix_ms += 1;
         st.add_bridge("dsg", &again).unwrap();
         let l = st.links(now).unwrap();
         let b = &l.bridges[0];
-        // 6 to 9 in the day (+3), the restart's 2: 5; the hour has only the 2.
-        assert_eq!((b.to_asio_underruns_24h, b.from_asio_underruns_24h), (5, 0));
+        // 6 hours: 6 to 9 (+3) and the restart's 2; 3 hours: 8 to 9 (+1)
+        // and the 2; the hour: only the 2.
+        assert_eq!((b.to_asio_underruns_6h, b.from_asio_underruns_6h), (5, 0));
+        assert_eq!((b.to_asio_underruns_3h, b.from_asio_underruns_3h), (3, 0));
         assert_eq!(b.to_asio_underruns_1h, 2);
     }
 
@@ -2130,14 +2142,17 @@ mod tests {
     #[test]
     fn each_control_and_value_is_counted_with_its_days_and_last_use() {
         let st = Store::memory().unwrap();
-        let now = 3_000_000;
+        let now = 40_000_000;
         let ev = |control: &str, value: &str| api::ControlEvent {
             view: "map".into(),
             control: control.into(),
             value: value.into(),
             kind: "click".into(),
         };
-        // 40 days ago: dropped by the next record.
+        // Over a year ago: dropped by the next record. 40 days ago: kept
+        // (#200: a year), counted only when asked for more than 30 days.
+        st.record_controls(now - 366 * 86_400, "owner", &[ev("map-range", "7 d")])
+            .unwrap();
         st.record_controls(now - 40 * 86_400, "owner", &[ev("map-range", "24 h")])
             .unwrap();
         // Two days, one of them twice, and another value once.
@@ -2163,7 +2178,7 @@ mod tests {
         st.record_controls(now, "owner", &[ev("map-range", "5 min")])
             .unwrap();
         let got: Vec<(String, String, u64, u32, i64)> = st
-            .usage(now)
+            .usage(now, None)
             .unwrap()
             .controls
             .into_iter()
@@ -2184,16 +2199,32 @@ mod tests {
             st.record_controls(now, "owner", &many).unwrap(),
             CONTROL_BATCH
         );
+        // A year back: the 40-day-old use is there, the older one is gone.
+        let year = st.usage(now, Some(365)).unwrap();
+        assert_eq!(year.days, 365);
+        let values: Vec<&str> = year
+            .controls
+            .iter()
+            .filter(|c| c.control == "map-range")
+            .map(|c| c.value.as_str())
+            .collect();
+        assert!(values.contains(&"24 h"), "{values:?}");
+        assert!(!values.contains(&"7 d"), "{values:?}");
+        // Past a year or below a day is clamped.
+        assert_eq!(st.usage(now, Some(5000)).unwrap().days, USAGE_KEEP_DAYS);
+        assert_eq!(st.usage(now, Some(0)).unwrap().days, 1);
     }
 
     #[test]
     fn what_is_opened_is_counted_the_most_first_and_old_use_drops() {
         let st = Store::memory().unwrap();
-        let now = 3_000_000;
+        let now = 40_000_000;
         let ev = |view: &str, target: &str| api::UseEvent {
             view: view.into(),
             target: target.into(),
         };
+        st.record_use(now - 400 * 86_400, "owner", &ev("old", ""))
+            .unwrap();
         st.record_use(now - 40 * 86_400, "owner", &ev("devices", ""))
             .unwrap();
         st.record_use(now - 100, "owner", &ev("map", "link/a/b"))
@@ -2205,7 +2236,7 @@ mod tests {
         // A name past the limit is cut, not refused.
         st.record_use(now, "owner", &ev("map", &"x".repeat(500)))
             .unwrap();
-        let u = st.usage(now).unwrap();
+        let u = st.usage(now, None).unwrap();
         assert_eq!(u.days, USAGE_DAYS);
         let got: Vec<(&str, &str, u64, i64)> = u
             .rows
@@ -2228,12 +2259,16 @@ mod tests {
             ]
         );
         assert_eq!(u.rows[1].target.len(), USAGE_TEXT);
-        // The 40-day-old use was dropped by the next record.
+        // The 400-day-old use was dropped by the next record; the 40-day-old
+        // one is kept (#200: a year) and counted over a year.
         let n: i64 = st
             .conn()
             .query_row("SELECT COUNT(*) FROM usage", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(n, 4);
+        assert_eq!(n, 5);
+        let year = st.usage(now, Some(365)).unwrap();
+        assert!(year.rows.iter().any(|r| r.view == "devices"));
+        assert!(!year.rows.iter().any(|r| r.view == "old"));
     }
 
     #[test]
@@ -2288,7 +2323,10 @@ mod tests {
         st.add(
             "desk",
             &[
-                // Five hours ago: counts for the day only.
+                // Eight hours ago: older than every window (#200), though
+                // its peak would be the closest to its latency.
+                s(1, now - 8 * 3600, 1990, 5),
+                // Five hours ago: counts for 6 hours only.
                 s(1, now - 5 * 3600, 400, 7),
                 s(3, now - 5 * 3600, 400, 2),
                 // The last hour.
@@ -2300,7 +2338,7 @@ mod tests {
         )
         .unwrap();
         // The minute tier holds what is older than the hour.
-        st.rollup(now, 6 * 3600).unwrap();
+        st.rollup(now, 9 * 3600).unwrap();
         let l = st.links(now).unwrap();
         assert_eq!(l.now, now);
         let names: Vec<(&str, &str)> = l
@@ -2314,10 +2352,15 @@ mod tests {
         // Slot 2 is closest to its latency: 1900 of 2000.
         assert_eq!((p.peak_us, p.latency_us), (1900, 2000));
         assert_eq!(p.typical_us, 1900);
-        assert_eq!((p.late_1h, p.late_24h), (3, 10));
-        // #142: 3 h holds the hour only (the other samples are 5 h old);
-        // the day's peak closest to its latency is the same 1900 of 2000.
+        assert_eq!(p.late_1h, 3);
+        // #142: 3 h holds the hour only (the other samples are 5 h old).
         assert_eq!(p.late_3h, 3);
+        // Late seconds per window (#200): player was late 1799 s and 5 h
+        // ago, video 10 s and 5 h ago; never 8 h ago.
+        assert_eq!(
+            (p.late_s_5m, p.late_s_1h, p.late_s_3h, p.late_s_6h),
+            (0, 1, 1, 2)
+        );
         // #122: nothing of player's came in the last 5 minutes; video's
         // late packet did, 10 s ago, with its peak of 4000 against 10 000.
         assert_eq!((p.late_5m, p.peak_5m_us, p.latency_5m_us), (0, 0, 0));
@@ -2327,16 +2370,17 @@ mod tests {
             (1, 4000, 10_000)
         );
         assert_eq!((p.peak_3h_us, p.latency_3h_us), (1900, 2000));
-        assert_eq!((p.peak_24h_us, p.latency_24h_us), (1900, 2000));
         assert_eq!(p.age_s, Some(1799));
         assert_eq!(p.spark.len(), 60);
         assert_eq!(p.spark.iter().flatten().copied().max(), Some(950));
         let v = &l.links[1];
         assert_eq!((v.flows, v.peak_us, v.latency_us), (1, 4000, 10_000));
-        assert_eq!((v.late_1h, v.late_24h), (1, 3));
+        assert_eq!(v.late_1h, 1);
         assert_eq!(v.late_3h, 1);
-        // Five hours ago video peaked at 400 of 10 000; the hour at 4000.
-        assert_eq!((v.peak_24h_us, v.latency_24h_us), (4000, 10_000));
+        assert_eq!(
+            (v.late_s_5m, v.late_s_1h, v.late_s_3h, v.late_s_6h),
+            (1, 1, 1, 2)
+        );
         // #200: 6 hours hold the samples 5 h old that 3 hours leave out.
         assert_eq!((p.late_6h, v.late_6h), (10, 3));
         assert_eq!((p.peak_6h_us, p.latency_6h_us), (1900, 2000));
@@ -2622,7 +2666,7 @@ mod tests {
                 s(1, now - 10, 300, 1), // the same second: counted once
                 s(1, now - 1000, 300, 4),
                 s(1, now - 5, 300, 0),
-                s(1, now - 5000, 100, 5), // over an hour ago: the day's count only
+                s(1, now - 5000, 100, 5), // over an hour ago: not counted
             ],
         )
         .unwrap();
@@ -2639,7 +2683,7 @@ mod tests {
         assert_eq!(r.flows, 2);
         // The flow closest to its latency: 200 of 250 µs (80 %), not 400 of 1000.
         assert_eq!((r.peak_us, r.latency_us), (200, 250));
-        assert_eq!((r.late_1h, r.late_24h), (7, 12));
+        assert_eq!(r.late_1h, 7);
         // Seconds with late packets: two in the hour, one in the last 5 min.
         assert_eq!((r.late_s_1h, r.late_s_5m), (2, 1));
         assert_eq!(r.age_s, Some(5));

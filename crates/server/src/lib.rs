@@ -703,9 +703,19 @@ async fn record_controls(
     }
 }
 
-async fn usage(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Usage>, StatusCode> {
+/// `?days=` of `/api/usage` (#200): how far back, 30 when not given, at
+/// most a year.
+#[derive(Debug, Deserialize)]
+pub struct UsageQuery {
+    pub days: Option<u32>,
+}
+
+async fn usage(
+    State(s): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<UsageQuery>,
+) -> Result<axum::Json<dcontroller_api::Usage>, StatusCode> {
     let now = history::unix_now();
-    tokio::task::spawn_blocking(move || s.history.usage(now))
+    tokio::task::spawn_blocking(move || s.history.usage(now, q.days))
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "usage: task failed");
