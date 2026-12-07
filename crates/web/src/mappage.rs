@@ -449,10 +449,12 @@ fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
             "chip warn",
             format!("frames duplicated or skipped in the last {}", span.words()),
         ),
-        (map::State::Warn, _) => ("chip warn", "peak close to the latency".to_owned()),
-        (map::State::Ok, Kind::Dante) => ("chip ok", "no late packets".to_owned()),
+        // A Dante line or a bridge has no amber (#206).
+        (map::State::Ok | map::State::Warn, Kind::Dante) => {
+            ("chip ok", "no late packets".to_owned())
+        }
         (map::State::Ok, Kind::Video) => ("chip ok", "no frames lost".to_owned()),
-        (map::State::Ok, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
+        (map::State::Ok | map::State::Warn, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
         (map::State::Unknown, Kind::Leg) => ("chip none", "unknown".to_owned()),
         (map::State::Unknown, _) => ("chip none", "not measured".to_owned()),
     }
@@ -1427,9 +1429,10 @@ pub fn MapPage() -> impl IntoView {
             (
                 "warn",
                 format!(
-                    "no late packets in the last {} · {} with a peak close to the latency",
+                    "no late packets in the last {} · {} video {} with frames duplicated or skipped",
                     m.span.get().words(),
-                    hl.warn
+                    hl.warn,
+                    if hl.warn == 1 { "line" } else { "lines" }
                 ),
             )
         } else if hl.measured == 0 {
@@ -1690,7 +1693,9 @@ pub fn MapPage() -> impl IntoView {
                 view! {
                     <div class="legend" title="Number on a line: the receiver's latency. Click a device: only its connections stay bright. Drag a device or a place's name to move it.">
                         <span title="No late packets in the window chosen on the right."><i class="ok"></i>"ok"</span>
-                        <span title="The latest packet came close to the receiver's latency."><i class="warn"></i>"near the latency"</span>
+                        {move || (m.layer.get() == map::Layer::Video).then(|| view! {
+                            <span title="Frames duplicated or skipped: nothing lost yet."><i class="warn"></i>"duplicated or skipped"</span>
+                        })}
                         <span title="Late packets (underruns for a bridge): audio lost."><i class="bad"></i>{move || match m.layer.get() {
                             map::Layer::Video => format!("frames lost in the last {}", m.span.get().words()),
                             _ => format!("lost in the last {}", m.span.get().words()),

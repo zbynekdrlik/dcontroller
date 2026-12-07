@@ -70,6 +70,9 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   // Every video node answers: no note on why the view would be short.
   await expect(page.getByTestId("map-video-trouble")).toHaveCount(0);
   await expect(page.locator(".legend")).toContainText("frames lost in the last");
+  // Video's amber is its own (#206): frames duplicated or skipped.
+  await expect(page.locator(".legend i.warn")).toHaveCount(1);
+  await expect(page.locator(".legend")).toContainText("duplicated or skipped");
   const line = map.locator(`[data-testid="map-edge"][data-edge="#map/video/${encodeURIComponent(VIDEO.conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}"]`);
   await expect(line).toHaveClass(/\bvideo\b/);
   await expect(line).toHaveAttribute("data-state", "bad");
@@ -112,6 +115,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   // Back to audio: the video connection shown lets go, the Dante ones are back.
   await page.getByTestId("map-layer-audio").click();
   await expect(page).toHaveURL(/#map$/);
+  // A Dante line has no amber (#206): the Audio legend has no such key.
+  await expect(page.locator(".legend i.warn")).toHaveCount(0);
   await expect(row).toHaveCount(0);
   await expect(page.locator('[data-testid="map-links"] [data-edge^="#map/link/"]').first()).toBeVisible();
   expect(msgs).toEqual([]);
