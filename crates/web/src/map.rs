@@ -243,7 +243,7 @@ pub struct Node {
     /// every other box.
     pub health: Option<State>,
     /// A rig service's app as it names itself (#198: the Intercom view
-    /// keeps the `intercom` ones). `None` for every other box.
+    /// keeps the [`INTERCOM`] ones). `None` for every other box.
     pub app: Option<String>,
     /// For an ASIO side: its bridge's node; for a rig service (#197): the
     /// box of its host; for a leg's own box (#198): its service. An
@@ -729,8 +729,8 @@ pub enum Layer {
     #[default]
     Audio,
     Video,
-    /// The intercom (#198): the services whose app is `intercom`, their
-    /// legs and what the legs reach.
+    /// The intercom (#198): the services whose app is one of
+    /// [`INTERCOM`], their legs and what the legs reach.
     Intercom,
 }
 
@@ -749,20 +749,25 @@ impl Layer {
     pub const ALL: [Layer; 3] = [Layer::Audio, Layer::Video, Layer::Intercom];
 }
 
-/// The app whose services the Intercom view shows (#198).
-pub const INTERCOM: &str = "intercom";
+/// The apps whose services the Intercom view shows (#198): the hub on
+/// strih-snv (intercom v1.9.50) names itself `intercom-hub`.
+pub const INTERCOM: [&str; 2] = ["intercom", "intercom-hub"];
+
+/// A rig service the Intercom view shows (#198), by the app it names.
+pub fn is_intercom(app: Option<&str>) -> bool {
+    app.is_some_and(|a| INTERCOM.contains(&a))
+}
 
 /// `g` with only `layer`'s connections. Audio keeps every box but the
 /// video nodes and the legs' own boxes (a device with no connection still
 /// stands); Video keeps the video nodes and the boxes a video line ends at,
-/// a Dante device among them; Intercom (#198) keeps the `intercom`
+/// a Dante device among them; Intercom (#198) keeps the [`INTERCOM`]
 /// services, their legs and what the legs reach, a service whose host is
 /// not kept standing alone.
 pub fn only(g: &Graph, layer: Layer) -> Graph {
     let video = |e: &Edge| matches!(e.sel, Sel::Video { .. });
-    let intercom = |i: usize| {
-        g.nodes[i].kind == NodeKind::Service && g.nodes[i].app.as_deref() == Some(INTERCOM)
-    };
+    let intercom =
+        |i: usize| g.nodes[i].kind == NodeKind::Service && is_intercom(g.nodes[i].app.as_deref());
     let keep_edge = |e: &Edge| match layer {
         Layer::Audio => !video(e) && e.leg.is_none(),
         Layer::Video => video(e),
