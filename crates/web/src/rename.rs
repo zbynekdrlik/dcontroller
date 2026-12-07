@@ -587,6 +587,7 @@ mod tests {
             name: "wireless-mics".into(),
             ok: false,
             restored: true,
+            kept_new: true,
             steps: vec![
                 step("rename", true, "done"),
                 step("read back", true, "2 subscription(s) at wireless-mics"),
@@ -606,8 +607,43 @@ mod tests {
             ..RenameResult::default()
         };
         assert_eq!(
-            outcome(&plan(), reply(true, "", Some(on))).message,
+            outcome(&plan(), reply(true, "", Some(on.clone()))).message,
             "stopped at store: the stored names did not move: disk full; not put back, the device stays wireless-mics: device refused: no; place, scenes and history stay under mics: their move failed; 2 subscription(s) at wireless-mics, the name was not put back"
+        );
+        // When their move went with it, the line says so too.
+        let mut moved = on;
+        moved.steps[2] = step(
+            "subscription",
+            false,
+            "foh 1 · Hand 1: device refused: busy",
+        );
+        moved.steps[4] = step("restore store", true, "place STAGE; scenes mixed");
+        assert_eq!(
+            outcome(&plan(), reply(true, "", Some(moved))).message,
+            "stopped at subscription: foh 1 · Hand 1: device refused: busy; not put back, the device stays wireless-mics: device refused: no; place STAGE; scenes mixed; 2 subscription(s) at wireless-mics, the name was not put back"
+        );
+        // Its name not read: no "stays", the server's own words.
+        let unknown = RenameResult {
+            name: "wireless-mics".into(),
+            ok: false,
+            restored: true,
+            steps: vec![
+                step("rename", true, "done"),
+                step("store", false, "the stored names did not move: disk full"),
+                step("restore name", false, "not read back: timeout"),
+                step(
+                    "restore read back",
+                    false,
+                    "name not read: the subscriptions are left as they are, the device was wireless-mics when last read",
+                ),
+            ],
+            ..RenameResult::default()
+        };
+        let m = outcome(&plan(), reply(true, "", Some(unknown))).message;
+        assert!(!m.contains("stays"), "{m}");
+        assert!(
+            m.ends_with("; put back only in part, the device is wireless-mics: not read back: timeout; name not read: the subscriptions are left as they are, the device was wireless-mics when last read"),
+            "{m}"
         );
     }
 }

@@ -252,4 +252,56 @@ test.describe("renames", () => {
     }
     expect(console_msgs).toEqual([]);
   });
+
+  // #164: a run whose rename back failed (the device kept the new name,
+  // its receivers went on to it) must not read as "put back", and the card
+  // follows the name. dstack-dev never refuses a rename back, so the real
+  // run's answer is passed on with that one outcome: it really is the new
+  // name, then the spec carries it back.
+  test("a run that keeps the new name says so and the card follows it", async ({ page }) => {
+    test.setTimeout(180_000);
+    const NEW = "dc-e2e-kept";
+    const api = (path: string) => page.request.get(path).then((r) => r.json());
+    const post = (path: string, data: unknown) => page.request.post(path, { data }).then((r) => r.json());
+    const listed = async (name: string) =>
+      (await api("/api/devices")).devices.some((d: { name: string }) => d.name === name);
+    await page.route("**/api/rename/device", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.value.ok = false;
+      json.value.restored = true;
+      json.value.kept_new = true;
+      json.value.steps.push(
+        { what: "restore name", ok: false, message: "device refused: busy" },
+        { what: "restore store", ok: true, message: "place none; scenes none" },
+        { what: "restore read back", ok: true, message: `1 subscription(s) at ${NEW}, the name was not put back` },
+      );
+      await route.fulfill({ response, json });
+    });
+    try {
+      await page.goto(`/#map/device/${DEVICE}`);
+      const card = page.getByTestId("map-device-body");
+      await expect(page.getByTestId("map-what")).toContainText("4 TX · 4 RX", { timeout: 30_000 });
+      await card.getByTestId("rename-device").click();
+      await page.getByTestId("rename-input").fill(NEW);
+      await page.getByTestId("rename-plan").click();
+      await expect(page.getByTestId("rename-carry-confirm")).toBeEnabled({ timeout: 30_000 });
+      await page.getByTestId("rename-carry-confirm").click();
+      await expect(page.getByTestId("change-result")).toContainText(
+        `not put back, the device stays ${NEW}: device refused: busy; place none; scenes none; 1 subscription(s) at ${NEW}, the name was not put back`,
+        { timeout: 90_000 },
+      );
+      await expect(page.getByTestId("change-result")).not.toContainText("put back only in part");
+      await expect(page).toHaveURL(new RegExp(`#map/device/${NEW}$`));
+      await expect(page.getByTestId("map-title")).toHaveText(NEW, { timeout: 30_000 });
+    } finally {
+      await page.unroute("**/api/rename/device");
+      if (await listed(NEW)) {
+        const plan = await post("/api/rename/device/plan", { device: NEW, name: DEVICE });
+        if (plan.ok) await post("/api/rename/device", plan.value);
+      }
+      await expect.poll(() => listed(DEVICE), { timeout: 60_000 }).toBe(true);
+    }
+    expect(console_msgs).toEqual([]);
+  });
 });

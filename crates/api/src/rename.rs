@@ -98,6 +98,9 @@ pub struct RenameResult {
     pub ok: bool,
     /// A step failed and what had changed was put back.
     pub restored: bool,
+    /// The rename back failed and the device kept the new name: its
+    /// receivers and stored names went on to it instead of back.
+    pub kept_new: bool,
     pub steps: Vec<RenameStep>,
     /// Each carried subscription as read back at the end (`asked`: the
     /// source it should have now).

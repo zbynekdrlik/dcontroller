@@ -363,6 +363,7 @@ pub fn run(
             name: plan.device.clone(),
             ok: false,
             restored: false,
+            kept_new: false,
             steps,
             rows: Vec::new(),
         };
@@ -413,6 +414,7 @@ pub fn run(
             name: plan.name.clone(),
             ok: true,
             restored: false,
+            kept_new: false,
             steps,
             rows,
         },
@@ -423,6 +425,7 @@ pub fn run(
                 name,
                 ok: false,
                 restored: true,
+                kept_new: false,
                 steps,
                 rows,
             }
