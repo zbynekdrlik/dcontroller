@@ -2,6 +2,7 @@
 
 pub mod bridge;
 pub mod carriage;
+pub mod carry;
 pub mod change;
 pub mod clocks;
 pub mod dante;
@@ -170,6 +171,8 @@ pub struct Shared {
     pub video: video::Latest,
     /// Dante patch scene switches, one at a time (#168).
     pub scenes: std::sync::Arc<scenes::Scenes>,
+    /// Carried device renames, one at a time (#164).
+    pub carry: std::sync::Arc<carry::Carry>,
     /// Dante devices heard on the other networks (#188).
     pub elsewhere: othernet::Heard,
     /// The far senders' bridges (#190): their config, status files and
@@ -1095,6 +1098,8 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/devices", get(devices))
         .route("/api/subscription", axum::routing::post(subscription))
         .route("/api/rename", axum::routing::post(rename))
+        .route("/api/rename/device/plan", post(carry::plan_route))
+        .route("/api/rename/device", post(carry::run_route))
         .route("/api/setting", axum::routing::post(setting))
         .route("/api/changes", get(changes))
         .route("/api/multicast", axum::routing::post(multicast))

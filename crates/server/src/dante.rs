@@ -1035,6 +1035,13 @@ pub fn read_rx_now(dante: &Shared, name: &str) -> Result<Vec<api::RxChannel>, St
     let Some((ip, device)) = target else {
         return Err(format!("{name} is not listed"));
     };
+    read_rx_at(ip, &device)
+}
+
+/// Reads the RX channels of `device` over ARC from our address `ip` now,
+/// as the API shows them (a carried rename (#164) reads the renamed device
+/// at the address it was listed at, under either name).
+pub fn read_rx_at(ip: Ipv4Addr, device: &Device) -> Result<Vec<api::RxChannel>, String> {
     let seq = AtomicU16::new(1);
     let requests = Requests::default();
     let stop = AtomicBool::new(false);
@@ -1042,6 +1049,16 @@ pub fn read_rx_now(dante: &Shared, name: &str) -> Result<Vec<api::RxChannel>, St
         .map_err(|e| format!("socket: {e}"))?;
     let rx = control::rx_channels(&mut udp).map_err(|e| format!("read: {e}"))?;
     Ok(rx_view(&rx))
+}
+
+/// Reads the name `device` has now over ARC from our address `ip`.
+pub fn read_name_at(ip: Ipv4Addr, device: &Device) -> Result<String, String> {
+    let seq = AtomicU16::new(1);
+    let requests = Requests::default();
+    let stop = AtomicBool::new(false);
+    let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
+        .map_err(|e| format!("socket: {e}"))?;
+    control::device_name(&mut udp).map_err(|e| format!("read: {e}"))
 }
 
 /// Makes the listed devices `names` due for their next periodic read.

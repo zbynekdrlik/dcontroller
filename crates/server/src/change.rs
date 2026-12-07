@@ -6,6 +6,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU16};
@@ -16,10 +17,13 @@ use dstack::arc::client::{REPLY_TIMEOUT, Udp, read_directory};
 use dstack::arc::control::{self, WriteError};
 use dstack::ctl::Requests;
 use dstack::device::{valid_channel_name, valid_device_name};
+use dstack::discover::Device;
 use dstack::info::client as info_client;
 use tracing::{info, warn};
 
 use crate::dante::{self, Shared};
+
+mod multicast;
 
 /// How many entries of each kind (status, and everything else)
 /// `GET /api/changes` lists.
@@ -150,6 +154,24 @@ impl Changes {
         user: &str,
         req: &api::SubscriptionChange,
     ) -> api::ChangeResult {
+        let target = dante::State::target(
+            &dante.read().unwrap_or_else(|e| e.into_inner()),
+            &req.rx_device,
+        );
+        self.apply_to(dante, user, req, target)
+    }
+
+    /// As [`Changes::apply`], sent to the receiver's ARC at `target` (as
+    /// listed when the caller looked it up; `None`: not listed). A carried
+    /// rename (#164) keeps its targets while discovery may list a renamed
+    /// device under either name.
+    pub(crate) fn apply_to(
+        &self,
+        dante: &Shared,
+        user: &str,
+        req: &api::SubscriptionChange,
+        target: Option<(Ipv4Addr, Device)>,
+    ) -> api::ChangeResult {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, rx_device = %req.rx_device, rx_channel = req.rx_channel,
             source = ?req.source, "change: asked");
@@ -161,10 +183,6 @@ impl Changes {
                 channel: None,
             };
         }
-        let target = dante::State::target(
-            &dante.read().unwrap_or_else(|e| e.into_inner()),
-            &req.rx_device,
-        );
         let Some((ip, device)) = target else {
             let message = format!(
                 "{} is not listed (discovery off or device gone)",
@@ -326,23 +344,54 @@ impl Changes {
     /// Runs one confirmed rename by `user`: reads the name, sends the new
     /// one, reads it back, logs it and makes the device due for a fresh read.
     pub fn rename(&self, dante: &Shared, user: &str, req: &api::Rename) -> api::ChangeResult {
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        info!(%user, device = %req.device, target = ?req.target, name = ?req.name, "rename: asked");
-        let refuse = |message: String| {
-            warn!(%user, %message, "rename: refused before sending");
-            api::ChangeResult {
+        if matches!(req.target, api::RenameTarget::Device) {
+            // A bare device rename leaves every receiver of it unresolved (#164).
+            let message = format!(
+                "a device is renamed with its subscriptions, scenes and place carried along: \
+                 POST /api/rename/device/plan, then /api/rename/device ({})",
+                req.device
+            );
+            warn!(%user, device = %req.device, %message, "rename: refused before sending");
+            return api::ChangeResult {
                 ok: false,
                 message,
                 channel: None,
-            }
-        };
-        if let Err(m) = validate_rename(req) {
-            return refuse(m);
+            };
         }
         let target = dante::State::target(
             &dante.read().unwrap_or_else(|e| e.into_inner()),
             &req.device,
         );
+        self.rename_to(dante, user, req, target).0
+    }
+
+    /// As [`Changes::rename`], sent to the device's ARC at `target` (as
+    /// listed when the caller looked it up; `None`: not listed); also a
+    /// device rename, which only the carried rename asks for (#164). Gives
+    /// the result and the name read back after it.
+    pub(crate) fn rename_to(
+        &self,
+        dante: &Shared,
+        user: &str,
+        req: &api::Rename,
+        target: Option<(Ipv4Addr, Device)>,
+    ) -> (api::ChangeResult, Option<String>) {
+        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        info!(%user, device = %req.device, target = ?req.target, name = ?req.name, "rename: asked");
+        let refuse = |message: String| {
+            warn!(%user, %message, "rename: refused before sending");
+            (
+                api::ChangeResult {
+                    ok: false,
+                    message,
+                    channel: None,
+                },
+                None,
+            )
+        };
+        if let Err(m) = validate_rename(req) {
+            return refuse(m);
+        }
         let Some((ip, device)) = target else {
             return refuse(format!(
                 "{} is not listed (discovery off or device gone)",
@@ -407,6 +456,7 @@ impl Changes {
             name_asked: req.name.clone(),
             ..api::ChangeEntry::default()
         };
+        let mut read_back = None;
         let result = match run() {
             Err(message) => api::ChangeResult {
                 ok: false,
@@ -414,6 +464,7 @@ impl Changes {
                 channel: None,
             },
             Ok((before, after, send_error)) => {
+                read_back.clone_from(&after);
                 entry.rx_label = before.clone().unwrap_or_default();
                 entry.name_before = before;
                 entry.name_after = after.clone();
@@ -424,10 +475,12 @@ impl Changes {
                         None => after.is_some(),
                     };
                 if let (true, api::RenameTarget::Device, Some(new)) = (ok, &req.target, &after) {
+                    // The name it had (a carried rename's way back starts from the new one).
+                    let old = entry.name_before.as_deref().unwrap_or(&device.name);
                     dante
                         .write()
                         .unwrap_or_else(|e| e.into_inner())
-                        .own_rename(&device.name, new);
+                        .own_rename(old, new);
                 }
                 let message = match (&send_error, ok) {
                     (Some(e), _) => e.clone(),
@@ -471,204 +524,7 @@ impl Changes {
         if let Err(e) = self.append(&entry) {
             warn!(error = %e, "changes log: entry not written (it is in the journal above)");
         }
-        result
-    }
-}
-
-impl Changes {
-    /// Runs one confirmed multicast create by `user`: lists the device's TX
-    /// flows, creates a multicast flow of the channels in the lowest free
-    /// slot, lists again (the device names the group only there) and logs it.
-    pub fn multicast(
-        &self,
-        dante: &Shared,
-        user: &str,
-        req: &api::MulticastCreate,
-    ) -> api::ChangeResult {
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        info!(%user, device = %req.device, channels = ?req.channels, "multicast: asked");
-        let refuse = |message: String| {
-            warn!(%user, device = %req.device, %message, "multicast: refused before sending");
-            api::ChangeResult {
-                ok: false,
-                message,
-                channel: None,
-            }
-        };
-        let (target, tx) = {
-            let st = dante.read().unwrap_or_else(|e| e.into_inner());
-            let tx = st.tx_channels(&req.device);
-            (dante::State::target(&st, &req.device), tx)
-        };
-        let Some((ip, device)) = target else {
-            return refuse(format!(
-                "{} is not listed (discovery off or device gone)",
-                req.device
-            ));
-        };
-        if let Err(m) = crate::flows::validate(req, &tx) {
-            return refuse(m);
-        }
-        let seq = AtomicU16::new(1);
-        let requests = Requests::default();
-        let stop = AtomicBool::new(false);
-        let asked = req
-            .channels
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut entry = api::ChangeEntry {
-            at: now(),
-            user: user.to_owned(),
-            kind: "multicast".into(),
-            what: "tx".into(),
-            rx_device: device.name.clone(),
-            name_asked: Some(asked),
-            ..api::ChangeEntry::default()
-        };
-        let run = || -> Result<(String, dstack::arc::flows::TxFlow), String> {
-            use dstack::arc::flows;
-            let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
-                .map_err(|e| format!("socket: {e}"))?;
-            let before = flows::list_tx_flows(&mut udp).map_err(|e| format!("list before: {e}"))?;
-            let slot = crate::flows::free_slot(&before);
-            let listed = before
-                .flows
-                .iter()
-                .map(crate::flows::text)
-                .collect::<Vec<_>>()
-                .join("; ");
-            info!(device = %device.name, %slot, before = %listed, "multicast: sending");
-            let made = flows::create_multicast(&mut udp, slot, &req.channels, flows::OPTIONS[0])
-                .map_err(|e| format!("device: {e}"))?;
-            // The group: the device names it only in the list.
-            let after = flows::list_tx_flows(&mut udp).map_err(|e| format!("list back: {e}"))?;
-            let flow = after
-                .flows
-                .into_iter()
-                .find(|f| f.local_id == made.local_id && f.multicast())
-                .ok_or_else(|| format!("created in slot {slot}, but the list does not show it"))?;
-            Ok((listed, flow))
-        };
-        let result = match run() {
-            Err(message) => api::ChangeResult {
-                ok: false,
-                message,
-                channel: None,
-            },
-            Ok((before, flow)) => {
-                entry.name_before = Some(before);
-                let text = crate::flows::text(&flow);
-                entry.name_after = Some(text.clone());
-                api::ChangeResult {
-                    ok: true,
-                    message: format!("done, read back from the device: {text}"),
-                    channel: None,
-                }
-            }
-        };
-        entry.ok = result.ok;
-        entry.message = result.message.clone();
-        info!(%user, device = %entry.rx_device, asked = ?entry.name_asked, before = ?entry.name_before,
-            after = ?entry.name_after, ok = entry.ok, message = %entry.message, "multicast: done");
-        if let Err(e) = self.append(&entry) {
-            warn!(error = %e, "changes log: entry not written (it is in the journal above)");
-        }
-        result
-    }
-}
-
-impl Changes {
-    /// Runs one confirmed delete of a multicast flow by `user`: lists the
-    /// device's TX flows, refuses a missing or unicast slot, deletes, lists
-    /// again to confirm the slot is gone, logs it.
-    pub fn multicast_delete(
-        &self,
-        dante: &Shared,
-        user: &str,
-        req: &api::MulticastDelete,
-    ) -> api::ChangeResult {
-        use dstack::arc::flows;
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        info!(%user, device = %req.device, slot = req.slot, "multicast delete: asked");
-        let fail = |message: String| api::ChangeResult {
-            ok: false,
-            message,
-            channel: None,
-        };
-        let target = dante::State::target(
-            &dante.read().unwrap_or_else(|e| e.into_inner()),
-            &req.device,
-        );
-        let Some((ip, device)) = target else {
-            let m = format!(
-                "{} is not listed (discovery off or device gone)",
-                req.device
-            );
-            warn!(%user, device = %req.device, message = %m, "multicast delete: refused before sending");
-            return fail(m);
-        };
-        let seq = AtomicU16::new(1);
-        let requests = Requests::default();
-        let stop = AtomicBool::new(false);
-        let mut udp = match Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop) {
-            Ok(u) => u,
-            Err(e) => return fail(format!("socket: {e}")),
-        };
-        let before = match flows::list_tx_flows(&mut udp) {
-            Ok(f) => f,
-            Err(e) => return fail(format!("list before: {e}")),
-        };
-        let flow = match crate::flows::check_delete(&before, req.slot) {
-            Ok(f) => crate::flows::text(f),
-            Err(m) => {
-                warn!(%user, device = %device.name, slot = req.slot, message = %m, "multicast delete: refused before sending");
-                return fail(m);
-            }
-        };
-        let mut entry = api::ChangeEntry {
-            at: now(),
-            user: user.to_owned(),
-            kind: "multicast".into(),
-            what: "delete".into(),
-            rx_device: device.name.clone(),
-            rx_channel: req.slot,
-            name_before: Some(flow.clone()),
-            ..api::ChangeEntry::default()
-        };
-        info!(device = %device.name, %flow, "multicast delete: sending");
-        let result = match flows::delete_multicast(&mut udp, req.slot) {
-            Err(e) => fail(format!("device: {e}")),
-            Ok(()) => match flows::list_tx_flows(&mut udp) {
-                Err(e) => fail(format!(
-                    "the device accepted, but the list back failed: {e}"
-                )),
-                Ok(after) if after.flows.iter().any(|f| f.local_id == req.slot) => {
-                    entry.name_after = Some(flow.clone());
-                    fail(format!(
-                        "the device accepted, but slot {} is still listed",
-                        req.slot
-                    ))
-                }
-                Ok(_) => {
-                    entry.name_after = Some("gone".into());
-                    api::ChangeResult {
-                        ok: true,
-                        message: format!("done, gone from the device's list: {flow}"),
-                        channel: None,
-                    }
-                }
-            },
-        };
-        entry.ok = result.ok;
-        entry.message = result.message.clone();
-        info!(%user, device = %entry.rx_device, slot = req.slot, before = ?entry.name_before,
-            after = ?entry.name_after, ok = entry.ok, message = %entry.message, "multicast delete: done");
-        if let Err(e) = self.append(&entry) {
-            warn!(error = %e, "changes log: entry not written (it is in the journal above)");
-        }
-        result
+        (result, read_back)
     }
 }
 
@@ -1011,273 +867,4 @@ impl Changes {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn status_flips_do_not_push_the_changes_people_made_out_of_the_list() {
-        // A night of a flapping connection: far more status entries than
-        // the list holds (dcontroller #123, seen live: 198 of 200).
-        let dir = tempfile::tempdir().unwrap();
-        let changes = Changes::new(dir.path().join("changes.jsonl"));
-        let made = api::ChangeEntry {
-            at: 1,
-            user: "owner".into(),
-            kind: "rename".into(),
-            ok: true,
-            ..api::ChangeEntry::default()
-        };
-        changes.append(&made).unwrap();
-        for i in 0..(LIST as u64 + 50) {
-            changes
-                .append(&api::ChangeEntry {
-                    at: 10 + i,
-                    user: "device status".into(),
-                    kind: "status".into(),
-                    ..api::ChangeEntry::default()
-                })
-                .unwrap();
-        }
-        let list = changes.list().unwrap();
-        assert!(
-            list.contains(&made),
-            "the rename is still listed after {} status entries",
-            LIST + 50
-        );
-        // Newest first, and no more status entries than the list holds.
-        assert!(list.windows(2).all(|w| w[0].at >= w[1].at));
-        assert_eq!(list.iter().filter(|e| e.kind == "status").count(), LIST);
-    }
-
-    #[test]
-    fn settings_are_checked_against_what_the_device_reports() {
-        let set = api::Settings {
-            latency_min_us: Some(150),
-            latency_max_us: Some(5000),
-            ..api::Settings::default()
-        };
-        let info = api::Info {
-            sample_rates: vec![44100, 48000, 96000],
-            ..api::Info::default()
-        };
-        let v = |s| validate_setting(s, Some(&set), Some(&info));
-        assert!(v(api::Setting::LatencyUs(150)).is_ok());
-        assert!(v(api::Setting::LatencyUs(5000)).is_ok());
-        assert!(
-            v(api::Setting::LatencyUs(100))
-                .unwrap_err()
-                .contains("outside the device's latency range 0.15 ms to 5.00 ms")
-        );
-        assert!(v(api::Setting::LatencyUs(6000)).is_err());
-        assert!(
-            validate_setting(api::Setting::LatencyUs(1000), None, None)
-                .unwrap_err()
-                .contains("no latency range")
-        );
-        assert!(v(api::Setting::SampleRateHz(48000)).is_ok());
-        assert!(
-            v(api::Setting::SampleRateHz(88200))
-                .unwrap_err()
-                .contains("not one of")
-        );
-        assert!(
-            validate_setting(api::Setting::SampleRateHz(48000), None, None)
-                .unwrap_err()
-                .contains("no sample rates")
-        );
-        assert!(v(api::Setting::EncodingBits(24)).is_ok());
-        assert!(
-            v(api::Setting::EncodingBits(20))
-                .unwrap_err()
-                .contains("not a Dante encoding")
-        );
-        assert_eq!(setting_text(api::Setting::LatencyUs(250)), "0.25 ms");
-        assert_eq!(setting_text(api::Setting::SampleRateHz(96000)), "96000 Hz");
-        assert_eq!(setting_text(api::Setting::EncodingBits(32)), "32 bit");
-    }
-
-    #[test]
-    fn flows_still_at_another_latency_are_named() {
-        assert_eq!(
-            flows_note(5000, &[40000, 40000, 5000]).as_deref(),
-            Some("but 2 of its 3 receive flows still run at 40.00 ms")
-        );
-        assert_eq!(
-            flows_note(5000, &[40000, 20000]).as_deref(),
-            Some("but 2 of its 2 receive flows still run at 20.00 ms, 40.00 ms")
-        );
-        assert_eq!(flows_note(5000, &[5000, 5000]), None);
-        assert_eq!(flows_note(5000, &[]), None);
-    }
-
-    #[test]
-    fn write_outcomes_read_plainly_and_others_changed_warns() {
-        let after = control::Settings {
-            latency_configured_ns: Some(500_000),
-            ..control::Settings::default()
-        };
-        assert_eq!(
-            latency_outcome(500, &Ok(after)),
-            (
-                true,
-                "done, read back from the device: latency 0.50 ms".to_owned()
-            )
-        );
-        let (ok, m) = latency_outcome(
-            500,
-            &Err(WriteError::OthersChanged(vec![(0x2808, Some(0), Some(1))])),
-        );
-        assert!(!ok);
-        assert!(m.starts_with("WARNING: other settings changed"));
-        assert!(m.contains("key 0x2808 Some(0) -> Some(1)"));
-        assert_eq!(
-            latency_outcome(
-                500,
-                &Err(WriteError::NotConfirmed {
-                    asked: 500_000,
-                    read: Some(1_000_000)
-                })
-            ),
-            (
-                false,
-                "the device answered but reports latency 1.00 ms (asked 0.50 ms)".to_owned()
-            )
-        );
-        let rate = |current, pending| info_client::SampleRate {
-            current,
-            pending,
-            supported: vec![48000, 96000],
-        };
-        assert_eq!(
-            rate_outcome(96000, &Ok(rate(96000, None))),
-            (true, "done, the device runs at 96000 Hz".to_owned())
-        );
-        assert_eq!(
-            rate_outcome(96000, &Ok(rate(48000, Some(96000)))),
-            (
-                true,
-                "set to 96000 Hz, applies at the device's next start (runs at 48000 Hz now)"
-                    .to_owned()
-            )
-        );
-        assert!(!rate_outcome(96000, &Ok(rate(48000, None))).0);
-        let (ok, m) = rate_outcome(
-            96000,
-            &Err(info_client::InfoError::NotConfirmed {
-                ask: info_client::Ask::SetSampleRate(96000),
-            }),
-        );
-        assert!(!ok);
-        assert!(m.starts_with("not confirmed"));
-    }
-
-    fn req(ch: u16, src: Option<(&str, &str)>) -> api::SubscriptionChange {
-        api::SubscriptionChange {
-            rx_device: "stage".into(),
-            rx_channel: ch,
-            source: src.map(|(c, d)| api::Source {
-                channel: c.into(),
-                device: d.into(),
-            }),
-        }
-    }
-
-    #[test]
-    fn validate_refuses_channel_zero_and_names_dante_refuses() {
-        assert!(validate(&req(1, Some(("Mix L", "desk")))).is_ok());
-        assert!(validate(&req(1, None)).is_ok());
-        assert!(validate(&req(0, None)).unwrap_err().contains("start at 1"));
-        assert!(
-            validate(&req(1, Some(("Mix@L", "desk"))))
-                .unwrap_err()
-                .contains("channel name")
-        );
-        assert!(
-            validate(&req(1, Some(("Mix L", "-desk"))))
-                .unwrap_err()
-                .contains("device name")
-        );
-        assert!(validate(&req(1, Some(("", "desk")))).is_err());
-    }
-
-    #[test]
-    fn validate_rename_checks_targets_and_names() {
-        let r = |target, name: Option<&str>| api::Rename {
-            device: "desk".into(),
-            target,
-            name: name.map(Into::into),
-        };
-        use api::RenameTarget::{Device, Rx, Tx};
-        assert!(validate_rename(&r(Tx(1), Some("Vox 1"))).is_ok());
-        assert!(validate_rename(&r(Rx(2), None)).is_ok());
-        assert!(validate_rename(&r(Device, Some("stage-box"))).is_ok());
-        assert!(
-            validate_rename(&r(Tx(0), Some("x")))
-                .unwrap_err()
-                .contains("start at 1")
-        );
-        assert!(
-            validate_rename(&r(Rx(1), Some("a.b")))
-                .unwrap_err()
-                .contains("channel name")
-        );
-        assert!(
-            validate_rename(&r(Device, Some("stage box")))
-                .unwrap_err()
-                .contains("device name")
-        );
-        assert!(validate_rename(&r(Device, None)).is_err());
-        // A device name is not held to the channel rule, nor a channel to the device rule.
-        assert!(validate_rename(&r(Tx(1), Some("Vox (L)"))).is_ok());
-    }
-
-    #[test]
-    fn same_compares_names_case_aside() {
-        let s = |c: &str, d: &str| {
-            Some(api::Source {
-                channel: c.into(),
-                device: d.into(),
-            })
-        };
-        assert!(same(&s("Mix L", "desk"), &s("mix l", "DESK")));
-        assert!(!same(&s("Mix L", "desk"), &s("Mix R", "desk")));
-        assert!(same(&None, &None));
-        assert!(!same(&None, &s("a", "b")));
-    }
-
-    #[test]
-    fn a_change_to_an_unlisted_device_is_refused_and_logs_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let changes = Changes::new(dir.path().join("changes.jsonl"));
-        let off: Shared =
-            std::sync::Arc::new(std::sync::RwLock::new(dante::State::off(None, None)));
-        let r = changes.apply(&off, "a@b", &req(1, None));
-        assert!(!r.ok);
-        assert!(r.message.contains("not listed"), "{}", r.message);
-        assert!(changes.list().unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_log_lists_newest_first_and_skips_a_bad_line() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("changes.jsonl");
-        let changes = Changes::new(path.clone());
-        assert!(changes.list().unwrap().is_empty());
-        for n in 1..=3 {
-            changes
-                .append(&api::ChangeEntry {
-                    at: n,
-                    ..api::ChangeEntry::default()
-                })
-                .unwrap();
-        }
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"not json\n")
-            .unwrap();
-        let at: Vec<u64> = changes.list().unwrap().iter().map(|e| e.at).collect();
-        assert_eq!(at, [3, 2, 1]);
-    }
-}
+mod tests;

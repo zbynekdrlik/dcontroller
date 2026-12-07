@@ -22,6 +22,7 @@ fn off() -> dcontroller::Shared {
         far: std::sync::Arc::default(),
         mdns: std::sync::Arc::default(),
         scenes: std::sync::Arc::default(),
+        carry: std::sync::Arc::default(),
         elsewhere: std::sync::Arc::default(),
         services: std::sync::Arc::default(),
     }
@@ -195,6 +196,43 @@ async fn a_subscription_change_needs_json_and_a_listed_device() {
     let (status, text) = post(dir.path(), "/api/subscription", "application/json", body).await;
     assert_eq!(status, StatusCode::OK);
     let r: dcontroller_api::ChangeResult = serde_json::from_str(&text).unwrap();
+    assert!(!r.ok);
+    assert!(r.message.contains("not listed"), "{}", r.message);
+}
+
+#[tokio::test]
+async fn a_device_rename_carries_along_or_is_refused_in_words() {
+    let dir = web();
+    let json = "application/json";
+    // A bare device rename is refused: it would leave its receivers unresolved (#164).
+    let body = r#"{"device":"mics","target":"device","name":"wireless-mics"}"#;
+    let (status, text) = post(dir.path(), "/api/rename", json, body).await;
+    assert_eq!(status, StatusCode::OK);
+    let r: dcontroller_api::ChangeResult = serde_json::from_str(&text).unwrap();
+    assert!(!r.ok);
+    assert!(
+        r.message.contains("/api/rename/device/plan"),
+        "{}",
+        r.message
+    );
+    // The plan and the run answer a refusal as 200 + ok: false (no browser error).
+    let body = r#"{"device":"mics","name":"wireless-mics"}"#;
+    let (status, _) = post(dir.path(), "/api/rename/device/plan", "text/plain", body).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, text) = post(dir.path(), "/api/rename/device/plan", json, body).await;
+    assert_eq!(status, StatusCode::OK);
+    let r: dcontroller_api::RenameReply<dcontroller_api::RenamePlan> =
+        serde_json::from_str(&text).unwrap();
+    assert!(!r.ok && r.value.is_none());
+    assert_eq!(
+        r.message,
+        "mics is not listed (discovery off or device gone)"
+    );
+    let plan = r#"{"device":"mics","name":"wireless-mics","subscriptions":[]}"#;
+    let (status, text) = post(dir.path(), "/api/rename/device", json, plan).await;
+    assert_eq!(status, StatusCode::OK);
+    let r: dcontroller_api::RenameReply<dcontroller_api::RenameResult> =
+        serde_json::from_str(&text).unwrap();
     assert!(!r.ok);
     assert!(r.message.contains("not listed"), "{}", r.message);
 }

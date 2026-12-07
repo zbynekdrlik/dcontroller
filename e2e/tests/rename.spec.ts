@@ -1,5 +1,8 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
-import { nav } from "../env";
+import { spawn } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { nav, root, run } from "../env";
 
 // The device global-setup.ts runs (dstack's own Dante device): ours to
 // change. Every test puts the names back.
@@ -94,27 +97,211 @@ test.describe("renames", () => {
     expect(console_msgs).toEqual([]);
   });
 
-  test("a device is renamed from the devices view and back", async ({ page }) => {
-    await page.goto(`/#map/device/${DEVICE}`);
-    const card = page.getByTestId("map-device-body");
-    await expect(page.getByTestId("map-what")).toContainText("4 TX · 4 RX", { timeout: 30_000 });
-    await card.getByTestId("rename-device").click();
-    await expect(page.getByTestId("rename-title")).toHaveText(`Rename device ${DEVICE}`);
-    await expect(page.getByTestId("rename-reset")).toHaveCount(0);
-    await expect(page.getByTestId("rename-affected")).toContainText(`${DEVICE} 1 · Stage L`);
-    await rename(page, "dc-e2e-renamed");
-    // Its records change name: discovery lists it under the new one.
-    await page.goto("/#map/devices");
-    const renamed = page.locator(`[data-testid="map-device-row"][data-name="dc-e2e-renamed"]`);
-    await expect(renamed).toContainText("4 TX · 4 RX", { timeout: 30_000 });
-    await renamed.click();
-    await expect(page.getByTestId("map-title")).toHaveText("dc-e2e-renamed");
-    await card.getByTestId("rename-device").click();
-    await rename(page, DEVICE);
-    const back = page.locator(`[data-testid="map-device-row"][data-name="${DEVICE}"]`);
-    await page.goto("/#map/devices");
-    await expect(back).toContainText("4 TX · 4 RX", { timeout: 30_000 });
-    await expect(renamed).toHaveCount(0, { timeout: 30_000 });
+  // #164: a device rename carries along its receivers' subscriptions (a
+  // second dstack device listens to the test device), its place on the Map,
+  // the scenes that name it and its latency history; a plan that moved
+  // since the confirm is refused with nothing changed; and back.
+  test("a device rename carries its listener, place, scene and history along, and back", async ({ page }) => {
+    test.setTimeout(300_000);
+    const LISTENER = "dc-e2e-listener";
+    const NEW = "dc-e2e-carried";
+    const SCENE = "e2e carry";
+    const PLACE = "E2E carry";
+    const api = (path: string) => page.request.get(path).then((r) => r.json());
+    const post = (path: string, data: unknown) => page.request.post(path, { data }).then((r) => r.json());
+    const device = async (name: string) =>
+      (await api("/api/devices")).devices.find((d: { name: string }) => d.name === name);
+    const listenerIn = async () => {
+      const r = (await device(LISTENER))?.channels?.rx?.find((c: { channel: number }) => c.channel === 1);
+      return r?.source ? `${r.source.channel}@${r.source.device} ${r.state}` : "none";
+    };
+    const carry = async (from: string, to: string) => {
+      const plan = await post("/api/rename/device/plan", { device: from, name: to });
+      expect(plan.ok, plan.message).toBe(true);
+      const r = await post("/api/rename/device", plan.value);
+      expect(r.ok, r.message).toBe(true);
+      return r.value;
+    };
+
+    // Read before the spawn: an await between spawn() and its "spawn" listener misses the event.
+    const placeBefore =
+      (await api("/api/places")).places.find((p: { device: string }) => p.device === DEVICE)?.place ?? "";
+    const config = resolve(run, "listener-device.toml");
+    const state = resolve(run, "listener-state.toml");
+    rmSync(state, { force: true });
+    writeFileSync(config, readFileSync(resolve(root, "e2e/fixtures/listener-device.toml"), "utf8") + `state_file = "${state}"\n`);
+    const child = spawn(
+      resolve(root, "target/debug/dstack-dev"),
+      ["--config", config, "--ip", "10.199.0.3", "--clock", "system", "--control", resolve(run, "listener-control.sock")],
+      { stdio: "ignore" },
+    );
+    const spawnError = new Promise<never>((_, fail) => child.once("error", fail));
+    spawnError.catch(() => {});
+    try {
+      await Promise.race([new Promise((ok) => child.once("spawn", ok)), spawnError]);
+      await expect.poll(async () => (await device(LISTENER))?.channels?.rx?.length ?? 0, { timeout: 60_000 }).toBe(2);
+      expect((await post("/api/subscription", { rx_device: LISTENER, rx_channel: 1, source: { channel: "Mix L", device: DEVICE } })).ok).toBe(true);
+      await expect.poll(listenerIn, { timeout: 60_000 }).toBe(`Mix L@${DEVICE} connected`);
+      expect((await page.request.post("/api/place", { data: { device: DEVICE, place: PLACE } })).status()).toBe(200);
+      const draft = await post("/api/scenes/draft", { name: SCENE, devices: [LISTENER] });
+      expect(draft.ok, draft.message).toBe(true);
+      const saved = await post("/api/scenes/save", { name: SCENE, devices: [LISTENER], rows: draft.value.rows });
+      expect(saved.ok, saved.message).toBe(true);
+      // The test device has been heard as a receiver since the suite began.
+      await expect.poll(async () => (await api(`/api/history/${DEVICE}`)).flows.length, { timeout: 40_000 }).toBeGreaterThan(0);
+
+      // The dialog: a name, then the plan; Back and Cancel send nothing.
+      await page.goto(`/#map/device/${DEVICE}`);
+      const card = page.getByTestId("map-device-body");
+      await expect(page.getByTestId("map-what")).toContainText("4 TX · 4 RX", { timeout: 30_000 });
+      await card.getByTestId("rename-device").click();
+      await expect(page.getByTestId("rename-title")).toHaveText(`Rename device ${DEVICE}`);
+      await expect(page.getByTestId("rename-reset")).toHaveCount(0);
+      await expect(page.getByTestId("rename-plan")).toBeDisabled(); // same name: nothing to plan
+      await page.getByTestId("rename-input").fill(NEW);
+      await page.getByTestId("rename-plan").click();
+      await expect(page.getByTestId("rename-title")).toHaveText(`Rename device ${DEVICE} to ${NEW}?`, { timeout: 30_000 });
+      const subs = page.getByTestId("rename-plan-sub");
+      await expect(subs.filter({ hasText: `${LISTENER} 1 · In L ← ${NEW} 1 · Mix L` })).toHaveCount(1);
+      await expect(subs.filter({ hasText: `${DEVICE} 1 · Stage L ← ${NEW} 1 · Mix L` })).toHaveCount(1);
+      await expect(page.getByTestId("rename-plan-scenes")).toContainText(`${SCENE} (1)`);
+      await expect(page.getByTestId("rename-plan-place")).toHaveText(PLACE);
+      await expect(page.getByTestId("rename-plan-history")).toContainText("latency as receiver");
+      await page.getByTestId("rename-back").click();
+      await expect(page.getByTestId("rename-input")).toHaveValue(NEW);
+      await page.getByTestId("rename-cancel").click();
+      await expect(page.getByTestId("rename-dialog")).toHaveCount(0);
+      expect(await device(DEVICE)).toBeTruthy();
+
+      // Confirmed: renamed, the listener follows, read back connected.
+      await card.getByTestId("rename-device").click();
+      await page.getByTestId("rename-input").fill(NEW);
+      await page.getByTestId("rename-plan").click();
+      await expect(page.getByTestId("rename-carry-confirm")).toBeEnabled({ timeout: 30_000 });
+      const renamedAt = Math.floor(Date.now() / 1000);
+      await page.getByTestId("rename-carry-confirm").click();
+      await expect(page.getByTestId("change-result")).toHaveText(
+        new RegExp(`^Done: ${DEVICE} is ${NEW} now: \\d+ subscription\\(s\\) read back, scenes .*${SCENE} \\(1\\).*, place ${PLACE}$`),
+        { timeout: 90_000 },
+      );
+      await expect(page.getByTestId("rename-dialog")).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`#map/device/${NEW}$`));
+      await expect(page.getByTestId("map-title")).toHaveText(NEW, { timeout: 30_000 });
+      await expect.poll(listenerIn, { timeout: 30_000 }).toBe(`Mix L@${NEW} connected`);
+      const after = await api("/api/places");
+      expect(after.places.find((p: { device: string }) => p.device === NEW)?.place).toBe(PLACE);
+      expect(after.places.some((p: { device: string }) => p.device === DEVICE)).toBe(false);
+      const scene = (await api("/api/scenes")).find((s: { name: string }) => s.name === SCENE);
+      expect(scene.rows.find((r: { rx_channel: number }) => r.rx_channel === 1).source).toEqual({ channel: "Mix L", device: NEW });
+      // Its latency history from before the rename is under the new name.
+      const h = await api(`/api/history/${NEW}?from=${renamedAt - 600}&to=${renamedAt - 2}`);
+      expect(h.flows.length).toBeGreaterThan(0);
+      expect(h.flows.some((f: { max_us: (number | null)[] }) => f.max_us.some((v) => v !== null))).toBe(true);
+      expect(h.source_order).toContain(NEW);
+      expect(h.source_order).not.toContain(DEVICE);
+      const log = (await api("/api/changes")).filter((e: { kind: string }) => e.kind !== "status");
+      const entry = log.find((e: { kind: string; what: string }) => e.kind === "rename" && e.what === "carry");
+      expect(entry).toMatchObject({ user: "local", ok: true, rx_device: DEVICE, name_asked: NEW, name_after: NEW });
+      expect(entry.message).toContain(`place ${PLACE}`);
+      expect(
+        log.some(
+          (e: { kind: string; rx_device: string; requested: { device: string } | null; ok: boolean }) =>
+            e.kind === "subscription" && e.rx_device === LISTENER && e.requested?.device === NEW && e.ok,
+        ),
+      ).toBe(true);
+      await nav(page, "changes");
+      await expect(page.locator('[data-testid="change-row"][data-kind="rename"]').first()).toContainText(
+        `rename device ${DEVICE}, carried along`,
+      );
+
+      // A plan that moved before the confirm is refused, nothing changed.
+      const back = await post("/api/rename/device/plan", { device: NEW, name: DEVICE });
+      expect(back.ok, back.message).toBe(true);
+      expect((await post("/api/subscription", { rx_device: LISTENER, rx_channel: 1, source: null })).ok).toBe(true);
+      const refused = await post("/api/rename/device", back.value);
+      expect(refused.ok).toBe(false);
+      expect(refused.message).toMatch(/^the subscriptions to dc-e2e-carried changed since the plan .*nothing changed$/);
+      expect(await device(NEW)).toBeTruthy();
+      expect((await post("/api/subscription", { rx_device: LISTENER, rx_channel: 1, source: { channel: "Mix L", device: NEW } })).ok).toBe(true);
+      await expect.poll(listenerIn, { timeout: 60_000 }).toBe(`Mix L@${NEW} connected`);
+
+      // And back, through the API: everything returns to the old name.
+      const r = await carry(NEW, DEVICE);
+      expect(r.name).toBe(DEVICE);
+      expect(r.rows.every((x: { ok: boolean }) => x.ok)).toBe(true);
+      await expect.poll(listenerIn, { timeout: 30_000 }).toBe(`Mix L@${DEVICE} connected`);
+      expect((await api("/api/places")).places.find((p: { device: string }) => p.device === DEVICE)?.place).toBe(PLACE);
+      await page.goto("/#map/devices");
+      await expect(page.locator(`[data-testid="map-device-row"][data-name="${DEVICE}"]`)).toContainText("4 TX · 4 RX", { timeout: 30_000 });
+      await expect(page.locator(`[data-testid="map-device-row"][data-name="${NEW}"]`)).toHaveCount(0, { timeout: 30_000 });
+    } finally {
+      // Whatever happened, the test device gets its name back.
+      if (await device(NEW)) await carry(NEW, DEVICE).catch(() => {});
+      await post("/api/subscription", { rx_device: LISTENER, rx_channel: 1, source: null }).catch(() => {});
+      await post("/api/scenes/delete", { name: SCENE }).catch(() => {});
+      await page.request.post("/api/place", { data: { device: DEVICE, place: placeBefore } });
+      if (child.exitCode === null && child.pid !== undefined) {
+        const exited = new Promise((x) => child.once("exit", x));
+        child.kill("SIGTERM");
+        await Promise.race([exited, spawnError]);
+      }
+      await expect
+        .poll(async () => Boolean(await device(LISTENER)), { timeout: 90_000, intervals: [2_000] })
+        .toBe(false);
+      await page.request.post("/api/forget", { data: { device: LISTENER } });
+    }
+    expect(console_msgs).toEqual([]);
+  });
+
+  // #164: a run whose rename back failed (the device kept the new name,
+  // its receivers went on to it) must not read as "put back", and the card
+  // follows the name. dstack-dev never refuses a rename back, so the real
+  // run's answer is passed on with that one outcome: it really is the new
+  // name, then the spec carries it back.
+  test("a run that keeps the new name says so and the card follows it", async ({ page }) => {
+    test.setTimeout(180_000);
+    const NEW = "dc-e2e-kept";
+    const api = (path: string) => page.request.get(path).then((r) => r.json());
+    const post = (path: string, data: unknown) => page.request.post(path, { data }).then((r) => r.json());
+    const listed = async (name: string) =>
+      (await api("/api/devices")).devices.some((d: { name: string }) => d.name === name);
+    await page.route("**/api/rename/device", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.value.ok = false;
+      json.value.restored = true;
+      json.value.kept_new = true;
+      json.value.steps.push(
+        { what: "restore name", ok: false, message: "device refused: busy" },
+        { what: "restore store", ok: true, message: "place none; scenes none" },
+        { what: "restore read back", ok: true, message: `1 subscription(s) at ${NEW}, the name was not put back` },
+      );
+      await route.fulfill({ response, json });
+    });
+    try {
+      await page.goto(`/#map/device/${DEVICE}`);
+      const card = page.getByTestId("map-device-body");
+      await expect(page.getByTestId("map-what")).toContainText("4 TX · 4 RX", { timeout: 30_000 });
+      await card.getByTestId("rename-device").click();
+      await page.getByTestId("rename-input").fill(NEW);
+      await page.getByTestId("rename-plan").click();
+      await expect(page.getByTestId("rename-carry-confirm")).toBeEnabled({ timeout: 30_000 });
+      await page.getByTestId("rename-carry-confirm").click();
+      await expect(page.getByTestId("change-result")).toContainText(
+        `not put back, the device stays ${NEW}: device refused: busy; place none; scenes none; 1 subscription(s) at ${NEW}, the name was not put back`,
+        { timeout: 90_000 },
+      );
+      await expect(page.getByTestId("change-result")).not.toContainText("put back only in part");
+      await expect(page).toHaveURL(new RegExp(`#map/device/${NEW}$`));
+      await expect(page.getByTestId("map-title")).toHaveText(NEW, { timeout: 30_000 });
+    } finally {
+      await page.unroute("**/api/rename/device");
+      if (await listed(NEW)) {
+        const plan = await post("/api/rename/device/plan", { device: NEW, name: DEVICE });
+        if (plan.ok) await post("/api/rename/device", plan.value);
+      }
+      await expect.poll(() => listed(DEVICE), { timeout: 60_000 }).toBe(true);
+    }
     expect(console_msgs).toEqual([]);
   });
 });

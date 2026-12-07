@@ -1,0 +1,12 @@
+# A Dante device that listens to the test device (#164): rename.spec.ts
+# starts it on the namespace's third address, subscribes its RX 1 to the
+# test device, renames the test device and sees the subscription follow,
+# then stops and forgets it. state_file is appended by the spec.
+name = "dc-e2e-listener"
+manufacturer = "dcontroller-e2e"
+model = "listener-box"
+sample_rate = 48000
+encoding = 24
+latency_ns = 5000000
+rx = ["In L", "In R"]
+tx = ["Out L", "Out R"]

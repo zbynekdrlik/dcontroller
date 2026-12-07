@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 pub mod chan;
+mod rename;
+pub use rename::*;
 mod scene;
 pub use scene::*;
 pub mod service;

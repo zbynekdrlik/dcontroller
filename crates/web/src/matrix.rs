@@ -334,17 +334,16 @@ pub fn source_of(grid: &Grid, r: &RxChannel) -> Option<(String, u16)> {
 }
 
 /// The RX channels (as `device n · label`) whose subscription names TX
-/// channel `tx_channel` of `tx_device` (`None`: any of its channels): what
-/// a rename of that channel or device leaves unresolved.
-pub fn affected(d: &Devices, tx_device: &str, tx_channel: Option<&str>) -> Vec<String> {
+/// channel `tx_channel` of `tx_device`: what a rename of that channel
+/// leaves unresolved (a device's rename carries its receivers, #164).
+pub fn affected(d: &Devices, tx_device: &str, tx_channel: &str) -> Vec<String> {
     d.devices
         .iter()
         .filter_map(|dev| dev.channels.as_ref().map(|c| (dev, c)))
         .flat_map(|(dev, c)| {
             c.rx.iter().filter_map(move |r| {
                 let s = r.source.as_ref()?;
-                let hit =
-                    same(&s.device, tx_device) && tx_channel.is_none_or(|t| same(&s.channel, t));
+                let hit = same(&s.device, tx_device) && same(&s.channel, tx_channel);
                 hit.then(|| chan::on(&dev.name, r.channel, &r.label))
             })
         })
@@ -787,19 +786,18 @@ mod tests {
     }
 
     #[test]
-    fn affected_lists_the_receivers_naming_a_channel_or_device() {
+    fn affected_lists_the_receivers_naming_a_tx_channel() {
         let d = site();
         assert_eq!(
-            affected(&d, "desk", Some("Mix L")),
+            affected(&d, "desk", "Mix L"),
             vec!["stage 1 · In 1".to_string()]
         );
         assert_eq!(
-            affected(&d, "DESK", Some("MIX R")),
+            affected(&d, "DESK", "MIX R"),
             vec!["stage 2 · In 2".to_string()]
         );
-        assert_eq!(affected(&d, "desk", None).len(), 2);
-        assert!(affected(&d, "desk", Some("Talkback")).is_empty());
-        assert!(affected(&d, "nobody", None).is_empty());
+        assert!(affected(&d, "desk", "Talkback").is_empty());
+        assert!(affected(&d, "nobody", "Mix L").is_empty());
     }
 
     #[test]
