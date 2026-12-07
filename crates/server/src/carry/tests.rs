@@ -35,7 +35,7 @@ fn dev(name: &str, rx: Vec<api::RxChannel>) -> api::Device {
     }
 }
 
-/// The SNV case of 7.12.2026: two mics on `mics`, three receivers.
+/// A stage case: two wireless mics on `mics`, three receivers.
 fn site() -> api::Devices {
     api::Devices {
         enabled: true,
@@ -44,39 +44,24 @@ fn site() -> api::Devices {
             dev(
                 "band",
                 vec![
-                    rx(6, "PETKA mic", src("PETKA mic", "mics"), Some("connected")),
-                    rx(
-                        7,
-                        "HAND 1 mic",
-                        src("HAND 1 mic", "mics"),
-                        Some("connected"),
-                    ),
+                    rx(6, "Vocal mic", src("Vocal mic", "mics"), Some("connected")),
+                    rx(7, "Hand mic", src("Hand mic", "mics"), Some("connected")),
                     rx(8, "Click", src("Click", "player"), Some("connected")),
                 ],
             ),
             dev(
                 "foh",
-                vec![rx(
-                    1,
-                    "Hand 1",
-                    src("HAND 1 mic", "MICS"),
-                    Some("connected"),
-                )],
+                vec![rx(1, "Hand 1", src("Hand mic", "MICS"), Some("connected"))],
             ),
             dev(
                 "iem",
-                vec![rx(
-                    3,
-                    "PETA mic 02",
-                    src("PETKA mic", "mics"),
-                    Some("pending"),
-                )],
+                vec![rx(3, "Vocal 02", src("Vocal mic", "mics"), Some("pending"))],
             ),
         ],
         absent: vec![api::Absent {
             device: dev(
                 "stage",
-                vec![rx(2, "Spare", src("PETKA mic", "mics"), None)],
+                vec![rx(2, "Spare", src("Vocal mic", "mics"), None)],
             ),
             ..api::Absent::default()
         }],
@@ -125,8 +110,8 @@ fn the_plan_lists_every_receiver_scene_place_and_the_ones_off_the_network() {
     let mut mixed = scene(
         "mixed",
         vec![
-            srow("foh", 1, src("HAND 1 mic", "mics")),
-            srow("band", 6, src("PETKA mic", "mics")),
+            srow("foh", 1, src("Hand mic", "mics")),
+            srow("band", 6, src("Vocal mic", "mics")),
         ],
     );
     // A saved scene also keeps its sources' addresses: the plan counts the
@@ -168,10 +153,10 @@ fn the_plan_lists_every_receiver_scene_place_and_the_ones_off_the_network() {
     assert_eq!(
         rows,
         vec![
-            ("band", 6, "PETKA mic", Some("connected")),
-            ("band", 7, "HAND 1 mic", Some("connected")),
-            ("foh", 1, "HAND 1 mic", Some("connected")),
-            ("iem", 3, "PETKA mic", Some("pending")),
+            ("band", 6, "Vocal mic", Some("connected")),
+            ("band", 7, "Hand mic", Some("connected")),
+            ("foh", 1, "Hand mic", Some("connected")),
+            ("iem", 3, "Vocal mic", Some("pending")),
         ]
     );
     assert_eq!(p.not_carried, vec!["stage 2 · Spare".to_string()]);
@@ -311,16 +296,16 @@ impl Net {
         rx.insert(
             "band".to_string(),
             vec![
-                rx_(6, "PETKA mic", s("PETKA mic")),
-                rx_(7, "HAND 1 mic", s("HAND 1 mic")),
+                rx_(6, "Vocal mic", s("Vocal mic")),
+                rx_(7, "Hand mic", s("Hand mic")),
             ],
         );
-        rx.insert("foh".to_string(), vec![rx_(1, "Hand 1", s("HAND 1 mic"))]);
+        rx.insert("foh".to_string(), vec![rx_(1, "Hand 1", s("Hand mic"))]);
         // The renamed device hears itself: Dante moves that one by itself.
-        rx.insert("mics".to_string(), vec![rx_(1, "Loop", s("PETKA mic"))]);
+        rx.insert("mics".to_string(), vec![rx_(1, "Loop", s("Vocal mic"))]);
         Net {
             tx: "mics".into(),
-            tx_channels: vec!["PETKA mic".into(), "HAND 1 mic".into()],
+            tx_channels: vec!["Vocal mic".into(), "Hand mic".into()],
             rx,
             pending: BTreeMap::new(),
             settle: 2,
@@ -546,7 +531,7 @@ fn a_run_renames_resubscribes_reads_back_and_moves_the_stored_names() {
     );
     assert_eq!(
         r.rows[0].asked,
-        src("PETKA mic", "wireless-mics"),
+        src("Vocal mic", "wireless-mics"),
         "{:?}",
         r.rows[0]
     );
@@ -591,8 +576,8 @@ fn a_refused_subscription_restores_the_name_and_every_row_sent() {
     assert_eq!(
         restores,
         vec![
-            "subscribe band 6 <- PETKA mic@mics",
-            "subscribe band 7 <- HAND 1 mic@mics"
+            "subscribe band 6 <- Vocal mic@mics",
+            "subscribe band 7 <- Hand mic@mics"
         ]
     );
     assert!(!net.calls.iter().any(|c| c.starts_with("subscribe foh")));
@@ -841,7 +826,7 @@ fn scenes_flows_and_views_name_the_device_case_aside() {
     let mut s = scene(
         "mixed",
         vec![
-            srow("foh", 1, src("HAND 1 mic", "MICS")),
+            srow("foh", 1, src("Hand mic", "MICS")),
             srow("mics", 1, src("Loop", "mics")),
         ],
     );
@@ -853,7 +838,7 @@ fn scenes_flows_and_views_name_the_device_case_aside() {
     assert_eq!(rename_in_scene(&mut s, "mics", "wireless-mics"), 5);
     assert_eq!(scene_refs(&s, "mics"), 0);
     assert_eq!(s.devices, ["foh", "wireless-mics"]);
-    assert_eq!(s.rows[0].source, src("HAND 1 mic", "wireless-mics"));
+    assert_eq!(s.rows[0].source, src("Hand mic", "wireless-mics"));
 
     let v = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert_eq!(renamed_sources(&v(&["desk"]), "mics", "x"), None);
@@ -918,7 +903,7 @@ fn the_stored_names_move_in_one_go_and_the_latency_history_stays_whole() {
     st.set_place("mics", "STAGE", None).unwrap();
     st.add_scene(&scene(
         "mixed",
-        vec![srow("foh", 1, src("HAND 1 mic", "mics"))],
+        vec![srow("foh", 1, src("Hand mic", "mics"))],
     ))
     .unwrap();
     st.add_scene(&scene(
@@ -979,7 +964,7 @@ fn the_stored_names_move_in_one_go_and_the_latency_history_stays_whole() {
     assert_eq!(places.places.len(), 1);
     assert_eq!(places.places[0].device, "wireless-mics");
     let mixed = st.scene("mixed").unwrap().unwrap();
-    assert_eq!(mixed.rows[0].source, src("HAND 1 mic", "wireless-mics"));
+    assert_eq!(mixed.rows[0].source, src("Hand mic", "wireless-mics"));
     assert_eq!(
         st.scene("other").unwrap().unwrap().rows[0].source,
         src("Click", "player")

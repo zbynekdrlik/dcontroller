@@ -3192,18 +3192,15 @@ mod tests {
         let mut e = ChangeEntry {
             kind: "rename".into(),
             what: "carry".into(),
-            rx_device: "ew-dx-mics-01".into(),
+            rx_device: "mics".into(),
             ..ChangeEntry::default()
         };
         let ix = chan::Index::default();
-        assert_eq!(
-            change_target(&ix, &e),
-            "rename device ew-dx-mics-01, carried along"
-        );
+        assert_eq!(change_target(&ix, &e), "rename device mics, carried along");
         e.what = "restore".into();
-        assert_eq!(change_target(&ix, &e), "put back device ew-dx-mics-01");
+        assert_eq!(change_target(&ix, &e), "put back device mics");
         e.what = "device".into();
-        assert_eq!(change_target(&ix, &e), "rename device ew-dx-mics-01");
+        assert_eq!(change_target(&ix, &e), "rename device mics");
     }
 
     #[test]

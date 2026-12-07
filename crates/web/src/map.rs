@@ -749,8 +749,8 @@ impl Layer {
     pub const ALL: [Layer; 3] = [Layer::Audio, Layer::Video, Layer::Intercom];
 }
 
-/// The apps whose services the Intercom view shows (#198): the hub on
-/// strih-snv (intercom v1.9.50) names itself `intercom-hub`.
+/// The apps whose services the Intercom view shows (#198): a hub of
+/// intercom v1.9.50 and later names itself `intercom-hub`.
 pub const INTERCOM: [&str; 2] = ["intercom", "intercom-hub"];
 
 /// A rig service the Intercom view shows (#198), by the app it names.
@@ -3249,10 +3249,10 @@ mod tests {
 
     #[test]
     fn a_dante_link_is_green_or_red_never_amber_for_its_headroom() {
-        // SNV, 7.12.2026 (#206): ew-dx-mics-01 into iem-mixer, a peak of
+        // A rig, 7.12.2026 (#206): a wireless mic receiver into the IEM mixer, a peak of
         // 625 µs at a 666 µs latency (94 %), no late packet in any window.
         // The owner: amber that scares while it plays fine is useless.
-        let mut l = sum("ew-dx-mics-01", "iem-mixer", 666, 625, 0, 0);
+        let mut l = sum("wireless-rx", "iem-mixer", 666, 625, 0, 0);
         (l.peak_5m_us, l.latency_5m_us) = (625, 666);
         (l.peak_3h_us, l.latency_3h_us) = (625, 666);
         (l.peak_6h_us, l.latency_6h_us) = (625, 666);
@@ -3270,18 +3270,18 @@ mod tests {
         // On the Map: a green line whose hover still names the headroom.
         let d = Devices {
             devices: vec![
-                dev("ew-dx-mics-01", 1, &[]),
-                dev("iem-mixer", 0, &[Some("ew-dx-mics-01")]),
+                dev("wireless-rx", 1, &[]),
+                dev("iem-mixer", 0, &[Some("wireless-rx")]),
             ],
             ..Devices::default()
         };
-        let calm = sum("ew-dx-mics-01", "iem-mixer", 666, 625, 0, 0);
+        let calm = sum("wireless-rx", "iem-mixer", 666, 625, 0, 0);
         let links = Links {
             links: vec![calm],
             ..Links::default()
         };
         let g = build(&d, Some(&links), Span::H1);
-        let e = edge(&g, "ew-dx-mics-01", "iem-mixer");
+        let e = edge(&g, "wireless-rx", "iem-mixer");
         assert_eq!((e.state, e.lost.as_deref()), (State::Ok, None));
         assert!(
             e.title

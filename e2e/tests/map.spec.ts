@@ -927,8 +927,8 @@ test("on a phone the map opens on the connections' table and no page scrolls sid
 // close its peak comes to its latency; only late packets colour it. The
 // suite's quiet namespace never brings its own device near its 10 ms, so
 // the server's real /api/links answer is passed on with that one line's
-// peaks set to 94 % of the latency and no late packet: what SNV's
-// ew-dx-mics-01 → iem-mixer showed (625 of 666 µs).
+// peaks set to 94 % of the latency and no late packet: what a rig's
+// wireless mic receiver → IEM mixer showed (625 of 666 µs).
 test("a connection with its peak close to the latency and no late packet is green, its headroom a figure", async ({ page }) => {
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {

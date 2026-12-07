@@ -405,8 +405,8 @@ mod tests {
 
     #[test]
     fn the_intercom_view_keeps_a_hub_that_names_itself_intercom_hub() {
-        // The live hub on strih-snv (intercom v1.9.50) reports
-        // `app: "intercom-hub"` (#198): its box and legs are the view.
+        // A live hub (intercom v1.9.50) reports `app: "intercom-hub"`
+        // (#198): its box and legs are the view.
         let (mut g, d) = graph();
         let links = serde_json::json!([
             {"id": "cam2", "to": "cambox2", "kind": "vban", "direction": "both", "health": "ok"}

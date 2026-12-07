@@ -32,7 +32,7 @@ impl RenameAsk {
             device: device.to_owned(),
             target: RenameTarget::Tx(channel),
             current: label.to_owned(),
-            affected: affected(d, device, Some(label)),
+            affected: affected(d, device, label),
         }
     }
 
@@ -76,17 +76,16 @@ pub fn plan_rows(ix: &chan::Index, p: &RenamePlan) -> Vec<String> {
     p.subscriptions
         .iter()
         .map(|r| {
-            let old = ix.source(&Source {
+            let channel = ix.source_channel(&Source {
                 channel: r.channel.clone(),
                 device: p.device.clone(),
             });
-            let number = old.strip_prefix(&p.device).unwrap_or(&old);
             let now = match r.state.as_deref() {
                 Some("connected") | None => String::new(),
                 Some(s) => format!(" ({s} now)"),
             };
             format!(
-                "{} \u{2190} {}{number}{now}",
+                "{} \u{2190} {} {channel}{now}",
                 chan::on(&r.rx_device, r.rx_channel, &r.rx_label),
                 p.name
             )
@@ -107,7 +106,7 @@ pub fn scenes_text(p: &RenamePlan) -> String {
 }
 
 /// The history kept under the name: `latency as receiver · 12 flow
-/// record(s) · last record · 3 view(s)`, or `none`.
+/// record(s) · last record anew · 3 view(s)`, or `none`.
 pub fn history_text(h: &HistoryKeys) -> String {
     let mut parts = Vec::new();
     if h.receiver {
@@ -117,7 +116,8 @@ pub fn history_text(h: &HistoryKeys) -> String {
         parts.push(format!("{} flow record(s)", h.flows));
     }
     if h.known {
-        parts.push("last record".to_owned());
+        // Dropped and written again under the new name at the next listing.
+        parts.push("last record anew".to_owned());
     }
     if h.uses > 0 {
         parts.push(format!("{} view(s)", h.uses));
@@ -432,8 +432,8 @@ mod tests {
             device: "mics".into(),
             name: "wireless-mics".into(),
             subscriptions: vec![
-                row("band", 6, "PETKA mic", "PETKA mic", Some("connected")),
-                row("iem", 3, "PETA mic 02", "HAND 1 mic", Some("pending")),
+                row("band", 6, "Vocal mic", "Vocal mic", Some("connected")),
+                row("iem", 3, "Vocal 02", "Hand mic", Some("pending")),
             ],
             scenes: vec![SceneRefs {
                 name: "mixed".into(),
@@ -453,7 +453,7 @@ mod tests {
             devices: vec![Device {
                 name: "mics".into(),
                 channels: Some(Channels {
-                    tx: vec![tx(1, "HAND 1 mic"), tx(2, "PETKA mic")],
+                    tx: vec![tx(1, "Hand mic"), tx(2, "Vocal mic")],
                     rx: vec![],
                 }),
                 ..Device::default()
@@ -467,14 +467,14 @@ mod tests {
         assert_eq!(
             plan_rows(&ix(), &plan()),
             vec![
-                "band 6 · PETKA mic ← wireless-mics 2 · PETKA mic".to_string(),
-                "iem 3 · PETA mic 02 ← wireless-mics 1 · HAND 1 mic (pending now)".to_string(),
+                "band 6 · Vocal mic ← wireless-mics 2 · Vocal mic".to_string(),
+                "iem 3 · Vocal 02 ← wireless-mics 1 · Hand mic (pending now)".to_string(),
             ]
         );
         // A channel the index does not know keeps the `?`.
         assert_eq!(
             plan_rows(&chan::Index::default(), &plan())[0],
-            "band 6 · PETKA mic ← wireless-mics ? · PETKA mic"
+            "band 6 · Vocal mic ← wireless-mics ? · Vocal mic"
         );
         assert_eq!(scenes_text(&plan()), "mixed (4)");
         assert_eq!(scenes_text(&RenamePlan::default()), "none");
@@ -486,7 +486,7 @@ mod tests {
                 known: true,
                 uses: 3
             }),
-            "latency as receiver · 12 flow record(s) · last record · 3 view(s)"
+            "latency as receiver · 12 flow record(s) · last record anew · 3 view(s)"
         );
     }
 
@@ -539,7 +539,7 @@ mod tests {
                 step(
                     "subscription",
                     false,
-                    "iem 3 · PETA mic 02: device refused: busy",
+                    "iem 3 · Vocal 02: device refused: busy",
                 ),
                 step("restore name", true, "done"),
                 step(
@@ -554,16 +554,16 @@ mod tests {
         assert!(!r.ok);
         assert_eq!(
             r.message,
-            "stopped at subscription: iem 3 · PETA mic 02: device refused: busy; put back, the device is mics"
+            "stopped at subscription: iem 3 · Vocal 02: device refused: busy; put back, the device is mics"
         );
         let mut part = back;
         part.steps[3] = step(
             "restore read back",
             false,
-            "not as before: iem 3 · PETA mic 02 (Unresolved)",
+            "not as before: iem 3 · Vocal 02 (Unresolved)",
         );
         assert!(outcome(&plan(), reply(true, "", Some(part)))
             .message
-            .ends_with("; put back only in part, the device is mics: not as before: iem 3 · PETA mic 02 (Unresolved)"));
+            .ends_with("; put back only in part, the device is mics: not as before: iem 3 · Vocal 02 (Unresolved)"));
     }
 }
