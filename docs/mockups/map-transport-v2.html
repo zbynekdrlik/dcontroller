@@ -33,6 +33,7 @@ svg.map { display: block; min-width: 1100px; width: 100%; height: auto; }
 .pill rect { fill: var(--bg); stroke: currentColor; }
 .pill text { font: 600 12px var(--mono); fill: currentColor; }
 .edge.ok .pill { color: var(--ok); } .edge.warn .pill { color: var(--warn); } .edge.bad .pill { color: var(--bad); }
+.pill.ok { color: var(--ok); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); }
 .dim .edge:not(.focus) { opacity: .12; }
 .dim .node:not(.focus) { opacity: .35; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; color: var(--muted); font-size: 12px; align-items: center; }
@@ -147,7 +148,6 @@ function draw() {
     if (show) pills.push([g, mx, my, show]);
     svg.append(g);
   });
-  pills.forEach(([g, x, y, s]) => pill(g, x, y, s));
   for (const id in NODES) {
     if (!used.has(id)) continue;
     const p = pos(id), n = NODES[id];
@@ -161,6 +161,9 @@ function draw() {
     g.addEventListener("click", ev => { ev.stopPropagation(); sel = sel === id ? null : id; draw(); });
     svg.append(g);
   }
+  const top = el("g");
+  pills.forEach(([g, x, y, t]) => { pill(top, x, y, t); top.lastChild.setAttribute("class", "pill " + g.getAttribute("class").split(" ")[1]); });
+  svg.append(top);
 }
 document.getElementById("map").addEventListener("click", () => { sel = null; draw(); });
 function swatch(k) {
