@@ -11,7 +11,9 @@
 //! the confirmed plan, and runs it ([`run::run`]): rename, re-subscribe
 //! each channel to the same TX label at the new name, read back until the
 //! connected ones are connected again, move the stored names. A failed
-//! step stops it and puts back the old name and subscriptions. Every Dante
+//! step stops it and puts back the old name; the receivers follow the
+//! name the device then reads back (old: back; new: on, with the stored
+//! names; unknown: left as they are). Every Dante
 //! write goes through the change log's one path (read back, logged with
 //! the user); the run itself is logged too, and its restore.
 
