@@ -7,15 +7,16 @@
 
 use dcontroller_api::{Devices, LinkSummary, Links};
 
-/// How a connection did in the last hour.
+/// How a connection did in the chosen window ([`Span`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
     /// Nothing recorded for it.
     Unknown,
     Ok,
-    /// Late packets earlier in the day, or a peak at 90 % of the latency.
+    /// A peak at 90 % of the latency, or frames duplicated or skipped.
     Warn,
-    /// Late packets (underruns for a bridge) in the last hour.
+    /// Late packets (underruns for a bridge, frames lost for video) in
+    /// the window.
     Bad,
 }
 
@@ -420,6 +421,38 @@ impl Span {
         }
     }
 
+    /// Seconds with a late packet in the window (#200).
+    pub fn late_s(self, l: &LinkSummary) -> u64 {
+        match self {
+            Span::M5 => l.late_s_5m,
+            Span::H1 => l.late_s_1h,
+            Span::H3 => l.late_s_3h,
+            Span::H6 => l.late_s_6h,
+        }
+    }
+
+    /// A connection's figures in the window, as its row and its line's
+    /// hover show them (#200).
+    pub fn figures(self, l: &LinkSummary) -> Figures {
+        let (peak_us, latency_us) = self.peak(l);
+        Figures {
+            peak_us,
+            latency_us,
+            late_s: self.late_s(l),
+            late: self.late(l),
+        }
+    }
+
+    /// A bridge's underruns in the window (#200): to ASIO, from ASIO.
+    pub fn underruns(self, b: &dcontroller_api::BridgeSummary) -> (u64, u64) {
+        match self {
+            Span::M5 => (b.to_asio_underruns_5m, b.from_asio_underruns_5m),
+            Span::H1 => (b.to_asio_underruns_1h, b.from_asio_underruns_1h),
+            Span::H3 => (b.to_asio_underruns_3h, b.from_asio_underruns_3h),
+            Span::H6 => (b.to_asio_underruns_6h, b.from_asio_underruns_6h),
+        }
+    }
+
     /// The window's peak closest to its latency, and that latency (a
     /// server without the longer windows: the hour's).
     pub fn peak(self, l: &LinkSummary) -> (u32, u32) {
@@ -440,10 +473,21 @@ impl Span {
     }
 }
 
+/// A connection's figures in one window ([`Span::figures`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Figures {
+    /// The window's peak closest to its latency, and that latency.
+    pub peak_us: u32,
+    pub latency_us: u32,
+    /// Seconds with a late packet, and late packets.
+    pub late_s: u64,
+    pub late: u64,
+}
+
 /// A connection's state in a window, as the mockup named it (#142): red,
 /// late packets in it; amber, a peak at 90 % of the latency or more in
 /// it; green otherwise. Late packets earlier than the window are no
-/// colour: the 24 h switch shows them.
+/// colour.
 pub fn link_state(l: &LinkSummary, span: Span) -> State {
     let (peak, lat) = span.peak(l);
     if span.late(l) > 0 {
@@ -928,15 +972,19 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 format!("{channels} channels")
             };
             let title = match sum {
-                Some(s) => format!(
-                    "{} → {} · {chans} · latency {} · worst peak {} · late packets {} in 1 h, {} in 24 h",
-                    g.nodes[from].name,
-                    dev.name,
-                    ms(s.latency_us),
-                    ms(s.peak_us),
-                    num(s.late_1h),
-                    num(s.late_24h)
-                ),
+                Some(s) => {
+                    let f = span.figures(s);
+                    format!(
+                        "{} → {} · {chans} · latency {} · worst peak {} at latency {} · late packets {} in the last {}",
+                        g.nodes[from].name,
+                        dev.name,
+                        ms(s.latency_us),
+                        ms(f.peak_us),
+                        ms(f.latency_us),
+                        num(f.late),
+                        span.words()
+                    )
+                }
                 None => format!(
                     "{} → {} · {chans} · not measured: the receiver reports no packet times",
                     g.nodes[from].name, dev.name
@@ -1010,25 +1058,10 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             .card_us()
             .unwrap_or((b.last.asio_to_dante_us(), b.last.dante_to_asio_us()));
         // To Dante: what the bridge plays out of ASIO (its from-ASIO side).
+        let (under_to_asio, under_from_asio) = span.underruns(b);
         for (dante, us, under) in [
-            (
-                true,
-                to_dante,
-                if span == Span::M5 {
-                    b.from_asio_underruns_5m
-                } else {
-                    b.from_asio_underruns_1h
-                },
-            ),
-            (
-                false,
-                to_asio,
-                if span == Span::M5 {
-                    b.to_asio_underruns_5m
-                } else {
-                    b.to_asio_underruns_1h
-                },
-            ),
+            (true, to_dante, under_from_asio),
+            (false, to_asio, under_to_asio),
         ] {
             let (a, z) = if dante {
                 (name.as_str(), "Dante")
@@ -1052,10 +1085,11 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                     )
                 }),
                 title: format!(
-                    "{a} → {z} inside {} · held {} · underruns {} in 1 h",
+                    "{a} → {z} inside {} · held {} · underruns {} in the last {}",
                     g.nodes[dev].name,
                     ms(us),
-                    num(under)
+                    num(under),
+                    span.words()
                 ),
                 weight: (under, 0),
                 uncarried: 0,
@@ -1126,14 +1160,6 @@ pub struct Health {
     /// Bridges, and their underruns in the last hour.
     pub bridges: usize,
     pub underruns: u64,
-}
-
-/// Every bridge's underruns in the last 24 hours, both ways (#142).
-pub fn underruns_24h(l: &Links) -> u64 {
-    l.bridges
-        .iter()
-        .map(|b| b.to_asio_underruns_24h + b.from_asio_underruns_24h)
-        .sum()
 }
 
 pub fn health(g: &Graph) -> Health {
@@ -2380,7 +2406,6 @@ mod tests {
             lost_5m: m5,
             lost_1h: h1,
             lost_3h: h1,
-            lost_24h: h1,
             lost_6h: h1,
         };
         let conn = |id: &str, source: &str| VideoConn {
@@ -2481,7 +2506,7 @@ mod tests {
             connections: vec![
                 VideoConn {
                     lost_1h: 2,
-                    lost_24h: 5,
+                    lost_6h: 5,
                     ..conn("a", "cam3", "strih")
                 },
                 VideoConn {
@@ -2490,7 +2515,6 @@ mod tests {
                 },
                 VideoConn {
                     lost_6h: 4,
-                    lost_24h: 4,
                     ..conn("c", "cam4", "strih")
                 },
             ],
@@ -2714,7 +2738,6 @@ mod tests {
         }
     }
 
-    /// `late_6h` is also the day's: earlier than 6 hours nothing came.
     fn sum(from: &str, to: &str, lat: u32, peak: u32, late_1h: u64, late_6h: u64) -> LinkSummary {
         LinkSummary {
             from: from.into(),
@@ -2723,7 +2746,6 @@ mod tests {
             peak_us: peak,
             late_1h,
             late_6h,
-            late_24h: late_6h,
             ..LinkSummary::default()
         }
     }
@@ -2749,16 +2771,102 @@ mod tests {
                 from_asio_underruns_1h: 0,
                 to_asio_underruns_5m: 0,
                 from_asio_underruns_5m: 0,
-                to_asio_underruns_24h: 5,
-                from_asio_underruns_24h: 1,
+                to_asio_underruns_3h: 3,
+                from_asio_underruns_3h: 0,
+                to_asio_underruns_6h: 5,
+                from_asio_underruns_6h: 1,
             }],
         }
     }
 
     #[test]
-    fn a_days_underruns_sum_every_bridge_both_ways() {
-        assert_eq!(underruns_24h(&links()), 6);
-        assert_eq!(underruns_24h(&Links::default()), 0);
+    fn a_bridges_underruns_and_its_lines_follow_the_window() {
+        let b = &links().bridges[0];
+        assert_eq!(Span::M5.underruns(b), (0, 0));
+        assert_eq!(Span::H1.underruns(b), (2, 0));
+        assert_eq!(Span::H3.underruns(b), (3, 0));
+        assert_eq!(Span::H6.underruns(b), (5, 1));
+        let g = build(&net(), Some(&links()), Span::H6);
+        let into = g
+            .edges
+            .iter()
+            .find(|e| {
+                matches!(
+                    e.sel,
+                    Sel::Bridge {
+                        to_dante: false,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert_eq!(into.lost.as_deref(), Some("5 underruns"));
+        assert!(
+            into.title.ends_with("underruns 5 in the last 6 hours"),
+            "{}",
+            into.title
+        );
+        let g = build(&net(), Some(&links()), Span::H3);
+        let into = g
+            .edges
+            .iter()
+            .find(|e| {
+                matches!(
+                    e.sel,
+                    Sel::Bridge {
+                        to_dante: false,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert_eq!(into.lost.as_deref(), Some("3 underruns"));
+    }
+
+    #[test]
+    fn a_lines_hover_and_late_seconds_follow_the_window() {
+        let mut l = sum("player", "desk", 1000, 410, 4, 9);
+        (l.late_s_5m, l.late_s_1h, l.late_s_3h, l.late_s_6h) = (1, 2, 3, 7);
+        l.late_5m = 1;
+        l.late_3h = 6;
+        (l.peak_5m_us, l.latency_5m_us) = (200, 1000);
+        (l.peak_3h_us, l.latency_3h_us) = (600, 1000);
+        (l.peak_6h_us, l.latency_6h_us) = (1800, 2000);
+        // Each window its own figures: a row and a hover never mix two.
+        let got: Vec<(u32, u32, u64, u64)> = Span::ALL
+            .iter()
+            .map(|s| {
+                let f = s.figures(&l);
+                (f.peak_us, f.latency_us, f.late_s, f.late)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (200, 1000, 1, 1),
+                (410, 1000, 2, 4),
+                (600, 1000, 3, 6),
+                (1800, 2000, 7, 9)
+            ]
+        );
+        let links = Links {
+            links: vec![l],
+            ..Links::default()
+        };
+        let g = build(&net(), Some(&links), Span::H6);
+        let e = edge(&g, "player", "desk");
+        assert!(
+            e.title.ends_with("late packets 9 in the last 6 hours"),
+            "{}",
+            e.title
+        );
+        let g = build(&net(), Some(&links), Span::H1);
+        let e = edge(&g, "player", "desk");
+        assert!(
+            e.title.ends_with("late packets 4 in the last hour"),
+            "{}",
+            e.title
+        );
     }
 
     fn edge<'a>(g: &'a Graph, from: &str, to: &str) -> &'a Edge {

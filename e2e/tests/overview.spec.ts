@@ -65,3 +65,55 @@ test("the old pages' links land on the Map, which holds what they showed", async
   await expect(page.getByTestId("map-devices")).toBeVisible();
   expect(msgs).toEqual([]);
 });
+
+// #200 follow-up: the Links table speaks of the window chosen in the Map's
+// one time picker (5 min to 6 h, the owner's decision): the header names
+// it and the cells carry that window's figures from /api/links.
+test("the Links table follows the Map's time choice", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+
+  await page.goto("/#map/links");
+  const head = page.getByTestId("map-links").locator("thead");
+  const row = page.locator(`[data-testid="map-links"] [data-edge="#map/link/${DEVICE}/${DEVICE}"]`);
+  await expect(row).toBeVisible({ timeout: 40_000 });
+  const own = async () =>
+    (await page.request.get("/api/links").then((r) => r.json())).links.find(
+      (l: any) => l.from === DEVICE && l.to === DEVICE,
+    );
+  await expect.poll(async () => typeof (await own())?.late_s_6h, { timeout: 40_000 }).toBe("number");
+  // No day figure is left in the API (#200: 5 min to 6 h is enough).
+  const l = await own();
+  for (const gone of ["late_24h", "peak_24h_us", "latency_24h_us"]) expect(l).not.toHaveProperty(gone);
+  const bridges = (await page.request.get("/api/links").then((r) => r.json())).bridges;
+  for (const b of bridges) expect(b).not.toHaveProperty("to_asio_underruns_24h");
+
+  const cell = (id: string) => row.getByTestId(id);
+  const text = async (loc: ReturnType<typeof cell>) => (await loc.innerText()).replace(/\s/g, "");
+  const windows: [number, string, string, string][] = [
+    [21600, "6 h", "late_s_6h", "late_6h"],
+    [300, "5 min", "late_s_5m", "late_5m"],
+    [10800, "3 h", "late_s_3h", "late_3h"],
+    [3600, "1 h", "late_s_1h", "late_1h"],
+  ];
+  for (const [secs, label, seconds, packets] of windows) {
+    await page.locator(`[data-testid="map-range"][data-range="${secs}"]`).click();
+    await expect(page.locator(`[data-testid="map-range"][data-range="${secs}"]`)).toHaveClass(/\bon\b/);
+    await expect(head.getByTestId("links-head-late")).toHaveText(`Late packets ${label}`);
+    await expect(head.getByTestId("links-head-late-s")).toHaveText(`Late seconds ${label}`);
+    await expect(head.getByTestId("links-head-peak")).toHaveText(`Worst peak ${label}`);
+    await expect(head).not.toContainText("24 h");
+    // The cells hold the same window's figures as the server (polled: the
+    // page reads /api/links on its own 10 s poll).
+    await expect
+      .poll(async () => (await text(cell("late-seconds"))) === String((await own())[seconds]), { timeout: 30_000 })
+      .toBe(true);
+    await expect
+      .poll(async () => (await text(cell("late-packets"))) === String((await own())[packets]), { timeout: 30_000 })
+      .toBe(true);
+  }
+  expect(msgs).toEqual([]);
+});

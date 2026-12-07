@@ -444,11 +444,10 @@ pub fn report(
         if n.capture.is_some() {
             let w = history.video_windows(&capture_id(&n.name), now)?;
             n.capture = Some(api::VideoCapture {
-                lost_1h: w[0].0,
-                lost_3h: w[1].0,
-                lost_24h: w[2].0,
-                lost_5m: w[3].0,
-                lost_6h: w[4].0,
+                lost_5m: w[0].0,
+                lost_1h: w[1].0,
+                lost_3h: w[2].0,
+                lost_6h: w[3].0,
             });
         }
     }
@@ -464,21 +463,18 @@ pub fn report(
             kind: s.conn.kind,
             direction: s.conn.direction,
             latency_ms: s.conn.latency_ms,
-            lost_1h: w[0].0,
-            duplicated_1h: w[0].1,
-            skipped_1h: w[0].2,
-            lost_3h: w[1].0,
-            duplicated_3h: w[1].1,
-            skipped_3h: w[1].2,
-            lost_5m: w[3].0,
-            duplicated_5m: w[3].1,
-            skipped_5m: w[3].2,
-            lost_24h: w[2].0,
-            duplicated_24h: w[2].1,
-            skipped_24h: w[2].2,
-            lost_6h: w[4].0,
-            duplicated_6h: w[4].1,
-            skipped_6h: w[4].2,
+            lost_5m: w[0].0,
+            duplicated_5m: w[0].1,
+            skipped_5m: w[0].2,
+            lost_1h: w[1].0,
+            duplicated_1h: w[1].1,
+            skipped_1h: w[1].2,
+            lost_3h: w[2].0,
+            duplicated_3h: w[2].1,
+            skipped_3h: w[2].2,
+            lost_6h: w[3].0,
+            duplicated_6h: w[3].1,
+            skipped_6h: w[3].2,
             spark: history.video_spark(&s.conn.id, now)?,
             age_s: Some(i64::try_from(s.at.elapsed().as_secs()).unwrap_or(i64::MAX)),
         });
@@ -668,6 +664,10 @@ mod tests {
         history
             .add_video(&capture_id("cam2"), &p(now - 7200, 5))
             .unwrap();
+        // Older than the Map's longest window (#200): in no figure.
+        history
+            .add_video(&capture_id("cam2"), &p(now - 7 * 3600, 6))
+            .unwrap();
         let node = |name: &str, capture| {
             (
                 api::VideoNode {
@@ -691,7 +691,6 @@ mod tests {
                 lost_5m: 3,
                 lost_1h: 7,
                 lost_3h: 12,
-                lost_24h: 12,
                 lost_6h: 12
             })
         );

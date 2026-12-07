@@ -523,12 +523,28 @@ struct Row {
     bridge: bool,
 }
 
-fn row(r: Row) -> impl IntoView {
-    row_marked(r, false)
+/// The head of a table of connections: the window's figures name the
+/// Map's one time choice (#200).
+fn links_head(span: map::Span) -> impl IntoView {
+    let w = span.label();
+    view! {
+        <thead><tr>
+            <th>"Connection"</th><th>"Last hour"</th><th>"Latency"</th><th>"Typical"</th>
+            <th data-testid="links-head-peak">{format!("Worst peak {w}")}</th>
+            <th data-testid="links-head-late-s">{format!("Late seconds {w}")}</th>
+            <th data-testid="links-head-late">{format!("Late packets {w}")}</th>
+            <th>"State"</th>
+        </tr></thead>
+    }
 }
 
-/// A connection's row; `on` marks the one that shows below.
-fn row_marked(r: Row, on: bool) -> impl IntoView {
+fn row(r: Row, span: map::Span) -> impl IntoView {
+    row_marked(r, false, span)
+}
+
+/// A connection's row; `on` marks the one that shows below. Its figures
+/// are those of `span`, the Map's time choice (#200).
+fn row_marked(r: Row, on: bool, span: map::Span) -> impl IntoView {
     let go = {
         let hash = r.hash.clone();
         move |_| {
@@ -538,28 +554,28 @@ fn row_marked(r: Row, on: bool) -> impl IntoView {
     let dash = || "–".to_owned();
     let late = |n: u64| {
         let class = if n == 0 { "num" } else { "num bad strong" };
-        view! { <td class=class>{map::num(n)}</td> }
+        view! { <td class=class data-testid="late-packets">{map::num(n)}</td> }
     };
-    // The seconds of the hour with a late packet (#130: the Overview's
-    // column, now here).
-    let late_s = r.sum.as_ref().map_or_else(dash, |s| map::num(s.late_s_1h));
-    let late_s_class = if r.sum.as_ref().is_some_and(|s| s.late_s_1h > 0) {
+    // The seconds of the window with a late packet (#130: the Overview's
+    // column, now here; the window since #200).
+    let f = r.sum.as_ref().map(|s| span.figures(s));
+    let late_s = f.map_or_else(dash, |f| map::num(f.late_s));
+    let late_s_class = if f.is_some_and(|f| f.late_s > 0) {
         "num bad strong"
     } else {
         "num"
     };
-    let (typical, worst, late_1h, late_24h) = match &r.sum {
-        Some(s) => (
+    let (typical, worst, late_n) = match (&r.sum, f) {
+        (Some(s), Some(f)) => (
             hist::ms(s.typical_us),
-            hist::ms(s.peak_us),
-            late(s.late_1h).into_any(),
-            late(s.late_24h).into_any(),
+            hist::ms(f.peak_us),
+            late(f.late).into_any(),
         ),
-        None => (
+        // A video or bridge line: what it lost in the window.
+        _ => (
             dash(),
             dash(),
-            view! { <td class=if r.lost.is_some() { "num bad strong" } else { "num" }>{r.lost.clone().unwrap_or_else(|| if r.bridge { "0".to_owned() } else { dash() })}</td> }.into_any(),
-            view! { <td class="num">{dash()}</td> }.into_any(),
+            view! { <td class=if r.lost.is_some() { "num bad strong" } else { "num" } data-testid="late-packets">{r.lost.clone().unwrap_or_else(|| if r.bridge { "0".to_owned() } else { dash() })}</td> }.into_any(),
         ),
     };
     view! {
@@ -570,8 +586,7 @@ fn row_marked(r: Row, on: bool) -> impl IntoView {
             <td class="num">{typical}</td>
             <td class="num">{worst}</td>
             <td class=late_s_class data-testid="late-seconds">{late_s}</td>
-            {late_1h}
-            {late_24h}
+            {late_n}
             <td><span class=r.chip.0>{r.chip.1}</span></td>
         </tr>
     }
@@ -1026,11 +1041,12 @@ pub fn MapPage() -> impl IntoView {
             }
             map::Sel::Video { id } => {
                 let c = video_of(m, &id);
+                let span = m.span.get();
                 let last = c.as_ref().map_or_else(String::new, |c| {
                     format!(
-                        "{} in the last hour · {} in 24 h",
-                        map::num(c.lost_1h),
-                        map::num(c.lost_24h)
+                        "{} in the last {}",
+                        map::num(map::video_window(c, span).0),
+                        span.words()
                     )
                 });
                 match m.video_hist.get() {
@@ -1056,15 +1072,10 @@ pub fn MapPage() -> impl IntoView {
                 let sum = m.links.with(|l| {
                     map::summary_of(l.as_ref().and_then(|r| r.as_ref().ok()), &from, &to).cloned()
                 });
+                let span = m.span.get();
                 let last = sum.as_ref().map_or_else(
-                    || "last hour: not measured".to_owned(),
-                    |s| {
-                        format!(
-                            "{} in the last hour · {} in 24 h",
-                            map::num(s.late_1h),
-                            map::num(s.late_24h)
-                        )
-                    },
+                    || "not measured".to_owned(),
+                    |s| format!("{} in the last {}", map::num(span.late(s)), span.words()),
                 );
                 match h.data.get() {
                     None => view! { <p class="status" data-testid="map-wait">"Reading the history…"</p> }.into_any(),
@@ -1174,8 +1185,8 @@ pub fn MapPage() -> impl IntoView {
                     <h3 class="sub">{format!("Other connections of {to}")}</h3>
                     <div class="table-wrap">
                     <table class="grid links" data-testid="map-others">
-                        <thead><tr><th>"Connection"</th><th>"Last hour"</th><th>"Latency"</th><th>"Typical"</th><th>"Worst peak"</th><th>"Late seconds 1 h"</th><th>"Late packets 1 h"</th><th>"Late packets 24 h"</th><th>"State"</th></tr></thead>
-                        <tbody>{others.into_iter().map(row).collect_view()}</tbody>
+                        {links_head(m.span.get())}
+                        <tbody>{others.into_iter().map(|r| row(r, m.span.get())).collect_view()}</tbody>
                     </table>
                     </div>
                 });
@@ -1312,8 +1323,8 @@ pub fn MapPage() -> impl IntoView {
                         <h3 class="sub">{title}</h3>
                         <div class="table-wrap">
                         <table class="grid links" data-testid=id>
-                            <thead><tr><th>"Connection"</th><th>"Last hour"</th><th>"Latency"</th><th>"Typical"</th><th>"Worst peak"</th><th>"Late seconds 1 h"</th><th>"Late packets 1 h"</th><th>"Late packets 24 h"</th><th>"State"</th></tr></thead>
-                            <tbody>{rows.into_iter().map(row).collect_view()}</tbody>
+                            {links_head(m.span.get())}
+                            <tbody>{rows.into_iter().map(|r| row(r, m.span.get())).collect_view()}</tbody>
                         </table>
                         </div>
                     })
@@ -1436,14 +1447,6 @@ pub fn MapPage() -> impl IntoView {
         } else {
             sub
         };
-        let day = m
-            .links
-            .with(|l| {
-                l.as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .map(map::underruns_24h)
-            })
-            .unwrap_or(0);
         let mdns = expect_context::<crate::MdnsNow>().0.with(|x| {
             x.as_ref().map(|x| {
                 let (value, sub, class) = crate::mdns::tile(x);
@@ -1460,17 +1463,11 @@ pub fn MapPage() -> impl IntoView {
         let bridges = (hl.bridges > 0).then(|| {
             pages::tile(
                 "tile-bridges",
-                "Bridge underruns · 1 h",
+                format!("Bridge underruns · {}", m.span.get().label()),
                 map::num(hl.underruns),
-                {
-                    let who = match hl.bridges {
-                        1 => "1 bridge".to_owned(),
-                        n => format!("{n} bridges"),
-                    };
-                    format!(
-                        "{who} · {} in 24 h, blocks played as silence",
-                        map::num(day)
-                    )
+                match hl.bridges {
+                    1 => "1 bridge".to_owned(),
+                    n => format!("{n} bridges"),
                 },
                 if hl.underruns > 0 { "bad" } else { "ok" },
                 "#map".to_owned(),
@@ -1509,8 +1506,8 @@ pub fn MapPage() -> impl IntoView {
         view! {
             <div class="table-wrap">
             <table class="grid links" data-testid="map-links">
-                <thead><tr><th>"Connection"</th><th>"Last hour"</th><th>"Latency"</th><th>"Typical"</th><th>"Worst peak"</th><th>"Late seconds 1 h"</th><th>"Late packets 1 h"</th><th>"Late packets 24 h"</th><th>"State"</th></tr></thead>
-                <tbody>{rows.into_iter().map(|r| { let sel = on.as_deref() == Some(r.hash.as_str()); row_marked(r, sel) }).collect_view()}</tbody>
+                {links_head(m.span.get())}
+                <tbody>{rows.into_iter().map(|r| { let sel = on.as_deref() == Some(r.hash.as_str()); row_marked(r, sel, m.span.get()) }).collect_view()}</tbody>
             </table>
             </div>
         }
