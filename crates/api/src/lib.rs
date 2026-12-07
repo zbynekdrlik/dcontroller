@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub mod chan;
 mod scene;
 pub use scene::*;
+pub mod service;
 
 /// `GET /api/devices`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

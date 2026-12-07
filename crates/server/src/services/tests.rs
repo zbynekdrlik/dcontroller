@@ -1,0 +1,343 @@
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::Mutex as StdMutex;
+
+const STATUS: &str = r#"{"app": "vdisplay", "version": "0.1.33", "run_id": "r1",
+    "health": "warn", "problems": ["NDI source not found"], "ndi_connected": false, "fps": 0}"#;
+
+/// A service under the contract, as small as it gets: a config with an
+/// ETag (its revision), a schema, picker lists, and a `PUT` that takes
+/// `If-Match` (412 when stale) and refuses `fps` over 60 with a 400 naming
+/// the field. An external network service: a test double is allowed.
+struct Fake {
+    config: Value,
+    rev: u64,
+}
+
+fn etag(rev: u64) -> String {
+    format!("\"rev{rev}\"")
+}
+
+fn reply(c: &mut std::net::TcpStream, code: u16, tag: Option<String>, body: &str) {
+    let tag = tag.map_or_else(String::new, |t| format!("ETag: {t}\r\n"));
+    let head = format!(
+        "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{tag}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = c.write_all(head.as_bytes());
+    let _ = c.write_all(body.as_bytes());
+}
+
+fn serve() -> (String, Arc<StdMutex<Fake>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let fake = Arc::new(StdMutex::new(Fake {
+        config: serde_json::json!({"ndi": {"source": "CAM 1"}, "fps": 50}),
+        rev: 1,
+    }));
+    let state = Arc::clone(&fake);
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let mut parts = line.split_whitespace();
+            let (method, path) = (
+                parts.next().unwrap_or("").to_owned(),
+                parts.next().unwrap_or("").to_owned(),
+            );
+            let (mut len, mut if_match) = (0usize, None::<String>);
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                let h = h.trim_end();
+                if h.is_empty() {
+                    break;
+                }
+                let (k, v) = h.split_once(':').unwrap();
+                match k.to_ascii_lowercase().as_str() {
+                    "content-length" => len = v.trim().parse().unwrap(),
+                    "if-match" => if_match = Some(v.trim().to_owned()),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0u8; len];
+            r.read_exact(&mut body).unwrap();
+            let mut f = state.lock().unwrap();
+            match (method.as_str(), path.as_str()) {
+                ("GET", "/api/status") => reply(&mut c, 200, None, STATUS),
+                ("GET", "/api/config") => {
+                    let b = f.config.to_string();
+                    reply(&mut c, 200, Some(etag(f.rev)), &b);
+                }
+                ("GET", "/api/schema") => reply(
+                    &mut c,
+                    200,
+                    None,
+                    r#"{"type": "object", "properties": {"fps": {"type": "integer"}}}"#,
+                ),
+                ("GET", "/api/sources") => reply(
+                    &mut c,
+                    200,
+                    None,
+                    r#"{"ndi": [{"name": "CAM 1"}], "errors": ["no ALSA"]}"#,
+                ),
+                ("PUT", "/api/config") => {
+                    let new: Value = serde_json::from_slice(&body).unwrap();
+                    if if_match.as_deref() != Some(etag(f.rev).as_str()) {
+                        reply(
+                            &mut c,
+                            412,
+                            None,
+                            r#"{"error": "config changed since it was read"}"#,
+                        );
+                    } else if new["fps"].as_u64().unwrap_or(0) > 60 {
+                        reply(&mut c, 400, None, r#"{"error": "fps must be at most 60"}"#);
+                    } else {
+                        f.config = new;
+                        f.rev += 1;
+                        let b = f.config.to_string();
+                        reply(&mut c, 200, Some(etag(f.rev)), &b);
+                    }
+                }
+                _ => reply(&mut c, 404, None, r#"{"error": "no such path"}"#),
+            }
+        }
+    });
+    (addr, fake)
+}
+
+fn log() -> (tempfile::TempDir, crate::change::Changes) {
+    let dir = tempfile::tempdir().unwrap();
+    let changes = crate::change::Changes::new(dir.path().join("changes.jsonl"));
+    (dir, changes)
+}
+
+#[test]
+fn an_address_is_host_and_port_with_port_80_when_it_names_none() {
+    assert_eq!(address(" cam2 ").unwrap(), "cam2:80");
+    assert_eq!(address("cam2:8790").unwrap(), "cam2:8790");
+    for bad in [
+        "",
+        "http://cam2",
+        "cam2/api",
+        "cam 2",
+        ":8790",
+        "cam2:0",
+        "cam2:x",
+        "a:b:1",
+    ] {
+        assert!(address(bad).is_err(), "{bad:?} taken");
+    }
+    assert_eq!(host_of("cam2:8790"), "cam2");
+    let e = |a: &str| Entry { address: a.into() };
+    assert_eq!(check(&[e("a:1"), e("b")]).unwrap(), vec!["a:1", "b:80"]);
+    assert!(check(&[e("a:80"), e("A")]).unwrap_err().contains("twice"));
+}
+
+#[test]
+fn a_status_reads_the_contracts_fields_and_keeps_the_rest() {
+    let s = parse("cam:8790", STATUS).unwrap();
+    assert_eq!(
+        (s.app.as_deref(), s.version.as_deref(), s.run_id.as_deref()),
+        (Some("vdisplay"), Some("0.1.33"), Some("r1"))
+    );
+    assert_eq!(
+        (s.health.as_deref(), s.problems.clone()),
+        (Some("warn"), vec!["NDI source not found".to_owned()])
+    );
+    assert_eq!(s.host, "cam");
+    assert_eq!(s.status["fps"], 0);
+    assert_eq!(s.state().0, "warn");
+    assert!(parse("cam:8790", "<html>").is_err());
+    assert!(parse("cam:8790", "[1]").is_err());
+    // A bare answer is an answer, with no health of its own.
+    assert_eq!(parse("cam:8790", "{}").unwrap().state().0, "unknown");
+}
+
+#[test]
+fn one_unanswered_ask_does_not_make_an_answering_service_silent() {
+    let now = Instant::now();
+    let mut slot = parse("cam:8790", STATUS).unwrap();
+    let (mut at, mut misses) = (Some(now), 0);
+    for _ in 1..MISSES {
+        take(
+            &mut slot,
+            &mut at,
+            &mut misses,
+            Err("timed out".into()),
+            now,
+        );
+        assert_eq!(slot.error, None);
+    }
+    take(
+        &mut slot,
+        &mut at,
+        &mut misses,
+        Err("timed out".into()),
+        now,
+    );
+    assert_eq!(slot.state(), ("bad", "no answer: timed out".to_owned()));
+    assert_eq!(
+        slot.app.as_deref(),
+        Some("vdisplay"),
+        "its last answer stays under the error"
+    );
+    take(
+        &mut slot,
+        &mut at,
+        &mut misses,
+        parse("cam:8790", STATUS),
+        now,
+    );
+    assert_eq!((slot.error.clone(), misses), (None, 0));
+}
+
+#[test]
+fn the_reader_asks_each_service_and_a_silent_one_says_why() {
+    let (addr, _) = serve();
+    let s = Services::new(&[addr.clone(), "127.0.0.1:1".to_owned()]);
+    let first = s.snapshot(Instant::now());
+    assert_eq!(first[0].state().0, "unknown", "not asked yet");
+    s.read_all();
+    let now = s.snapshot(Instant::now());
+    assert_eq!(
+        (now[0].id.as_str(), now[0].state().0, now[0].age_s),
+        (addr.as_str(), "warn", Some(0))
+    );
+    assert_eq!(now[1].state().0, "bad", "never answered: said at once");
+}
+
+#[test]
+fn the_form_reads_config_etag_schema_and_picker_lists() {
+    let (addr, _) = serve();
+    let s = Services::new(std::slice::from_ref(&addr));
+    let f = s.form(&addr);
+    assert!(f.ok, "{}", f.message);
+    assert_eq!(
+        (f.config["fps"].as_u64(), f.etag.as_deref()),
+        (Some(50), Some("\"rev1\""))
+    );
+    assert_eq!(f.schema["properties"]["fps"]["type"], "integer");
+    assert_eq!(f.sources["ndi"][0]["name"], "CAM 1");
+    assert_eq!(f.sources_errors, vec!["no ALSA".to_owned()]);
+    let none = s.form("other:1");
+    assert!(!none.ok && none.message.contains("not a configured service"));
+    let gone = Services::new(&["127.0.0.1:1".to_owned()]).form("127.0.0.1:1");
+    assert!(
+        !gone.ok && gone.message.contains("config not read"),
+        "{}",
+        gone.message
+    );
+}
+
+#[test]
+fn a_save_sends_if_match_reads_back_and_logs_before_asked_after() {
+    let (addr, fake) = serve();
+    let s = Services::new(std::slice::from_ref(&addr));
+    s.read_all();
+    let (_dir, changes) = log();
+    let f = s.form(&addr);
+    let mut config = f.config.clone();
+    config["fps"] = 25.into();
+    let out = s.save(
+        &addr,
+        &svc::ServiceSave {
+            config,
+            etag: f.etag.clone().unwrap(),
+        },
+        "op@site",
+        &changes,
+    );
+    assert!(out.ok, "{}", out.message);
+    assert_eq!(out.config["fps"], 25);
+    assert_eq!(out.etag.as_deref(), Some("\"rev2\""));
+    assert_eq!(out.changed.len(), 1);
+    assert_eq!(fake.lock().unwrap().config["fps"], 25);
+    let e = &changes.list().unwrap()[0];
+    assert_eq!(
+        (
+            e.kind.as_str(),
+            e.what.as_str(),
+            e.user.as_str(),
+            e.rx_device.as_str(),
+            e.rx_label.as_str()
+        ),
+        ("service", "config", "op@site", addr.as_str(), "vdisplay")
+    );
+    assert_eq!(
+        (
+            e.name_before.as_deref(),
+            e.name_asked.as_deref(),
+            e.name_after.as_deref(),
+            e.ok
+        ),
+        (Some("fps: 50"), Some("fps: 25"), Some("fps: 25"), true)
+    );
+}
+
+#[test]
+fn a_stale_or_refused_save_is_the_services_own_words_and_is_logged() {
+    let (addr, fake) = serve();
+    let s = Services::new(std::slice::from_ref(&addr));
+    let (_dir, changes) = log();
+    let f = s.form(&addr);
+    // Someone else saved meanwhile: the ETag read is stale.
+    fake.lock().unwrap().rev = 7;
+    let mut config = f.config.clone();
+    config["fps"] = 30.into();
+    let out = s.save(
+        &addr,
+        &svc::ServiceSave {
+            config: config.clone(),
+            etag: f.etag.clone().unwrap(),
+        },
+        "op",
+        &changes,
+    );
+    assert!(!out.ok);
+    assert_eq!(
+        out.message,
+        "refused by the service: HTTP 412: config changed since it was read"
+    );
+    assert_eq!(
+        out.etag.as_deref(),
+        Some("\"rev7\""),
+        "what is there now comes back"
+    );
+    assert_eq!(fake.lock().unwrap().config["fps"], 50, "nothing changed");
+    // A field refused: the 400's error names it.
+    config["fps"] = 99.into();
+    let out = s.save(
+        &addr,
+        &svc::ServiceSave {
+            config,
+            etag: "\"rev7\"".into(),
+        },
+        "op",
+        &changes,
+    );
+    assert_eq!(
+        out.message,
+        "refused by the service: HTTP 400: fps must be at most 60"
+    );
+    let log = changes.list().unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(
+        log.iter()
+            .all(|e| e.kind == "service" && !e.ok && e.name_after.is_none())
+    );
+    assert_eq!(log[0].name_asked.as_deref(), Some("fps: 99"));
+    // No ETag at all: nothing is sent.
+    let out = s.save(
+        &addr,
+        &svc::ServiceSave {
+            config: Value::Null,
+            etag: String::new(),
+        },
+        "op",
+        &changes,
+    );
+    assert!(!out.ok && out.message.contains("no ETag"));
+}

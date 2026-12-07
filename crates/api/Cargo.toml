@@ -8,6 +8,4 @@ description = "dcontroller's JSON API types, shared by the server and the web ap
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
