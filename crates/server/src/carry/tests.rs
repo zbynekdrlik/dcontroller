@@ -211,6 +211,25 @@ fn a_plan_is_refused_for_a_bad_name_a_taken_one_or_an_unread_device() {
         none(&unread, ask("mics", "wireless-mics")),
         "not read just now: foh; nothing changed, ask again"
     );
+    // Two boxes answering under the old name (#169): which receiver hears
+    // which one is not known, so none is moved.
+    let mut twins = site();
+    twins.same_names = vec![api::SameName {
+        name: "Mics".into(),
+        devices: vec![
+            api::SameNameDevice {
+                arc: Some("10.0.0.4:4440".into()),
+                ..api::SameNameDevice::default()
+            },
+            api::SameNameDevice {
+                arc: Some("10.0.0.9:4440".into()),
+                ..api::SameNameDevice::default()
+            },
+        ],
+    }];
+    let m = none(&twins, ask("mics", "wireless-mics"));
+    assert!(m.starts_with("2 devices answer as mics"), "{m}");
+    assert!(m.ends_with("nothing changed"), "{m}");
     // A case-only rename is one.
     let p = plan(
         &s,
@@ -690,11 +709,131 @@ fn a_row_changed_since_the_plan_is_not_sent_and_stops_the_run() {
         "{}",
         failed.message
     );
-    // Its new source is left alone.
+    // Its new source is left alone, and the restore checks only what it
+    // put back: band 6 and 7, and the device's own row.
     assert_eq!(
         net.sources("foh")[0],
         Some(("Click".into(), "player".into()))
     );
+    let last = r.steps.last().unwrap();
+    assert_eq!(
+        (last.what.as_str(), last.ok),
+        ("restore read back", true),
+        "{last:?}"
+    );
+    assert_eq!(r.rows.len(), 3, "{:?}", r.rows);
+    assert!(!r.rows.iter().any(|row| row.rx_device == "foh"));
+}
+
+#[test]
+fn a_rename_back_that_fails_leaves_every_input_on_the_new_name() {
+    let mut net = Net::new();
+    net.refuse_back = true;
+    let p = net.plan();
+    // Everything on the Dante side went; the stored names did not.
+    let r = run(&mut net, &p, 5, || Err("disk full".into()));
+    assert!(!r.ok && r.restored);
+    assert_eq!(net.tx, "wireless-mics");
+    assert_eq!(r.name, "wireless-mics");
+    // No receiver is sent back to a name nobody has.
+    assert!(
+        !net.calls
+            .iter()
+            .skip_while(|c| !c.starts_with("rename wireless-mics -> mics"))
+            .any(|c| c.starts_with("subscribe") && c.ends_with("@mics")),
+        "{:?}",
+        net.calls
+    );
+    for d in ["band", "foh", "mics"] {
+        assert!(
+            net.sources(d)
+                .iter()
+                .all(|s| s.as_ref().is_some_and(|(_, dev)| dev == "wireless-mics")),
+            "{d}: {:?}",
+            net.sources(d)
+        );
+    }
+    let w = whats(&r);
+    assert!(w.contains(&("restore name".to_string(), false)));
+    let last = r.steps.last().unwrap();
+    assert_eq!(
+        (last.what.as_str(), last.ok),
+        ("restore read back", true),
+        "{last:?}"
+    );
+    assert!(
+        last.message.contains("at wireless-mics"),
+        "{}",
+        last.message
+    );
+    assert!(
+        r.rows
+            .iter()
+            .all(|row| row.ok && row.asked.as_ref().unwrap().device == "wireless-mics")
+    );
+}
+
+#[test]
+fn a_rename_back_that_fails_part_way_moves_the_rest_on_to_the_new_name() {
+    let mut net = Net::new();
+    net.refuse_back = true;
+    // foh 1 is refused once on the way: band 6 and 7 are at the new name.
+    net.refuse_subscribe = vec![("foh".into(), 1)];
+    let p = net.plan();
+    let r = run(&mut net, &p, 5, || Ok(String::new()));
+    assert!(!r.ok && r.restored);
+    assert_eq!(net.tx, "wireless-mics");
+    // band stays at the new name; foh, refused again, is said so.
+    assert!(
+        net.sources("band")
+            .iter()
+            .all(|s| s.as_ref().is_some_and(|(_, dev)| dev == "wireless-mics"))
+    );
+    assert!(
+        r.steps
+            .iter()
+            .any(|s| s.what == "restore subscription" && !s.ok && s.message.contains("foh 1")),
+        "{:?}",
+        r.steps
+    );
+    assert!(!r.steps.last().unwrap().ok);
+}
+
+#[test]
+fn a_name_that_does_not_read_back_leaves_the_subscriptions_as_they_are() {
+    let mut net = Net::new();
+    net.refuse_back = true;
+    net.rename_reads = Some(None);
+    net.name_unread = true;
+    let p = net.plan();
+    let r = run(&mut net, &p, 3, || Err("disk full".into()));
+    assert!(!r.ok && r.restored);
+    // Its name is not known: nothing more is sent, the last name read stands.
+    assert_eq!(r.name, "wireless-mics");
+    assert!(
+        !net.calls
+            .iter()
+            .skip_while(|c| !c.starts_with("rename wireless-mics -> mics"))
+            .any(|c| c.starts_with("subscribe")),
+        "{:?}",
+        net.calls
+    );
+    let last = r.steps.last().unwrap();
+    assert!(!last.ok);
+    assert!(last.message.contains("name not read"), "{}", last.message);
+}
+
+#[test]
+fn a_rename_never_sent_reports_the_old_name() {
+    let mut net = Net::new();
+    net.refuse_rename = true;
+    net.rename_reads = Some(None);
+    net.name_unread = true;
+    let p = net.plan();
+    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    assert!(!r.ok);
+    assert_eq!(r.name, "mics");
+    assert!(!net.calls.iter().any(|c| c.starts_with("subscribe")));
 }
 
 #[test]
