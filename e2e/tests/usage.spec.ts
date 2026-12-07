@@ -92,6 +92,12 @@ test("each control used shows in /api/usage per control and value", async ({ pag
   const six = all.find((c) => c.control === "map-range" && c.value === "6 h")!;
   expect(six.days).toBe(1);
   expect(Math.abs(six.last - Date.now() / 1000)).toBeLessThan(120);
+  // Kept a year (#200): asked for a year, the answer is a year's and holds
+  // the same use; past a year it is clamped.
+  const year = await (await page.request.get("/api/usage?days=365")).json();
+  expect(year.days).toBe(365);
+  expect(year.controls.some((c: any) => c.control === "map-range" && c.value === "6 h")).toBe(true);
+  expect((await (await page.request.get("/api/usage?days=9999")).json()).days).toBe(365);
 
   // A zoom on a chart counts as the chart's use: the connection's chart,
   // once the recorder has its first samples.

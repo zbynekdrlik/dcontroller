@@ -95,8 +95,10 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(top.getByTestId("tile-clock")).toContainText(`dsync not locked: ${DSYNC.down}`, { timeout: 30_000 });
   await expect(top.getByTestId("tile-clock")).toHaveClass(/\bbad\b/);
   await expect(top.getByTestId("tile-network")).toContainText("links");
-  // As in the mockup (#142): the bridge's day, and the mDNS meter's word.
-  await expect(top.getByTestId("tile-bridges")).toContainText(/\d+ in 24 h/);
+  // The bridge's tile speaks of the Map's time choice (#200: no day figure
+  // any more, 1 h chosen above), and the mDNS meter's word.
+  await expect(top.getByTestId("tile-bridges")).toContainText("Bridge underruns · 1 h");
+  await expect(top.getByTestId("tile-bridges")).not.toContainText("24 h");
   const md = top.getByTestId("tile-mdns");
   await expect(md.locator(".tile-value")).toHaveText(/^(counting|quiet)$/, { timeout: 30_000 });
   await expect(md).toContainText("mDNS");
