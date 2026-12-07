@@ -274,8 +274,12 @@ struct Net {
     pending: BTreeMap<(String, u16), usize>,
     settle: usize,
     refuse_rename: bool,
+    /// Refuses only the rename back to the first name.
+    refuse_back: bool,
     /// The name a rename reads back instead of the real one.
     rename_reads: Option<Option<String>>,
+    /// Its name does not read on its own either.
+    name_unread: bool,
     refuse_subscribe: Vec<(String, u16)>,
     never_connects: Vec<(String, u16)>,
     calls: Vec<String>,
@@ -302,7 +306,9 @@ impl Net {
             pending: BTreeMap::new(),
             settle: 2,
             refuse_rename: false,
+            refuse_back: false,
             rename_reads: None,
+            name_unread: false,
             refuse_subscribe: Vec::new(),
             never_connects: Vec::new(),
             calls: Vec::new(),
@@ -395,7 +401,7 @@ impl Dante for Net {
 
     fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
         self.calls.push(format!("rename {from} -> {to}"));
-        let ok = !self.refuse_rename;
+        let ok = !self.refuse_rename && !(self.refuse_back && to == "mics");
         if ok {
             let old = std::mem::replace(&mut self.tx, to.to_owned());
             // Its own subscriptions move with it, as Dante devices do.
@@ -425,6 +431,11 @@ impl Dante for Net {
             },
             back,
         )
+    }
+
+    fn name(&mut self, device: &str) -> Option<String> {
+        self.calls.push(format!("name {device}"));
+        (!self.name_unread).then(|| self.tx.clone())
     }
 
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {

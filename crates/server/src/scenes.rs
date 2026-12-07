@@ -337,12 +337,34 @@ pub fn before_name(scene: &str, at: &str, taken: &[String]) -> String {
 
 /// One row's result: what was done (`changed`, `kept`, `failed`) and the
 /// receiver read back (`read`: its RX channels, or why it did not read).
+/// A row with a source is done when it is connected.
 pub fn outcome(
     row: &api::SceneRow,
     action: &str,
     message: &str,
     read: Option<&Result<Vec<api::RxChannel>, String>>,
 ) -> api::ApplyRow {
+    read_row(row, action, message, read, row.source.is_some())
+}
+
+/// A row as read back against the source it should have (`row.source`):
+/// done when it has that source and, when `connected` is asked, is
+/// connected. A scene asks it of every row with a source; a carried rename
+/// (#164) of the rows that were connected before it.
+pub fn read_row(
+    row: &api::SceneRow,
+    action: &str,
+    message: &str,
+    read: Option<&Result<Vec<api::RxChannel>, String>>,
+    connected: bool,
+) -> api::ApplyRow {
+    let with = |more: String| {
+        if message.is_empty() {
+            more
+        } else {
+            format!("{message}; {more}")
+        }
+    };
     let mut out = api::ApplyRow {
         rx_device: row.rx_device.clone(),
         rx_channel: row.rx_channel,
@@ -355,23 +377,23 @@ pub fn outcome(
     let back = match read {
         Some(Ok(rx)) => rx.iter().find(|c| c.channel == row.rx_channel),
         Some(Err(e)) => {
-            out.message = format!("{message}; not read back: {e}");
+            out.message = with(format!("not read back: {e}"));
             return out;
         }
         None => {
-            out.message = format!("{message}; not read back");
+            out.message = with("not read back".into());
             return out;
         }
     };
     let Some(back) = back else {
-        out.message = format!("{message}; the channel is not there when read back");
+        out.message = with("the channel is not there when read back".into());
         return out;
     };
     out.after = back.source.clone();
     out.state = back.state.clone();
     out.status = back.status.clone();
     out.ok = change::same(&out.after, &out.asked)
-        && (out.asked.is_none() || out.state.as_deref() == Some("connected"));
+        && (!connected || out.state.as_deref() == Some("connected"));
     out
 }
 

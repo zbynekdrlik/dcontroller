@@ -16,6 +16,9 @@ pub trait Dante {
     /// Renames the device now named `from` to `to`: the result, and the
     /// name read back after it (`None`: not read).
     fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>);
+    /// The name the renamed device (`device`: either of its names) has
+    /// now, read on its own (`None`: not read).
+    fn name(&mut self, device: &str) -> Option<String>;
     /// One subscription change.
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult;
     /// The pause between two read-backs.
@@ -43,36 +46,21 @@ fn source(channel: &str, device: &str) -> Option<api::Source> {
     })
 }
 
-/// The row as it reads now against the source it should have.
+/// The row as it reads now against the source it should have: done when
+/// it has `device`'s channel and, when it was connected before, is again.
 fn row_now(
     row: &api::Carried,
     device: &str,
     read: Option<&Result<Vec<api::RxChannel>, String>>,
 ) -> api::ApplyRow {
-    let asked = source(&row.channel, device);
-    let mut out = api::ApplyRow {
+    let asked = api::SceneRow {
         rx_device: row.rx_device.clone(),
         rx_channel: row.rx_channel,
         rx_label: row.rx_label.clone(),
-        asked: asked.clone(),
-        ..api::ApplyRow::default()
+        source: source(&row.channel, device),
     };
-    match read {
-        Some(Ok(rx)) => match rx.iter().find(|c| c.channel == row.rx_channel) {
-            Some(c) => {
-                out.after = c.source.clone();
-                out.state = c.state.clone();
-                out.status = c.status.clone();
-                let connected = c.state.as_deref() == Some("connected");
-                let was = row.state.as_deref() == Some("connected");
-                out.ok = crate::change::same(&c.source, &asked) && (!was || connected);
-            }
-            None => out.message = "the channel is not there when read back".into(),
-        },
-        Some(Err(e)) => out.message = format!("not read back: {e}"),
-        None => out.message = "not read back".into(),
-    }
-    out
+    let was = row.state.as_deref() == Some("connected");
+    crate::scenes::read_row(&asked, "changed", "", read, was)
 }
 
 /// Reads the rows' receivers until every row has `device`'s channel (and a

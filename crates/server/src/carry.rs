@@ -18,15 +18,10 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU16};
-use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use dcontroller_api as api;
-use dstack::arc::client::{REPLY_TIMEOUT, Udp};
-use dstack::arc::control;
-use dstack::ctl::Requests;
 use dstack::device::valid_device_name;
 use dstack::discover::Device;
 use tracing::{info, warn};
@@ -41,11 +36,11 @@ pub mod store;
 mod tests;
 
 /// How many times a run reads the receivers back after re-subscribing
-/// them, and how long it waits between reads: Dante hardware resolves a
+/// them, [`crate::scenes::SETTLE_EVERY`] apart: Dante hardware resolves a
 /// renamed source in seconds, dstack's own device took up to ~8 s for a
-/// new flow (E2E, #168). Reads stop as soon as every row is there.
+/// new flow (E2E, #168); a rename moves several at once, so it reads a few
+/// more times than a scene switch. Reads stop as soon as every row is there.
 pub const SETTLE_READS: usize = 20;
-pub const SETTLE_EVERY: Duration = Duration::from_secs(1);
 
 /// The plan of renaming `req.device` to `req.name`, from `devices` (every
 /// listed receiver read just now, and the remembered ones in `absent`),
@@ -236,13 +231,14 @@ impl run::Dante for Live<'_> {
         let (ip, d) = self
             .target(device)
             .ok_or_else(|| format!("{device} was not listed when the run began"))?;
-        let seq = AtomicU16::new(1);
-        let requests = Requests::default();
-        let stop = AtomicBool::new(false);
-        let mut udp = Udp::open(ip, d.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
-            .map_err(|e| format!("socket: {e}"))?;
-        let rx = control::rx_channels(&mut udp).map_err(|e| format!("read: {e}"))?;
-        Ok(dante::rx_view(&rx))
+        dante::read_rx_at(ip, &d)
+    }
+
+    fn name(&mut self, device: &str) -> Option<String> {
+        let (ip, d) = self.target(device)?;
+        dante::read_name_at(ip, &d)
+            .inspect_err(|e| warn!(%device, error = %e, "carry: name not read"))
+            .ok()
     }
 
     fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
@@ -261,7 +257,7 @@ impl run::Dante for Live<'_> {
     }
 
     fn wait(&mut self) {
-        std::thread::sleep(SETTLE_EVERY);
+        std::thread::sleep(crate::scenes::SETTLE_EVERY);
     }
 }
 
