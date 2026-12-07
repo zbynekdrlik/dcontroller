@@ -194,47 +194,95 @@ fn carry_row(
     }
 }
 
-/// Puts back what changed: the old name (the device may have the new
-/// one), then the old subscription of every row sent, and reads them back.
-/// Gives the name read back and the rows.
+/// Puts back what changed. The old name first: when the device reads back
+/// with it, every row sent goes back to the old name. When it keeps the
+/// new name (the rename back failed), the receivers follow the new name
+/// instead: each one still at the old name is moved on, so no input names
+/// a device that is not there. When its name is not known (not read back,
+/// not read on its own) nothing more is sent. Only the rows it sent and
+/// the device's own ones are read back. Gives the device's name (the last
+/// one read when it does not read now) and the rows.
 fn restore(
     d: &mut impl Dante,
     plan: &api::RenamePlan,
-    sent: &[api::Carried],
+    sent: &mut Vec<api::Carried>,
+    last: &str,
     reads: usize,
     steps: &mut Vec<api::RenameStep>,
 ) -> (String, Vec<api::ApplyRow>) {
     let (r, back) = d.rename(&plan.name, &plan.device);
     steps.push(step("restore name", r.ok, r.message));
-    let name = back.unwrap_or_else(|| plan.name.clone());
-    for row in sent {
-        let r = d.subscribe(&api::SubscriptionChange {
-            rx_device: row.rx_device.clone(),
-            rx_channel: row.rx_channel,
-            source: source(&row.channel, &plan.device),
-        });
+    let read = back.or_else(|| d.name(&plan.name));
+    let Some(name) = read else {
         steps.push(step(
-            "restore subscription",
-            r.ok,
+            "restore read back",
+            false,
             format!(
-                "{} {} · {}: {}",
-                row.rx_device, row.rx_channel, row.rx_label, r.message
+                "name not read: the subscriptions are left as they are, the device was {last} when last read"
             ),
         ));
-    }
-    let rows = settle(d, &plan.subscriptions, &plan.device, reads);
+        return (last.to_owned(), Vec::new());
+    };
+    let to = if name.eq_ignore_ascii_case(&plan.device) {
+        for row in sent.iter() {
+            let r = d.subscribe(&api::SubscriptionChange {
+                rx_device: row.rx_device.clone(),
+                rx_channel: row.rx_channel,
+                source: source(&row.channel, &plan.device),
+            });
+            steps.push(step(
+                "restore subscription",
+                r.ok,
+                format!(
+                    "{} {} · {}: {}",
+                    row.rx_device, row.rx_channel, row.rx_label, r.message
+                ),
+            ));
+        }
+        &plan.device
+    } else if name.eq_ignore_ascii_case(&plan.name) {
+        warn!(device = %plan.device, name = %plan.name, "carry: the old name did not come back, the receivers follow the new one");
+        for row in &plan.subscriptions {
+            let at = format!("{} {} · {}", row.rx_device, row.rx_channel, row.rx_label);
+            match carry_row(d, plan, row, &at, sent) {
+                Ok(()) => {}
+                Err(m) => steps.push(step("restore subscription", false, m)),
+            }
+        }
+        &plan.name
+    } else {
+        steps.push(step(
+            "restore read back",
+            false,
+            format!("the device reads back as {name}: the subscriptions are left as they are"),
+        ));
+        return (name, Vec::new());
+    };
+    let touched: Vec<api::Carried> = plan
+        .subscriptions
+        .iter()
+        .filter(|r| {
+            r.rx_device.eq_ignore_ascii_case(&plan.device)
+                || sent.iter().any(|s| {
+                    s.rx_device.eq_ignore_ascii_case(&r.rx_device) && s.rx_channel == r.rx_channel
+                })
+        })
+        .cloned()
+        .collect();
+    let rows = settle(d, &touched, to, reads);
     let ok = rows.iter().all(|r| r.ok);
+    let how = if to == &plan.device {
+        "as before"
+    } else {
+        "the name was not put back"
+    };
     steps.push(step(
         "restore read back",
         ok,
         if ok {
-            format!(
-                "{} subscription(s) at {} as before",
-                rows.len(),
-                plan.device
-            )
+            format!("{} subscription(s) at {to}, {how}", rows.len())
         } else {
-            format!("not as before: {}", not_ok(&rows))
+            format!("not at {to} ({how}): {}", not_ok(&rows))
         },
     ));
     (name, rows)
@@ -253,7 +301,18 @@ pub fn run(
     let mut sent = Vec::new();
     let (r, back) = d.rename(&plan.device, &plan.name);
     steps.push(step("rename", r.ok, r.message.clone()));
-    if !r.ok && back.as_deref() == Some(plan.device.as_str()) {
+    // The name last read: the new one once the rename is done; the old one
+    // while nothing says it changed.
+    let last = match (&back, r.ok) {
+        (Some(n), _) => n.clone(),
+        (None, true) => plan.name.clone(),
+        (None, false) => plan.device.clone(),
+    };
+    if !r.ok
+        && back
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case(&plan.device))
+    {
         // Refused, and the name read back is the old one: nothing changed.
         return api::RenameResult {
             name: plan.device.clone(),
@@ -309,7 +368,7 @@ pub fn run(
         },
         Err(why) => {
             warn!(device = %plan.device, name = %plan.name, %why, sent = sent.len(), "carry: failed, restoring");
-            let (name, rows) = restore(d, plan, &sent, reads, &mut steps);
+            let (name, rows) = restore(d, plan, &mut sent, &last, reads, &mut steps);
             api::RenameResult {
                 name,
                 ok: false,

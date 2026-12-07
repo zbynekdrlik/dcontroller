@@ -64,6 +64,18 @@ pub fn plan(
             "{old} is not listed (discovery off or device gone)"
         ));
     };
+    if let Some(twins) = devices
+        .same_names
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(old))
+    {
+        return Err(format!(
+            "{} devices answer as {} ({}): which receiver hears which one is not known; nothing changed",
+            twins.devices.len(),
+            dev.name,
+            twins.addresses()
+        ));
+    }
     if !valid_device_name(new) {
         return Err(format!(
             "not a Dante device name: {new:?} (1 to 31 of A-Z a-z 0-9 and -, no - at either end)"
