@@ -1981,10 +1981,6 @@ fn ChangeLog() -> impl IntoView {
                 view! { <p class="status error">{format!("Changes not readable: {e}")}</p> }
                     .into_any()
             }
-            Some(Ok(v)) if v.is_empty() => {
-                view! { <p class="status" data-testid="changes-empty">"No changes yet."</p> }
-                    .into_any()
-            }
             Some(Ok(v)) => {
                 // The log names a source by its label: its number is today's
                 // (#176), from the device list.

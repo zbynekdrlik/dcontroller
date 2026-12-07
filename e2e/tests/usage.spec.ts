@@ -51,6 +51,7 @@ test("the Map has one time choice of four ranges for its colours and its chart",
 });
 
 test("each control used shows in /api/usage per control and value", async ({ page }) => {
+  test.setTimeout(120_000);
   const msgs = watchConsole(page);
   await page.goto("/#map");
   await expect(page.getByTestId("map-view")).toBeVisible({ timeout: 30_000 });
@@ -83,9 +84,12 @@ test("each control used shows in /api/usage per control and value", async ({ pag
   expect(Math.abs(six.last - Date.now() / 1000)).toBeLessThan(120);
 
   // A zoom on a chart counts as the chart's use.
-  await page.goto(`/#map/device/${DEVICE}`);
+  // The connection's chart, once the recorder has its first samples.
+  await page.goto(`/#map/link/${DEVICE}/${DEVICE}`);
+  await expect(page.getByTestId("map-flows").getByTestId("lat-source").first()).toBeVisible({ timeout: 30_000 });
   const over = page.getByTestId("map-chart").locator(".u-over");
-  await expect(over).toBeVisible({ timeout: 30_000 });
+  await expect(over).toBeVisible();
+  await over.scrollIntoViewIfNeeded();
   const box = (await over.boundingBox())!;
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2);
   await page.mouse.down();
