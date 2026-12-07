@@ -23,6 +23,7 @@ fn off() -> dcontroller::Shared {
         mdns: std::sync::Arc::default(),
         scenes: std::sync::Arc::default(),
         elsewhere: std::sync::Arc::default(),
+        services: std::sync::Arc::default(),
     }
 }
 
@@ -285,4 +286,51 @@ async fn scenes_list_empty_and_refuse_unknown_or_unlisted() {
     .await;
     // A request that is not valid is a bad request, not a conflict.
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn services_answer_an_empty_list_and_refuse_an_unknown_one_in_words() {
+    // #197: no `[[services]]` configured (the boxes today): `[]`.
+    let d = web();
+    let (s, body, _) = get(d.path(), "/api/services").await;
+    assert_eq!((s, body.as_str()), (StatusCode::OK, "[]"));
+    // An unknown service is a 200 with `ok: false` (the browser would log
+    // a 4xx as a console error).
+    let (s, body, _) = get(d.path(), "/api/services/cam%3A8790/config").await;
+    assert_eq!(s, StatusCode::OK);
+    let f: dcontroller_api::service::ServiceForm = serde_json::from_str(&body).unwrap();
+    assert!(
+        !f.ok && f.message == "cam:8790 is not a configured service",
+        "{}",
+        f.message
+    );
+}
+
+#[test]
+fn config_takes_services_as_host_and_port_and_refuses_a_bad_one() {
+    let base = "web_dir = \"/w\"\n";
+    let c = Config::parse(&format!(
+        "{base}[[services]]\naddress = \"cam2:8790\"\n[[services]]\naddress = \"cam3\"\n"
+    ))
+    .unwrap();
+    assert_eq!(c.services.len(), 2);
+    assert_eq!(
+        dcontroller::services::check(&c.services).unwrap(),
+        vec!["cam2:8790", "cam3:80"]
+    );
+    for bad in [
+        "address = \"http://cam2\"",
+        "address = \"cam2:8790\"\nport = 1",
+    ] {
+        assert!(
+            Config::parse(&format!("{base}[[services]]\n{bad}\n")).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(
+        Config::parse(&format!(
+            "{base}[[services]]\naddress = \"a:1\"\n[[services]]\naddress = \"A:1\"\n"
+        ))
+        .is_err()
+    );
 }

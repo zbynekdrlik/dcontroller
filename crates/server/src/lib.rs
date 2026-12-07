@@ -16,6 +16,7 @@ pub mod meters;
 pub mod othernet;
 pub mod samename;
 pub mod scenes;
+pub mod services;
 pub mod video;
 pub mod who;
 
@@ -86,6 +87,10 @@ pub struct Config {
     /// `{sender}` replaced (default: systemctl on the template unit).
     #[serde(default = "far::default_control")]
     pub far_control: Vec<String>,
+    /// The rig services under the common contract (#197), `[[services]]
+    /// address = "host[:port]"`. Site facts: in the box's config.
+    #[serde(default)]
+    pub services: Vec<services::Entry>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -105,6 +110,7 @@ impl Config {
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let cfg: Self = toml::from_str(text)?;
         far::check(&cfg.far_bridges, &cfg.far_control).map_err(anyhow::Error::msg)?;
+        services::check(&cfg.services).map_err(anyhow::Error::msg)?;
         if !cfg.bind.ip().is_loopback() && !cfg.allow_remote {
             anyhow::bail!(
                 "bind {} is not loopback; the server has no login of its own and must sit behind \
@@ -169,6 +175,48 @@ pub struct Shared {
     /// The far senders' bridges (#190): their config, status files and
     /// samples.
     pub far: std::sync::Arc<FarSetup>,
+    /// The rig services under the common contract (#197).
+    pub services: std::sync::Arc<services::Services>,
+}
+
+/// `GET /api/services`: every configured rig service as last read (#197).
+async fn services_now(
+    State(s): State<Shared>,
+) -> axum::Json<Vec<dcontroller_api::service::Service>> {
+    axum::Json(s.services.snapshot(std::time::Instant::now()))
+}
+
+/// `GET /api/services/{id}/config`: the config with its ETag, the schema
+/// and the picker lists, read from the service now (#197).
+async fn service_form(
+    State(s): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<axum::Json<dcontroller_api::service::ServiceForm>, StatusCode> {
+    tokio::task::spawn_blocking(move || s.services.form(&id))
+        .await
+        .map(axum::Json)
+        .map_err(|e| {
+            tracing::error!(error = %e, "service form: task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
+/// `PUT /api/services/{id}/config`: a confirmed save, sent with
+/// `If-Match`, read back and logged (#197). A refusal is `ok: false`.
+async fn service_save(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::Json(req): axum::Json<dcontroller_api::service::ServiceSave>,
+) -> Result<axum::Json<dcontroller_api::service::ServiceSaved>, StatusCode> {
+    let who = user(&headers);
+    tokio::task::spawn_blocking(move || s.services.save(&id, &req, &who, &s.changes))
+        .await
+        .map(axum::Json)
+        .map_err(|e| {
+            tracing::error!(error = %e, "service save: task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
 }
 
 /// The far bridges' part of the config and their samples (#190).
@@ -1028,6 +1076,11 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/levels", get(levels_report))
         .route("/api/mdns", get(mdns_report))
         .route("/api/far", get(far_report).post(far_action))
+        .route("/api/services", get(services_now))
+        .route(
+            "/api/services/{id}/config",
+            get(service_form).put(service_save),
+        )
         .route("/api/scenes", get(scene_list))
         .route("/api/scenes/last", get(scene_last))
         .route("/api/scenes/draft", axum::routing::post(scene_draft))

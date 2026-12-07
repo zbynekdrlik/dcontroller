@@ -34,7 +34,10 @@ mod pages;
 mod parts;
 mod samename;
 mod scenes;
+mod services;
 mod settings;
+mod svcform;
+mod svcpanel;
 mod textbudget;
 use matrix::{Grid, affected, cell, elsewhere, problems, tally};
 
@@ -126,8 +129,11 @@ fn App() -> impl IntoView {
         places: RwSignal::new(None),
         place_draft: RwSignal::new(None),
         place_note: RwSignal::new(String::new()),
+        services: RwSignal::new(None),
     };
     provide_context(mp);
+    // A rig service's settings form (#197), kept across the detail's redraws.
+    provide_context(svcpanel::SvcCtl::new());
     // The routing matrix takes each connection's state from the same read.
     provide_context(LinkStates(Memo::new(move |_| {
         mp.links
@@ -1101,6 +1107,7 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("scene", w) => format!("scene {w}: {}", e.rx_label),
         ("place", "order") => format!("order of the places on the Map: {}", e.rx_label),
         ("place", _) => format!("place on the Map @ {}", e.rx_device),
+        ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
         ("status", "mdns") => format!("mDNS sender {} ({})", e.rx_label, e.rx_device),
         ("status", "mdns-browser") => {
             format!("96 s browser {} ({})", e.rx_label, e.rx_device)
@@ -1830,7 +1837,7 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     let when = pages::time_text(e.at as i64);
     let names = matches!(
         e.kind.as_str(),
-        "rename" | "setting" | "multicast" | "status" | "place" | "scene"
+        "rename" | "setting" | "multicast" | "status" | "place" | "scene" | "service"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {

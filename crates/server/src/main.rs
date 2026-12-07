@@ -149,7 +149,14 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&far.watch),
         Arc::clone(&stop),
     );
+    // The rig services under the common contract (#197); the config was
+    // checked when it was read.
+    let services = Arc::new(dcontroller::services::Services::new(
+        &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
+    ));
+    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
     let shared = dcontroller::Shared {
+        services,
         far,
         elsewhere,
         clocks,

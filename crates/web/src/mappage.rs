@@ -35,6 +35,8 @@ pub struct MapCtl {
     /// kept here, since the detail is drawn again on every change.
     pub place_draft: RwSignal<Option<(String, String)>>,
     pub place_note: RwSignal<String>,
+    /// The rig services (#197), as `/api/services` last gave them.
+    pub services: RwSignal<Option<Result<Vec<dcontroller_api::service::Service>, String>>>,
 }
 
 async fn send_place(req: &dcontroller_api::Place) -> Result<dcontroller_api::Places, String> {
@@ -352,20 +354,40 @@ impl MapView {
 pub fn load_links(m: MapCtl) {
     spawn_local(async move {
         let r = pages::get_json::<Links>("/api/links").await;
-        // The schema is redrawn only when something changed.
+        let p = pages::get_json::<dcontroller_api::Places>("/api/places").await;
+        let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
+        let s = read_services().await;
+        // All four set in one go, each only when it changed: the schema is
+        // drawn again once, not once per answer (its boxes are replaced on
+        // every draw).
         if m.links.with_untracked(|old| old.as_ref() != Some(&r)) {
             m.links.set(Some(r));
         }
-        if let Ok(p) = pages::get_json::<dcontroller_api::Places>("/api/places").await
+        if let Ok(p) = p
             && m.places.with_untracked(|old| old.as_ref() != Some(&p))
         {
             m.places.set(Some(p));
         }
-        let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
         if m.video.with_untracked(|old| old.as_ref() != Some(&v)) {
             m.video.set(Some(v));
         }
+        if m.services.with_untracked(|old| old.as_ref() != Some(&s)) {
+            m.services.set(Some(s));
+        }
     });
+}
+
+/// The rig services' state (#197), without the answers' ages: they move
+/// on every read, the state does not.
+async fn read_services() -> Result<Vec<dcontroller_api::service::Service>, String> {
+    pages::get_json::<Vec<dcontroller_api::service::Service>>("/api/services")
+        .await
+        .map(|mut all| {
+            for x in &mut all {
+                x.age_s = None;
+            }
+            all
+        })
 }
 
 /// Reads the shown video connection's history over `from`..`to`.
@@ -560,6 +582,12 @@ pub fn MapPage() -> impl IntoView {
                     map::with_video(&mut g, v, m.span.get());
                 }
             });
+            // The rig services (#197), under their hosts' boxes.
+            m.services.with(|s| {
+                if let Some(Ok(s)) = s {
+                    crate::services::with_services(&mut g, s, &d);
+                }
+            });
             // The places the owner gave the devices (#122).
             m.places.with(|p| {
                 if let Some(p) = p {
@@ -645,6 +673,18 @@ pub fn MapPage() -> impl IntoView {
             if let Some(hash) = edge.get_attribute("data-edge") {
                 let _ = window().location().set_hash(&hash);
             }
+        } else if let Ok(Some(node)) = target.closest("g.node.service")
+            && let Some(id) = node.get_attribute("data-service")
+        {
+            // A rig service (#197): its panel; a second click lets go.
+            let again =
+                matches!(m.chosen.get_untracked(), Some(map::Sel::Service { id: x }) if x == id);
+            let hash = if again {
+                "#map".to_owned()
+            } else {
+                map::Sel::Service { id }.hash()
+            };
+            let _ = window().location().set_hash(&hash);
         } else if let Ok(Some(node)) = target.closest("g.node:not(.asio)")
             && let Some(name) = node.get_attribute("data-node")
         {
@@ -657,7 +697,10 @@ pub fn MapPage() -> impl IntoView {
                 map::Sel::Device { name }.hash()
             };
             let _ = window().location().set_hash(&hash);
-        } else if matches!(m.chosen.get_untracked(), Some(map::Sel::Device { .. })) {
+        } else if matches!(
+            m.chosen.get_untracked(),
+            Some(map::Sel::Device { .. } | map::Sel::Service { .. })
+        ) {
             // A click beside the boxes and lines does the same.
             let _ = window().location().set_hash("#map");
         }
@@ -774,7 +817,7 @@ pub fn MapPage() -> impl IntoView {
         Some(map::Sel::Video { .. }) => m
             .video_hist
             .with(|v| matches!(v, Some(Ok(v)) if !v.points.is_empty())),
-        None => false,
+        Some(map::Sel::Service { .. }) | None => false,
     });
     Effect::new(move |_| {
         let sel = shown.get();
@@ -822,6 +865,16 @@ pub fn MapPage() -> impl IntoView {
             map::Sel::Device { name } => name,
             map::Sel::Video { id } => {
                 video_of(m, &id).map_or(id, |c| format!("{} → {}", map::video_from(&c), c.sink))
+            }
+            map::Sel::Service { id } => {
+                let name = m.services.with(|s| match s {
+                    Some(Ok(all)) => all.iter().find(|x| x.id == id).map(|x| x.name()),
+                    _ => None,
+                });
+                match name {
+                    Some(n) if n != id => format!("{n} · {id}"),
+                    _ => id,
+                }
             }
             map::Sel::Bridge { device, to_dante } => {
                 let name = all.with(|g| {
@@ -904,6 +957,7 @@ pub fn MapPage() -> impl IntoView {
                     )
                 },
             ),
+            map::Sel::Service { .. } => String::new(),
             map::Sel::Device { name } => all.with(|g| {
                 map::node_of(g, &name).map_or_else(String::new, |n| {
                     let node = &g.nodes[n];
@@ -931,7 +985,7 @@ pub fn MapPage() -> impl IntoView {
             return ().into_any();
         };
         match sel {
-            map::Sel::Device { .. } => ().into_any(),
+            map::Sel::Device { .. } | map::Sel::Service { .. } => ().into_any(),
             map::Sel::Video { id } => {
                 let c = video_of(m, &id);
                 let last = c.as_ref().map_or_else(String::new, |c| {
@@ -1122,6 +1176,7 @@ pub fn MapPage() -> impl IntoView {
                     {fields}
                 }.into_any()
             }
+            map::Sel::Service { id } => view! { <crate::svcpanel::ServicePanel id=id/> }.into_any(),
             map::Sel::Bridge { device, .. } => {
                 // Its two ways now (#117), as the Devices page showed them.
                 let lines = h
@@ -1588,7 +1643,7 @@ pub fn MapPage() -> impl IntoView {
                 {state}
                 {chosen_by}
                 <span class="grow"></span>
-                <span class="panel-head" style=move || if has_chart.get() || !matches!(shown.get(), Some(map::Sel::Device { .. })) { "margin:0" } else { "display:none" }>
+                <span class="panel-head" style=move || if has_chart.get() || !matches!(shown.get(), Some(map::Sel::Device { .. } | map::Sel::Service { .. })) { "margin:0" } else { "display:none" }>
                     <RangeHead prefix="map"/>
                 </span>
             </header>

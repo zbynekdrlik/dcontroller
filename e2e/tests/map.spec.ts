@@ -836,7 +836,17 @@ test("a device that moved to another network the server hears is seen there, not
     const box = page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${MOVED}"]`);
     await expect(box).toContainText("on another network", { timeout: 30_000 });
     await expect(box).toContainText("heard at 10.198.0.5");
-    await box.locator("rect").first().click({ force: true });
+    // The SVG is replaced whenever its data changes (a click can land on a
+    // box being replaced): click again until its detail is open.
+    await expect
+      .poll(
+        async () => {
+          await box.locator("rect").first().click({ force: true, timeout: 5_000 }).catch(() => undefined);
+          return page.url().endsWith(`#map/device/${MOVED}`);
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
     await expect(page.getByTestId("map-dev-elsewhere")).toContainText("Seen on another network · 10.198.0.5 on e2e1");
     expect(msgs).toEqual([]);
   } finally {

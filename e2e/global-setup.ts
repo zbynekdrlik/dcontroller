@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, VIDEO, run, root, routed } from "./env";
+import { DSYNC, SERVICE, VIDEO, run, root, routed } from "./env";
 
 // The stand-in dsync service node: its status, as dsync's contract names
 // the fields (the ones it says are no health, `offset_ns` and `settled`,
@@ -113,6 +113,78 @@ function startVideo(): Promise<Server[]> {
   return Promise.all([list, nodes]);
 }
 
+// The rig service's test double (#197): the common contract as small as
+// it gets. Its health is its own: "warn" while its NDI source is "CAM 1"
+// (not found), "ok" on "CAM 2". A save takes If-Match (412 when stale) and
+// refuses the mode 1280x720@50 with a 400 naming the field (a rule its
+// schema does not state, so only the service can refuse it).
+function startService(at: string): Promise<Server> {
+  const first = () => ({ ndi: { source: "CAM 1" }, output: { mode: "1920x1080@50" }, volume_db: -6, mute: false });
+  let config: any = first();
+  let rev = 1;
+  const etag = () => `"rev${rev}"`;
+  const schema = {
+    title: "Config",
+    type: "object",
+    properties: {
+      ndi: { title: "NDI", type: "object", properties: { source: { title: "Source", type: ["string", "null"], "x-options": "ndi", description: "The NDI source shown" } } },
+      output: { title: "Output", type: "object", properties: { mode: { title: "Mode", type: "string", "x-options": "modes" } } },
+      volume_db: { title: "Volume", type: "number", minimum: -60, maximum: 12, unit: "dB" },
+      mute: { title: "Mute", type: "boolean" },
+    },
+  };
+  const status = () => {
+    const found = config.ndi.source === "CAM 2";
+    return {
+      app: "e2e-display",
+      version: "1.2.3",
+      run_id: "e2e-run",
+      health: found ? "ok" : "warn",
+      problems: found ? [] : [`NDI source not found: ${config.ndi.source}`],
+      ndi_connected: found,
+      fps: found ? 50 : 0,
+    };
+  };
+  const [host, port] = at.split(":");
+  return new Promise((ok, fail) => {
+    const server = createServer((req, res) => {
+      const send = (code: number, body: object, tag = false) => {
+        res.writeHead(code, { "content-type": "application/json", ...(tag ? { etag: etag() } : {}) });
+        res.end(JSON.stringify(body));
+      };
+      let raw = "";
+      req.on("data", (c: Buffer) => (raw += c.toString()));
+      req.on("end", () => {
+        const at = `${req.method} ${req.url}`;
+        if (at === "GET /api/status") send(200, status());
+        else if (at === "GET /api/config") send(200, config, true);
+        else if (at === "GET /api/schema") send(200, schema);
+        else if (at === "GET /api/sources")
+          send(200, { ndi: [{ name: "CAM 1", address: "a" }, { name: "CAM 2", address: "b" }], modes: ["1920x1080@50", "1280x720@50"], errors: [] });
+        else if (at === "PUT /api/config") {
+          const asked = JSON.parse(raw);
+          if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
+          else if (asked.output.mode === "1280x720@50") send(400, { error: "output.mode 1280x720@50 is not offered by this display" });
+          else {
+            config = asked;
+            rev += 1;
+            send(200, config, true);
+          }
+        } else if (at === "POST /_test/touch") {
+          rev += 1;
+          send(200, { rev });
+        } else if (at === "POST /_test/reset") {
+          config = first();
+          rev += 1;
+          send(200, { rev });
+        } else send(404, { error: "not found" });
+      });
+    });
+    server.once("error", fail);
+    server.listen(Number(port), host, () => ok(server));
+  });
+}
+
 function startDsync(at: string, schema: number | null): Promise<Server> {
   const status = {
     ...(schema === null ? {} : { schema }),
@@ -210,8 +282,9 @@ export default async function globalSetup() {
     await startDsync(DSYNC.newer, 2),
   ];
   const video = await startVideo();
+  const service = await startService(SERVICE.at);
   return async () => {
-    for (const s of [...dsync, ...video]) await new Promise((done) => s.close(done));
+    for (const s of [...dsync, ...video, service]) await new Promise((done) => s.close(done));
     for (const [c, what] of [
       [child, "dstack-dev"],
       [bridge, "bridge_device"],

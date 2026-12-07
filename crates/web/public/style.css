@@ -331,6 +331,12 @@ svg.map .node text.badge.bad { fill: var(--bad); }
 /* The video network (#124): its lines dashed, its boxes' edge dashed. */
 svg.map .edge.video .line { stroke-dasharray: 9 5; }
 svg.map .node.video rect { stroke-dasharray: 5 4; }
+/* A rig service (#197): its box edged and tinted by its own health. */
+svg.map .node.service rect { stroke-width: 2.4; }
+svg.map .node.service.ok rect { stroke: var(--ok); fill: var(--ok-soft); }
+svg.map .node.service.warn rect { stroke: var(--warn); fill: var(--warn-soft); }
+svg.map .node.service.bad rect { stroke: var(--bad); fill: var(--bad-soft); }
+svg.map .node.service.unknown rect { stroke: var(--muted); stroke-dasharray: 2 5; }
 svg.map .edge { cursor: pointer; }
 svg.map .edge.ok { color: var(--ok); }
 svg.map .edge.warn { color: var(--warn); }
@@ -454,3 +460,15 @@ table.changes td:first-child { white-space: nowrap; }
 .panel-head > *, .bar > * { min-width: 0; max-width: 100%; }
 table.meters-all .lvl { width: 9rem; margin-left: 0; }
 .who-by { color: var(--muted); font-size: 0.85em; margin-top: 2px; }
+
+/* A rig service's panel (#197): its status, then its settings form. */
+.svc-head { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin: 0 0 0.6rem; }
+.svc-problems { margin: 0 0 0.8rem; padding-left: 1.2rem; color: var(--warn); }
+table.svc-status th { text-align: left; font-weight: 600; color: var(--muted); width: 14rem; }
+.svc-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 0.7rem 1rem; margin: 0.4rem 0 0.8rem; }
+.svc-field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--muted); }
+.svc-field input[type="text"], .svc-field input[type="number"], .svc-field select { font: inherit; color: var(--text);
+  padding: 0.4rem 0.55rem; border-radius: var(--radius-s); border: 1px solid var(--border); background: var(--surface-2); }
+.svc-field input[type="checkbox"] { align-self: flex-start; width: 1.1rem; height: 1.1rem; }
+.svc-field .err { color: var(--bad); }
+.svc-changes { margin: 0 0 1rem; padding-left: 1.2rem; overflow-wrap: anywhere; }
