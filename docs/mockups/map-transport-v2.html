@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map transport mockup v2</title>
+<style>
+:root {
+  --bg: #0b0f17; --surface: #111827; --surface-2: #162032; --border: #23314a;
+  --text: #e6ebf5; --muted: #8b97ad; --accent: #5b9dff;
+  --ok: #2fa37a; --warn: #fbbf24; --bad: #f87171;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+h1 { font-size: 16px; margin: 0 12px 0 0; }
+.group { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.lbl { color: var(--muted); font-size: 12px; margin-right: 4px; }
+button { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+button.on { color: var(--text); border-color: var(--accent); background: rgb(91 157 255 / 14%); }
+main { padding: 12px 16px; }
+.wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow-x: auto; }
+svg.map { display: block; min-width: 1100px; width: 100%; height: auto; }
+.col { fill: none; stroke: var(--border); stroke-dasharray: 6 6; }
+.node rect { fill: var(--surface-2); stroke: var(--border); }
+.node text { fill: var(--text); font-size: 14px; font-weight: 600; }
+.node text.sub { fill: var(--muted); font-size: 12px; font-weight: 400; }
+.node.sel rect { stroke: var(--accent); stroke-width: 2; }
+.node { cursor: pointer; }
+.edge path { fill: none; }
+.edge.ok path { stroke: var(--ok); } .edge.warn path { stroke: var(--warn); } .edge.bad path { stroke: var(--bad); }
+.pill rect { fill: var(--bg); stroke: currentColor; }
+.pill text { font: 600 12px var(--mono); fill: currentColor; }
+.edge.ok .pill { color: var(--ok); } .edge.warn .pill { color: var(--warn); } .edge.bad .pill { color: var(--bad); }
+.dim .edge:not(.focus) { opacity: .12; }
+.dim .node:not(.focus) { opacity: .35; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; color: var(--muted); font-size: 12px; align-items: center; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.note { margin-top: 12px; padding: 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted); font-size: 13px; }
+.note b { color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mapa · ukážka v2</h1>
+  <div class="group" id="kinds"><span class="lbl">Spojenia</span></div>
+  <div class="group"><span class="lbl">Na čiarach</span>
+    <button id="txt-today">dnes: latencia všade</button>
+    <button id="txt-new" class="on">návrh: iba problémy</button>
+  </div>
+</header>
+<main>
+  <div class="wrap" id="wrap"><svg class="map" id="map" viewBox="0 0 1240 900"></svg></div>
+  <div class="legend" id="legend"></div>
+  <div class="note">
+    <b>Návrh:</b> na čiarach nie je žiadny text, kým je všetko v poriadku. Farba je stav, vzor čiary je typ spojenia (legenda dole).
+    Text má iba čiara s problémom, napríklad „3 neskoro“ alebo „straty 0,2 %“.
+    <b>Klikni alebo prejdi myšou na box:</b> jeho spojenia sa zvýraznia aj s typom a latenciou, ostatné stmavnú. Klik na prázdne miesto zruší výber.
+    Prepínač „dnes“ ukáže, ako to vyzerá teraz, s latenciou na každej čiare.
+  </div>
+</main>
+<script>
+const KINDS = {
+  dante:  { tag: "Dante",  dash: "",        width: 2,   label: "Dante" },
+  vban:   { tag: "VBAN",   dash: "9 5",     width: 2,   label: "VBAN" },
+  jxs:    { tag: "JXS",    dash: "",        width: 5,   label: "JPEG XS" },
+  ndi:    { tag: "NDI",    dash: "2 5",     width: 3,   label: "NDI" },
+  webrtc: { tag: "WebRTC", dash: "12 4 2 4", width: 2,  label: "WebRTC" },
+};
+const C = [20, 330, 660, 960], W = 250, H = 64;
+const NODES = {
+  hh:     [0, 40,  "wireless-mics", "Sennheiser EW-DX · 2 TX"],
+  alex:   [0, 140, "alex-klavir", "dante-asio · 2 TX"],
+  tascam: [0, 240, "stage-rack-tascam", "Tascam · 16 TX"],
+  iem:    [0, 340, "iem-mixer", "dstack · 32 RX"],
+  dsg:    [0, 440, "dsg", "bridge · PP"],
+  cam2:   [0, 560, "cam2", "cambox"],
+  cam3:   [0, 660, "cam3", "cambox"],
+  cam5:   [0, 760, "cam5", "cambox"],
+  abl:    [1, 60,  "ABLETON-FOH-dlisten", "dstack dlisten"],
+  foh:    [1, 180, "foh-abl-yamaha-accelerator", "Yamaha AIC128-D"],
+  dsend:  [1, 300, "ABLETON-FOH-dsend", "dstack dsend"],
+  band:   [1, 420, "band-asio-dante", "dante-asio · 64 TX"],
+  zvukar: [1, 540, "zvukar", "ESI planet 22"],
+  hub:    [2, 560, "strih-snv-intercom", "intercom hub"],
+  strih:  [2, 720, "strih-snv", "OBS"],
+  sobs:   [3, 60,  "strih-obs", "obs dante-input"],
+  mbc:    [3, 200, "mbc-snv", "dasio · 54 RX"],
+  rep:    [3, 340, "repraciky-zbor", "Dante"],
+  song:   [3, 440, "songplayer-snv", "Dante"],
+  ph1:    [3, 560, "telefón kameraman 1", "telefón"],
+  ph2:    [3, 640, "telefón režia", "telefón"],
+  stream: [3, 760, "stream-snv", "OBS"],
+};
+const E = [
+  ["hh","iem","dante","ok","0.67 ms"],["hh","foh","dante","ok","1 ms"],["alex","foh","dante","ok","1 ms"],["alex","iem","dante","ok","1 ms"],
+  ["tascam","foh","dante","ok","1 ms"],["tascam","iem","dante","ok","1 ms"],["tascam","band","dante","ok","2 ms"],
+  ["iem","band","dante","ok","1 ms"],["band","iem","dante","ok","1 ms"],["foh","iem","dante","ok","0.67 ms"],
+  ["foh","abl","dante","ok","0.25 ms"],["dsend","foh","dante","ok","0.25 ms"],["dsg","foh","dante","ok","13.67 ms"],["dsg","band","dante","bad","3 neskoro"],
+  ["band","zvukar","dante","ok","2 ms"],["zvukar","band","dante","ok","2 ms"],["band","foh","dante","ok","9 ms"],
+  ["foh","sobs","dante","ok","13.04 ms"],["foh","mbc","dante","ok","5 ms"],["band","mbc","dante","ok","5 ms"],["band","sobs","dante","ok","5 ms"],
+  ["foh","rep","dante","ok","5 ms"],["song","iem","dante","ok","8.36 ms"],["foh","hub","dante","ok","13.04 ms"],["band","hub","dante","ok","13.04 ms"],
+  ["stream","mbc","dante","ok","13.04 ms"],
+  ["cam2","hub","vban","ok","20 ms"],["cam3","hub","vban","ok","20 ms"],["cam5","hub","vban","warn","straty 0,2 %"],["strih","hub","vban","ok","20 ms"],
+  ["hub","ph1","webrtc","ok","80 ms"],["hub","ph2","webrtc","ok","80 ms"],
+  ["cam2","strih","jxs","ok","3 ms"],["cam3","strih","jxs","ok","3 ms"],["cam5","strih","jxs","ok","3 ms"],
+  ["strih","stream","ndi","ok","2 snímky"],
+];
+const on = new Set(Object.keys(KINDS));
+let mode = "new", sel = null, hov = null;
+const NS = "http://www.w3.org/2000/svg";
+const el = (n, a = {}) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
+const pos = id => { const [c, y] = NODES[id]; return { x: C[c], y }; };
+function pill(g, x, y, text) {
+  const w = text.length * 7.4 + 14;
+  const p = el("g", { class: "pill", transform: `translate(${x - w / 2},${y - 11})` });
+  p.append(el("rect", { width: w, height: 22, rx: 11 }));
+  const t = el("text", { x: w / 2, y: 15, "text-anchor": "middle" }); t.textContent = text;
+  p.append(t); g.append(p);
+}
+function draw() {
+  const svg = document.getElementById("map");
+  svg.replaceChildren();
+  for (let i = 1; i < 4; i++) svg.append(el("line", { class: "col", x1: C[i] - 40, y1: 0, x2: C[i] - 40, y2: 900 }));
+  const focus = sel || hov;
+  svg.classList.toggle("dim", !!focus);
+  const used = new Set(), lit = new Set([focus]);
+  const pills = [];
+  E.forEach(([a, b, k, st, val], i) => {
+    if (!on.has(k)) return;
+    used.add(a); used.add(b);
+    const A = pos(a), B = pos(b), kd = KINDS[k];
+    const fwd = A.x < B.x, same = A.x === B.x;
+    const x1 = same ? A.x + W : fwd ? A.x + W : A.x, x2 = same ? B.x + W : fwd ? B.x : B.x + W;
+    const y1 = A.y + H / 2 + ((i % 5) - 2) * 4, y2 = B.y + H / 2 + ((i % 3) - 1) * 6;
+    const bend = same ? 90 : (x2 - x1) / 2;
+    const isF = focus && (a === focus || b === focus);
+    if (isF) { lit.add(a); lit.add(b); }
+    const g = el("g", { class: "edge " + st + (isF ? " focus" : "") });
+    const t = el("title"); t.textContent = `${kd.label} · ${NODES[a][2]} → ${NODES[b][2]} · ${val}`; g.append(t);
+    const c1 = same ? x1 + bend : x1 + bend, c2 = same ? x2 + bend : x2 - bend;
+    g.append(el("path", { d: `M${x1},${y1} C${c1},${y1} ${c2},${y2} ${x2},${y2}`, "stroke-dasharray": kd.dash, "stroke-width": isF ? kd.width + 1.5 : kd.width }));
+    const mx = same ? x1 + bend * 0.75 : (x1 + x2) / 2, my = (y1 + y2) / 2;
+    const show = mode === "today" ? (isF || !focus ? (st === "ok" ? val : val) : null)
+      : isF ? `${kd.tag} · ${val}` : st !== "ok" ? val : null;
+    if (show) pills.push([g, mx, my, show]);
+    svg.append(g);
+  });
+  pills.forEach(([g, x, y, s]) => pill(g, x, y, s));
+  for (const id in NODES) {
+    if (!used.has(id)) continue;
+    const p = pos(id), n = NODES[id];
+    const g = el("g", { class: "node" + (lit.has(id) ? " focus" : "") + (sel === id ? " sel" : ""), transform: `translate(${p.x},${p.y})` });
+    g.append(el("rect", { width: W, height: H, rx: 12 }));
+    const a = el("text", { x: 14, y: 26 }); a.textContent = n[2].length > 26 ? n[2].slice(0, 25) + "…" : n[2];
+    const b = el("text", { x: 14, y: 47, class: "sub" }); b.textContent = n[3];
+    g.append(a, b);
+    g.addEventListener("mouseenter", () => { hov = id; draw(); });
+    g.addEventListener("mouseleave", () => { hov = null; draw(); });
+    g.addEventListener("click", ev => { ev.stopPropagation(); sel = sel === id ? null : id; draw(); });
+    svg.append(g);
+  }
+}
+document.getElementById("map").addEventListener("click", () => { sel = null; draw(); });
+function swatch(k) {
+  const kd = KINDS[k];
+  const s = el("svg", { width: 28, height: 10 });
+  s.append(el("line", { x1: 0, y1: 5, x2: 28, y2: 5, stroke: "currentColor", "stroke-width": kd.width, "stroke-dasharray": kd.dash }));
+  return s;
+}
+const kinds = document.getElementById("kinds"), legend = document.getElementById("legend");
+for (const k in KINDS) {
+  const b = document.createElement("button");
+  b.className = "on"; b.append(swatch(k), KINDS[k].label);
+  b.onclick = () => { on.has(k) ? on.delete(k) : on.add(k); b.classList.toggle("on"); draw(); };
+  kinds.append(b);
+  const l = document.createElement("span"); l.append(swatch(k), " " + KINDS[k].label); legend.append(l);
+}
+legend.insertAdjacentHTML("beforeend", '<span><i style="background:var(--ok)"></i>v poriadku</span><span><i style="background:var(--warn)"></i>problém, ešte nepočuť</span><span><i style="background:var(--bad)"></i>výpadok</span>');
+const bt = document.getElementById("txt-today"), bn = document.getElementById("txt-new");
+bt.onclick = () => { mode = "today"; bt.classList.add("on"); bn.classList.remove("on"); draw(); };
+bn.onclick = () => { mode = "new"; bn.classList.add("on"); bt.classList.remove("on"); draw(); };
+draw();
+</script>
+</body>
+</html>
