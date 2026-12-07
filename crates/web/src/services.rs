@@ -203,6 +203,32 @@ mod tests {
     }
 
     #[test]
+    fn a_service_in_trouble_stays_bright_with_problems_only_and_a_chosen_one_is_marked() {
+        let (mut g, d) = graph();
+        with_services(
+            &mut g,
+            &[svc("10.9.9.9:1", "bad"), svc("10.9.9.8:1", "ok")],
+            &d,
+        );
+        let p = map::layout(&g);
+        let show = map::Show {
+            problems: true,
+            ..map::Show::default()
+        };
+        let sel = Sel::Service {
+            id: "10.9.9.8:1".into(),
+        };
+        let svg = map::svg_with(&g, &p, Some(&sel), &show);
+        assert!(
+            svg.contains(
+                r#"<g class="node service bad" data-testid="map-node" data-node="10.9.9.9:1""#
+            ),
+            "{svg}"
+        );
+        assert!(svg.contains(r#"<g class="node service ok sel calm" data-testid="map-node" data-node="10.9.9.8:1""#), "{svg}");
+    }
+
+    #[test]
     fn a_service_selection_round_trips_through_the_hash() {
         let sel = Sel::Service {
             id: "cam2:8790".into(),

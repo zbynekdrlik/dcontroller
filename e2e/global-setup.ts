@@ -116,7 +116,8 @@ function startVideo(): Promise<Server[]> {
 // The rig service's test double (#197): the common contract as small as
 // it gets. Its health is its own: "warn" while its NDI source is "CAM 1"
 // (not found), "ok" on "CAM 2". A save takes If-Match (412 when stale) and
-// refuses a volume over 12 dB with a 400 naming the field.
+// refuses the mode 1280x720@50 with a 400 naming the field (a rule its
+// schema does not state, so only the service can refuse it).
 function startService(at: string): Promise<Server> {
   const first = () => ({ ndi: { source: "CAM 1" }, output: { mode: "1920x1080@50" }, volume_db: -6, mute: false });
   let config: any = first();
@@ -163,7 +164,7 @@ function startService(at: string): Promise<Server> {
         else if (at === "PUT /api/config") {
           const asked = JSON.parse(raw);
           if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
-          else if (asked.volume_db > 12) send(400, { error: "volume_db must be at most 12" });
+          else if (asked.output.mode === "1280x720@50") send(400, { error: "output.mode 1280x720@50 is not offered by this display" });
           else {
             config = asked;
             rev += 1;

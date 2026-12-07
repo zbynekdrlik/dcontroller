@@ -4,8 +4,9 @@
 //! sends it with the ETag it was read with, reads it back and logs it. A
 //! refusal (412 stale, 400 a field) shows in the service's own words.
 //!
-//! The form's state lives in [`SvcCtl`] (a context), not in the component:
-//! the Map's detail is drawn again whenever its choice changes.
+//! The form's state lives in [`SvcCtl`] (a context), not in the component,
+//! so an answer that comes back after the detail was drawn again still
+//! lands; the settings are read again each time the service is chosen.
 
 use std::collections::BTreeMap;
 
@@ -90,7 +91,7 @@ async fn send(id: &str, body: &ServiceSave) -> Result<ServiceSaved, String> {
 fn label_of(fields: &[Field], c: &Changed) -> String {
     fields
         .iter()
-        .find(|f| f.key() == c.path)
+        .find(|f| f.path == c.keys)
         .map_or_else(|| c.path.clone(), |f| f.label.clone())
 }
 
@@ -276,8 +277,9 @@ fn Confirm(id: String, fields: Vec<Field>) -> impl IntoView {
         c.busy.set(true);
         spawn_local(async move {
             match send(&id, &body).await {
-                Ok(r) if r.ok => {
-                    // The form shows what was read back.
+                // The service took it: the form shows what was read back,
+                // with its new ETag, even when that differs from the ask.
+                Ok(r) if r.sent && !r.config.is_null() => {
                     c.draft.set(r.config.clone());
                     c.form.update(|f| {
                         if let Some((_, Ok(form))) = f {
@@ -285,7 +287,7 @@ fn Confirm(id: String, fields: Vec<Field>) -> impl IntoView {
                             form.etag = r.etag.clone();
                         }
                     });
-                    c.note.set(Some((true, r.message)));
+                    c.note.set(Some((r.ok, r.message)));
                 }
                 // A refusal keeps the draft and the ETag it was read with:
                 // "Read again" takes what the service holds now.
@@ -334,14 +336,11 @@ fn Confirm(id: String, fields: Vec<Field>) -> impl IntoView {
 fn Settings(id: String) -> impl IntoView {
     let c = expect_context::<SvcCtl>();
     let id = StoredValue::new(id);
-    // Read on open, and again only for another service.
-    if c.form
-        .with_untracked(|f| f.as_ref().is_none_or(|(x, _)| *x != id.get_value()))
-    {
-        c.note.set(None);
-        c.ask.set(None);
-        load(c, id.get_value());
-    }
+    // Read whenever the service is chosen: the detail draws this part
+    // again only when the choice changes, never on a poll.
+    c.note.set(None);
+    c.ask.set(None);
+    load(c, id.get_value());
     let reload = move |_| {
         c.note.set(None);
         load(c, id.get_value());

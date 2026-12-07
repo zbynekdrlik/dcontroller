@@ -195,6 +195,12 @@ pub fn parse(f: &Field, input: &str) -> Result<Value, String> {
             if *integer && (n.fract() != 0.0 || !n.is_finite()) {
                 return Err(format!("{}: a whole number", f.label));
             }
+            if let Some(min) = f.min.filter(|m| n < *m) {
+                return Err(format!("{}: at least {min}", f.label));
+            }
+            if let Some(max) = f.max.filter(|m| n > *m) {
+                return Err(format!("{}: at most {max}", f.label));
+            }
             // A whole number stays one (`-3`, not `-3.0`): the change list
             // and the log read as the operator typed it.
             if n.fract() == 0.0 && n.is_finite() && n.abs() < 9.0e15 {
@@ -342,6 +348,18 @@ mod tests {
         );
         assert_eq!(parse(by("volume_db"), "-3.5"), Ok(json!(-3.5)));
         assert_eq!(parse(by("volume_db"), "-3"), Ok(json!(-3)));
+        assert_eq!(
+            parse(by("volume_db"), "7"),
+            Err("volume_db: at most 6".to_owned())
+        );
+        assert_eq!(
+            parse(by("volume_db"), "-61"),
+            Err("volume_db: at least -60".to_owned())
+        );
+        assert_eq!(
+            parse(by("ndi.timeout_s"), "0"),
+            Err("NDI › timeout_s: at least 1".to_owned())
+        );
         assert!(
             parse(by("volume_db"), "loud")
                 .unwrap_err()

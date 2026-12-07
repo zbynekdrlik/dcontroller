@@ -95,6 +95,11 @@ fn serve() -> (String, Arc<StdMutex<Fake>>) {
                     } else if new["fps"].as_u64().unwrap_or(0) > 60 {
                         reply(&mut c, 400, None, r#"{"error": "fps must be at most 60"}"#);
                     } else {
+                        // It takes 59 as 60: a read-back other than asked.
+                        let mut new = new;
+                        if new["fps"] == 59 {
+                            new["fps"] = 60.into();
+                        }
                         f.config = new;
                         f.rev += 1;
                         let b = f.config.to_string();
@@ -340,4 +345,37 @@ fn a_stale_or_refused_save_is_the_services_own_words_and_is_logged() {
         &changes,
     );
     assert!(!out.ok && out.message.contains("no ETag"));
+}
+
+#[test]
+fn a_save_the_service_took_but_reads_back_otherwise_is_logged_with_what_it_holds() {
+    let (addr, _) = serve();
+    let s = Services::new(std::slice::from_ref(&addr));
+    let (_dir, changes) = log();
+    let f = s.form(&addr);
+    let mut config = f.config.clone();
+    config["fps"] = 59.into();
+    let out = s.save(
+        &addr,
+        &svc::ServiceSave {
+            config,
+            etag: f.etag.clone().unwrap(),
+        },
+        "op",
+        &changes,
+    );
+    assert!(!out.ok && out.sent, "{}", out.message);
+    assert_eq!(
+        out.message,
+        "saved; read back differs from what was asked at fps"
+    );
+    assert_eq!(
+        (out.config["fps"].as_u64(), out.etag.as_deref()),
+        (Some(60), Some("\"rev2\""))
+    );
+    let e = &changes.list().unwrap()[0];
+    assert_eq!(
+        (e.name_asked.as_deref(), e.name_after.as_deref(), e.ok),
+        (Some("fps: 59"), Some("fps: 60"), false)
+    );
 }

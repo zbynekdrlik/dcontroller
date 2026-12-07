@@ -1680,16 +1680,24 @@ pub fn svg(g: &Graph, p: &Placed, chosen: Option<&Sel>) -> String {
 pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> String {
     let good = |e: &Edge| matches!(e.state, State::Ok | State::Unknown);
     // A device with no connection in trouble is calm.
+    // A rig service in trouble by its own word is never calm (#197).
     let calm = |i: usize| {
-        !g.edges
-            .iter()
-            .any(|e| !good(e) && (e.from == i || e.to == i))
+        !matches!(g.nodes[i].health, Some(State::Warn | State::Bad))
+            && !g
+                .edges
+                .iter()
+                .any(|e| !good(e) && (e.from == i || e.to == i))
     };
     let hit = |n: &Node| !show.find.is_empty() && n.name.to_lowercase().contains(&show.find);
     let on = |e: &Edge| chosen.is_some_and(|c| c.same(&e.sel));
     // A chosen device: its box, and its connections brought forward.
     let device = chosen.and_then(|c| match c {
         Sel::Device { name } => node_of(g, name),
+        _ => None,
+    });
+    // A chosen rig service (#197): its box marked.
+    let chosen_service = chosen.and_then(|c| match c {
+        Sel::Service { id } => service_node_of(g, id),
         _ => None,
     });
     let dense = g.edges.len() > QUIET_OVER;
@@ -1802,7 +1810,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         let health = n
             .health
             .map_or_else(String::new, |h| format!(" {}", h.class()));
-        let service = if n.kind == NodeKind::Service {
+        let service_attr = if n.kind == NodeKind::Service {
             format!(r#" data-service="{}""#, esc(&n.name))
         } else {
             String::new()
@@ -1862,8 +1870,8 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             24
         };
         s.push_str(&format!(
-            r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service} data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}</g>"#,
-            if device == Some(i) {
+            r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service_attr} data-place="{}"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}</g>"#,
+            if device == Some(i) || chosen_service == Some(i) {
                 " sel"
             } else if ends.contains(&i) {
                 " rel"

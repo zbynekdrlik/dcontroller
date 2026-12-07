@@ -40,6 +40,7 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
 
     await node.click();
     await expect(page).toHaveURL(/#map\/service\//);
+    await expect(node).toHaveClass(/\bsel\b/);
     const panel = page.getByTestId("svc-panel");
     await expect(panel.getByTestId("svc-health")).toHaveText("warn");
     await expect(panel.getByTestId("svc-app")).toHaveText("e2e-display 1.2.3");
@@ -54,16 +55,27 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     await expect(field("volume_db")).toHaveValue("-6");
     await expect(field("mute")).not.toBeChecked();
 
-    // A refused field: the service's 400 in its own words, nothing saved.
+    // A value past its schema's range is refused in the form, naming it.
     await field("volume_db").fill("20");
     await field("volume_db").blur();
+    await expect(panel.getByTestId("svc-field-error")).toHaveText("Volume: at most 12");
     await panel.getByTestId("svc-save").click();
-    await expect(page.getByTestId("svc-change")).toHaveText(["Volume: -6 → 20"]);
+    await expect(panel.getByTestId("svc-note")).toHaveText("Volume: at most 12");
+    await expect(page.getByTestId("svc-confirm")).toHaveCount(0);
+    await field("volume_db").fill("-6");
+    await field("volume_db").blur();
+    await expect(panel.getByTestId("svc-field-error")).toHaveCount(0);
+
+    // A value only the service refuses: its 400 in its own words, nothing saved.
+    await field("output.mode").selectOption("1280x720@50");
+    await panel.getByTestId("svc-save").click();
+    await expect(page.getByTestId("svc-change")).toHaveText(["Output › Mode: 1920x1080@50 → 1280x720@50"]);
     await page.getByTestId("svc-confirm-save").click();
     await expect(panel.getByTestId("svc-note")).toHaveText(
-      "refused by the service: HTTP 400: volume_db must be at most 12",
+      "refused by the service: HTTP 400: output.mode 1280x720@50 is not offered by this display",
     );
-    expect((await (await svc("/api/config")).json()).volume_db).toBe(-6);
+    expect((await (await svc("/api/config")).json()).output.mode).toBe("1920x1080@50");
+    await field("output.mode").selectOption("1920x1080@50");
 
     // Two fields changed, confirmed in a dialog that lists them.
     await field("volume_db").fill("-3");

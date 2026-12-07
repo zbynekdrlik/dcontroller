@@ -116,6 +116,9 @@ pub struct ServiceSave {
 #[serde(default)]
 pub struct ServiceSaved {
     pub ok: bool,
+    /// The service took the save (a 2xx), whether or not it reads back as
+    /// asked: the form then holds what was read back and its new ETag.
+    pub sent: bool,
     pub message: String,
     pub config: Value,
     pub etag: Option<String>,
@@ -126,8 +129,11 @@ pub struct ServiceSaved {
 /// One field that differs between two configs: its path and both values.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changed {
-    /// `output.mode`; an array item as `inputs.0`.
+    /// `output.mode`; an array item as `inputs.0`: for the eye.
     pub path: String,
+    /// The same as its keys (a key may hold a dot): for [`get`] and [`set`].
+    #[serde(default)]
+    pub keys: Vec<String>,
     pub before: String,
     pub after: String,
 }
@@ -147,13 +153,8 @@ pub fn text(v: &Value) -> String {
 /// a field that appears or goes reads `none` on the other side.
 pub fn diff(before: &Value, after: &Value) -> Vec<Changed> {
     let mut out = Vec::new();
-    walk("", before, after, &mut out);
+    walk(&mut Vec::new(), before, after, &mut out);
     out
-}
-
-/// A [`Changed::path`] as its keys (`output.mode` = `["output", "mode"]`).
-pub fn split(path: &str) -> Vec<String> {
-    path.split('.').map(str::to_owned).collect()
 }
 
 /// The value at `path` in `v` (an array item by its index); `None` when
@@ -207,31 +208,28 @@ pub fn set(v: &mut Value, path: &[String], new: Value) -> bool {
     }
 }
 
-fn join(at: &str, key: &str) -> String {
-    if at.is_empty() {
-        key.to_owned()
-    } else {
-        format!("{at}.{key}")
-    }
-}
-
-fn walk(at: &str, a: &Value, b: &Value, out: &mut Vec<Changed>) {
+fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
+    let mut down = |at: &mut Vec<String>, key: String, a: &Value, b: &Value| {
+        at.push(key);
+        walk(at, a, b, out);
+        at.pop();
+    };
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             for (k, vb) in y {
-                walk(&join(at, k), x.get(k).unwrap_or(&Value::Null), vb, out);
+                down(at, k.clone(), x.get(k).unwrap_or(&Value::Null), vb);
             }
             for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
-                walk(&join(at, k), va, &Value::Null, out);
+                down(at, k.clone(), va, &Value::Null);
             }
         }
         (Value::Array(x), Value::Array(y)) => {
             for i in 0..x.len().max(y.len()) {
-                walk(
-                    &join(at, &i.to_string()),
+                down(
+                    at,
+                    i.to_string(),
                     x.get(i).unwrap_or(&Value::Null),
                     y.get(i).unwrap_or(&Value::Null),
-                    out,
                 );
             }
         }
@@ -239,8 +237,9 @@ fn walk(at: &str, a: &Value, b: &Value, out: &mut Vec<Changed>) {
             path: if at.is_empty() {
                 "(all)".to_owned()
             } else {
-                at.to_owned()
+                at.join(".")
             },
+            keys: at.clone(),
             before: text(a),
             after: text(b),
         }),
@@ -252,6 +251,10 @@ fn walk(at: &str, a: &Value, b: &Value, out: &mut Vec<Changed>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn split(path: &str) -> Vec<String> {
+        path.split('.').map(str::to_owned).collect()
+    }
 
     #[test]
     fn a_services_state_is_its_own_health_and_no_answer_is_bad() {
@@ -304,47 +307,35 @@ mod tests {
     fn a_diff_names_every_changed_leaf_by_its_path() {
         let a = json!({"ndi": {"source": "CAM 1", "timeout_s": 5}, "alsa": "hw:0", "keep": [1, 2]});
         let b = json!({"ndi": {"source": "CAM 2", "timeout_s": 5}, "alsa": null, "keep": [1, 3, 4], "new": true});
+        let rows = |d: Vec<Changed>| -> Vec<(String, String, String)> {
+            d.into_iter().map(|c| (c.path, c.before, c.after)).collect()
+        };
+        let row = |p: &str, x: &str, y: &str| (p.to_owned(), x.to_owned(), y.to_owned());
         assert_eq!(
-            diff(&a, &b),
+            rows(diff(&a, &b)),
             vec![
-                Changed {
-                    path: "ndi.source".into(),
-                    before: "CAM 1".into(),
-                    after: "CAM 2".into()
-                },
-                Changed {
-                    path: "alsa".into(),
-                    before: "hw:0".into(),
-                    after: "none".into()
-                },
-                Changed {
-                    path: "keep.1".into(),
-                    before: "2".into(),
-                    after: "3".into()
-                },
-                Changed {
-                    path: "keep.2".into(),
-                    before: "none".into(),
-                    after: "4".into()
-                },
-                Changed {
-                    path: "new".into(),
-                    before: "none".into(),
-                    after: "true".into()
-                },
+                row("ndi.source", "CAM 1", "CAM 2"),
+                row("alsa", "hw:0", "none"),
+                row("keep.1", "2", "3"),
+                row("keep.2", "none", "4"),
+                row("new", "none", "true"),
             ]
         );
         assert!(diff(&a, &a).is_empty());
-        let gone = diff(&json!({"x": 1, "y": 2}), &json!({"x": 1}));
         assert_eq!(
-            gone,
-            vec![Changed {
-                path: "y".into(),
-                before: "2".into(),
-                after: "none".into()
-            }]
+            rows(diff(&json!({"x": 1, "y": 2}), &json!({"x": 1}))),
+            vec![row("y", "2", "none")]
         );
         assert_eq!(diff(&json!(1), &json!(2))[0].path, "(all)");
+        // A key with a dot in it: the keys still find it.
+        let d = diff(
+            &json!({"hw:0.1": {"gain": 1}}),
+            &json!({"hw:0.1": {"gain": 2}}),
+        );
+        assert_eq!(d[0].keys, vec!["hw:0.1".to_owned(), "gain".to_owned()]);
+        let mut v = json!({"hw:0.1": {"gain": 1}});
+        assert!(set(&mut v, &d[0].keys, json!(2)));
+        assert_eq!(get(&v, &d[0].keys), Some(&json!(2)));
     }
 
     #[test]
@@ -367,8 +358,8 @@ mod tests {
         let new = json!({"a": {"b": 2, "c": [1, 5]}, "d": null});
         let mut built = old.clone();
         for c in diff(&old, &new) {
-            let value = get(&new, &split(&c.path)).cloned().unwrap_or(Value::Null);
-            assert!(set(&mut built, &split(&c.path), value));
+            let value = get(&new, &c.keys).cloned().unwrap_or(Value::Null);
+            assert!(set(&mut built, &c.keys, value));
         }
         assert_eq!(built, new);
     }

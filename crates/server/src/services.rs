@@ -432,7 +432,7 @@ impl Services {
             .map(|b| svc::diff(b, &req.config))
             .unwrap_or_default();
         let after_of = |c: &svc::Changed| {
-            svc::get(&out.config, &svc::split(&c.path)).map_or_else(|| "none".to_owned(), svc::text)
+            svc::get(&out.config, &c.keys).map_or_else(|| "none".to_owned(), svc::text)
         };
         let list = |f: &dyn Fn(&svc::Changed) -> String| {
             (!asked.is_empty()).then(|| {
@@ -452,7 +452,13 @@ impl Services {
             rx_label: app,
             name_before: list(&|c| c.before.clone()),
             name_asked: list(&|c| c.after.clone()),
-            name_after: if out.ok { list(&after_of) } else { None },
+            // What the service holds after a save it took, even when it
+            // reads back other than asked.
+            name_after: if out.sent && !out.config.is_null() {
+                list(&after_of)
+            } else {
+                None
+            },
             ok: out.ok,
             message: out.message.clone(),
             ..api::ChangeEntry::default()
@@ -505,6 +511,7 @@ impl Services {
                 warn!(service = %id, why = %why, "service: save refused");
                 svc::ServiceSaved {
                     ok: false,
+                    sent: false,
                     message: format!("refused by the service: {why}"),
                     config,
                     etag,
@@ -514,7 +521,7 @@ impl Services {
             (None, Err(e)) => {
                 warn!(service = %id, error = %e, "service: saved, not read back");
                 svc::ServiceSaved {
-                    ok: false,
+                    sent: true,
                     message: format!("sent, but {e}"),
                     ..svc::ServiceSaved::default()
                 }
@@ -539,6 +546,7 @@ impl Services {
                 info!(service = %id, changed = changed.len(), differs = off.len(), "service: saved");
                 svc::ServiceSaved {
                     ok: off.is_empty(),
+                    sent: true,
                     message,
                     config: back,
                     etag,
