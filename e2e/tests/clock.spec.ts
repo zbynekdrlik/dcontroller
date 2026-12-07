@@ -153,8 +153,10 @@ test("the clock tab lists every device's clock status as the server read it", as
     /^(Locked the whole range \(\d+ states|No lock in \d+ of \d+ states)/,
   );
   await expect(up).toHaveClass(/\bsel\b/);
-  await page.locator('[data-testid="dsync-range"][data-range="86400"]').click();
-  await expect(page.locator('[data-testid="dsync-range"][data-range="86400"]')).toHaveClass(/\bon\b/);
+  // #200: the longest range offered is 6 h.
+  await expect(page.getByTestId("dsync-range")).toHaveText(["5 min", "1 h", "3 h", "6 h"]);
+  await page.locator('[data-testid="dsync-range"][data-range="21600"]').click();
+  await expect(page.locator('[data-testid="dsync-range"][data-range="21600"]')).toHaveClass(/\bon\b/);
   await expect(page.getByTestId("dsync-chart").locator("canvas")).toBeVisible();
   await down.getByTestId("dsync-service-open").click();
   await expect(page.getByTestId("dsync-chart-words")).toHaveText(/^No lock in (\d+) of \1 states/, { timeout: 20_000 });

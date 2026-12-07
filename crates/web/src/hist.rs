@@ -5,16 +5,14 @@
 use dcontroller_api::{Bridge, BridgePoint, FlowHistory, History};
 use serde::Serialize;
 
-/// The ranges offered: label and seconds.
-pub const RANGES: [(&str, i64); 8] = [
+/// The ranges offered: label and seconds. Up to 6 hours (owner, #200):
+/// the rig changes too often for older faults to say anything. The store
+/// keeps its year; only the choice is shorter.
+pub const RANGES: [(&str, i64); 4] = [
     ("5 min", 300),
     ("1 h", 3600),
     ("3 h", 3 * 3600),
     ("6 h", 6 * 3600),
-    ("24 h", 24 * 3600),
-    ("7 d", 7 * 24 * 3600),
-    ("30 d", 30 * 24 * 3600),
-    ("1 y", 365 * 24 * 3600),
 ];
 
 /// The page's history reads: numbered, so an answer that comes after a

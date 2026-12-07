@@ -16,8 +16,9 @@ pub struct MapCtl {
     pub chosen: RwSignal<Option<map::Sel>>,
     /// What shows above the detail: the schema, or one of the lists.
     pub view: RwSignal<MapView>,
-    /// The window the colours speak of (#142).
-    pub span: RwSignal<map::Span>,
+    /// The window the colours speak of (#142): the chart's range, one choice
+    /// (#200), so it is read from [`Hist::range`], never set on its own.
+    pub span: Memo<map::Span>,
     /// The video network (#124 phase 1), as `/api/video` last gave it.
     pub video: RwSignal<Option<Result<dcontroller_api::VideoReport, String>>>,
     /// The video connection shown (its id) and its reads over the range.
@@ -562,8 +563,8 @@ fn row_marked(r: Row, on: bool) -> impl IntoView {
         ),
     };
     view! {
-        <tr class=if on { "click sel" } else { "click" } data-testid="map-dev-row" data-edge=r.hash.clone() on:click=go>
-            <td><a class="strong" href=r.hash.clone()>{r.name}</a></td>
+        <tr class=if on { "click sel" } else { "click" } data-testid="map-dev-row" data-use="1" data-edge=r.hash.clone() on:click=go>
+            <td><a class="strong" href=r.hash.clone() data-testid="map-dev-row-open">{r.name}</a></td>
             <td>{r.sum.as_ref().map(|s| pages::spark_of(&s.spark, "spark"))}</td>
             <td class="num">{r.label}</td>
             <td class="num">{typical}</td>
@@ -1183,10 +1184,10 @@ pub fn MapPage() -> impl IntoView {
                     {table}
                     <h3 class="sub">"Do something"</h3>
                     <p class="actions" data-testid="map-actions">
-                        <a class="act" href=dev(&to)>{format!("Change the latency of {to}")}</a>
-                        <a class="act" href=dev(&to)>{format!("Device {to}")}</a>
-                        <a class="act" href=dev(&from)>{format!("Device {from}")}</a>
-                        <a class="act" href="#routing">"Open in Routing"</a>
+                        <a class="act" href=dev(&to) data-testid="map-act-latency">{format!("Change the latency of {to}")}</a>
+                        <a class="act" href=dev(&to) data-testid="map-act-to">{format!("Device {to}")}</a>
+                        <a class="act" href=dev(&from) data-testid="map-act-from">{format!("Device {from}")}</a>
+                        <a class="act" href="#routing" data-testid="map-act-routing">"Open in Routing"</a>
                         <a class="act" href=changes data-testid="map-changes">{format!("Changes of {to}")}</a>
                     </p>
                     {others}
@@ -1206,8 +1207,8 @@ pub fn MapPage() -> impl IntoView {
                 view! {
                     <p class="actions" data-testid="map-actions">
                         {ends.map(|(a, b)| view! {
-                            <a class="act" href=map::Sel::Device { name: a.clone() }.hash()>{format!("Device {a}")}</a>
-                            <a class="act" href=map::Sel::Device { name: b.clone() }.hash()>{format!("Device {b}")}</a>
+                            <a class="act" href=map::Sel::Device { name: a.clone() }.hash() data-testid="map-act-from">{format!("Device {a}")}</a>
+                            <a class="act" href=map::Sel::Device { name: b.clone() }.hash() data-testid="map-act-to">{format!("Device {b}")}</a>
                         })}
                     </p>
                     {fields}
@@ -1237,7 +1238,7 @@ pub fn MapPage() -> impl IntoView {
                     {lines}
                     {table}
                     <p class="actions" data-testid="map-actions">
-                        <a class="act" href=map::Sel::Device { name: device.clone() }.hash()>{format!("Device {device}")}</a>
+                        <a class="act" href=map::Sel::Device { name: device.clone() }.hash() data-testid="map-act-device">{format!("Device {device}")}</a>
                     </p>
                 }.into_any()
             }
@@ -1558,8 +1559,8 @@ pub fn MapPage() -> impl IntoView {
                     }
                 };
                 view! {
-                    <tr class=if sel { "click sel" } else { "click" } data-testid="map-device-row" data-name=dev.name.clone() on:click=go>
-                        <td><a class="strong" href=hash>{dev.name.clone()}</a></td>
+                    <tr class=if sel { "click sel" } else { "click" } data-testid="map-device-row" data-use="1" data-name=dev.name.clone() on:click=go>
+                        <td><a class="strong" href=hash data-testid="map-device-row-open">{dev.name.clone()}</a></td>
                         <td class="muted">{what}</td>
                         <td>{counts}</td>
                         <td>{settings}</td>
@@ -1634,12 +1635,13 @@ pub fn MapPage() -> impl IntoView {
                 {layer(map::Layer::Video, "Video", "map-layer-video")}
                 {layer(map::Layer::Intercom, "Intercom", "map-layer-intercom")}
             </div>
-            // What the colours speak of: the last hour, 3 hours or day.
-            <div class="seg-group" data-testid="map-span" title="The window the colours of the connections speak of">
+            // One time choice (#200): what the colours speak of and the
+            // chart's range under the Map.
+            <div class="seg-group" data-testid="map-span" title="The window the colours and the chart speak of">
                 {map::Span::ALL.map(|s| view! {
-                    <button data-testid=format!("map-span-{}", s.label().replace(' ', ""))
-                        class=move || if m.span.get() == s { "seg on" } else { "seg" }
-                        on:click=move |_| m.span.set(s)>{s.label()}</button>
+                    <button data-testid="map-range" data-range=s.secs().to_string()
+                        class=move || if m.span.get() == s && h.zoom.get().is_none() { "seg on" } else { "seg" }
+                        on:click=move |_| { h.zoom.set(None); h.range.set(s.secs()); }>{s.label()}</button>
                 }).collect_view()}
             </div>
             <span class="bar-group" style=move || if m.view.get() == MapView::Schema { "" } else { "display:none" }>
@@ -1674,7 +1676,7 @@ pub fn MapPage() -> impl IntoView {
         </section>
         <section class="panel" data-testid="map-panel"
             style=move || if m.view.get() == MapView::Schema { "" } else { "display:none" }>
-            <div class="map-wrap" data-testid="map" data-drag="1" node_ref=map_ref on:click=click
+            <div class="map-wrap" data-testid="map" data-use="1" data-drag="1" node_ref=map_ref on:click=click
                 on:mouseover=move |ev| focus(ev, true) on:mouseout=move |ev| focus(ev, false)
                 inner_html=drawing></div>
             {move || if m.layer.get() == map::Layer::Intercom {

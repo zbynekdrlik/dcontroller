@@ -35,9 +35,10 @@ pub struct Hist {
 }
 
 impl Hist {
-    /// Whether the shown range ends now (and is short enough to follow).
+    /// Whether the shown range ends now.
     pub fn live(&self) -> bool {
-        self.zoom.get_untracked().is_none() && self.range.get_untracked() <= 24 * 3600
+        // Every range offered ends now and is short enough (#200).
+        self.zoom.get_untracked().is_none()
     }
 }
 
@@ -310,23 +311,11 @@ pub(crate) fn wire_zoom(target: &web_sys::EventTarget, h: Hist) {
     on_unzoom.forget();
 }
 
-/// The ranges, the zoom's chip and the live mark of a chart; the test ids
-/// start with `prefix`.
+/// The zoom's chip and the live mark of a chart; the test ids start with
+/// `prefix`. The range itself is the Map's one time choice (#200).
 #[component]
 pub(crate) fn RangeHead(prefix: &'static str) -> impl IntoView {
     let h = expect_context::<Hist>();
-    let ranges = move || {
-        hist::RANGES
-            .iter()
-            .map(|&(label, secs)| {
-                view! {
-                    <button data-testid=format!("{prefix}-range") data-range=secs.to_string()
-                        class=move || if h.zoom.get().is_none() && h.range.get() == secs { "seg on" } else { "seg" }
-                        on:click=move |_| { h.zoom.set(None); h.range.set(secs); }>{label}</button>
-                }
-            })
-            .collect_view()
-    };
     move || {
         let zoom = h.zoom.get().map(|(a, b)| {
             view! {
@@ -335,11 +324,10 @@ pub(crate) fn RangeHead(prefix: &'static str) -> impl IntoView {
                 </button>
             }
         });
-        let live = (h.zoom.get().is_none() && h.range.get() <= 24 * 3600).then(
+        let live = h.zoom.get().is_none().then(
             || view! { <span class="live" data-testid=format!("{prefix}-live")>"live"</span> },
         );
         view! {
-            <div class="seg-group">{ranges}</div>
             {zoom}
             {live}
         }

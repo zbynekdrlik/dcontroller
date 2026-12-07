@@ -272,7 +272,7 @@ pub fn ScenesPage() -> impl IntoView {
     }
     view! {
         {move || p.line.get().map(|(ok, text)| view! {
-            <div class=if ok { "result ok" } else { "result err" } data-testid="scene-line"
+            <div class=if ok { "result ok" } else { "result err" } data-testid="scene-line" data-use="1"
                 on:click=move |_| p.line.set(None)>{text}</div>
         })}
         <LastPanel p=p/>

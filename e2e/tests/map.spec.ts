@@ -57,25 +57,27 @@ test("the map is the start page: every device a box, every connection a line, a 
     { timeout: 30_000 },
   );
 
-  // #142: the colours speak of a window, 1 h by default; the switch moves
-  // them to 3 h or 24 h, and the line's state follows /api/links for it.
-  await expect(page.getByTestId("map-span-1h")).toHaveClass(/\bon\b/);
+  // #142: the colours speak of a window, 1 h by default; the one time
+  // choice (#200) moves them to 3 h or 6 h, and the line's state follows
+  // /api/links for it.
+  const range = (s: number) => page.locator(`[data-testid="map-range"][data-range="${s}"]`);
+  await expect(range(3600)).toHaveClass(/\bon\b/);
   const sum = (await page.request.get("/api/links").then((r) => r.json())).links.find(
     (l: any) => l.from === DEVICE && l.to === DEVICE,
   );
   const want = (late: number, peak: number, lat: number) =>
     late > 0 ? "bad" : lat > 0 && peak * 10 >= lat * 9 ? "warn" : "ok";
-  await page.getByTestId("map-span-24h").click();
-  await expect(page.getByTestId("map-span-24h")).toHaveClass(/\bon\b/);
+  await range(21600).click();
+  await expect(range(21600)).toHaveClass(/\bon\b/);
   await expect(line).toHaveAttribute(
     "data-state",
-    new RegExp(`^(${want(sum.late_24h, sum.peak_24h_us, sum.latency_24h_us)}|bad)$`),
+    new RegExp(`^(${want(sum.late_6h, sum.peak_6h_us, sum.latency_6h_us)}|bad)$`),
   );
-  await expect(page.locator(".legend")).toContainText("in the last 24 hours");
+  await expect(page.locator(".legend")).toContainText("in the last 6 hours");
   // #192: the legend is the colour key only; how to click and drag is its hover.
   await expect(page.locator(".legend")).not.toContainText("click a device");
   await expect(page.locator(".legend")).toHaveAttribute("title", /Click a device/);
-  await page.getByTestId("map-span-1h").click();
+  await range(3600).click();
   await expect(page.locator(".legend")).toContainText("in the last hour");
 
   // The network's hour at a glance: connections, the bridge, and the
@@ -374,10 +376,12 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   }
   expect(typeof five.bridges[0].to_asio_underruns_5m).toBe("number");
   expect(five.bridges[0].to_asio_underruns_5m).toBeLessThanOrEqual(five.bridges[0].to_asio_underruns_1h);
-  await expect(page.getByTestId("map-span").locator("button")).toHaveText(["5 min", "1 h", "3 h", "24 h"]);
-  await expect(page.getByTestId("map-span-1h")).toHaveClass(/\bon\b/);
-  await page.getByTestId("map-span-5min").click();
-  await expect(page.getByTestId("map-span-5min")).toHaveClass(/\bon\b/);
+  // #200: one time choice, four ranges, up to 6 hours.
+  await expect(page.getByTestId("map-span").locator("button")).toHaveText(["5 min", "1 h", "3 h", "6 h"]);
+  const span = (s: number) => page.locator(`[data-testid="map-range"][data-range="${s}"]`);
+  await expect(span(3600)).toHaveClass(/\bon\b/);
+  await span(300).click();
+  await expect(span(300)).toHaveClass(/\bon\b/);
   await expect(page.locator(".legend")).toContainText("in the last 5 minutes");
   await expect(node(DEVICE)).toBeVisible();
   // The bridge's way to ASIO is red in 5 min only for underruns of those
@@ -389,7 +393,7 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   } else if (b5.to_asio_underruns_5m > 0) {
     await expect(toAsio).toHaveAttribute("data-state", "bad");
   }
-  await page.getByTestId("map-span-1h").click();
+  await span(3600).click();
   await expect(page.locator(".legend")).toContainText("in the last hour");
 
   // A name looked for marks its device and no other.
