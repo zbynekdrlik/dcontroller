@@ -141,7 +141,21 @@ fn control_of(hit: &Element, el: &Element) -> Option<String> {
     } else {
         id(el)
     }?;
-    found.get_attribute("data-testid").filter(|t| !t.is_empty())
+    let testid = found.get_attribute("data-testid")?;
+    control_name(&testid, found.get_attribute("data-path").as_deref())
+}
+
+/// A control's name: its `data-testid`, and a form field's `data-path`
+/// after it (`svc-input/ndi.source`), so one testid shared by the fields
+/// of a form still counts each field on its own.
+pub fn control_name(testid: &str, path: Option<&str>) -> Option<String> {
+    if testid.is_empty() {
+        return None;
+    }
+    Some(match path.filter(|p| !p.is_empty()) {
+        Some(p) => format!("{testid}/{p}"),
+        None => testid.to_owned(),
+    })
 }
 
 fn view_now() -> String {
@@ -201,13 +215,30 @@ fn flush() {
         return;
     }
     let n = events.len();
-    let body = dcontroller_api::ControlEvents { events };
+    let body = match serde_json::to_string(&dcontroller_api::ControlEvents { events }) {
+        Ok(b) => b,
+        Err(e) => {
+            leptos::logging::log!("usage: {n} controls not encoded: {e}");
+            return;
+        }
+    };
+    // keepalive: a batch sent as the page goes away still arrives.
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &true.into());
+    init.set_body(&body.into());
+    let headers = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&headers, &"Content-Type".into(), &"application/json".into());
+    init.set_headers(&headers);
+    let req = match web_sys::Request::new_with_str_and_init("/api/usage/controls", &init) {
+        Ok(r) => gloo_net::http::Request::from(r),
+        Err(e) => {
+            leptos::logging::log!("usage: {n} controls not sent: {e:?}");
+            return;
+        }
+    };
     spawn_local(async move {
-        let sent = match gloo_net::http::Request::post("/api/usage/controls").json(&body) {
-            Ok(r) => r.send().await.map_err(|e| e.to_string()),
-            Err(err) => Err(err.to_string()),
-        };
-        match sent {
+        match req.send().await {
             Ok(r) if r.ok() => {}
             Ok(r) => leptos::logging::log!("usage: {n} controls, server answered {}", r.status()),
             Err(err) => leptos::logging::log!("usage: {n} controls not sent: {err}"),
@@ -345,6 +376,23 @@ mod tests {
         assert!(click_counts(&submit));
         assert!(!click_counts(&el("select")));
         assert!(!click_counts(&el("textarea")));
+    }
+
+    #[test]
+    fn a_form_field_counts_under_its_testid_and_its_path() {
+        assert_eq!(
+            control_name("map-range", None).as_deref(),
+            Some("map-range")
+        );
+        assert_eq!(
+            control_name("map-range", Some("")).as_deref(),
+            Some("map-range")
+        );
+        assert_eq!(
+            control_name("svc-input", Some("ndi.source")).as_deref(),
+            Some("svc-input/ndi.source")
+        );
+        assert_eq!(control_name("", Some("x")), None);
     }
 
     #[test]

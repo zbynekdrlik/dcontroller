@@ -53,8 +53,25 @@ test("the Map has one time choice of four ranges for its colours and its chart",
 test("each control used shows in /api/usage per control and value", async ({ page }) => {
   test.setTimeout(120_000);
   const msgs = watchConsole(page);
+  type Row = { control: string; value: string; count: number; days: number; last: number };
+  const controls = async (): Promise<Row[]> =>
+    (await page.evaluate(() => fetch("/api/usage").then((r) => r.json()))).controls;
+  const count = async (control: string, value: string) =>
+    (await controls()).find((c) => c.control === control && c.value === value)?.count ?? 0;
   await page.goto("/#map");
   await expect(page.getByTestId("map-view")).toBeVisible({ timeout: 30_000 });
+  // Earlier specs click the same controls: count from what is there now.
+  const watched: [string, string, number][] = [
+    ["map-range", "6 h", 1],
+    ["map-range", "1 h", 1],
+    // A toggle: the state each click turned it to.
+    ["map-problems", "on", 1],
+    ["map-problems", "off", 1],
+    ["map-view-links", "Links", 1],
+    ["map-find", "", 1],
+  ];
+  const before = new Map<string, number>();
+  for (const [c, v] of watched) before.set(`${c}|${v}`, await count(c, v));
   await range(page, 21600).click();
   await range(page, 3600).click();
   await page.getByTestId("map-problems").click();
@@ -65,26 +82,21 @@ test("each control used shows in /api/usage per control and value", async ({ pag
   await page.getByTestId("map-find").fill("secret words");
   await page.getByTestId("map-find").press("Enter");
   await page.getByTestId("map-find").fill("");
-  type Row = { control: string; value: string; count: number; days: number; last: number };
-  const controls = async (): Promise<Row[]> =>
-    (await page.evaluate(() => fetch("/api/usage").then((r) => r.json()))).controls;
-  const count = async (control: string, value: string) =>
-    (await controls()).find((c) => c.control === control && c.value === value)?.count ?? 0;
-  await expect.poll(() => count("map-range", "6 h"), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-  await expect.poll(() => count("map-range", "1 h"), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-  // A toggle: the state each click turned it to.
-  await expect.poll(() => count("map-problems", "on"), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-  await expect.poll(() => count("map-problems", "off"), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-  await expect.poll(() => count("map-view-links", "Links"), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-  await expect.poll(() => count("map-find", ""), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+  for (const [c, v, n] of watched) {
+    await expect
+      .poll(() => count(c, v), { timeout: 15_000, message: `${c} ${v}` })
+      .toBeGreaterThanOrEqual(before.get(`${c}|${v}`)! + n);
+  }
   const all = await controls();
   expect(all.some((c) => c.value.includes("secret"))).toBe(false);
   const six = all.find((c) => c.control === "map-range" && c.value === "6 h")!;
   expect(six.days).toBe(1);
   expect(Math.abs(six.last - Date.now() / 1000)).toBeLessThan(120);
 
-  // A zoom on a chart counts as the chart's use.
-  // The connection's chart, once the recorder has its first samples.
+  // A zoom on a chart counts as the chart's use: the connection's chart,
+  // once the recorder has its first samples.
+  const zooms = await count("map-chart", "");
+  const unzooms = await count("map-unzoom", "");
   await page.goto(`/#map/link/${DEVICE}/${DEVICE}`);
   await expect(page.getByTestId("map-flows").getByTestId("lat-source").first()).toBeVisible({ timeout: 30_000 });
   const over = page.getByTestId("map-chart").locator(".u-over");
@@ -97,13 +109,15 @@ test("each control used shows in /api/usage per control and value", async ({ pag
   await page.mouse.up();
   await expect(page.getByTestId("map-unzoom")).toBeVisible();
   await page.getByTestId("map-unzoom").click();
-  await expect
-    .poll(async () => (await controls()).some((c) => c.control === "map-chart"), { timeout: 15_000 })
-    .toBe(true);
-  await expect.poll(() => count("map-unzoom", ""), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => count("map-chart", ""), { timeout: 15_000 }).toBeGreaterThanOrEqual(zooms + 1);
+  await expect.poll(() => count("map-unzoom", ""), { timeout: 15_000 }).toBeGreaterThanOrEqual(unzooms + 1);
 
-  // The Changes page lists the controls with the views.
+  // A choice whose label carries a count ("Changes made 3") records its
+  // name; the Changes page lists the controls with the views.
+  const made = await count("changes-made", "made");
   await page.goto("/#changes");
+  await page.getByTestId("changes-made").click();
+  await expect.poll(() => count("changes-made", "made"), { timeout: 15_000 }).toBeGreaterThanOrEqual(made + 1);
   await page.getByTestId("changes-usage").click();
   await expect(
     page.locator('[data-testid="usage-control"][data-control="map-range"][data-value="6 h"]'),

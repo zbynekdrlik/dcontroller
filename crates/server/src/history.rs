@@ -753,8 +753,9 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    /// A video connection's frames lost, duplicated and skipped in the last
-    /// hour, 3 hours and day before `now`.
+    /// A video connection's frames lost, duplicated and skipped before
+    /// `now`, in this order: the last hour, 3 hours, day, 5 minutes and
+    /// 6 hours.
     pub fn video_windows(&self, conn: &str, now: i64) -> Result<[(u64, u64, u64); 5], String> {
         let db = self.conn();
         let mut q = db

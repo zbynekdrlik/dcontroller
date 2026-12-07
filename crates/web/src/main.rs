@@ -2011,9 +2011,10 @@ fn ChangeLog() -> impl IntoView {
                         changes::Item::Outage(o) => outage_row(o),
                     })
                     .collect_view();
+                // The value is the filter's name: the labels carry live counts.
                 let seg = move |k: u8, label: String, id: &'static str| {
                     view! {
-                        <button data-testid=id class=move || if filter.get() == k { "seg on" } else { "seg" }
+                        <button data-testid=id data-value=id.trim_start_matches("changes-") class=move || if filter.get() == k { "seg on" } else { "seg" }
                             on:click=move |_| { limit.set(CHANGES_PAGE); filter.set(k); }>{label}</button>
                     }
                 };

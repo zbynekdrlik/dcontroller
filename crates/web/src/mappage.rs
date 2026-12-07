@@ -1615,7 +1615,7 @@ pub fn MapPage() -> impl IntoView {
             m.layer.set(l);
         };
         view! {
-            <button data-testid=id aria-pressed=move || (m.layer.get() == l).to_string()
+            <button data-testid=id data-value=label aria-pressed=move || (m.layer.get() == l).to_string()
                 class=move || if m.layer.get() == l { "seg on" } else { "seg" }
                 on:click=pick>{label}</button>
         }
