@@ -60,6 +60,10 @@ pub struct BridgeConfig {
     /// E2E namespace has no PTP). Unset: the Dante clock (dsync).
     #[serde(default)]
     pub clock: Option<String>,
+    /// The Dante device's rate, Hz (48 kHz when unset): a receiver
+    /// subscribes only to a device at its own rate.
+    #[serde(default)]
+    pub dante_rate: Option<u32>,
 }
 
 impl BridgeConfig {
@@ -68,6 +72,9 @@ impl BridgeConfig {
         format!("{}-bridge", self.sender)
     }
 }
+
+/// The rates a bridge's Dante device can run at, Hz.
+pub const DANTE_RATES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
 
 /// The default `far_dir`.
 pub fn default_dir() -> PathBuf {
@@ -110,6 +117,11 @@ pub fn check(bridges: &[BridgeConfig], control: &[String]) -> Result<(), String>
         }
         if b.clock.as_deref().is_some_and(|c| c != "system") {
             return Err(format!("far bridge {s}: clock is \"system\" or unset"));
+        }
+        if b.dante_rate.is_some_and(|r| !DANTE_RATES.contains(&r)) {
+            return Err(format!(
+                "far bridge {s}: dante_rate is one of {DANTE_RATES:?} or unset"
+            ));
         }
     }
     Ok(())

@@ -8,6 +8,7 @@ fn bridge(sender: &str) -> BridgeConfig {
         ports: None,
         process_id: None,
         clock: None,
+        dante_rate: None,
     }
 }
 
@@ -35,7 +36,7 @@ fn file(at_ms: u64, playing: bool, fill: f64, c: api::FarCounts) -> StatusFile {
 }
 
 #[test]
-fn the_config_refuses_bad_senders_ports_and_clocks() {
+fn the_config_refuses_bad_senders_ports_clocks_and_rates() {
     let ctl = default_control();
     assert!(check(&[bridge("marek-nb")], &ctl).is_ok());
     assert!(check(&[bridge("")], &ctl).is_err());
@@ -51,6 +52,11 @@ fn the_config_refuses_bad_senders_ports_and_clocks() {
     clock.clock = Some("wall".into());
     assert!(check(&[clock], &ctl).is_err());
     assert!(check(&[bridge("nb")], &[]).is_err());
+    let mut rate = bridge("nb");
+    rate.dante_rate = Some(96_000);
+    assert!(check(std::slice::from_ref(&rate), &ctl).is_ok());
+    rate.dante_rate = Some(32_000);
+    assert!(check(&[rate], &ctl).is_err());
     assert_eq!(bridge("marek-nb").device(), "marek-nb-bridge");
 }
 

@@ -65,6 +65,9 @@ pub fn run(cfg: &Config, sender: &str, stop: &Arc<AtomicBool>) -> anyhow::Result
         .ports
         .map(|[arc, cmc, flows]| dlink::Ports { arc, cmc, flows });
     options.process_id = b.process_id;
+    if let Some(rate) = b.dante_rate {
+        options.dante_rate = rate;
+    }
     // The leg's address, not the interface: an interface may hold several.
     let place = dlink::Place::Ip(leg);
     let bridge = if b.clock.as_deref() == Some("system") {
@@ -81,7 +84,7 @@ pub fn run(cfg: &Config, sender: &str, stop: &Arc<AtomicBool>) -> anyhow::Result
     }
     .map_err(anyhow::Error::msg)?;
     let stream: SocketAddr = bridge.stream_addr();
-    info!(device = %name, leg = %leg, stream = %stream, sender = %b.sender_ip,
+    info!(device = %name, leg = %leg, stream = %stream, sender = %b.sender_ip, rate = options.dante_rate,
         "far bridge: running; the sender is told: dsend --bridge {stream}");
     let path = status_path(&cfg.far_dir, sender);
     let file = |ended: Option<String>, bridge: &Bridge| StatusFile {
