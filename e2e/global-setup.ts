@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, INTERCOM, SERVICE, VIDEO, run, root, routed } from "./env";
+import { DSYNC, INTERCOM, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
 
 // The stand-in dsync service node: its status, as dsync's contract names
 // the fields (the ones it says are no health, `offset_ns` and `settled`,
@@ -185,6 +185,69 @@ function startService(at: string): Promise<Server> {
   });
 }
 
+// vdisplay's test double (#197): vdisplay's own schema and sources, its
+// defaults (every output field `auto`, the NDI source null = the fleet
+// default), an ETag per revision and a PUT that takes If-Match (412 when
+// stale). It keeps each request's User-Agent for `GET /_test/agents`.
+function startVdisplay(at: string): Promise<Server> {
+  const schema = JSON.parse(readFileSync(resolve(__dirname, "fixtures/vdisplay-schema.json"), "utf8"));
+  const sources = JSON.parse(readFileSync(resolve(__dirname, "fixtures/vdisplay-sources.json"), "utf8"));
+  const first = () => ({
+    version: 1,
+    video: { ndi_source: null },
+    audio: { source: "ndi", dante_channel: null, pcm: "default", latency_ms: 60, gain_db: 0.0, limiter_ceiling_dbfs: -1.0 },
+    output: { card: "auto", connector: "auto", mode: "auto" },
+  });
+  let config: any = first();
+  let rev = 1;
+  let agents: string[] = [];
+  const etag = () => `"vd${rev}"`;
+  const [host, port] = at.split(":");
+  return new Promise((ok, fail) => {
+    const server = createServer((req, res) => {
+      const send = (code: number, body: object, tag = false) => {
+        res.writeHead(code, { "content-type": "application/json", ...(tag ? { etag: etag() } : {}) });
+        res.end(JSON.stringify(body));
+      };
+      let raw = "";
+      req.on("data", (c: Buffer) => (raw += c.toString()));
+      req.on("end", () => {
+        const at = `${req.method} ${req.url}`;
+        if (!req.url?.startsWith("/_test/")) agents.push(`${at} ${req.headers["user-agent"] ?? ""}`);
+        if (at === "GET /api/status")
+          send(200, {
+            app: "vdisplay",
+            version: "0.1.33",
+            run_id: "e2e-vdisplay",
+            health: "ok",
+            problems: [],
+            ndi_connected: true,
+            ndi_source_name: config.video.ndi_source ?? "the fleet default",
+          });
+        else if (at === "GET /api/config") send(200, config, true);
+        else if (at === "GET /api/schema") send(200, schema);
+        else if (at === "GET /api/sources") send(200, sources);
+        else if (at === "PUT /api/config") {
+          if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
+          else {
+            config = JSON.parse(raw);
+            rev += 1;
+            send(200, config, true);
+          }
+        } else if (at === "GET /_test/agents") send(200, agents);
+        else if (at === "POST /_test/reset") {
+          config = first();
+          agents = [];
+          rev += 1;
+          send(200, { rev });
+        } else send(404, { error: "not found" });
+      });
+    });
+    server.once("error", fail);
+    server.listen(Number(port), host, () => ok(server));
+  });
+}
+
 // The intercom hub's test double (#198): status only, its legs in
 // `links`. Each leg's health is the hub's own word; `POST
 // /_test/link?id=<leg>&health=<word>` sets one (a "bad" leg carries a
@@ -330,8 +393,9 @@ export default async function globalSetup() {
   const video = await startVideo();
   const service = await startService(SERVICE.at);
   const intercom = await startIntercom(INTERCOM.at);
+  const vdisplay = await startVdisplay(VDISPLAY.at);
   return async () => {
-    for (const s of [...dsync, ...video, service, intercom]) await new Promise((done) => s.close(done));
+    for (const s of [...dsync, ...video, service, intercom, vdisplay]) await new Promise((done) => s.close(done));
     for (const [c, what] of [
       [child, "dstack-dev"],
       [bridge, "bridge_device"],

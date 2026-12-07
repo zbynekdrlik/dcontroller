@@ -1,0 +1,60 @@
+{
+  "ndi": [
+    {
+      "name": "CAM-A (Arena - BG)",
+      "address": "192.0.2.51:5963"
+    },
+    {
+      "name": "CAM-A (Arena - TXT)",
+      "address": "192.0.2.51:5964"
+    }
+  ],
+  "pcms": [
+    "null",
+    "lavrate",
+    "samplerate",
+    "speexrate",
+    "jack",
+    "oss",
+    "pulse",
+    "speex",
+    "upmix",
+    "vdownmix"
+  ],
+  "cards": [
+    {
+      "path": "/dev/dri/card0",
+      "connectors": [
+        {
+          "name": "HDMI-A-1",
+          "connected": true,
+          "modes": [
+            "1920x1080@60",
+            "1920x1080@50",
+            "1280x720@60",
+            "1280x720@50"
+          ]
+        },
+        {
+          "name": "DP-1",
+          "connected": false,
+          "modes": []
+        }
+      ]
+    },
+    {
+      "path": "/dev/dri/card1",
+      "connectors": [
+        {
+          "name": "HDMI-A-2",
+          "connected": true,
+          "modes": [
+            "3840x2160@30",
+            "1920x1080@50"
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": []
+}

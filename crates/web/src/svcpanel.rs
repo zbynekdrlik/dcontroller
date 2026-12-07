@@ -95,8 +95,14 @@ fn label_of(fields: &[Field], c: &Changed) -> String {
         .map_or_else(|| c.path.clone(), |f| f.label.clone())
 }
 
-/// One field's input, bound to the draft.
-fn input(c: SvcCtl, f: Field, sources: Value) -> impl IntoView {
+/// One field's input, bound to the draft. A change re-checks the nested
+/// pickers that pick by it (`svcform::settle`, among `all`).
+fn input(
+    c: SvcCtl,
+    f: Field,
+    all: StoredValue<Vec<Field>>,
+    sources: StoredValue<Value>,
+) -> impl IntoView {
     let key = f.key();
     let path = f.path.clone();
     let now = move || c.draft.with(|d| svcform::shown(svc::get(d, &path)));
@@ -107,6 +113,9 @@ fn input(c: SvcCtl, f: Field, sources: Value) -> impl IntoView {
             Ok(v) => {
                 c.draft.update(|d| {
                     svc::set(d, &f.path, v);
+                    all.with_value(|all| {
+                        sources.with_value(|src| svcform::settle(all, src, d, &f.key()))
+                    });
                 });
                 c.bad.update(|b| {
                     b.remove(&f.key());
@@ -125,24 +134,32 @@ fn input(c: SvcCtl, f: Field, sources: Value) -> impl IntoView {
                 on:change=move |ev| set(event_target_checked(&ev).to_string())/>
         }
         .into_any(),
-        Kind::Choice(_) | Kind::Picker(_) => {
-            let listed = match &f.kind {
-                Kind::Picker(src) => svcform::options(&sources, src),
-                Kind::Choice(o) => o.iter().map(|v| svcform::shown(Some(v))).collect(),
-                _ => Vec::new(),
-            };
+        Kind::Choice(_) | Kind::Picker(_) | Kind::Nested(_) => {
+            // Drawn again on every draft change: a nested picker's list
+            // follows its parents' values.
             let opts = move || {
                 let cur = now();
-                svcform::choices(&field.get_value(), listed.clone(), &cur)
+                let f = field.get_value();
+                let listed = c.draft.with(|d| {
+                    all.with_value(|all| {
+                        sources
+                            .with_value(|src| svcform::listed(&f, all, src, d).unwrap_or_default())
+                    })
+                });
+                let empty = svcform::empty_name(&f);
+                svcform::choices(&f, listed, &cur)
                     .into_iter()
                     .map(|o| {
                         let on = o == cur;
                         let text = if o.is_empty() {
-                            "none".to_owned()
+                            empty.to_owned()
                         } else {
                             o.clone()
                         };
-                        view! { <option value=o selected=on>{text}</option> }
+                        // The property, not only the attribute: an option the
+                        // operator picked once ignores its attribute, and
+                        // `settle` can move the value under it.
+                        view! { <option value=o selected=on prop:selected=on>{text}</option> }
                     })
                     .collect_view()
             };
@@ -439,10 +456,12 @@ fn Settings(id: String) -> impl IntoView {
                             title="What the service could not list">{form.sources_errors.join("; ")}</p>
                     }
                 });
+                let all = StoredValue::new(fields.clone());
+                let sources = StoredValue::new(form.sources.clone());
                 let inputs = fields
                     .iter()
                     .cloned()
-                    .map(|f| input(c, f, form.sources.clone()))
+                    .map(|f| input(c, f, all, sources))
                     .collect_view();
                 view! {
                     {errors}

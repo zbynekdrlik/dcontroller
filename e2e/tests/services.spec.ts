@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { INTERCOM, SERVICE, VIDEO, nav } from "../env";
+import { INTERCOM, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
 
 // A rig service on the Map (#197): its box under its host's, coloured by
 // its own health; its panel shows the status and a settings form drawn
@@ -252,6 +252,110 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(edge("screen")).toHaveClass(/\bsel\b/);
   } finally {
     await hub("/_test/reset");
+  }
+  expect(msgs).toEqual([]);
+});
+
+// vdisplay's pickers (#197, vstack v0.1.33): `x-option-value` takes a card
+// by its path, `x-options-in` lists the chosen card's connectors and the
+// chosen connector's modes; `auto` (the schema's default) is always a
+// choice, a null NDI source is "default". A parent change keeps a child
+// still listed and puts any other back to auto. Every request says it is
+// dcontroller. The double is `global-setup.ts` `startVdisplay`.
+test("vdisplay's card, connector and mode are picked within each other and saved", async ({ page }) => {
+  test.setTimeout(180_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  // The spec's own reads say who they are, so they are told apart.
+  const vd = (path: string, init?: RequestInit) =>
+    fetch(`http://${VDISPLAY.at}${path}`, { ...init, headers: { "user-agent": "e2e-spec" } });
+  await vd("/_test/reset", { method: "POST" });
+  try {
+    const state = async () =>
+      ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === VDISPLAY.at)?.health ?? null;
+    await expect.poll(state, { timeout: 30_000, intervals: [1_000] }).toBe("ok");
+
+    await page.goto("/#map");
+    const node = page.locator(`svg.map g.node.service[data-service="${VDISPLAY.at}"]`);
+    await expect(node).toContainText("vdisplay 0.1.33", { timeout: 30_000 });
+    await node.click();
+    const panel = page.getByTestId("svc-panel");
+    await expect(panel).toHaveAttribute("data-service", VDISPLAY.at);
+    const field = (path: string) => panel.locator(`[data-testid="svc-input"][data-path="${path}"]`);
+    const opts = (path: string) => field(path).locator("option");
+
+    // The NDI source by its name; null is the fleet default.
+    await expect(field("video.ndi_source")).toHaveValue("", { timeout: 15_000 });
+    await expect(opts("video.ndi_source")).toHaveText(["default", "CAM-A (Arena - BG)", "CAM-A (Arena - TXT)"]);
+    // Cards by their path, auto first; with an auto card any card's connectors.
+    await expect(field("output.card")).toHaveValue("auto");
+    await expect(opts("output.card")).toHaveText(["auto", "/dev/dri/card0", "/dev/dri/card1"]);
+    await expect(opts("output.connector")).toHaveText(["auto", "HDMI-A-1", "DP-1", "HDMI-A-2"]);
+
+    // card1: its one connector; HDMI-A-2: its sink's modes.
+    await field("output.card").selectOption("/dev/dri/card1");
+    await expect(opts("output.connector")).toHaveText(["auto", "HDMI-A-2"]);
+    await field("output.connector").selectOption("HDMI-A-2");
+    await expect(opts("output.mode")).toHaveText(["auto", "3840x2160@30", "1920x1080@50"]);
+    await field("output.mode").selectOption("3840x2160@30");
+
+    // Back to card0: HDMI-A-2 is not on it, so the connector goes back to
+    // auto, and so does the mode no card0 connector lists.
+    await field("output.card").selectOption("/dev/dri/card0");
+    await expect(field("output.connector")).toHaveValue("auto");
+    await expect(field("output.mode")).toHaveValue("auto");
+    await expect(opts("output.connector")).toHaveText(["auto", "HDMI-A-1", "DP-1"]);
+    await field("output.connector").selectOption("HDMI-A-1");
+    await expect(opts("output.mode")).toHaveText(["auto", "1920x1080@60", "1920x1080@50", "1280x720@60", "1280x720@50"]);
+    await field("output.mode").selectOption("1920x1080@50");
+    // A connector that still lists the mode keeps it: back to auto (any
+    // card0 connector), the mode stays.
+    await field("output.connector").selectOption("auto");
+    await expect(field("output.mode")).toHaveValue("1920x1080@50");
+    await field("output.connector").selectOption("HDMI-A-1");
+    // A child reset after the operator picked its auto once (the option's
+    // own pick state no longer follows its attribute): it shows auto again.
+    await field("output.card").selectOption("/dev/dri/card1");
+    await expect(field("output.connector")).toHaveValue("auto");
+    await expect(field("output.connector").locator("option:checked")).toHaveText("auto");
+    await field("output.card").selectOption("/dev/dri/card0");
+    await field("output.connector").selectOption("HDMI-A-1");
+    await field("output.mode").selectOption("1920x1080@50");
+
+    await panel.getByTestId("svc-save").click();
+    await expect(page.getByTestId("svc-change")).toHaveText([
+      "HDMI output › Graphics card: auto → /dev/dri/card0",
+      "HDMI output › Output: auto → HDMI-A-1",
+      "HDMI output › Mode: auto → 1920x1080@50",
+    ]);
+    await page.getByTestId("svc-confirm-save").click();
+    await expect(panel.getByTestId("svc-note")).toHaveText("saved and read back: 3 fields changed");
+    // Read back into the form, and really in the service.
+    await expect(field("output.card")).toHaveValue("/dev/dri/card0");
+    await expect(field("output.connector")).toHaveValue("HDMI-A-1");
+    await expect(field("output.mode")).toHaveValue("1920x1080@50");
+    expect((await (await vd("/api/config")).json()).output).toEqual({
+      card: "/dev/dri/card0",
+      connector: "HDMI-A-1",
+      mode: "1920x1080@50",
+    });
+    // Read again: the saved values, with their lists.
+    await panel.getByTestId("svc-reload").click();
+    await expect(field("output.mode")).toHaveValue("1920x1080@50");
+    await expect(opts("output.connector")).toHaveText(["auto", "HDMI-A-1", "DP-1"]);
+
+    // Every request named dcontroller and its version, the save too.
+    const asked = async () => ((await (await vd("/_test/agents")).json()) as string[]).filter((a) => !a.endsWith(" e2e-spec"));
+    // The reader's status ask comes every 2 s.
+    await expect.poll(async () => (await asked()).some((a) => a.startsWith("GET /api/status ")), { timeout: 10_000 }).toBe(true);
+    const agents = await asked();
+    expect(agents.some((a) => a.startsWith("PUT /api/config "))).toBe(true);
+    for (const a of agents) expect(a).toMatch(/ dcontroller\/\d+\.\d+\.\d+$/);
+  } finally {
+    await vd("/_test/reset", { method: "POST" });
   }
   expect(msgs).toEqual([]);
 });

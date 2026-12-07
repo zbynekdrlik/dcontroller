@@ -12,6 +12,8 @@ const STATUS: &str = r#"{"app": "vdisplay", "version": "0.1.33", "run_id": "r1",
 struct Fake {
     config: Value,
     rev: u64,
+    /// Each request's method, path and User-Agent.
+    asked: Vec<(String, String, String)>,
 }
 
 fn etag(rev: u64) -> String {
@@ -34,6 +36,7 @@ fn serve() -> (String, Arc<StdMutex<Fake>>) {
     let fake = Arc::new(StdMutex::new(Fake {
         config: serde_json::json!({"ndi": {"source": "CAM 1"}, "fps": 50}),
         rev: 1,
+        asked: Vec::new(),
     }));
     let state = Arc::clone(&fake);
     std::thread::spawn(move || {
@@ -47,7 +50,7 @@ fn serve() -> (String, Arc<StdMutex<Fake>>) {
                 parts.next().unwrap_or("").to_owned(),
                 parts.next().unwrap_or("").to_owned(),
             );
-            let (mut len, mut if_match) = (0usize, None::<String>);
+            let (mut len, mut if_match, mut agent) = (0usize, None::<String>, String::new());
             loop {
                 let mut h = String::new();
                 r.read_line(&mut h).unwrap();
@@ -59,12 +62,14 @@ fn serve() -> (String, Arc<StdMutex<Fake>>) {
                 match k.to_ascii_lowercase().as_str() {
                     "content-length" => len = v.trim().parse().unwrap(),
                     "if-match" => if_match = Some(v.trim().to_owned()),
+                    "user-agent" => agent = v.trim().to_owned(),
                     _ => {}
                 }
             }
             let mut body = vec![0u8; len];
             r.read_exact(&mut body).unwrap();
             let mut f = state.lock().unwrap();
+            f.asked.push((method.clone(), path.clone(), agent));
             match (method.as_str(), path.as_str()) {
                 ("GET", "/api/status") => reply(&mut c, 200, None, STATUS),
                 ("GET", "/api/config") => {
@@ -378,4 +383,36 @@ fn a_save_the_service_took_but_reads_back_otherwise_is_logged_with_what_it_holds
         (e.name_asked.as_deref(), e.name_after.as_deref(), e.ok),
         (Some("fps: 59"), Some("fps: 60"), false)
     );
+}
+
+#[test]
+fn every_request_to_a_service_names_dcontroller_and_its_version() {
+    let (addr, fake) = serve();
+    let s = Services::new(std::slice::from_ref(&addr));
+    s.read_all();
+    let form = s.form(&addr);
+    let (_dir, changes) = log();
+    let mut config = form.config.clone();
+    config["fps"] = 30.into();
+    let req = svc::ServiceSave {
+        config,
+        etag: form.etag.clone().unwrap_or_default(),
+    };
+    let saved = s.save(&addr, &req, "e2e", &changes);
+    assert!(saved.ok, "{}", saved.message);
+    let want = format!("dcontroller/{}", env!("CARGO_PKG_VERSION"));
+    let asked = fake.lock().unwrap().asked.clone();
+    let paths: Vec<String> = asked.iter().map(|(m, p, _)| format!("{m} {p}")).collect();
+    for p in [
+        "GET /api/status",
+        "GET /api/config",
+        "GET /api/schema",
+        "GET /api/sources",
+        "PUT /api/config",
+    ] {
+        assert!(paths.iter().any(|x| x == p), "{p} not asked: {paths:?}");
+    }
+    for (m, p, agent) in asked {
+        assert_eq!(agent, want, "{m} {p}");
+    }
 }

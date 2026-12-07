@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One NDI source's picture on a local HDMI output and its sound on an ALSA device (vstack#51).",
+  "properties": {
+    "audio": {
+      "additionalProperties": false,
+      "properties": {
+        "dante_channel": {
+          "default": null,
+          "description": "<device>:<channel>, for the Dante source (not built yet).",
+          "title": "Dante channel",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gain_db": {
+          "default": 0.0,
+          "maximum": 40.0,
+          "minimum": -60.0,
+          "title": "Gain",
+          "type": "number",
+          "unit": "dB"
+        },
+        "latency_ms": {
+          "default": 60,
+          "description": "Whole milliseconds.",
+          "maximum": 1000,
+          "minimum": 5,
+          "title": "Device buffer",
+          "type": "integer",
+          "unit": "ms"
+        },
+        "limiter_ceiling_dbfs": {
+          "default": -1.0,
+          "description": "null = no limiter.",
+          "maximum": 0.0,
+          "minimum": -20.0,
+          "title": "Limiter ceiling",
+          "type": [
+            "number",
+            "null"
+          ],
+          "unit": "dBFS"
+        },
+        "pcm": {
+          "default": "default",
+          "description": "The ALSA playback device by its PCM id; a missing one plays nothing, never another. Required unless the sound is off.",
+          "title": "Sound device",
+          "type": "string",
+          "x-options": "pcms"
+        },
+        "source": {
+          "default": "ndi",
+          "description": "ndi = the sound of the NDI source shown; off = no sound. dante is not built yet.",
+          "enum": [
+            "ndi",
+            "off"
+          ],
+          "title": "Sound source",
+          "type": "string"
+        }
+      },
+      "title": "Sound",
+      "type": "object"
+    },
+    "output": {
+      "additionalProperties": false,
+      "properties": {
+        "card": {
+          "default": "auto",
+          "description": "auto = the first card with a connected output, or a path such as /dev/dri/card0.",
+          "pattern": "^(auto|/dev/dri/card[0-9]+)$",
+          "title": "Graphics card",
+          "type": "string",
+          "x-option-value": "path",
+          "x-options": "cards"
+        },
+        "connector": {
+          "default": "auto",
+          "description": "auto = the first connected one, or a name such as HDMI-A-1 (the card's connectors in /api/sources).",
+          "pattern": "[^\\s\\u0085]",
+          "title": "Output",
+          "type": "string",
+          "x-options-in": "cards[path = output.card].connectors[].name"
+        },
+        "mode": {
+          "default": "auto",
+          "description": "auto = the sink's preferred mode, or WxH@Hz such as 1920x1080@50 (the connector's modes in /api/sources); W 320..7680, H 240..4320, Hz 1..240.",
+          "pattern": "^(auto|[0-9]{3,4}x[0-9]{3,4}@[0-9]{1,3})$",
+          "title": "Mode",
+          "type": "string",
+          "x-mode-bounds": {
+            "height": [
+              240,
+              4320
+            ],
+            "hz": [
+              1,
+              240
+            ],
+            "width": [
+              320,
+              7680
+            ]
+          },
+          "x-options-in": "cards[path = output.card].connectors[name = output.connector].modes[]"
+        }
+      },
+      "title": "HDMI output",
+      "type": "object"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Config format",
+      "type": "integer"
+    },
+    "video": {
+      "additionalProperties": false,
+      "properties": {
+        "ndi_source": {
+          "default": null,
+          "description": "An NDI source's exact name; null = the fleet default source.",
+          "pattern": "[^\\s\\u0085]",
+          "title": "NDI source",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-option-value": "name",
+          "x-options": "ndi"
+        }
+      },
+      "title": "Picture",
+      "type": "object"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "vdisplay config",
+  "type": "object"
+}

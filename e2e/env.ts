@@ -81,3 +81,13 @@ export const INTERCOM = {
   at: `${routed.ip}:18791`,
   phone: "phone-e2e",
 } as const;
+
+// vdisplay's shape (#197, vstack v0.1.33): a double serving vdisplay's own
+// schema and sources (`e2e/fixtures/vdisplay-*.json`, the same files the
+// unit tests read), its box under the test device's too. Its pickers nest:
+// the card's connectors, the connector's modes. `GET /_test/agents` gives
+// the User-Agent of every request it had; `POST /_test/reset` puts its
+// defaults back.
+export const VDISPLAY = {
+  at: `${routed.ip}:18792`,
+} as const;

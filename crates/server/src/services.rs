@@ -230,6 +230,12 @@ struct Slot {
     misses: u32,
 }
 
+/// What every request to a service says it comes from (vdisplay logs it
+/// with each PUT): `dcontroller/<version>`.
+pub fn user_agent() -> String {
+    format!("dcontroller/{}", env!("CARGO_PKG_VERSION"))
+}
+
 /// The services, their newest reads, and the lock that runs saves one at
 /// a time.
 pub struct Services {
@@ -270,7 +276,10 @@ impl Services {
                     })
                     .collect(),
             ),
-            agent: ureq::AgentBuilder::new().resolver(names.clone()).build(),
+            agent: ureq::AgentBuilder::new()
+                .resolver(names.clone())
+                .user_agent(&user_agent())
+                .build(),
             names,
             saving: Mutex::new(()),
         }
