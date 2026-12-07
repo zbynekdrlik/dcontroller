@@ -166,15 +166,17 @@ pub fn outcome(p: &RenamePlan, r: Result<RenameReply<RenameResult>, String>) -> 
     };
     let back = if !res.restored {
         String::new()
-    } else if res.name != p.device {
-        // The rename back failed: the receivers moved on to the new name.
+    } else if res.kept_new {
+        // The rename back failed: the receivers and the stored names went
+        // on to the new name. Its failed steps, then where the stored names
+        // and the receivers are.
         let mut said: Vec<String> = restore()
-            .filter(|s| !s.ok && s.what != "restore read back")
+            .filter(|s| !s.ok && s.what != "restore read back" && s.what != "restore store")
             .map(|s| s.message.clone())
             .collect();
         said.extend(
             restore()
-                .filter(|s| s.what == "restore read back")
+                .filter(|s| s.what == "restore store" || s.what == "restore read back")
                 .map(|s| s.message.clone()),
         );
         format!(
@@ -300,16 +302,16 @@ pub fn RenameDialog() -> impl IntoView {
             let r =
                 crate::scenes::post_json::<_, RenameReply<RenameResult>>("/api/rename/device", &p)
                     .await;
-            // The card follows the device's name, also when a failed run
-            // left it on the new one.
-            let now = r
+            // The card follows the new name: done, or kept by a failed run
+            // (never a name that only was the last one read).
+            let follows = r
                 .as_ref()
                 .ok()
                 .and_then(|x| x.value.as_ref())
-                .map(|v| v.name.clone());
+                .is_some_and(|v| v.ok || v.kept_new);
             let line = outcome(&p, r);
-            if let Some(n) = now.filter(|n| *n != p.device) {
-                follow(&p.device, &n);
+            if follows {
+                follow(&p.device, &p.name);
             }
             ctl.result.set(Some(line));
             ctl.devices.set(Some(fetch_devices().await));
