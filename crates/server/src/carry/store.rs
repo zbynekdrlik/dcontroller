@@ -60,6 +60,17 @@ pub fn scene_refs(scene: &api::Scene, device: &str) -> usize {
         + scene.addresses.iter().filter(|a| is(&a.device)).count()
 }
 
+/// How many of `scene`'s rows name `device` (case aside), as their
+/// receiver or their source: the count the operator sees in the plan.
+pub fn scene_rows(scene: &api::Scene, device: &str) -> usize {
+    let is = |n: &str| n.eq_ignore_ascii_case(device);
+    scene
+        .rows
+        .iter()
+        .filter(|r| is(&r.rx_device) || r.source.as_ref().is_some_and(|s| is(&s.device)))
+        .count()
+}
+
 /// Renames every reference to `old` in `scene` to `new`; how many.
 pub fn rename_in_scene(scene: &mut api::Scene, old: &str, new: &str) -> usize {
     let mut n = 0;

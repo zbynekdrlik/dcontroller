@@ -35,11 +35,13 @@ pub struct Carried {
     pub state: Option<String>,
 }
 
-/// A saved scene that names the device, and how many times.
+/// A saved scene that names the device, and how many of its rows do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SceneRefs {
     pub name: String,
+    /// Its rows naming the device as receiver or source (its addresses and
+    /// receiver list move along, uncounted).
     pub refs: usize,
 }
 

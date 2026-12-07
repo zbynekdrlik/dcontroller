@@ -135,11 +135,11 @@ pub fn plan(
         .collect();
     let scenes = scenes
         .iter()
+        .filter(|s| store::scene_refs(s, old) > 0)
         .map(|s| api::SceneRefs {
             name: s.name.clone(),
-            refs: store::scene_refs(s, old),
+            refs: store::scene_rows(s, old),
         })
-        .filter(|s| s.refs > 0)
         .collect();
     let place = places
         .places
