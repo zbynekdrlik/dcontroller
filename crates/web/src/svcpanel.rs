@@ -213,7 +213,7 @@ fn legs(s: &svc::Service, chosen: Option<&str>) -> Option<impl IntoView + use<>>
             view! {
                 <tr class=if on { "sel" } else { "" } data-testid="svc-leg" data-leg=l.id.clone()
                     data-state=state>
-                    <th><a href=hash>{l.id.clone()}</a></th>
+                    <th><a href=hash data-testid="svc-leg-open">{l.id.clone()}</a></th>
                     <td>{l.to.clone()}</td>
                     <td>{l.kind.clone()}</td>
                     <td>{way}</td>

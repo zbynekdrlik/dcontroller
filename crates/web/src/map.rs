@@ -356,8 +356,8 @@ pub fn num(n: u64) -> String {
     out
 }
 
-/// The window a connection's colour speaks of (#142): the Map shows the
-/// last hour unless the 3 h or 24 h switch is on.
+/// The window a connection's colour speaks of (#142), the same choice as
+/// the chart's range under the Map (#200): 5 min, 1 h, 3 h or 6 h.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Span {
     /// What is wrong now: a fault that is over stops colouring the map
@@ -366,18 +366,37 @@ pub enum Span {
     #[default]
     H1,
     H3,
-    H24,
+    H6,
 }
 
 impl Span {
-    pub const ALL: [Span; 4] = [Span::M5, Span::H1, Span::H3, Span::H24];
+    pub const ALL: [Span; 4] = [Span::M5, Span::H1, Span::H3, Span::H6];
+
+    /// The window's length, s: the chart's range of the same choice.
+    pub fn secs(self) -> i64 {
+        match self {
+            Span::M5 => 300,
+            Span::H1 => 3600,
+            Span::H3 => 3 * 3600,
+            Span::H6 => 6 * 3600,
+        }
+    }
+
+    /// The window of a range, s; a range no longer offered (a stale
+    /// choice) is the hour (#200).
+    pub fn of_secs(secs: i64) -> Span {
+        Span::ALL
+            .into_iter()
+            .find(|s| s.secs() == secs)
+            .unwrap_or_default()
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Span::M5 => "5 min",
             Span::H1 => "1 h",
             Span::H3 => "3 h",
-            Span::H24 => "24 h",
+            Span::H6 => "6 h",
         }
     }
 
@@ -387,7 +406,7 @@ impl Span {
             Span::M5 => "5 minutes",
             Span::H1 => "hour",
             Span::H3 => "3 hours",
-            Span::H24 => "24 hours",
+            Span::H6 => "6 hours",
         }
     }
 
@@ -397,7 +416,7 @@ impl Span {
             Span::M5 => l.late_5m,
             Span::H1 => l.late_1h,
             Span::H3 => l.late_3h.max(l.late_1h),
-            Span::H24 => l.late_24h,
+            Span::H6 => l.late_6h.max(l.late_3h).max(l.late_1h),
         }
     }
 
@@ -411,7 +430,7 @@ impl Span {
             Span::M5 => (l.peak_5m_us, l.latency_5m_us),
             Span::H1 => (l.peak_us, l.latency_us),
             Span::H3 => (l.peak_3h_us, l.latency_3h_us),
-            Span::H24 => (l.peak_24h_us, l.latency_24h_us),
+            Span::H6 => (l.peak_6h_us, l.latency_6h_us),
         };
         if lat == 0 {
             (l.peak_us, l.latency_us)
@@ -481,7 +500,7 @@ pub fn video_window(c: &dcontroller_api::VideoConn, span: Span) -> (u64, u64, u6
         Span::M5 => (c.lost_5m, c.duplicated_5m, c.skipped_5m),
         Span::H1 => (c.lost_1h, c.duplicated_1h, c.skipped_1h),
         Span::H3 => (c.lost_3h, c.duplicated_3h, c.skipped_3h),
-        Span::H24 => (c.lost_24h, c.duplicated_24h, c.skipped_24h),
+        Span::H6 => (c.lost_6h, c.duplicated_6h, c.skipped_6h),
     }
 }
 
@@ -632,7 +651,7 @@ pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
         Span::M5 => c.lost_5m,
         Span::H1 => c.lost_1h,
         Span::H3 => c.lost_3h,
-        Span::H24 => c.lost_24h,
+        Span::H6 => c.lost_6h,
     }
 }
 
@@ -2362,6 +2381,7 @@ mod tests {
             lost_1h: h1,
             lost_3h: h1,
             lost_24h: h1,
+            lost_6h: h1,
         };
         let conn = |id: &str, source: &str| VideoConn {
             id: id.into(),
@@ -2469,6 +2489,7 @@ mod tests {
                     ..conn("b", "cam3", &dante.to_lowercase())
                 },
                 VideoConn {
+                    lost_6h: 4,
                     lost_24h: 4,
                     ..conn("c", "cam4", "strih")
                 },
@@ -2496,10 +2517,10 @@ mod tests {
         );
         assert_eq!(e("b").state, State::Warn);
         assert_eq!(g.nodes[e("b").to].kind, NodeKind::Device);
-        // Lost a day ago only: green in the hour, red in the day's window.
+        // Lost hours ago only: green in the hour, red in the 6 h window.
         assert_eq!(e("c").state, State::Ok);
-        let mut day = build(&net(), None, Span::H24);
-        with_video(&mut day, &v, Span::H24);
+        let mut day = build(&net(), None, Span::H6);
+        with_video(&mut day, &v, Span::H6);
         assert_eq!(
             day.edges
                 .iter()
@@ -2693,14 +2714,16 @@ mod tests {
         }
     }
 
-    fn sum(from: &str, to: &str, lat: u32, peak: u32, late_1h: u64, late_24h: u64) -> LinkSummary {
+    /// `late_6h` is also the day's: earlier than 6 hours nothing came.
+    fn sum(from: &str, to: &str, lat: u32, peak: u32, late_1h: u64, late_6h: u64) -> LinkSummary {
         LinkSummary {
             from: from.into(),
             to: to.into(),
             latency_us: lat,
             peak_us: peak,
             late_1h,
-            late_24h,
+            late_6h,
+            late_24h: late_6h,
             ..LinkSummary::default()
         }
     }
@@ -2869,8 +2892,8 @@ mod tests {
         // than the hour are no colour in the hour (#142)...
         assert_eq!(edge(&g, "desk", "amp").state, State::Warn);
         assert_eq!(edge(&g, "bridge", "stream").state, State::Ok);
-        // ...and red in the 24 h window, which counts them.
-        let day = build(&net(), Some(&l), Span::H24);
+        // ...and red in the 6 h window, which counts them (#200).
+        let day = build(&net(), Some(&l), Span::H6);
         let e = edge(&day, "bridge", "stream");
         assert_eq!((e.state, e.lost.as_deref()), (State::Bad, Some("2 late")));
         // Not recorded: no figures, the line is still there.
@@ -3073,6 +3096,37 @@ mod tests {
         assert_eq!(s.matches(r#"data-testid="map-area""#).count(), 3);
         assert!(s.contains(">Stage</text>") && s.contains(">no place set</text>"));
         assert!(s.contains(&format!(r#"viewBox="0 0 {:.0} "#, p.width)));
+    }
+
+    #[test]
+    fn the_map_window_is_the_charts_range_and_a_stale_one_is_the_hour() {
+        // #200: one choice, four windows, each the length of a chart range.
+        assert_eq!(Span::ALL.map(Span::label), ["5 min", "1 h", "3 h", "6 h"]);
+        assert_eq!(
+            Span::ALL.map(Span::secs),
+            crate::hist::RANGES.map(|(_, s)| s)
+        );
+        assert_eq!(
+            Span::ALL.map(Span::label),
+            crate::hist::RANGES.map(|(l, _)| l)
+        );
+        for s in Span::ALL {
+            assert_eq!(Span::of_secs(s.secs()), s);
+        }
+        // A range no longer offered (24 h, 7 d, 30 d, 1 y) or none: the hour.
+        for gone in [24 * 3600, 7 * 86_400, 30 * 86_400, 365 * 86_400, 0, -5] {
+            assert_eq!(Span::of_secs(gone), Span::H1, "{gone}");
+        }
+        assert_eq!(Span::default().secs(), crate::hist::DEFAULT_RANGE);
+        // 6 hours count what 3 hours leave out; a server without 6 h
+        // figures still shows the 3 h ones.
+        let mut l = sum("pc", "desk", 5000, 900, 0, 0);
+        l.late_3h = 2;
+        assert_eq!(Span::H6.late(&l), 2);
+        l.late_6h = 9;
+        (l.peak_6h_us, l.latency_6h_us) = (4800, 5000);
+        assert_eq!((Span::H6.late(&l), Span::H6.peak(&l)), (9, (4800, 5000)));
+        assert_eq!(Span::H6.words(), "6 hours");
     }
 
     #[test]

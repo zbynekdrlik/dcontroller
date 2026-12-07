@@ -111,12 +111,19 @@ const MIGRATIONS: &[&str] = &[
     // 13: the video nodes left out of the Map (#182), who and when.
     "CREATE TABLE video_left_out (node TEXT PRIMARY KEY COLLATE NOCASE, at INTEGER NOT NULL,
          user TEXT NOT NULL) WITHOUT ROWID;",
+    // 14: every control used in the app (#200): its `data-testid`, the
+    // value chosen and the kind, so the layout follows use per control.
+    "CREATE TABLE control_use (t INTEGER NOT NULL, user TEXT NOT NULL, view TEXT NOT NULL,
+         control TEXT NOT NULL, value TEXT NOT NULL, kind TEXT NOT NULL);
+     CREATE INDEX control_use_t ON control_use (t);",
 ];
 
 /// How long the record of use is kept, and how far back it is counted.
 pub const USAGE_DAYS: u32 = 30;
 /// The longest view or target name kept.
 pub const USAGE_TEXT: usize = 200;
+/// The most control uses one batch may carry (#200); the rest are dropped.
+pub const CONTROL_BATCH: usize = 200;
 
 /// Video reads thinned as [`thin`], each kept point summing the frames of
 /// the reads it stands for and keeping the highest latency among them.
@@ -397,6 +404,78 @@ impl Store {
         Ok(())
     }
 
+    /// Records a batch of control uses (#200) by `user` at `now`, at most
+    /// [`CONTROL_BATCH`]; drops what is older than [`USAGE_DAYS`]. Returns
+    /// how many were stored.
+    pub fn record_controls(
+        &self,
+        now: i64,
+        user: &str,
+        events: &[api::ControlEvent],
+    ) -> Result<usize, String> {
+        let cut = |s: &str| s.chars().take(USAGE_TEXT).collect::<String>();
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let mut n = 0;
+        {
+            let mut ins = tx
+                .prepare_cached(
+                    "INSERT INTO control_use (t, user, view, control, value, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .map_err(|e| e.to_string())?;
+            for e in events.iter().take(CONTROL_BATCH) {
+                if e.control.is_empty() {
+                    continue;
+                }
+                ins.execute(params![
+                    now,
+                    cut(user),
+                    cut(&e.view),
+                    cut(&e.control),
+                    cut(&e.value),
+                    cut(&e.kind)
+                ])
+                .map_err(|e| e.to_string())?;
+                n += 1;
+            }
+            tx.execute(
+                "DELETE FROM control_use WHERE t < ?1",
+                params![now - i64::from(USAGE_DAYS) * 86_400],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(n)
+    }
+
+    /// Each control and value used in the last [`USAGE_DAYS`], the most
+    /// used first (#200).
+    fn controls(&self, now: i64) -> Result<Vec<api::ControlCount>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare(
+                "SELECT control, value, COUNT(*), COUNT(DISTINCT t / 86400), MAX(t)
+                 FROM control_use WHERE t >= ?1 GROUP BY control, value
+                 ORDER BY COUNT(*) DESC, MAX(t) DESC, control, value LIMIT 500",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![now - i64::from(USAGE_DAYS) * 86_400], |r| {
+                Ok(api::ControlCount {
+                    control: r.get(0)?,
+                    value: r.get(1)?,
+                    count: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                    days: u32::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                    last: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
     /// Each view and thing opened in the last [`USAGE_DAYS`], the most
     /// opened first.
     /// Every device's place, the places in the order of their first use.
@@ -645,9 +724,12 @@ impl Store {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
+        drop(q);
+        drop(db);
         Ok(api::Usage {
             days: USAGE_DAYS,
             rows,
+            controls: self.controls(now)?,
         })
     }
 
@@ -671,9 +753,10 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    /// A video connection's frames lost, duplicated and skipped in the last
-    /// hour, 3 hours and day before `now`.
-    pub fn video_windows(&self, conn: &str, now: i64) -> Result<[(u64, u64, u64); 4], String> {
+    /// A video connection's frames lost, duplicated and skipped before
+    /// `now`, in this order: the last hour, 3 hours, day, 5 minutes and
+    /// 6 hours.
+    pub fn video_windows(&self, conn: &str, now: i64) -> Result<[(u64, u64, u64); 5], String> {
         let db = self.conn();
         let mut q = db
             .prepare_cached(
@@ -681,8 +764,11 @@ impl Store {
                  FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3",
             )
             .map_err(|e| e.to_string())?;
-        let mut out = [(0, 0, 0); 4];
-        for (i, span) in [3600, 3 * 3600, 24 * 3600, 300].into_iter().enumerate() {
+        let mut out = [(0, 0, 0); 5];
+        for (i, span) in [3600, 3 * 3600, 24 * 3600, 300, 6 * 3600]
+            .into_iter()
+            .enumerate()
+        {
             let (a, b, c): (i64, i64, i64) = q
                 .query_row(params![conn, now - span, now], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -1224,10 +1310,10 @@ impl Store {
         let mut older = db
             .prepare_cached(&format!(
                 "SELECT COALESCE(f.sources, '[]'), COALESCE(f.latency_us, 0), x.t >= ?4 AS recent,
-                        SUM(x.late), MAX(x.peak)
+                        SUM(x.late), MAX(x.peak), x.t >= ?5 AS six
                  FROM minute x {FLOW}
                  WHERE x.device = ?1 AND x.t >= ?2 AND x.t < ?3
-                 GROUP BY f.sources, f.latency_us, recent"
+                 GROUP BY f.sources, f.latency_us, recent, six"
             ))
             .map_err(|e| e.to_string())?;
         // Seconds of the hour with a late packet, per source (#130): two
@@ -1255,8 +1341,8 @@ impl Store {
             // The hour's best (share of the latency, peak), and the 3 h and
             // day's best (share, peak, latency).
             type Best = Option<(u32, u32, u32)>;
-            // The third: the last 5 minutes' best.
-            type Found = (api::LinkSummary, Flows, Option<(u32, u32)>, [Best; 3]);
+            // The third: the last 5 minutes' best; the fourth: 6 hours' (#200).
+            type Found = (api::LinkSummary, Flows, Option<(u32, u32)>, [Best; 4]);
             let mut found: Vec<Found> = Vec::new();
             let rows = per
                 .query_map(params![id, hour, now, step, hour_floor], |r| {
@@ -1292,7 +1378,7 @@ impl Store {
                             },
                             Vec::new(),
                             None,
-                            [None, None, None],
+                            [None, None, None, None],
                         ));
                         found.len() - 1
                     }
@@ -1301,8 +1387,9 @@ impl Store {
                 l.late_24h += count(late);
                 // Everything in the second tier is inside 3 hours.
                 l.late_3h += count(late);
-                for span in spans.iter_mut().take(2) {
-                    keep_best(span, peak, lat);
+                l.late_6h += count(late);
+                for i in [0, 1, 3] {
+                    keep_best(&mut spans[i], peak, lat);
                 }
                 if b < 0 {
                     // The seconds between the minute tier and the hour.
@@ -1341,18 +1428,22 @@ impl Store {
                 }
             }
             let rows = older
-                .query_map(params![id, day, hour_floor, now - 3 * 3600], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, u32>(1)?,
-                        r.get::<_, bool>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, u32>(4)?,
-                    ))
-                })
+                .query_map(
+                    params![id, day, hour_floor, now - 3 * 3600, now - 6 * 3600],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, u32>(1)?,
+                            r.get::<_, bool>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, u32>(4)?,
+                            r.get::<_, bool>(5)?,
+                        ))
+                    },
+                )
                 .map_err(|e| e.to_string())?;
             for row in rows {
-                let (sources, lat, recent, late, peak) = row.map_err(|e| e.to_string())?;
+                let (sources, lat, recent, late, peak, six) = row.map_err(|e| e.to_string())?;
                 let from = source(&sources);
                 // A connection with nothing in the last hour is not listed.
                 if let Some((l, _, _, spans)) = found
@@ -1364,6 +1455,10 @@ impl Store {
                     if recent {
                         l.late_3h += count(late);
                         keep_best(&mut spans[0], peak, lat);
+                    }
+                    if six {
+                        l.late_6h += count(late);
+                        keep_best(&mut spans[3], peak, lat);
                     }
                 }
             }
@@ -1401,6 +1496,9 @@ impl Store {
                 }
                 if let Some((_, p, lat)) = spans[2] {
                     (l.peak_5m_us, l.latency_5m_us) = (p, lat);
+                }
+                if let Some((_, p, lat)) = spans[3] {
+                    (l.peak_6h_us, l.latency_6h_us) = (p, lat);
                 }
                 l.flows = u16::try_from(flows.len()).unwrap_or(u16::MAX);
                 l.typical_us = flows
@@ -1709,8 +1807,21 @@ mod bridge_tests {
             .unwrap();
         st.add_video("other", &p(now, 10.0, 9, 9, 9)).unwrap();
         let w = st.video_windows("jxs:cam3->strih", now).unwrap();
-        // The last: the 5 minutes (the newest loss is 500 s old).
-        assert_eq!(w, [(1, 0, 0), (4, 0, 0), (4, 5, 2), (0, 0, 0)]);
+        // The 5 minutes (the newest loss is 500 s old), then 6 hours (#200):
+        // the losses 2 h ago and in the hour, not the day's duplicates.
+        assert_eq!(w, [(1, 0, 0), (4, 0, 0), (4, 5, 2), (0, 0, 0), (4, 0, 0)]);
+        // 6 hours hold a loss 5 h old that 3 hours do not, 24 h one 7 h old.
+        st.add_video("six", &p(now - 7 * 3600, 1.0, 4, 0, 0))
+            .unwrap();
+        st.add_video("six", &p(now - 5 * 3600, 1.0, 2, 0, 0))
+            .unwrap();
+        st.add_video("six", &p(now - 100, 1.0, 1, 0, 0)).unwrap();
+        let w = st.video_windows("six", now).unwrap();
+        assert_eq!(
+            w.map(|x| x.0),
+            [1, 1, 7, 1, 3],
+            "1 h, 3 h, 24 h, 5 min, 6 h"
+        );
         let spark = st.video_spark("jxs:cam3->strih", now).unwrap();
         assert_eq!(spark.len(), 60);
         assert!(spark.iter().flatten().all(|v| (40.0..=42.0).contains(v)));
@@ -2017,6 +2128,65 @@ mod tests {
     }
 
     #[test]
+    fn each_control_and_value_is_counted_with_its_days_and_last_use() {
+        let st = Store::memory().unwrap();
+        let now = 3_000_000;
+        let ev = |control: &str, value: &str| api::ControlEvent {
+            view: "map".into(),
+            control: control.into(),
+            value: value.into(),
+            kind: "click".into(),
+        };
+        // 40 days ago: dropped by the next record.
+        st.record_controls(now - 40 * 86_400, "owner", &[ev("map-range", "24 h")])
+            .unwrap();
+        // Two days, one of them twice, and another value once.
+        let n = st
+            .record_controls(
+                now - 86_400,
+                "owner",
+                &[ev("map-range", "1 h"), ev("map-range", "1 h")],
+            )
+            .unwrap();
+        assert_eq!(n, 2);
+        st.record_controls(
+            now - 10,
+            "local",
+            &[
+                ev("map-range", "1 h"),
+                ev("map-problems", ""),
+                // No control: nothing to count.
+                ev("", "x"),
+            ],
+        )
+        .unwrap();
+        st.record_controls(now, "owner", &[ev("map-range", "5 min")])
+            .unwrap();
+        let got: Vec<(String, String, u64, u32, i64)> = st
+            .usage(now)
+            .unwrap()
+            .controls
+            .into_iter()
+            .map(|c| (c.control, c.value, c.count, c.days, c.last))
+            .collect();
+        let row = |c: &str, v: &str, n, d, t| (c.to_owned(), v.to_owned(), n, d, t);
+        assert_eq!(
+            got,
+            [
+                row("map-range", "1 h", 3, 2, now - 10),
+                row("map-range", "5 min", 1, 1, now),
+                row("map-problems", "", 1, 1, now - 10),
+            ]
+        );
+        // A batch past the limit keeps its first CONTROL_BATCH uses.
+        let many = vec![ev("map-find", ""); CONTROL_BATCH + 5];
+        assert_eq!(
+            st.record_controls(now, "owner", &many).unwrap(),
+            CONTROL_BATCH
+        );
+    }
+
+    #[test]
     fn what_is_opened_is_counted_the_most_first_and_old_use_drops() {
         let st = Store::memory().unwrap();
         let now = 3_000_000;
@@ -2167,6 +2337,10 @@ mod tests {
         assert_eq!(v.late_3h, 1);
         // Five hours ago video peaked at 400 of 10 000; the hour at 4000.
         assert_eq!((v.peak_24h_us, v.latency_24h_us), (4000, 10_000));
+        // #200: 6 hours hold the samples 5 h old that 3 hours leave out.
+        assert_eq!((p.late_6h, v.late_6h), (10, 3));
+        assert_eq!((p.peak_6h_us, p.latency_6h_us), (1900, 2000));
+        assert_eq!((v.peak_6h_us, v.latency_6h_us), (4000, 10_000));
         // A receiver silent for the last hour has no connection listed.
         st.set_flow("amp", 1, &src("desk", 1000), now - 90_000)
             .unwrap();

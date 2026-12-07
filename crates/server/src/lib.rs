@@ -27,7 +27,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::http::{HeaderValue, header};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use serde::{Deserialize, Serialize};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -668,6 +668,41 @@ async fn record_use(
     }
 }
 
+/// Controls used in the page (#200): a batch, kept so each control's
+/// place in the layout can follow its use.
+async fn record_controls(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(b): axum::Json<dcontroller_api::ControlEvents>,
+) -> StatusCode {
+    let who = user(&headers);
+    let now = history::unix_now();
+    let sent = b.events.len();
+    match tokio::task::spawn_blocking(move || s.history.record_controls(now, &who, &b.events)).await
+    {
+        Ok(Ok(n)) => {
+            if n < sent {
+                tracing::warn!(
+                    sent,
+                    stored = n,
+                    "usage: controls past the batch limit or unnamed dropped"
+                );
+            } else {
+                tracing::debug!(stored = n, "usage: controls recorded");
+            }
+            StatusCode::NO_CONTENT
+        }
+        Ok(Err(err)) => {
+            tracing::error!(error = %err, "usage: controls not recorded");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "usage: controls task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+}
+
 async fn usage(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Usage>, StatusCode> {
     let now = history::unix_now();
     tokio::task::spawn_blocking(move || s.history.usage(now))
@@ -1071,6 +1106,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/forget", axum::routing::post(forget))
         .route("/api/place-order", axum::routing::post(place_order))
         .route("/api/usage", get(usage).post(record_use))
+        .route("/api/usage/controls", post(record_controls))
         .route("/api/clocks", get(clocks_now))
         .route("/api/meters/{device}", get(meter_report))
         .route("/api/levels", get(levels_report))

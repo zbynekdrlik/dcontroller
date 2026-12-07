@@ -448,6 +448,7 @@ pub fn report(
                 lost_3h: w[1].0,
                 lost_24h: w[2].0,
                 lost_5m: w[3].0,
+                lost_6h: w[4].0,
             });
         }
     }
@@ -475,6 +476,9 @@ pub fn report(
             lost_24h: w[2].0,
             duplicated_24h: w[2].1,
             skipped_24h: w[2].2,
+            lost_6h: w[4].0,
+            duplicated_6h: w[4].1,
+            skipped_6h: w[4].2,
             spark: history.video_spark(&s.conn.id, now)?,
             age_s: Some(i64::try_from(s.at.elapsed().as_secs()).unwrap_or(i64::MAX)),
         });
@@ -687,7 +691,8 @@ mod tests {
                 lost_5m: 3,
                 lost_1h: 7,
                 lost_3h: 12,
-                lost_24h: 12
+                lost_24h: 12,
+                lost_6h: 12
             })
         );
         assert_eq!(r.nodes[1].capture, None);

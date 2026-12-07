@@ -28,6 +28,9 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   ]);
   const cap = camNode(v).capture;
   expect(cap.lost_24h).toBeGreaterThanOrEqual(cap.lost_1h);
+  // #200: the Map's 6 h window.
+  expect(cap.lost_6h).toBeGreaterThanOrEqual(cap.lost_1h);
+  expect(cap.lost_24h).toBeGreaterThanOrEqual(cap.lost_6h);
   // An OBS box counts no capture of its own.
   expect(v.nodes.find((n: any) => n.name === VIDEO.obs).capture).toBeNull();
   const capHist = await (await page.request.get(`/api/video/${encodeURIComponent(`capture:${VIDEO.cam}`)}`)).json();

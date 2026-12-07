@@ -470,10 +470,10 @@ mod tests {
     #[test]
     fn a_routing_point_names_the_window_the_map_colours_by() {
         // #123: the state follows the Map's window, so its words do too.
-        let (class, words) = point(Cell::Ok(1), Some(State::Bad), map::Span::H24);
+        let (class, words) = point(Cell::Ok(1), Some(State::Bad), map::Span::H6);
         assert_eq!(class, "cell err");
         assert!(
-            words.contains("late packets in the last 24 hours"),
+            words.contains("late packets in the last 6 hours"),
             "{words}"
         );
         let (_, words) = point(Cell::Ok(1), Some(State::Bad), map::Span::H1);
@@ -485,13 +485,13 @@ mod tests {
 
     #[test]
     fn a_device_cross_point_takes_the_worse_of_now_and_the_connections_last_hour() {
-        let link = |from: &str, to: &str, late_1h, late_24h| LinkSummary {
+        let link = |from: &str, to: &str, late_1h, late_6h| LinkSummary {
             from: from.into(),
             to: to.into(),
             latency_us: 4000,
             peak_us: 800,
             late_1h,
-            late_24h,
+            late_6h,
             ..LinkSummary::default()
         };
         let links = Links {
@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(link_of(&states, "DESK", "Amp"), Some(State::Bad));
         // Late earlier than the hour is no colour in the hour (#142).
         assert_eq!(link_of(&states, "desk", "rec"), Some(State::Ok));
-        let day = link_states(Some(&links), map::Span::H24);
+        let day = link_states(Some(&links), map::Span::H6);
         assert_eq!(link_of(&day, "desk", "rec"), Some(State::Bad));
         assert_eq!(link_of(&states, "desk", "pa"), Some(State::Ok));
         assert_eq!(link_of(&states, "desk", "none"), None);

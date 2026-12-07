@@ -38,7 +38,9 @@ mod services;
 mod settings;
 mod svcform;
 mod svcpanel;
+mod testids;
 mod textbudget;
+mod usage;
 use matrix::{Grid, affected, cell, elsewhere, problems, tally};
 
 const VERSION: &str = env!("DC_VERSION");
@@ -114,7 +116,8 @@ fn App() -> impl IntoView {
                 mappage::MapView::Schema
             },
         ),
-        span: RwSignal::new(map::Span::default()),
+        // The chart's range is the window (#200): one choice.
+        span: Memo::new(move |_| map::Span::of_secs(hst.range.get())),
         // A link to a video connection opens the video network (#124).
         layer: RwSignal::new(
             map::Sel::from_hash(&window().location().hash().unwrap_or_default())
@@ -485,7 +488,7 @@ fn App() -> impl IntoView {
     let menu = RwSignal::new(false);
     view! {
         <div class=move || if menu.get() { "app menu-open" } else { "app" }>
-        <div class="scrim" data-testid="menu-scrim" on:click=move |_| menu.set(false)></div>
+        <div class="scrim" data-testid="menu-scrim" data-use="1" on:click=move |_| menu.set(false)></div>
         <aside class="side" data-testid="menu" aria-hidden=move || (!menu.get()).to_string()>
             <div class="brand">{logo()}<span>"dcontroller"</span></div>
             <nav class="nav">
@@ -523,7 +526,7 @@ fn App() -> impl IntoView {
                 Some(Ok(c)) => clock::lock_alarm(c),
                 _ => None,
             }).map(|line| view! {
-                <p class="alarm" role="alert" data-testid="dsync-alarm"><a href="#clock">{line}</a></p>
+                <p class="alarm" role="alert" data-testid="dsync-alarm"><a href="#clock" data-testid="dsync-alarm-open">{line}</a></p>
             })}
             {move || devices.with(|d| match d {
                 Some(Ok(d)) => carriage::alarm(d),
@@ -963,7 +966,7 @@ fn MeterView(d: Devices) -> impl IntoView {
                         let n = name.clone();
                         view! {
                             <tr data-testid="mtr-all-row" data-name=name.clone()>
-                                <td><a class="strong" href=href on:click=move |_| {
+                                <td><a class="strong" href=href data-testid="mtr-all-open" on:click=move |_| {
                                     mtr.report.set(None);
                                     mtr.device.set(Some(n.clone()));
                                 }>{name.clone()}</a></td>
@@ -1238,7 +1241,7 @@ fn ResultLine() -> impl IntoView {
         ctl.result.get().map(|r| {
             let class = if r.ok { "result ok" } else { "result err" };
             view! {
-                <div class=class data-testid="change-result" on:click=move |_| ctl.result.set(None)>
+                <div class=class data-testid="change-result" data-use="1" on:click=move |_| ctl.result.set(None)>
                     {if r.ok { format!("Done: {}", r.message) } else { format!("Not changed: {}", r.message) }}
                 </div>
             }
@@ -1722,7 +1725,7 @@ fn MulticastDialog() -> impl IntoView {
                                 let on = a.chosen.contains(&n);
                                 view! {
                                     <label data-testid="multicast-channel" data-channel=n.to_string()>
-                                        <input type="checkbox" checked=on disabled=busy || (full && !on)
+                                        <input type="checkbox" data-testid="multicast-channel-on" checked=on disabled=busy || (full && !on)
                                             on:change=move |_| ctl.multicast.update(|m| if let Some(m) = m {
                                                 if let Some(i) = m.chosen.iter().position(|c| *c == n) {
                                                     m.chosen.remove(i);
@@ -1804,11 +1807,28 @@ fn UsageTable(usage: RwSignal<Option<Result<dcontroller_api::Usage, String>>>) -
                         view! {
                             <tr data-testid="usage-row">
                                 <td>{r.view.clone()}</td>
-                                <td><a href=href>{if r.target.is_empty() { "the page".to_owned() } else { r.target.clone() }}</a></td>
+                                <td><a href=href data-testid="usage-open">{if r.target.is_empty() { "the page".to_owned() } else { r.target.clone() }}</a></td>
                                 <td class="num">{r.count}</td>
                                 <td>{pages::time_text(r.last)}</td>
                             </tr>
                         }
+                    }).collect_view()}
+                </tbody>
+            </table>
+            </div>
+            // Each control used (#200): what the layout should put first.
+            <div class="table-wrap">
+            <table class="grid" data-testid="usage-controls">
+                <thead><tr><th>"Control"</th><th>"Value"</th><th class="num">"Times"</th><th class="num">"Days"</th><th>"Last"</th></tr></thead>
+                <tbody>
+                    {u.controls.into_iter().map(|c| view! {
+                        <tr data-testid="usage-control" data-control=c.control.clone() data-value=c.value.clone()>
+                            <td class="mono">{c.control.clone()}</td>
+                            <td>{c.value.clone()}</td>
+                            <td class="num">{c.count}</td>
+                            <td class="num">{c.days}</td>
+                            <td>{pages::time_text(c.last)}</td>
+                        </tr>
                     }).collect_view()}
                 </tbody>
             </table>
@@ -1923,7 +1943,7 @@ fn outage_row(o: &changes::Outage) -> AnyView {
             <td>{when}</td>
             <td><span class="chip info">"device status"</span></td>
             <td>
-                <a class="strong" href=link>{format!("{} \u{2192} {}", o.from, o.to)}</a>
+                <a class="strong" href=link data-testid="problem-open">{format!("{} \u{2192} {}", o.from, o.to)}</a>
                 <br/><span class="muted small">{o.channels.join(", ")}</span>
             </td>
             <td colspan="3">{detail}</td>
@@ -1961,10 +1981,6 @@ fn ChangeLog() -> impl IntoView {
                 view! { <p class="status error">{format!("Changes not readable: {e}")}</p> }
                     .into_any()
             }
-            Some(Ok(v)) if v.is_empty() => {
-                view! { <p class="status" data-testid="changes-empty">"No changes yet."</p> }
-                    .into_any()
-            }
             Some(Ok(v)) => {
                 // The log names a source by its label: its number is today's
                 // (#176), from the device list.
@@ -1995,9 +2011,10 @@ fn ChangeLog() -> impl IntoView {
                         changes::Item::Outage(o) => outage_row(o),
                     })
                     .collect_view();
+                // The value is the filter's name: the labels carry live counts.
                 let seg = move |k: u8, label: String, id: &'static str| {
                     view! {
-                        <button data-testid=id class=move || if filter.get() == k { "seg on" } else { "seg" }
+                        <button data-testid=id data-value=id.trim_start_matches("changes-") class=move || if filter.get() == k { "seg on" } else { "seg" }
                             on:click=move |_| { limit.set(CHANGES_PAGE); filter.set(k); }>{label}</button>
                     }
                 };
@@ -2188,7 +2205,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
             view! {
                 <th class=if open { "txdev open" } else { "txdev folded" } colspan=span
                     rowspan=if open { 1 } else { 2 }
-                    data-testid="tx-device" data-name=name_attr title=t.device.clone()
+                    data-testid="tx-device" data-use="1" data-name=name_attr title=t.device.clone()
                     on:click=move |_| if !forced { flip(tx_open, &name) }>
                     <span>{label}</span>
                     <NoMeters device=t.device.clone()/>
@@ -2204,7 +2221,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                 let t = &shown.tx[i];
                 let ask = RenameAsk::tx(d, &t.device, t.numbers[c], &t.channels[c]);
                 view! {
-                    <th class="txch rename" data-testid="tx-channel-head"
+                    <th class="txch rename" data-testid="tx-channel-head" data-use="1"
                         data-name=format!("{}/{}", t.device, t.channels[c])
                         title="Rename this TX channel"
                         on:click=move |_| ctl.renaming.set(Some(ask.clone()))>
@@ -2277,7 +2294,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                     <td class=class data-testid="cell" data-rx=r.device.clone() data-tx=tx_attr
                         data-link=state title=words>
                         {match href {
-                            Some(href) => view! { <a href=href>{n.to_string()}</a> }.into_any(),
+                            Some(href) => view! { <a href=href data-testid="link-count-open">{n.to_string()}</a> }.into_any(),
                             None => view! { {(n > 0).then(|| n.to_string())} }.into_any(),
                         }}
                     </td>
@@ -2286,7 +2303,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
             .collect_view();
         rows.push(view! {
             <tr class="rxdev">
-                <th class=if open { "rxname open" } else { "rxname" } data-testid="rx-device" data-name=name_attr
+                <th class=if open { "rxname open" } else { "rxname" } data-testid="rx-device" data-use="1" data-name=name_attr
                     on:click=move |_| if !forced { flip(rx_open, &name) }>
                     <span>{label}</span>
                     <NoMeters device=r.device.clone()/>
@@ -2320,7 +2337,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                         });
                         let class = if ask.is_some() { format!("{} pick", x.class()) } else { x.class().to_owned() };
                         view! {
-                            <td class=class data-testid="cell"
+                            <td class=class data-testid="cell" data-use="1"
                                 data-rx=format!("{}/{}", r.device, rc.label) data-tx=tx_attr
                                 title=rc.status.clone().unwrap_or_default()
                                 on:click=move |_| if let Some(p) = ask.clone() { ctl.pending.set(Some(p)) }>{text}</td>
@@ -2330,7 +2347,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                 rows.push(
                     view! {
                         <tr class="rxch">
-                            <th class="rxchname rename" data-testid="rx-channel-head"
+                            <th class="rxchname rename" data-testid="rx-channel-head" data-use="1"
                                 data-name=format!("{}/{}", r.device, rc.label)
                                 title="Rename this RX channel"
                                 on:click={
@@ -3149,7 +3166,7 @@ fn DsyncClocks(d: Devices) -> impl IntoView {
             })}
             {(!silent.is_empty()).then(|| view! {
                 <details class="muted small silent" data-testid="dsync-silent">
-                    <summary>{format!(
+                    <summary data-testid="dsync-silent-open">{format!(
                         "{} device{} no dsync figures (not a dstack device, or a dstack before v0.6.187)",
                         silent.len(),
                         if silent.len() == 1 { " gives" } else { "s give" },
@@ -3264,6 +3281,8 @@ fn RxRow(
 
 fn main() {
     console_error_panic_hook::set_once();
+    // Every control's use, counted (#200).
+    usage::install();
     mount_to_body(App);
 }
 

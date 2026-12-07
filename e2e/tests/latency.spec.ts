@@ -204,6 +204,8 @@ test.describe("latency history", () => {
 
     // Zoom: a drag across the chart zooms in and stops following live; the chip zooms out.
     const over = margin.locator(".u-over");
+    // The range is chosen in the Map's bar (#200): bring the chart back into view.
+    await over.scrollIntoViewIfNeeded();
     const box = (await over.boundingBox())!;
     await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2);
     await page.mouse.down();
