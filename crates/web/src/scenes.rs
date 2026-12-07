@@ -88,7 +88,7 @@ pub fn totals_text(r: &SceneResult) -> String {
     )
 }
 
-async fn post_json<Q: serde::Serialize, A: serde::de::DeserializeOwned>(
+pub(crate) async fn post_json<Q: serde::Serialize, A: serde::de::DeserializeOwned>(
     url: &str,
     req: &Q,
 ) -> Result<A, String> {

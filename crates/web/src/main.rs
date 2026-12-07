@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use dcontroller_api::{
     ChangeEntry, ChangeResult, ChannelLevel, Device, Devices, Info, Mdns, MeterReport,
-    MulticastCreate, MulticastDelete, Rename, RenameTarget, RxChannel, SettingChange, Settings,
-    Source, SubscriptionChange, TxFlows, chan,
+    MulticastCreate, MulticastDelete, RxChannel, SettingChange, Settings, Source,
+    SubscriptionChange, TxFlows, chan,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -32,6 +32,7 @@ mod mtr;
 mod net;
 mod pages;
 mod parts;
+mod rename;
 mod samename;
 mod scenes;
 mod services;
@@ -41,7 +42,8 @@ mod svcpanel;
 mod testids;
 mod textbudget;
 mod usage;
-use matrix::{Grid, affected, cell, elsewhere, problems, tally};
+use matrix::{Grid, cell, elsewhere, problems, tally};
+use rename::{RenameAsk, RenameDialog};
 
 const VERSION: &str = env!("DC_VERSION");
 /// How often the page asks the server for the device list.
@@ -1099,6 +1101,8 @@ fn target_view(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
 fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
     match (e.kind.as_str(), e.what.as_str()) {
         ("rename", "device") => format!("rename device {}", e.rx_device),
+        ("rename", "carry") => format!("rename device {}, carried along", e.rx_device),
+        ("rename", "restore") => format!("put back device {}", e.rx_device),
         ("rename", "tx") => format!("rename TX {} @ {}", e.rx_channel, e.rx_device),
         ("rename", _) => format!("rename RX {} @ {}", e.rx_channel, e.rx_device),
         ("setting", w) => format!("{} @ {}", w.replace('_', " "), e.rx_device),
@@ -1243,147 +1247,6 @@ fn ResultLine() -> impl IntoView {
             view! {
                 <div class=class data-testid="change-result" data-use="1" on:click=move |_| ctl.result.set(None)>
                     {if r.ok { format!("Done: {}", r.message) } else { format!("Not changed: {}", r.message) }}
-                </div>
-            }
-        })
-    }
-}
-
-/// A rename the user asked for, waiting in the rename dialog.
-#[derive(Clone, Debug, PartialEq)]
-struct RenameAsk {
-    device: String,
-    target: RenameTarget,
-    current: String,
-    /// The subscriptions that name what is renamed (they stop until changed).
-    affected: Vec<String>,
-}
-
-impl RenameAsk {
-    /// A rename of TX channel `channel` (`label`) of `device`.
-    fn tx(d: &Devices, device: &str, channel: u16, label: &str) -> Self {
-        RenameAsk {
-            device: device.to_owned(),
-            target: RenameTarget::Tx(channel),
-            current: label.to_owned(),
-            affected: affected(d, device, Some(label)),
-        }
-    }
-
-    fn rx(device: &str, channel: u16, label: &str) -> Self {
-        RenameAsk {
-            device: device.to_owned(),
-            target: RenameTarget::Rx(channel),
-            current: label.to_owned(),
-            affected: Vec::new(),
-        }
-    }
-
-    fn device(d: &Devices, device: &str) -> Self {
-        RenameAsk {
-            device: device.to_owned(),
-            target: RenameTarget::Device,
-            current: device.to_owned(),
-            affected: affected(d, device, None),
-        }
-    }
-
-    fn title(&self) -> String {
-        match self.target {
-            RenameTarget::Tx(c) => format!(
-                "Rename TX channel {c} \u{201c}{}\u{201d} of {}",
-                self.current, self.device
-            ),
-            RenameTarget::Rx(c) => format!(
-                "Rename RX channel {c} \u{201c}{}\u{201d} of {}",
-                self.current, self.device
-            ),
-            RenameTarget::Device => format!("Rename device {}", self.device),
-        }
-    }
-}
-
-async fn send_rename(req: &Rename) -> Result<ChangeResult, String> {
-    let res = gloo_net::http::Request::post("/api/rename")
-        .json(req)
-        .map_err(|e| e.to_string())?
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !res.ok() {
-        return Err(format!("server answered {}", res.status()));
-    }
-    res.json::<ChangeResult>().await.map_err(|e| e.to_string())
-}
-
-#[component]
-fn RenameDialog() -> impl IntoView {
-    let ctl = expect_context::<Ctl>();
-    let name = RwSignal::new(String::new());
-    // A new ask fills the input with the current name.
-    Effect::new(move |_| {
-        if let Some(a) = ctl.renaming.get() {
-            name.set(a.current.clone());
-        }
-    });
-    let send = move |new: Option<String>| {
-        let Some(a) = ctl.renaming.get_untracked() else {
-            return;
-        };
-        ctl.busy.set(true);
-        spawn_local(async move {
-            let req = Rename {
-                device: a.device.clone(),
-                target: a.target,
-                name: new,
-            };
-            let r = send_rename(&req).await.unwrap_or_else(|e| ChangeResult {
-                ok: false,
-                message: e,
-                channel: None,
-            });
-            ctl.result.set(Some(r));
-            ctl.devices.set(Some(fetch_devices().await));
-            ctl.busy.set(false);
-            ctl.renaming.set(None);
-        });
-    };
-    move || {
-        ctl.renaming.get().map(|a| {
-            let busy = ctl.busy.get();
-            let channel = !matches!(a.target, RenameTarget::Device);
-            let warn = (!a.affected.is_empty()).then(|| {
-                view! {
-                    <p class="warn" data-testid="rename-affected">
-                        {format!(
-                            "{} subscription(s) use this name and stop until they are changed: {}",
-                            a.affected.len(),
-                            a.affected.join(", ")
-                        )}
-                    </p>
-                }
-            });
-            view! {
-                <div class="modal-back">
-                    <div class="modal" role="dialog" data-testid="rename-dialog">
-                        <p data-testid="rename-title">{a.title()}</p>
-                        <input data-testid="rename-input" maxlength="31" prop:value=move || name.get()
-                            on:input=move |ev| name.set(event_target_value(&ev)) />
-                        {warn}
-                        <div class="buttons">
-                            <button data-testid="rename-cancel" disabled=busy
-                                on:click=move |_| ctl.renaming.set(None)>"Cancel"</button>
-                            {channel.then(|| view! {
-                                <button data-testid="rename-reset" disabled=busy
-                                    on:click=move |_| send(None)>"Reset to default"</button>
-                            })}
-                            <button class="primary" data-testid="rename-confirm"
-                                disabled=move || busy || name.get().trim().is_empty() || name.get() == a.current
-                                on:click=move |_| send(Some(name.get_untracked().trim().to_owned()))>
-                                {if busy { "Sending…" } else { "Rename" }}
-                            </button>
-                        </div>
-                    </div>
                 </div>
             }
         })
@@ -3202,10 +3065,9 @@ fn DeviceBody(dev: Device) -> impl IntoView {
             <button data-testid="rename-device" on:click={
                 let name = dev.name.clone();
                 move |_| {
-                    let ctl = expect_context::<Ctl>();
-                    if let Some(Ok(d)) = ctl.devices.get_untracked() {
-                        ctl.renaming.set(Some(RenameAsk::device(&d, &name)));
-                    }
+                    expect_context::<Ctl>()
+                        .renaming
+                        .set(Some(RenameAsk::device(&name)));
                 }
             }>"Rename device"</button>
             {settings::asks(&dev).into_iter().map(|a| {
@@ -3323,6 +3185,25 @@ mod tests {
             change_target(&chan::Index::default(), &e),
             "dstack PC-Studio at 10.0.0.7"
         );
+    }
+
+    #[test]
+    fn a_carried_rename_and_its_restore_read_as_such() {
+        let mut e = ChangeEntry {
+            kind: "rename".into(),
+            what: "carry".into(),
+            rx_device: "ew-dx-mics-01".into(),
+            ..ChangeEntry::default()
+        };
+        let ix = chan::Index::default();
+        assert_eq!(
+            change_target(&ix, &e),
+            "rename device ew-dx-mics-01, carried along"
+        );
+        e.what = "restore".into();
+        assert_eq!(change_target(&ix, &e), "put back device ew-dx-mics-01");
+        e.what = "device".into();
+        assert_eq!(change_target(&ix, &e), "rename device ew-dx-mics-01");
     }
 
     #[test]

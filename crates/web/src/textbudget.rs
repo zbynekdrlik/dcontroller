@@ -27,6 +27,7 @@ mod tests {
         ("net.rs", include_str!("net.rs")),
         ("pages.rs", include_str!("pages.rs")),
         ("parts.rs", include_str!("parts.rs")),
+        ("rename.rs", include_str!("rename.rs")),
         ("samename.rs", include_str!("samename.rs")),
         ("scenes.rs", include_str!("scenes.rs")),
         ("services.rs", include_str!("services.rs")),

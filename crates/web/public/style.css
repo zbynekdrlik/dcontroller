@@ -265,6 +265,11 @@ td.elsewhere { color: var(--muted); padding: 0.2rem 0.5rem !important; }
   width: min(34rem, calc(100vw - 2rem)); box-shadow: 0 24px 60px rgb(0 0 0 / 55%); }
 .modal p { margin: 0 0 1rem; line-height: 1.45; }
 .modal .warn { color: var(--warn); font-size: 0.85rem; }
+/* A device rename's plan (#164): what it carries along. */
+.modal h4 { margin: 0 0 0.4rem; font-size: 0.85rem; font-weight: 600; color: var(--muted); }
+.modal ul.plan { margin: 0 0 1rem; padding-left: 1.1rem; font-size: 0.85rem; max-height: 14rem; overflow: auto; }
+.modal ul.plan li { margin: 0.12rem 0; }
+.modal table.settings { margin-bottom: 1rem; }
 .modal input, .modal select { width: 100%; font: inherit; padding: 0.5rem 0.65rem; margin-bottom: 1rem; border-radius: var(--radius-s);
   border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
 .buttons { display: flex; justify-content: flex-end; gap: 0.6rem; flex-wrap: wrap; }

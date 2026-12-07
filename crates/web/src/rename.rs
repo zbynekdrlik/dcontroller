@@ -1,0 +1,569 @@
+//! The rename dialog: a TX or RX channel's label, sent as one confirmed
+//! rename; a device's name, carried along (#164): the dialog asks the
+//! server for the plan (read live), shows exactly what changes (the
+//! subscriptions, the scenes, the place, the history), and runs it only on
+//! the operator's confirm.
+
+use dcontroller_api::{
+    ChangeResult, DeviceRename, Devices, HistoryKeys, Rename, RenamePlan, RenameReply,
+    RenameResult, RenameTarget, Source, chan,
+};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+
+use crate::matrix::affected;
+use crate::{Ctl, fetch_devices};
+
+/// A rename the user asked for, waiting in the rename dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenameAsk {
+    device: String,
+    target: RenameTarget,
+    current: String,
+    /// The subscriptions that name the TX channel renamed (they stop until
+    /// changed).
+    affected: Vec<String>,
+}
+
+impl RenameAsk {
+    /// A rename of TX channel `channel` (`label`) of `device`.
+    pub fn tx(d: &Devices, device: &str, channel: u16, label: &str) -> Self {
+        RenameAsk {
+            device: device.to_owned(),
+            target: RenameTarget::Tx(channel),
+            current: label.to_owned(),
+            affected: affected(d, device, Some(label)),
+        }
+    }
+
+    pub fn rx(device: &str, channel: u16, label: &str) -> Self {
+        RenameAsk {
+            device: device.to_owned(),
+            target: RenameTarget::Rx(channel),
+            current: label.to_owned(),
+            affected: Vec::new(),
+        }
+    }
+
+    /// A device rename: what it carries along is the server's plan.
+    pub fn device(device: &str) -> Self {
+        RenameAsk {
+            device: device.to_owned(),
+            target: RenameTarget::Device,
+            current: device.to_owned(),
+            affected: Vec::new(),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self.target {
+            RenameTarget::Tx(c) => format!(
+                "Rename TX channel {c} \u{201c}{}\u{201d} of {}",
+                self.current, self.device
+            ),
+            RenameTarget::Rx(c) => format!(
+                "Rename RX channel {c} \u{201c}{}\u{201d} of {}",
+                self.current, self.device
+            ),
+            RenameTarget::Device => format!("Rename device {}", self.device),
+        }
+    }
+}
+
+/// Each carried subscription as the dialog lists it: the receiver's
+/// channel and the source it will have (`rx 6 · Mic ← new 2 · Mic`).
+pub fn plan_rows(ix: &chan::Index, p: &RenamePlan) -> Vec<String> {
+    p.subscriptions
+        .iter()
+        .map(|r| {
+            let old = ix.source(&Source {
+                channel: r.channel.clone(),
+                device: p.device.clone(),
+            });
+            let number = old.strip_prefix(&p.device).unwrap_or(&old);
+            let now = match r.state.as_deref() {
+                Some("connected") | None => String::new(),
+                Some(s) => format!(" ({s} now)"),
+            };
+            format!(
+                "{} \u{2190} {}{number}{now}",
+                chan::on(&r.rx_device, r.rx_channel, &r.rx_label),
+                p.name
+            )
+        })
+        .collect()
+}
+
+/// The scenes that name the device: `mixed (4), live (1)`, or `none`.
+pub fn scenes_text(p: &RenamePlan) -> String {
+    if p.scenes.is_empty() {
+        return "none".into();
+    }
+    p.scenes
+        .iter()
+        .map(|s| format!("{} ({})", s.name, s.refs))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The history kept under the name: `latency as receiver · 12 flow
+/// record(s) · last record · 3 view(s)`, or `none`.
+pub fn history_text(h: &HistoryKeys) -> String {
+    let mut parts = Vec::new();
+    if h.receiver {
+        parts.push("latency as receiver".to_owned());
+    }
+    if h.flows > 0 {
+        parts.push(format!("{} flow record(s)", h.flows));
+    }
+    if h.known {
+        parts.push("last record".to_owned());
+    }
+    if h.uses > 0 {
+        parts.push(format!("{} view(s)", h.uses));
+    }
+    if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(" \u{b7} ")
+    }
+}
+
+/// A run's answer as the result line says it.
+pub fn outcome(p: &RenamePlan, r: Result<RenameReply<RenameResult>, String>) -> ChangeResult {
+    let line = |ok: bool, message: String| ChangeResult {
+        ok,
+        message,
+        channel: None,
+    };
+    let res = match r.and_then(crate::scenes::reply) {
+        Ok(res) => res,
+        Err(m) => return line(false, m),
+    };
+    if res.ok {
+        return line(
+            true,
+            format!(
+                "{} is {} now: {} subscription(s) read back, scenes {}, place {}",
+                p.device,
+                res.name,
+                res.rows.len(),
+                scenes_text(p),
+                p.place.as_deref().unwrap_or("none")
+            ),
+        );
+    }
+    let failed = res.steps.iter().find(|s| !s.ok).map_or_else(
+        || "stopped".to_owned(),
+        |s| format!("stopped at {}: {}", s.what, s.message),
+    );
+    let back = if !res.restored {
+        String::new()
+    } else if res
+        .steps
+        .iter()
+        .filter(|s| s.what.starts_with("restore"))
+        .all(|s| s.ok)
+    {
+        format!("; put back, the device is {}", res.name)
+    } else {
+        format!(
+            "; put back only in part, the device is {}: {}",
+            res.name,
+            res.steps
+                .iter()
+                .filter(|s| s.what.starts_with("restore") && !s.ok)
+                .map(|s| s.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    };
+    line(false, failed + &back)
+}
+
+async fn send_rename(req: &Rename) -> Result<ChangeResult, String> {
+    let res = gloo_net::http::Request::post("/api/rename")
+        .json(req)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !res.ok() {
+        return Err(format!("server answered {}", res.status()));
+    }
+    res.json::<ChangeResult>().await.map_err(|e| e.to_string())
+}
+
+/// The Map's address of a device's card after a rename: the new name's
+/// when the card of the old one is open.
+fn follow(old: &str, new: &str) {
+    let open = crate::map::Sel::Device {
+        name: old.to_owned(),
+    }
+    .hash();
+    let w = window();
+    if w.location().hash().unwrap_or_default() == open {
+        let to = crate::map::Sel::Device {
+            name: new.to_owned(),
+        }
+        .hash();
+        if let Err(e) = w.location().set_hash(&to) {
+            leptos::logging::log!("rename: the card's address not moved: {e:?}");
+        }
+    }
+}
+
+#[component]
+pub fn RenameDialog() -> impl IntoView {
+    let ctl = expect_context::<Ctl>();
+    let name = RwSignal::new(String::new());
+    let plan: RwSignal<Option<RenamePlan>> = RwSignal::new(None);
+    // A new ask fills the input with the current name.
+    Effect::new(move |_| {
+        if let Some(a) = ctl.renaming.get() {
+            name.set(a.current.clone());
+            plan.set(None);
+        }
+    });
+    let close = move || {
+        ctl.renaming.set(None);
+        plan.set(None);
+    };
+    let send = move |new: Option<String>| {
+        let Some(a) = ctl.renaming.get_untracked() else {
+            return;
+        };
+        ctl.busy.set(true);
+        spawn_local(async move {
+            let req = Rename {
+                device: a.device.clone(),
+                target: a.target,
+                name: new,
+            };
+            let r = send_rename(&req).await.unwrap_or_else(|e| ChangeResult {
+                ok: false,
+                message: e,
+                channel: None,
+            });
+            ctl.result.set(Some(r));
+            ctl.devices.set(Some(fetch_devices().await));
+            ctl.busy.set(false);
+            close();
+        });
+    };
+    let ask_plan = move || {
+        let Some(a) = ctl.renaming.get_untracked() else {
+            return;
+        };
+        let req = DeviceRename {
+            device: a.device.clone(),
+            name: name.get_untracked().trim().to_owned(),
+        };
+        ctl.busy.set(true);
+        spawn_local(async move {
+            let r = crate::scenes::post_json::<_, RenameReply<RenamePlan>>(
+                "/api/rename/device/plan",
+                &req,
+            )
+            .await
+            .and_then(crate::scenes::reply);
+            match r {
+                Ok(p) => plan.set(Some(p)),
+                Err(m) => ctl.result.set(Some(ChangeResult {
+                    ok: false,
+                    message: m,
+                    channel: None,
+                })),
+            }
+            ctl.busy.set(false);
+        });
+    };
+    let run = move || {
+        let Some(p) = plan.get_untracked() else {
+            return;
+        };
+        ctl.busy.set(true);
+        spawn_local(async move {
+            let r =
+                crate::scenes::post_json::<_, RenameReply<RenameResult>>("/api/rename/device", &p)
+                    .await;
+            let line = outcome(&p, r);
+            if line.ok {
+                follow(&p.device, &p.name);
+            }
+            ctl.result.set(Some(line));
+            ctl.devices.set(Some(fetch_devices().await));
+            ctl.busy.set(false);
+            close();
+        });
+    };
+    move || {
+        ctl.renaming.get().map(|a| {
+            let busy = ctl.busy.get();
+            let device = matches!(a.target, RenameTarget::Device);
+            if let (true, Some(p)) = (device, plan.get()) {
+                return plan_view(&p, busy, close, move || plan.set(None), run).into_any();
+            }
+            let warn = (!a.affected.is_empty()).then(|| {
+                view! {
+                    <p class="warn" data-testid="rename-affected">
+                        {format!(
+                            "{} subscription(s) use this name and stop until they are changed: {}",
+                            a.affected.len(),
+                            a.affected.join(", ")
+                        )}
+                    </p>
+                }
+            });
+            let current = a.current.clone();
+            view! {
+                <div class="modal-back">
+                    <div class="modal" role="dialog" data-testid="rename-dialog">
+                        <p data-testid="rename-title">{a.title()}</p>
+                        <input data-testid="rename-input" maxlength="31" prop:value=move || name.get()
+                            on:input=move |ev| name.set(event_target_value(&ev)) />
+                        {warn}
+                        <div class="buttons">
+                            <button data-testid="rename-cancel" disabled=busy
+                                on:click=move |_| close()>"Cancel"</button>
+                            {(!device).then(|| view! {
+                                <button data-testid="rename-reset" disabled=busy
+                                    on:click=move |_| send(None)>"Reset to default"</button>
+                            })}
+                            {if device {
+                                view! {
+                                    <button class="primary" data-testid="rename-plan"
+                                        title="Reads every receiver now and lists what the rename changes"
+                                        disabled=move || busy || name.get().trim().is_empty() || name.get().trim() == current
+                                        on:click=move |_| ask_plan()>
+                                        {if busy { "Reading…" } else { "Next" }}
+                                    </button>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <button class="primary" data-testid="rename-confirm"
+                                        disabled=move || busy || name.get().trim().is_empty() || name.get() == current
+                                        on:click=move |_| send(Some(name.get_untracked().trim().to_owned()))>
+                                        {if busy { "Sending…" } else { "Rename" }}
+                                    </button>
+                                }.into_any()
+                            }}
+                        </div>
+                    </div>
+                </div>
+            }
+            .into_any()
+        })
+    }
+}
+
+/// The plan of a device rename, to confirm: every subscription it moves,
+/// the receivers off the network it cannot, the scenes, the place and the
+/// history.
+fn plan_view(
+    p: &RenamePlan,
+    busy: bool,
+    close: impl Fn() + Copy + 'static,
+    back: impl Fn() + Copy + 'static,
+    run: impl Fn() + Copy + 'static,
+) -> impl IntoView {
+    let ctl = expect_context::<Ctl>();
+    let ix = ctl
+        .devices
+        .with_untracked(|d| chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok())));
+    let rows = plan_rows(&ix, p);
+    let count = rows.len();
+    let off = (!p.not_carried.is_empty()).then(|| {
+        view! {
+            <p class="warn" data-testid="rename-plan-off"
+                title="Not on the network now: they cannot be re-subscribed and come back unresolved">
+                {format!("Off the network, not carried: {}", p.not_carried.join(", "))}
+            </p>
+        }
+    });
+    view! {
+        <div class="modal-back">
+            <div class="modal" role="dialog" data-testid="rename-dialog">
+                <p data-testid="rename-title">{format!("Rename device {} to {}?", p.device, p.name)}</p>
+                <h4>{format!("Subscriptions ({count})")}</h4>
+                <ul class="plan" data-testid="rename-plan-subs">
+                    {if rows.is_empty() {
+                        view! { <li>"none"</li> }.into_any()
+                    } else {
+                        rows.into_iter()
+                            .map(|l| view! { <li data-testid="rename-plan-sub">{l}</li> })
+                            .collect_view()
+                            .into_any()
+                    }}
+                </ul>
+                {off}
+                <table class="settings" data-testid="rename-plan">
+                    <tr><th>"Scenes"</th><td data-testid="rename-plan-scenes">{scenes_text(p)}</td></tr>
+                    <tr><th>"Place"</th>
+                        <td data-testid="rename-plan-place">{p.place.clone().unwrap_or_else(|| "none".into())}</td></tr>
+                    <tr><th>"History"</th><td data-testid="rename-plan-history">{history_text(&p.history)}</td></tr>
+                </table>
+                <div class="buttons">
+                    <button data-testid="rename-cancel" disabled=busy on:click=move |_| close()>"Cancel"</button>
+                    <button data-testid="rename-back" disabled=busy
+                        on:click=move |_| back()>"Back"</button>
+                    <button class="primary" data-testid="rename-carry-confirm" disabled=busy
+                        on:click=move |_| run()>{if busy { "Renaming…" } else { "Rename" }}</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcontroller_api::{ApplyRow, Carried, Channels, Device, RenameStep, SceneRefs, TxChannel};
+
+    fn plan() -> RenamePlan {
+        let row = |rx: &str, n: u16, label: &str, ch: &str, state: Option<&str>| Carried {
+            rx_device: rx.into(),
+            rx_channel: n,
+            rx_label: label.into(),
+            channel: ch.into(),
+            state: state.map(Into::into),
+        };
+        RenamePlan {
+            device: "mics".into(),
+            name: "wireless-mics".into(),
+            subscriptions: vec![
+                row("band", 6, "PETKA mic", "PETKA mic", Some("connected")),
+                row("iem", 3, "PETA mic 02", "HAND 1 mic", Some("pending")),
+            ],
+            scenes: vec![SceneRefs {
+                name: "mixed".into(),
+                refs: 4,
+            }],
+            place: Some("STAGE".into()),
+            ..RenamePlan::default()
+        }
+    }
+
+    fn ix() -> chan::Index {
+        let tx = |n: u16, l: &str| TxChannel {
+            channel: n,
+            label: l.into(),
+        };
+        chan::Index::of(&Devices {
+            devices: vec![Device {
+                name: "mics".into(),
+                channels: Some(Channels {
+                    tx: vec![tx(1, "HAND 1 mic"), tx(2, "PETKA mic")],
+                    rx: vec![],
+                }),
+                ..Device::default()
+            }],
+            ..Devices::default()
+        })
+    }
+
+    #[test]
+    fn the_plan_lists_each_receiver_with_the_source_it_will_have() {
+        assert_eq!(
+            plan_rows(&ix(), &plan()),
+            vec![
+                "band 6 · PETKA mic ← wireless-mics 2 · PETKA mic".to_string(),
+                "iem 3 · PETA mic 02 ← wireless-mics 1 · HAND 1 mic (pending now)".to_string(),
+            ]
+        );
+        // A channel the index does not know keeps the `?`.
+        assert_eq!(
+            plan_rows(&chan::Index::default(), &plan())[0],
+            "band 6 · PETKA mic ← wireless-mics ? · PETKA mic"
+        );
+        assert_eq!(scenes_text(&plan()), "mixed (4)");
+        assert_eq!(scenes_text(&RenamePlan::default()), "none");
+        assert_eq!(history_text(&HistoryKeys::default()), "none");
+        assert_eq!(
+            history_text(&HistoryKeys {
+                receiver: true,
+                flows: 12,
+                known: true,
+                uses: 3
+            }),
+            "latency as receiver · 12 flow record(s) · last record · 3 view(s)"
+        );
+    }
+
+    #[test]
+    fn a_runs_answer_reads_done_refused_or_put_back() {
+        let reply = |ok: bool, message: &str, value: Option<RenameResult>| {
+            Ok(RenameReply {
+                ok,
+                message: message.into(),
+                value,
+            })
+        };
+        let step = |what: &str, ok: bool, m: &str| RenameStep {
+            what: what.into(),
+            ok,
+            message: m.into(),
+        };
+        let done = RenameResult {
+            name: "wireless-mics".into(),
+            ok: true,
+            rows: vec![ApplyRow::default(), ApplyRow::default()],
+            ..RenameResult::default()
+        };
+        let r = outcome(&plan(), reply(true, "", Some(done)));
+        assert!(r.ok);
+        assert_eq!(
+            r.message,
+            "mics is wireless-mics now: 2 subscription(s) read back, scenes mixed (4), place STAGE"
+        );
+        let r = outcome(
+            &plan(),
+            reply(
+                false,
+                "the scenes naming it changed since the plan: look at it again; nothing changed",
+                None,
+            ),
+        );
+        assert!(!r.ok);
+        assert!(r.message.starts_with("the scenes naming it changed"));
+        assert_eq!(
+            outcome(&plan(), Err("server answered 500".into())).message,
+            "server answered 500"
+        );
+        let back = RenameResult {
+            name: "mics".into(),
+            ok: false,
+            restored: true,
+            steps: vec![
+                step("rename", true, "done"),
+                step(
+                    "subscription",
+                    false,
+                    "iem 3 · PETA mic 02: device refused: busy",
+                ),
+                step("restore name", true, "done"),
+                step(
+                    "restore read back",
+                    true,
+                    "2 subscription(s) at mics as before",
+                ),
+            ],
+            ..RenameResult::default()
+        };
+        let r = outcome(&plan(), reply(true, "", Some(back.clone())));
+        assert!(!r.ok);
+        assert_eq!(
+            r.message,
+            "stopped at subscription: iem 3 · PETA mic 02: device refused: busy; put back, the device is mics"
+        );
+        let mut part = back;
+        part.steps[3] = step(
+            "restore read back",
+            false,
+            "not as before: iem 3 · PETA mic 02 (Unresolved)",
+        );
+        assert!(outcome(&plan(), reply(true, "", Some(part)))
+            .message
+            .ends_with("; put back only in part, the device is mics: not as before: iem 3 · PETA mic 02 (Unresolved)"));
+    }
+}
