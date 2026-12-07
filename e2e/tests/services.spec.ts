@@ -225,16 +225,15 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`).click();
     await expect(panel.locator('[data-testid="svc-leg"][data-leg="phone"]')).toHaveClass(/\bsel\b/);
 
-    // A link to a leg opens the Intercom view by itself.
-    await page.goto("/#map");
-    await expect(page.getByTestId("map-layer-audio")).toHaveAttribute("aria-pressed", "true");
-    await page.goto(`/#map/leg/${encodeURIComponent(INTERCOM.at)}/screen`);
-    await expect(page.getByTestId("map-layer-intercom")).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
-    await expect(page.locator('[data-testid="svc-leg"][data-leg="screen"]')).toHaveClass(/\bsel\b/, { timeout: 30_000 });
     // Back to Audio: the legs go, the chosen leg is let go.
     await page.getByTestId("map-layer-audio").click();
     await expect(map.locator("g.edge.leg")).toHaveCount(0);
     await expect(page).not.toHaveURL(/#map\/leg\//);
+    // A link to a leg opens the Intercom view by itself.
+    await page.goto(`/#map/leg/${encodeURIComponent(INTERCOM.at)}/screen`);
+    await expect(page.getByTestId("map-layer-intercom")).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
+    await expect(page.locator('[data-testid="svc-leg"][data-leg="screen"]')).toHaveClass(/\bsel\b/, { timeout: 30_000 });
+    await expect(edge("screen")).toHaveClass(/\bsel\b/);
   } finally {
     await hub("/_test/reset");
   }
