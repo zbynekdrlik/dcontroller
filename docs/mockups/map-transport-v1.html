@@ -26,7 +26,7 @@ svg.map { display: block; min-width: 900px; width: 100%; height: auto; }
 .node rect { fill: var(--surface-2); stroke: var(--border); }
 .node text { fill: var(--text); font-size: 13px; }
 .node text.sub { fill: var(--muted); font-size: 11px; }
-.edge path { fill: none; stroke-width: 2.2; }
+.edge path { fill: none; }
 .edge.ok path { stroke: var(--ok); }
 .edge.warn path { stroke: var(--warn); }
 .edge.bad path { stroke: var(--bad); }
@@ -35,7 +35,7 @@ svg.map { display: block; min-width: 900px; width: 100%; height: auto; }
 .edge.ok .tag { color: var(--ok); } .edge.warn .tag { color: var(--warn); } .edge.bad .tag { color: var(--bad); }
 .hover-tags .edge .tag { opacity: 0; transition: opacity .1s; }
 .hover-tags .edge:hover .tag { opacity: 1; }
-.edge:hover path { stroke-width: 4; }
+.edge:hover path { filter: brightness(1.3); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; color: var(--muted); font-size: 12px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
 .note { margin-top: 16px; padding: 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted); font-size: 13px; }
