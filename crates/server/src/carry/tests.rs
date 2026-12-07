@@ -122,14 +122,21 @@ fn places() -> api::Places {
 
 #[test]
 fn the_plan_lists_every_receiver_scene_place_and_the_ones_off_the_network() {
+    let mut mixed = scene(
+        "mixed",
+        vec![
+            srow("foh", 1, src("HAND 1 mic", "mics")),
+            srow("band", 6, src("PETKA mic", "mics")),
+        ],
+    );
+    // A saved scene also keeps its sources' addresses: the plan counts the
+    // rows that name the device, not every mention of it.
+    mixed.addresses.push(api::SceneAddress {
+        device: "mics".into(),
+        address: "10.0.0.4:4440".into(),
+    });
     let scenes = vec![
-        scene(
-            "mixed",
-            vec![
-                srow("foh", 1, src("HAND 1 mic", "mics")),
-                srow("band", 6, src("PETKA mic", "mics")),
-            ],
-        ),
+        mixed,
         scene("other", vec![srow("band", 8, src("Click", "player"))]),
     ];
     let history = api::HistoryKeys {
