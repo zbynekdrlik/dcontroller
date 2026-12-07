@@ -156,8 +156,8 @@ function draw() {
     const a = el("text", { x: 14, y: 26 }); a.textContent = n[2].length > 26 ? n[2].slice(0, 25) + "…" : n[2];
     const b = el("text", { x: 14, y: 47, class: "sub" }); b.textContent = n[3];
     g.append(a, b);
-    g.addEventListener("mouseenter", () => { hov = id; draw(); });
-    g.addEventListener("mouseleave", () => { hov = null; draw(); });
+    g.addEventListener("mouseenter", () => { if (hov !== id) { hov = id; draw(); } });
+    g.addEventListener("mouseleave", ev => { const to = ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest(".node"); if (!to && hov !== null) { hov = null; draw(); } });
     g.addEventListener("click", ev => { ev.stopPropagation(); sel = sel === id ? null : id; draw(); });
     svg.append(g);
   }
