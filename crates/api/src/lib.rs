@@ -793,6 +793,9 @@ pub struct VideoCapture {
     pub lost_1h: u64,
     pub lost_3h: u64,
     pub lost_24h: u64,
+    /// The last 6 hours (#200).
+    #[serde(default)]
+    pub lost_6h: u64,
 }
 
 /// One video connection: a source into a sink, as the node that reports it
@@ -825,6 +828,13 @@ pub struct VideoConn {
     pub lost_24h: u64,
     pub duplicated_24h: u64,
     pub skipped_24h: u64,
+    /// The last 6 hours (#200).
+    #[serde(default)]
+    pub lost_6h: u64,
+    #[serde(default)]
+    pub duplicated_6h: u64,
+    #[serde(default)]
+    pub skipped_6h: u64,
     /// The last hour's latency, [`SPARK_POINTS`] buckets, ms.
     pub spark: Vec<Option<f64>>,
     /// Seconds since its node last reported it.
@@ -1045,6 +1055,13 @@ pub struct LinkSummary {
     pub peak_24h_us: u32,
     #[serde(default)]
     pub latency_24h_us: u32,
+    /// The last 6 hours the same way (#200: the Map's longest window).
+    #[serde(default)]
+    pub late_6h: u64,
+    #[serde(default)]
+    pub peak_6h_us: u32,
+    #[serde(default)]
+    pub latency_6h_us: u32,
     /// The last hour as [`ReceiverSummary::spark`], of this connection.
     pub spark: Vec<Option<u32>>,
     /// Seconds since the last sample.
@@ -1060,11 +1077,44 @@ pub struct UseEvent {
     pub target: String,
 }
 
-/// How often each view and thing was opened over the last [`Usage::days`].
+/// How often each view and thing was opened over the last [`Usage::days`],
+/// and each control used (#200).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub days: u32,
     pub rows: Vec<UseCount>,
+    #[serde(default)]
+    pub controls: Vec<ControlCount>,
+}
+
+/// One use of a control (#200): the view it was on, the control (its
+/// `data-testid`), the value chosen where it is a choice (`1 h`), and
+/// the kind (`click`, `change`, `zoom`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlEvent {
+    pub view: String,
+    pub control: String,
+    #[serde(default)]
+    pub value: String,
+    pub kind: String,
+}
+
+/// A batch of control uses, as the page sends them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlEvents {
+    pub events: Vec<ControlEvent>,
+}
+
+/// How often a control (and value) was used over the last [`Usage::days`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlCount {
+    pub control: String,
+    pub value: String,
+    pub count: u64,
+    /// Distinct days it was used on.
+    pub days: u32,
+    /// Unix seconds of the last time.
+    pub last: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
