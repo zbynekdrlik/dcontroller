@@ -131,7 +131,7 @@ function draw() {
   const defs = el("defs");
   for (const st of ["ok", "warn", "bad"]) {
     for (const [id, o] of [["e", "auto"], ["s", "auto-start-reverse"]]) {
-      const m = el("marker", { id: `a-${id}-${st}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: o, markerUnits: "strokeWidth" });
+      const m = el("marker", { id: `a-${id}-${st}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 11, markerHeight: 11, orient: o, markerUnits: "userSpaceOnUse" });
       const p = el("path", { d: "M0,0 L10,5 L0,10 z", fill: `var(--${st})` }); m.append(p); defs.append(m);
     }
   }
