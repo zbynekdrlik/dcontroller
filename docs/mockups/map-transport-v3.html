@@ -117,7 +117,8 @@ const on = new Set(Object.keys(KINDS));
 let mode = "auto", sel = null, hov = null;
 const NS = "http://www.w3.org/2000/svg";
 const el = (n, a = {}) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
-const pos = id => { const [c, y] = NODES[id]; return { x: C[c], y }; };
+let LAY = {};
+const pos = id => LAY[id];
 function pill(g, x, y, text) {
   const w = text.length * 7.4 + 14;
   const p = el("g", { class: "pill", transform: `translate(${x - w / 2},${y - 11})` });
@@ -140,6 +141,10 @@ function draw() {
   const focus = sel || hov;
   svg.classList.toggle("dim", !!focus);
   const used = new Set(), lit = new Set([focus]);
+  E.forEach(([a, b, k]) => { if (on.has(k)) { used.add(a); used.add(b); } });
+  LAY = {}; const n = [0, 0, 0, 0];
+  for (const id in NODES) if (used.has(id)) { const c = NODES[id][0]; LAY[id] = { x: C[c], y: 40 + n[c]++ * 100 }; }
+  svg.setAttribute("viewBox", `0 0 1240 ${Math.max(...n) * 100 + 60}`);
   const pills = [];
   E.forEach(([a, b, k, st, val], i) => {
     if (!on.has(k)) return;
