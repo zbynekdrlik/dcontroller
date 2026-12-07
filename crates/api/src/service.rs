@@ -8,6 +8,17 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// A leg's arrows (at the service's end, at the far end) as its way:
+/// `up`, `down`, `both`, or empty for none.
+pub fn way(arrows: (bool, bool)) -> &'static str {
+    match arrows {
+        (true, true) => "both",
+        (true, false) => "up",
+        (false, true) => "down",
+        (false, false) => "",
+    }
+}
+
 /// The status fields the contract names; every other field of a status is
 /// the service's own and is shown as it is.
 pub const CONTRACT_FIELDS: [&str; 6] = ["app", "version", "run_id", "health", "problems", "links"];
@@ -50,6 +61,11 @@ impl Link {
             "both" => (true, true),
             _ => (false, false),
         }
+    }
+
+    /// Its way as one word: `up`, `down`, `both`, or empty for none.
+    pub fn way(&self) -> &'static str {
+        way(self.arrows())
     }
 
     /// The hover text: its values, then each problem on a line.
@@ -422,6 +438,7 @@ mod tests {
         assert_eq!(l[0].title(), "48 kHz · 12 ms\nloss 2%");
         assert_eq!(l[1].id, "phone-ana", "no id: known by its `to`");
         assert_eq!(l[1].arrows(), (true, false));
+        assert_eq!((l[0].way(), l[1].way(), l[2].way()), ("both", "up", ""));
         assert_eq!(l[1].title(), "");
         assert_eq!(l[2].state(), "unknown", "a health that is no word");
         assert_eq!(l[2].problems, ["x"]);

@@ -162,6 +162,10 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(map.locator("g.edge.leg")).toHaveCount(4, { timeout: 30_000 });
     await expect(map.locator("g.edge:not(.leg)")).toHaveCount(0);
     await expect(map.locator("g.node.asio")).toHaveCount(0);
+    // The boxes no leg reaches are gone: the test device, the hub, the
+    // display service, the camera and the phone stay.
+    await expect(map.locator("g.node")).toHaveCount(5);
+    await expect(page.getByTestId("map-legend-intercom")).toBeVisible();
     const edge = (id: string) => map.locator(`g.edge[data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/${id}"]`);
     // Each leg ends at what the map knows by its `to`.
     await expect(edge("desk")).toHaveAttribute("data-to", SERVICE.device);
@@ -224,6 +228,18 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(edge("desk")).toHaveClass(/\bsel\b/);
     await map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`).click();
     await expect(panel.locator('[data-testid="svc-leg"][data-leg="phone"]')).toHaveClass(/\bsel\b/);
+
+    // A leg's own box is no device: dragging it gives it no place.
+    const phoneBox = await map.locator(`g.node.leg[data-node="${INTERCOM.phone}"] rect`).boundingBox();
+    expect(phoneBox).not.toBeNull();
+    const [px, py] = [phoneBox!.x + phoneBox!.width / 2, phoneBox!.y + phoneBox!.height / 2];
+    await page.mouse.move(px, py);
+    await page.mouse.down();
+    await page.mouse.move(px + 120, py + 40, { steps: 8 });
+    await page.mouse.move(px + 260, py + 60, { steps: 8 });
+    await page.mouse.up();
+    const places = (await (await page.request.get("/api/places")).json()).places as { device: string }[];
+    expect(places.map((p) => p.device)).not.toContain(INTERCOM.phone);
 
     // Back to Audio: the legs go, the chosen leg is let go.
     await page.getByTestId("map-layer-audio").click();

@@ -209,12 +209,7 @@ fn legs(s: &svc::Service, chosen: Option<&str>) -> Option<impl IntoView + use<>>
                 "unknown" => "chip none".to_owned(),
                 st => format!("chip {st}"),
             };
-            let way = match l.arrows() {
-                (true, true) => "both",
-                (true, false) => "up",
-                (false, true) => "down",
-                (false, false) => "",
-            };
+            let way = l.way();
             view! {
                 <tr class=if on { "sel" } else { "" } data-testid="svc-leg" data-leg=l.id.clone()
                     data-state=state>

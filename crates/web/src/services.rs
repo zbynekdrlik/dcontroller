@@ -110,7 +110,7 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
     g.nodes.push(Node {
         name: l.to.clone(),
         kind: NodeKind::Leg,
-        lines: [l.kind.clone(), String::new()],
+        lines: [String::new(), String::new()],
         badge: None,
         dsync: None,
         capture: None,
@@ -488,6 +488,46 @@ mod tests {
             p.nodes[phone].h < p.nodes[hub].h,
             "a leg's own box is small"
         );
+    }
+
+    #[test]
+    fn a_bad_leg_is_never_the_rigs_worst_connection() {
+        let (mut g, d) = graph();
+        let links = serde_json::json!([
+            {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "bad"}
+        ]);
+        g.edges.push(Edge {
+            sel: Sel::Link {
+                from: "stage-io".into(),
+                to: "cambox2".into(),
+            },
+            from: 0,
+            to: 1,
+            state: State::Warn,
+            label: String::new(),
+            lost: None,
+            title: String::new(),
+            weight: (0, 0),
+            uncarried: 0,
+            leg: None,
+        });
+        with_services(&mut g, &[hub(links)], &d);
+        assert!(
+            map::worst(&g).unwrap().leg.is_some(),
+            "the bad leg is worse"
+        );
+        assert!(matches!(
+            map::worst_connection(&g).unwrap().sel,
+            Sel::Link { .. }
+        ));
+        // Only legs: no connection of the rig's.
+        let (mut g2, d2) = graph();
+        with_services(
+            &mut g2,
+            &[hub(serde_json::json!([{"to": "phone-b", "health": "bad"}]))],
+            &d2,
+        );
+        assert_eq!(map::worst_connection(&g2), None);
     }
 
     #[test]

@@ -413,7 +413,8 @@ enum Kind {
     Dante,
     Bridge,
     Video,
-    /// A rig service's leg (#198): its health is the service's word.
+    /// A rig service's leg (#198): its own health, as its service reports
+    /// it.
     Leg,
 }
 
@@ -451,6 +452,7 @@ fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
         (map::State::Ok, Kind::Dante) => ("chip ok", "no late packets".to_owned()),
         (map::State::Ok, Kind::Video) => ("chip ok", "no frames lost".to_owned()),
         (map::State::Ok, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
+        (map::State::Unknown, Kind::Leg) => ("chip none", "unknown".to_owned()),
         (map::State::Unknown, _) => ("chip none", "not measured".to_owned()),
     }
 }
@@ -1348,7 +1350,14 @@ pub fn MapPage() -> impl IntoView {
         let clocks = expect_context::<Clk>().0.get();
         let [devices, subs, clock, network] =
             pages::device_tiles(&d, clocks.as_ref().and_then(|c| c.as_ref().ok()));
-        let (hl, worst) = all.with(|g| (map::health(g), map::worst(g).map(|e| e.sel.hash())));
+        // The worst Dante or video connection: a service's leg (#198) is
+        // the Intercom view's, never the rig's tile.
+        let (hl, worst) = all.with(|g| {
+            (
+                map::health(g),
+                map::worst_connection(g).map(|e| e.sel.hash()),
+            )
+        });
         // A camera's own loss at its capture (#124): no connection's, so
         // named after the connections'.
         let capture = m.video.with(|v| match v {
@@ -1668,16 +1677,29 @@ pub fn MapPage() -> impl IntoView {
             <div class="map-wrap" data-testid="map" data-drag="1" node_ref=map_ref on:click=click
                 on:mouseover=move |ev| focus(ev, true) on:mouseout=move |ev| focus(ev, false)
                 inner_html=drawing></div>
-            <div class="legend" title="Number on a line: the receiver's latency. Click a device: only its connections stay bright. Drag a device or a place's name to move it.">
-                <span title="No late packets in the window chosen on the right."><i class="ok"></i>"ok"</span>
-                <span title="The latest packet came close to the receiver's latency."><i class="warn"></i>"near the latency"</span>
-                <span title="Late packets (underruns for a bridge): audio lost."><i class="bad"></i>{move || match m.layer.get() {
-                    map::Layer::Audio => format!("lost in the last {}", m.span.get().words()),
-                    map::Layer::Video => format!("frames lost in the last {}", m.span.get().words()),
-                    map::Layer::Intercom => "bad".to_owned(),
-                }}</span>
-                <span><i class="unknown"></i>"not measured"</span>
-            </div>
+            {move || if m.layer.get() == map::Layer::Intercom {
+                // A leg's colour is its own health as its service says it (#198).
+                view! {
+                    <div class="legend" data-testid="map-legend-intercom" title="Text on a line: the leg's kind. Click a line: its service's panel.">
+                        <span title="The service says this leg is ok."><i class="ok"></i>"ok"</span>
+                        <span title="The service warns about this leg."><i class="warn"></i>"warn"</span>
+                        <span title="The service says this leg is bad."><i class="bad"></i>"bad"</span>
+                        <span title="The service names no health for this leg."><i class="unknown"></i>"unknown"</span>
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <div class="legend" title="Number on a line: the receiver's latency. Click a device: only its connections stay bright. Drag a device or a place's name to move it.">
+                        <span title="No late packets in the window chosen on the right."><i class="ok"></i>"ok"</span>
+                        <span title="The latest packet came close to the receiver's latency."><i class="warn"></i>"near the latency"</span>
+                        <span title="Late packets (underruns for a bridge): audio lost."><i class="bad"></i>{move || match m.layer.get() {
+                            map::Layer::Video => format!("frames lost in the last {}", m.span.get().words()),
+                            _ => format!("lost in the last {}", m.span.get().words()),
+                        }}</span>
+                        <span><i class="unknown"></i>"not measured"</span>
+                    </div>
+                }.into_any()
+            }}
         </section>
         <section class="panel" data-testid="map-detail"
             style=move || if shown.get().is_some() { "" } else { "display:none" }>

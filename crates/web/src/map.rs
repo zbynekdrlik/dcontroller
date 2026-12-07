@@ -1067,6 +1067,18 @@ pub fn worst(g: &Graph) -> Option<&Edge> {
         })
 }
 
+/// The worst Dante or video connection, as [`worst`], a rig service's leg
+/// (#198) aside: the rig's tile speaks of the connections the Map measures.
+pub fn worst_connection(g: &Graph) -> Option<&Edge> {
+    g.edges
+        .iter()
+        .filter(|e| e.leg.is_none())
+        .fold(None, |best: Option<&Edge>, e| match best {
+            Some(b) if (b.state, b.weight) >= (e.state, e.weight) => Some(b),
+            _ => Some(e),
+        })
+}
+
 /// Every connection, the worst first (most lost, then the peak closest to
 /// its latency), equals in the graph's order.
 pub fn worst_first(g: &Graph) -> Vec<&Edge> {
@@ -1154,7 +1166,8 @@ pub fn health(g: &Graph) -> Health {
                     h.clean += 1;
                 }
             }
-            // A leg's health is its service's word (#198), no figure.
+            // A leg (#198): its health is its own, as its service reports
+            // it; no figure to count here.
             Sel::Device { .. } | Sel::Service { .. } | Sel::Leg { .. } => {}
         }
     }
@@ -1878,11 +1891,9 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             ),
             Some(l) => {
                 let (start, end) = l.arrows;
-                let dir = match l.arrows {
-                    (true, true) => "both",
-                    (true, false) => "up",
-                    (false, true) => "down",
-                    (false, false) => "none",
+                let dir = match dcontroller_api::service::way(l.arrows) {
+                    "" => "none",
+                    w => w,
                 };
                 (
                     format!(" leg leg-{}", l.class()),
