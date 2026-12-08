@@ -200,7 +200,7 @@ test("a label lies over every line and under every box; a click on it chooses it
   expect(await edgeColour(label(page, BAD.from, BAD.to))).toBe(await lineColour(BAD.from, BAD.to));
   const good = map(page).locator('[data-testid="map-label"][data-state="ok"]').first();
   const hash = (await good.getAttribute("data-edge"))!;
-  const [, , , from, to] = hash.split("/");
+  const [, , from, to] = hash.split("/");
   expect(await edgeColour(label(page, from, to))).toBe(await lineColour(from, to));
   // A real click on the label (no force: nothing may lie over it) chooses
   // its line; the label takes the chosen look, the others step back.

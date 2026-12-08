@@ -398,7 +398,7 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   await expect(node(DEVICE)).toBeVisible();
   // The bridge's way to ASIO is red in 5 min only for underruns of those
   // 5 minutes, not for the hour's.
-  const toAsio = map.locator(`[data-edge="#map/bridge/${BRIDGE}/to-asio"]`);
+  const toAsio = map.locator(`[data-testid="map-edge"][data-edge="#map/bridge/${BRIDGE}/to-asio"]`);
   const b5 = (await page.request.get("/api/links").then((r) => r.json())).bridges[0];
   if (b5.to_asio_underruns_1h > 0 && b5.to_asio_underruns_5m === 0) {
     await expect(toAsio).toHaveAttribute("data-state", "ok");
