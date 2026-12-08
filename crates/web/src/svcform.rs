@@ -130,7 +130,9 @@ pub fn fields(schema: &Value) -> Vec<Field> {
     out
 }
 
-/// The one value a node allows: its `const`, or an `enum` of one value.
+/// The one value a node allows: its `const`, or an `enum` of one value. A
+/// node with one value and no null is fixed (#213: vdisplay's config format
+/// `version`, `const: 1`), as is a `readOnly` one: no field of the form.
 fn one_value(node: &Value) -> Option<&Value> {
     node.get("const")
         .or_else(|| match node.get("enum")?.as_array()?.as_slice() {
@@ -143,19 +145,14 @@ fn read_only(node: &Value) -> bool {
     node.get("readOnly") == Some(&Value::Bool(true))
 }
 
-/// A value the operator cannot change (#213): a `const`, an `enum` of one
-/// value, or `readOnly` (vdisplay's config format `version`, `const: 1`).
-fn fixed(node: &Value) -> bool {
-    read_only(node) || one_value(node).is_some()
-}
-
 fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<Field>) {
     // The leaf's own title: the last of its label's.
     let own = label.rsplit(" › ").next().unwrap_or(label);
     // A value the operator cannot change is no field (nor is any field of
     // such an object): the config read keeps it and the save sends it back
-    // as it was read.
-    if fixed(node) {
+    // as it was read. `readOnly` beside a `$ref` is only on the node as
+    // written.
+    if read_only(node) {
         return;
     }
     let (node, nullable) = unnull(root, node);

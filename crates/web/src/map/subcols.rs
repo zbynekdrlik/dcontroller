@@ -6,7 +6,7 @@
 //! leaving one column's edge and curling back into it. A real place keeps
 //! the owner's single column and order. Pure: [`super::layout`] calls it.
 
-use super::{BOX_W, Edge, Graph, Sel, bezier};
+use super::{BOX_W, Edge, Graph, Sel};
 
 /// From one sub-column to the next: room for a line and its label (a
 /// place's column keeps more, for its area's frame).
@@ -117,45 +117,6 @@ impl Grid {
             .map(|(i, &(_, c))| (c, i))
             .collect()
     }
-}
-
-/// Where a label may sit along a curve, best first: a line that crosses a
-/// column has fewer free places, so along all of it.
-pub const ALONG: [f64; 13] = [
-    0.5, 0.36, 0.64, 0.26, 0.74, 0.18, 0.82, 0.44, 0.56, 0.31, 0.69, 0.12, 0.88,
-];
-
-/// A line through `points`: from the first to the last, curving from each
-/// point to the next and straight through each gap (`points` = start, a
-/// gap's way in and out per gap passed, end). Its path and where its label
-/// may sit, best first: along the middle curve first.
-pub fn through(points: &[(f64, f64)]) -> (String, Vec<(f64, f64)>) {
-    let mut d = format!("M{:.1},{:.1}", points[0].0, points[0].1);
-    let mut curves = Vec::new();
-    for (k, pair) in points.chunks(2).enumerate() {
-        let [(x1, y1), (x2, y2)] = [pair[0], pair[pair.len() - 1]];
-        if k > 0 {
-            d.push_str(&format!(" L{x1:.1},{y1:.1}"));
-        }
-        let bend = ((x2 - x1).abs() * 0.45).max(60.0) * (x2 - x1).signum();
-        let p = [(x1, y1), (x1 + bend, y1), (x2 - bend, y2), (x2, y2)];
-        d.push_str(&format!(
-            " C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}",
-            p[1].0, p[1].1, p[2].0, p[2].1, p[3].0, p[3].1
-        ));
-        curves.push(p);
-    }
-    let mid = curves.len() / 2;
-    let mut order: Vec<usize> = (0..curves.len()).collect();
-    order.sort_by_key(|&k| k.abs_diff(mid));
-    let spots = order
-        .into_iter()
-        .flat_map(|k| {
-            let p = curves[k];
-            ALONG.iter().map(move |&t| bezier(p, t))
-        })
-        .collect();
-    (d, spots)
 }
 
 /// The sub-columns of "no place set" (its column in `cols` is `none`;

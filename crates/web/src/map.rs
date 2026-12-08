@@ -10,7 +10,10 @@ use dcontroller_api::{Devices, LinkSummary, Links};
 pub mod labels;
 #[cfg(test)]
 mod onemodel;
+mod paths;
 mod subcols;
+#[cfg(test)]
+use paths::bezier;
 use subcols::Slot;
 #[cfg(test)]
 mod testkit;
@@ -1273,12 +1276,22 @@ pub const NO_PLACE: &str = "no place set";
 const PLACE_PITCH: f64 = BOX_W + 190.0;
 const PLACE_EDGE: f64 = 120.0;
 
+/// The columns of a map laid out by places.
+struct Places {
+    /// Each box's place.
+    cols: Vec<usize>,
+    /// Where each place's column starts.
+    xs: Vec<f64>,
+    names: Vec<String>,
+    /// "no place set"'s place, when a box stands there.
+    none: Option<usize>,
+}
+
 /// With places set: each node's column, where the columns start, their
 /// names and "no place set"'s column. A place stands where it was first
 /// used; a device with no place goes to a last column of its own; an ASIO
 /// side stays under its bridge.
-#[allow(clippy::type_complexity)]
-fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>, Option<usize>) {
+fn by_place(g: &Graph) -> Places {
     let of = |n: &Node| {
         g.places
             .iter()
@@ -1323,7 +1336,12 @@ fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>, Option<usize>) {
     let xs = (0..names.len())
         .map(|c| PLACE_EDGE + c as f64 * PLACE_PITCH)
         .collect();
-    (cols, xs, names, none)
+    Places {
+        cols,
+        xs,
+        names,
+        none,
+    }
 }
 
 /// The box `i` hangs from at the top: itself when it is attached to none.
@@ -1409,16 +1427,6 @@ fn columns(g: &Graph) -> Vec<usize> {
     cols
 }
 
-/// A cubic's point at `t`.
-fn bezier(p: [(f64, f64); 4], t: f64) -> (f64, f64) {
-    let u = 1.0 - t;
-    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-    (
-        (0..4).map(|i| w[i] * p[i].0).sum(),
-        (0..4).map(|i| w[i] * p[i].1).sum(),
-    )
-}
-
 fn label_width(e: &Edge) -> f64 {
     // " · " between the latency and what is wrong, when there are both.
     let sep = if e.label.is_empty() { 0 } else { 3 };
@@ -1439,10 +1447,20 @@ pub fn layout(g: &Graph) -> Placed {
     // none in "no place set" (#213). Only a rig with no place at all is
     // laid out by who sends and who receives.
     let placed = !g.places.is_empty() && !g.nodes.is_empty();
-    let (cols, xs, names, none) = if placed {
+    let Places {
+        cols,
+        xs,
+        names,
+        none,
+    } = if placed {
         by_place(g)
     } else {
-        (columns(g), COL_X.to_vec(), Vec::new(), None)
+        Places {
+            cols: columns(g),
+            xs: COL_X.to_vec(),
+            names: Vec::new(),
+            none: None,
+        }
     };
     // "no place set" in sub-columns by its own lines (#213, `subcols`).
     let grid = subcols::Grid::of(g, &cols, &xs, none);
@@ -1459,10 +1477,10 @@ pub fn layout(g: &Graph) -> Placed {
     let lower = |i: usize| g.nodes[i].name.to_lowercase();
     // A column's order: its devices (an ASIO side follows its bridge), in
     // "no place set" every box heading a stack of its own, and the gaps.
-    let mut order: Vec<Vec<Slot>> = vec![Vec::new(); lxs.len()];
+    let mut boxes: Vec<Vec<usize>> = vec![Vec::new(); lxs.len()];
     for i in 0..g.nodes.len() {
         if grid.sub.head[i] {
-            order[lcols[i]].push(Slot::Box(i));
+            boxes[lcols[i]].push(i);
         }
     }
     // With places: a place's devices stand as the owner put them (the
@@ -1473,12 +1491,13 @@ pub fn layout(g: &Graph) -> Placed {
             .position(|(d, _)| *d == g.nodes[i].name)
             .unwrap_or(usize::MAX)
     };
-    for col in &mut order {
-        col.sort_by_key(|s| match *s {
-            Slot::Box(i) => (rank(i), lower(i)),
-            Slot::Gap(_) => (usize::MAX, String::new()),
-        });
-    }
+    let mut order: Vec<Vec<Slot>> = boxes
+        .into_iter()
+        .map(|mut col| {
+            col.sort_by_key(|&i| (rank(i), lower(i)));
+            col.into_iter().map(Slot::Box).collect()
+        })
+        .collect();
     for (k, &(_, c)) in grid.gaps.iter().enumerate() {
         order[c].push(Slot::Gap(k));
     }
@@ -1620,8 +1639,16 @@ pub fn layout(g: &Graph) -> Placed {
             std::cmp::Ordering::Equal => (Side::Left, Side::Left),
         })
     };
+    // Where line `k` heads from `node`: the gap it keeps nearest to it
+    // (#213), else its other end.
+    let toward = |k: usize, node: usize, other: usize| -> f64 {
+        grid.gaps_of(k)
+            .into_iter()
+            .min_by_key(|&(c, _)| c.abs_diff(lcols[node]))
+            .map_or_else(|| rects[other].mid_y(), |(_, i)| gy[i])
+    };
     // A line's height on a box's side: the side's lines spread out, in the
-    // order of their other ends.
+    // order of where they head, so none crosses another at the box.
     let port = |node: usize, side: Side, edge: usize| -> f64 {
         let mut here: Vec<(f64, usize)> = g
             .edges
@@ -1630,9 +1657,9 @@ pub fn layout(g: &Graph) -> Placed {
             .filter_map(|(k, e)| {
                 let (a, z) = sides(e)?;
                 if e.from == node && a == side {
-                    Some((rects[e.to].mid_y(), k))
+                    Some((toward(k, node, e.to), k))
                 } else if e.to == node && z == side {
-                    Some((rects[e.from].mid_y(), k))
+                    Some((toward(k, node, e.from), k))
                 } else {
                     None
                 }
@@ -1649,9 +1676,9 @@ pub fn layout(g: &Graph) -> Placed {
         let lw = label_width(e);
         // The path, and where its label may sit, best first.
         let (d, spots): (String, Vec<(f64, f64)>) = if let Sel::Bridge { to_dante, .. } = e.sel {
-            bridge_path(a, z, to_dante)
+            paths::bridge(a, z, to_dante)
         } else if e.from == e.to {
-            loop_path(a, lw)
+            paths::self_loop(a, lw)
         } else {
             let (sa, sz) = sides(e).unwrap_or((Side::Right, Side::Left));
             let x1 = if sa == Side::Right { a.x + a.w } else { a.x };
@@ -1659,16 +1686,7 @@ pub fn layout(g: &Graph) -> Placed {
             let (y1, y2) = (port(e.from, sa, k), port(e.to, sz, k));
             if sa == sz {
                 // Inside one column: an arc out of the side and back.
-                let out = (36.0 + (y2 - y1).abs() * 0.25).min(110.0)
-                    * if sa == Side::Right { 1.0 } else { -1.0 };
-                let p = [(x1, y1), (x1 + out, y1), (x2 + out, y2), (x2, y2)];
-                (
-                    format!(
-                        "M{:.1},{:.1} C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}",
-                        p[0].0, p[0].1, p[1].0, p[1].1, p[2].0, p[2].1, p[3].0, p[3].1
-                    ),
-                    subcols::ALONG.iter().map(|&t| bezier(p, t)).collect(),
-                )
+                paths::arc((x1, y1), (x2, y2), sa == Side::Right)
             } else {
                 // Across: straight through the gap it keeps in each
                 // sub-column it passes, in the way it runs (#213).
@@ -1683,7 +1701,7 @@ pub fn layout(g: &Graph) -> Placed {
                     points.extend([(into, gy[i]), (out, gy[i])]);
                 }
                 points.push((x2, y2));
-                subcols::through(&points)
+                paths::through(&points)
             }
         };
         // A line with no text (a rig service's leg, #206) has no place for
@@ -1713,41 +1731,6 @@ pub fn layout(g: &Graph) -> Placed {
         areas,
         none: grid.none,
     }
-}
-
-/// A bridge's way: a short vertical line between the bridge and its ASIO
-/// side, `a` the line's start and `z` its end.
-fn bridge_path(a: Rect, z: Rect, to_dante: bool) -> (String, Vec<(f64, f64)>) {
-    let (dev, asio) = if to_dante { (z, a) } else { (a, z) };
-    let x = dev.x + dev.w * if to_dante { 0.27 } else { 0.73 };
-    let (y1, y2) = if to_dante {
-        (asio.y, dev.y + dev.h)
-    } else {
-        (dev.y + dev.h, asio.y)
-    };
-    (
-        format!("M{x:.1},{y1:.1} L{x:.1},{y2:.1}"),
-        // One label above the other: a count of underruns is wide.
-        vec![(x, (y1 + y2) / 2.0 + if to_dante { -12.0 } else { 12.0 })],
-    )
-}
-
-/// A device subscribed to itself: a loop on its box's right side, its
-/// label (`lw` wide) beside it.
-fn loop_path(a: Rect, lw: f64) -> (String, Vec<(f64, f64)>) {
-    let (x, y) = (a.x + a.w, a.mid_y());
-    (
-        format!(
-            "M{x:.1},{:.1} C{:.1},{:.1} {:.1},{:.1} {x:.1},{:.1}",
-            y - 12.0,
-            x + 64.0,
-            y - 34.0,
-            x + 64.0,
-            y + 34.0,
-            y + 12.0
-        ),
-        vec![(x + 48.0 + lw / 2.0, y)],
-    )
 }
 
 /// With places: each place's title over its column and its area, "no

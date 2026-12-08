@@ -310,8 +310,8 @@ pub fn words(key: &str) -> String {
 }
 
 /// A status value for the eye (#213): a number with at most two decimals
-/// and no trailing zeros (an integer as one, never `-0`, past 1e15 by its
-/// power of ten), a string bare, `null` or nothing as `none`, an object's
+/// and no trailing zeros (an integer as one, never `-0`; a fraction from
+/// 1e15 on by its power of ten), a string bare, `null` or nothing as `none`, an object's
 /// fields (`key value`) joined by commas, a list's items too (items that
 /// are objects set apart by semicolons).
 pub fn figure(v: &Value) -> String {
