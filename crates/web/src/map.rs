@@ -7,6 +7,10 @@
 
 use dcontroller_api::{Devices, LinkSummary, Links};
 
+pub mod labels;
+#[cfg(test)]
+mod testkit;
+
 /// How a connection did in the chosen window ([`Span`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
@@ -330,6 +334,9 @@ pub struct Show {
     pub problems: bool,
     /// A device looked for by name, lower case; empty for none.
     pub find: String,
+    /// The box pointed at (its `data-node`): its lines come forward and
+    /// their labels go first after the trouble ones (#206).
+    pub hover: Option<String>,
 }
 
 /// How long ago a device was last seen, in words.
@@ -1299,7 +1306,6 @@ const GAP: f64 = 26.0;
 /// Room between a bridge and its ASIO side, for the two lines' labels.
 const ASIO_GAP: f64 = 72.0;
 const TOP: f64 = 46.0;
-const LABEL_H: f64 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -1319,11 +1325,12 @@ impl Rect {
     }
 }
 
-/// One line's path and its label's box.
+/// One line's path and where its label may sit ([`labels`] decides
+/// whether it is drawn, #206).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Geo {
     pub d: String,
-    pub label: Rect,
+    pub spots: labels::Spots,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1492,8 +1499,8 @@ fn label_width(e: &Edge) -> f64 {
 /// Where everything sits: the boxes in three columns, each ordered to keep
 /// its lines short, a bridge's ASIO side right under it; the lines as
 /// curves between the columns, as arcs inside one, as a loop for a device
-/// subscribed to itself; each label on its line where it covers no box and
-/// no other label.
+/// subscribed to itself; the places each line's label may take, best
+/// first (which labels are drawn is [`labels::of`]'s, #206).
 pub fn layout(g: &Graph) -> Placed {
     // Places set and a device there to stand in one: the columns are the
     // places. Else, as ever, who sends and who receives.
@@ -1665,8 +1672,7 @@ pub fn layout(g: &Graph) -> Placed {
         rects[node].y + rects[node].h * (at + 1) as f64 / (here.len() + 1) as f64
     };
     // Per line: its path, the places its label may sit, the label's width.
-    type Path = (String, Vec<(f64, f64)>, f64);
-    let mut paths: Vec<Path> = Vec::with_capacity(g.edges.len());
+    let mut edges: Vec<Geo> = Vec::with_capacity(g.edges.len());
     for (k, e) in g.edges.iter().enumerate() {
         let (a, z) = (rects[e.from], rects[e.to]);
         let lw = label_width(e);
@@ -1728,42 +1734,11 @@ pub fn layout(g: &Graph) -> Placed {
                 .collect(),
             )
         };
-        paths.push((d, spots, lw));
-    }
-    // The labels, the widest first: a wide one (late packets counted) has
-    // the fewest places between two columns, a short one fits anywhere.
-    let mut by_width: Vec<usize> = (0..paths.len()).collect();
-    by_width.sort_by(|&a, &b| paths[b].2.total_cmp(&paths[a].2).then(a.cmp(&b)));
-    let mut labels: Vec<Option<Rect>> = vec![None; paths.len()];
-    for k in by_width {
-        let (_, spots, lw) = &paths[k];
-        // A label stays on the schema: an arc at the edge has its own
-        // beside it, not half past the edge.
-        let boxed = |(x, y): (f64, f64)| Rect {
-            x: (x - lw / 2.0).clamp(4.0, (width - lw - 4.0).max(4.0)),
-            y: y - LABEL_H / 2.0,
-            w: *lw,
-            h: LABEL_H,
-        };
-        let free = |r: &Rect| {
-            !rects.iter().any(|n| n.hits(r)) && !labels.iter().flatten().any(|o| o.hits(r))
-        };
-        // On the line first; with every place there taken, beside it.
-        let label = [0.0, 22.0, -22.0, 44.0, -44.0, 66.0, -66.0, 88.0, -88.0]
-            .iter()
-            .flat_map(|&dy| spots.iter().map(move |&(x, y)| boxed((x, y + dy))))
-            .find(free)
-            .unwrap_or_else(|| boxed(spots[0]));
-        labels[k] = Some(label);
-    }
-    let edges: Vec<Geo> = paths
-        .into_iter()
-        .zip(labels)
-        .map(|((d, _, _), label)| Geo {
+        edges.push(Geo {
             d,
-            label: label.expect("every line has its label"),
-        })
-        .collect();
+            spots: labels::Spots { at: spots, w: lw },
+        });
+    }
     let (titles, areas) = if placed {
         (
             names
@@ -1827,8 +1802,9 @@ fn short(name: &str, max: usize) -> String {
     }
 }
 
-/// More connections than this and the lines are drawn thinner. Every line
-/// keeps its latency (owner, 21.11.2026); "Problems only" dims the good ones.
+/// More connections than this and the lines are drawn thinner. A line
+/// keeps its latency where it fits (#206, owner 7.12.2026: trouble first,
+/// then the box pointed at or chosen); "Problems only" dims the good ones.
 pub const QUIET_OVER: usize = 12;
 
 /// The schema as SVG: a box per node (`data-node`), a line per connection
@@ -1864,12 +1840,22 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         _ => None,
     });
     let dense = g.edges.len() > QUIET_OVER;
+    // The box pointed at: its lines come forward (#206).
+    let hover = show
+        .hover
+        .as_deref()
+        .filter(|h| g.nodes.iter().any(|n| n.name == *h));
+    let pointed =
+        |e: &Edge| hover.is_some_and(|h| g.nodes[e.from].name == h || g.nodes[e.to].name == h);
+    // The labels that fit, trouble first (#206).
+    let kept = labels::of(g, p, chosen, hover);
     let mut s = format!(
-        r#"<svg class="map{}{}{}{}" viewBox="0 0 {:.0} {:.0}" role="img" aria-label="Devices and their connections">"#,
+        r#"<svg class="map{}{}{}{}{}" viewBox="0 0 {:.0} {:.0}" role="img" aria-label="Devices and their connections">"#,
         if chosen.is_some() { " has-sel" } else { "" },
         if device.is_some() { " has-device" } else { "" },
         if dense { " dense" } else { "" },
         if show.problems { " problems" } else { "" },
+        if hover.is_some() { " focus-on" } else { "" },
         p.width,
         p.height
     );
@@ -1929,9 +1915,21 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         let (e, geo) = (&g.edges[k], &p.edges[k]);
         let class = e.state.class();
         let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
-        let l = geo.label;
-        let lost = e.lost.as_ref().map_or(String::new(), |t| {
-            format!(r#"<tspan class="lost"> · {}</tspan>"#, esc(t))
+        // Its label, when it fits (#206).
+        let lbl = kept[k].map_or(String::new(), |l| {
+            let lost = e.lost.as_ref().map_or(String::new(), |t| {
+                format!(r#"<tspan class="lost"> · {}</tspan>"#, esc(t))
+            });
+            format!(
+                r#"<g class="lbl"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
+                l.x,
+                l.y,
+                l.w,
+                l.h,
+                l.x + l.w / 2.0,
+                l.y + 14.0,
+                esc(&e.label),
+            )
         });
         // A rig service's leg (#198): styled by its kind, an arrow per way.
         let (leg, leg_attrs, arrows) = match &e.leg {
@@ -1966,9 +1964,10 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             }
         };
         s.push_str(&format!(
-            r#"<g class="edge {class}{}{}{}{}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/><g class="lbl"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g><path class="hit" d="{}"><title>{}</title></path></g>"#,
+            r#"<g class="edge {class}{}{}{}{}{}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/>{lbl}<path class="hit" d="{}"><title>{}</title></path></g>"#,
             if on(e) { " sel" } else { "" },
             if of(e) { " of" } else { "" },
+            if pointed(e) { " focus" } else { "" },
             if show.problems && good(e) {
                 " quiet"
             } else {
@@ -1984,13 +1983,6 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             esc(from),
             esc(to),
             geo.d,
-            l.x,
-            l.y,
-            l.w,
-            l.h,
-            l.x + l.w / 2.0,
-            l.y + 14.0,
-            esc(&e.label),
             geo.d,
             esc(&e.title),
         ));
@@ -2656,38 +2648,9 @@ mod tests {
         assert_eq!(Sel::from_hash("#map/devices"), None);
     }
 
+    use super::testkit::{dev, sum};
     use super::*;
-    use dcontroller_api::{
-        BridgePoint, BridgeSummary, Channels, Clock, Device, RxChannel, Source, TxChannel,
-    };
-
-    fn dev(name: &str, tx: usize, rx: &[Option<&str>]) -> Device {
-        Device {
-            name: name.into(),
-            channels: Some(Channels {
-                tx: (1..=tx)
-                    .map(|c| TxChannel {
-                        channel: c as u16,
-                        label: format!("{c:02}"),
-                    })
-                    .collect(),
-                rx: rx
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| RxChannel {
-                        channel: i as u16 + 1,
-                        label: format!("{:02}", i + 1),
-                        source: s.map(|d| Source {
-                            channel: "01".into(),
-                            device: d.into(),
-                        }),
-                        ..RxChannel::default()
-                    })
-                    .collect(),
-            }),
-            ..Device::default()
-        }
-    }
+    use dcontroller_api::{BridgePoint, BridgeSummary, Clock, Source};
 
     #[test]
     fn a_link_with_a_channel_no_live_flow_carries_is_red_and_named() {
@@ -2743,18 +2706,6 @@ mod tests {
                 dev("stream", 0, &[Some("bridge")]),
             ],
             ..Devices::default()
-        }
-    }
-
-    fn sum(from: &str, to: &str, lat: u32, peak: u32, late_1h: u64, late_6h: u64) -> LinkSummary {
-        LinkSummary {
-            from: from.into(),
-            to: to.into(),
-            latency_us: lat,
-            peak_us: peak,
-            late_1h,
-            late_6h,
-            ..LinkSummary::default()
         }
     }
 
@@ -3089,18 +3040,19 @@ mod tests {
         let (b, a) = (p.nodes[1], p.nodes[8]);
         assert_eq!(a.x, b.x);
         assert_eq!(a.y, b.y + b.h + ASIO_GAP);
-        // Every label is on the canvas, off the boxes and off each other.
-        for (i, e) in p.edges.iter().enumerate() {
-            assert!(
-                e.label.x >= 0.0 && e.label.x + e.label.w <= WIDTH,
-                "label {i} on canvas"
-            );
-            assert!(
-                !p.nodes.iter().any(|n| n.hits(&e.label)),
-                "label {i} on a box"
-            );
-            for o in &p.edges[i + 1..] {
-                assert!(!e.label.hits(&o.label), "labels overlap");
+        // A small view keeps every label (#206), each on the canvas, off
+        // the boxes and off each other.
+        let kept: Vec<Rect> = labels::of(&g, &p, None, None)
+            .into_iter()
+            .map(|l| l.expect("a small view keeps every label"))
+            .collect();
+        assert_eq!(kept.len(), g.edges.len());
+        for (i, l) in kept.iter().enumerate() {
+            assert!(l.x >= 0.0 && l.x + l.w <= WIDTH, "label {i} on canvas");
+            assert!(l.y >= 0.0 && l.y + l.h <= p.height, "label {i} on canvas");
+            assert!(!p.nodes.iter().any(|n| n.hits(l)), "label {i} on a box");
+            for o in &kept[i + 1..] {
+                assert!(!l.hits(o), "labels overlap");
             }
         }
         // The same network lays out the same way every time.
@@ -3134,6 +3086,7 @@ mod tests {
         let show = Show {
             problems: true,
             find: "RX0".to_lowercase(),
+            ..Show::default()
         };
         let s = svg_with(&g, &layout(&g), None, &show);
         assert!(s.starts_with(r#"<svg class="map dense problems" "#));
@@ -3190,8 +3143,8 @@ mod tests {
                 g.nodes[i].name
             );
         }
-        for e in &p.edges {
-            assert!(e.label.x >= 0.0 && e.label.x + e.label.w <= p.width);
+        for l in labels::of(&g, &p, None, None).into_iter().flatten() {
+            assert!(l.x >= 0.0 && l.x + l.w <= p.width);
         }
         // Inside a place the devices stand as the owner put them.
         let y = |p: &Placed, name: &str| {
@@ -3398,7 +3351,8 @@ mod tests {
         let p = layout(&g);
         assert_eq!(p.cols, [1]);
         assert!(p.edges[0].d.starts_with('M') && p.edges[0].d.contains('C'));
-        assert!(!p.nodes[0].hits(&p.edges[0].label));
+        let kept = labels::of(&g, &p, None, None);
+        assert!(!p.nodes[0].hits(&kept[0].expect("its label fits")));
     }
 
     #[test]

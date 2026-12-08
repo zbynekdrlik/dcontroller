@@ -704,12 +704,18 @@ pub fn MapPage() -> impl IntoView {
             h.device.set(device);
         }
     });
+    // The box pointed at (#206): its lines' labels go first after the
+    // trouble ones, so a hover draws the schema again (only the labels and
+    // the focus change; the layout is kept).
+    let hover = RwSignal::new(None::<String>);
+    let placed = Memo::new(move |_| graph.with(map::layout));
     let drawing = move || {
         let show = map::Show {
             problems: m.problems.get(),
             find: m.find.get().trim().to_lowercase(),
+            hover: hover.get(),
         };
-        graph.with(|g| map::svg_with(g, &map::layout(g), shown.get().as_ref(), &show))
+        graph.with(|g| placed.with(|p| map::svg_with(g, p, shown.get().as_ref(), &show)))
     };
     let click = move |ev: leptos::ev::MouseEvent| {
         let Some(target) = ev
@@ -754,35 +760,17 @@ pub fn MapPage() -> impl IntoView {
             let _ = window().location().set_hash("#map");
         }
     };
-    // Pointing at a device brings its connections forward, with their
-    // numbers (a dense schema keeps the good ones quiet).
-    let focus = move |ev: leptos::ev::MouseEvent, on: bool| {
-        let Some(target) = ev
-            .target()
+    // Pointing at a box brings its connections forward, with their labels
+    // (#206). The box is read off the element the pointer comes to: over
+    // (its target) or out (where it goes), so a move inside one box, or a
+    // drawing replaced under the pointer, changes nothing.
+    let point = move |to: Option<web_sys::EventTarget>| {
+        let name = to
             .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-        else {
-            return;
-        };
-        let (Ok(Some(node)), Ok(Some(svg))) = (target.closest("g.node"), target.closest("svg.map"))
-        else {
-            return;
-        };
-        let Some(name) = node.get_attribute("data-node") else {
-            return;
-        };
-        let _ = svg.class_list().toggle_with_force("focus-on", on);
-        if let Ok(edges) = svg.query_selector_all("[data-edge]") {
-            for i in 0..edges.length() {
-                let Some(e) = edges
-                    .item(i)
-                    .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
-                else {
-                    continue;
-                };
-                let ends = [e.get_attribute("data-from"), e.get_attribute("data-to")];
-                let mine = ends.iter().flatten().any(|x| *x == name);
-                let _ = e.class_list().toggle_with_force("focus", on && mine);
-            }
+            .and_then(|t| t.closest("svg.map g.node").ok().flatten())
+            .and_then(|n| n.get_attribute("data-node"));
+        if hover.with_untracked(|h| *h != name) {
+            hover.set(name);
         }
     };
     let status = move || match ctl.devices.get() {
@@ -1677,7 +1665,7 @@ pub fn MapPage() -> impl IntoView {
         <section class="panel" data-testid="map-panel"
             style=move || if m.view.get() == MapView::Schema { "" } else { "display:none" }>
             <div class="map-wrap" data-testid="map" data-use="1" data-drag="1" node_ref=map_ref on:click=click
-                on:mouseover=move |ev| focus(ev, true) on:mouseout=move |ev| focus(ev, false)
+                on:mouseover=move |ev| point(ev.target()) on:mouseout=move |ev| point(ev.related_target())
                 inner_html=drawing></div>
             {move || if m.layer.get() == map::Layer::Intercom {
                 // A leg's colour is its own health as its service says it (#198).
