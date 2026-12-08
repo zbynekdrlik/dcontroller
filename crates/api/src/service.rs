@@ -23,6 +23,14 @@ pub fn way(arrows: (bool, bool)) -> &'static str {
 /// the service's own and is shown as it is.
 pub const CONTRACT_FIELDS: [&str; 6] = ["app", "version", "run_id", "health", "problems", "links"];
 
+/// A status field as the service panel shows it (#213): a value, or an
+/// object as a small list of its fields, each a label and a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    Value(String),
+    List(Vec<(String, String)>),
+}
+
 /// One leg a service reports in its status's optional `links` (#198): what
 /// it reaches (`to`, as the Map knows it or a free label), how (`kind`:
 /// `vban`, `dante`, `webrtc`, `alsa`, `hdmi`), which way (`direction`:
@@ -191,14 +199,27 @@ impl Service {
     }
 
     /// The status fields beyond the contract's, in the service's order, as
-    /// text.
-    pub fn own_fields(&self) -> Vec<(String, String)> {
+    /// the panel shows them (#213): each by its key's [`words`], an object
+    /// as a list of its fields (an object inside said by its key's words
+    /// first: one level), every value a [`figure`]. `config` is left out:
+    /// the settings form shows it.
+    pub fn own_fields(&self) -> Vec<(String, Shown)> {
         self.status
             .as_object()
             .map(|o| {
                 o.iter()
-                    .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()))
-                    .map(|(k, v)| (k.clone(), text(v)))
+                    .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()) && *k != "config")
+                    .map(|(k, v)| {
+                        let shown = match v {
+                            Value::Object(fields) if !fields.is_empty() => {
+                                let mut list = Vec::new();
+                                listed(fields, "", &mut list);
+                                Shown::List(list)
+                            }
+                            other => Shown::Value(figure(other)),
+                        };
+                        (words(k), shown)
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -259,6 +280,74 @@ pub struct Changed {
     pub keys: Vec<String>,
     pub before: String,
     pub after: String,
+}
+
+/// An object's fields into `out`, each labelled by `head` and its key's
+/// words; an object inside goes on in the same list, its key's words first.
+fn listed(fields: &serde_json::Map<String, Value>, head: &str, out: &mut Vec<(String, String)>) {
+    for (k, v) in fields {
+        let label = if head.is_empty() {
+            words(k)
+        } else {
+            format!("{head} {}", words(k))
+        };
+        match v {
+            Value::Object(inner) if !inner.is_empty() => listed(inner, &label, out),
+            other => out.push((label, figure(other))),
+        }
+    }
+}
+
+/// A status key as words (#213): `video_received_fps` is `video received
+/// fps`.
+pub fn words(key: &str) -> String {
+    let w: Vec<&str> = key.split(['_', '-']).filter(|w| !w.is_empty()).collect();
+    if w.is_empty() {
+        key.to_owned()
+    } else {
+        w.join(" ")
+    }
+}
+
+/// A status value for the eye (#213): a number with at most two decimals
+/// and no trailing zeros (an integer as one, never `-0`; a fraction from
+/// 1e15 on by its power of ten), a string bare, `null` or nothing as `none`, an object's
+/// fields (`key value`) joined by commas, a list's items too (items that
+/// are objects set apart by semicolons).
+pub fn figure(v: &Value) -> String {
+    match v {
+        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+        Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), rounded),
+        Value::Array(items) if !items.is_empty() => {
+            let apart = if items.iter().any(Value::is_object) {
+                "; "
+            } else {
+                ", "
+            };
+            items.iter().map(figure).collect::<Vec<_>>().join(apart)
+        }
+        Value::Object(fields) if !fields.is_empty() => fields
+            .iter()
+            .map(|(k, v)| format!("{} {}", words(k), figure(v)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Array(_) | Value::Object(_) => "none".to_owned(),
+        other => text(other),
+    }
+}
+
+fn rounded(x: f64) -> String {
+    // Two decimals at most, their trailing zeros dropped.
+    let trim = |t: &str| t.trim_end_matches('0').trim_end_matches('.').to_owned();
+    if x.abs() >= 1e15 {
+        let e = format!("{x:.2e}");
+        let (digits, power) = e.split_once('e').unwrap_or((&e, "0"));
+        return format!("{}e{power}", trim(digits));
+    }
+    match trim(&format!("{x:.2}")).as_str() {
+        "-0" => "0".to_owned(),
+        t => t.to_owned(),
+    }
 }
 
 /// A value as one line of text: a string bare, `null` as `none`, anything
@@ -415,15 +504,110 @@ mod tests {
                 "ndi_connected": true, "fps": 50.0, "ndi_source_name": null, "out": {"mode": "1080p50"}}),
             ..Service::default()
         };
+        let v = |t: &str| Shown::Value(t.to_owned());
         assert_eq!(
             s.own_fields(),
             vec![
-                ("ndi_connected".to_owned(), "true".to_owned()),
-                ("fps".to_owned(), "50.0".to_owned()),
-                ("ndi_source_name".to_owned(), "none".to_owned()),
-                ("out".to_owned(), r#"{"mode":"1080p50"}"#.to_owned()),
+                ("ndi connected".to_owned(), v("true")),
+                ("fps".to_owned(), v("50")),
+                ("ndi source name".to_owned(), v("none")),
+                (
+                    "out".to_owned(),
+                    Shown::List(vec![("mode".to_owned(), "1080p50".to_owned())])
+                ),
             ]
         );
+    }
+
+    /// A live vdisplay 0.1.34's status (8.12.2026).
+    #[test]
+    fn a_status_object_is_a_short_list_its_numbers_rounded_and_config_left_out() {
+        let s = Service {
+            status: json!({"app": "vdisplay", "version": "0.1.34", "run_id": "r", "health": "warn",
+                "problems": ["sound +107 ms against the picture"],
+                "config": {"version": 1, "video": {"ndi_source": "CAM-A (Arena - BG)"},
+                    "output": {"card": "auto", "connector": "HDMI-A-2", "mode": "auto"}},
+                "config_error": null,
+                "totals": {"video_received": 37955, "video_dropped": 6, "audio_underruns": 7165},
+                "rates": {"video_received_fps": 28.994724033030778, "video_dropped_ps": 0.0,
+                    "audio_underruns_ps": 6.998726490731567},
+                "av_offset_ms": 99.189,
+                "listing_busy_s": null,
+                "window": {"secs": 5.0000293939999665,
+                    "rates": {"video_received_fps": 29.79982481279009, "audio_underruns_ps": 5.599967078913574},
+                    "av_offset_ms": 106.748},
+                "cards": ["card0", "card1"],
+                "outputs": [{"name": "HDMI-A-1", "hz": 50}, {"name": "DP-1", "hz": 60}],
+                "huge": 1e300,
+                "level": -0.004}),
+            ..Service::default()
+        };
+        let f = s.own_fields();
+        let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
+        // `config` is the settings form's; every key in words.
+        assert_eq!(
+            names,
+            [
+                "config error",
+                "totals",
+                "rates",
+                "av offset ms",
+                "listing busy s",
+                "window",
+                "cards",
+                "outputs",
+                "huge",
+                "level"
+            ]
+        );
+        let row = |name: &str| f.iter().find(|(k, _)| k == name).unwrap().1.clone();
+        let list = |items: &[(&str, &str)]| {
+            Shown::List(
+                items
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
+        };
+        assert_eq!(row("config error"), Shown::Value("none".into()));
+        // Integers as integers.
+        assert_eq!(
+            row("totals"),
+            list(&[
+                ("video received", "37955"),
+                ("video dropped", "6"),
+                ("audio underruns", "7165")
+            ])
+        );
+        // At most two decimals, no trailing zeros.
+        assert_eq!(
+            row("rates"),
+            list(&[
+                ("video received fps", "28.99"),
+                ("video dropped ps", "0"),
+                ("audio underruns ps", "7")
+            ])
+        );
+        assert_eq!(row("av offset ms"), Shown::Value("99.19".into()));
+        // One level: an object inside is said by its own key's words first.
+        assert_eq!(
+            row("window"),
+            list(&[
+                ("secs", "5"),
+                ("rates video received fps", "29.8"),
+                ("rates audio underruns ps", "5.6"),
+                ("av offset ms", "106.75")
+            ])
+        );
+        assert_eq!(row("cards"), Shown::Value("card0, card1".into()));
+        // Items that are objects: one apart from the next.
+        assert_eq!(
+            row("outputs"),
+            Shown::Value("name HDMI-A-1, hz 50; name DP-1, hz 60".into())
+        );
+        // A number past what a panel can show in figures: its power of ten.
+        assert_eq!(row("huge"), Shown::Value("1e300".into()));
+        assert_eq!(row("level"), Shown::Value("0".into()), "no minus zero");
     }
 
     #[test]
@@ -467,7 +651,10 @@ mod tests {
         };
         assert_eq!(down.arrows(), (false, true));
         // `links` is the contract's: not shown again as an own field.
-        assert_eq!(s.own_fields(), vec![("fps".to_owned(), "1".to_owned())]);
+        assert_eq!(
+            s.own_fields(),
+            vec![("fps".to_owned(), Shown::Value("1".to_owned()))]
+        );
         // No links at all, or not a list: none.
         assert!(Service::default().links().is_empty());
         let odd = Service {

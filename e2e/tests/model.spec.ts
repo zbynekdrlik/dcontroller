@@ -476,3 +476,72 @@ test("a rig service's group of items is a table: a row per item, its fields side
   }
   expect(msgs).toEqual([]);
 });
+
+// "no place set" in sub-columns by its own lines (#213, main session's live
+// read of v0.1.145): with a place on the rig (here only the bridge's, an
+// Audio box), the Video and Intercom views stand every box in "no place
+// set"; a box fed from another box there stands one sub-column right of
+// it, so no line there leaves its column's edge and curls back into it.
+test("no place set stands its boxes in sub-columns by their lines: no line curls back into its column", async ({ page }) => {
+  test.setTimeout(180_000);
+  const msgs = watchConsole(page);
+  const places = async (): Promise<Record<string, string>> =>
+    Object.fromEntries(((await page.request.get("/api/places").then((r) => r.json())).places as any[]).map((p) => [p.device, p.place]));
+  const kept = await places();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect
+    .poll(async () => (await page.request.get("/api/video").then((r) => r.json())).nodes.some((n: any) => n.name === VIDEO.obs && !n.error), { timeout: 90_000 })
+    .toBe(true);
+  try {
+    expect((await page.request.post("/api/place", { data: { device: BRIDGE, place: "T213 rack" } })).status()).toBe(200);
+    await page.goto("/#map");
+    const map = page.getByTestId("map");
+    const node = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]`);
+    // Each view: the boxes that must be there, the lines inside "no place
+    // set" it must have at least.
+    const views: { v: View; boxes: string[]; lines: number }[] = [
+      { v: "video", boxes: [VIDEO.cam, VIDEO.obs], lines: 1 },
+      { v: "intercom", boxes: [DEVICE, INTERCOM.phone, VIDEO.cam], lines: 4 },
+    ];
+    for (const { v, boxes, lines } of views) {
+      await view(page, v);
+      for (const b of boxes) await expect(node(b).first(), `${v} ${b}`).toBeAttached({ timeout: 30_000 });
+      // Every line whose two boxes are in "no place set": where its path
+      // starts and ends; every box's frame. Read in one go (the drawing is
+      // replaced on every change).
+      const read = () =>
+        map.locator("svg.map").evaluate((svg) => {
+          const place = new Map<string, string>();
+          for (const n of svg.querySelectorAll("g.node")) place.set(n.getAttribute("data-node")!, n.getAttribute("data-place") ?? "?");
+          const curls: string[] = [];
+          let checked = 0;
+          for (const e of svg.querySelectorAll('g.edge[data-testid="map-edge"]')) {
+            const [from, to] = [e.getAttribute("data-from")!, e.getAttribute("data-to")!];
+            if (from === to || place.get(from) !== "" || place.get(to) !== "") continue;
+            const nums = (e.querySelector("path.line")!.getAttribute("d") ?? "").match(/-?\d+(\.\d+)?/g)!.map(Number);
+            const [x1, x2] = [nums[0], nums[nums.length - 2]];
+            checked += 1;
+            if (Math.abs(x1 - x2) <= 1) curls.push(`${from} → ${to} (${x1})`);
+          }
+          const frames = [...svg.querySelectorAll("g.node > rect")].map((r) => {
+            const b = (r as SVGGraphicsElement).getBBox();
+            return { name: r.parentElement!.getAttribute("data-node")!, x: b.x, y: b.y, w: b.width, h: b.height };
+          });
+          const overlaps: string[] = [];
+          for (let i = 0; i < frames.length; i++)
+            for (let k = i + 1; k < frames.length; k++) {
+              const [a, b] = [frames[i], frames[k]];
+              if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) overlaps.push(`${a.name} / ${b.name}`);
+            }
+          return { checked, curls, overlaps };
+        });
+      await expect.poll(async () => (await read()).checked, { message: v, timeout: 30_000 }).toBeGreaterThanOrEqual(lines);
+      const r = await read();
+      expect(r.curls, v).toEqual([]);
+      expect(r.overlaps, v).toEqual([]);
+    }
+  } finally {
+    await page.request.post("/api/place", { data: { device: BRIDGE, place: kept[BRIDGE] ?? "" } });
+  }
+  expect(msgs).toEqual([]);
+});

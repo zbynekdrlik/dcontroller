@@ -323,6 +323,20 @@ fn legs(s: &svc::Service, chosen: Option<&str>, only: bool) -> Option<impl IntoV
     })
 }
 
+/// A status field's value: its text, or an object's fields as a small list
+/// of labels and values (#213).
+fn shown(v: svc::Shown) -> AnyView {
+    match v {
+        svc::Shown::Value(t) => t.into_any(),
+        svc::Shown::List(items) => view! {
+            <dl class="svc-kv" data-testid="svc-status-list">
+                {items.into_iter().map(|(k, v)| view! { <dt>{k}</dt><dd>{v}</dd> }).collect_view()}
+            </dl>
+        }
+        .into_any(),
+    }
+}
+
 /// The status part: health, problems, the service's own fields, its legs
 /// (the tables of a service's panel on the Map, #213).
 #[component]
@@ -359,7 +373,7 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
                 <div class="table-wrap">
                 <table class="grid svc-status" data-testid="svc-status">
                     <tbody>{rows.into_iter().map(|(k, v)| view! {
-                        <tr><th>{k}</th><td>{v}</td></tr>
+                        <tr><th scope="row">{k}</th><td>{shown(v)}</td></tr>
                     }).collect_view()}</tbody>
                 </table>
                 </div>

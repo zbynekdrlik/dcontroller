@@ -10,6 +10,9 @@ use dcontroller_api::{Devices, LinkSummary, Links};
 pub mod labels;
 #[cfg(test)]
 mod onemodel;
+mod paths;
+mod subcols;
+use subcols::Slot;
 #[cfg(test)]
 mod testkit;
 mod views;
@@ -1259,6 +1262,9 @@ pub struct Placed {
     pub titles: Vec<(f64, String)>,
     /// With places set: each place's frame.
     pub areas: Vec<Rect>,
+    /// With places set: "no place set"'s column (`titles`, `areas`), when
+    /// a box stands there (a place of the owner's may carry its name).
+    pub none: Option<usize>,
 }
 
 /// What stands over the devices no place was given to.
@@ -1268,10 +1274,22 @@ pub const NO_PLACE: &str = "no place set";
 const PLACE_PITCH: f64 = BOX_W + 190.0;
 const PLACE_EDGE: f64 = 120.0;
 
-/// With places set: each node's column, where the columns start, and their
-/// names. A place stands where it was first used; a device with no place
-/// goes to a last column of its own; an ASIO side stays under its bridge.
-fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>) {
+/// The columns of a map laid out by places.
+struct Places {
+    /// Each box's place.
+    cols: Vec<usize>,
+    /// Where each place's column starts.
+    xs: Vec<f64>,
+    names: Vec<String>,
+    /// "no place set"'s place, when a box stands there.
+    none: Option<usize>,
+}
+
+/// With places set: each node's column, where the columns start, their
+/// names and "no place set"'s column. A place stands where it was first
+/// used; a device with no place goes to a last column of its own; an ASIO
+/// side stays under its bridge.
+fn by_place(g: &Graph) -> Places {
     let of = |n: &Node| {
         g.places
             .iter()
@@ -1292,9 +1310,10 @@ fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>) {
         }
     }
     let alone = |n: &Node| n.of.is_none() && of(n).is_none();
-    if g.nodes.iter().any(alone) {
+    let none = g.nodes.iter().any(alone).then(|| {
         names.push(NO_PLACE.to_owned());
-    }
+        names.len() - 1
+    });
     let last = names.len().saturating_sub(1);
     let col = |n: &Node| {
         of(n)
@@ -1315,7 +1334,12 @@ fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>) {
     let xs = (0..names.len())
         .map(|c| PLACE_EDGE + c as f64 * PLACE_PITCH)
         .collect();
-    (cols, xs, names)
+    Places {
+        cols,
+        xs,
+        names,
+        none,
+    }
 }
 
 /// The box `i` hangs from at the top: itself when it is attached to none.
@@ -1401,16 +1425,6 @@ fn columns(g: &Graph) -> Vec<usize> {
     cols
 }
 
-/// A cubic's point at `t`.
-fn bezier(p: [(f64, f64); 4], t: f64) -> (f64, f64) {
-    let u = 1.0 - t;
-    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-    (
-        (0..4).map(|i| w[i] * p[i].0).sum(),
-        (0..4).map(|i| w[i] * p[i].1).sum(),
-    )
-}
-
 fn label_width(e: &Edge) -> f64 {
     // " · " between the latency and what is wrong, when there are both.
     let sep = if e.label.is_empty() { 0 } else { 3 };
@@ -1418,32 +1432,53 @@ fn label_width(e: &Edge) -> f64 {
     chars as f64 * 6.4 + 18.0
 }
 
-/// Where everything sits: the boxes in three columns, each ordered to keep
-/// its lines short, a bridge's ASIO side right under it; the lines as
-/// curves between the columns, as arcs inside one, as a loop for a device
-/// subscribed to itself; the places each line's label may take, best
-/// first (which labels are drawn is [`labels::of`]'s, #206).
+/// Where everything sits: the boxes in their columns (the places, with
+/// "no place set" in sub-columns by its own lines, or the four columns of
+/// who sends and receives), each ordered to keep its lines short, a
+/// bridge's ASIO side right under it; the lines as curves between the
+/// columns (straight through a gap of their own past a sub-column), as arcs
+/// inside one, as a loop for a device subscribed to itself; the places each
+/// line's label may take, best first (which labels are drawn is
+/// [`labels::of`]'s, #206).
 pub fn layout(g: &Graph) -> Placed {
     // A place anywhere on the rig: every view stands by places, a box with
     // none in "no place set" (#213). Only a rig with no place at all is
     // laid out by who sends and who receives.
     let placed = !g.places.is_empty() && !g.nodes.is_empty();
-    let (cols, xs, names) = if placed {
+    let Places {
+        cols,
+        xs,
+        names,
+        none,
+    } = if placed {
         by_place(g)
     } else {
-        (columns(g), COL_X.to_vec(), Vec::new())
+        Places {
+            cols: columns(g),
+            xs: COL_X.to_vec(),
+            names: Vec::new(),
+            none: None,
+        }
     };
+    // "no place set" in sub-columns by its own lines (#213, `subcols`).
+    let grid = subcols::Grid::of(g, &cols, &xs, none);
+    let (lcols, lxs) = (&grid.cols, &grid.xs);
     let width = if placed {
-        (PLACE_EDGE * 2.0 + BOX_W + (xs.len() - 1) as f64 * PLACE_PITCH).max(900.0)
+        (PLACE_EDGE * 2.0
+            + BOX_W
+            + (xs.len() - 1) as f64 * PLACE_PITCH
+            + grid.deepest as f64 * subcols::SUB_PITCH)
+            .max(900.0)
     } else {
         WIDTH
     };
     let lower = |i: usize| g.nodes[i].name.to_lowercase();
-    // A column's order: its devices (an ASIO side follows its bridge).
-    let mut order: Vec<Vec<usize>> = vec![Vec::new(); xs.len()];
-    for (i, n) in g.nodes.iter().enumerate() {
-        if n.of.is_none() {
-            order[cols[i]].push(i);
+    // A column's order: its devices (an ASIO side follows its bridge), in
+    // "no place set" every box heading a stack of its own, and the gaps.
+    let mut boxes: Vec<Vec<usize>> = vec![Vec::new(); lxs.len()];
+    for i in 0..g.nodes.len() {
+        if grid.sub.head[i] {
+            boxes[lcols[i]].push(i);
         }
     }
     // With places: a place's devices stand as the owner put them (the
@@ -1454,20 +1489,29 @@ pub fn layout(g: &Graph) -> Placed {
             .position(|(d, _)| *d == g.nodes[i].name)
             .unwrap_or(usize::MAX)
     };
-    for col in &mut order {
-        col.sort_by_key(|&i| (rank(i), lower(i)));
+    let mut order: Vec<Vec<Slot>> = boxes
+        .into_iter()
+        .map(|mut col| {
+            col.sort_by_key(|&i| (rank(i), lower(i)));
+            col.into_iter().map(Slot::Box).collect()
+        })
+        .collect();
+    for (k, &(_, c)) in grid.gaps.iter().enumerate() {
+        order[c].push(Slot::Gap(k));
     }
     // The boxes attached to a box, in the graph's order: its ASIO side (with
     // room for the bridge's two lines), then its rig services (#197), each
     // followed by its legs' own boxes (#198).
     let attached = |i: usize| -> Vec<usize> {
         let mut a: Vec<usize> = (0..g.nodes.len())
-            .filter(|&k| g.nodes[k].of == Some(i))
+            .filter(|&k| g.nodes[k].of == Some(i) && !grid.sub.head[k])
             .collect();
         a.sort_by_key(|&k| g.nodes[k].kind != NodeKind::Asio);
         a
     };
-    let place = |order: &[Vec<usize>]| -> (Vec<Rect>, f64) {
+    // The boxes and each gap's height, column by column; each column
+    // centred on the tallest.
+    let place = |order: &[Vec<Slot>]| -> (Vec<Rect>, Vec<f64>, f64) {
         let mut rects = vec![
             Rect {
                 x: 0.0,
@@ -1477,10 +1521,19 @@ pub fn layout(g: &Graph) -> Placed {
             };
             g.nodes.len()
         ];
+        let mut gy = vec![0.0f64; grid.gaps.len()];
         let mut heights = vec![0.0f64; order.len()];
         for (c, col) in order.iter().enumerate() {
             let mut y = 0.0;
-            for &i in col {
+            for slot in col {
+                let i = match *slot {
+                    Slot::Box(i) => i,
+                    Slot::Gap(k) => {
+                        gy[k] = y + subcols::GAP_H / 2.0;
+                        y += subcols::GAP_H + GAP;
+                        continue;
+                    }
+                };
                 // The box, then what hangs from it, depth first.
                 let mut todo = vec![i];
                 while let Some(k) = todo.pop() {
@@ -1493,7 +1546,7 @@ pub fn layout(g: &Graph) -> Placed {
                         BOX_H
                     };
                     rects[k] = Rect {
-                        x: xs[c],
+                        x: lxs[c],
                         y,
                         w: BOX_W,
                         h,
@@ -1505,45 +1558,64 @@ pub fn layout(g: &Graph) -> Placed {
             heights[c] = (y - GAP).max(0.0);
         }
         let tallest = heights.iter().copied().fold(BOX_H, f64::max);
+        let down = |c: usize| TOP + (tallest - heights[c]) / 2.0;
         for (i, r) in rects.iter_mut().enumerate() {
-            r.y += TOP + (tallest - heights[cols[i]]) / 2.0;
+            r.y += down(lcols[i]);
         }
-        (rects, TOP + tallest + 24.0)
+        for (k, y) in gy.iter_mut().enumerate() {
+            *y += down(grid.gaps[k].1);
+        }
+        (rects, gy, TOP + tallest + 24.0)
     };
-    let (mut rects, mut height) = place(&order);
+    let (mut rects, mut gy, mut height) = place(&order);
     // Each column in turn by the mean height of its devices' partners in
-    // the other columns: connected devices end up at the same height.
-    let turns: Vec<usize> = if placed {
-        (0..xs.len()).filter(|&c| names[c] == NO_PLACE).collect()
-    } else {
-        vec![1, 2, 0, 3]
+    // the other columns, over every kind of line (#213): connected devices
+    // end up at the same height. A gap goes by its line's two ends. With
+    // places only the sub-columns of "no place set" are ordered so.
+    let turns: Vec<usize> = match grid.none {
+        Some(c) => (c..lxs.len()).collect(),
+        None if placed => Vec::new(),
+        None => vec![1, 2, 0, 3],
     };
     for _ in 0..3 {
         for &c in &turns {
-            let key = |i: usize| -> f64 {
-                let partners: Vec<f64> = g
-                    .edges
-                    .iter()
-                    .filter(|e| matches!(e.sel, Sel::Link { .. }))
-                    .filter_map(|e| match (e.from == i, e.to == i) {
-                        (true, false) => Some(e.to),
-                        (false, true) => Some(e.from),
-                        _ => None,
-                    })
-                    .filter(|&o| cols[o] != c)
-                    .map(|o| rects[o].mid_y())
-                    .collect();
-                if partners.is_empty() {
-                    rects[i].mid_y()
-                } else {
-                    partners.iter().sum::<f64>() / partners.len() as f64
+            let key = |s: Slot| -> f64 {
+                let partners: Vec<f64> = match s {
+                    Slot::Gap(k) => {
+                        let e = &g.edges[grid.gaps[k].0];
+                        vec![rects[e.from].mid_y(), rects[e.to].mid_y()]
+                    }
+                    Slot::Box(i) => g
+                        .edges
+                        .iter()
+                        .filter(|e| subcols::across(e))
+                        .filter_map(|e| match (e.from == i, e.to == i) {
+                            (true, false) => Some(e.to),
+                            (false, true) => Some(e.from),
+                            _ => None,
+                        })
+                        .filter(|&o| lcols[o] != c)
+                        .map(|o| rects[o].mid_y())
+                        .collect(),
+                };
+                match (s, partners.is_empty()) {
+                    (Slot::Box(i), true) => rects[i].mid_y(),
+                    _ => partners.iter().sum::<f64>() / partners.len() as f64,
                 }
             };
-            let mut keyed: Vec<(f64, String, usize)> =
-                order[c].iter().map(|&i| (key(i), lower(i), i)).collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let name = |s: Slot| match s {
+                Slot::Box(i) => lower(i),
+                Slot::Gap(_) => String::new(),
+            };
+            let mut keyed: Vec<(f64, String, Slot)> =
+                order[c].iter().map(|&s| (key(s), name(s), s)).collect();
+            keyed.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
             order[c] = keyed.into_iter().map(|k| k.2).collect();
-            (rects, height) = place(&order);
+            (rects, gy, height) = place(&order);
         }
     }
     // The sides a line leaves and enters by.
@@ -1553,14 +1625,10 @@ pub fn layout(g: &Graph) -> Placed {
         Right,
     }
     let sides = |e: &Edge| -> Option<(Side, Side)> {
-        if !matches!(
-            e.sel,
-            Sel::Link { .. } | Sel::Video { .. } | Sel::Leg { .. }
-        ) || e.from == e.to
-        {
+        if !subcols::across(e) {
             return None;
         }
-        Some(match cols[e.from].cmp(&cols[e.to]) {
+        Some(match lcols[e.from].cmp(&lcols[e.to]) {
             std::cmp::Ordering::Less => (Side::Right, Side::Left),
             std::cmp::Ordering::Greater => (Side::Left, Side::Right),
             std::cmp::Ordering::Equal if rects[e.from].y < rects[e.to].y => {
@@ -1569,8 +1637,16 @@ pub fn layout(g: &Graph) -> Placed {
             std::cmp::Ordering::Equal => (Side::Left, Side::Left),
         })
     };
+    // Where line `k` heads from `node`: the gap it keeps nearest to it
+    // (#213), else its other end.
+    let toward = |k: usize, node: usize, other: usize| -> f64 {
+        grid.gaps_of(k)
+            .into_iter()
+            .min_by_key(|&(c, _)| c.abs_diff(lcols[node]))
+            .map_or_else(|| rects[other].mid_y(), |(_, i)| gy[i])
+    };
     // A line's height on a box's side: the side's lines spread out, in the
-    // order of their other ends.
+    // order of where they head, so none crosses another at the box.
     let port = |node: usize, side: Side, edge: usize| -> f64 {
         let mut here: Vec<(f64, usize)> = g
             .edges
@@ -1579,9 +1655,9 @@ pub fn layout(g: &Graph) -> Placed {
             .filter_map(|(k, e)| {
                 let (a, z) = sides(e)?;
                 if e.from == node && a == side {
-                    Some((rects[e.to].mid_y(), k))
+                    Some((toward(k, node, e.to), k))
                 } else if e.to == node && z == side {
-                    Some((rects[e.from].mid_y(), k))
+                    Some((toward(k, node, e.from), k))
                 } else {
                     None
                 }
@@ -1598,61 +1674,33 @@ pub fn layout(g: &Graph) -> Placed {
         let lw = label_width(e);
         // The path, and where its label may sit, best first.
         let (d, spots): (String, Vec<(f64, f64)>) = if let Sel::Bridge { to_dante, .. } = e.sel {
-            // Two short vertical lines between the bridge and its ASIO side.
-            let (dev, asio) = if to_dante { (z, a) } else { (a, z) };
-            let x = dev.x + dev.w * if to_dante { 0.27 } else { 0.73 };
-            let (y1, y2) = if to_dante {
-                (asio.y, dev.y + dev.h)
-            } else {
-                (dev.y + dev.h, asio.y)
-            };
-            (
-                format!("M{x:.1},{y1:.1} L{x:.1},{y2:.1}"),
-                // One label above the other: a count of underruns is wide.
-                vec![(x, (y1 + y2) / 2.0 + if to_dante { -12.0 } else { 12.0 })],
-            )
+            paths::bridge(a, z, to_dante)
         } else if e.from == e.to {
-            let (x, y) = (a.x + a.w, a.mid_y());
-            (
-                format!(
-                    "M{x:.1},{:.1} C{:.1},{:.1} {:.1},{:.1} {x:.1},{:.1}",
-                    y - 12.0,
-                    x + 64.0,
-                    y - 34.0,
-                    x + 64.0,
-                    y + 34.0,
-                    y + 12.0
-                ),
-                vec![(x + 48.0 + lw / 2.0, y)],
-            )
+            paths::self_loop(a, lw)
         } else {
             let (sa, sz) = sides(e).unwrap_or((Side::Right, Side::Left));
             let x1 = if sa == Side::Right { a.x + a.w } else { a.x };
             let x2 = if sz == Side::Right { z.x + z.w } else { z.x };
             let (y1, y2) = (port(e.from, sa, k), port(e.to, sz, k));
-            let p = if sa == sz {
+            if sa == sz {
                 // Inside one column: an arc out of the side and back.
-                let out = (36.0 + (y2 - y1).abs() * 0.25).min(110.0)
-                    * if sa == Side::Right { 1.0 } else { -1.0 };
-                [(x1, y1), (x1 + out, y1), (x2 + out, y2), (x2, y2)]
+                paths::arc((x1, y1), (x2, y2), sa == Side::Right)
             } else {
-                let bend = ((x2 - x1).abs() * 0.45).max(60.0) * (x2 - x1).signum();
-                [(x1, y1), (x1 + bend, y1), (x2 - bend, y2), (x2, y2)]
-            };
-            (
-                format!(
-                    "M{:.1},{:.1} C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}",
-                    p[0].0, p[0].1, p[1].0, p[1].1, p[2].0, p[2].1, p[3].0, p[3].1
-                ),
-                // A line that crosses a column has fewer free places: try
-                // along all of it.
-                [
-                    0.5, 0.36, 0.64, 0.26, 0.74, 0.18, 0.82, 0.44, 0.56, 0.31, 0.69, 0.12, 0.88,
-                ]
-                .iter()
-                .map(|&t| bezier(p, t))
-                .collect(),
-            )
+                // Across: straight through the gap it keeps in each
+                // sub-column it passes, in the way it runs (#213).
+                let mut via = grid.gaps_of(k);
+                if sa == Side::Left {
+                    via.reverse();
+                }
+                let mut points = vec![(x1, y1)];
+                for (c, i) in via {
+                    let (l, r) = (lxs[c], lxs[c] + BOX_W);
+                    let (into, out) = if sa == Side::Right { (l, r) } else { (r, l) };
+                    points.extend([(into, gy[i]), (out, gy[i])]);
+                }
+                points.push((x2, y2));
+                paths::through(&points)
+            }
         };
         // A line with no text (a rig service's leg, #206) has no place for
         // a label, even in trouble.
@@ -1667,36 +1715,9 @@ pub fn layout(g: &Graph) -> Placed {
         });
     }
     let (titles, areas) = if placed {
-        (
-            names
-                .into_iter()
-                .enumerate()
-                .map(|(c, n)| (xs[c] - 8.0, n))
-                .collect(),
-            xs.iter()
-                .map(|&x| Rect {
-                    x: x - 20.0,
-                    y: 4.0,
-                    w: BOX_W + 40.0,
-                    h: height - 8.0,
-                })
-                .collect(),
-        )
+        heads(names, &xs, &grid, height)
     } else {
-        // The two middle columns share one title, over the first in use.
-        let middle = if cols.contains(&1) { 1 } else { 2 };
-        let titles = [
-            "sends",
-            "sends and receives",
-            "sends and receives",
-            "receives",
-        ]
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| cols.contains(i) && (!matches!(i, 1 | 2) || *i == middle))
-        .map(|(i, t)| (COL_X[i], (*t).to_owned()))
-        .collect();
-        (titles, Vec::new())
+        (sides_titles(&cols), Vec::new())
     };
     Placed {
         width,
@@ -1706,7 +1727,51 @@ pub fn layout(g: &Graph) -> Placed {
         edges,
         titles,
         areas,
+        none: grid.none,
     }
+}
+
+/// With places: each place's title over its column and its area, "no
+/// place set"'s holding every sub-column.
+fn heads(
+    names: Vec<String>,
+    xs: &[f64],
+    grid: &subcols::Grid,
+    height: f64,
+) -> (Vec<(f64, String)>, Vec<Rect>) {
+    let titles = names
+        .into_iter()
+        .enumerate()
+        .map(|(c, n)| (xs[c] - 8.0, n))
+        .collect();
+    let areas = xs
+        .iter()
+        .enumerate()
+        .map(|(c, &x)| Rect {
+            x: x - 20.0,
+            y: 4.0,
+            w: BOX_W + 40.0 + grid.wider(c),
+            h: height - 8.0,
+        })
+        .collect();
+    (titles, areas)
+}
+
+/// With no place: the titles of the columns in use; the two middle columns
+/// share one, over the first in use.
+fn sides_titles(cols: &[usize]) -> Vec<(f64, String)> {
+    let middle = if cols.contains(&1) { 1 } else { 2 };
+    [
+        "sends",
+        "sends and receives",
+        "sends and receives",
+        "receives",
+    ]
+    .iter()
+    .enumerate()
+    .filter(|(i, _)| cols.contains(i) && (!matches!(i, 1 | 2) || *i == middle))
+    .map(|(i, t)| (COL_X[i], (*t).to_owned()))
+    .collect()
 }
 
 // ---- drawing ----
@@ -1824,7 +1889,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         p.titles
             .get(col)
             .map(|(_, n)| n.as_str())
-            .filter(|n| !p.areas.is_empty() && *n != NO_PLACE)
+            .filter(|_| !p.areas.is_empty() && Some(col) != p.none)
             .unwrap_or("")
     };
     for (c, r) in p.areas.iter().enumerate() {

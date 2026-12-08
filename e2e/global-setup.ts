@@ -221,16 +221,31 @@ function startVdisplay(at: string): Promise<Server> {
             run_id: "e2e-vdisplay",
             health: "ok",
             problems: [],
+            // vdisplay 0.1.34's own fields (a live one, 8.12.2026): its
+            // config again, counters, rates with long floats, a window.
+            config,
+            config_error: null,
             ndi_connected: true,
             ndi_source_name: config.video.ndi_source ?? "the fleet default",
+            totals: { video_received: 37955, video_presented: 37949, video_dropped: 6, audio_underruns: 7165 },
+            rates: { video_received_fps: 28.994724033030778, video_presented_fps: 28.994724033030778, audio_underruns_ps: 6.998726490731567 },
+            av_offset_ms: 99.189,
+            window: {
+              secs: 5.0000293939999665,
+              rates: { video_received_fps: 29.79982481279009, audio_underruns_ps: 5.599967078913574 },
+              av_offset_ms: 106.748,
+            },
           });
         else if (at === "GET /api/config") send(200, config, true);
         else if (at === "GET /api/schema") send(200, schema);
         else if (at === "GET /api/sources") send(200, sources);
         else if (at === "PUT /api/config") {
+          const body = JSON.parse(raw);
           if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
+          // vdisplay's schema requires its config format (`version`, const 1).
+          else if (body.version !== 1) send(400, { error: "version: must be 1" });
           else {
-            config = JSON.parse(raw);
+            config = body;
             rev += 1;
             send(200, config, true);
           }

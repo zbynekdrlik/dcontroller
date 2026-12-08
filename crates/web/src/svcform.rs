@@ -122,18 +122,45 @@ fn text(node: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Every field of `schema`, in the schema's order; an object's fields
-/// under its own title.
+/// Every field of `schema` the operator can change, in the schema's
+/// order; an object's fields under its own title.
 pub fn fields(schema: &Value) -> Vec<Field> {
     let mut out = Vec::new();
     walk(schema, schema, &[], "", &mut out);
     out
 }
 
+/// The one value a node allows: its `const`, or an `enum` of one value. A
+/// node with one value and no null is fixed (#213: vdisplay's config format
+/// `version`, `const: 1`), as is a `readOnly` one: no field of the form.
+fn one_value(node: &Value) -> Option<&Value> {
+    node.get("const")
+        .or_else(|| match node.get("enum")?.as_array()?.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        })
+}
+
+fn read_only(node: &Value) -> bool {
+    node.get("readOnly") == Some(&Value::Bool(true))
+}
+
 fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<Field>) {
     // The leaf's own title: the last of its label's.
     let own = label.rsplit(" › ").next().unwrap_or(label);
+    // A value the operator cannot change is no field (nor is any field of
+    // such an object): the config read keeps it and the save sends it back
+    // as it was read. `readOnly` beside a `$ref` is only on the node as
+    // written.
+    if read_only(node) {
+        return;
+    }
     let (node, nullable) = unnull(root, node);
+    // The one value or none (pydantic's `Optional[Literal]`) is a choice.
+    let one = one_value(node);
+    if read_only(node) || (one.is_some() && !nullable) {
+        return;
+    }
     let props = node.get("properties").and_then(Value::as_object);
     if let Some(props) = props.filter(|p| !p.is_empty()) {
         for (key, child) in props {
@@ -161,6 +188,8 @@ fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<
         Kind::Picker(key)
     } else if let Some(path) = text(node, "x-options-in") {
         Kind::Nested(path)
+    } else if let Some(v) = one {
+        Kind::Choice(vec![v.clone()])
     } else if let Some(e) = node.get("enum").and_then(Value::as_array) {
         Kind::Choice(e.iter().filter(|v| !v.is_null()).cloned().collect())
     } else if t.contains(&"boolean") {
@@ -685,6 +714,46 @@ mod tests {
 
     fn by<'a>(f: &'a [Field], k: &str) -> &'a Field {
         f.iter().find(|x| x.key() == k).unwrap()
+    }
+
+    #[test]
+    fn a_field_the_operator_cannot_change_is_no_input() {
+        // vdisplay's config format (`version`: `const: 1`, required): the
+        // config's own, never the operator's.
+        let (schema, _, _) = vdisplay();
+        let keys: Vec<String> = fields(&schema).iter().map(Field::key).collect();
+        assert!(!keys.contains(&"version".to_owned()), "{keys:?}");
+        assert_eq!(keys.len(), 10);
+        // A `const`, a one-value `enum` and `readOnly` (a leaf, or an object
+        // with every field in it) are no fields; an enum of a value and
+        // null, or of two values, is a choice.
+        let s = json!({"type": "object", "properties": {
+            "format": {"const": 2, "type": "integer", "title": "Format"},
+            "kind": {"enum": ["hdmi"], "type": "string"},
+            "id": {"type": "string", "readOnly": true},
+            "info": {"type": "object", "readOnly": true, "properties": {"a": {"type": "number"}}},
+            "mode": {"enum": ["a", null]},
+            "pick": {"anyOf": [{"const": "x"}, {"type": "null"}]},
+            "listed": {"const": "y", "type": ["string", "null"]},
+            "scale": {"enum": ["fit", "fill"]},
+            "edit": {"type": "boolean", "readOnly": false},
+            "gain": {"type": "number"}
+        }});
+        let keys: Vec<String> = fields(&s).iter().map(Field::key).collect();
+        assert_eq!(keys, ["mode", "pick", "listed", "scale", "edit", "gain"]);
+        // A value or none (pydantic's `Optional[Literal]`): a choice.
+        let f = fields(&s);
+        let pick = by(&f, "pick");
+        assert_eq!(
+            (&pick.kind, pick.nullable),
+            (&Kind::Choice(vec![json!("x")]), true)
+        );
+        // Written with a type list, the same choice.
+        let listed = by(&f, "listed");
+        assert_eq!(
+            (&listed.kind, listed.nullable),
+            (&Kind::Choice(vec![json!("y")]), true)
+        );
     }
 
     #[test]
