@@ -248,33 +248,52 @@ function startVdisplay(at: string): Promise<Server> {
   });
 }
 
-// The intercom hub's test double (#198): status only, its legs in
-// `links`. Each leg's health is the hub's own word; `POST
-// /_test/link?id=<leg>&health=<word>` sets one (a "bad" leg carries a
-// problem), `POST /_test/reset` puts all back to "ok". Its config and
-// schema answer 404, as the real read-only hubs do.
+// The intercom hub's test double (#198): its legs in `links`. Each leg's
+// health is the hub's own word; `POST /_test/link?id=<leg>&health=<word>`
+// sets one (a "bad" leg carries a problem). Two legs name their latency
+// (`latency_ms`, airuleset#1453), two do not. Its settings are the real
+// hub's (#213, intercom-hub 1.9.51's own `/api/schema` and a config of
+// that shape, `e2e/fixtures/intercom-*.json`): a group of items with the
+// same fields, an ETag per revision, a PUT that takes If-Match. `POST
+// /_test/reset` puts every leg back to "ok" and the first config back.
 function startIntercom(at: string): Promise<Server> {
   const legs = () => [
     { id: "desk", to: SERVICE.device, kind: "dante", direction: "both", health: "ok", problems: [] as string[], detail: "48 kHz · RX 4 / TX 0" },
     { id: "screen", to: "e2e-display", kind: "hdmi", direction: "down", health: "ok", problems: [] as string[], detail: "1920x1080@50" },
-    { id: "cam", to: VIDEO.cam, kind: "vban", direction: "both", health: "ok", problems: [] as string[], detail: "48 kHz · 12 ms · loss 0%" },
-    { id: "phone", to: INTERCOM.phone, kind: "webrtc", direction: "up", health: "ok", problems: [] as string[], detail: "opus 32 kbit/s · 40 ms" },
+    { id: "cam", to: VIDEO.cam, kind: "vban", direction: "both", health: "ok", problems: [] as string[], detail: "48 kHz · 12 ms · loss 0%", latency_ms: 12 },
+    { id: "phone", to: INTERCOM.phone, kind: "webrtc", direction: "up", health: "ok", problems: [] as string[], detail: "opus 32 kbit/s · 40 ms", latency_ms: 40.5 },
   ];
+  const schema = JSON.parse(readFileSync(resolve(__dirname, "fixtures/intercom-schema.json"), "utf8"));
+  const first = () => JSON.parse(readFileSync(resolve(__dirname, "fixtures/intercom-config.json"), "utf8"));
+  let config: any = first();
+  let rev = 1;
+  const etag = () => `"ic${rev}"`;
   let links = legs();
   const [host, port] = at.split(":");
   return new Promise((ok, fail) => {
     const server = createServer((req, res) => {
-      const send = (code: number, body: object) => {
-        res.writeHead(code, { "content-type": "application/json" });
+      const send = (code: number, body: object, tag = false) => {
+        res.writeHead(code, { "content-type": "application/json", ...(tag ? { etag: etag() } : {}) });
         res.end(JSON.stringify(body));
       };
-      req.resume();
+      let raw = "";
+      req.on("data", (c: Buffer) => (raw += c.toString()));
       req.on("end", () => {
         const url = new URL(req.url ?? "/", "http://x");
         const at = `${req.method} ${url.pathname}`;
         if (at === "GET /api/status")
           send(200, { app: "intercom", version: "0.4.0", run_id: "e2e-hub", health: "ok", problems: [], links, clients: 2 });
-        else if (at === "POST /_test/link") {
+        else if (at === "GET /api/config") send(200, config, true);
+        else if (at === "GET /api/schema") send(200, schema);
+        else if (at === "GET /api/sources") send(200, { errors: [] });
+        else if (at === "PUT /api/config") {
+          if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
+          else {
+            config = JSON.parse(raw);
+            rev += 1;
+            send(200, config, true);
+          }
+        } else if (at === "POST /_test/link") {
           const leg = links.find((l) => l.id === url.searchParams.get("id"));
           const health = url.searchParams.get("health") ?? "";
           if (!leg) send(404, { error: "no such leg" });
@@ -285,6 +304,8 @@ function startIntercom(at: string): Promise<Server> {
           }
         } else if (at === "POST /_test/reset") {
           links = legs();
+          config = first();
+          rev += 1;
           send(200, { ok: true });
         } else send(404, { error: "not found" });
       });

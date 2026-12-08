@@ -1,0 +1,420 @@
+import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
+import { INTERCOM, SERVICE, VDISPLAY, VIDEO } from "../env";
+
+// The Map's one interaction model (#213, owner 8.12.2026): every kind of
+// box (Dante device, absent device, ASIO side, video node, rig service,
+// leg box) and every kind of line (Dante, bridge, video, leg) is dragged,
+// chosen, let go, labelled, drawn and given its panel by the same rules,
+// in all three views (Audio, Video, Intercom).
+const DEVICE = "dc-e2e-device";
+const BRIDGE = "dc-e2e-bridge";
+// A source no device on the network has: its box is an absent device.
+const GONE = "dc-e2e-model-gone";
+
+type View = "audio" | "video" | "intercom";
+
+function watchConsole(page: Page): string[] {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  return msgs;
+}
+
+async function view(page: Page, v: View) {
+  await page.getByTestId(`map-layer-${v}`).click();
+  await expect(page.getByTestId(`map-layer-${v}`)).toHaveAttribute("aria-pressed", "true");
+}
+
+// A box's middle on the screen; the drawing is replaced on every change,
+// so a box can be gone for a moment.
+async function middleOf(l: Locator): Promise<{ x: number; y: number }> {
+  for (let i = 0; i < 50; i++) {
+    const b = await l.locator("rect").first().boundingBox().catch(() => null);
+    if (b) return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("the box is not on the map");
+}
+
+// The middle of a line, on the line itself (a curve's box has its centre
+// off the curve).
+async function lineMiddle(line: Locator): Promise<{ x: number; y: number }> {
+  return line.locator("path.hit").evaluate((p) => {
+    const path = p as SVGPathElement;
+    const pt = path.getPointAtLength(path.getTotalLength() / 2);
+    const m = path.getScreenCTM()!;
+    return { x: pt.x * m.a + pt.y * m.c + m.e, y: pt.x * m.b + pt.y * m.d + m.f };
+  });
+}
+
+// The panel under the map has the same parts, in the same order, for
+// every choice: title, state, what, figures, (chart), tables, actions.
+async function onePanel(page: Page, what: string) {
+  const d = page.getByTestId("map-detail");
+  await expect(d, what).toBeVisible();
+  for (const id of ["map-title", "map-state", "map-what", "map-tiles", "map-tables", "map-actions"]) {
+    await expect(d.getByTestId(id), `${what}: ${id}`).toHaveCount(1);
+  }
+  await expect(d.getByTestId("map-title"), what).not.toHaveText("");
+  const order = await d.evaluate((root) => {
+    const ids = ["map-title", "map-state", "map-what", "map-tiles", "map-chart", "map-tables", "map-actions"];
+    const els = ids.map((id) => root.querySelector(`[data-testid="${id}"]`));
+    const bad: string[] = [];
+    for (let i = 1; i < els.length; i++) {
+      const a = els[i - 1];
+      const b = els[i];
+      if (a && b && !(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)) bad.push(`${ids[i - 1]} after ${ids[i]}`);
+    }
+    return bad;
+  });
+  expect(order, what).toEqual([]);
+}
+
+// The chosen thing is the only one drawn as chosen; with nothing chosen,
+// nothing is.
+async function chosenDrawn(page: Page): Promise<string[]> {
+  return page
+    .getByTestId("map")
+    .locator("svg.map .sel")
+    .evaluateAll((es) => es.map((e) => e.getAttribute("data-node") ?? e.getAttribute("data-edge") ?? "?"));
+}
+
+const scrollY = (page: Page) => page.evaluate(() => window.scrollY);
+
+test("every kind of box is chosen and let go the same way, its panel has one layout, and the page never scrolls by itself", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs = watchConsole(page);
+  const subscribe = (source: { channel: string; device: string } | null) =>
+    page.request.post("/api/subscription", { data: { rx_device: DEVICE, rx_channel: 3, source } });
+  // A short window: the panel under the map makes the page scroll.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect
+    .poll(async () => (await page.request.get("/api/video").then((r) => r.json())).nodes.some((n: any) => n.name === VIDEO.cam && !n.error), { timeout: 90_000 })
+    .toBe(true);
+  await expect
+    .poll(async () => ((await page.request.get("/api/services").then((r) => r.json())) as any[]).filter((s) => s.health).length, { timeout: 30_000 })
+    .toBe(3);
+  try {
+    expect((await subscribe({ channel: "Mic", device: GONE })).status()).toBe(200);
+    await page.goto("/#map");
+    const map = page.getByTestId("map");
+    const node = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]`);
+    await expect(node(GONE)).toHaveClass(/\bmissing\b/, { timeout: 40_000 });
+
+    // Each kind, in the view it belongs to, with the hash its click gives.
+    const boxes: { kind: string; view: View; name: string; hash: RegExp }[] = [
+      { kind: "Dante device", view: "audio", name: DEVICE, hash: new RegExp(`#map/device/${DEVICE}$`) },
+      { kind: "absent device", view: "audio", name: GONE, hash: new RegExp(`#map/device/${GONE}$`) },
+      { kind: "ASIO side", view: "audio", name: "SoundGrid", hash: new RegExp(`#map/asio/${BRIDGE}$`) },
+      { kind: "video node", view: "video", name: VIDEO.cam, hash: new RegExp(`#map/device/${VIDEO.cam}$`) },
+      { kind: "rig service", view: "video", name: VDISPLAY.at, hash: new RegExp(`#map/service/${encodeURIComponent(VDISPLAY.at)}$`) },
+      { kind: "intercom hub", view: "intercom", name: INTERCOM.at, hash: new RegExp(`#map/service/${encodeURIComponent(INTERCOM.at)}$`) },
+      { kind: "leg box", view: "intercom", name: INTERCOM.phone, hash: new RegExp(`#map/leg/${encodeURIComponent(INTERCOM.at)}/phone$`) },
+    ];
+    for (const b of boxes) {
+      await view(page, b.view);
+      const box = node(b.name);
+      await expect(box, b.kind).toHaveCount(1, { timeout: 30_000 });
+      // Nothing chosen: nothing drawn as chosen.
+      await expect.poll(() => chosenDrawn(page), { message: `${b.kind}: before` }).toEqual([]);
+      await box.scrollIntoViewIfNeeded();
+      const before = await scrollY(page);
+      const at = await middleOf(box);
+      await page.mouse.click(at.x, at.y);
+      await expect(page, b.kind).toHaveURL(b.hash);
+      await onePanel(page, b.kind);
+      await page.waitForTimeout(700);
+      expect(await scrollY(page), `${b.kind}: the page stays where it is`).toBe(before);
+      // Drawn as chosen: the box, or for a leg's own box its leg.
+      const drawn = await chosenDrawn(page);
+      expect(drawn.length, b.kind).toBeGreaterThan(0);
+      // A second click on it lets go.
+      const again = await middleOf(box);
+      await page.mouse.click(again.x, again.y);
+      await expect(page, `${b.kind}: second click`).toHaveURL(/#map$/);
+      await expect.poll(() => chosenDrawn(page), { message: `${b.kind}: let go` }).toEqual([]);
+      expect(await scrollY(page), `${b.kind}: let go, no scroll`).toBe(before);
+      // A click beside lets go too.
+      const third = await middleOf(box);
+      await page.mouse.click(third.x, third.y);
+      await expect(page, b.kind).toHaveURL(b.hash);
+      const svg = (await map.locator("svg.map").boundingBox())!;
+      await page.mouse.click(svg.x + 3, svg.y + svg.height - 3);
+      await expect(page, `${b.kind}: click beside`).toHaveURL(/#map$/);
+    }
+
+    // A box shows only in its own view, plus as the end of a line drawn
+    // there: no rig service, video node or leg box on the Audio view; no
+    // Dante device on the Video view (none ends a video line here).
+    await view(page, "audio");
+    await expect(map.locator("g.node.service, g.node.video, g.node.leg")).toHaveCount(0);
+    await view(page, "video");
+    await expect(map.locator("g.node.video").first()).toBeVisible({ timeout: 30_000 });
+    await expect(map.locator("g.node:not(.video):not(.service):not(.leg)")).toHaveCount(0);
+    await expect(node(SERVICE.at)).toHaveCount(1);
+    await expect(node(INTERCOM.at)).toHaveCount(0);
+    await view(page, "intercom");
+    await expect(map.locator("g.node")).toHaveCount(5, { timeout: 30_000 });
+    await expect(node(VDISPLAY.at)).toHaveCount(0);
+
+    // One look: every box the same frame; nothing dashed.
+    for (const v of ["audio", "video", "intercom"] as View[]) {
+      await view(page, v);
+      const looks = await map.locator("svg.map g.node > rect").evaluateAll((es) =>
+        es.map((e) => {
+          const c = getComputedStyle(e);
+          return `${c.strokeDasharray}|${e.getAttribute("rx")}|${c.strokeWidth}`;
+        }),
+      );
+      expect(new Set(looks.map((l) => l.split("|")[0])), v).toEqual(new Set(["none"]));
+      expect(new Set(looks.map((l) => l.split("|")[1])), v).toEqual(new Set(["10"]));
+    }
+  } finally {
+    await subscribe(null);
+  }
+  expect(msgs).toEqual([]);
+});
+
+test("every kind of box is dragged to a place; an attached one moves the box it stands under; the place is the same in every view", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs = watchConsole(page);
+  const places = async (): Promise<Record<string, string>> =>
+    Object.fromEntries(((await page.request.get("/api/places").then((r) => r.json())).places as any[]).map((p) => [p.device, p.place]));
+  const kept = await places();
+  const subscribe = (source: { channel: string; device: string } | null) =>
+    page.request.post("/api/subscription", { data: { rx_device: DEVICE, rx_channel: 3, source } });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  // Who moves for each kind: itself, or the box it stands under.
+  const drags: { kind: string; view: View; name: string; moves: string }[] = [
+    { kind: "Dante device", view: "audio", name: DEVICE, moves: DEVICE },
+    { kind: "absent device", view: "audio", name: GONE, moves: GONE },
+    { kind: "ASIO side", view: "audio", name: "SoundGrid", moves: BRIDGE },
+    { kind: "video node", view: "video", name: VIDEO.cam, moves: VIDEO.cam },
+    // Its PC (the test device) has no line on the Video view: it stands
+    // alone there, placed by its own name.
+    { kind: "rig service", view: "video", name: VDISPLAY.at, moves: VDISPLAY.at },
+    // Under the test device on the Intercom view (a leg's end): moves it.
+    { kind: "intercom hub", view: "intercom", name: INTERCOM.at, moves: DEVICE },
+    { kind: "leg box", view: "intercom", name: INTERCOM.phone, moves: DEVICE },
+  ];
+  const touched = [...new Set(drags.map((d) => d.moves))];
+  try {
+    expect((await subscribe({ channel: "Mic", device: GONE })).status()).toBe(200);
+    await page.goto("/#map");
+    const map = page.getByTestId("map");
+    const node = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]`);
+    await expect(node(GONE)).toBeVisible({ timeout: 40_000 });
+    for (const [i, d] of drags.entries()) {
+      await view(page, d.view);
+      const box = node(d.name);
+      await expect(box, d.kind).toHaveCount(1, { timeout: 30_000 });
+      await expect(box, d.kind).toHaveAttribute("data-drag", d.moves);
+      const place = `K${i} ${d.kind}`.slice(0, 40);
+      const from = await middleOf(box);
+      page.once("dialog", (dlg) => dlg.accept(place));
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 30, from.y + 10, { steps: 4 });
+      await expect(page.getByTestId("map-new-place"), d.kind).toBeVisible();
+      await expect(page.locator(".map-drag-ghost"), d.kind).toHaveText(d.moves);
+      const t = (await page.getByTestId("map-new-place").boundingBox())!;
+      await page.mouse.move(t.x + t.width / 2, t.y + t.height / 2, { steps: 8 });
+      await page.mouse.up();
+      await expect.poll(async () => (await places())[d.moves], { message: d.kind }).toBe(place);
+      // A drag is no click: nothing chosen.
+      await expect(page, d.kind).toHaveURL(/#map$/);
+      // The box now stands in that place's area.
+      await expect(box, d.kind).toHaveAttribute("data-place", place, { timeout: 30_000 });
+    }
+    // Every view lays out by places now, even one whose boxes have none.
+    for (const v of ["audio", "video", "intercom"] as View[]) {
+      await view(page, v);
+      await expect(map.locator('[data-testid="map-area"]').first(), v).toBeVisible({ timeout: 30_000 });
+      await expect(map.locator(".col-title", { hasText: "sends" }), v).toHaveCount(0);
+    }
+    // One place per name, the same in every view: the test device's place
+    // on the Audio view is the one the Intercom drags gave it.
+    const now = await places();
+    await view(page, "audio");
+    await expect(node(DEVICE)).toHaveAttribute("data-place", now[DEVICE]);
+    await view(page, "intercom");
+    await expect(node(DEVICE)).toHaveAttribute("data-place", now[DEVICE]);
+  } finally {
+    for (const name of touched) {
+      await page.request.post("/api/place", { data: { device: name, place: kept[name] ?? "" } });
+    }
+    await subscribe(null);
+  }
+  expect(msgs).toEqual([]);
+});
+
+test("every kind of line is chosen and let go the same way, carries its latency or no label, and is solid", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs = watchConsole(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect
+    .poll(async () => (await page.request.get("/api/video").then((r) => r.json())).connections.some((c: any) => c.id === VIDEO.conn && c.direction === "in"), { timeout: 90_000 })
+    .toBe(true);
+  await expect
+    .poll(async () => ((await page.request.get("/api/services").then((r) => r.json())) as any[]).find((s) => s.id === INTERCOM.at)?.status?.links?.length ?? 0, { timeout: 30_000 })
+    .toBe(4);
+  await page.goto("/#map");
+  const map = page.getByTestId("map");
+  const leg = (id: string) => `#map/leg/${encodeURIComponent(INTERCOM.at)}/${id}`;
+  const lines: { kind: string; view: View; hash: string }[] = [
+    { kind: "Dante line", view: "audio", hash: `#map/link/${DEVICE}/${DEVICE}` },
+    { kind: "bridge line", view: "audio", hash: `#map/bridge/${BRIDGE}/to-asio` },
+    { kind: "video line", view: "video", hash: `#map/video/${encodeURIComponent(VIDEO.conn)}` },
+    { kind: "leg line", view: "intercom", hash: leg("desk") },
+  ];
+  for (const l of lines) {
+    await view(page, l.view);
+    const line = map.locator(`[data-testid="map-edge"][data-edge="${l.hash}"]`);
+    await expect(line, l.kind).toHaveCount(1, { timeout: 40_000 });
+    await line.scrollIntoViewIfNeeded();
+    const before = await scrollY(page);
+    const at = await lineMiddle(line);
+    await page.mouse.click(at.x, at.y);
+    await expect(page, l.kind).toHaveURL(new RegExp(`${l.hash.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+    await expect(line, l.kind).toHaveClass(/\bsel\b/);
+    await onePanel(page, l.kind);
+    await page.waitForTimeout(700);
+    expect(await scrollY(page), `${l.kind}: the page stays where it is`).toBe(before);
+    // A second click on the chosen line lets go.
+    const again = await lineMiddle(line);
+    await page.mouse.click(again.x, again.y);
+    await expect(page, `${l.kind}: second click`).toHaveURL(/#map$/);
+    await expect.poll(() => chosenDrawn(page), { message: `${l.kind}: let go` }).toEqual([]);
+    expect(await scrollY(page), l.kind).toBe(before);
+  }
+  // A leg's panel is the leg's: no settings form of its service there.
+  await view(page, "intercom");
+  const legLine = map.locator(`[data-testid="map-edge"][data-edge="${leg("phone")}"]`);
+  const at = await lineMiddle(legLine);
+  await page.mouse.click(at.x, at.y);
+  await expect(page).toHaveURL(new RegExp(`/${"phone"}$`));
+  await expect(page.getByTestId("map-detail").getByTestId("svc-form")).toHaveCount(0);
+  await expect(page.getByTestId("map-detail").getByTestId("map-tiles")).toContainText("40.5 ms");
+  await page.mouse.click(at.x, at.y);
+  await expect(page).toHaveURL(/#map$/);
+
+  // Every view: a line's label is its latency in ms (with what is wrong in
+  // trouble), no label when its latency is not known, never a dash; every
+  // line solid but one not measured.
+  for (const v of ["audio", "video", "intercom"] as View[]) {
+    await view(page, v);
+    await expect(map.locator('[data-testid="map-edge"]').first(), v).toBeVisible({ timeout: 30_000 });
+    const seen = await map.evaluate((root) => {
+      const out: { edge: string; state: string; dash: string; label: string | null }[] = [];
+      for (const e of root.querySelectorAll('[data-testid="map-edge"]')) {
+        const hash = e.getAttribute("data-edge")!;
+        const lbl = root.querySelector(`[data-testid="map-label"][data-edge="${CSS.escape(hash)}"] text`);
+        out.push({
+          edge: hash,
+          state: e.getAttribute("data-state")!,
+          dash: getComputedStyle(e.querySelector("path.line")!).strokeDasharray,
+          label: lbl ? lbl.textContent : null,
+        });
+      }
+      return out;
+    });
+    expect(seen.length, v).toBeGreaterThan(0);
+    for (const s of seen) {
+      expect(s.dash === "none" || s.state === "unknown", `${v} ${s.edge}: ${s.dash}`).toBe(true);
+      if (s.state !== "unknown") expect(s.dash, `${v} ${s.edge}`).toBe("none");
+      if (s.label !== null) {
+        expect(s.label, `${v} ${s.edge}`).not.toContain("–");
+        expect(s.label, `${v} ${s.edge}`).toMatch(/^(\d+(\.\d+)? ms( · .+)?|.+ (lost|late|not carried|underruns?))$/);
+      }
+    }
+    if (v === "intercom") {
+      const byLeg = Object.fromEntries(seen.map((s) => [s.edge, s.label]));
+      // A leg that names its latency carries it; one that does not, none.
+      expect(byLeg[leg("cam")]).toBe("12 ms");
+      expect(byLeg[leg("phone")]).toBe("40.5 ms");
+      expect(byLeg[leg("desk")]).toBeNull();
+      expect(byLeg[leg("screen")]).toBeNull();
+    }
+    if (v === "video") {
+      expect(seen.find((s) => s.edge.includes("video"))?.label ?? "", "the video line's latency").toMatch(/^\d+(\.\d+)? ms/);
+    }
+  }
+  expect(msgs).toEqual([]);
+});
+
+test("the status strip never cuts its text and pushes the page down when it wraps", async ({ page }) => {
+  const msgs = watchConsole(page);
+  for (const width of [1280, 1600, 1100]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/#map");
+    const strip = page.getByTestId("map-tiles-top");
+    await expect(strip.getByTestId("tile-mdns").locator(".tile-value")).toHaveText(/^(counting|quiet|\d.*)$/, { timeout: 30_000 });
+    await expect(strip.getByTestId("tile-connections")).toBeVisible();
+    const cut = await strip.locator(".tile").evaluateAll((ts) =>
+      ts.flatMap((t) =>
+        [t, ...t.querySelectorAll(".tile-title, .tile-value")]
+          .filter((e) => e.scrollWidth > e.clientWidth + 1)
+          .map((e) => `${t.getAttribute("data-testid")}: ${(e as HTMLElement).innerText}`),
+      ),
+    );
+    expect(cut, `${width} px`).toEqual([]);
+    // Nothing under it is covered: the bar starts below the strip.
+    const s = (await strip.boundingBox())!;
+    const bar = (await page.locator(".bar").first().boundingBox())!;
+    expect(bar.y, `${width} px`).toBeGreaterThanOrEqual(s.y + s.height - 1);
+    // Every tile inside the window.
+    const right = await strip.locator(".tile").evaluateAll((ts) => Math.max(...ts.map((t) => t.getBoundingClientRect().right)));
+    expect(right, `${width} px`).toBeLessThanOrEqual(width);
+  }
+  expect(msgs).toEqual([]);
+});
+
+test("a rig service's group of items is a table: a row per item, its fields side by side, saved as one confirmed change", async ({ page }) => {
+  test.setTimeout(180_000);
+  const msgs = watchConsole(page);
+  const hub = (path: string) => fetch(`http://${INTERCOM.at}${path}`, { method: "POST" });
+  await hub("/_test/reset");
+  try {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(`/#map/service/${encodeURIComponent(INTERCOM.at)}`);
+    await expect(page.getByTestId("map-layer-intercom")).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
+    const form = page.getByTestId("svc-form");
+    const table = form.locator('[data-testid="svc-table"]');
+    await expect(table).toHaveCount(1, { timeout: 30_000 });
+    // The group's title once, as the section's head; no breadcrumbs.
+    await expect(form.getByTestId("svc-section-head")).toContainText(["Hlasitosti v slúchadlách strihačov", "Pípanie v slúchadlách"]);
+    await expect(form).not.toContainText("›");
+    // A row per item, the item's name as its head, its fields side by side.
+    const rows = table.locator("tbody tr");
+    await expect(rows).toHaveCount(12);
+    await expect(table.locator("thead th")).toHaveText(["", "dB", "Stlmené"]);
+    const cam1 = rows.filter({ has: page.getByRole("rowheader", { name: "Kamera 1", exact: true }) });
+    const db = cam1.locator('[data-testid="svc-input"][data-path="levels.cam1.db"]');
+    const muted = cam1.locator('[data-testid="svc-input"][data-path="levels.cam1.muted"]');
+    await expect(db).toHaveValue("-5.5");
+    await expect(db).toHaveAttribute("type", "number");
+    await expect(cam1).toContainText("dB");
+    await expect(muted).toHaveAttribute("type", "checkbox");
+    await expect(muted).not.toBeChecked();
+    // A change of two fields of one row: one confirmed save, logged.
+    await db.fill("-3");
+    await db.blur();
+    await muted.check();
+    await page.getByTestId("svc-save").click();
+    await expect(page.getByTestId("svc-change")).toHaveText([
+      "Hlasitosti v slúchadlách strihačov › Kamera 1: -5.5 → -3",
+      "Hlasitosti v slúchadlách strihačov › Kamera 1 › Stlmené: false → true",
+    ]);
+    await page.getByTestId("svc-confirm-save").click();
+    await expect(page.getByTestId("svc-note")).toBeVisible({ timeout: 15_000 });
+    const config = await (await fetch(`http://${INTERCOM.at}/api/config`)).json();
+    expect(config.levels.cam1).toEqual({ db: -3, muted: true });
+    const log = await page.request.get("/api/changes").then((r) => r.json());
+    expect(log.some((e: any) => e.kind === "service" && e.ok && JSON.stringify(e).includes("cam1"))).toBe(true);
+  } finally {
+    await hub("/_test/reset");
+  }
+  expect(msgs).toEqual([]);
+});

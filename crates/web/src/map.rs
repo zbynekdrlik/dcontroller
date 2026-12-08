@@ -9,6 +9,8 @@ use dcontroller_api::{Devices, LinkSummary, Links};
 
 pub mod labels;
 #[cfg(test)]
+mod onemodel;
+#[cfg(test)]
 mod testkit;
 
 /// How a connection did in the chosen window ([`Span`]).
@@ -2565,7 +2567,8 @@ mod tests {
         // The amber count is video's own (#206): "b" duplicated or skipped.
         assert_eq!(h.warn, 1);
         let s = svg(&g, &layout(&g), None);
-        assert!(s.contains(r#" video" data-testid="map-edge""#));
+        // A video line is drawn like every line (#213): no look of its kind.
+        assert!(!s.contains(r#" video" data-testid="map-edge""#));
         assert!(s.contains(r#"class="node video"#));
     }
 
@@ -2966,7 +2969,8 @@ mod tests {
         // Not recorded: no figures, the line is still there.
         let unknown = edge(&g, "desk", "stage");
         assert_eq!(unknown.state, State::Unknown);
-        assert_eq!(unknown.label, "–");
+        // No latency known: no label, never a dash (#213).
+        assert_eq!(unknown.label, "");
         assert_eq!(edge(&g, "gone", "stage").state, State::Unknown);
         // The bridge's two delays, named by its driver.
         let up = edge(&g, "SoundGrid", "bridge");
@@ -3114,9 +3118,11 @@ mod tests {
         assert_eq!(p.width, WIDTH);
         assert!(p.areas.is_empty());
         assert_eq!(p.titles[0].1, "sends");
-        // A place of a device that is not there changes nothing.
+        // A place anywhere on the rig, even of a device not in this view:
+        // laid out by places, every box here in "no place set" (#213).
         g.places = vec![("gone".into(), "Attic".into())];
-        assert!(layout(&g).areas.is_empty());
+        let titles: Vec<String> = layout(&g).titles.into_iter().map(|t| t.1).collect();
+        assert_eq!(titles, [NO_PLACE]);
         g.places = vec![
             ("desk".into(), "FOH".into()),
             ("rack".into(), "Stage".into()),
