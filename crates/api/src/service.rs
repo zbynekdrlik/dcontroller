@@ -23,6 +23,14 @@ pub fn way(arrows: (bool, bool)) -> &'static str {
 /// the service's own and is shown as it is.
 pub const CONTRACT_FIELDS: [&str; 6] = ["app", "version", "run_id", "health", "problems", "links"];
 
+/// A status field as the service panel shows it (#213): a value, or an
+/// object as a small list of its fields, each a label and a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    Value(String),
+    List(Vec<(String, String)>),
+}
+
 /// One leg a service reports in its status's optional `links` (#198): what
 /// it reaches (`to`, as the Map knows it or a free label), how (`kind`:
 /// `vban`, `dante`, `webrtc`, `alsa`, `hdmi`), which way (`direction`:
@@ -191,14 +199,14 @@ impl Service {
     }
 
     /// The status fields beyond the contract's, in the service's order, as
-    /// text.
-    pub fn own_fields(&self) -> Vec<(String, String)> {
+    /// the panel shows them.
+    pub fn own_fields(&self) -> Vec<(String, Shown)> {
         self.status
             .as_object()
             .map(|o| {
                 o.iter()
                     .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()))
-                    .map(|(k, v)| (k.clone(), text(v)))
+                    .map(|(k, v)| (k.clone(), Shown::Value(text(v))))
                     .collect()
             })
             .unwrap_or_default()
@@ -415,15 +423,99 @@ mod tests {
                 "ndi_connected": true, "fps": 50.0, "ndi_source_name": null, "out": {"mode": "1080p50"}}),
             ..Service::default()
         };
+        let v = |t: &str| Shown::Value(t.to_owned());
         assert_eq!(
             s.own_fields(),
             vec![
-                ("ndi_connected".to_owned(), "true".to_owned()),
-                ("fps".to_owned(), "50.0".to_owned()),
-                ("ndi_source_name".to_owned(), "none".to_owned()),
-                ("out".to_owned(), r#"{"mode":"1080p50"}"#.to_owned()),
+                ("ndi connected".to_owned(), v("true")),
+                ("fps".to_owned(), v("50")),
+                ("ndi source name".to_owned(), v("none")),
+                (
+                    "out".to_owned(),
+                    Shown::List(vec![("mode".to_owned(), "1080p50".to_owned())])
+                ),
             ]
         );
+    }
+
+    /// vdisplay 0.1.34's status as SNV's CAM1 answered it (8.12.2026).
+    #[test]
+    fn a_status_object_is_a_short_list_its_numbers_rounded_and_config_left_out() {
+        let s = Service {
+            status: json!({"app": "vdisplay", "version": "0.1.34", "run_id": "r", "health": "warn",
+                "problems": ["sound +107 ms against the picture"],
+                "config": {"version": 1, "video": {"ndi_source": "RESOLUME-SNV (SP-program)"},
+                    "output": {"card": "auto", "connector": "HDMI-A-2", "mode": "auto"}},
+                "config_error": null,
+                "totals": {"video_received": 37955, "video_dropped": 6, "audio_underruns": 7165},
+                "rates": {"video_received_fps": 28.994724033030778, "video_dropped_ps": 0.0,
+                    "audio_underruns_ps": 6.998726490731567},
+                "av_offset_ms": 99.189,
+                "listing_busy_s": null,
+                "window": {"secs": 5.0000293939999665,
+                    "rates": {"video_received_fps": 29.79982481279009, "audio_underruns_ps": 5.599967078913574},
+                    "av_offset_ms": 106.748},
+                "cards": ["card0", "card1"],
+                "level": -0.004}),
+            ..Service::default()
+        };
+        let f = s.own_fields();
+        let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
+        // `config` is the settings form's; every key in words.
+        assert_eq!(
+            names,
+            [
+                "config error",
+                "totals",
+                "rates",
+                "av offset ms",
+                "listing busy s",
+                "window",
+                "cards",
+                "level"
+            ]
+        );
+        let row = |name: &str| f.iter().find(|(k, _)| k == name).unwrap().1.clone();
+        let list = |items: &[(&str, &str)]| {
+            Shown::List(
+                items
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
+        };
+        assert_eq!(row("config error"), Shown::Value("none".into()));
+        // Integers as integers.
+        assert_eq!(
+            row("totals"),
+            list(&[
+                ("video received", "37955"),
+                ("video dropped", "6"),
+                ("audio underruns", "7165")
+            ])
+        );
+        // At most two decimals, no trailing zeros.
+        assert_eq!(
+            row("rates"),
+            list(&[
+                ("video received fps", "28.99"),
+                ("video dropped ps", "0"),
+                ("audio underruns ps", "7")
+            ])
+        );
+        assert_eq!(row("av offset ms"), Shown::Value("99.19".into()));
+        // One level: an object inside is said by its own key's words first.
+        assert_eq!(
+            row("window"),
+            list(&[
+                ("secs", "5"),
+                ("rates video received fps", "29.8"),
+                ("rates audio underruns ps", "5.6"),
+                ("av offset ms", "106.75")
+            ])
+        );
+        assert_eq!(row("cards"), Shown::Value("card0, card1".into()));
+        assert_eq!(row("level"), Shown::Value("0".into()), "no minus zero");
     }
 
     #[test]
@@ -467,7 +559,10 @@ mod tests {
         };
         assert_eq!(down.arrows(), (false, true));
         // `links` is the contract's: not shown again as an own field.
-        assert_eq!(s.own_fields(), vec![("fps".to_owned(), "1".to_owned())]);
+        assert_eq!(
+            s.own_fields(),
+            vec![("fps".to_owned(), Shown::Value("1".to_owned()))]
+        );
         // No links at all, or not a list: none.
         assert!(Service::default().links().is_empty());
         let odd = Service {

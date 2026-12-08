@@ -74,7 +74,8 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     await expect(panel.getByTestId("map-state")).toHaveText("warn");
     await expect(panel.getByTestId("map-what")).toContainText("e2e-display 1.2.3");
     await expect(panel.getByTestId("svc-problems")).toContainText("NDI source not found: CAM 1");
-    await expect(panel.getByTestId("svc-status")).toContainText("ndi_connected");
+    // Its own fields by their key's words (#213).
+    await expect(panel.getByTestId("svc-status")).toContainText("ndi connected");
 
     // The form from the schema: a picker from the sources, a number, a box.
     const field = (path: string) => panel.locator(`[data-testid="svc-input"][data-path="${path}"]`);
@@ -419,6 +420,56 @@ test("vdisplay's card, connector and mode are picked within each other and saved
     for (const a of agents) expect(a).toMatch(/ dcontroller\/\d+\.\d+\.\d+$/);
   } finally {
     await vd("/_test/reset", { method: "POST" });
+  }
+  expect(msgs).toEqual([]);
+});
+
+// A service's own status fields (#213, main session's live read of
+// v0.1.145: vdisplay's `config`, `totals`, `rates`, `window` were one-line
+// JSON running off the panel): every key in words, an object a short list
+// of its fields (one level: an object inside said by its key's words
+// first), numbers with at most two decimals and integers as integers,
+// wrapped inside the panel; `config` left out (the Settings form shows it).
+test("vdisplay's status reads as values: objects as short lists, numbers rounded, inside the panel, no config", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const vd = (path: string, init?: RequestInit) =>
+    fetch(`http://${VDISPLAY.at}${path}`, { ...init, headers: { "user-agent": "e2e-spec" } });
+  await vd("/_test/reset", { method: "POST" });
+  const state = async () =>
+    ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === VDISPLAY.at)?.status?.totals ?? null;
+  await expect.poll(state, { timeout: 30_000, intervals: [1_000] }).not.toBeNull();
+  for (const width of [1280, 420]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`/#map/service/${encodeURIComponent(VDISPLAY.at)}`);
+    const panel = page.getByTestId("map-detail");
+    const status = panel.getByTestId("svc-status");
+    await expect(status, `${width} px`).toBeVisible({ timeout: 30_000 });
+    const row = (name: string) => status.locator("tr").filter({ has: page.getByRole("rowheader", { name, exact: true }) });
+    const pairs = (name: string) => row(name).locator("dt, dd").allTextContents();
+    await expect(row("ndi connected").locator("td")).toHaveText("true");
+    await expect(row("config error").locator("td")).toHaveText("none");
+    await expect(status.getByRole("rowheader", { name: "config", exact: true })).toHaveCount(0);
+    expect(await pairs("totals")).toEqual(["video received", "37955", "video presented", "37949", "video dropped", "6", "audio underruns", "7165"]);
+    expect(await pairs("rates")).toEqual(["video received fps", "28.99", "video presented fps", "28.99", "audio underruns ps", "7"]);
+    expect(await pairs("window")).toEqual(["secs", "5", "rates video received fps", "29.8", "rates audio underruns ps", "5.6", "av offset ms", "106.75"]);
+    await expect(row("av offset ms").locator("td")).toHaveText("99.19");
+    // No JSON and no long float anywhere in it.
+    const text = await status.innerText();
+    expect(text, `${width} px`).not.toMatch(/[{}"]/);
+    expect(text, `${width} px`).not.toMatch(/\d\.\d{3}/);
+    // Never wider than the panel: no scroll inside it, its right edge inside.
+    const wide = await status.evaluate((t) => {
+      const wrap = t.closest(".table-wrap") as HTMLElement;
+      return wrap.scrollWidth - wrap.clientWidth;
+    });
+    expect(wide, `${width} px`).toBeLessThanOrEqual(1);
+    const [t, p] = [(await status.boundingBox())!, (await panel.boundingBox())!];
+    expect(t.x + t.width, `${width} px`).toBeLessThanOrEqual(p.x + p.width + 1);
   }
   expect(msgs).toEqual([]);
 });
