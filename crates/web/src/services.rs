@@ -71,7 +71,9 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
 /// One service's legs into the graph: a line from its box (`from`) to what
 /// each reaches, else to a small box of the leg's own under the service
 /// (one per name: two legs to one phone share it). Coloured by the leg's
-/// own health, styled by its kind, an arrow per way.
+/// own health, an arrow per way; drawn like every other line, with no label
+/// and no style of its kind: the kind leads its hover (#206, owner
+/// 7.12.2026).
 fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
     for l in s.links() {
         let to = match leg_target(g, services, from, &l.to) {
@@ -87,7 +89,7 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
             from,
             to,
             state,
-            label: l.kind.clone(),
+            label: String::new(),
             lost: None,
             title: l.title(),
             weight: (0, 0),

@@ -580,11 +580,13 @@ fn row_marked(r: Row, on: bool, span: map::Span) -> impl IntoView {
             view! { <td class=if r.lost.is_some() { "num bad strong" } else { "num" } data-testid="late-packets">{r.lost.clone().unwrap_or_else(|| if r.bridge { "0".to_owned() } else { dash() })}</td> }.into_any(),
         ),
     };
+    // A rig service's leg has no figure on its line (#206): a dash.
+    let label = if r.label.is_empty() { dash() } else { r.label };
     view! {
         <tr class=if on { "click sel" } else { "click" } data-testid="map-dev-row" data-use="1" data-edge=r.hash.clone() on:click=go>
             <td><a class="strong" href=r.hash.clone() data-testid="map-dev-row-open">{r.name}</a></td>
             <td>{r.sum.as_ref().map(|s| pages::spark_of(&s.spark, "spark"))}</td>
-            <td class="num">{r.label}</td>
+            <td class="num">{label}</td>
             <td class="num">{typical}</td>
             <td class="num">{worst}</td>
             <td class=late_s_class data-testid="late-seconds">{late_s}</td>
@@ -1677,7 +1679,7 @@ pub fn MapPage() -> impl IntoView {
             {move || if m.layer.get() == map::Layer::Intercom {
                 // A leg's colour is its own health as its service says it (#198).
                 view! {
-                    <div class="legend" data-testid="map-legend-intercom" title="Text on a line: the leg's kind. Click a line: its service's panel.">
+                    <div class="legend" data-testid="map-legend-intercom" title="Point at a line: its kind, values and problems. Click a line: its service's panel.">
                         <span title="The service says this leg is ok."><i class="ok"></i>"ok"</span>
                         <span title="The service warns about this leg."><i class="warn"></i>"warn"</span>
                         <span title="The service says this leg is bad."><i class="bad"></i>"bad"</span>

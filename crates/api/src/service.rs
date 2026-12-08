@@ -68,9 +68,12 @@ impl Link {
         way(self.arrows())
     }
 
-    /// The hover text: its values, then each problem on a line.
+    /// The hover text: its kind, its values, then each problem, each on a
+    /// line. The kind is named here, never on the Map's line (#206, owner
+    /// 7.12.2026: no transport styles or tags on a line).
     pub fn title(&self) -> String {
-        std::iter::once(self.detail.as_str())
+        [self.kind.as_str(), self.detail.as_str()]
+            .into_iter()
             .chain(self.problems.iter().map(String::as_str))
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()

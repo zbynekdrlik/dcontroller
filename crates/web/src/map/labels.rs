@@ -114,9 +114,25 @@ pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> 
         .collect()
 }
 
-/// The labels a drawing keeps (see [`place`]).
+/// The labels a drawing keeps (see [`place`]). A line with no text (a rig
+/// service's leg, #206) has no place for one, even in trouble.
 pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Option<Rect>> {
-    let spots: Vec<&Spots> = p.edges.iter().map(|e| &e.spots).collect();
+    let none = Spots {
+        at: Vec::new(),
+        w: 0.0,
+    };
+    let spots: Vec<&Spots> = g
+        .edges
+        .iter()
+        .zip(&p.edges)
+        .map(|(e, geo)| {
+            if e.label.is_empty() && e.lost.is_none() {
+                &none
+            } else {
+                &geo.spots
+            }
+        })
+        .collect();
     place(
         &spots,
         &ranks(g, chosen, hover),
@@ -126,13 +142,19 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
     )
 }
 
-/// A kept label as SVG: the line's label, and the audio it lost.
-pub fn svg(e: &Edge, l: &Rect) -> String {
+/// A kept label as SVG: the line's label, and the audio it lost. It lies
+/// in the labels' own layer (over every line, #206), so it carries its
+/// line's `look` (state, chosen, pointed, stepped back: the style sheet
+/// colours and dims it as its line) and its line's choice, `data-edge`,
+/// which a click on it takes.
+pub fn svg(e: &Edge, l: &Rect, look: &str) -> String {
     let lost = e.lost.as_ref().map_or(String::new(), |t| {
         format!(r#"<tspan class="lost"> · {}</tspan>"#, esc(t))
     });
     format!(
-        r#"<g class="lbl"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
+        r#"<g class="lbl {look}" data-testid="map-label" data-edge="{}" data-state="{}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
+        esc(&e.sel.hash()),
+        e.state.class(),
         l.x,
         l.y,
         l.w,

@@ -280,26 +280,13 @@ pub struct Edge {
     pub leg: Option<LegLine>,
 }
 
-/// A rig service's leg as the Map draws it (#198): its kind (the line's
-/// style) and its arrows (at the service's end, at the far end).
+/// A rig service's leg as the Map draws it (#198): its kind (`data-kind`
+/// only: one style for every kind, #206) and its arrows (at the service's
+/// end, at the far end).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegLine {
     pub kind: String,
     pub arrows: (bool, bool),
-}
-
-/// The kinds of leg the Map styles; any other is drawn as `other`.
-pub const LEG_KINDS: [&str; 5] = ["vban", "dante", "webrtc", "alsa", "hdmi"];
-
-impl LegLine {
-    /// The line's style class.
-    pub fn class(&self) -> &str {
-        LEG_KINDS
-            .iter()
-            .find(|k| **k == self.kind)
-            .copied()
-            .unwrap_or("other")
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1814,6 +1801,33 @@ pub fn svg(g: &Graph, p: &Placed, chosen: Option<&Sel>) -> String {
     svg_with(g, p, chosen, &Show::default())
 }
 
+/// A line's arrows, and for a rig service's leg (#198) its class and data:
+/// drawn like every line, an arrow per way, its kind only as data (#206).
+fn marks(e: &Edge) -> (&'static str, String, String) {
+    let class = e.state.class();
+    let start = format!(r#" marker-start="url(#map-arrow-start-{class})""#);
+    let end = format!(r#" marker-end="url(#map-arrow-{class})""#);
+    match &e.leg {
+        None => ("", String::new(), end),
+        Some(l) => {
+            let dir = match dcontroller_api::service::way(l.arrows) {
+                "" => "none",
+                w => w,
+            };
+            let (at_start, at_end) = l.arrows;
+            (
+                " leg",
+                format!(r#" data-kind="{}" data-direction="{dir}""#, esc(&l.kind)),
+                format!(
+                    "{}{}",
+                    if at_start { start.as_str() } else { "" },
+                    if at_end { end.as_str() } else { "" }
+                ),
+            )
+        }
+    }
+}
+
 /// The schema with what the owner switched on: only the problems bright,
 /// a device looked for marked.
 pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> String {
@@ -1911,46 +1925,17 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     // The chosen line last: on top of the others.
     let mut order: Vec<usize> = (0..g.edges.len()).collect();
     order.sort_by_key(|&k| on(&g.edges[k]));
+    // The kept labels, one layer over every line and under every box
+    // (#206): a label inside its own line lay under every later line.
+    let mut lbls = String::new();
     for k in order {
         let (e, geo) = (&g.edges[k], &p.edges[k]);
         let class = e.state.class();
         let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
-        // Its label, when it fits (#206).
-        let lbl = kept[k].map_or(String::new(), |l| labels::svg(e, &l));
-        // A rig service's leg (#198): styled by its kind, an arrow per way.
-        let (leg, leg_attrs, arrows) = match &e.leg {
-            None => (
-                String::new(),
-                String::new(),
-                format!(r#" marker-end="url(#map-arrow-{class})""#),
-            ),
-            Some(l) => {
-                let (start, end) = l.arrows;
-                let dir = match dcontroller_api::service::way(l.arrows) {
-                    "" => "none",
-                    w => w,
-                };
-                (
-                    format!(" leg leg-{}", l.class()),
-                    format!(r#" data-kind="{}" data-direction="{dir}""#, l.class()),
-                    format!(
-                        "{}{}",
-                        if start {
-                            format!(r#" marker-start="url(#map-arrow-start-{class})""#)
-                        } else {
-                            String::new()
-                        },
-                        if end {
-                            format!(r#" marker-end="url(#map-arrow-{class})""#)
-                        } else {
-                            String::new()
-                        }
-                    ),
-                )
-            }
-        };
-        s.push_str(&format!(
-            r#"<g class="edge {class}{}{}{}{}{}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/>{lbl}<path class="hit" d="{}"><title>{}</title></path></g>"#,
+        // The line's look, its label's too: its state, chosen, of the
+        // chosen device, pointed at, stepped back.
+        let look = format!(
+            "{class}{}{}{}{}",
             if on(e) { " sel" } else { "" },
             if of(e) { " of" } else { "" },
             if pointed(e) { " focus" } else { "" },
@@ -1959,6 +1944,14 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             } else {
                 ""
             },
+        );
+        // Its label, when it fits (#206).
+        if let Some(l) = kept[k] {
+            lbls.push_str(&labels::svg(e, &l, &look));
+        }
+        let (leg, leg_attrs, arrows) = marks(e);
+        s.push_str(&format!(
+            r#"<g class="edge {look}{}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/><path class="hit" d="{}"><title>{}</title></path></g>"#,
             // A video line is drawn dashed: another kind of signal (#124).
             if matches!(e.sel, Sel::Video { .. }) {
                 " video"
@@ -1973,6 +1966,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             esc(&e.title),
         ));
     }
+    s.push_str(&lbls);
     for (i, n) in g.nodes.iter().enumerate() {
         let r = p.nodes[i];
         if n.kind == NodeKind::Leg {
