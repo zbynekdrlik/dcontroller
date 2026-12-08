@@ -1,4 +1,4 @@
-import { test, expect, type ConsoleMessage } from "@playwright/test";
+import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
 import { INTERCOM, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
 
 // A rig service on the Map (#197): its box under its host's, coloured by
@@ -7,6 +7,19 @@ import { INTERCOM, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
 // save (400 a field, 412 stale) shows the service's own words. The service
 // is the suite's test double (`global-setup.ts` `startService`).
 const ID = SERVICE.at;
+
+// A real click on a Map line, on the line itself (its middle): a leg has no
+// label (#206), and a curve's box has its centre off the curve.
+async function clickLine(page: Page, line: Locator) {
+  await line.scrollIntoViewIfNeeded();
+  const at = await line.locator("path.hit").evaluate((p) => {
+    const path = p as SVGPathElement;
+    const pt = path.getPointAtLength(path.getTotalLength() / 2);
+    const m = path.getScreenCTM()!;
+    return { x: pt.x * m.a + pt.y * m.c + m.e, y: pt.x * m.b + pt.y * m.d + m.f };
+  });
+  await page.mouse.click(at.x, at.y);
+}
 const svc = (path: string, init?: RequestInit) => fetch(`http://${SERVICE.at}${path}`, init);
 
 test("a rig service is seen, set up and logged from the Map", async ({ page }) => {
@@ -129,10 +142,12 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
 
 // A service's legs on the Map (#198): the intercom hub's `links`, each an
 // edge from its box to what the leg reaches (a Dante device, another
-// service, a video node, else a small box of its own), styled by kind,
-// coloured by the leg's own health, an arrow per way, its values and
-// problems on hover; the Intercom view shows only that. The hub is the
-// suite's test double (`global-setup.ts` `startIntercom`).
+// service, a video node, else a small box of its own), coloured by the
+// leg's own health, an arrow per way, its kind, values and problems on
+// hover; the Intercom view shows only that. Owner 7.12.2026 (#206): no
+// transport line styles or tags, so every leg is drawn in one style and
+// carries no label. The hub is the suite's test double (`global-setup.ts`
+// `startIntercom`).
 test("an intercom's legs are drawn on the Map and its view shows only them", async ({ page }) => {
   test.setTimeout(180_000);
   const msgs: string[] = [];
@@ -174,9 +189,19 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(edge("phone")).toHaveAttribute("data-to", INTERCOM.phone);
     await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveCount(1);
     await expect(map.locator(`g.node.service[data-service="${SERVICE.at}"]`)).toHaveCount(1);
-    // Styled by kind, an arrow per way, coloured by the leg's own health.
-    await expect(edge("phone")).toHaveClass(/\bleg-webrtc\b/);
-    await expect(edge("desk")).toHaveClass(/\bleg-dante\b/);
+    // One style for every kind (#206): no class of its kind, one dash
+    // pattern for all four (dante, hdmi, vban, webrtc), no label on a leg.
+    const legLines = map.locator("g.edge.leg");
+    expect((await legLines.evaluateAll((es) => es.map((e) => e.getAttribute("data-kind")))).sort()).toEqual(["dante", "hdmi", "vban", "webrtc"]);
+    expect(await legLines.evaluateAll((es) => es.filter((e) => /\bleg-/.test(e.getAttribute("class") ?? "")).length)).toBe(0);
+    const dashes = () => map.locator("g.edge.leg path.line").evaluateAll((es) => [...new Set(es.map((e) => getComputedStyle(e).strokeDasharray))]);
+    expect(await dashes()).toEqual(["none"]);
+    await expect(map.locator("g.lbl")).toHaveCount(0);
+    await expect(page.getByTestId("map-legend-intercom")).toHaveAttribute(
+      "title",
+      "Point at a line: its kind, values and problems. Click a line: its service's panel.",
+    );
+    // An arrow per way, coloured by the leg's own health.
     await expect(edge("phone")).toHaveAttribute("data-direction", "up");
     await expect(edge("desk")).toHaveAttribute("data-direction", "both");
     await expect(edge("screen")).toHaveAttribute("data-direction", "down");
@@ -190,9 +215,18 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(edge("phone")).toHaveAttribute("data-state", "ok");
     const colour = (id: string) => line(id).evaluate((el) => getComputedStyle(el).stroke);
     const ok = await colour("phone");
-    // The hover: the leg's values.
+    // The hover: the leg's kind first, then its values.
     const title = (id: string) => edge(id).locator("path.hit title");
-    await expect(title("phone")).toHaveText("opus 32 kbit/s · 40 ms");
+    await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms");
+    await expect(title("desk")).toHaveText("dante\n48 kHz · RX 4 / TX 0");
+    // The Links table (#206): a leg's row has no figure of its own (a
+    // dash), its hover is the line's, the kind first.
+    await page.getByTestId("map-view-links").click();
+    const legRow = page.getByTestId("map-links").locator(`[data-testid="map-dev-row"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`);
+    await expect(legRow).toHaveAttribute("title", "webrtc\nopus 32 kbit/s · 40 ms");
+    await expect(legRow.locator("td").nth(2)).toHaveText("–");
+    await page.getByTestId("map-view-schema").click();
+    await expect(edge("phone")).toBeVisible();
 
     // The hub says one leg went bad: that line turns red, the others stay.
     await hub("/_test/link?id=phone&health=bad");
@@ -202,12 +236,15 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(line("phone")).toHaveAttribute("marker-start", "url(#map-arrow-start-bad)");
     expect(await colour("phone")).not.toBe(ok);
     expect(await colour("desk")).toBe(ok);
-    await expect(title("phone")).toHaveText("opus 32 kbit/s · 40 ms\nno packets for 4 s");
+    await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms\nno packets for 4 s");
+    // A leg in trouble: its colour says it, still no label and one style.
+    await expect(map.locator("g.lbl")).toHaveCount(0);
+    expect(await dashes()).toEqual(["none"]);
     // The hub's own box is its own word: still ok.
     await expect(box).toHaveClass(/\bok\b/);
 
     // Choosing the leg opens the hub's panel with that leg marked.
-    await edge("phone").locator("path.hit").click({ force: true });
+    await clickLine(page, edge("phone"));
     await expect(page).toHaveURL(/#map\/leg\//);
     const panel = page.getByTestId("svc-panel");
     await expect(panel).toHaveAttribute("data-service", INTERCOM.at);

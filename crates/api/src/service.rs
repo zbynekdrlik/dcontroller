@@ -68,9 +68,12 @@ impl Link {
         way(self.arrows())
     }
 
-    /// The hover text: its values, then each problem on a line.
+    /// The hover text: its kind, its values, then each problem, each on a
+    /// line. The kind is named here, never on the Map's line (#206, owner
+    /// 7.12.2026: no transport styles or tags on a line).
     pub fn title(&self) -> String {
-        std::iter::once(self.detail.as_str())
+        [self.kind.as_str(), self.detail.as_str()]
+            .into_iter()
             .chain(self.problems.iter().map(String::as_str))
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
@@ -435,11 +438,13 @@ mod tests {
         assert_eq!(l[0].kind, "vban");
         assert_eq!(l[0].state(), "warn");
         assert_eq!(l[0].arrows(), (true, true));
-        assert_eq!(l[0].title(), "48 kHz · 12 ms\nloss 2%");
+        // Its kind first (#206: no transport tag on the line, the kind in
+        // its hover), then its values, then each problem.
+        assert_eq!(l[0].title(), "vban\n48 kHz · 12 ms\nloss 2%");
         assert_eq!(l[1].id, "phone-ana", "no id: known by its `to`");
         assert_eq!(l[1].arrows(), (true, false));
         assert_eq!((l[0].way(), l[1].way(), l[2].way()), ("both", "up", ""));
-        assert_eq!(l[1].title(), "");
+        assert_eq!(l[1].title(), "webrtc");
         assert_eq!(l[2].state(), "unknown", "a health that is no word");
         assert_eq!(l[2].problems, ["x"]);
         assert_eq!(l[2].arrows(), (false, false));

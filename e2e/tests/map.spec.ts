@@ -49,7 +49,9 @@ test("the map is the start page: every device a box, every connection a line, a 
   const line = map.locator(`[data-testid="map-edge"][data-from="${DEVICE}"][data-to="${DEVICE}"]`);
   await expect(line).toHaveCount(1);
   await expect(line).not.toHaveAttribute("data-state", "unknown", { timeout: 40_000 });
-  await expect(line.locator(".lbl text")).toContainText("10 ms");
+  // Its label is its own, over every line (#206), naming the line.
+  const lineLabel = map.locator(`[data-testid="map-label"][data-edge="#map/link/${DEVICE}/${DEVICE}"]`);
+  await expect(lineLabel.locator("text")).toContainText("10 ms");
   // #124: a dstack device's box carries its own dsync clock next to the
   // Dante PTP word, as the device says it (/api/clocks).
   await expect(map.locator(`[data-testid="map-node"][data-node="${DEVICE}"] [data-testid="map-node-dsync"]`)).toHaveText(
@@ -151,8 +153,9 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(detail).toBeVisible();
   await expect(page.getByTestId("map-auto")).toBeVisible();
 
-  // A click on the line: its chart under the schema, the choice in the URL.
-  await line.locator(".lbl").click({ force: true });
+  // A click on the line's label (nothing lies over it): its chart under the
+  // schema, the choice in the URL.
+  await lineLabel.click();
   await expect(page).toHaveURL(new RegExp(`#map/link/${DEVICE}/${DEVICE}$`));
   await expect(line).toHaveClass(/\bsel\b/);
   await expect(page.getByTestId("map-auto")).toHaveCount(0);
@@ -194,8 +197,10 @@ test("the map is the start page: every device a box, every connection a line, a 
 
   // The bridge's way to Dante is a connection too: its hold time, its chart.
   const up = map.locator('[data-testid="map-edge"][data-from="SoundGrid"]');
-  await expect(up.locator(".lbl text")).toContainText("7.3 ms");
-  await up.locator(".lbl").click({ force: true });
+  const upLabel = map.locator(`[data-testid="map-label"][data-edge="#map/bridge/${BRIDGE}/to-dante"]`);
+  await expect(upLabel.locator("text")).toContainText("7.3 ms");
+  await expect(up).toHaveAttribute("data-edge", `#map/bridge/${BRIDGE}/to-dante`);
+  await upLabel.click();
   await expect(page).toHaveURL(new RegExp(`#map/bridge/${BRIDGE}/to-dante$`));
   await expect(page.getByTestId("map-title")).toHaveText("SoundGrid → Dante");
   await expect(page.getByTestId("map-held").locator(".v")).toHaveText("7.30 ms", { timeout: 30_000 });
@@ -203,7 +208,8 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(chart.locator(".u-legend")).toContainText("SoundGrid → Dante");
   expect(await chart.evaluate((el) => (el as any)._dcData.sources.length)).toBe(1);
   const down = map.locator('[data-testid="map-edge"][data-to="SoundGrid"]');
-  await expect(down.locator(".lbl text")).toContainText("7.5 ms");
+  await expect(down).toHaveAttribute("data-edge", `#map/bridge/${BRIDGE}/to-asio`);
+  await expect(map.locator(`[data-testid="map-label"][data-edge="#map/bridge/${BRIDGE}/to-asio"] text`)).toContainText("7.5 ms");
   await page.screenshot({ path: "test-results/map.png", fullPage: true });
 
   // The choice survives a reload.
@@ -335,8 +341,38 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   await expect(page.getByTestId("map-problems")).toHaveAttribute("aria-pressed", "true");
   await expect(map.locator("svg.map")).toHaveClass(/\bproblems\b/);
   const good = states.filter((s) => s === "ok" || s === "unknown").length;
+  expect(good).toBeGreaterThan(0);
   await expect(map.locator('[data-testid="map-edge"].quiet')).toHaveCount(good);
-  if (good > 0) await expect(map.locator('[data-testid="map-edge"].quiet').first()).toHaveCSS("opacity", "0.1");
+  await expect(map.locator('[data-testid="map-edge"].quiet').first()).toHaveCSS("opacity", "0.1");
+  // Their labels step back with them (#206: a label is no longer inside its
+  // line, it carries the line's look itself).
+  {
+    const quiet = map.locator('[data-testid="map-label"].quiet');
+    await expect(quiet.first()).toHaveCSS("opacity", "0.1");
+    // A label stepped back takes no click: the line seen under it does.
+    await expect(quiet.first()).toHaveCSS("pointer-events", "none");
+    // Pointing at a quiet line lights it and its label together, though
+    // the label lies in its own layer: a point on the line that is its own.
+    const hash = (await quiet.first().getAttribute("data-edge"))!;
+    const at = await map.locator(`[data-testid="map-edge"][data-edge="${hash}"] path.hit`).evaluate((p) => {
+      const path = p as SVGPathElement;
+      const m = path.getScreenCTM()!;
+      for (const t of [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8]) {
+        const q = path.getPointAtLength(path.getTotalLength() * t);
+        const [x, y] = [q.x * m.a + q.y * m.c + m.e, q.y * m.d + q.x * m.b + m.f];
+        if (document.elementFromPoint(x, y)?.closest("g.edge") === path.closest("g.edge")) return { x, y };
+      }
+      return null;
+    });
+    expect(at).not.toBeNull();
+    await page.mouse.move(at!.x, at!.y);
+    const lit = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
+    await expect(lit).toHaveClass(/\bhov\b/);
+    await expect(lit).toHaveCSS("opacity", "1");
+    await expect(map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`)).toHaveCSS("opacity", "1");
+    await page.mouse.move(0, 0);
+    await expect(lit).toHaveCSS("opacity", "0.1");
+  }
   // A device chosen while showing problems: its good lines stay back too
   // (owner 5.12: "problems only" showed a green line without errors).
   await node(DEVICE).click();
@@ -389,7 +425,7 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   await expect(node(DEVICE)).toBeVisible();
   // The bridge's way to ASIO is red in 5 min only for underruns of those
   // 5 minutes, not for the hour's.
-  const toAsio = map.locator(`[data-edge="#map/bridge/${BRIDGE}/to-asio"]`);
+  const toAsio = map.locator(`[data-testid="map-edge"][data-edge="#map/bridge/${BRIDGE}/to-asio"]`);
   const b5 = (await page.request.get("/api/links").then((r) => r.json())).bridges[0];
   if (b5.to_asio_underruns_1h > 0 && b5.to_asio_underruns_5m === 0) {
     await expect(toAsio).toHaveAttribute("data-state", "ok");
