@@ -199,14 +199,27 @@ impl Service {
     }
 
     /// The status fields beyond the contract's, in the service's order, as
-    /// the panel shows them.
+    /// the panel shows them (#213): each by its key's [`words`], an object
+    /// as a list of its fields (an object inside said by its key's words
+    /// first: one level), every value a [`figure`]. `config` is left out:
+    /// the settings form shows it.
     pub fn own_fields(&self) -> Vec<(String, Shown)> {
         self.status
             .as_object()
             .map(|o| {
                 o.iter()
-                    .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()))
-                    .map(|(k, v)| (k.clone(), Shown::Value(text(v))))
+                    .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()) && *k != "config")
+                    .map(|(k, v)| {
+                        let shown = match v {
+                            Value::Object(fields) if !fields.is_empty() => {
+                                let mut list = Vec::new();
+                                listed(fields, "", &mut list);
+                                Shown::List(list)
+                            }
+                            other => Shown::Value(figure(other)),
+                        };
+                        (words(k), shown)
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -267,6 +280,62 @@ pub struct Changed {
     pub keys: Vec<String>,
     pub before: String,
     pub after: String,
+}
+
+/// An object's fields into `out`, each labelled by `head` and its key's
+/// words; an object inside goes on in the same list, its key's words first.
+fn listed(fields: &serde_json::Map<String, Value>, head: &str, out: &mut Vec<(String, String)>) {
+    for (k, v) in fields {
+        let label = if head.is_empty() {
+            words(k)
+        } else {
+            format!("{head} {}", words(k))
+        };
+        match v {
+            Value::Object(inner) if !inner.is_empty() => listed(inner, &label, out),
+            other => out.push((label, figure(other))),
+        }
+    }
+}
+
+/// A status key as words (#213): `video_received_fps` is `video received
+/// fps`.
+pub fn words(key: &str) -> String {
+    let w: Vec<&str> = key.split(['_', '-']).filter(|w| !w.is_empty()).collect();
+    if w.is_empty() {
+        key.to_owned()
+    } else {
+        w.join(" ")
+    }
+}
+
+/// A status value for the eye (#213): a number with at most two decimals
+/// and no trailing zeros (an integer as one, never `-0`), a string bare,
+/// `null` or nothing as `none`, a list's items and an object's fields
+/// (`key value`) joined by commas.
+pub fn figure(v: &Value) -> String {
+    match v {
+        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+        Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), rounded),
+        Value::Array(items) if !items.is_empty() => {
+            items.iter().map(figure).collect::<Vec<_>>().join(", ")
+        }
+        Value::Object(fields) if !fields.is_empty() => fields
+            .iter()
+            .map(|(k, v)| format!("{} {}", words(k), figure(v)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Array(_) | Value::Object(_) => "none".to_owned(),
+        other => text(other),
+    }
+}
+
+fn rounded(x: f64) -> String {
+    let two = format!("{x:.2}");
+    match two.trim_end_matches('0').trim_end_matches('.') {
+        "-0" => "0".to_owned(),
+        t => t.to_owned(),
+    }
 }
 
 /// A value as one line of text: a string bare, `null` as `none`, anything

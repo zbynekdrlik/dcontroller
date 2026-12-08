@@ -492,7 +492,16 @@ table.meters-all .lvl { width: 9rem; margin-left: 0; }
 
 /* A rig service's panel (#197): its status, then its settings form. */
 .svc-problems { margin: 0 0 0.8rem; padding-left: 1.2rem; color: var(--warn); }
-table.svc-status th { text-align: left; font-weight: 600; color: var(--muted); width: 14rem; }
+/* A service's own status fields (#213): never wider than the panel, a
+   long value wraps, an object a short list of its fields. */
+table.svc-status { table-layout: fixed; }
+table.svc-status th { text-align: left; font-weight: 600; color: var(--muted); width: 14rem;
+  white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+table.svc-status td { overflow-wrap: anywhere; vertical-align: top; }
+dl.svc-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.15rem 0.9rem; margin: 0; }
+dl.svc-kv dt { color: var(--muted); overflow-wrap: anywhere; }
+dl.svc-kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+@media (max-width: 44rem) { table.svc-status th { width: 40%; } }
 /* The settings form in sections (#213): an object's title once as its
    head, its fields by their own titles; a group of items as a table, a
    row per item, its fields side by side with their units. */
