@@ -1,0 +1,190 @@
+//! The tables of the panel under the Map (#213: every choice has them): a
+//! Dante line's flows and its receiver's other connections, a bridge's two
+//! ways, a video line's ends, a box's connections, a service's status, a
+//! leg's own row.
+
+use super::super::*;
+use super::Detail;
+use super::rows::{Row, links_head, row, row_of, video_of};
+use crate::mappage::MapCtl;
+
+/// The tables for what is shown.
+pub(super) fn tables(d: Detail) -> AnyView {
+    let Some(sel) = d.shown.get() else {
+        return ().into_any();
+    };
+    match sel {
+        map::Sel::Link { from, to } => link(d, &from, &to),
+        map::Sel::Bridge { .. } => {
+            // Its two ways now (#117), as the Devices page showed them.
+            let lines =
+                d.h.bridge
+                    .get()
+                    .and_then(|b| b.points.last().cloned())
+                    .map(pages::bridge_lines);
+            let table =
+                d.h.bridge
+                    .get()
+                    .as_ref()
+                    .and_then(hist::bridge_now)
+                    .map(pages::bridge_table);
+            view! { {lines} {table} }.into_any()
+        }
+        map::Sel::Video { id } => video(d.m, &id),
+        map::Sel::Service { id } => view! { <crate::svcpanel::Status id=id leg=None/> }.into_any(),
+        map::Sel::Leg { service, id } => {
+            view! { <crate::svcpanel::LegRow service=service id=id/> }.into_any()
+        }
+        // A box's lines in the view shown (#213: what is drawn there).
+        map::Sel::Device { .. } | map::Sel::Asio { .. } => {
+            d.graph
+                .with(|g| match map::chosen_box(g, d.shown.get().as_ref()) {
+                    Some(n) => connections(d.m, g, n),
+                    None => {
+                        view! { <p class="muted" data-testid="map-dev-none">"No connection."</p> }
+                            .into_any()
+                    }
+                })
+        }
+    }
+}
+
+/// A table of a box's connections (#213: every box's panel has one):
+/// into it, out of it, inside it; "No connection." when it has none.
+fn connections(m: MapCtl, g: &map::Graph, n: usize) -> AnyView {
+    let [ins, outs, inside] = map::edges_of(g, n);
+    let links = m.links.get();
+    let links = links.as_ref().and_then(|r| r.as_ref().ok());
+    let rows = |edges: Vec<&map::Edge>, other: fn(&map::Edge) -> usize, word: &str| -> Vec<Row> {
+        edges
+            .into_iter()
+            .map(|e| {
+                let name = format!("{word} {}", g.nodes[other(e)].name);
+                row_of(g, e, name.trim().to_owned(), links)
+            })
+            .collect()
+    };
+    let groups = [
+        ("Receives", "map-dev-in", rows(ins, |e| e.from, "from")),
+        ("Sends", "map-dev-out", rows(outs, |e| e.to, "to")),
+        (
+            "Inside (its ASIO bridge)",
+            "map-dev-bridge",
+            rows(inside, |e| e.from, ""),
+        ),
+    ];
+    let none = groups.iter().all(|(_, _, r)| r.is_empty());
+    let span = m.span.get();
+    let tables = groups
+        .into_iter()
+        .filter(|(_, _, r)| !r.is_empty())
+        .map(|(title, id, rows)| {
+            view! {
+                <h3 class="sub">{title}</h3>
+                <div class="table-wrap">
+                <table class="grid links" data-testid=id>
+                    {links_head(span)}
+                    <tbody>{rows.into_iter().map(|r| row(r, span)).collect_view()}</tbody>
+                </table>
+                </div>
+            }
+        })
+        .collect_view();
+    view! {
+        {tables}
+        {none.then(|| view! { <p class="muted" data-testid="map-dev-none">"No connection."</p> })}
+    }
+    .into_any()
+}
+
+/// A Dante line: its flows, and its receiver's other connections, each
+/// with its window (#142, as mockup v2): from one connection to the next
+/// without going back to the schema.
+fn link(d: Detail, from: &str, to: &str) -> AnyView {
+    let rows = d.h.data.with(|x| {
+        x.as_ref().and_then(|r| r.as_ref().ok()).map(|hd| {
+            let one = hist::only_source(hd, from);
+            (hist::by_source(&one), hd.tier_s)
+        })
+    });
+    let table = rows.filter(|(g, _)| !g.is_empty()).map(|(groups, tier)| {
+        let body: Vec<AnyView> = groups
+            .iter()
+            .map(|s| pages::source_row(hist::LINK_COLOR.to_owned(), s, tier).into_any())
+            .collect();
+        view! {
+            <div class="table-wrap">
+            <table class="grid" data-testid="map-flows">
+                <thead><tr><th></th><th>"From"</th><th>"Late (not played)"</th><th>"Worst peak"</th><th>"Latency"</th><th>"Past latency"</th><th>"Distribution"</th></tr></thead>
+                <tbody>{body}</tbody>
+            </table>
+            </div>
+        }
+    });
+    let others: Vec<Row> = d.graph.with(|g| {
+        let Some(n) = map::node_of(g, to) else {
+            return Vec::new();
+        };
+        let links = d.m.links.get();
+        let links = links.as_ref().and_then(|r| r.as_ref().ok());
+        let [ins, outs, inside] = map::edges_of(g, n);
+        ins.into_iter()
+            .map(|e| (e, format!("from {}", g.nodes[e.from].name)))
+            .chain(
+                outs.into_iter()
+                    .map(|e| (e, format!("to {}", g.nodes[e.to].name))),
+            )
+            .chain(inside.into_iter().map(|e| (e, String::new())))
+            .filter(|(e, _)| {
+                !matches!(&e.sel, map::Sel::Link { from: f, to: t }
+                    if f.eq_ignore_ascii_case(from) && t.eq_ignore_ascii_case(to))
+            })
+            .map(|(e, name)| row_of(g, e, name, links))
+            .collect()
+    });
+    let span = d.m.span.get();
+    let others = (!others.is_empty()).then(|| {
+        view! {
+            <h3 class="sub">{format!("Other connections of {to}")}</h3>
+            <div class="table-wrap">
+            <table class="grid links" data-testid="map-others">
+                {links_head(span)}
+                <tbody>{others.into_iter().map(|r| row(r, span)).collect_view()}</tbody>
+            </table>
+            </div>
+        }
+    });
+    view! { {table} {others} }.into_any()
+}
+
+/// A video line: where it comes from and goes into, what reports it.
+fn video(m: MapCtl, id: &str) -> AnyView {
+    let rows = video_of(m, id).map(|c| {
+        let from = map::video_from(&c).to_owned();
+        let into = if c.sink_input.is_empty() {
+            c.sink.clone()
+        } else {
+            format!("{} · {}", c.sink, c.sink_input)
+        };
+        let latency = c
+            .latency_ms
+            .map_or_else(|| "not measured".to_owned(), |l| format!("{l:.1} ms"));
+        [
+            ("From", from),
+            ("Into", into),
+            ("Kind", c.kind.clone()),
+            ("Reported by", c.node.clone()),
+            ("Latency now", latency),
+        ]
+    });
+    rows.map(|rows| {
+        view! {
+            <div class="table-wrap">
+            <table class="grid" data-testid="map-video-conn">
+                <tbody>{rows.into_iter().map(|(k, v)| view! { <tr><th>{k}</th><td>{v}</td></tr> }).collect_view()}</tbody>
+            </table>
+            </div>
+        }
+    })
+    .into_any()
+}

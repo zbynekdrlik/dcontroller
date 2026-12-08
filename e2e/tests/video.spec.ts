@@ -57,7 +57,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   // The health tile still counts the video connection: it speaks of the whole rig.
   await expect(page.getByTestId("tile-connections").locator(".tile-value")).toHaveText(/\/ 2$/);
 
-  // The Video switch: its two boxes and a dashed line, red; no Dante line.
+  // The Video switch: its two boxes and a line, red; no Dante line. A video
+  // line is drawn like every line (#213): solid, its colour its state.
   await page.getByTestId("map-layer-video").click();
   await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"]`)).toHaveClass(/\bvideo\b/, { timeout: 30_000 });
@@ -74,7 +75,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(page.locator(".legend i.warn")).toHaveCount(1);
   await expect(page.locator(".legend")).toContainText("duplicated or skipped");
   const line = map.locator(`[data-testid="map-edge"][data-edge="#map/video/${encodeURIComponent(VIDEO.conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}"]`);
-  await expect(line).toHaveClass(/\bvideo\b/);
+  await expect(line).toHaveClass(/^edge bad$/);
+  await expect(line.locator("path.line")).toHaveCSS("stroke-dasharray", "none");
   await expect(line).toHaveAttribute("data-state", "bad");
   const hash = (await line.getAttribute("data-edge"))!;
   const lineLabel = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
@@ -145,9 +147,10 @@ test("a video node left out of the Map: its box and lines go, the Video view lis
     await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/video/"]')).toHaveCount(1);
     await expect(page.getByTestId("map-left-out")).toHaveCount(0);
 
-    // Its card, and the way off the Map.
+    // Its panel (#213: the layout every box has), and the way off the Map.
     await cam.locator("rect").first().click({ force: true });
-    await expect(page.getByTestId("map-video-node")).toContainText("cambox");
+    await expect(page.getByTestId("map-what")).toContainText("cambox");
+    await expect(page.getByTestId("map-video-node")).toBeVisible();
     await page.getByTestId("map-leave-out").click();
     await expect.poll(leftOut).toEqual([VIDEO.cam]);
     await expect(cam).toHaveCount(0, { timeout: 15_000 });

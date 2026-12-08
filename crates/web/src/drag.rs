@@ -1,6 +1,9 @@
-//! Dragging on the Map (#122), in the page's own code: a device's box onto
-//! another place, onto "new place", onto "no place set", or up and down in
-//! its place; a place's name left or right among the places. Mouse only: a
+//! Dragging on the Map (#122), in the page's own code: any box onto another
+//! place, onto "new place", onto "no place set", or up and down in its
+//! place; a place's name left or right among the places. Every kind of box
+//! is dragged the same way (#213): a box carries `data-drag`, the name whose
+//! place it moves — its own, or for a box standing under another (an ASIO
+//! side, a rig service, a leg's own box) the box at the top. Mouse only: a
 //! finger on the schema scrolls the page. The schema is drawn again on every
 //! change, so each move asks the DOM afresh; the drag's own marks (its name
 //! at the pointer, the line where it lands, the "new place" target) live on
@@ -155,20 +158,21 @@ fn target(d: &Drag, x: f64, y: f64) -> Option<Target> {
                     continue;
                 }
                 let place = area.get_attribute("data-place").unwrap_or_default();
-                let mut boxes: Vec<Stack> =
-                    all(&d.wrap, "svg.map g.node:not(.asio):not(.service):not(.leg)")
-                        .into_iter()
-                        .filter(|n| n.get_attribute("data-place").unwrap_or_default() == place)
-                        .filter(|n| n.get_attribute("data-node").as_deref() != Some(name.as_str()))
-                        .filter_map(|n| {
-                            let b = rect(&n.query_selector("rect").ok()??);
-                            Some(Stack {
-                                name: n.get_attribute("data-node")?,
-                                top: b.top(),
-                                bottom: b.bottom(),
-                            })
+                // The boxes at the top of the place's column (`data-top`): one
+                // per name that has a place (a box under another moves with it).
+                let mut boxes: Vec<Stack> = all(&d.wrap, "svg.map g.node[data-top]")
+                    .into_iter()
+                    .filter(|n| n.get_attribute("data-place").unwrap_or_default() == place)
+                    .filter(|n| n.get_attribute("data-drag").as_deref() != Some(name.as_str()))
+                    .filter_map(|n| {
+                        let b = rect(&n.query_selector("rect").ok()??);
+                        Some(Stack {
+                            name: n.get_attribute("data-node")?,
+                            top: b.top(),
+                            bottom: b.bottom(),
                         })
-                        .collect();
+                    })
+                    .collect();
                 boxes.sort_by(|a, b| a.top.total_cmp(&b.top));
                 let before = before_at(&boxes, y);
                 let at = match boxes.iter().find(|b| b.name == before) {
@@ -343,10 +347,8 @@ pub fn install(wrap: Element, on_drop: impl Fn(Dropped) + 'static) {
             }
             let what = if let Ok(Some(title)) = t.closest("svg.map text.col-title[data-place]") {
                 What::Place(title.get_attribute("data-place").unwrap_or_default())
-            } else if let Ok(Some(node)) =
-                t.closest("svg.map g.node:not(.asio):not(.service):not(.leg)")
-            {
-                What::Device(node.get_attribute("data-node").unwrap_or_default())
+            } else if let Ok(Some(node)) = t.closest("svg.map g.node[data-drag]") {
+                What::Device(node.get_attribute("data-drag").unwrap_or_default())
             } else {
                 return;
             };

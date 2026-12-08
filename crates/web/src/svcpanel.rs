@@ -96,12 +96,15 @@ fn label_of(fields: &[Field], c: &Changed) -> String {
 }
 
 /// One field's input, bound to the draft. A change re-checks the nested
-/// pickers that pick by it (`svcform::settle`, among `all`).
+/// pickers that pick by it (`svcform::settle`, among `all`). In a section
+/// it is named by its own title; in a table's cell (`cell`) its column and
+/// row name it, so only its unit stands beside it (#213).
 fn input(
     c: SvcCtl,
     f: Field,
     all: StoredValue<Vec<Field>>,
     sources: StoredValue<Value>,
+    cell: bool,
 ) -> impl IntoView {
     let key = f.key();
     let path = f.path.clone();
@@ -127,9 +130,16 @@ fn input(
         }
     };
     let k = key.clone();
+    // Its name for a screen reader in a table's cell, which has no label of
+    // its own (its row and column name it on screen): its change-list name
+    // and its unit. In a section its visible label names it.
+    let name = cell.then(|| match &f.unit {
+        Some(u) => format!("{} ({u})", f.label),
+        None => f.label.clone(),
+    });
     let body = match &f.kind {
         Kind::Bool => view! {
-            <input type="checkbox" data-testid="svc-input" data-path=key.clone()
+            <input type="checkbox" data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                 prop:checked=move || now() == "true"
                 on:change=move |ev| set(event_target_checked(&ev).to_string())/>
         }
@@ -164,7 +174,7 @@ fn input(
                     .collect_view()
             };
             view! {
-                <select data-testid="svc-input" data-path=key.clone()
+                <select data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                     on:change=move |ev| set(event_target_value(&ev))>{opts}</select>
             }
             .into_any()
@@ -172,43 +182,104 @@ fn input(
         Kind::Number { integer } => {
             let step = if *integer { "1" } else { "any" };
             view! {
-                <input type="number" step=step data-testid="svc-input" data-path=key.clone()
+                <input type="number" step=step data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                     min=f.min.map(|x| x.to_string()) max=f.max.map(|x| x.to_string())
                     prop:value=now on:change=move |ev| set(event_target_value(&ev))/>
             }
             .into_any()
         }
         Kind::Text | Kind::Json => view! {
-            <input type="text" data-testid="svc-input" data-path=key.clone()
+            <input type="text" data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                 prop:value=now on:change=move |ev| set(event_target_value(&ev))/>
         }
         .into_any(),
     };
+    let hint = if f.hint.is_empty() {
+        f.label.clone()
+    } else {
+        f.hint.clone()
+    };
+    let error = move || {
+        c.bad.with(|b| b.get(&k).cloned()).map(|e| {
+            view! { <span class="err small" data-testid="svc-field-error">{e}</span> }
+        })
+    };
+    if cell {
+        return view! {
+            <span class="svc-cell" title=hint>
+                {body}
+                {f.unit.clone().map(|u| view! { <span class="unit">{u}</span> })}
+                {error}
+            </span>
+        }
+        .into_any();
+    }
     let unit = f
         .unit
         .clone()
         .map(|u| format!(" ({u})"))
         .unwrap_or_default();
-    let hint = if f.hint.is_empty() {
-        f.key()
-    } else {
-        f.hint.clone()
-    };
     view! {
         <label class="svc-field" title=hint>
-            <span>{f.label.clone()}{unit}</span>
+            <span>{f.title.clone()}{unit}</span>
             {body}
-            {move || c.bad.with(|b| b.get(&k).cloned()).map(|e| view! {
-                <span class="err small" data-testid="svc-field-error">{e}</span>
-            })}
+            {error}
         </label>
     }
+    .into_any()
+}
+
+/// The form in sections (#213): an object's title once as its head, its
+/// fields by their own titles; a group of items with the same fields as a
+/// table, a row per item and a column per field.
+fn sections(
+    c: SvcCtl,
+    schema: &Value,
+    all: StoredValue<Vec<Field>>,
+    sources: StoredValue<Value>,
+) -> impl IntoView + use<> {
+    svcform::groups::sections(schema)
+        .into_iter()
+        .map(|sec| {
+            let head = (!sec.head.is_empty()).then(|| {
+                view! { <h4 class="svc-section-head" data-testid="svc-section-head">{sec.head.clone()}</h4> }
+            });
+            let body = match sec.body {
+                svcform::groups::Body::Fields(fs) => view! {
+                    <div class="svc-fields">
+                        {fs.into_iter().map(|f| input(c, f, all, sources, false)).collect_view()}
+                    </div>
+                }
+                .into_any(),
+                svcform::groups::Body::Table(t) => view! {
+                    <div class="table-wrap">
+                    <table class="grid svc-table" data-testid="svc-table">
+                        <thead><tr><th></th>{t.columns.into_iter().map(|h| view! { <th>{h}</th> }).collect_view()}</tr></thead>
+                        <tbody>{t.rows.into_iter().map(|r| view! {
+                            <tr>
+                                <th scope="row">{r.title}</th>
+                                {r.cells.into_iter().map(|f| view! { <td>{input(c, f, all, sources, true)}</td> }).collect_view()}
+                            </tr>
+                        }).collect_view()}</tbody>
+                    </table>
+                    </div>
+                }
+                .into_any(),
+            };
+            view! { <section class="svc-section">{head}{body}</section> }
+        })
+        .collect_view()
 }
 
 /// The legs part (#198): a row per leg the service reports, the chosen one
-/// marked; each row chooses its leg on the Map.
-fn legs(s: &svc::Service, chosen: Option<&str>) -> Option<impl IntoView + use<>> {
-    let all = s.links();
+/// marked; each row chooses its leg on the Map. With `only`, that leg's
+/// row alone (a leg's own panel, #213).
+fn legs(s: &svc::Service, chosen: Option<&str>, only: bool) -> Option<impl IntoView + use<>> {
+    let all: Vec<svc::Link> = s
+        .links()
+        .into_iter()
+        .filter(|l| !only || chosen == Some(l.id.as_str()))
+        .collect();
     if all.is_empty() {
         return None;
     }
@@ -252,9 +323,10 @@ fn legs(s: &svc::Service, chosen: Option<&str>) -> Option<impl IntoView + use<>>
     })
 }
 
-/// The status part: health, problems, the service's own fields, its legs.
+/// The status part: health, problems, the service's own fields, its legs
+/// (the tables of a service's panel on the Map, #213).
 #[component]
-fn Status(id: String, leg: Option<String>) -> impl IntoView {
+pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
     let m = expect_context::<MapCtl>();
     let id = StoredValue::new(id);
     let leg = StoredValue::new(leg);
@@ -272,19 +344,8 @@ fn Status(id: String, leg: Option<String>) -> impl IntoView {
             return view! { <p class="status" data-testid="svc-gone">"not configured on this box"</p> }
                 .into_any();
         };
-        let (state, why) = s.state();
-        let chip = match state {
-            "unknown" => "chip none".to_owned(),
-            st => format!("chip {st}"),
-        };
-        let head = [s.app.clone(), s.version.clone()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let run = s.run_id.clone().map(|r| {
-            view! { <span class="muted small" title="run id">{r}</span> }
-        });
+        // Its health, app and why are the panel's state, words and Health
+        // tile (#213: one layout), not said again here.
         let problems = (!s.problems.is_empty()).then(|| {
             view! {
                 <ul class="svc-problems" data-testid="svc-problems">
@@ -292,9 +353,6 @@ fn Status(id: String, leg: Option<String>) -> impl IntoView {
                 </ul>
             }
         });
-        // With no problem listed, a state that is not ok says why.
-        let why = (s.problems.is_empty() && state != "ok")
-            .then(|| view! { <p class="status" data-testid="svc-why">{why}</p> });
         let rows = s.own_fields();
         let table = (!rows.is_empty()).then(|| {
             view! {
@@ -307,17 +365,13 @@ fn Status(id: String, leg: Option<String>) -> impl IntoView {
                 </div>
             }
         });
-        let legs = leg.with_value(|l| legs(&s, l.as_deref()));
+        let legs = leg.with_value(|l| legs(&s, l.as_deref(), false));
         view! {
-            <p class="svc-head">
-                <span class=chip data-testid="svc-health" data-state=state>{state}</span>
-                <b data-testid="svc-app">{head}</b>
-                {run}
-            </p>
-            {problems}
-            {why}
-            {legs}
-            {table}
+            <div class="svc-panel" data-testid="svc-panel" data-service=s.id.clone()>
+                {problems}
+                {legs}
+                {table}
+            </div>
         }
         .into_any()
     }
@@ -398,9 +452,10 @@ fn Confirm(id: String, fields: Vec<Field>) -> impl IntoView {
     }
 }
 
-/// The settings part: the form, Save and Read again.
+/// The settings part: the form, Save and Read again (the actions of a
+/// service's panel on the Map, #213).
 #[component]
-fn Settings(id: String) -> impl IntoView {
+pub fn Settings(id: String) -> impl IntoView {
     let c = expect_context::<SvcCtl>();
     let id = StoredValue::new(id);
     // Read whenever the service is chosen: the detail draws this part
@@ -458,11 +513,7 @@ fn Settings(id: String) -> impl IntoView {
                 });
                 let all = StoredValue::new(fields.clone());
                 let sources = StoredValue::new(form.sources.clone());
-                let inputs = fields
-                    .iter()
-                    .cloned()
-                    .map(|f| input(c, f, all, sources))
-                    .collect_view();
+                let inputs = sections(c, &form.schema, all, sources);
                 view! {
                     {errors}
                     <div class="svc-form" data-testid="svc-form">{inputs}</div>
@@ -487,14 +538,32 @@ fn Settings(id: String) -> impl IntoView {
     }
 }
 
-/// A rig service's whole panel; with `leg` (#198), that leg marked.
+/// A leg's own table (#198, #213): its row only — what it reaches, how,
+/// which way, its health, values and problems — never its service's
+/// settings, which are its service's panel's.
 #[component]
-pub fn ServicePanel(id: String, leg: Option<String>) -> impl IntoView {
-    let (status, settings) = (id.clone(), id.clone());
-    view! {
-        <div class="svc-panel" data-testid="svc-panel" data-service=id>
-            <Status id=status leg=leg/>
-            <Settings id=settings/>
-        </div>
+pub fn LegRow(service: String, id: String) -> impl IntoView {
+    let m = expect_context::<MapCtl>();
+    let service = StoredValue::new(service);
+    let id = StoredValue::new(id);
+    move || {
+        let s = m.services.with(|s| match s {
+            Some(Ok(all)) => all
+                .iter()
+                .find(|x| x.id.eq_ignore_ascii_case(&service.get_value()))
+                .cloned(),
+            _ => None,
+        });
+        match s {
+            None => {
+                view! { <p class="status" data-testid="svc-gone">"not configured on this box"</p> }
+                    .into_any()
+            }
+            Some(s) => {
+                let row = id.with_value(|id| legs(&s, Some(id), true));
+                view! { <div data-testid="svc-leg-part" data-service=s.id.clone()>{row}</div> }
+                    .into_any()
+            }
+        }
     }
 }

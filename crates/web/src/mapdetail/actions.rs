@@ -1,0 +1,318 @@
+//! The actions of the panel under the Map (#213: the last part of every
+//! choice's panel): where to go from here, and what can be done — a box's
+//! place field (for the name its drag moves), a device's card, an absent
+//! device's "forget", a video node's "leave out", a service's settings.
+
+use super::super::*;
+use super::Detail;
+use crate::mappage::{MapCtl, load_links, send_leave_out, send_place};
+
+/// A device that was on the network and is not now (#122): when it was
+/// last seen, what it was, and the way to forget it once it is gone for
+/// good (an explicit, confirmed, logged action).
+#[component]
+fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
+    let name = StoredValue::new(absent.device.name.clone());
+    let note = RwSignal::new(String::new());
+    let what = [
+        absent.device.manufacturer.clone(),
+        absent.device.model.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
+    let forget = move |_| {
+        let device = name.get_value();
+        let ask = format!(
+            "Forget {device}? Its box, its place and its last subscriptions leave the Map. It comes back when it is on the network again."
+        );
+        if !window().confirm_with_message(&ask).unwrap_or(false) {
+            return;
+        }
+        spawn_local(async move {
+            let req = dcontroller_api::Forget {
+                device: device.clone(),
+            };
+            let res = async {
+                let r = gloo_net::http::Request::post("/api/forget")
+                    .json(&req)
+                    .map_err(|e| e.to_string())?
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if r.ok() {
+                    Ok(())
+                } else {
+                    Err(format!("server answered {}", r.status()))
+                }
+            }
+            .await;
+            match res {
+                Ok(()) => {
+                    note.set(format!("{device} forgotten"));
+                    let _ = window().location().set_hash("#map");
+                }
+                Err(e) => note.set(format!("Not forgotten: {e}")),
+            }
+        });
+    };
+    view! {
+        <div class="panel absent" data-testid="map-dev-absent">
+            {absent.elsewhere.as_ref().map(|e| view! {
+                <p data-testid="map-dev-elsewhere"><b>"Seen on another network"</b>
+                    <span title="Not the Dante network: dcontroller does not control it there.">{format!(" · {} on {}", e.address, e.interface)}</span></p>
+            })}
+            <p><b>"Not on the network"</b>{format!(" · last seen {}", map::ago_text(absent.ago_s))}
+                <span class="muted">{format!(" ({})", pages::time_text(absent.last_seen as i64))}</span></p>
+            <p class="muted small" title="Its lines are the subscriptions it had when last seen, not measured.">{format!("{what} · last record")}</p>
+            <button class="act" data-testid="map-forget" on:click=forget>{format!("Forget {}", absent.device.name)}</button>
+            <span class="muted small" data-testid="map-forget-note">{move || note.get()}</span>
+        </div>
+    }
+}
+
+/// A video node's action (#182): the way to leave it out of the Map when it is no part of the editing rig (explicit, confirmed,
+/// logged).
+#[component]
+fn VideoNodeCard(name: String) -> impl IntoView {
+    let m = expect_context::<MapCtl>();
+    let node = StoredValue::new(name.clone());
+    let note = RwSignal::new(String::new());
+    let leave = move |_| {
+        let node = node.get_value();
+        let ask = format!(
+            "Leave {node} out of the Map? Its box, its lines and its warnings go; it is still read. \"Put back\" on the Video view brings it back."
+        );
+        if !window().confirm_with_message(&ask).unwrap_or(false) {
+            return;
+        }
+        spawn_local(async move {
+            match send_leave_out(&node, true).await {
+                Ok(()) => {
+                    note.set(format!("{node} left out of the Map"));
+                    load_links(m);
+                    let _ = window().location().set_hash("#map");
+                }
+                Err(e) => note.set(format!("Not left out: {e}")),
+            }
+        });
+    };
+    view! {
+        <div data-testid="map-video-node">
+            <button class="act" data-testid="map-leave-out" on:click=leave
+                title="Reported by camera-box. A camera with another role than the editing rig can leave the Map.">{format!("Leave {name} out of the Map")}</button>
+            <span class="muted small" data-testid="map-leave-out-note">{move || note.get()}</span>
+        </div>
+    }
+}
+
+/// A device's place on the Map (#122): named here, stored on the box and
+/// logged with the changes. Devices of one place stand in one area.
+#[component]
+fn PlaceEdit(
+    device: String,
+    /// Names the box in the field's label: a box that stands under another
+    /// moves that one's place (#213).
+    #[prop(optional)]
+    named: bool,
+) -> impl IntoView {
+    let m = expect_context::<MapCtl>();
+    // The field's ids: one per device, so two fields can share a page.
+    let slug: String = device
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let (input_id, list_id) = (format!("place-of-{slug}"), format!("places-for-{slug}"));
+    let label = if named {
+        format!("Place of {device} on the Map")
+    } else {
+        "Place on the Map".to_owned()
+    };
+    let dev = StoredValue::new(device);
+    let text = Memo::new(move |_| {
+        let d = dev.get_value();
+        match m.place_draft.get() {
+            Some((of, t)) if of == d => t,
+            _ => m.places.with(|p| {
+                p.as_ref()
+                    .and_then(|p| p.places.iter().find(|x| x.device == d))
+                    .map(|x| x.place.clone())
+                    .unwrap_or_default()
+            }),
+        }
+    });
+    let save = move |_| {
+        let req = dcontroller_api::Place {
+            device: dev.get_value(),
+            place: text.get_untracked().trim().to_owned(),
+            before: None,
+        };
+        spawn_local(async move {
+            match send_place(&req).await {
+                Ok(p) => {
+                    m.places.set(Some(p));
+                    m.place_draft.set(None);
+                    m.place_note.set(if req.place.is_empty() {
+                        format!("{}: no place", req.device)
+                    } else {
+                        format!("{}: in {}", req.device, req.place)
+                    });
+                }
+                Err(e) => m.place_note.set(e),
+            }
+        });
+    };
+    let names = move || {
+        m.places.with(|p| {
+            p.as_ref().map(|p| {
+                p.names
+                    .iter()
+                    .map(|n| view! { <option value=n.clone()></option> })
+                    .collect_view()
+            })
+        })
+    };
+    view! {
+        <div class="place" data-testid="place-edit" data-device=dev.get_value()>
+            <label for=input_id.clone()>{label}</label>
+            <input id=input_id list=list_id.clone() data-testid="place-input" maxlength="40"
+                placeholder="Stage, FOH 1 … (empty: none)"
+                prop:value=move || text.get()
+                on:input=move |ev| m.place_draft.set(Some((dev.get_value(), event_target_value(&ev))))/>
+            <datalist id=list_id data-testid="place-names">{names}</datalist>
+            <button class="act" data-testid="place-save" on:click=save>"Set place"</button>
+            <span class="muted small" data-testid="place-note">{move || m.place_note.get()}</span>
+        </div>
+    }
+}
+
+/// The name a drag of the chosen box moves, in the view shown (#213: a box
+/// standing under another moves that one), and whether it is another's.
+/// A leg that ends at a box of its own: that box's.
+fn place_of(d: Detail) -> Option<(String, bool)> {
+    d.graph.with(|g| {
+        let sel = d.shown.get()?;
+        let i = match &sel {
+            map::Sel::Leg { .. } => map::edge_of(g, &sel)
+                .map(|e| e.to)
+                .filter(|&i| g.nodes[i].kind == map::NodeKind::Leg),
+            _ => map::chosen_box(g, Some(&sel)),
+        }?;
+        let owner = map::drag_owner(g, i).to_owned();
+        let other = owner != g.nodes[i].name;
+        Some((owner, other))
+    })
+}
+
+/// The actions for what is shown.
+pub(super) fn actions(d: Detail) -> AnyView {
+    let Some(sel) = d.shown.get() else {
+        return ().into_any();
+    };
+    let dev = |name: &str| {
+        map::Sel::Device {
+            name: name.to_owned(),
+        }
+        .hash()
+    };
+    let place = place_of(d).map(|(name, other)| view! { <PlaceEdit device=name named=other/> });
+    match sel {
+        map::Sel::Link { from, to } => {
+            let changes = format!("#changes/{}", map::encode(&to));
+            view! {
+                <a class="act" href=dev(&to) data-testid="map-act-latency">{format!("Change the latency of {to}")}</a>
+                <a class="act" href=dev(&to) data-testid="map-act-to">{format!("Device {to}")}</a>
+                <a class="act" href=dev(&from) data-testid="map-act-from">{format!("Device {from}")}</a>
+                <a class="act" href="#routing" data-testid="map-act-routing">"Open in Routing"</a>
+                <a class="act" href=changes data-testid="map-changes">{format!("Changes of {to}")}</a>
+            }
+            .into_any()
+        }
+        map::Sel::Bridge { device, .. } => view! {
+            <a class="act" href=dev(&device) data-testid="map-act-device">{format!("Device {device}")}</a>
+        }
+        .into_any(),
+        map::Sel::Video { id } => super::rows::video_of(d.m, &id)
+            .map(|c| {
+                let (a, b) = (map::video_from(&c).to_owned(), c.sink);
+                view! {
+                    <a class="act" href=dev(&a) data-testid="map-act-from">{format!("Device {a}")}</a>
+                    <a class="act" href=dev(&b) data-testid="map-act-to">{format!("Device {b}")}</a>
+                }
+            })
+            .into_any(),
+        map::Sel::Asio { device } => view! {
+            <a class="act" href=dev(&device) data-testid="map-act-device">{format!("Device {device}")}</a>
+            {place}
+        }
+        .into_any(),
+        map::Sel::Service { id } => view! {
+            {place}
+            <crate::svcpanel::Settings id=id/>
+        }
+        .into_any(),
+        map::Sel::Leg { service, .. } => view! {
+            <a class="act" href=map::Sel::Service { id: service.clone() }.hash() data-testid="map-act-service">"Its service and settings"</a>
+            {place}
+        }
+        .into_any(),
+        map::Sel::Device { name } => device(d, &name, place.into_any()),
+    }
+}
+
+/// A device's, an absent device's or a video node's actions: its place,
+/// its card (settings, rename), or the way to forget it or leave it out.
+fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
+    let found = d.ctl.devices.with(|x| match x {
+        Some(Ok(x)) => x
+            .devices
+            .iter()
+            .find(|v| hist::same_name(&v.name, name))
+            .cloned(),
+        _ => None,
+    });
+    // Not on the network: its last record, if this server listed it
+    // before (#122).
+    let absent = d.ctl.devices.with(|x| match x {
+        Some(Ok(x)) if found.is_none() => x
+            .absent
+            .iter()
+            .find(|v| hist::same_name(&v.device.name, name))
+            .cloned(),
+        _ => None,
+    });
+    let video_box = d.all.with(|g| map::video_node_of(g, name).is_some());
+    // Two or more devices answer under this name (#169).
+    let twins = d.ctl.devices.with(|x| match x {
+        Some(Ok(x)) => crate::samename::of(x, name).cloned(),
+        _ => None,
+    });
+    let changes = format!("#changes/{}", map::encode(name));
+    let body = match (found, absent) {
+        (Some(dev), _) => view! {
+            <div class="device map-device" data-testid="map-device-body"><DeviceBody dev=dev/></div>
+        }
+        .into_any(),
+        (None, Some(a)) => view! { <AbsentDevice absent=a/> }.into_any(),
+        // A video node (#182): the way off the Map.
+        (None, None) if video_box => view! { <VideoNodeCard name=name.to_owned()/> }.into_any(),
+        (None, None) => view! {
+            <p class="muted" data-testid="map-dev-absent">"Not on the network: never seen."</p>
+        }
+        .into_any(),
+    };
+    let name = name.to_owned();
+    view! {
+        {twins.map(|s| view! {
+            <p class="alarm" data-testid="map-dev-same-name">
+                {format!("Same name: {}. This card may mix what each of them says.", crate::samename::one(&s))}
+                <span class="alarm-note">{crate::samename::BLIND}</span>
+            </p>
+        })}
+        {(!video_box).then(|| view! { <a class="act" href=changes data-testid="map-changes">{format!("Changes of {name}")}</a> })}
+        {place}
+        {body}
+    }
+    .into_any()
+}

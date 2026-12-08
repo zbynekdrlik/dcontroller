@@ -78,7 +78,7 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(page.locator(".legend")).toContainText("in the last 6 hours");
   // #192: the legend is the colour key only; how to click and drag is its hover.
   await expect(page.locator(".legend")).not.toContainText("click a device");
-  await expect(page.locator(".legend")).toHaveAttribute("title", /Click a device/);
+  await expect(page.locator(".legend")).toHaveAttribute("title", /Click a box/);
   await range(3600).click();
   await expect(page.locator(".legend")).toContainText("in the last hour");
 
@@ -105,11 +105,13 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(md.locator(".tile-value")).toHaveText(/^(counting|quiet)$/, { timeout: 30_000 });
   await expect(md).toContainText("mDNS");
   await expect(md).toHaveAttribute("href", "#network");
-  // As in the mockup (#142): on a desktop every tile sits in one row, the
-  // bridge's tile included (a seventh one wrapped to a row of its own).
-  const tops = await top.locator(".tile").evaluateAll((l) => l.map((e) => Math.round(e.getBoundingClientRect().top)));
-  expect(tops.length).toBe(7);
-  expect(new Set(tops).size).toBe(1);
+  // Every tile, the bridge's included; none cuts its text (#213, owner
+  // 8.12.2026: the strip wraps instead, here at 1280 px).
+  const cut = await top.locator(".tile").evaluateAll((l) =>
+    l.flatMap((t) => [...t.querySelectorAll(".tile-title, .tile-value")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => (e as HTMLElement).innerText)),
+  );
+  expect(await top.locator(".tile").count()).toBe(7);
+  expect(cut).toEqual([]);
 
   // Links: every connection in one table, the worst first; a row is a click
   // on its line.
@@ -155,17 +157,17 @@ test("the map is the start page: every device a box, every connection a line, a 
 
   // A click on the line's label (nothing lies over it): its chart under the
   // schema, the choice in the URL.
+  await lineLabel.scrollIntoViewIfNeeded();
+  const scrolled = await page.evaluate(() => window.scrollY);
   await lineLabel.click();
   await expect(page).toHaveURL(new RegExp(`#map/link/${DEVICE}/${DEVICE}$`));
   await expect(line).toHaveClass(/\bsel\b/);
   await expect(page.getByTestId("map-auto")).toHaveCount(0);
   await expect(page.getByTestId("map-title")).toHaveText(`${DEVICE} → ${DEVICE}`);
-  // #142: the detail and its chart come into view; under the schema they
-  // were a screen below and the owner had to look for them.
-  await expect(page.getByTestId("map-title")).toBeInViewport();
-  await expect
-    .poll(() => page.getByTestId("map-detail").evaluate((e) => Math.round(e.getBoundingClientRect().top)), { timeout: 5_000 })
-    .toBeLessThan(40);
+  // #213 (owner 8.12.2026, replacing #142's scroll): a choice never moves
+  // the page; the panel is right under the schema.
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
   await expect(page.getByTestId("map-what")).toContainText("channel");
   await expect(page.getByTestId("map-latency").locator(".v")).toHaveText("10.00 ms", { timeout: 30_000 });
   // A count (the test device may lose a few packets as it starts).
@@ -527,19 +529,15 @@ test("a device gets a place: the map draws the places as areas, the change is lo
     await nav(page, "changes");
     await expect(page.getByText(`place on the Map @ ${BRIDGE}`).first()).toBeVisible();
 
-    // A video node has no detail of its own: a connection it ends holds
-    // the field for each of its two ends.
-    const video = await page.request.get("/api/video").then((r) => r.json());
-    const conn = video.connections.find((c: any) => c.source === "cam-e2e" && c.direction === "in");
-    await page.goto(`/#map/video/${encodeURIComponent(conn.id)}`);
+    // A video node's panel holds its place field like every box's (#213).
+    await page.goto(`/#map/device/cam-e2e`);
     const cam = page.locator('[data-testid="place-edit"][data-device="cam-e2e"]');
-    await expect(cam).toContainText("Place of cam-e2e on the Map", { timeout: 40_000 });
-    await expect(page.locator(`[data-testid="place-edit"][data-device="${conn.sink}"]`)).toBeVisible();
+    await expect(cam).toContainText("Place on the Map", { timeout: 40_000 });
     await cam.getByTestId("place-input").fill("Stage");
     await cam.getByTestId("place-save").click();
     await expect(cam.getByTestId("place-note")).toHaveText("cam-e2e: in Stage");
-    // The link to a video connection opened the Video view: the camera
-    // stands in Stage there.
+    // The link to a video node opened the Video view: the camera stands in
+    // Stage there.
     await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
     await expect.poll(() => inside("cam-e2e", 0)).toBe(true);
     expect((await page.request.post("/api/place", { data: { device: "cam-e2e", place: "" } })).status()).toBe(200);

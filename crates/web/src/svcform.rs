@@ -13,6 +13,8 @@
 use dcontroller_api::service as svc;
 use serde_json::Value;
 
+pub mod groups;
+
 /// How a field is edited.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
@@ -37,8 +39,11 @@ pub enum Kind {
 pub struct Field {
     /// Its keys in the config (`["output", "mode"]`).
     pub path: Vec<String>,
-    /// Its title (else its key), under its parents' titles.
+    /// Its title (else its key), under its parents' titles: the change
+    /// list names it so. A title equal to its parent's is said once.
     pub label: String,
+    /// Its own title (else its key): its name in its section (#213).
+    pub title: String,
     /// The schema's description: the field's hover.
     pub hint: String,
     pub kind: Kind,
@@ -126,6 +131,8 @@ pub fn fields(schema: &Value) -> Vec<Field> {
 }
 
 fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<Field>) {
+    // The leaf's own title: the last of its label's.
+    let own = label.rsplit(" › ").next().unwrap_or(label);
     let (node, nullable) = unnull(root, node);
     let props = node.get("properties").and_then(Value::as_object);
     if let Some(props) = props.filter(|p| !p.is_empty()) {
@@ -134,8 +141,12 @@ fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<
             let title = text(child_node, "title")
                 .or_else(|| text(child, "title"))
                 .unwrap_or_else(|| key.clone());
+            // A title its parent already says is not said twice (#213:
+            // intercom's "Kamera 1 › Kamera 1 (dB)").
             let label = if label.is_empty() {
                 title
+            } else if label.rsplit(" › ").next() == Some(title.as_str()) {
+                label.to_owned()
             } else {
                 format!("{label} › {title}")
             };
@@ -174,6 +185,9 @@ fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<
         } else {
             label.to_owned()
         },
+        title: text(node, "title")
+            .or_else(|| (!own.is_empty()).then(|| own.to_owned()))
+            .unwrap_or_else(|| "(all)".to_owned()),
         hint: text(node, "description").unwrap_or_default(),
         kind,
         nullable: nullable || enum_null,

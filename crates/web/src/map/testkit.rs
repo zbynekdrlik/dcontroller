@@ -45,3 +45,96 @@ pub fn sum(from: &str, to: &str, lat: u32, peak: u32, late_1h: u64, late_6h: u64
         ..LinkSummary::default()
     }
 }
+
+/// A rig with every kind of box and line the Map draws (#213): Dante
+/// devices (`desk` at 10.0.7.21, `player`, the bridge `bridge` and its ASIO
+/// side `SoundGrid`), a source not on the network (`gone`), video nodes
+/// (`cam1` and `cam2` into `strih`, `cam2`'s latency not measured), a
+/// vdisplay under the desk's PC with a leg to a screen the Map has no box
+/// for, and an intercom hub on a PC with no box, its legs to the desk, a
+/// camera, the vdisplay and a phone.
+pub fn rig() -> super::Graph {
+    use dcontroller_api::service::Service;
+    use dcontroller_api::{
+        BridgePoint, BridgeSummary, Devices, Links, VideoConn, VideoNode, VideoReport,
+    };
+    let mut desk = dev("desk", 4, &[Some("player"), Some("gone")]);
+    desk.address = "10.0.7.21:4440".into();
+    let d = Devices {
+        devices: vec![
+            desk,
+            dev("player", 2, &[]),
+            dev("bridge", 2, &[Some("player")]),
+        ],
+        ..Devices::default()
+    };
+    let links = Links {
+        now: 0,
+        links: vec![sum("player", "desk", 1000, 410, 0, 0)],
+        bridges: vec![BridgeSummary {
+            device: "bridge".into(),
+            last: BridgePoint {
+                card_asio_to_dante_us: Some(7300),
+                card_dante_to_asio_us: Some(7500),
+                driver: Some("SoundGrid".into()),
+                ..BridgePoint::default()
+            },
+            ..BridgeSummary::default()
+        }],
+    };
+    let mut g = super::build(&d, Some(&links), super::Span::H1);
+    let conn = |id: &str, source: &str, latency_ms: Option<f64>| VideoConn {
+        id: id.into(),
+        node: "strih".into(),
+        source: source.into(),
+        sink: "strih".into(),
+        kind: "jxs".into(),
+        direction: "in".into(),
+        latency_ms,
+        ..VideoConn::default()
+    };
+    let node = |name: &str, kind: &str| VideoNode {
+        name: name.into(),
+        kind: kind.into(),
+        ..VideoNode::default()
+    };
+    let v = VideoReport {
+        nodes: vec![
+            node("cam1", "cambox"),
+            node("cam2", "cambox"),
+            node("strih", "obs"),
+        ],
+        connections: vec![conn("v1", "cam1", Some(36.0)), conn("v2", "cam2", None)],
+        ..VideoReport::default()
+    };
+    super::with_video(&mut g, &v, super::Span::H1);
+    let service = |id: &str, app: &str, links: serde_json::Value| Service {
+        id: id.into(),
+        host: id.rsplit_once(':').map_or(id, |(h, _)| h).into(),
+        app: Some(app.into()),
+        version: Some("1.0".into()),
+        health: Some("ok".into()),
+        status: serde_json::json!({"app": app, "health": "ok", "links": links}),
+        age_s: Some(1),
+        ..Service::default()
+    };
+    let services = [
+        service(
+            "10.0.7.21:9000",
+            "vdisplay",
+            serde_json::json!([{"id": "hdmi", "to": "screen-1", "kind": "hdmi", "direction": "down", "health": "ok"}]),
+        ),
+        service(
+            "10.9.9.9:8790",
+            "intercom-hub",
+            serde_json::json!([
+                {"id": "desk", "to": "desk", "kind": "dante", "direction": "both", "health": "ok"},
+                {"id": "cam1", "to": "cam1", "kind": "vban", "direction": "both", "health": "warn"},
+                {"id": "screen", "to": "10.0.7.21:9000", "kind": "hdmi", "direction": "down", "health": "ok"},
+                {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "ok"}
+            ]),
+        ),
+    ];
+    crate::services::with_services(&mut g, &services, &d);
+    g
+}

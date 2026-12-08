@@ -10,7 +10,7 @@
 
 use std::borrow::Borrow;
 
-use super::{Edge, Graph, Placed, Rect, Sel, State, esc, node_of, service_node_of};
+use super::{Edge, Graph, Placed, Rect, Sel, State, esc};
 
 /// A label's height.
 pub const HEIGHT: f64 = 20.0;
@@ -90,15 +90,11 @@ pub fn place<S: Borrow<Spots>>(
 }
 
 /// Each line's rank: trouble, the lines of the boxes named `hover` (their
-/// `data-node`, as the page reads it) or of the chosen device or service,
-/// found as the drawing finds them (case aside), or the chosen line
-/// itself; the rest.
+/// `data-node`, as the page reads it) or of the chosen box of any kind,
+/// found as the drawing finds it (`chosen_box`, case aside), or the chosen
+/// line itself; the rest.
 pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> {
-    let chosen_box = match chosen {
-        Some(Sel::Device { name }) => node_of(g, name),
-        Some(Sel::Service { id }) => service_node_of(g, id),
-        _ => None,
-    };
+    let chosen_box = super::chosen_box(g, chosen);
     let focus = |i: usize| hover == Some(g.nodes[i].name.as_str()) || chosen_box == Some(i);
     g.edges
         .iter()
@@ -134,8 +130,11 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
 /// colours and dims it as its line) and its line's choice, `data-edge`
 /// (`hash`, escaped), which a click on it takes.
 pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str) -> String {
+    // What is wrong, after the latency when there is one (#213: a line
+    // whose latency is not known says only what is wrong).
+    let sep = if e.label.is_empty() { "" } else { " · " };
     let lost = e.lost.as_ref().map_or(String::new(), |t| {
-        format!(r#"<tspan class="lost"> · {}</tspan>"#, esc(t))
+        format!(r#"<tspan class="lost">{sep}{}</tspan>"#, esc(t))
     });
     format!(
         r#"<g class="lbl {look}" data-testid="map-label" data-edge="{hash}" data-state="{}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,

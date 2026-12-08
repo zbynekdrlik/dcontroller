@@ -71,9 +71,9 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
 /// One service's legs into the graph: a line from its box (`from`) to what
 /// each reaches, else to a small box of the leg's own under the service
 /// (one per name: two legs to one phone share it). Coloured by the leg's
-/// own health, an arrow per way; drawn like every other line, with no label
-/// and no style of its kind: the kind leads its hover (#206, owner
-/// 7.12.2026).
+/// own health, an arrow per way; drawn like every other line, labelled with
+/// its latency when the service names it (#213) and no style of its kind:
+/// the kind leads its hover (#206, owner 7.12.2026).
 fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
     for l in s.links() {
         let to = match leg_target(g, services, from, &l.to) {
@@ -89,7 +89,9 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
             from,
             to,
             state,
-            label: String::new(),
+            // Its latency when the service names it (#213: every line
+            // carries its latency when it is known); else no label.
+            label: l.latency_us.map_or_else(String::new, map::ms_short),
             lost: None,
             title: l.title(),
             weight: (0, 0),
@@ -276,21 +278,13 @@ mod tests {
             "{svg}"
         );
         assert!(svg.contains(">vdisplay 0.1.33</text>"));
-        // Both layers show it where its host stands; one alone shows on both.
-        for layer in [map::Layer::Audio, map::Layer::Video] {
-            assert!(map::has(
-                &map::only(&g, layer),
-                &Sel::Service {
-                    id: "10.9.9.9:1".into()
-                }
-            ));
+        // A service that is no intercom is the Video view's (#213), never
+        // the Audio one's, wherever its host stands.
+        for id in ["10.9.9.9:1", "10.0.7.21:9000"] {
+            let sel = Sel::Service { id: id.into() };
+            assert!(map::has(&map::only(&g, map::Layer::Video), &sel), "{id}");
+            assert!(!map::has(&map::only(&g, map::Layer::Audio), &sel), "{id}");
         }
-        assert!(map::has(
-            &map::only(&g, map::Layer::Audio),
-            &Sel::Service {
-                id: "10.0.7.21:9000".into()
-            }
-        ));
     }
 
     #[test]
@@ -316,7 +310,13 @@ mod tests {
             ),
             "{svg}"
         );
-        assert!(svg.contains(r#"<g class="node service ok sel calm" data-testid="map-node" data-node="10.9.9.8:1""#), "{svg}");
+        // Ok is no colour of its own (#213): only trouble colours a frame.
+        assert!(
+            svg.contains(
+                r#"<g class="node service sel calm" data-testid="map-node" data-node="10.9.9.8:1""#
+            ),
+            "{svg}"
+        );
     }
 
     /// The intercom's hub at the stage box's address, with its legs.
@@ -460,7 +460,7 @@ mod tests {
         assert!(ic.edges.iter().all(|e| e.leg.is_some()));
         let phone = ic.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
         assert_eq!(ic.nodes[phone].of, Some(1), "under its service, re-indexed");
-        // The Audio and Video views stay as they were: no legs there.
+        // The intercom's legs are the Intercom view's only.
         for layer in [map::Layer::Audio, map::Layer::Video] {
             let v = map::only(&g, layer);
             assert!(v.edges.iter().all(|e| e.leg.is_none()), "{layer:?}");
@@ -497,14 +497,15 @@ mod tests {
             svg.contains(r##"<g class="node leg" data-testid="map-node" data-node="phone-ana" data-edge="#map/leg/10.0.7.99%3A8790/ana""##),
             "{svg}"
         );
-        // A leg chosen is in the Intercom view, and only there.
+        // A leg chosen is in the Intercom view, and only there; it names no
+        // view of its own (#213: a service's legs go where it goes).
         let sel = Sel::Leg {
             service: "10.0.7.99:8790".into(),
             id: "ana".into(),
         };
         assert!(map::has(&ic, &sel));
         assert!(!map::has(&map::only(&g, map::Layer::Audio), &sel));
-        assert_eq!(map::Layer::of(&sel), Some(map::Layer::Intercom));
+        assert_eq!(map::Layer::of(&sel), None);
     }
 
     #[test]
