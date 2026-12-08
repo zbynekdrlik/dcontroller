@@ -15,3 +15,4 @@ Web Dante controller, so Dante control does not depend on a Windows PC with Dant
 - E2E → `.claude/rules/e2e.md` (auto-loads on `e2e/**`)
 - Web app → `.claude/rules/web.md` (auto-loads on `crates/web/**`)
 - Deploy → `.claude/rules/deploy.md` (auto-loads on `deploy/**`)
+- dstack pin → `.claude/rules/dstack-pin.md` (auto-loads on `crates/server/Cargo.toml`)
