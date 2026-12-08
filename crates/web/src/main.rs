@@ -25,6 +25,7 @@ mod flows;
 mod hist;
 mod lat;
 mod map;
+mod mapdetail;
 mod mappage;
 mod matrix;
 mod mdns;
@@ -171,30 +172,15 @@ fn App() -> impl IntoView {
                 }
                 let c = map::Sel::from_hash(&hash);
                 if mp.chosen.get_untracked() != c {
-                    // A chosen connection brings its chart into view (#142).
-                    // A chosen device does not: its click is there to show
-                    // its connections on the schema (owner, 21.11.2026).
-                    let picked = c
-                        .as_ref()
-                        .is_some_and(|c| !matches!(c, map::Sel::Device { .. }));
+                    // A choice never scrolls the page (#213, owner 8.12.2026:
+                    // a click on any kind of box or line keeps the page where
+                    // it is; the panel is under the map).
                     if let Some(l) = c.as_ref().and_then(map::Layer::of)
                         && mp.layer.get_untracked() != l
                     {
                         mp.layer.set(l);
                     }
                     mp.chosen.set(c);
-                    if picked {
-                        set_timeout(
-                            || {
-                                if let Ok(Some(e)) =
-                                    document().query_selector(r#"[data-testid="map-detail"]"#)
-                                {
-                                    e.scroll_into_view();
-                                }
-                            },
-                            Duration::from_millis(60),
-                        );
-                    }
                 }
             }
             if v == View::Clock {

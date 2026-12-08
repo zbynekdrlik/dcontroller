@@ -1,0 +1,234 @@
+//! The rows and chips the Map's panel and tables share (#122, #213): a
+//! connection's row with its figures in the window, a state's chip, a
+//! figure tile.
+
+use super::super::*;
+use crate::mappage::MapCtl;
+use dcontroller_api::Links;
+
+/// What kind of connection a chip speaks of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    Dante,
+    Bridge,
+    Video,
+    /// A rig service's leg (#198): its own health, as its service reports
+    /// it.
+    Leg,
+}
+
+pub(crate) fn kind_of(sel: &map::Sel) -> Kind {
+    match sel {
+        map::Sel::Bridge { .. } => Kind::Bridge,
+        map::Sel::Video { .. } => Kind::Video,
+        map::Sel::Leg { .. } => Kind::Leg,
+        _ => Kind::Dante,
+    }
+}
+
+/// A state's chip; a Dante or video connection's in the window shown, a
+/// bridge's in the last hour (its figures cover the hour).
+pub(crate) fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
+    let span = expect_context::<MapCtl>().span.get_untracked();
+    match (state, kind) {
+        (map::State::Ok, Kind::Leg) => ("chip ok", "ok".to_owned()),
+        (map::State::Warn, Kind::Leg) => ("chip warn", "warn".to_owned()),
+        (map::State::Bad, Kind::Leg) => ("chip bad", "bad".to_owned()),
+        (map::State::Bad, Kind::Dante) => (
+            "chip bad",
+            format!("late packets in the last {}", span.words()),
+        ),
+        (map::State::Bad, Kind::Video) => (
+            "chip bad",
+            format!("frames lost in the last {}", span.words()),
+        ),
+        (map::State::Bad, Kind::Bridge) => ("chip bad", "underruns in the last hour".to_owned()),
+        (map::State::Warn, Kind::Video) => (
+            "chip warn",
+            format!("frames duplicated or skipped in the last {}", span.words()),
+        ),
+        // A Dante line or a bridge has no amber (#206).
+        (map::State::Ok | map::State::Warn, Kind::Dante) => {
+            ("chip ok", "no late packets".to_owned())
+        }
+        (map::State::Ok, Kind::Video) => ("chip ok", "no frames lost".to_owned()),
+        (map::State::Ok | map::State::Warn, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
+        (map::State::Unknown, Kind::Leg) => ("chip none", "unknown".to_owned()),
+        (map::State::Unknown, _) => ("chip none", "not measured".to_owned()),
+    }
+}
+
+/// A rig service's leg (#198) as the service last reported it.
+pub(crate) fn leg_of(
+    m: MapCtl,
+    service: &str,
+    id: &str,
+) -> Option<(
+    dcontroller_api::service::Service,
+    dcontroller_api::service::Link,
+)> {
+    m.services.with(|s| {
+        let s = s
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|x| x.id.eq_ignore_ascii_case(service))?;
+        let l = s.links().into_iter().find(|l| l.id == id)?;
+        Some((s.clone(), l))
+    })
+}
+
+/// A video connection's words: what it carries and who reports it.
+pub(crate) fn video_of(m: MapCtl, id: &str) -> Option<dcontroller_api::VideoConn> {
+    m.video.with(|v| {
+        v.as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|v| v.connections.iter().find(|c| c.id == id).cloned())
+    })
+}
+
+/// A connection's row: `name` for a Dante connection, the bridge's own
+/// wording for its two ways.
+pub(crate) fn row_of(g: &map::Graph, e: &map::Edge, name: String, links: Option<&Links>) -> Row {
+    let sum = match &e.sel {
+        map::Sel::Link { from, to } => map::summary_of(links, from, to).cloned(),
+        _ => None,
+    };
+    let bridge = matches!(e.sel, map::Sel::Bridge { .. });
+    Row {
+        hash: e.sel.hash(),
+        name: match e.sel {
+            map::Sel::Bridge { to_dante: true, .. } => format!("{} → Dante", g.nodes[e.from].name),
+            map::Sel::Bridge { .. } => format!("Dante → {}", g.nodes[e.to].name),
+            _ => name,
+        },
+        label: e.label.clone(),
+        // A rig service's leg (#206): no figure of its own; its hover (its
+        // kind first) on the row, as on its line.
+        title: if e.leg.is_some() {
+            e.title.clone()
+        } else {
+            String::new()
+        },
+        lost: e.lost.clone(),
+        chip: chip(e.state, kind_of(&e.sel)),
+        sum,
+        bridge,
+    }
+}
+
+/// One connection of the chosen device, as its table shows it.
+pub(crate) struct Row {
+    pub(crate) hash: String,
+    name: String,
+    label: String,
+    /// The row's hover: a leg's kind, values and problems; else none.
+    title: String,
+    lost: Option<String>,
+    chip: (&'static str, String),
+    sum: Option<dcontroller_api::LinkSummary>,
+    /// A bridge's own way: no packet history, its underruns as the loss.
+    bridge: bool,
+}
+
+/// The head of a table of connections: the window's figures name the
+/// Map's one time choice (#200).
+pub(crate) fn links_head(span: map::Span) -> impl IntoView {
+    let w = span.label();
+    view! {
+        <thead><tr>
+            <th>"Connection"</th><th>"Last hour"</th><th>"Latency"</th><th>"Typical"</th>
+            <th data-testid="links-head-peak">{format!("Worst peak {w}")}</th>
+            <th data-testid="links-head-late-s">{format!("Late seconds {w}")}</th>
+            <th data-testid="links-head-late">{format!("Late packets {w}")}</th>
+            <th>"State"</th>
+        </tr></thead>
+    }
+}
+
+pub(crate) fn row(r: Row, span: map::Span) -> impl IntoView {
+    row_marked(r, false, span)
+}
+
+/// A connection's row; `on` marks the one that shows below. Its figures
+/// are those of `span`, the Map's time choice (#200).
+pub(crate) fn row_marked(r: Row, on: bool, span: map::Span) -> impl IntoView {
+    let go = {
+        let hash = r.hash.clone();
+        move |_| {
+            let _ = window().location().set_hash(&hash);
+        }
+    };
+    let dash = || "–".to_owned();
+    let late = |n: u64| {
+        let class = if n == 0 { "num" } else { "num bad strong" };
+        view! { <td class=class data-testid="late-packets">{map::num(n)}</td> }
+    };
+    // The seconds of the window with a late packet (#130: the Overview's
+    // column, now here; the window since #200).
+    let f = r.sum.as_ref().map(|s| span.figures(s));
+    let late_s = f.map_or_else(dash, |f| map::num(f.late_s));
+    let late_s_class = if f.is_some_and(|f| f.late_s > 0) {
+        "num bad strong"
+    } else {
+        "num"
+    };
+    let (typical, worst, late_n) = match (&r.sum, f) {
+        (Some(s), Some(f)) => (
+            hist::ms(s.typical_us),
+            hist::ms(f.peak_us),
+            late(f.late).into_any(),
+        ),
+        // A video or bridge line: what it lost in the window.
+        _ => (
+            dash(),
+            dash(),
+            view! { <td class=if r.lost.is_some() { "num bad strong" } else { "num" } data-testid="late-packets">{r.lost.clone().unwrap_or_else(|| if r.bridge { "0".to_owned() } else { dash() })}</td> }.into_any(),
+        ),
+    };
+    // A rig service's leg has no figure on its line (#206): a dash.
+    let label = if r.label.is_empty() { dash() } else { r.label };
+    view! {
+        <tr class=if on { "click sel" } else { "click" } data-testid="map-dev-row" data-use="1" data-edge=r.hash.clone()
+            title=(!r.title.is_empty()).then_some(r.title) on:click=go>
+            <td><a class="strong" href=r.hash.clone() data-testid="map-dev-row-open">{r.name}</a></td>
+            <td>{r.sum.as_ref().map(|s| pages::spark_of(&s.spark, "spark"))}</td>
+            <td class="num">{label}</td>
+            <td class="num">{typical}</td>
+            <td class="num">{worst}</td>
+            <td class=late_s_class data-testid="late-seconds">{late_s}</td>
+            {late_n}
+            <td><span class=r.chip.0>{r.chip.1}</span></td>
+        </tr>
+    }
+}
+
+/// One figure of the chosen connection.
+pub(crate) fn tile(
+    id: &'static str,
+    key: String,
+    value: String,
+    sub: String,
+    bad: bool,
+) -> impl IntoView {
+    view! {
+        <div class=if bad { "fig bad" } else { "fig" } data-testid=id>
+            <div class="k">{key}</div>
+            <div class="v">{value}</div>
+            <div class="s">{sub}</div>
+        </div>
+    }
+}
+
+/// A box's own state as its chip (#213): the same words its frame's
+/// colour speaks of.
+pub(crate) fn box_chip(state: map::State, word: String) -> (&'static str, String) {
+    let class = match state {
+        map::State::Ok => "chip ok",
+        map::State::Warn => "chip warn",
+        map::State::Bad => "chip bad",
+        map::State::Unknown => "chip none",
+    };
+    (class, word)
+}

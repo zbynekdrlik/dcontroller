@@ -1,0 +1,263 @@
+//! The figures of the panel under the Map (#213: every choice has them):
+//! a line's in the window chosen, a box's own (its state, its lines), a
+//! service's and a leg's as the service reports them.
+
+use super::super::*;
+use super::Detail;
+use super::rows::{leg_of, tile, video_of};
+
+/// The tiles for what is shown.
+pub(super) fn figures(d: Detail) -> AnyView {
+    let Some(sel) = d.shown.get() else {
+        return ().into_any();
+    };
+    match sel {
+        map::Sel::Device { name } => device(d, &name),
+        map::Sel::Asio { .. } => asio(d),
+        map::Sel::Service { id } => service(d, &id),
+        map::Sel::Leg { service, id } => leg(d, &service, &id),
+        map::Sel::Video { id } => video(d, &id),
+        map::Sel::Link { from, to } => link(d, &from, &to),
+        map::Sel::Bridge { to_dante, .. } => bridge(d, to_dante),
+    }
+}
+
+/// A device, absent device or video node: its own state, its lines.
+fn device(d: Detail, name: &str) -> AnyView {
+    d.all.with(|g| {
+        let Some(n) = map::node_of(g, name).or_else(|| map::video_node_of(g, name)) else {
+            return ().into_any();
+        };
+        let node = &g.nodes[n];
+        let [ins, outs, inside] = map::edges_of(g, n);
+        let bad = |l: &[&map::Edge]| l.iter().filter(|e| e.state == map::State::Bad).count();
+        let count = |l: &[&map::Edge]| match (l.len(), bad(l)) {
+            (0, _) => "none".to_owned(),
+            (k, 0) => format!("{k} · all clean"),
+            (k, b) => format!("{k} · {b} in trouble"),
+        };
+        let (st, word) = map::node_state(node);
+        let word_of = |b: &Option<(String, bool)>| b.as_ref().map_or_else(|| "–".to_owned(), |c| c.0.clone());
+        let own = match node.kind {
+            map::NodeKind::Missing => tile(
+                "map-fig-state",
+                "On the network".to_owned(),
+                "no".to_owned(),
+                node.lines[1].clone(),
+                false,
+            )
+            .into_any(),
+            map::NodeKind::Video => tile(
+                "map-fig-state",
+                "Capture".to_owned(),
+                word_of(&node.capture),
+                node.lines[0].clone(),
+                node.capture.as_ref().is_some_and(|c| !c.1),
+            )
+            .into_any(),
+            _ => tile(
+                "map-fig-state",
+                "Clock".to_owned(),
+                word_of(&node.badge),
+                node.dsync.as_ref().map_or_else(String::new, |c| c.0.clone()),
+                node.badge.as_ref().is_some_and(|c| !c.1),
+            )
+            .into_any(),
+        };
+        view! {
+            {own}
+            {tile("map-fig-in", "Receives".to_owned(), ins.len().to_string(), count(&ins), bad(&ins) > 0)}
+            {tile("map-fig-out", "Sends".to_owned(), outs.len().to_string(), count(&outs), bad(&outs) > 0)}
+            {(!inside.is_empty()).then(|| tile("map-fig-inside", "Inside".to_owned(), inside.len().to_string(), count(&inside), bad(&inside) > 0))}
+            {(st == map::State::Bad).then(|| tile("map-fig-trouble", "Its own trouble".to_owned(), "yes".to_owned(), word.clone(), true))}
+        }
+        .into_any()
+    })
+}
+
+/// An ASIO side: its bridge's two ways now and its underruns.
+fn asio(d: Detail) -> AnyView {
+    match d.h.bridge.get().as_ref() {
+        None => {
+            view! { <p class="status" data-testid="map-wait">"Reading the bridge's figures…"</p> }
+                .into_any()
+        }
+        Some(b) => {
+            let (a, z) = (hist::bridge_dir(b, true), hist::bridge_dir(b, false));
+            let under =
+                a.as_ref().map_or(0, |x| x.underruns) + z.as_ref().map_or(0, |x| x.underruns);
+            let held = |x: Option<&hist::BridgeDir>| {
+                x.map_or_else(|| "–".to_owned(), |x| hist::ms(x.now_us))
+            };
+            view! {
+                {tile("map-held-dante", "Held to Dante".to_owned(), held(a.as_ref()), "now".to_owned(), false)}
+                {tile("map-held-asio", "Held to ASIO".to_owned(), held(z.as_ref()), "now".to_owned(), false)}
+                {tile("map-underruns", "Underruns in this range".to_owned(), map::num(under), "both ways".to_owned(), under > 0)}
+            }
+            .into_any()
+        }
+    }
+}
+
+/// A rig service: its health, problems, legs and version.
+fn service(d: Detail, id: &str) -> AnyView {
+    d.m.services.with(|s| {
+        let Some(Ok(all)) = s else {
+            return ().into_any();
+        };
+        let Some(x) = all.iter().find(|x| x.id.eq_ignore_ascii_case(id)) else {
+            return ().into_any();
+        };
+        let (state, why) = x.state();
+        let legs = x.links();
+        let bad_legs = legs
+            .iter()
+            .filter(|l| matches!(l.state(), "warn" | "bad"))
+            .count();
+        view! {
+            {tile("map-fig-health", "Health".to_owned(), state.to_owned(), why, matches!(state, "bad" | "warn"))}
+            {tile("map-fig-problems", "Problems".to_owned(), x.problems.len().to_string(), String::new(), !x.problems.is_empty())}
+            {tile("map-fig-legs", "Legs".to_owned(), legs.len().to_string(), if bad_legs > 0 { format!("{bad_legs} in trouble") } else { String::new() }, bad_legs > 0)}
+            {tile("map-fig-version", "Version".to_owned(), x.version.clone().unwrap_or_else(|| "–".to_owned()), x.app.clone().unwrap_or_default(), false)}
+        }
+        .into_any()
+    })
+}
+
+/// A leg: its latency, health, way and problems, as its service says.
+fn leg(d: Detail, service: &str, id: &str) -> AnyView {
+    let Some((_, l)) = leg_of(d.m, service, id) else {
+        return ().into_any();
+    };
+    let st = l.state();
+    let way = if l.way().is_empty() {
+        "–".to_owned()
+    } else {
+        l.way().to_owned()
+    };
+    view! {
+        {tile("map-fig-latency", "Latency".to_owned(), l.latency_us.map_or_else(|| "–".to_owned(), map::ms_short), "as its service names it".to_owned(), false)}
+        {tile("map-fig-health", "Health".to_owned(), st.to_owned(), l.problems.first().cloned().unwrap_or_default(), matches!(st, "bad" | "warn"))}
+        {tile("map-fig-way", "Way".to_owned(), way, l.kind.clone(), false)}
+        {tile("map-fig-problems", "Problems".to_owned(), l.problems.len().to_string(), String::new(), !l.problems.is_empty())}
+    }
+    .into_any()
+}
+
+/// A video line: its latency and frames lost, duplicated, skipped.
+fn video(d: Detail, id: &str) -> AnyView {
+    let c = video_of(d.m, id);
+    let span = d.m.span.get();
+    let last = c.as_ref().map_or_else(String::new, |c| {
+        format!(
+            "{} in the last {}",
+            map::num(map::video_window(c, span).0),
+            span.words()
+        )
+    });
+    match d.m.video_hist.get() {
+        None => view! { <p class="status" data-testid="map-wait">"Reading the video figures…"</p> }
+            .into_any(),
+        Some(Err(e)) => {
+            view! { <p class="status error">{format!("Not readable: {e}")}</p> }.into_any()
+        }
+        Some(Ok(v)) => {
+            let sum =
+                |f: fn(&dcontroller_api::VideoPoint) -> u64| v.points.iter().map(f).sum::<u64>();
+            let (lost, dup, skip) = (sum(|p| p.lost), sum(|p| p.duplicated), sum(|p| p.skipped));
+            let most = v
+                .points
+                .iter()
+                .filter_map(|p| p.latency_ms)
+                .fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x))));
+            let fmt = |x: Option<f64>| x.map_or_else(|| "–".to_owned(), |x| format!("{x:.1} ms"));
+            view! {
+                {tile("map-video-latency", "Latency now".to_owned(), fmt(c.as_ref().and_then(|c| c.latency_ms)), format!("most in this range {}", fmt(most)), false)}
+                {tile("map-video-lost", "Frames lost".to_owned(), map::num(lost), format!("in this range · {last}"), lost > 0)}
+                {tile("map-video-dup", "Frames duplicated".to_owned(), map::num(dup), "in this range: a frame shown twice".to_owned(), dup > 0)}
+                {tile("map-video-skipped", "Frames skipped".to_owned(), map::num(skip), "in this range: dropped as late".to_owned(), skip > 0)}
+            }
+            .into_any()
+        }
+    }
+}
+
+/// A Dante line: its latency, typical lateness, worst peak, late packets.
+fn link(d: Detail, from: &str, to: &str) -> AnyView {
+    let sum =
+        d.m.links
+            .with(|l| map::summary_of(l.as_ref().and_then(|r| r.as_ref().ok()), from, to).cloned());
+    let span = d.m.span.get();
+    let last = sum.as_ref().map_or_else(
+        || "not measured".to_owned(),
+        |s| format!("{} in the last {}", map::num(span.late(s)), span.words()),
+    );
+    match d.h.data.get() {
+        None => {
+            view! { <p class="status" data-testid="map-wait">"Reading the history…"</p> }.into_any()
+        }
+        Some(Err(e)) => {
+            view! { <p class="status error">{format!("Not readable: {e}")}</p> }.into_any()
+        }
+        Some(Ok(hd)) => {
+            let one = hist::only_source(&hd, from);
+            let Some(s) = hist::by_source(&one).into_iter().next() else {
+                return view! {
+                    <p class="status" data-testid="map-nothing">{format!("Nothing recorded for {from} → {to} in this range.")}</p>
+                }
+                .into_any();
+            };
+            let lat = s
+                .latencies
+                .iter()
+                .map(|&l| hist::ms(l))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let over = s.peak_latency_us > 0 && s.peak_us > s.peak_latency_us;
+            let share = if s.peak_latency_us > 0 {
+                format!(
+                    "{} % of the latency",
+                    u64::from(s.peak_us) * 100 / u64::from(s.peak_latency_us)
+                )
+            } else {
+                String::new()
+            };
+            view! {
+                {tile("map-latency", format!("Latency (set on {to})"), if lat.is_empty() { "–".to_owned() } else { lat }, "a packet later than this is not played".to_owned(), false)}
+                {tile("map-typical", "Typical lateness".to_owned(), hist::typical_us(&s).map_or_else(|| "–".to_owned(), hist::ms), "most packets arrive this late".to_owned(), false)}
+                {tile("map-worst", "Worst peak".to_owned(), hist::ms(s.peak_us), if over { "over the latency".to_owned() } else { share }, over)}
+                {tile("map-late", "Late packets (not played)".to_owned(), map::num(s.late_total), format!("in this range · {last}"), s.late_total > 0)}
+            }
+            .into_any()
+        }
+    }
+}
+
+/// A bridge's way: held now, most in the range, underruns.
+fn bridge(d: Detail, to_dante: bool) -> AnyView {
+    match d
+        .h
+        .bridge
+        .get()
+        .as_ref()
+        .and_then(|b| hist::bridge_dir(b, to_dante))
+    {
+        None => {
+            view! { <p class="status" data-testid="map-wait">"Reading the bridge's figures…"</p> }
+                .into_any()
+        }
+        Some(x) => {
+            let cause = match x.cause.as_str() {
+                "none" | "" => String::new(),
+                "driver" => " · latest cause: driver callback late".to_owned(),
+                other => format!(" · latest cause: {other}"),
+            };
+            view! {
+                {tile("map-held", "Held in the bridge".to_owned(), hist::ms(x.now_us), if x.measured { "now, from one card to the other".to_owned() } else { "now, from its settings (the device gives no measured time)".to_owned() }, false)}
+                {tile("map-most", "Most in this range".to_owned(), hist::ms(x.most_us), String::new(), false)}
+                {tile("map-underruns", "Underruns in this range".to_owned(), map::num(x.underruns), format!("blocks played as silence{cause}"), x.underruns > 0)}
+            }
+            .into_any()
+        }
+    }
+}

@@ -71,9 +71,9 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
 /// One service's legs into the graph: a line from its box (`from`) to what
 /// each reaches, else to a small box of the leg's own under the service
 /// (one per name: two legs to one phone share it). Coloured by the leg's
-/// own health, an arrow per way; drawn like every other line, with no label
-/// and no style of its kind: the kind leads its hover (#206, owner
-/// 7.12.2026).
+/// own health, an arrow per way; drawn like every other line, labelled with
+/// its latency when the service names it (#213) and no style of its kind:
+/// the kind leads its hover (#206, owner 7.12.2026).
 fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
     for l in s.links() {
         let to = match leg_target(g, services, from, &l.to) {
@@ -89,7 +89,9 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
             from,
             to,
             state,
-            label: String::new(),
+            // Its latency when the service names it (#213: every line
+            // carries its latency when it is known); else no label.
+            label: l.latency_us.map_or_else(String::new, map::ms_short),
             lost: None,
             title: l.title(),
             weight: (0, 0),

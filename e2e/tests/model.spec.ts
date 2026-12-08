@@ -38,15 +38,40 @@ async function middleOf(l: Locator): Promise<{ x: number; y: number }> {
   throw new Error("the box is not on the map");
 }
 
-// The middle of a line, on the line itself (a curve's box has its centre
-// off the curve).
+// A point on a line itself (a curve's box has its centre off the curve)
+// where nothing else lies over it (labels lie over every line, #206): the
+// middle first, then along it.
 async function lineMiddle(line: Locator): Promise<{ x: number; y: number }> {
-  return line.locator("path.hit").evaluate((p) => {
-    const path = p as SVGPathElement;
-    const pt = path.getPointAtLength(path.getTotalLength() / 2);
-    const m = path.getScreenCTM()!;
-    return { x: pt.x * m.a + pt.y * m.c + m.e, y: pt.x * m.b + pt.y * m.d + m.f };
-  });
+  for (let i = 0; i < 50; i++) {
+    const at = await line
+      .locator("path.hit")
+      .evaluate((p) => {
+        const path = p as SVGPathElement;
+        const edge = path.closest("[data-edge]")!;
+        const len = path.getTotalLength();
+        const m = path.getScreenCTM()!;
+        for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) {
+          const pt = path.getPointAtLength(len * t);
+          const x = pt.x * m.a + pt.y * m.c + m.e;
+          const y = pt.x * m.b + pt.y * m.d + m.f;
+          if (document.elementFromPoint(x, y)?.closest("[data-edge]") === edge) return { x, y };
+        }
+        return null;
+      })
+      .catch(() => null);
+    if (at) return at;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("no free point on the line");
+}
+
+async function boxOf(l: Locator) {
+  for (let i = 0; i < 50; i++) {
+    const b = await l.boundingBox().catch(() => null);
+    if (b) return b;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("not on the page");
 }
 
 // The panel under the map has the same parts, in the same order, for
@@ -140,7 +165,7 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
       const third = await middleOf(box);
       await page.mouse.click(third.x, third.y);
       await expect(page, b.kind).toHaveURL(b.hash);
-      const svg = (await map.locator("svg.map").boundingBox())!;
+      const svg = await boxOf(map.locator("svg.map"));
       await page.mouse.click(svg.x + 3, svg.y + svg.height - 3);
       await expect(page, `${b.kind}: click beside`).toHaveURL(/#map$/);
     }
@@ -305,7 +330,8 @@ test("every kind of line is chosen and let go the same way, carries its latency 
   // line solid but one not measured.
   for (const v of ["audio", "video", "intercom"] as View[]) {
     await view(page, v);
-    await expect(map.locator('[data-testid="map-edge"]').first(), v).toBeVisible({ timeout: 30_000 });
+    // Attached, not "visible": a straight line's box has no height.
+    await expect(map.locator('[data-testid="map-edge"]').first(), v).toBeAttached({ timeout: 30_000 });
     const seen = await map.evaluate((root) => {
       const out: { edge: string; state: string; dash: string; label: string | null }[] = [];
       for (const e of root.querySelectorAll('[data-testid="map-edge"]')) {

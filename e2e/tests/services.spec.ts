@@ -1,11 +1,13 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
 import { INTERCOM, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
 
-// A rig service on the Map (#197): its box under its host's, coloured by
-// its own health; its panel shows the status and a settings form drawn
-// from its schema; a save is confirmed, read back and logged; a refused
-// save (400 a field, 412 stale) shows the service's own words. The service
-// is the suite's test double (`global-setup.ts` `startService`).
+// A rig service on the Map (#197): its box on the Video view (#213: a
+// service that is no intercom is the Video view's), under its host's box
+// where the view has it, coloured only for trouble by its own health; its
+// panel shows the status and a settings form drawn from its schema; a save
+// is confirmed, read back and logged; a refused save (400 a field, 412
+// stale) shows the service's own words. The service is the suite's test
+// double (`global-setup.ts` `startService`).
 const ID = SERVICE.at;
 
 // A real click on a Map line, on the line itself (its middle): a leg has no
@@ -39,22 +41,35 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
 
     await page.goto("/#map");
     const node = page.locator(`svg.map g.node.service[data-service="${ID}"]`);
+    // Not on the Audio view (#213): a service that is no intercom is on
+    // the Video one.
+    await expect(page.locator(`svg.map g.node[data-node="${SERVICE.device}"]`)).toBeVisible({ timeout: 30_000 });
+    await expect(node).toHaveCount(0);
+    await page.getByTestId("map-layer-video").click();
     // Coloured by its own health, named by the app it says it is.
     await expect(node).toHaveClass(/\bwarn\b/, { timeout: 30_000 });
     await expect(node).toContainText("e2e-display 1.2.3");
     await expect(node).toContainText("NDI source not found: CAM 1");
-    // Under the box of its host (the test device on the same address).
+    // Its host (the test device on the same address) has no line on the
+    // Video view: it stands alone there; on the Intercom view, where the
+    // test device ends a leg, it stands under it.
     const host = page.locator(`svg.map g.node[data-node="${SERVICE.device}"]`);
+    await expect(host).toHaveCount(0);
+    await expect(node).toHaveAttribute("data-drag", ID);
+    await page.getByTestId("map-layer-intercom").click();
     const at = async () => {
       const [a, b] = [await host.locator("rect").boundingBox(), await node.locator("rect").boundingBox()];
       return a && b ? Math.abs(a.x - b.x) < 1 && b.y > a.y : null;
     };
     await expect.poll(at, { timeout: 10_000 }).toBe(true);
+    await expect(node).toHaveAttribute("data-drag", SERVICE.device);
+    await page.getByTestId("map-layer-video").click();
 
     await node.click();
     await expect(page).toHaveURL(/#map\/service\//);
     await expect(node).toHaveClass(/\bsel\b/);
-    const panel = page.getByTestId("svc-panel");
+    // The panel under the map (#213: one layout): status, then settings.
+    const panel = page.getByTestId("map-detail");
     await expect(panel.getByTestId("svc-health")).toHaveText("warn");
     await expect(panel.getByTestId("svc-app")).toHaveText("e2e-display 1.2.3");
     await expect(panel.getByTestId("svc-problems")).toContainText("NDI source not found: CAM 1");
@@ -104,8 +119,8 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     await expect(field("volume_db")).toHaveValue("-3");
     const now = await (await svc("/api/config")).json();
     expect([now.ndi.source, now.volume_db]).toEqual(["CAM 2", -3]);
-    // Its source found, the service says ok: the box turns green.
-    await expect(node).toHaveClass(/\bok\b/, { timeout: 30_000 });
+    // Its source found, the service says ok: no trouble colour (#213).
+    await expect(node).not.toHaveClass(/\b(warn|bad)\b/, { timeout: 30_000 });
     await expect(panel.getByTestId("svc-health")).toHaveText("ok");
 
     // Another client saved meanwhile: the stale save is refused (412).
@@ -125,7 +140,8 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
 
     // Every save is logged: who, the fields before, asked and after.
     await nav(page, "changes");
-    const rows = page.locator('[data-testid="change-row"][data-kind="service"]');
+    // This service's rows (#213: model.spec saves the intercom's too).
+    const rows = page.locator('[data-testid="change-row"][data-kind="service"]').filter({ hasText: `@ ${ID}` });
     const saved = rows.filter({ hasText: "saved and read back" });
     await expect(saved).toHaveCount(1);
     await expect(saved).toContainText(`e2e-display settings @ ${ID}`);
@@ -165,13 +181,15 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await page.goto("/#map");
     const map = page.getByTestId("map");
     const box = map.locator(`g.node.service[data-service="${INTERCOM.at}"]`);
-    await expect(box).toContainText("intercom 0.4.0", { timeout: 30_000 });
-    // The Audio view is as it was: the hub's box, none of its legs.
+    // The Audio view has none of it (#213): no hub, no leg.
     await expect(page.getByTestId("map-layer-audio")).toHaveAttribute("aria-pressed", "true");
+    await expect(map.locator(`g.node[data-node="${SERVICE.device}"]`)).toBeVisible({ timeout: 30_000 });
+    await expect(box).toHaveCount(0);
     await expect(map.locator("g.edge.leg")).toHaveCount(0);
     await expect(map.locator("g.node.leg")).toHaveCount(0);
 
     await page.getByTestId("map-layer-intercom").click();
+    await expect(box).toContainText("intercom 0.4.0", { timeout: 30_000 });
     await expect(page.getByTestId("map-layer-intercom")).toHaveAttribute("aria-pressed", "true");
     // Only the intercom: its legs, the boxes they reach; no Dante line.
     await expect(map.locator("g.edge.leg")).toHaveCount(4, { timeout: 30_000 });
@@ -190,16 +208,19 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveCount(1);
     await expect(map.locator(`g.node.service[data-service="${SERVICE.at}"]`)).toHaveCount(1);
     // One style for every kind (#206): no class of its kind, one dash
-    // pattern for all four (dante, hdmi, vban, webrtc), no label on a leg.
+    // pattern for all four (dante, hdmi, vban, webrtc); a leg carries its
+    // latency when the hub names it (#213), none when it does not.
     const legLines = map.locator("g.edge.leg");
     expect((await legLines.evaluateAll((es) => es.map((e) => e.getAttribute("data-kind")))).sort()).toEqual(["dante", "hdmi", "vban", "webrtc"]);
     expect(await legLines.evaluateAll((es) => es.filter((e) => /\bleg-/.test(e.getAttribute("class") ?? "")).length)).toBe(0);
     const dashes = () => map.locator("g.edge.leg path.line").evaluateAll((es) => [...new Set(es.map((e) => getComputedStyle(e).strokeDasharray))]);
     expect(await dashes()).toEqual(["none"]);
-    await expect(map.locator("g.lbl")).toHaveCount(0);
+    await expect(map.locator("g.lbl")).toHaveCount(2);
+    await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/cam"] text`)).toHaveText("12 ms");
+    await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"] text`)).toHaveText("40.5 ms");
     await expect(page.getByTestId("map-legend-intercom")).toHaveAttribute(
       "title",
-      "Point at a line: its kind, values and problems. Click a line: its service's panel.",
+      "Point at a line: its kind, values and problems. Click a line or a box: its panel.",
     );
     // An arrow per way, coloured by the leg's own health.
     await expect(edge("phone")).toHaveAttribute("data-direction", "up");
@@ -224,7 +245,9 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await page.getByTestId("map-view-links").click();
     const legRow = page.getByTestId("map-links").locator(`[data-testid="map-dev-row"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`);
     await expect(legRow).toHaveAttribute("title", "webrtc\nopus 32 kbit/s · 40 ms");
-    await expect(legRow.locator("td").nth(2)).toHaveText("–");
+    await expect(legRow.locator("td").nth(2)).toHaveText("40.5 ms");
+    const deskRow = page.getByTestId("map-links").locator(`[data-testid="map-dev-row"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/desk"]`);
+    await expect(deskRow.locator("td").nth(2)).toHaveText("–");
     await page.getByTestId("map-view-schema").click();
     await expect(edge("phone")).toBeVisible();
 
@@ -237,46 +260,47 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     expect(await colour("phone")).not.toBe(ok);
     expect(await colour("desk")).toBe(ok);
     await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms\nno packets for 4 s");
-    // A leg in trouble: its colour says it, still no label and one style.
-    await expect(map.locator("g.lbl")).toHaveCount(0);
+    // A leg in trouble: its colour says it; its label stays its latency
+    // (it names no loss), one style.
+    await expect(map.locator("g.lbl")).toHaveCount(2);
     expect(await dashes()).toEqual(["none"]);
-    // The hub's own box is its own word: still ok.
-    await expect(box).toHaveClass(/\bok\b/);
+    // The hub's own box is its own word: no trouble colour.
+    await expect(box).not.toHaveClass(/\b(warn|bad)\b/);
 
-    // Choosing the leg opens the hub's panel with that leg marked.
+    // Choosing the leg opens the leg's own panel (#213): its row, its
+    // figures, the way to its service; never its service's settings.
     await clickLine(page, edge("phone"));
     await expect(page).toHaveURL(/#map\/leg\//);
-    const panel = page.getByTestId("svc-panel");
-    await expect(panel).toHaveAttribute("data-service", INTERCOM.at);
-    await expect(panel.getByTestId("svc-app")).toHaveText("intercom 0.4.0");
-    const row = panel.locator('[data-testid="svc-leg"][data-leg="phone"]');
+    const detail = page.getByTestId("map-detail");
+    const row = detail.locator('[data-testid="svc-leg"][data-leg="phone"]');
     await expect(row).toHaveClass(/\bsel\b/);
     await expect(row).toHaveAttribute("data-state", "bad");
     await expect(row).toContainText("no packets for 4 s");
+    await expect(detail.getByTestId("svc-leg")).toHaveCount(1);
+    await expect(detail.getByTestId("svc-form")).toHaveCount(0);
+    await expect(detail.getByTestId("map-state")).toHaveText("bad");
+    await expect(edge("phone")).toHaveClass(/\bsel\b/);
+    // Its service's panel: every leg, the hub's own fields and settings.
+    await detail.getByTestId("map-act-service").click();
+    await expect(page).toHaveURL(new RegExp(`#map/service/${encodeURIComponent(INTERCOM.at)}$`));
+    const panel = page.getByTestId("svc-panel");
+    await expect(panel).toHaveAttribute("data-service", INTERCOM.at);
+    await expect(panel.getByTestId("svc-app")).toHaveText("intercom 0.4.0");
     await expect(panel.getByTestId("svc-leg")).toHaveCount(4);
-    await expect(panel.locator('[data-testid="svc-leg"].sel')).toHaveCount(1);
     // `links` is the contract's: not again among the hub's own fields.
     await expect(panel.getByTestId("svc-status")).toContainText("clients");
     await expect(panel.getByTestId("svc-status")).not.toContainText("links");
-    await expect(edge("phone")).toHaveClass(/\bsel\b/);
-    // A row chooses another leg; the leg's own box chooses its leg.
+    await expect(detail.getByTestId("svc-form")).toBeVisible({ timeout: 15_000 });
+    // A row chooses its leg; the leg's own box chooses its leg.
     await panel.locator('[data-testid="svc-leg"][data-leg="desk"] a').click();
-    await expect(panel.locator('[data-testid="svc-leg"][data-leg="desk"]')).toHaveClass(/\bsel\b/);
+    await expect(detail.locator('[data-testid="svc-leg"][data-leg="desk"]')).toHaveClass(/\bsel\b/);
     await expect(edge("desk")).toHaveClass(/\bsel\b/);
     await map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`).click();
-    await expect(panel.locator('[data-testid="svc-leg"][data-leg="phone"]')).toHaveClass(/\bsel\b/);
+    await expect(detail.locator('[data-testid="svc-leg"][data-leg="phone"]')).toHaveClass(/\bsel\b/);
 
-    // A leg's own box is no device: dragging it gives it no place.
-    const phoneBox = await map.locator(`g.node.leg[data-node="${INTERCOM.phone}"] rect`).boundingBox();
-    expect(phoneBox).not.toBeNull();
-    const [px, py] = [phoneBox!.x + phoneBox!.width / 2, phoneBox!.y + phoneBox!.height / 2];
-    await page.mouse.move(px, py);
-    await page.mouse.down();
-    await page.mouse.move(px + 120, py + 40, { steps: 8 });
-    await page.mouse.move(px + 260, py + 60, { steps: 8 });
-    await page.mouse.up();
-    const places = (await (await page.request.get("/api/places")).json()).places as { device: string }[];
-    expect(places.map((p) => p.device)).not.toContain(INTERCOM.phone);
+    // A leg's own box moves the box it stands under (#213): here its hub's
+    // host, the test device.
+    await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveAttribute("data-drag", SERVICE.device);
 
     // Back to Audio: the legs go, the chosen leg is let go.
     await page.getByTestId("map-layer-audio").click();
@@ -316,11 +340,12 @@ test("vdisplay's card, connector and mode are picked within each other and saved
     await expect.poll(state, { timeout: 30_000, intervals: [1_000] }).toBe("ok");
 
     await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
     const node = page.locator(`svg.map g.node.service[data-service="${VDISPLAY.at}"]`);
     await expect(node).toContainText("vdisplay 0.1.33", { timeout: 30_000 });
     await node.click();
-    const panel = page.getByTestId("svc-panel");
-    await expect(panel).toHaveAttribute("data-service", VDISPLAY.at);
+    await expect(page.getByTestId("svc-panel")).toHaveAttribute("data-service", VDISPLAY.at);
+    const panel = page.getByTestId("map-detail");
     const field = (path: string) => panel.locator(`[data-testid="svc-input"][data-path="${path}"]`);
     const opts = (path: string) => field(path).locator("option");
 

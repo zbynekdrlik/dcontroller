@@ -1,0 +1,193 @@
+//! What each view of the Map shows, and the rules every kind of box goes
+//! through (#213, owner 8.12.2026: one interaction model): which box a
+//! drag moves, a box's own state (its frame's colour), the box a choice
+//! names. Pure, so it is tested on the host (`onemodel.rs`).
+
+use super::{Edge, Graph, NodeKind, Sel, State, node_of, root, service_node_of, video_node_of};
+
+/// Which network the Map shows (#124): the Dante audio network, the video
+/// one, or the intercom (#198). All on one schema are too many lines to
+/// read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Layer {
+    #[default]
+    Audio,
+    Video,
+    /// The services whose app is one of [`INTERCOM`], their legs and what
+    /// the legs reach.
+    Intercom,
+}
+
+impl Layer {
+    /// The view a choice belongs to, when its kind says it: a Dante line,
+    /// a bridge's way and an ASIO side are Audio's, a video line Video's.
+    /// A box (device, video node, service) and a service's leg name none:
+    /// the page shows the first view that has it (#213: a service and its
+    /// legs go where the service goes).
+    pub fn of(sel: &Sel) -> Option<Layer> {
+        match sel {
+            Sel::Link { .. } | Sel::Bridge { .. } | Sel::Asio { .. } => Some(Layer::Audio),
+            Sel::Video { .. } => Some(Layer::Video),
+            Sel::Device { .. } | Sel::Service { .. } | Sel::Leg { .. } => None,
+        }
+    }
+
+    pub const ALL: [Layer; 3] = [Layer::Audio, Layer::Video, Layer::Intercom];
+}
+
+/// The apps whose services the Intercom view shows (#198): a hub of
+/// intercom v1.9.50 and later names itself `intercom-hub`.
+pub const INTERCOM: [&str; 2] = ["intercom", "intercom-hub"];
+
+/// A rig service the Intercom view shows (#198), by the app it names.
+pub fn is_intercom(app: Option<&str>) -> bool {
+    app.is_some_and(|a| INTERCOM.contains(&a))
+}
+
+/// `g` as one view shows it (#213): a box stands in its subsystem's view,
+/// and in any view as the end of a line drawn there. Audio holds the Dante
+/// devices, the absent ones and the ASIO sides, with the Dante lines and
+/// the bridges' ways; Video the video nodes and every rig service that is
+/// no intercom, with the video lines and those services' legs; Intercom
+/// the [`INTERCOM`] services and their legs. A box attached to one the
+/// view does not show stands alone there.
+pub fn only(g: &Graph, layer: Layer) -> Graph {
+    let intercom =
+        |i: usize| g.nodes[i].kind == NodeKind::Service && is_intercom(g.nodes[i].app.as_deref());
+    // A service's view: the Intercom one for an intercom, else Video.
+    let service_layer = |i: usize| {
+        if intercom(i) {
+            Layer::Intercom
+        } else {
+            Layer::Video
+        }
+    };
+    let keep_edge = |e: &Edge| match &e.sel {
+        Sel::Link { .. } | Sel::Bridge { .. } => layer == Layer::Audio,
+        Sel::Video { .. } => layer == Layer::Video,
+        Sel::Leg { .. } => layer == service_layer(e.from),
+        Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } => false,
+    };
+    let own = |i: usize| match g.nodes[i].kind {
+        NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
+        NodeKind::Video => layer == Layer::Video,
+        NodeKind::Service => layer == service_layer(i),
+        // A leg's own box stands with its leg only.
+        NodeKind::Leg => false,
+    };
+    let keep: Vec<bool> = (0..g.nodes.len())
+        .map(|i| {
+            own(i)
+                || g.edges
+                    .iter()
+                    .any(|e| keep_edge(e) && (e.from == i || e.to == i))
+        })
+        .collect();
+    let mut at = vec![usize::MAX; g.nodes.len()];
+    let mut nodes = Vec::new();
+    for (i, n) in g.nodes.iter().enumerate() {
+        if keep[i] {
+            at[i] = nodes.len();
+            nodes.push(n.clone());
+        }
+    }
+    for n in &mut nodes {
+        n.of = n.of.map(|b| at[b]).filter(|&b| b != usize::MAX);
+    }
+    let edges = g
+        .edges
+        .iter()
+        .filter(|e| keep_edge(e) && at[e.from] != usize::MAX && at[e.to] != usize::MAX)
+        .map(|e| Edge {
+            from: at[e.from],
+            to: at[e.to],
+            ..e.clone()
+        })
+        .collect();
+    Graph {
+        nodes,
+        edges,
+        places: g.places.clone(),
+    }
+}
+
+/// The name a drag of box `i` moves (#213): the box it hangs from at the
+/// top (an ASIO side or a service under its PC moves the PC, a leg's own
+/// box its service's), else its own. A place belongs to that name, the
+/// same in every view.
+pub fn drag_owner(g: &Graph, i: usize) -> &str {
+    &g.nodes[root(g, i)].name
+}
+
+/// A box's own state (#213): the colour of its frame and its panel's chip
+/// with its word. A rig service's health as it says it; a device's or a
+/// video node's own trouble (a clock that is not good, its dsync clock,
+/// its capture, two devices with its name); an absent device is not on
+/// the network (dimmed, no colour). Its lines carry their own states.
+pub fn node_state(n: &super::Node) -> (State, String) {
+    if let Some(h) = n.health {
+        return (h, n.lines[1].clone());
+    }
+    match n.kind {
+        NodeKind::Missing => (State::Unknown, n.lines[0].clone()),
+        NodeKind::Leg => (State::Unknown, "reached by a leg".to_owned()),
+        _ => {
+            let mut trouble: Vec<String> = Vec::new();
+            if let Some(count) = n.same_name {
+                trouble.push(format!("same name: {count} devices"));
+            }
+            for (text, good) in [&n.badge, &n.dsync, &n.capture].into_iter().flatten() {
+                if !good {
+                    trouble.push(text.clone());
+                }
+            }
+            if trouble.is_empty() {
+                (State::Ok, "ok".to_owned())
+            } else {
+                (State::Bad, trouble.join(" · "))
+            }
+        }
+    }
+}
+
+/// An ASIO side's box, by its bridge device's name.
+pub fn asio_node_of(g: &Graph, device: &str) -> Option<usize> {
+    g.nodes.iter().position(|n| {
+        n.kind == NodeKind::Asio
+            && n.of
+                .is_some_and(|b| g.nodes[b].name.eq_ignore_ascii_case(device))
+    })
+}
+
+/// The box a choice names, of every kind (#213): a device (absent or
+/// not) or a video node by its name, an ASIO side by its bridge, a rig
+/// service by its id. `None` for a line.
+pub fn chosen_box(g: &Graph, chosen: Option<&Sel>) -> Option<usize> {
+    match chosen? {
+        Sel::Device { name } => node_of(g, name).or_else(|| video_node_of(g, name)),
+        Sel::Asio { device } => asio_node_of(g, device),
+        Sel::Service { id } => service_node_of(g, id),
+        Sel::Link { .. } | Sel::Bridge { .. } | Sel::Video { .. } | Sel::Leg { .. } => None,
+    }
+}
+
+/// What a click on box `i` chooses (#213, the same rule for every kind):
+/// a device (absent or not) or a video node by its name, an ASIO side by
+/// its bridge, a rig service by its id, a leg's own box its leg.
+pub fn node_sel(g: &Graph, i: usize) -> Option<Sel> {
+    let n = &g.nodes[i];
+    match n.kind {
+        NodeKind::Device | NodeKind::Missing | NodeKind::Video => Some(Sel::Device {
+            name: n.name.clone(),
+        }),
+        NodeKind::Asio => n.of.map(|b| Sel::Asio {
+            device: g.nodes[b].name.clone(),
+        }),
+        NodeKind::Service => Some(Sel::Service { id: n.name.clone() }),
+        NodeKind::Leg => g
+            .edges
+            .iter()
+            .find(|e| e.to == i && e.leg.is_some())
+            .map(|e| e.sel.clone()),
+    }
+}

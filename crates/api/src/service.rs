@@ -38,6 +38,18 @@ pub struct Link {
     pub health: Option<String>,
     pub problems: Vec<String>,
     pub detail: String,
+    /// Its latency, µs, from the status's optional `latency_ms` (a number,
+    /// airuleset#1453, intercom#73): the Map labels the leg with it (#213).
+    /// `None` when the service names none, or names no number of ms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_us: Option<u32>,
+}
+
+/// A leg's `latency_ms` as µs: a finite number from 0 up to an hour;
+/// anything else (missing, text, negative, absurd) is none.
+fn latency_us(v: &Value) -> Option<u32> {
+    let ms = v.get("latency_ms")?.as_f64()?;
+    (ms.is_finite() && (0.0..=3_600_000.0).contains(&ms)).then(|| (ms * 1000.0).round() as u32)
 }
 
 impl Link {
@@ -172,6 +184,7 @@ impl Service {
                     })
                     .unwrap_or_default(),
                 detail: word(v, "detail").unwrap_or_default(),
+                latency_us: latency_us(v),
             });
         }
         out
@@ -462,6 +475,30 @@ mod tests {
             ..Service::default()
         };
         assert!(odd.links().is_empty());
+    }
+
+    #[test]
+    fn a_legs_latency_is_read_when_it_names_a_number_of_ms() {
+        // airuleset#1453 / intercom#73: an optional `latency_ms` per leg;
+        // the Map labels the leg with it (#213). Tolerant: anything that is
+        // no sane number of ms is no latency.
+        let s = Service {
+            status: json!({"links": [
+                {"id": "a", "to": "cam1", "latency_ms": 16},
+                {"id": "b", "to": "cam2", "latency_ms": 37.25},
+                {"id": "c", "to": "cam3", "latency_ms": "16 ms"},
+                {"id": "d", "to": "cam4", "latency_ms": -1},
+                {"id": "e", "to": "cam5", "latency_ms": null},
+                {"id": "f", "to": "cam6"},
+                {"id": "g", "to": "cam7", "latency_ms": 0}
+            ]}),
+            ..Service::default()
+        };
+        let got: Vec<Option<u32>> = s.links().iter().map(|l| l.latency_us).collect();
+        assert_eq!(
+            got,
+            [Some(16_000), Some(37_250), None, None, None, None, Some(0)]
+        );
     }
 
     #[test]

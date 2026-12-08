@@ -81,25 +81,41 @@ h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.1rem; margin-bottom: 1.2rem; min-width: 0; }
 .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; margin-bottom: 0.8rem; }
 .panel-head h2 { font-size: 1.05rem; }
-/* The Map's status strip (#122): one thin row beside the burger and the
-   title; a dot, the name and the figure; the small text when pointed at. */
-.tiles { position: absolute; top: 0.8rem; left: 9.2rem; right: 15rem; height: 34px; display: flex; align-items: center; gap: 2px;
-  padding: 0 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-s); }
-.tile { display: flex; align-items: center; gap: 0.45rem; padding: 3px 9px; min-width: 0; flex: 0 1 auto; text-decoration: none;
+/* The Map's status strip (#122): beside the burger and the title; a dot,
+   the name and the figure; the small text when pointed at. A tile never
+   cuts its text (#213): the strip wraps to a second row instead, and
+   pushes the page down (it is in the head row's grid, not laid over it). */
+.tiles { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-height: 34px; min-width: 0;
+  padding: 0 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-s); margin-bottom: 0.7rem; }
+.tile { display: flex; align-items: center; gap: 0.45rem; padding: 3px 9px; flex: 0 1 auto; max-width: 100%; text-decoration: none;
   border-radius: 6px; white-space: nowrap; position: relative; font-size: 0.86rem; }
 .tile::before { content: ""; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ok); }
 .tile.warn::before { background: var(--warn); }
 .tile.bad::before { background: var(--bad); }
 .tile:hover, .tile:focus-visible { background: var(--surface-3); }
 .tile-title { color: var(--muted); }
-.tile-value, .tile-value.long { font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.tile-value, .tile-value.long { font-weight: 650; min-width: 0; white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .tile.bad .tile-value { color: var(--bad); }
 .tile.warn .tile-value { color: var(--warn); }
 .tile-sub { display: none; position: absolute; left: 0; top: 32px; z-index: 8; width: 300px; white-space: normal; padding: 8px 10px;
   background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--radius-s); color: var(--text); font-size: 0.82rem;
   box-shadow: 0 8px 24px rgb(0 0 0 / 50%); }
 .tile:hover .tile-sub, .tile:focus-visible .tile-sub { display: block; }
-@media (max-width: 1100px) { .tiles { position: static; height: auto; flex-wrap: wrap; margin-bottom: 0.7rem; } }
+/* On a wide screen the strip stands in the head row, between the title
+   and the version: the page head's items and the strip share one grid
+   row, which grows when the strip wraps. */
+@media (min-width: 1100px) {
+  .main:has(> .tiles) { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; column-gap: 0.8rem; align-content: start; }
+  .main:has(> .tiles) > * { grid-column: 1 / -1; min-width: 0; }
+  .main:has(> .tiles) > .page-head { display: contents; }
+  .main:has(> .tiles) > .page-head > * { grid-row: 1; align-self: start; }
+  .main:has(> .tiles) > .page-head > :is(h1, .version) { min-height: 34px; display: flex; align-items: center; }
+  .main:has(> .tiles) > .page-head > .burger { grid-column: 1; }
+  .main:has(> .tiles) > .page-head > h1 { grid-column: 2; }
+  .main:has(> .tiles) > .page-head > .grow { display: none; }
+  .main:has(> .tiles) > .page-head > .version { grid-column: 4; }
+  .main:has(> .tiles) > .tiles { grid-column: 3; grid-row: 1; }
+}
 
 /* Chips, segmented buttons, live dot. */
 .chip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.12rem 0.55rem; border-radius: 999px;
@@ -318,36 +334,22 @@ details.bridge-details > summary { cursor: pointer; color: var(--muted); margin:
 /* The schema takes the width; a tall one stops at the screen's height. */
 svg.map { width: 100%; min-width: 860px; max-height: calc(100vh - 150px); display: block; }
 svg.map .col-title { fill: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+/* One frame for every kind of box (#213, owner 8.12.2026): a box is
+   chosen by a click and dragged to a place like any other; colour only
+   for its own trouble; an absent device dimmed. */
 svg.map .node rect { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.2; }
 svg.map .node { cursor: pointer; }
 svg.map .node:hover rect { stroke: var(--accent); stroke-width: 2; }
-svg.map .node.asio, svg.map .node.missing { cursor: default; }
-svg.map .node.asio rect, svg.map .node.missing rect { fill: none; stroke-dasharray: 5 4; }
-/* No fill, yet the whole box takes the mouse: a switched-off device is
-   dragged to its place like any other (#122). */
-svg.map .node.missing rect { pointer-events: all; }
-svg.map .node.missing { cursor: grab; }
-svg.map .node.asio:hover rect, svg.map .node.missing:hover rect { stroke: var(--border); stroke-width: 1.2; }
+svg.map .node.warn rect { stroke: var(--warn); stroke-width: 2; }
+svg.map .node.bad rect { stroke: var(--bad); stroke-width: 2; }
+svg.map .node.missing > * { opacity: 0.55; }
 svg.map .node text { pointer-events: none; fill: var(--text); font-size: 13.5px; font-weight: 650; }
 svg.map .node text.sub { fill: var(--muted); font-size: 11px; font-weight: 400; }
 svg.map .node text.sub.bad { fill: var(--bad); font-weight: 700; }
 svg.map .node text.badge { fill: var(--muted); font-size: 10px; font-weight: 700; }
 svg.map .node text.badge.bad { fill: var(--bad); }
-/* The video network (#124): its lines dashed, its boxes' edge dashed. */
-svg.map .edge.video .line { stroke-dasharray: 9 5; }
-svg.map .node.video rect { stroke-dasharray: 5 4; }
-/* A rig service (#197): its box edged and tinted by its own health. */
-svg.map .node.service rect { stroke-width: 2.4; }
-svg.map .node.service.ok rect { stroke: var(--ok); fill: var(--ok-soft); }
-svg.map .node.service.warn rect { stroke: var(--warn); fill: var(--warn-soft); }
-svg.map .node.service.bad rect { stroke: var(--bad); fill: var(--bad-soft); }
-svg.map .node.service.unknown rect { stroke: var(--muted); stroke-dasharray: 2 5; }
-/* A rig service's legs (#198): drawn like every line, one style for every
-   kind (#206, owner 7.12.2026), coloured by the leg's own health; a leg's
-   own box small and plain. */
-svg.map .node.leg rect { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+/* A leg's own box (#198) holds one line, its name: the same frame. */
 svg.map .node.leg text.name { font-size: 12px; font-weight: 600; }
-svg.map .node.leg { cursor: pointer; }
 table.svc-legs tr.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* A line and its label (its own layer over every line, #206) share the
    line's look: its state colour, chosen, pointed at, stepped back. `.hov`
@@ -358,6 +360,7 @@ svg.map :is(.edge, .lbl).warn { color: var(--warn); }
 svg.map :is(.edge, .lbl).bad { color: var(--bad); }
 svg.map :is(.edge, .lbl).unknown { color: var(--muted); }
 svg.map .edge path.line { fill: none; stroke: currentColor; stroke-width: 2.2; }
+/* The only dotted line: one not measured (#213); every other line solid. */
 svg.map .edge.unknown path.line { stroke-dasharray: 2 5; }
 svg.map .edge path.hit { fill: none; stroke: transparent; stroke-width: 18; }
 svg.map marker.arrow.ok path { fill: var(--ok); }
@@ -441,10 +444,15 @@ svg.map.problems :is(.edge, .lbl).quiet:not(.sel):not(:hover):not(.hov) { opacit
 svg.map.problems .lbl.quiet:not(.sel):not(.hov),
 svg.map.has-device .lbl:not(.of):not(.sel) { pointer-events: none; }
 table.grid tr.click { cursor: pointer; }
-/* A choice scrolls its detail to the top of the window (#142): the panel
-   holds a window's height so the scroll always lands, and the chart does
-   not jump in late. */
-section[data-testid="map-detail"] { min-height: calc(100vh - 2rem); scroll-margin-top: 0.5rem; }
+/* The panel under the Map (#213: one layout for every choice). The page
+   never scrolls by itself for a choice; the panel holds a window's height,
+   so a shorter one never pulls the page up under the pointer. */
+section[data-testid="map-detail"] { min-height: calc(100vh - 2rem); }
+.figs > .status { grid-column: 1 / -1; margin: 0; }
+.map-tables > :first-child { margin-top: 0.4rem; }
+div.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.8rem; }
+div.actions .act { margin: 0; }
+div.actions > .place, div.actions > .device, div.actions > div, div.actions > h3, div.actions > p { flex: 1 1 100%; }
 .map-device { margin-top: 0.4rem; padding: 0.2rem 0 0.8rem; }
 .map-device > :not(summary) { margin: 0.8rem 1rem; }
 .device details > table.rx, .map-device > table.rx { width: calc(100% - 2rem); }
