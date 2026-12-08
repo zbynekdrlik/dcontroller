@@ -688,6 +688,31 @@ mod tests {
     }
 
     #[test]
+    fn a_field_the_operator_cannot_change_is_no_input() {
+        // vdisplay's config format (`version`: `const: 1`, required): the
+        // config's own, never the operator's.
+        let (schema, _, _) = vdisplay();
+        let keys: Vec<String> = fields(&schema).iter().map(Field::key).collect();
+        assert!(!keys.contains(&"version".to_owned()), "{keys:?}");
+        assert_eq!(keys.len(), 10);
+        // A `const`, a one-value `enum` and `readOnly` (a leaf, or an object
+        // with every field in it) are no fields; an enum of a value and
+        // null, or of two values, is a choice.
+        let s = json!({"type": "object", "properties": {
+            "format": {"const": 2, "type": "integer", "title": "Format"},
+            "kind": {"enum": ["hdmi"], "type": "string"},
+            "id": {"type": "string", "readOnly": true},
+            "info": {"type": "object", "readOnly": true, "properties": {"a": {"type": "number"}}},
+            "mode": {"enum": ["a", null]},
+            "scale": {"enum": ["fit", "fill"]},
+            "edit": {"type": "boolean", "readOnly": false},
+            "gain": {"type": "number"}
+        }});
+        let keys: Vec<String> = fields(&s).iter().map(Field::key).collect();
+        assert_eq!(keys, ["mode", "scale", "edit", "gain"]);
+    }
+
+    #[test]
     fn vdisplays_pickers_take_the_item_field_its_schema_names() {
         let (schema, sources, config) = vdisplay();
         let f = fields(&schema);

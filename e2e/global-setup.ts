@@ -240,9 +240,12 @@ function startVdisplay(at: string): Promise<Server> {
         else if (at === "GET /api/schema") send(200, schema);
         else if (at === "GET /api/sources") send(200, sources);
         else if (at === "PUT /api/config") {
+          const body = JSON.parse(raw);
           if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
+          // vdisplay's schema requires its config format (`version`, const 1).
+          else if (body.version !== 1) send(400, { error: "version: must be 1" });
           else {
-            config = JSON.parse(raw);
+            config = body;
             rev += 1;
             send(200, config, true);
           }

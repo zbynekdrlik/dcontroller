@@ -272,7 +272,9 @@ mod tests {
         .unwrap();
         let s = sections(&v);
         let heads: Vec<&str> = s.iter().map(|x| x.head.as_str()).collect();
-        assert_eq!(heads, ["Sound", "HDMI output", "", "Picture"]);
+        // The config format (`const`) is no field (#213): no headless
+        // section of its own.
+        assert_eq!(heads, ["Sound", "HDMI output", "Picture"]);
         assert!(s.iter().all(|x| matches!(x.body, Body::Fields(_))));
         let Body::Fields(sound) = &s[0].body else {
             unreachable!()

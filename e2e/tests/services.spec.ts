@@ -353,6 +353,11 @@ test("vdisplay's card, connector and mode are picked within each other and saved
 
     // The NDI source by its name; null is the fleet default.
     await expect(field("video.ndi_source")).toHaveValue("", { timeout: 15_000 });
+    // The config format (`version`, `const: 1`) is the config's own, no
+    // input (#213); the save still sends it (the double refuses a config
+    // without it).
+    await expect(field("version")).toHaveCount(0);
+    await expect(panel.getByTestId("svc-form")).not.toContainText("Config format");
     await expect(opts("video.ndi_source")).toHaveText(["default", "CAM-A (Arena - BG)", "CAM-A (Arena - TXT)"]);
     // Cards by their path, auto first; with an auto card any card's connectors.
     await expect(field("output.card")).toHaveValue("auto");
@@ -406,6 +411,7 @@ test("vdisplay's card, connector and mode are picked within each other and saved
       connector: "HDMI-A-1",
       mode: "1920x1080@50",
     });
+    expect((await (await vd("/api/config")).json()).version).toBe(1);
     // Read again: the saved values, with their lists.
     await panel.getByTestId("svc-reload").click();
     await expect(field("output.mode")).toHaveValue("1920x1080@50");
