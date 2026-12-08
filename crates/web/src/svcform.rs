@@ -122,18 +122,38 @@ fn text(node: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Every field of `schema`, in the schema's order; an object's fields
-/// under its own title.
+/// Every field of `schema` the operator can change, in the schema's
+/// order; an object's fields under its own title.
 pub fn fields(schema: &Value) -> Vec<Field> {
     let mut out = Vec::new();
     walk(schema, schema, &[], "", &mut out);
     out
 }
 
+/// A value the operator cannot change (#213): a `const`, an `enum` of one
+/// value, or `readOnly` (vdisplay's config format `version`, `const: 1`).
+fn fixed(node: &Value) -> bool {
+    node.get("const").is_some()
+        || node.get("readOnly") == Some(&Value::Bool(true))
+        || node
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_some_and(|e| e.len() == 1)
+}
+
 fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<Field>) {
     // The leaf's own title: the last of its label's.
     let own = label.rsplit(" › ").next().unwrap_or(label);
+    // A value the operator cannot change is no field (nor is any field of
+    // such an object): the config read keeps it and the save sends it back
+    // as it was read.
+    if fixed(node) {
+        return;
+    }
     let (node, nullable) = unnull(root, node);
+    if fixed(node) {
+        return;
+    }
     let props = node.get("properties").and_then(Value::as_object);
     if let Some(props) = props.filter(|p| !p.is_empty()) {
         for (key, child) in props {
