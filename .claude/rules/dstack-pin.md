@@ -11,3 +11,6 @@ paths:
 - CI's "Dante NIC guard" job diffs `deploy/dante-leg.nft` against the tag's `tools/linux/dante-leg.nft`: `curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/dstack/<tag>/tools/linux/dante-leg.nft | diff - deploy/dante-leg.nft` before the push.
 - A far bridge with no `dante_rate` takes dstack's default (96 kHz since v0.6.257, #190): read every box's `[[far_bridges]]` before a pin move reaches it; a bridge feeding a 48 kHz receiver sets `dante_rate = 48000`.
 - A protocol need or bug found while moving it is a ticket in `zbynekdrlik/dstack`, never a fix here.
+- A pin move reaches a running far bridge only after its restart: `install.sh` leaves a running bridge as it is. After the install, `POST /api/far {"sender":"<s>","action":"restart"}` per bridge on the box's loopback API (logged in Changes), then its journal's `Dante device starting ... version="<tag>"`.
+- The bridge's NAME to its sender (v0.6.266) has no log line: read it on the wire, `sudo timeout 6 tcpdump -ni tailscale0 -c 3 -X 'udp and src port <stream port> and udp[8:4]=0x44534652 and udp[13]=3'` (magic `DSFR`, kind 3, then the name).
+- A commit message (or a heredoc in the commit command) citing a dstack ticket as `#N` is read by the design gate as a dcontroller ref and refused: write "dstack issue N".
