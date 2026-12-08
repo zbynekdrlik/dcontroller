@@ -60,8 +60,10 @@ pub struct BridgeConfig {
     /// E2E namespace has no PTP). Unset: the Dante clock (dsync).
     #[serde(default)]
     pub clock: Option<String>,
-    /// The Dante device's rate, Hz (48 kHz when unset): a receiver
-    /// subscribes only to a device at its own rate.
+    /// The Dante device's rate, Hz (96 kHz when unset: dstack's
+    /// `bridge::DANTE_RATE` since v0.6.257): a receiver subscribes only to a
+    /// device at its own rate, so a bridge feeding a 48 kHz receiver sets
+    /// 48000.
     #[serde(default)]
     pub dante_rate: Option<u32>,
 }
