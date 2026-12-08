@@ -1916,21 +1916,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         let class = e.state.class();
         let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
         // Its label, when it fits (#206).
-        let lbl = kept[k].map_or(String::new(), |l| {
-            let lost = e.lost.as_ref().map_or(String::new(), |t| {
-                format!(r#"<tspan class="lost"> · {}</tspan>"#, esc(t))
-            });
-            format!(
-                r#"<g class="lbl"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
-                l.x,
-                l.y,
-                l.w,
-                l.h,
-                l.x + l.w / 2.0,
-                l.y + 14.0,
-                esc(&e.label),
-            )
-        });
+        let lbl = kept[k].map_or(String::new(), |l| labels::svg(e, &l));
         // A rig service's leg (#198): styled by its kind, an arrow per way.
         let (leg, leg_attrs, arrows) = match &e.leg {
             None => (
@@ -3143,7 +3129,11 @@ mod tests {
                 g.nodes[i].name
             );
         }
-        for l in labels::of(&g, &p, None, None).into_iter().flatten() {
+        // A small view keeps every label (#206), on the canvas.
+        let kept = labels::of(&g, &p, None, None);
+        assert_eq!(kept.len(), g.edges.len());
+        for l in kept {
+            let l = l.expect("a small view keeps every label");
             assert!(l.x >= 0.0 && l.x + l.w <= p.width);
         }
         // Inside a place the devices stand as the owner put them.

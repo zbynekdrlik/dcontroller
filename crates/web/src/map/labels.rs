@@ -8,7 +8,9 @@
 //! only those that fit, never the trouble ones. Pure: the layout gives each
 //! line its [`Spots`], the drawing asks [`of`] which labels to draw.
 
-use super::{Graph, Placed, Rect, Sel, State};
+use std::borrow::Borrow;
+
+use super::{Edge, Graph, Placed, Rect, Sel, State, esc, node_of, service_node_of};
 
 /// A label's height.
 pub const HEIGHT: f64 = 20.0;
@@ -36,10 +38,11 @@ const OFF_LINE: [f64; 9] = [0.0, 22.0, -22.0, 44.0, -44.0, 66.0, -66.0, 88.0, -8
 
 /// The labels kept, per line (`None`: not drawn). `ranks[k]` is line `k`'s
 /// claim; within a rank the widest goes first (it has the fewest places),
-/// then the graph's order. A trouble label with no free place is drawn on
-/// its first spot all the same.
-pub fn place(
-    spots: &[Spots],
+/// then the graph's order. A trouble label with no free place is drawn all
+/// the same: where it covers no box (another label may lie under it), else
+/// on its first spot.
+pub fn place<S: Borrow<Spots>>(
+    spots: &[S],
     ranks: &[Rank],
     boxes: &[Rect],
     width: f64,
@@ -49,12 +52,12 @@ pub fn place(
     order.sort_by(|&a, &b| {
         ranks[a]
             .cmp(&ranks[b])
-            .then(spots[b].w.total_cmp(&spots[a].w))
+            .then(spots[b].borrow().w.total_cmp(&spots[a].borrow().w))
             .then(a.cmp(&b))
     });
     let mut kept: Vec<Option<Rect>> = vec![None; spots.len()];
     for k in order {
-        let Spots { at, w } = &spots[k];
+        let Spots { at, w } = spots[k].borrow();
         let Some(&first) = at.first() else {
             continue;
         };
@@ -66,37 +69,37 @@ pub fn place(
             w: *w,
             h: HEIGHT,
         };
-        let free = |r: &Rect| {
-            r.y >= 0.0
-                && r.y + r.h <= height
-                && !boxes.iter().any(|b| b.hits(r))
-                && !kept.iter().flatten().any(|o| o.hits(r))
+        // Off the boxes and on the canvas; free: off the kept labels too.
+        let clear =
+            |r: &Rect| r.y >= 0.0 && r.y + r.h <= height && !boxes.iter().any(|b| b.hits(r));
+        let free = |r: &Rect| clear(r) && !kept.iter().flatten().any(|o| o.hits(r));
+        let tries = || {
+            OFF_LINE
+                .iter()
+                .flat_map(|&dy| at.iter().map(move |&(x, y)| boxed((x, y + dy))))
         };
-        let found = OFF_LINE
-            .iter()
-            .flat_map(|&dy| at.iter().map(move |&(x, y)| boxed((x, y + dy))))
-            .find(free);
-        kept[k] = match (found, ranks[k]) {
+        kept[k] = match (tries().find(free), ranks[k]) {
             (Some(r), _) => Some(r),
-            (None, Rank::Trouble) => Some(boxed(first)),
+            // The boxes are drawn over the lines: a label under one would
+            // not be seen.
+            (None, Rank::Trouble) => Some(tries().find(clear).unwrap_or_else(|| boxed(first))),
             (None, _) => None,
         };
     }
     kept
 }
 
-/// Each line's rank: trouble, the lines of a box named `hover` or of the
-/// chosen device or service (or the chosen line itself), the rest.
+/// Each line's rank: trouble, the lines of the boxes named `hover` (their
+/// `data-node`, as the page reads it) or of the chosen device or service,
+/// found as the drawing finds them (case aside), or the chosen line
+/// itself; the rest.
 pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> {
-    let focus = |i: usize| {
-        let n = &g.nodes[i].name;
-        hover == Some(n.as_str())
-            || match chosen {
-                Some(Sel::Device { name }) => name == n,
-                Some(Sel::Service { id }) => id == n,
-                _ => false,
-            }
+    let chosen_box = match chosen {
+        Some(Sel::Device { name }) => node_of(g, name),
+        Some(Sel::Service { id }) => service_node_of(g, id),
+        _ => None,
     };
+    let focus = |i: usize| hover == Some(g.nodes[i].name.as_str()) || chosen_box == Some(i);
     g.edges
         .iter()
         .map(|e| {
@@ -113,13 +116,30 @@ pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> 
 
 /// The labels a drawing keeps (see [`place`]).
 pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Option<Rect>> {
-    let spots: Vec<Spots> = p.edges.iter().map(|e| e.spots.clone()).collect();
+    let spots: Vec<&Spots> = p.edges.iter().map(|e| &e.spots).collect();
     place(
         &spots,
         &ranks(g, chosen, hover),
         &p.nodes,
         p.width,
         p.height,
+    )
+}
+
+/// A kept label as SVG: the line's label, and the audio it lost.
+pub fn svg(e: &Edge, l: &Rect) -> String {
+    let lost = e.lost.as_ref().map_or(String::new(), |t| {
+        format!(r#"<tspan class="lost"> · {}</tspan>"#, esc(t))
+    });
+    format!(
+        r#"<g class="lbl"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
+        l.x,
+        l.y,
+        l.w,
+        l.h,
+        l.x + l.w / 2.0,
+        l.y + 14.0,
+        esc(&e.label),
     )
 }
 
@@ -214,6 +234,30 @@ mod tests {
             take([Rank::Rest, Rank::Rest, Rank::Rest]),
             [true, false, false]
         );
+    }
+
+    #[test]
+    fn a_trouble_label_with_no_free_place_lies_off_the_boxes_over_another_label() {
+        // Room for one label, between two boxes; two lines in trouble want
+        // it. The second's first spot is under a box (drawn over the lines,
+        // it would hide the label): it lies over the first label instead.
+        let walls = [r(0.0, 0.0, 600.0, 90.0), r(0.0, 111.0, 600.0, 300.0)];
+        let spots = [
+            at(300.0, 100.0, 60.0),
+            Spots {
+                at: vec![(300.0, 300.0), (300.0, 100.0)],
+                w: 60.0,
+            },
+        ];
+        let kept = place(
+            &spots,
+            &[Rank::Trouble, Rank::Trouble],
+            &walls,
+            600.0,
+            400.0,
+        );
+        let one = Some(r(270.0, 90.0, 60.0, HEIGHT));
+        assert_eq!(kept, [one, one]);
     }
 
     #[test]
@@ -383,6 +427,11 @@ mod tests {
             };
             assert_eq!(*rank, want, "{from} → {to}");
         }
+        // A chosen device is found as the drawing finds it, case aside
+        // (a hash typed by hand); a pointed box by its exact `data-node`.
+        let up = Sel::Device { name: "D03".into() };
+        assert_eq!(ranks(&g, Some(&up), None), r);
+        assert!(!ranks(&g, None, Some("D03")).contains(&Rank::Focus));
         // The chosen line itself counts as the focus.
         let line = g
             .edges

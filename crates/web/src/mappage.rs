@@ -763,8 +763,13 @@ pub fn MapPage() -> impl IntoView {
     // Pointing at a box brings its connections forward, with their labels
     // (#206). The box is read off the element the pointer comes to: over
     // (its target) or out (where it goes), so a move inside one box, or a
-    // drawing replaced under the pointer, changes nothing.
-    let point = move |to: Option<web_sys::EventTarget>| {
+    // drawing replaced under the pointer, changes nothing; leaving the map
+    // lets go whatever the drawing did meanwhile. A mouse only: a tap must
+    // not draw the map again under the finger before its click.
+    let point = move |ev: &web_sys::PointerEvent, to: Option<web_sys::EventTarget>| {
+        if ev.pointer_type() != "mouse" {
+            return;
+        }
         let name = to
             .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
             .and_then(|t| t.closest("svg.map g.node").ok().flatten())
@@ -1665,7 +1670,9 @@ pub fn MapPage() -> impl IntoView {
         <section class="panel" data-testid="map-panel"
             style=move || if m.view.get() == MapView::Schema { "" } else { "display:none" }>
             <div class="map-wrap" data-testid="map" data-use="1" data-drag="1" node_ref=map_ref on:click=click
-                on:mouseover=move |ev| point(ev.target()) on:mouseout=move |ev| point(ev.related_target())
+                on:pointerover=move |ev| point(&ev, ev.target())
+                on:pointerout=move |ev| point(&ev, ev.related_target())
+                on:pointerleave=move |ev| point(&ev, None)
                 inner_html=drawing></div>
             {move || if m.layer.get() == map::Layer::Intercom {
                 // A leg's colour is its own health as its service says it (#198).
