@@ -737,18 +737,25 @@ mod tests {
             "info": {"type": "object", "readOnly": true, "properties": {"a": {"type": "number"}}},
             "mode": {"enum": ["a", null]},
             "pick": {"anyOf": [{"const": "x"}, {"type": "null"}]},
+            "listed": {"const": "y", "type": ["string", "null"]},
             "scale": {"enum": ["fit", "fill"]},
             "edit": {"type": "boolean", "readOnly": false},
             "gain": {"type": "number"}
         }});
         let keys: Vec<String> = fields(&s).iter().map(Field::key).collect();
-        assert_eq!(keys, ["mode", "pick", "scale", "edit", "gain"]);
+        assert_eq!(keys, ["mode", "pick", "listed", "scale", "edit", "gain"]);
         // A value or none (pydantic's `Optional[Literal]`): a choice.
         let f = fields(&s);
         let pick = by(&f, "pick");
         assert_eq!(
             (&pick.kind, pick.nullable),
             (&Kind::Choice(vec![json!("x")]), true)
+        );
+        // Written with a type list, the same choice.
+        let listed = by(&f, "listed");
+        assert_eq!(
+            (&listed.kind, listed.nullable),
+            (&Kind::Choice(vec![json!("y")]), true)
         );
     }
 

@@ -308,11 +308,10 @@ mod tests {
         (nums[0], nums[nums.len() - 2])
     }
 
-    /// Points along a drawn path: its curves and its straight pieces.
-    fn along(d: &str) -> Vec<(f64, f64)> {
-        let cmds: Vec<char> = d.chars().filter(char::is_ascii_alphabetic).collect();
-        // The numbers of each part, read between its letter and the next.
-        let mut nums = d
+    /// A drawn path's pieces: each letter with its numbers.
+    fn pieces(d: &str) -> Vec<(char, Vec<f64>)> {
+        let cmds = d.chars().filter(char::is_ascii_alphabetic);
+        let nums = d
             .split(|c: char| c.is_ascii_alphabetic())
             .skip(1)
             .map(|chunk| {
@@ -322,10 +321,14 @@ mod tests {
                     .map(|x| x.parse::<f64>().unwrap())
                     .collect::<Vec<f64>>()
             });
+        cmds.zip(nums).collect()
+    }
+
+    /// Points along a drawn path: its curves and its straight pieces.
+    fn along(d: &str) -> Vec<(f64, f64)> {
         let mut out = Vec::new();
         let mut at = (0.0, 0.0);
-        for cmd in cmds {
-            let n = nums.next().unwrap();
+        for (cmd, n) in pieces(d) {
             match cmd {
                 'M' => at = (n[0], n[1]),
                 'L' => {
@@ -348,29 +351,47 @@ mod tests {
         out
     }
 
-    /// No line between two boxes of "no place set" starts and ends at the
-    /// same x (a curl off a column's edge back into it) or runs under a box
-    /// other than its own two, and no two boxes overlap.
+    /// Where a path leaves its start and comes into its end: its start, the
+    /// end of its first curve, the start of its last curve, its end.
+    fn heads(d: &str) -> [(f64, f64); 4] {
+        let ps = pieces(d);
+        let mut at = (0.0, 0.0);
+        let mut curves = Vec::new();
+        for (cmd, n) in &ps {
+            match cmd {
+                'C' => {
+                    curves.push((at, (n[4], n[5])));
+                    at = (n[4], n[5]);
+                }
+                _ => at = (n[0], n[1]),
+            }
+        }
+        let (first, last) = (curves[0], curves[curves.len() - 1]);
+        [first.0, first.1, last.0, last.1]
+    }
+
+    /// Inside "no place set": no line between two of its boxes starts and
+    /// ends at the same x (a curl off a column's edge back into it) or turns
+    /// back on its way, no line that comes into it runs under a box other
+    /// than its own two there, the lines on one side of a box leave it in
+    /// the order they head to (none crosses another at the box), and no two
+    /// boxes overlap.
     fn runs_left_to_right(g: &Graph, p: &Placed) {
-        // The last: a place of the owner's may carry the same name.
-        let none = p.titles.iter().rposition(|t| t.1 == NO_PLACE);
+        let Some(none) = p.none else {
+            return;
+        };
+        let from_x = p.areas[none].x;
+        let name = |i: usize| g.nodes[i].name.as_str();
+        // Per box side: (port y, the y it heads to), for the lines inside.
+        let mut sides: Vec<((usize, i64), (f64, f64))> = Vec::new();
         for (e, geo) in g.edges.iter().zip(&p.edges) {
-            if e.from == e.to
-                || matches!(e.sel, Sel::Bridge { .. })
-                || Some(p.cols[e.from]) != none
-                || Some(p.cols[e.to]) != none
+            let (inside_from, inside_to) = (p.cols[e.from] == none, p.cols[e.to] == none);
+            if e.from == e.to || matches!(e.sel, Sel::Bridge { .. }) || !(inside_from || inside_to)
             {
                 continue;
             }
-            let (a, z) = ends(&geo.d);
-            assert!(
-                (a - z).abs() > 1.0,
-                "{} → {} curls: {}",
-                g.nodes[e.from].name,
-                g.nodes[e.to].name,
-                geo.d
-            );
-            for (x, y) in along(&geo.d) {
+            let pts = along(&geo.d);
+            for &(x, y) in pts.iter().filter(|(x, _)| *x > from_x + 1.0) {
                 for (i, r) in p.nodes.iter().enumerate() {
                     let under = x > r.x + 1.0
                         && x < r.x + r.w - 1.0
@@ -379,22 +400,56 @@ mod tests {
                     assert!(
                         i == e.from || i == e.to || !under,
                         "{} → {} runs under {} at ({x:.0}, {y:.0}): {}",
-                        g.nodes[e.from].name,
-                        g.nodes[e.to].name,
-                        g.nodes[i].name,
+                        name(e.from),
+                        name(e.to),
+                        name(i),
                         geo.d
                     );
                 }
             }
+            if !(inside_from && inside_to) {
+                continue;
+            }
+            let (a, z) = ends(&geo.d);
+            assert!(
+                (a - z).abs() > 1.0,
+                "{} → {} curls: {}",
+                name(e.from),
+                name(e.to),
+                geo.d
+            );
+            let way = (z - a).signum();
+            for w in pts.windows(2) {
+                assert!(
+                    (w[1].0 - w[0].0) * way > -0.5,
+                    "{} → {} turns back at x {:.0}: {}",
+                    name(e.from),
+                    name(e.to),
+                    w[0].0,
+                    geo.d
+                );
+            }
+            let [start, first, last, end] = heads(&geo.d);
+            sides.push(((e.from, start.0.round() as i64), (start.1, first.1)));
+            sides.push(((e.to, end.0.round() as i64), (end.1, last.1)));
+        }
+        sides.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.0.total_cmp(&b.1.0)));
+        for w in sides.windows(2) {
+            if w[0].0 == w[1].0 {
+                assert!(
+                    w[0].1.1 <= w[1].1.1 + 0.5,
+                    "lines cross at {}'s side: ports {:.1} {:.1} head to {:.1} {:.1}",
+                    name(w[0].0.0),
+                    w[0].1.0,
+                    w[1].1.0,
+                    w[0].1.1,
+                    w[1].1.1
+                );
+            }
         }
         for (i, a) in p.nodes.iter().enumerate() {
             for (k, b) in p.nodes.iter().enumerate().skip(i + 1) {
-                assert!(
-                    !a.hits(b),
-                    "{} and {} overlap",
-                    g.nodes[i].name,
-                    g.nodes[k].name
-                );
+                assert!(!a.hits(b), "{} and {} overlap", name(i), name(k));
             }
         }
     }
@@ -604,6 +659,57 @@ mod tests {
         runs_left_to_right(&g, &p);
         inside_areas(&g, &p);
         assert_eq!(layout(&g), p, "the same every time");
+        // A loop's closing line runs right to left through two gaps.
+        let mut g = Graph {
+            places: vec![("elsewhere".into(), "Attic".into())],
+            ..Graph::default()
+        };
+        with_video(
+            &mut g,
+            &video(
+                &["a", "b", "c", "d"],
+                &[("a", "b"), ("b", "c"), ("c", "d"), ("d", "a")],
+            ),
+            Span::H1,
+        );
+        let p = layout(&g);
+        assert!(x(&g, &p, "a") < x(&g, &p, "d"));
+        assert_eq!(p.edges[3].d.matches(" L").count(), 2, "{}", p.edges[3].d);
+        runs_left_to_right(&g, &p);
+    }
+
+    /// Rigs drawn at random (a fixed seed): every one runs left to right
+    /// inside "no place set", a real place feeding it or not.
+    #[test]
+    fn rigs_at_random_run_left_to_right() {
+        let mut seed: u64 = 0x0213_5eed;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        for _ in 0..400 {
+            let count = 3 + next(6);
+            let names: Vec<String> = (0..count).map(|i| format!("n{i}")).collect();
+            let mut lines: Vec<(&str, &str)> = Vec::new();
+            for _ in 0..1 + next(count * 2) {
+                let (a, z) = (next(count), next(count));
+                if a != z && !lines.contains(&(&names[a], &names[z])) {
+                    lines.push((&names[a], &names[z]));
+                }
+            }
+            let mut g = Graph::default();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            with_video(&mut g, &video(&refs, &lines), Span::H1);
+            g.places = vec![("elsewhere".into(), "Attic".into())];
+            if next(2) == 0 {
+                g.places.push((names[next(count)].clone(), "Stage".into()));
+            }
+            let p = layout(&g);
+            runs_left_to_right(&g, &p);
+            inside_areas(&g, &p);
+        }
     }
 
     #[test]
