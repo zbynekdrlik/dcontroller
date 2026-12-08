@@ -6,6 +6,9 @@
 //! With a drop, every n-th datagram is never sent and no NACK is answered
 //! (no resend brings it): the bridge conceals it, so a test sees its
 //! warning.
+//!
+//! Without a drop it prints `dante name: <name>` at the end: the Dante name
+//! the bridge sent it (empty when none came).
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -63,6 +66,13 @@ fn main() -> Result<(), String> {
                 chunk += 1;
                 pace(chunk);
             }
+            // The Dante name the bridge told this sender (dstack v0.6.266,
+            // #217), as dsend's far status and dtray show it; none from an
+            // older bridge.
+            println!(
+                "dante name: {}",
+                sender.stats().dante_name().unwrap_or_default()
+            );
         }
         Some(n) => {
             let socket = UdpSocket::bind(bind).map_err(|e| format!("bind: {e}"))?;

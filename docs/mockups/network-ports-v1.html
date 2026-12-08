@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network ports mockup</title>
+<style>
+:root {
+  --bg: #0b0f17; --surface: #111827; --surface-2: #162032; --border: #23314a;
+  --text: #e6ebf5; --muted: #8b97ad; --accent: #5b9dff;
+  --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --bar: #5b9dff;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+h1 { font-size: 18px; margin: 0 12px 0 0; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.seg button { background: var(--surface-2); color: var(--muted); border: 0; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.seg button.on { color: var(--text); background: rgb(91 157 255 / 18%); }
+main { padding: 12px 16px 40px; max-width: 1400px; }
+.sw { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; margin: 0 0 16px; overflow: hidden; }
+.sw-head { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.sw-head b { font-size: 15px; }
+.sw-head span { color: var(--muted); font-size: 12px; }
+.chip { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.chip.bad { color: var(--bad); background: rgb(248 113 113 / 14%); }
+.chip.ok { color: var(--ok); background: rgb(52 211 153 / 12%); }
+.wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; min-width: 900px; }
+th { text-align: left; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+tr.port { cursor: pointer; }
+tr.port:hover td { background: var(--surface-2); }
+tr.port.sel td { background: rgb(91 157 255 / 10%); }
+tr.down td { color: var(--muted); opacity: .55; }
+td.num { text-align: right; }
+td.who { white-space: normal; min-width: 220px; }
+.uplink { color: var(--accent); }
+.dim { color: var(--muted); }
+.speed { font-family: var(--mono); font-size: 12px; }
+.load { display: flex; align-items: center; gap: 8px; min-width: 150px; }
+.load .track { flex: 1; height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; position: relative; }
+.load .track i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--bar); border-radius: 4px; }
+.load .track em { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); opacity: .7; }
+.load span { width: 38px; text-align: right; font-size: 12px; color: var(--muted); }
+.bad { color: var(--bad); font-weight: 700; }
+.detail { padding: 12px 14px 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.detail h3 { margin: 0 0 8px; font-size: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.tile small { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.tile b { font-size: 20px; }
+svg.chart { width: 100%; height: 160px; display: block; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.note { margin: 20px 0 0; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 10px; color: var(--muted); font-size: 13px; }
+.note b { color: var(--text); }
+@media (max-width: 600px) { header, main { padding-left: 16px; padding-right: 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Network</h1>
+  <div class="seg" id="tabs"><button data-t="sw" class="on">Switches</button><button data-t="dev">Devices</button></div>
+  <div class="seg" id="range">
+    <button data-r="5m">5 min</button><button data-r="1h" class="on">1 h</button><button data-r="3h">3 h</button><button data-r="6h">6 h</button><button data-r="7d">7 d</button>
+  </div>
+  <span class="dim">5 switches · 52 ports up · FCS on 3 ports in this range</span>
+</header>
+<main id="main"></main>
+<div style="padding:0 16px 40px;max-width:1400px">
+  <div class="note">
+    <b>Ukážka so skutočnými údajmi zo SNV</b> (8.12.2026, jedno meranie 10 s; „bežne“, „špička“ a graf sú tu dopočítané na ukážku).
+    Farba iba pri skutočnom probléme: červená = pribudli FCS chyby alebo zahodené pakety v zvolenom čase. Záťaž je modrý pruh bez farby poplachu; čiarka v pruhu je špička.
+    Klikni na riadok portu pre graf. „7 d“ v prepínači je na rozhodovanie, či stačí 1G / 2,5G / 10G.
+    Záložka <b>Devices</b>: zariadenie podľa MAC, kdekoľvek je zapojené; jeho história ide s ním z portu na port a z akcie na akciu (história v nej je vymyslená na ukážku).
+  </div>
+</div>
+<script>
+// [port, speed Mbit, up, in Mbit, out Mbit, fcs in range, discards, who, uplink?]
+const SW = [
+  { name: "router_snv", board: "CRS320-8P-8B-4S+", ports: [
+    ["sfp-sfpplus1", 10000, 1, 285.0, 65.9, 0, 0, "→ foh1_audio_switch", 1],
+    ["sfp-sfpplus2", 10000, 1, 180.8, 230.9, 0, 0, "→ stage_av_switch", 1],
+    ["sfp-sfpplus3", 10000, 1, 187.1, 59.3, 0, 0, "→ foh1_video_switch", 1],
+    ["sfp-sfpplus4", 10000, 1, 36.4, 730.8, 0, 0, "→ foh2_video_switch", 1],
+    ["ether1", 100, 1, 1.6, 10.0, 0, 0, "10.77.9.x (1 MAC)"],
+    ["ether2", 100, 1, 12.3, 5.8, 0, 0, "zvukar"],
+    ["ether4", 100, 1, 0.0, 5.8, 0, 0, "repraciky-zbor"],
+    ["ether7", 1000, 1, 3.6, 0.2, 2328, 0, "20 devices · poe-switch, marek-nb, …"],
+    ["ether9", 1000, 1, 10.7, 2.1, 0, 0, "10.77.8.134"],
+    ["ether13", 1000, 1, 0.0, 0.1, 56, 0, "10.77.9.108"],
+    ["ether15", 1000, 1, 296.1, 88.7, 0, 0, "1 MAC"],
+    ["ether16", 1000, 1, 295.9, 1.6, 0, 0, "camera (China Dragon)"],
+  ]},
+  { name: "foh1_audio_switch", board: "CRS310-8G+2S+", ports: [
+    ["sfp-sfpplus1", 10000, 1, 89.1, 352.5, 0, 0, "→ router_snv (65 MACs)", 1],
+    ["ether1", 1000, 1, 118.5, 50.9, 0, 0, "foh-abl-yamaha-accelerator"],
+    ["ether3", 2500, 1, 204.4, 54.9, 0, 0, "FOH PC · ABLETON-FOH-dlisten, ABLETON-FOH-dsend, band-asio-dante"],
+    ["ether5", 1000, 1, 50.7, 7.8, 0, 0, "dsg"],
+    ["ether2", 0, 0, 0, 0, 0, 0, ""], ["ether4", 0, 0, 0, 0, 0, 0, ""],
+  ]},
+  { name: "foh2_video_switch", board: "CRS310-8G+2S+", ports: [
+    ["sfp-sfpplus1", 10000, 1, 776.5, 35.2, 0, 0, "→ router_snv (62 MACs)", 1],
+    ["sfp-sfpplus2", 10000, 1, 385.5, 1538.2, 0, 0, "strih-obs · strih-snv-intercom"],
+    ["ether2", 1000, 1, 0.0, 1.7, 0, 0, "cam5 · 10.77.9.65"],
+    ["ether3", 1000, 1, 287.5, 1.7, 0, 0, "cam (CYX) "],
+    ["ether4", 1000, 1, 287.6, 1.7, 0, 0, "cam3 · 10.77.9.63"],
+    ["ether5", 1000, 1, 287.6, 1.7, 0, 0, "camera (China Dragon)"],
+    ["ether6", 1000, 1, 0.0, 1.7, 35, 0, "cam2 · 10.77.9.62"],
+    ["ether7", 2500, 1, 6.2, 105.9, 0, 0, "mbc-snv · MBC-SNV-dlisten"],
+    ["ether8", 2500, 1, 7.9, 348.6, 0, 0, "stream-obs"],
+  ]},
+  { name: "foh1_video_switch", board: "CRS310-8G+2S+", ports: [
+    ["sfp-sfpplus1", 10000, 1, 69.4, 198.8, 0, 0, "→ router_snv (64 MACs)", 1],
+    ["ether2", 1000, 1, 380.8, 0.6, 0, 0, "10.77.9.212"],
+    ["ether3", 1000, 1, 1.1, 68.8, 0, 0, "companion-snv · marek-nb-bridge, presenter-listen-snv, zbynek-nb-bridge"],
+    ["ether5", 1000, 1, 0.4, 190.9, 0, 0, "10.77.9.195"],
+    ["ether7", 2500, 1, 6.7, 0.2, 0, 0, "songplayer-pp · 10.77.8.201"],
+    ["ether1", 1000, 1, 0.0, 0.2, 0, 0, "foh-abl-yamaha-accelerator (2nd port)"],
+  ]},
+  { name: "stage_av_switch", board: "CRS310-8G+2S+", ports: [
+    ["sfp-sfpplus1", 10000, 1, 244.3, 175.8, 0, 0, "→ router_snv (59 MACs)", 1],
+    ["ether7", 2500, 1, 136.6, 174.6, 0, 0, "songplayer-snv · 9 MACs"],
+    ["ether8", 1000, 1, 43.8, 73.8, 0, 0, "wireless-mics · Sennheiser · 5 MACs"],
+    ["ether5", 1000, 1, 0.0, 0.2, 1, 0, "poe-switch · 10.77.9.221"],
+    ["ether6", 0, 0, 0, 0, 2, 0, ""],
+  ]},
+];
+const fmt = m => m >= 1000 ? (m / 1000).toFixed(2) + " Gbit/s" : m >= 10 ? m.toFixed(0) + " Mbit/s" : m.toFixed(1) + " Mbit/s";
+const sp = s => s >= 10000 ? "10G" : s >= 2500 ? "2.5G" : s >= 1000 ? "1G" : s ? s + "M" : "–";
+let chosen = null;
+function draw() {
+  const main = document.getElementById("main");
+  main.innerHTML = "";
+  for (const sw of SW) {
+    const fcsPorts = sw.ports.filter(p => p[5] > 0 && p[2]).length;
+    const box = document.createElement("section");
+    box.className = "sw";
+    box.innerHTML = `<div class="sw-head"><b>${sw.name}</b><span>${sw.board}</span><span>${sw.ports.filter(p => p[2]).length} ports up</span>${fcsPorts ? `<span class="chip bad">FCS on ${fcsPorts}</span>` : `<span class="chip ok">clean</span>`}</div>`;
+    const wrap = document.createElement("div");
+    wrap.className = "wrap";
+    const t = document.createElement("table");
+    t.innerHTML = `<thead><tr><th>Port</th><th>Speed</th><th>Connected</th><th class="num">In now</th><th class="num">Out now</th><th class="num">Typical</th><th>Load (peak)</th><th class="num">FCS</th><th class="num">Drops</th></tr></thead>`;
+    const tb = document.createElement("tbody");
+    for (const p of sw.ports) {
+      const [name, s, up, inM, outM, fcs, disc, who, uplink] = p;
+      const top = Math.max(inM, outM);
+      const typical = top * 0.82, peak = Math.min(s || 1, top * 1.35);
+      const pct = s ? (typical / s) * 100 : 0, ppct = s ? (peak / s) * 100 : 0;
+      const tr = document.createElement("tr");
+      const key = sw.name + "/" + name;
+      tr.className = "port" + (up ? "" : " down") + (chosen === key ? " sel" : "");
+      tr.innerHTML = `<td>${name}</td><td class="speed">${up ? sp(s) : "down"}</td><td class="who ${uplink ? "uplink" : ""}">${who || '<span class="dim">–</span>'}</td>
+        <td class="num">${up ? fmt(inM) : ""}</td><td class="num">${up ? fmt(outM) : ""}</td><td class="num">${up ? fmt(typical) : ""}</td>
+        <td>${up ? `<div class="load"><div class="track"><i style="width:${pct.toFixed(1)}%"></i><em style="left:${ppct.toFixed(1)}%"></em></div><span>${ppct.toFixed(0)} %</span></div>` : ""}</td>
+        <td class="num ${fcs ? "bad" : "dim"}">${fcs || 0}</td><td class="num ${disc ? "bad" : "dim"}">${disc || 0}</td>`;
+      tr.onclick = () => { chosen = chosen === key ? null : key; draw(); };
+      tb.append(tr);
+      if (chosen === key) {
+        const d = document.createElement("tr");
+        d.innerHTML = `<td colspan="9" class="detail">${detail(sw.name, p)}</td>`;
+        tb.append(d);
+      }
+    }
+    t.append(tb);
+    wrap.append(t);
+    box.append(wrap);
+    main.append(box);
+  }
+}
+function detail(sw, p) {
+  const [name, s, up, inM, outM, fcs] = p;
+  const W = 1000, H = 160, n = 120;
+  let seed = name.length * 7 + sw.length;
+  const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
+  const top = Math.max(inM, outM, 1);
+  const scale = Math.max(top * 1.6, 1);
+  const pts = (base) => Array.from({ length: n }, (_, i) => base * (0.75 + rnd() * 0.5) * (i > 80 && i < 90 ? 1.25 : 1));
+  const line = arr => arr.map((v, i) => `${(i / (n - 1)) * W},${H - 10 - (v / scale) * (H - 30)}`).join(" ");
+  const fcsMarks = fcs ? [30, 31, 77, 102].map(i => `<line x1="${(i / (n - 1)) * W}" x2="${(i / (n - 1)) * W}" y1="8" y2="${H - 10}" stroke="#f87171" stroke-width="2" opacity=".8"/>`).join("") : "";
+  return `<h3>${sw} · ${name}</h3>
+    <div class="tiles">
+      <div class="tile"><small>Speed</small><b>${s >= 1000 ? s / 1000 + " Gbit/s" : s + " Mbit/s"}</b></div>
+      <div class="tile"><small>Peak (1 h)</small><b>${fmt(Math.min(s, top * 1.35))}</b></div>
+      <div class="tile"><small>Peak (7 d)</small><b>${fmt(Math.min(s, top * 1.9))}</b></div>
+      <div class="tile"><small>FCS (1 h)</small><b class="${fcs ? "bad" : ""}">${fcs || 0}</b></div>
+    </div>
+    <svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      ${fcsMarks}
+      <polyline fill="none" stroke="#5b9dff" stroke-width="2" points="${line(pts(inM || 0.1))}"/>
+      <polyline fill="none" stroke="#a78bfa" stroke-width="2" points="${line(pts(outM || 0.1))}"/>
+    </svg>
+    <div class="dim" style="margin-top:6px;font-size:12px"><span style="color:#5b9dff">■</span> in &nbsp; <span style="color:#a78bfa">■</span> out ${fcs ? '&nbsp; <span style="color:#f87171">|</span> FCS' : ""}</div>`;
+}
+// A device's history follows it from port to port, event to event (owner 8.12.2026).
+// [device, now on, speed, peak 7 d, FCS 7 d, [[when, switch · port, speed, peak]]]
+const DEV = [
+  ["wireless-mics", "stage_av_switch · ether8", 1000, 74, 0, [["8.12. 09:00–", "stage_av_switch · ether8", 1000, 74], ["6.12. 17:00–23:10", "foh1_audio_switch · ether5", 1000, 71], ["29.11. 08:30–13:00", "PP-SW-Stage · ether3", 1000, 69]]],
+  ["FOH PC (ABLETON-FOH-dlisten, ABLETON-FOH-dsend, band-asio-dante)", "foh1_audio_switch · ether3", 2500, 612, 0, [["8.12. 07:40–", "foh1_audio_switch · ether3", 2500, 612], ["6.12. 16:30–23:30", "foh1_audio_switch · ether3", 2500, 588]]],
+  ["cam2", "foh2_video_switch · ether6", 1000, 291, 35, [["8.12. 07:10–", "foh2_video_switch · ether6", 1000, 0], ["6.12. 15:00–23:00", "foh2_video_switch · ether2", 1000, 291]]],
+  ["stream-obs", "foh2_video_switch · ether8", 2500, 410, 0, [["8.12. 07:00–", "foh2_video_switch · ether8", 2500, 410]]],
+  ["strih-obs · strih-snv-intercom", "foh2_video_switch · sfp-sfpplus2", 10000, 2140, 0, [["8.12. 07:00–", "foh2_video_switch · sfp-sfpplus2", 10000, 2140]]],
+];
+function drawDev() {
+  const main = document.getElementById("main");
+  const rows = DEV.map((d, i) => {
+    const [name, now, s, peak, fcs, hist] = d;
+    const pct = (peak / s) * 100;
+    const open = chosen === "dev" + i;
+    const h = open ? `<tr><td colspan="6" class="detail"><h3>${name}</h3><table style="min-width:0"><thead><tr><th>When</th><th>Plugged into</th><th>Speed</th><th class="num">Peak</th></tr></thead><tbody>${hist.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td class="speed">${sp(r[2])}</td><td class="num">${fmt(r[3])}</td></tr>`).join("")}</tbody></table></td></tr>` : "";
+    return `<tr class="port${open ? " sel" : ""}" data-i="${i}"><td class="who">${name}</td><td>${now}</td><td class="speed">${sp(s)}</td><td class="num">${fmt(peak)}</td><td><div class="load"><div class="track"><i style="width:${pct.toFixed(1)}%"></i></div><span>${pct.toFixed(0)} %</span></div></td><td class="num ${fcs ? "bad" : "dim"}">${fcs}</td></tr>${h}`;
+  }).join("");
+  main.innerHTML = `<section class="sw"><div class="sw-head"><b>Devices</b><span>by their MAC, wherever they are plugged in</span></div><div class="wrap"><table><thead><tr><th>Device</th><th>Now on</th><th>Speed</th><th class="num">Peak 7 d</th><th>Of its link</th><th class="num">FCS 7 d</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  main.querySelectorAll("tr.port").forEach(tr => tr.onclick = () => { const k = "dev" + tr.dataset.i; chosen = chosen === k ? null : k; drawDev(); });
+}
+let tab = "sw";
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { document.querySelectorAll("#tabs button").forEach(x => x.classList.remove("on")); b.classList.add("on"); tab = b.dataset.t; chosen = null; tab === "sw" ? draw() : drawDev(); });
+document.querySelectorAll("#range button").forEach(b => b.onclick = () => { document.querySelectorAll("#range button").forEach(x => x.classList.remove("on")); b.classList.add("on"); });
+draw();
+</script>
+</body>
+</html>

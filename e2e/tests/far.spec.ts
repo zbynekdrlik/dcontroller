@@ -6,15 +6,20 @@ import { FAR, nav, root } from "../env";
 // A far sender's bridge (#190): the server hosts it as a process of its
 // own (`e2e/far-ctl.sh` stands in for systemd), started and stopped from
 // the Network page; a far sender's tone (`examples/far_send`) plays into
-// its Dante device; a lossy stream warns.
+// its Dante device and hears the bridge's Dante name (#217); a lossy
+// stream warns.
 const SEND = resolve(root, "target/debug/examples/far_send");
 
-function send(seconds: number, dropEvery?: number): Promise<void> {
+// Resolves with what the sender printed once it has ended.
+function send(seconds: number, dropEvery?: number): Promise<string> {
   const args = [`${FAR.senderIp}:0`, FAR.stream, String(seconds), ...(dropEvery ? [String(dropEvery)] : [])];
   return new Promise((ok, fail) => {
-    const c = spawn(SEND, args, { stdio: "ignore" });
+    const c = spawn(SEND, args, { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    c.stdout.on("data", (d: Buffer) => (out += d.toString()));
     c.once("error", fail);
-    c.once("exit", (code) => (code === 0 ? ok() : fail(new Error(`far_send exited with ${code}`))));
+    // "close": the process ended and its output is all read.
+    c.once("close", (code) => (code === 0 ? ok(out) : fail(new Error(`far_send exited with ${code}`))));
   });
 }
 
@@ -54,7 +59,9 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     const b = await far();
     expect(b.playing).toBe(true);
     expect(b.total.received).toBeGreaterThan(0);
-    await playing;
+    // The bridge told its sender its Dante name (dstack v0.6.266, #217):
+    // what dsend's far status and dtray show.
+    expect(await playing).toContain(`dante name: ${FAR.device}\n`);
 
     // A stream that loses packets no resend brings: concealed, a warning.
     const lossy = send(12, 10);

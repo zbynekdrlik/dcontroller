@@ -270,8 +270,10 @@ jobs:
       - name: Dante NIC guard takes Dante's traffic and drops the rest
         run: |
           # In on the leg: Dante's and dstack's ports (meters 8810, ARC 4440,
-          # the flow range 29800-31847) from any source port, mDNS answers
-          # sent unicast from 5353 to a query's ephemeral port; nothing else.
+          # the dstack range 29800-31879: flows, then each slot's resend port
+          # 31848+k, which a hosted far bridge serves since dstack v0.6.261)
+          # from any source port, mDNS answers sent unicast from 5353 to a
+          # query's ephemeral port; nothing else.
           set -euo pipefail
           dir=$(mktemp -d)
           tar -xzf "${{ steps.bundle.outputs.path }}" -C "$dir"
@@ -306,6 +308,9 @@ jobs:
           answer 9999 4440
           answer 9999 29800
           answer 9999 31847
+          answer 9999 31848
+          answer 9999 31879
+          if answer 9999 31880; then echo "a port past the dstack range accepted on the Dante NIC"; exit 1; fi
           # Any user sends on the leg: the generic filter names no user.
           sudo -u nobody python3 -I -c 'import socket;s=socket.socket(2,2);s.bind(("10.98.7.2",0));s.sendto(b"x",("10.98.7.9",9))'
       - name: Dante NIC guard runs on a VLAN interface
