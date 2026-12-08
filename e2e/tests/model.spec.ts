@@ -95,6 +95,12 @@ async function onePanel(page: Page, what: string) {
     return bad;
   });
   expect(order, what).toEqual([]);
+  // Each part holds something for this kind: words, figures (or the wait
+  // for them), a table (or "No connection."), an action.
+  await expect(d.getByTestId("map-what"), what).not.toHaveText("");
+  await expect(d.getByTestId("map-tiles").locator(".fig, [data-testid=map-wait]").first(), what).toBeAttached({ timeout: 15_000 });
+  await expect(d.getByTestId("map-tables").locator("table, [data-testid=map-dev-none], [data-testid=svc-gone]").first(), what).toBeAttached({ timeout: 15_000 });
+  await expect(d.getByTestId("map-actions").locator(".act, [data-testid=place-edit], [data-testid=svc-form]").first(), what).toBeAttached({ timeout: 15_000 });
 }
 
 // The chosen thing is the only one drawn as chosen; with nothing chosen,
@@ -129,14 +135,17 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
     await expect(node(GONE)).toHaveClass(/\bmissing\b/, { timeout: 40_000 });
 
     // Each kind, in the view it belongs to, with the hash its click gives.
-    const boxes: { kind: string; view: View; name: string; hash: RegExp }[] = [
-      { kind: "Dante device", view: "audio", name: DEVICE, hash: new RegExp(`#map/device/${DEVICE}$`) },
-      { kind: "absent device", view: "audio", name: GONE, hash: new RegExp(`#map/device/${GONE}$`) },
-      { kind: "ASIO side", view: "audio", name: "SoundGrid", hash: new RegExp(`#map/asio/${BRIDGE}$`) },
-      { kind: "video node", view: "video", name: VIDEO.cam, hash: new RegExp(`#map/device/${VIDEO.cam}$`) },
-      { kind: "rig service", view: "video", name: VDISPLAY.at, hash: new RegExp(`#map/service/${encodeURIComponent(VDISPLAY.at)}$`) },
-      { kind: "intercom hub", view: "intercom", name: INTERCOM.at, hash: new RegExp(`#map/service/${encodeURIComponent(INTERCOM.at)}$`) },
-      { kind: "leg box", view: "intercom", name: INTERCOM.phone, hash: new RegExp(`#map/leg/${encodeURIComponent(INTERCOM.at)}/phone$`) },
+    // `drawn`: what the drawing marks chosen — the box itself, or for a
+    // leg's own box its leg (the line and its label).
+    const legPhone = `#map/leg/${encodeURIComponent(INTERCOM.at)}/phone`;
+    const boxes: { kind: string; view: View; name: string; hash: RegExp; drawn: string[] }[] = [
+      { kind: "Dante device", view: "audio", name: DEVICE, hash: new RegExp(`#map/device/${DEVICE}$`), drawn: [DEVICE] },
+      { kind: "absent device", view: "audio", name: GONE, hash: new RegExp(`#map/device/${GONE}$`), drawn: [GONE] },
+      { kind: "ASIO side", view: "audio", name: "SoundGrid", hash: new RegExp(`#map/asio/${BRIDGE}$`), drawn: ["SoundGrid"] },
+      { kind: "video node", view: "video", name: VIDEO.cam, hash: new RegExp(`#map/device/${VIDEO.cam}$`), drawn: [VIDEO.cam] },
+      { kind: "rig service", view: "video", name: VDISPLAY.at, hash: new RegExp(`#map/service/${encodeURIComponent(VDISPLAY.at)}$`), drawn: [VDISPLAY.at] },
+      { kind: "intercom hub", view: "intercom", name: INTERCOM.at, hash: new RegExp(`#map/service/${encodeURIComponent(INTERCOM.at)}$`), drawn: [INTERCOM.at] },
+      { kind: "leg box", view: "intercom", name: INTERCOM.phone, hash: new RegExp(`${legPhone}$`), drawn: [legPhone, legPhone] },
     ];
     for (const b of boxes) {
       await view(page, b.view);
@@ -152,9 +161,8 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
       await onePanel(page, b.kind);
       await page.waitForTimeout(700);
       expect(await scrollY(page), `${b.kind}: the page stays where it is`).toBe(before);
-      // Drawn as chosen: the box, or for a leg's own box its leg.
-      const drawn = await chosenDrawn(page);
-      expect(drawn.length, b.kind).toBeGreaterThan(0);
+      // Drawn as chosen: that box only, or for a leg's own box its leg.
+      await expect.poll(() => chosenDrawn(page), { message: `${b.kind}: drawn chosen` }).toEqual(b.drawn);
       // A second click on it lets go.
       const again = await middleOf(box);
       await page.mouse.click(again.x, again.y);
@@ -184,18 +192,26 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
     await expect(map.locator("g.node")).toHaveCount(5, { timeout: 30_000 });
     await expect(node(VDISPLAY.at)).toHaveCount(0);
 
-    // One look: every box the same frame; nothing dashed.
+    // One look: every box the same frame; nothing dashed; a box with no
+    // trouble of its own (and not chosen, pointed at or looked for) has the
+    // one fill and the one stroke every other such box has.
+    await page.mouse.move(2, 2);
+    const plain = new Set<string>();
     for (const v of ["audio", "video", "intercom"] as View[]) {
       await view(page, v);
       const looks = await map.locator("svg.map g.node > rect").evaluateAll((es) =>
         es.map((e) => {
           const c = getComputedStyle(e);
-          return `${c.strokeDasharray}|${e.getAttribute("rx")}|${c.strokeWidth}`;
+          const g = e.parentElement!;
+          const own = ["warn", "bad", "sel", "rel", "hit"].some((k) => g.classList.contains(k));
+          return { dash: c.strokeDasharray, rx: e.getAttribute("rx"), own, look: `${c.fill}|${c.stroke}|${c.strokeWidth}` };
         }),
       );
-      expect(new Set(looks.map((l) => l.split("|")[0])), v).toEqual(new Set(["none"]));
-      expect(new Set(looks.map((l) => l.split("|")[1])), v).toEqual(new Set(["10"]));
+      expect(new Set(looks.map((l) => l.dash)), v).toEqual(new Set(["none"]));
+      expect(new Set(looks.map((l) => l.rx)), v).toEqual(new Set(["10"]));
+      for (const l of looks.filter((l) => !l.own)) plain.add(l.look);
     }
+    expect([...plain]).toHaveLength(1);
   } finally {
     await subscribe(null);
   }

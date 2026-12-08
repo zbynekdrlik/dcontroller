@@ -66,13 +66,115 @@ fn every_box_can_be_dragged_and_an_attached_one_moves_the_box_it_hangs_from() {
     ] {
         assert!(seen.contains(&kind), "{kind:?}");
     }
-    // An ASIO side moves its bridge; a leg's box its service.
+    // The owners by name, each view: an ASIO side moves its bridge; a
+    // service alone in a view (its PC draws no line there) moves itself; a
+    // leg's box its service; a box at the top itself.
+    let owner = |layer: Layer, name: &str| -> String {
+        let v = only(&g, layer);
+        let s = svg(&v, &layout(&v), None);
+        let tag = node_tags(&s)
+            .into_iter()
+            .find(|t| t.contains(&format!(r#"data-node="{name}""#)))
+            .unwrap_or_else(|| panic!("{layer:?} {name}"))
+            .to_owned();
+        tag.split(r#"data-drag=""#)
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(owner(Layer::Audio, "SoundGrid"), "bridge");
+    assert_eq!(owner(Layer::Audio, "bridge"), "bridge");
+    assert_eq!(owner(Layer::Audio, "gone"), "gone");
+    assert_eq!(owner(Layer::Video, "10.0.7.21:9000"), "10.0.7.21:9000");
+    assert_eq!(owner(Layer::Video, "screen-1"), "10.0.7.21:9000");
+    assert_eq!(owner(Layer::Video, "cam1"), "cam1");
+    assert_eq!(owner(Layer::Intercom, "10.9.9.9:8790"), "10.9.9.9:8790");
+    assert_eq!(owner(Layer::Intercom, "phone-ana"), "10.9.9.9:8790");
+    assert_eq!(owner(Layer::Intercom, "desk"), "desk");
+}
+
+#[test]
+fn every_box_is_chosen_by_a_click_and_the_choice_names_that_box() {
+    let g = rig();
+    for layer in Layer::ALL {
+        let v = only(&g, layer);
+        let s = svg(&v, &layout(&v), None);
+        let tags = node_tags(&s);
+        for (i, n) in v.nodes.iter().enumerate() {
+            let sel = node_sel(&v, i).unwrap_or_else(|| panic!("{layer:?} {}", n.name));
+            // The page reads it off the box and back from the hash.
+            assert!(
+                tags[i].contains(&format!(r#" data-sel="{}""#, esc(&sel.hash()))),
+                "{}",
+                tags[i]
+            );
+            assert_eq!(Sel::from_hash(&sel.hash()), Some(sel.clone()));
+            assert!(has(&v, &sel), "{layer:?} {sel:?}");
+            match n.kind {
+                // A leg's box chooses its leg, a line.
+                NodeKind::Leg => {
+                    assert!(matches!(sel, Sel::Leg { .. }));
+                    assert_eq!(chosen_box(&v, Some(&sel)), None);
+                }
+                _ => assert_eq!(chosen_box(&v, Some(&sel)), Some(i), "{layer:?} {}", n.name),
+            }
+            // A box at the top of its column says so.
+            assert_eq!(tags[i].contains(" data-top"), n.of.is_none(), "{}", tags[i]);
+        }
+    }
+    // An ASIO side by its bridge, the case aside.
     let a = only(&g, Layer::Audio);
-    let s = svg(&a, &layout(&a), None);
-    assert!(
-        s.contains(r#"data-node="SoundGrid""#) && s.contains(r#" data-drag="bridge""#),
-        "{s}"
+    let asio = Sel::Asio {
+        device: "bridge".into(),
+    };
+    assert_eq!(asio.hash(), "#map/asio/bridge");
+    assert!(asio.same(&Sel::Asio {
+        device: "BRIDGE".into()
+    }));
+    assert_eq!(asio.device(), Some("bridge"));
+    assert_eq!(Layer::of(&asio), Some(Layer::Audio));
+    let i = asio_node_of(&a, "Bridge").unwrap();
+    assert_eq!(a.nodes[i].name, "SoundGrid");
+    // Chosen, it is drawn chosen and its two lines come forward.
+    let s = svg(&a, &layout(&a), Some(&asio));
+    assert!(s.contains(r#"<g class="node asio sel""#), "{s}");
+    assert_eq!(
+        edge_tags(&s)
+            .iter()
+            .filter(|t| t.contains(" of") && t.contains("#map/bridge/"))
+            .count(),
+        2
     );
+}
+
+#[test]
+fn a_box_under_another_adds_no_place_column_of_its_own() {
+    // The vdisplay stands alone on the Video view (its PC draws no video
+    // line) and was given a place there. Where its PC is a box (the whole
+    // rig), it stands under that box, in that box's column: its own place
+    // is no empty column there.
+    let mut g = rig();
+    g.places = vec![
+        ("10.0.7.21:9000".into(), "Rack".into()),
+        ("desk".into(), "FOH".into()),
+    ];
+    let titles = |layer: Layer| -> Vec<String> {
+        layout(&only(&g, layer))
+            .titles
+            .into_iter()
+            .map(|t| t.1)
+            .collect()
+    };
+    // Video: the vdisplay alone, in its own place.
+    assert_eq!(titles(Layer::Video), ["Rack", NO_PLACE]);
+    // The whole rig (as the Audio view would draw it if it kept services):
+    // the vdisplay under the desk stands in FOH; no empty "Rack" column.
+    let p = layout(&g);
+    let names: Vec<&str> = p.titles.iter().map(|t| t.1.as_str()).collect();
+    assert_eq!(names, ["FOH", NO_PLACE]);
 }
 
 #[test]

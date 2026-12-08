@@ -70,8 +70,9 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     await expect(node).toHaveClass(/\bsel\b/);
     // The panel under the map (#213: one layout): status, then settings.
     const panel = page.getByTestId("map-detail");
-    await expect(panel.getByTestId("svc-health")).toHaveText("warn");
-    await expect(panel.getByTestId("svc-app")).toHaveText("e2e-display 1.2.3");
+    // Its health is the panel's state, its app the panel's words (#213).
+    await expect(panel.getByTestId("map-state")).toHaveText("warn");
+    await expect(panel.getByTestId("map-what")).toContainText("e2e-display 1.2.3");
     await expect(panel.getByTestId("svc-problems")).toContainText("NDI source not found: CAM 1");
     await expect(panel.getByTestId("svc-status")).toContainText("ndi_connected");
 
@@ -121,7 +122,7 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     expect([now.ndi.source, now.volume_db]).toEqual(["CAM 2", -3]);
     // Its source found, the service says ok: no trouble colour (#213).
     await expect(node).not.toHaveClass(/\b(warn|bad)\b/, { timeout: 30_000 });
-    await expect(panel.getByTestId("svc-health")).toHaveText("ok");
+    await expect(panel.getByTestId("map-state")).toHaveText("ok");
 
     // Another client saved meanwhile: the stale save is refused (412).
     await svc("/_test/touch", { method: "POST" });
@@ -285,7 +286,7 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(page).toHaveURL(new RegExp(`#map/service/${encodeURIComponent(INTERCOM.at)}$`));
     const panel = page.getByTestId("svc-panel");
     await expect(panel).toHaveAttribute("data-service", INTERCOM.at);
-    await expect(panel.getByTestId("svc-app")).toHaveText("intercom 0.4.0");
+    await expect(detail.getByTestId("map-what")).toContainText("intercom 0.4.0");
     await expect(panel.getByTestId("svc-leg")).toHaveCount(4);
     // `links` is the contract's: not again among the hub's own fields.
     await expect(panel.getByTestId("svc-status")).toContainText("clients");
