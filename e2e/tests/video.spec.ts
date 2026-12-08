@@ -76,7 +76,10 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   const line = map.locator(`[data-testid="map-edge"][data-edge="#map/video/${encodeURIComponent(VIDEO.conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}"]`);
   await expect(line).toHaveClass(/\bvideo\b/);
   await expect(line).toHaveAttribute("data-state", "bad");
-  await expect(line.locator(".lbl text")).toContainText(" lost");
+  const hash = (await line.getAttribute("data-edge"))!;
+  const lineLabel = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
+  await expect(lineLabel.locator("text")).toContainText(" lost");
+  await expect(lineLabel).toHaveAttribute("data-state", "bad");
   // A line is the receiver's view: the cambox's outputs draw no line and no
   // box of their own (none named after an address or after nothing).
   await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/video/"]')).toHaveCount(1);
@@ -87,7 +90,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"]`)).toContainText(/Dante audio: [1-9][\d ]* lost/, { timeout: 20_000 });
 
   // A click: its detail and its chart.
-  await line.locator(".lbl").click({ force: true });
+  await lineLabel.click();
   await expect(page.getByTestId("map-title")).toHaveText(`${VIDEO.cam} → ${VIDEO.obs}`);
   await expect(page.getByTestId("map-state")).toHaveText("frames lost in the last hour");
   await expect(page.getByTestId("map-what")).toContainText(`video (jxs) into JXS cam-e2e src · reported by ${VIDEO.obs}`);

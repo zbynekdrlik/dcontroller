@@ -129,10 +129,12 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
 
 // A service's legs on the Map (#198): the intercom hub's `links`, each an
 // edge from its box to what the leg reaches (a Dante device, another
-// service, a video node, else a small box of its own), styled by kind,
-// coloured by the leg's own health, an arrow per way, its values and
-// problems on hover; the Intercom view shows only that. The hub is the
-// suite's test double (`global-setup.ts` `startIntercom`).
+// service, a video node, else a small box of its own), coloured by the
+// leg's own health, an arrow per way, its kind, values and problems on
+// hover; the Intercom view shows only that. Owner 7.12.2026 (#206): no
+// transport line styles or tags, so every leg is drawn in one style and
+// carries no label. The hub is the suite's test double (`global-setup.ts`
+// `startIntercom`).
 test("an intercom's legs are drawn on the Map and its view shows only them", async ({ page }) => {
   test.setTimeout(180_000);
   const msgs: string[] = [];
@@ -174,9 +176,16 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(edge("phone")).toHaveAttribute("data-to", INTERCOM.phone);
     await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveCount(1);
     await expect(map.locator(`g.node.service[data-service="${SERVICE.at}"]`)).toHaveCount(1);
-    // Styled by kind, an arrow per way, coloured by the leg's own health.
-    await expect(edge("phone")).toHaveClass(/\bleg-webrtc\b/);
-    await expect(edge("desk")).toHaveClass(/\bleg-dante\b/);
+    // One style for every kind (#206): no class of its kind, one dash
+    // pattern for all four (dante, hdmi, vban, webrtc), no label on a leg.
+    const legs = map.locator("g.edge.leg");
+    expect((await legs.evaluateAll((es) => es.map((e) => e.getAttribute("data-kind")))).sort()).toEqual(["dante", "hdmi", "vban", "webrtc"]);
+    expect(await legs.evaluateAll((es) => es.filter((e) => /\bleg-/.test(e.getAttribute("class") ?? "")).length)).toBe(0);
+    const dashes = () => map.locator("g.edge.leg path.line").evaluateAll((es) => [...new Set(es.map((e) => getComputedStyle(e).strokeDasharray))]);
+    expect(await dashes()).toEqual(["none"]);
+    await expect(map.locator("g.lbl")).toHaveCount(0);
+    await expect(page.getByTestId("map-legend-intercom")).not.toHaveAttribute("title", /Text on a line/);
+    // An arrow per way, coloured by the leg's own health.
     await expect(edge("phone")).toHaveAttribute("data-direction", "up");
     await expect(edge("desk")).toHaveAttribute("data-direction", "both");
     await expect(edge("screen")).toHaveAttribute("data-direction", "down");
@@ -190,9 +199,10 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(edge("phone")).toHaveAttribute("data-state", "ok");
     const colour = (id: string) => line(id).evaluate((el) => getComputedStyle(el).stroke);
     const ok = await colour("phone");
-    // The hover: the leg's values.
+    // The hover: the leg's kind first, then its values.
     const title = (id: string) => edge(id).locator("path.hit title");
-    await expect(title("phone")).toHaveText("opus 32 kbit/s · 40 ms");
+    await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms");
+    await expect(title("desk")).toHaveText("dante\n48 kHz · RX 4 / TX 0");
 
     // The hub says one leg went bad: that line turns red, the others stay.
     await hub("/_test/link?id=phone&health=bad");
@@ -202,7 +212,10 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(line("phone")).toHaveAttribute("marker-start", "url(#map-arrow-start-bad)");
     expect(await colour("phone")).not.toBe(ok);
     expect(await colour("desk")).toBe(ok);
-    await expect(title("phone")).toHaveText("opus 32 kbit/s · 40 ms\nno packets for 4 s");
+    await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms\nno packets for 4 s");
+    // A leg in trouble: its colour says it, still no label and one style.
+    await expect(map.locator("g.lbl")).toHaveCount(0);
+    expect(await dashes()).toEqual(["none"]);
     // The hub's own box is its own word: still ok.
     await expect(box).toHaveClass(/\bok\b/);
 

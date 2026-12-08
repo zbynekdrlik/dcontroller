@@ -3388,7 +3388,11 @@ mod tests {
         assert!(dv.starts_with(r#"<svg class="map has-sel has-device""#));
         assert!(dv.contains(r#"class="node sel" data-testid="map-node" data-node="bridge""#));
         // player in, stream out, and its two ways to the ASIO side.
-        assert_eq!(dv.matches(" of\"").count() + dv.matches(" of ").count(), 4);
+        // Counted on the lines: their labels carry the look too (#206).
+        assert_eq!(
+            dv.matches(r#" of" data-testid="map-edge""#).count() + dv.matches(" of ").count(),
+            4
+        );
         assert_eq!(
             dv.matches(r#"class="node rel""#).count()
                 + dv.matches(r#"class="node asio rel""#).count(),

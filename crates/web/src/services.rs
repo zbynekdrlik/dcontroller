@@ -392,11 +392,19 @@ mod tests {
         assert_eq!(leg("cam2").state, State::Warn);
         assert_eq!(leg("screen").state, State::Bad);
         assert_eq!(leg("ana2").state, State::Unknown);
-        assert_eq!(leg("cam2").title, "48 kHz · 12 ms\nloss 2%");
-        assert_eq!(leg("cam2").label, "vban");
+        // No transport tag on the line (#206, owner 7.12.2026): its kind
+        // goes first in its hover, before its values and problems.
+        assert_eq!(leg("cam2").title, "vban\n48 kHz · 12 ms\nloss 2%");
+        assert_eq!(leg("desk").title, "dante");
+        assert!(
+            g.edges
+                .iter()
+                .filter(|e| e.leg.is_some())
+                .all(|e| e.label.is_empty())
+        );
         assert_eq!(leg("ana").leg.as_ref().unwrap().arrows, (true, false));
         assert_eq!(leg("screen").leg.as_ref().unwrap().arrows, (false, true));
-        assert_eq!(leg("self").leg.as_ref().unwrap().class(), "alsa");
+        assert_eq!(leg("self").leg.as_ref().unwrap().kind, "alsa");
         // A service with no links draws no leg.
         let (mut g2, d2) = graph();
         with_services(&mut g2, &[svc("10.9.9.9:8790", "warn")], &d2);
@@ -456,14 +464,15 @@ mod tests {
             assert!(v.edges.iter().all(|e| e.leg.is_none()), "{layer:?}");
             assert!(v.nodes.iter().all(|n| n.kind != NodeKind::Leg), "{layer:?}");
         }
-        // Drawn: the leg's kind, its colour, its arrow at the hub's end, its
-        // hover; the phone's box chooses its leg.
+        // Drawn like any line (#206): its colour, its arrow at the hub's end,
+        // its hover with its kind first; no style or label of its kind, even
+        // in trouble; the phone's box chooses its leg.
         let p = map::layout(&ic);
         assert!(p.nodes[phone].y > p.nodes[1].y, "the phone under its hub");
         assert_eq!(p.nodes[phone].x, p.nodes[1].x);
         let svg = map::svg(&ic, &p, None);
         assert!(
-            svg.contains(r##"<g class="edge bad leg leg-webrtc" data-testid="map-edge" data-edge="#map/leg/10.0.7.99%3A8790/ana" data-from="10.0.7.99:8790" data-to="phone-ana" data-state="bad" data-kind="webrtc" data-direction="up"><path class="line" d=""##),
+            svg.contains(r##"<g class="edge bad leg" data-testid="map-edge" data-edge="#map/leg/10.0.7.99%3A8790/ana" data-from="10.0.7.99:8790" data-to="phone-ana" data-state="bad" data-kind="webrtc" data-direction="up"><path class="line" d=""##),
             "{svg}"
         );
         assert!(
@@ -471,9 +480,10 @@ mod tests {
             "{svg}"
         );
         assert!(
-            svg.contains("<title>opus 32 kbit/s\nno packets for 4 s</title>"),
+            svg.contains("<title>webrtc\nopus 32 kbit/s\nno packets for 4 s</title>"),
             "{svg}"
         );
+        assert!(!svg.contains("leg-") && !svg.contains("lbl"), "{svg}");
         assert!(
             svg.contains(r#"data-direction="both"><path class="line""#)
                 && svg.contains(
@@ -493,6 +503,15 @@ mod tests {
         assert!(map::has(&ic, &sel));
         assert!(!map::has(&map::only(&g, map::Layer::Audio), &sel));
         assert_eq!(map::Layer::of(&sel), Some(map::Layer::Intercom));
+    }
+
+    #[test]
+    fn the_style_sheet_has_no_look_per_kind_of_leg() {
+        // Owner 7.12.2026 (#206): no transport line styles; a leg is drawn
+        // like every other line, its colour its state.
+        let css = include_str!("../public/style.css");
+        assert!(!css.contains(".leg-"), "a look per kind of leg");
+        assert!(!css.contains(".edge.leg "), "a look for legs alone");
     }
 
     #[test]

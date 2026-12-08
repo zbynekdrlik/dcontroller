@@ -150,6 +150,9 @@ mod tests {
     use super::*;
     use dcontroller_api::{Devices, Links};
 
+    /// A label in the drawing.
+    const LABEL: &str = r#" data-testid="map-label""#;
+
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }
     }
@@ -350,7 +353,7 @@ mod tests {
         }
         // The drawing has exactly the kept labels.
         let s = svg(&g, &p, None);
-        assert_eq!(s.matches(r#"<g class="lbl">"#).count(), shown.len());
+        assert_eq!(s.matches(LABEL).count(), shown.len());
         // The same rig keeps the same labels every time.
         assert_eq!(of(&g, &p, None, None), kept);
     }
@@ -401,10 +404,7 @@ mod tests {
             s.matches(" focus\" data-testid=\"map-edge\"").count(),
             focus
         );
-        assert_eq!(
-            s.matches(r#"<g class="lbl">"#).count(),
-            pointed.iter().flatten().count()
-        );
+        assert_eq!(s.matches(LABEL).count(), pointed.iter().flatten().count());
         let nobody = Show {
             hover: Some("nobody".into()),
             ..Show::default()
@@ -442,5 +442,161 @@ mod tests {
             .clone();
         let r = ranks(&g, Some(&line), None);
         assert_eq!(r.iter().filter(|k| **k == Rank::Focus).count(), 1);
+    }
+
+    /// Each drawn element with this `data-testid`, in the drawing's order:
+    /// its line (`data-edge`) and its classes.
+    fn looks(s: &str, testid: &str) -> Vec<(String, Vec<String>)> {
+        let head = format!(r#" data-testid="{testid}" data-edge=""#);
+        s.split(r#"<g class=""#)
+            .skip(1)
+            .filter_map(|p| {
+                let (class, rest) = p.split_once('"')?;
+                let (edge, _) = rest.strip_prefix(head.as_str())?.split_once('"')?;
+                Some((
+                    edge.to_owned(),
+                    class.split(' ').map(str::to_owned).collect(),
+                ))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_label_lies_over_every_line_and_under_every_box() {
+        // PP's Intercom view, v0.1.143 (8.12.2026): a label drawn inside
+        // its own line lay under every line drawn after it (the `hdmi`
+        // label crossed by the chosen `alsa` line). The labels are one
+        // layer: after the last line, before the first box, so a box's
+        // name stays over them.
+        let g = dense(6, 2);
+        let p = layout(&g);
+        let kept = of(&g, &p, None, None);
+        let s = svg(&g, &p, None);
+        let first = s.find(LABEL).expect("labels drawn");
+        let last = s.rfind(LABEL).unwrap();
+        assert!(s.rfind(r#"<path class="line""#).unwrap() < first);
+        assert!(last < s.find(r#" data-testid="map-node""#).unwrap());
+        assert_eq!(s.matches(LABEL).count(), kept.iter().flatten().count());
+        // No line holds a label of its own any more.
+        for line in s.split(r#" data-testid="map-edge""#).skip(1) {
+            let line = &line[..line.find("</g>").unwrap()];
+            assert!(!line.contains("lbl"), "{line}");
+        }
+        // Each kept label names its line and carries its state.
+        for (e, k) in g.edges.iter().zip(&kept) {
+            let at = format!(
+                r#"{LABEL} data-edge="{}" data-state="{}">"#,
+                esc(&e.sel.hash()),
+                e.state.class()
+            );
+            assert_eq!(s.matches(&at).count(), usize::from(k.is_some()), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_label_looks_like_its_line_chosen_pointed_quiet_or_of_a_chosen_device() {
+        // Out of its line, a label still takes the line's state colour and
+        // its chosen / pointed / problems-only / chosen-device look (the
+        // style sheet keys them on the label's own classes), and the chosen
+        // line's label lies over the other labels, as its line does.
+        let g = dense(6, 2);
+        let p = layout(&g);
+        let ok = g.edges.iter().position(|e| e.state == State::Ok).unwrap();
+        let chosen = g.edges[ok].sel.clone();
+        let pointed = g.nodes[g.edges[ok].to].name.clone();
+        let show = Show {
+            problems: true,
+            hover: Some(pointed.clone()),
+            ..Show::default()
+        };
+        let same = |s: &str, want: &[&str]| {
+            let lines = looks(s, "map-edge");
+            let labels = looks(s, "map-label");
+            assert!(!labels.is_empty(), "labels drawn");
+            for (edge, class) in &labels {
+                let (_, line) = lines.iter().find(|(e, _)| e == edge).expect("its line");
+                let line: Vec<&String> = line
+                    .iter()
+                    .filter(|c| !["edge", "video", "leg"].contains(&c.as_str()))
+                    .collect();
+                let label: Vec<&String> = class.iter().filter(|c| *c != "lbl").collect();
+                assert_eq!(class[0], "lbl");
+                assert_eq!(label, line, "{edge}");
+            }
+            for w in want {
+                assert!(
+                    labels.iter().any(|(_, c)| c.iter().any(|x| x == w)),
+                    "a label {w}"
+                );
+            }
+            labels
+        };
+        let s = svg_with(&g, &p, Some(&chosen), &show);
+        let labels = same(&s, &["sel", "focus", "quiet", "ok", "bad"]);
+        assert_eq!(
+            labels.last().unwrap().0,
+            chosen.hash(),
+            "the chosen one on top"
+        );
+        let device = Sel::Device { name: pointed };
+        same(&svg(&g, &p, Some(&device)), &["of"]);
+    }
+
+    #[test]
+    fn a_line_with_no_text_keeps_no_label_even_in_trouble() {
+        // A rig service's leg (#206, owner 7.12.2026: no transport tags on
+        // the line) has no label text: no label, not an empty pill, even
+        // when the leg is in trouble (its colour says so).
+        let mut g = dense(6, 2);
+        let bad = g.edges.iter().position(|e| e.state == State::Bad).unwrap();
+        let ok = g.edges.iter().position(|e| e.state == State::Ok).unwrap();
+        for k in [bad, ok] {
+            g.edges[k].label.clear();
+            g.edges[k].lost = None;
+        }
+        let p = layout(&g);
+        let kept = of(&g, &p, None, None);
+        assert_eq!((kept[bad], kept[ok]), (None, None));
+        let s = svg(&g, &p, None);
+        assert_eq!(s.matches(LABEL).count(), kept.iter().flatten().count());
+        for k in [bad, ok] {
+            let at = format!(r#"{LABEL} data-edge="{}""#, esc(&g.edges[k].sel.hash()));
+            assert!(!s.contains(&at), "{at}");
+        }
+    }
+
+    #[test]
+    fn the_style_sheet_gives_a_label_its_lines_look() {
+        let css = include_str!("../../public/style.css");
+        let mut plain = String::new();
+        let mut rest = css;
+        while let Some((code, comment)) = rest.split_once("/*") {
+            plain.push_str(code);
+            rest = comment.split_once("*/").map_or("", |(_, after)| after);
+        }
+        plain.push_str(rest);
+        let mut looks = 0;
+        for (sel, body) in plain.split('}').filter_map(|r| r.split_once('{')) {
+            // A label is not inside its line any more: no selector goes
+            // from a line to a label in it.
+            for one in sel.split(',') {
+                assert!(
+                    !(one.contains(".edge") && one.contains(".lbl")),
+                    "{}",
+                    sel.trim()
+                );
+            }
+            // Every rule that colours or dims a line does its label too.
+            let props: Vec<&str> = body
+                .split(';')
+                .filter_map(|d| d.split_once(':'))
+                .map(|(k, _)| k.trim())
+                .collect();
+            if sel.contains(".edge") && props.iter().any(|p| ["color", "opacity"].contains(p)) {
+                looks += 1;
+                assert!(sel.contains(".lbl"), "{}", sel.trim());
+            }
+        }
+        assert!(looks >= 10, "{looks} looks");
     }
 }

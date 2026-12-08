@@ -1,4 +1,4 @@
-import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
+import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
 
 // #206 (owner, 7.12.2026): a Map line keeps its label (its latency) only
 // where it fits, off every box and every other label. The lines in trouble
@@ -28,20 +28,23 @@ function watch(page: Page): string[] {
 }
 
 const map = (page: Page) => page.getByTestId("map");
-const edges = (page: Page) => map(page).locator('[data-testid="map-edge"]');
+// A line's label: its own layer over the lines (#206), naming its line.
+const label = (page: Page, from: string, to: string) =>
+  map(page).locator(`[data-testid="map-label"][data-edge="#map/link/${from}/${to}"]`);
 
-// Lines and the labels drawn on them, read in one go: the drawing is
+// Lines and whether each has its label, read in one go: the drawing is
 // replaced whenever its data or the pointed box changes.
 async function lines(page: Page): Promise<{ from: string; to: string; label: boolean }[]> {
   return map(page)
-    .locator('[data-testid="map-edge"]')
-    .evaluateAll((es) =>
-      es.map((e) => ({
+    .locator("svg.map")
+    .evaluate((svg) => {
+      const kept = new Set([...svg.querySelectorAll('[data-testid="map-label"]')].map((l) => l.getAttribute("data-edge")));
+      return [...svg.querySelectorAll('[data-testid="map-edge"]')].map((e) => ({
         from: e.getAttribute("data-from") ?? "",
         to: e.getAttribute("data-to") ?? "",
-        label: e.querySelector(":scope > g.lbl") !== null,
-      })),
-    );
+        label: kept.has(e.getAttribute("data-edge")),
+      }));
+    });
 }
 
 async function measured(page: Page) {
@@ -56,8 +59,7 @@ test("a small view keeps every line's label", async ({ page }) => {
   const msgs = watch(page);
   await measured(page);
   await page.goto("/#map");
-  const own = map(page).locator(`[data-testid="map-edge"][data-from="${DEVICE}"][data-to="${DEVICE}"]`);
-  await expect(own.locator("g.lbl text")).toContainText("ms", { timeout: 40_000 });
+  await expect(label(page, DEVICE, DEVICE).locator("text")).toContainText("ms", { timeout: 40_000 });
   // The bridge test device's two delays come once it is read.
   await expect.poll(async () => (await lines(page)).length, { timeout: 40_000 }).toBeGreaterThanOrEqual(3);
   const all = await lines(page);
@@ -65,9 +67,8 @@ test("a small view keeps every line's label", async ({ page }) => {
   expect(msgs).toEqual([]);
 });
 
-test("a dense view keeps the trouble label and drops some; pointing at a box brings its lines' labels back", async ({ page }) => {
-  const msgs = watch(page);
-  await measured(page);
+// The dense rig: the server's real answers passed on with the fakes.
+async function dense(page: Page) {
   await page.route("**/api/devices", async (route) => {
     const res = await route.fetch();
     const body = await res.json();
@@ -116,9 +117,16 @@ test("a dense view keeps the trouble label and drops some; pointing at a box bri
   const bad = map(page).locator(`[data-testid="map-edge"][data-from="${BAD.from}"][data-to="${BAD.to}"]`);
   await expect(bad).toHaveAttribute("data-state", "bad", { timeout: 40_000 });
   await expect.poll(async () => (await lines(page)).filter((l) => l.from.startsWith("dc-e2e-rig-")).length, { timeout: 30_000 }).toBe(N * K);
+}
+
+test("a dense view keeps the trouble label and drops some; pointing at a box brings its lines' labels back", async ({ page }) => {
+  const msgs = watch(page);
+  await measured(page);
+  await dense(page);
+  const badLabel = label(page, BAD.from, BAD.to);
 
   // Dense: the trouble label stays, some others give way.
-  await expect(bad.locator("g.lbl text")).toContainText("late");
+  await expect(badLabel.locator("text")).toContainText("late");
   const calm = await lines(page);
   const dropped = calm.filter((l) => !l.label);
   expect(dropped.length).toBeGreaterThan(0);
@@ -134,11 +142,73 @@ test("a dense view keeps the trouble label and drops some; pointing at a box bri
   const pointed = await lines(page);
   expect(pointed.filter(mine).length).toBe(K + K);
   await expect(map(page).locator('[data-testid="map-edge"].focus')).toHaveCount(K + K);
-  await expect(bad.locator("g.lbl")).toHaveCount(1);
+  await expect(badLabel).toHaveCount(1);
 
   // The pointer away: the view as it was.
   await page.mouse.move(2, 2);
   await expect(map(page).locator("svg.map")).not.toHaveClass(/\bfocus-on\b/);
   await expect.poll(async () => (await lines(page)).filter((l) => !l.label).length).toBe(dropped.length);
+  expect(msgs).toEqual([]);
+});
+
+// PP's Intercom view, v0.1.143 (8.12.2026): a label was drawn inside its
+// own line, so every line drawn after it crossed it. The labels are one
+// layer over every line and under every box; each keeps its line's state
+// colour and look, and a click on it chooses its line.
+test("a label lies over every line and under every box; a click on it chooses its line", async ({ page }) => {
+  const msgs = watch(page);
+  await measured(page);
+  await dense(page);
+  const svg = map(page).locator("svg.map");
+  // The drawing's order: every line, then every label, then every box.
+  const order = await svg.evaluate((s) => {
+    const all = [...s.querySelectorAll('path.line, [data-testid="map-label"], [data-testid="map-node"]')];
+    const at = (pick: (e: Element) => boolean) => all.map((e, i) => (pick(e) ? i : -1)).filter((i) => i >= 0);
+    return {
+      lines: at((e) => e.matches("path.line")),
+      labels: at((e) => e.matches('[data-testid="map-label"]')),
+      boxes: at((e) => e.matches('[data-testid="map-node"]')),
+      inLine: s.querySelectorAll('[data-testid="map-edge"] .lbl').length,
+    };
+  });
+  expect(order.labels.length).toBeGreaterThan(20);
+  expect(order.inLine).toBe(0);
+  expect(Math.max(...order.lines)).toBeLessThan(Math.min(...order.labels));
+  expect(Math.max(...order.labels)).toBeLessThan(Math.min(...order.boxes));
+  // Nothing covers a label: at its centre the label itself is on top
+  // (every label on the screen; the dense rig's lines cross many).
+  await svg.scrollIntoViewIfNeeded();
+  const covered = await svg.evaluate((s) => {
+    const out: string[] = [];
+    let seen = 0;
+    for (const l of s.querySelectorAll('[data-testid="map-label"]')) {
+      const r = l.querySelector("rect")!.getBoundingClientRect();
+      const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+      seen++;
+      const top = document.elementFromPoint(x, y)?.closest('[data-testid="map-label"]');
+      if (top !== l) out.push(l.getAttribute("data-edge") ?? "");
+    }
+    return { seen, out };
+  });
+  expect(covered.seen).toBeGreaterThan(10);
+  expect(covered.out).toEqual([]);
+  // Its line's colour: a good label edged green, the trouble one red.
+  const edgeColour = (l: Locator) => l.locator("rect").evaluate((r) => getComputedStyle(r).stroke);
+  const lineColour = (from: string, to: string) =>
+    map(page).locator(`[data-testid="map-edge"][data-from="${from}"][data-to="${to}"] path.line`).evaluate((p) => getComputedStyle(p).stroke);
+  expect(await edgeColour(label(page, BAD.from, BAD.to))).toBe(await lineColour(BAD.from, BAD.to));
+  const good = map(page).locator('[data-testid="map-label"][data-state="ok"]').first();
+  const hash = (await good.getAttribute("data-edge"))!;
+  const [, , , from, to] = hash.split("/");
+  expect(await edgeColour(label(page, from, to))).toBe(await lineColour(from, to));
+  // A real click on the label (no force: nothing may lie over it) chooses
+  // its line; the label takes the chosen look, the others step back.
+  await label(page, from, to).click();
+  await expect(page).toHaveURL(new RegExp(`${hash}$`));
+  await expect(map(page).locator(`[data-testid="map-edge"][data-edge="${hash}"]`)).toHaveClass(/\bsel\b/);
+  await expect(label(page, from, to)).toHaveClass(/\bsel\b/);
+  await expect(label(page, BAD.from, BAD.to)).toHaveCSS("opacity", "0.6");
+  await expect(label(page, from, to)).toHaveCSS("opacity", "1");
   expect(msgs).toEqual([]);
 });
