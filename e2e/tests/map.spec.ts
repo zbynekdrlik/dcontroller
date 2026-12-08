@@ -341,9 +341,10 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   // (owner 5.12: "problems only" showed a green line without errors).
   await node(DEVICE).click();
   await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
-  // The pointer's lines are marked on hover; the map's SVG is redrawn when
-  // its data changes (dropping the marks), so point again until they show.
-  // Each of the device's lines is quiet exactly when it is good.
+  // The pointer's lines are marked on hover (#206: the pointed box is the
+  // page's own state, drawn into the SVG); point again until the drawing
+  // with the device's lines is there. Each of the device's lines is quiet
+  // exactly when it is good.
   await expect
     .poll(
       async () => {
