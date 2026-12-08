@@ -221,7 +221,7 @@ function startVdisplay(at: string): Promise<Server> {
             run_id: "e2e-vdisplay",
             health: "ok",
             problems: [],
-            // vdisplay 0.1.34's own fields (SNV's CAM1, 8.12.2026): its
+            // vdisplay 0.1.34's own fields (a live one, 8.12.2026): its
             // config again, counters, rates with long floats, a window.
             config,
             config_error: null,

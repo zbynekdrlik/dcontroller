@@ -724,12 +724,20 @@ mod tests {
             "id": {"type": "string", "readOnly": true},
             "info": {"type": "object", "readOnly": true, "properties": {"a": {"type": "number"}}},
             "mode": {"enum": ["a", null]},
+            "pick": {"anyOf": [{"const": "x"}, {"type": "null"}]},
             "scale": {"enum": ["fit", "fill"]},
             "edit": {"type": "boolean", "readOnly": false},
             "gain": {"type": "number"}
         }});
         let keys: Vec<String> = fields(&s).iter().map(Field::key).collect();
-        assert_eq!(keys, ["mode", "scale", "edit", "gain"]);
+        assert_eq!(keys, ["mode", "pick", "scale", "edit", "gain"]);
+        // A value or none (pydantic's `Optional[Literal]`): a choice.
+        let f = fields(&s);
+        let pick = by(&f, "pick");
+        assert_eq!(
+            (&pick.kind, pick.nullable),
+            (&Kind::Choice(vec![json!("x")]), true)
+        );
     }
 
     #[test]

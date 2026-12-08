@@ -178,11 +178,52 @@ mod tests {
         (nums[0], nums[nums.len() - 2])
     }
 
+    /// Points along a drawn path: its curves and its straight pieces.
+    fn along(d: &str) -> Vec<(f64, f64)> {
+        let cmds: Vec<char> = d.chars().filter(char::is_ascii_alphabetic).collect();
+        // The numbers of each part, read between its letter and the next.
+        let mut nums = d
+            .split(|c: char| c.is_ascii_alphabetic())
+            .skip(1)
+            .map(|chunk| {
+                chunk
+                    .split([',', ' '])
+                    .filter(|x| !x.is_empty())
+                    .map(|x| x.parse::<f64>().unwrap())
+                    .collect::<Vec<f64>>()
+            });
+        let mut out = Vec::new();
+        let mut at = (0.0, 0.0);
+        for cmd in cmds {
+            let n = nums.next().unwrap();
+            match cmd {
+                'M' => at = (n[0], n[1]),
+                'L' => {
+                    for t in 0..=20 {
+                        let t = f64::from(t) / 20.0;
+                        out.push((at.0 + (n[0] - at.0) * t, at.1 + (n[1] - at.1) * t));
+                    }
+                    at = (n[0], n[1]);
+                }
+                'C' => {
+                    let p = [at, (n[0], n[1]), (n[2], n[3]), (n[4], n[5])];
+                    for t in 0..=40 {
+                        out.push(bezier(p, f64::from(t) / 40.0));
+                    }
+                    at = p[3];
+                }
+                other => panic!("no {other} in a map path"),
+            }
+        }
+        out
+    }
+
     /// No line between two boxes of "no place set" starts and ends at the
-    /// same x (a curl off a column's edge back into it), and no two boxes
-    /// overlap.
+    /// same x (a curl off a column's edge back into it) or runs under a box
+    /// other than its own two, and no two boxes overlap.
     fn runs_left_to_right(g: &Graph, p: &Placed) {
-        let none = p.titles.iter().position(|t| t.1 == NO_PLACE);
+        // The last: a place of the owner's may carry the same name.
+        let none = p.titles.iter().rposition(|t| t.1 == NO_PLACE);
         for (e, geo) in g.edges.iter().zip(&p.edges) {
             if e.from == e.to
                 || matches!(e.sel, Sel::Bridge { .. })
@@ -199,6 +240,22 @@ mod tests {
                 g.nodes[e.to].name,
                 geo.d
             );
+            for (x, y) in along(&geo.d) {
+                for (i, r) in p.nodes.iter().enumerate() {
+                    let under = x > r.x + 1.0
+                        && x < r.x + r.w - 1.0
+                        && y > r.y + 1.0
+                        && y < r.y + r.h - 1.0;
+                    assert!(
+                        i == e.from || i == e.to || !under,
+                        "{} → {} runs under {} at ({x:.0}, {y:.0}): {}",
+                        g.nodes[e.from].name,
+                        g.nodes[e.to].name,
+                        g.nodes[i].name,
+                        geo.d
+                    );
+                }
+            }
         }
         for (i, a) in p.nodes.iter().enumerate() {
             for (k, b) in p.nodes.iter().enumerate().skip(i + 1) {
@@ -275,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_chain_stands_one_sub_column_per_step() {
-        // cameras and an unnamed input → strih → stream (SNV's Video view).
+        // cameras and an unnamed input → strih → stream (a rig's Video view).
         let mut g = Graph {
             places: vec![("elsewhere".into(), "Attic".into())],
             ..Graph::default()
@@ -369,6 +426,121 @@ mod tests {
             svg(&v, &p, None)
                 .contains(r#"data-service="10.0.7.21:8790" data-place="" data-drag="desk""#)
         );
+    }
+
+    #[test]
+    fn a_line_past_a_sub_column_keeps_a_gap_of_its_own_there() {
+        // cam feeds strih and stream, strih feeds stream: cam → stream
+        // passes strih's sub-column, never under strih's box.
+        let mut g = Graph {
+            places: vec![("elsewhere".into(), "Attic".into())],
+            ..Graph::default()
+        };
+        with_video(
+            &mut g,
+            &video(
+                &["cam", "strih", "stream"],
+                &[("cam", "strih"), ("strih", "stream"), ("cam", "stream")],
+            ),
+            Span::H1,
+        );
+        let p = layout(&g);
+        assert!(x(&g, &p, "cam") < x(&g, &p, "strih"));
+        assert!(x(&g, &p, "strih") < x(&g, &p, "stream"));
+        runs_left_to_right(&g, &p);
+        // A wider rig: two such lines past two sub-columns, and a line from
+        // a real place into the last sub-column.
+        let mut g = Graph {
+            places: vec![("feed".into(), "Stage".into())],
+            ..Graph::default()
+        };
+        with_video(
+            &mut g,
+            &video(
+                &["feed", "a", "b", "c", "d"],
+                &[
+                    ("a", "b"),
+                    ("b", "c"),
+                    ("c", "d"),
+                    ("a", "d"),
+                    ("b", "d"),
+                    ("feed", "d"),
+                    ("feed", "a"),
+                ],
+            ),
+            Span::H1,
+        );
+        let p = layout(&g);
+        runs_left_to_right(&g, &p);
+        inside_areas(&g, &p);
+        assert_eq!(layout(&g), p, "the same every time");
+    }
+
+    #[test]
+    fn a_place_the_owner_named_no_place_set_is_his_place() {
+        // The owner may call a place "no place set": it stays his one
+        // column, and the boxes with no place still stand in sub-columns.
+        let mut g = Graph::default();
+        with_video(
+            &mut g,
+            &video(&["x", "a", "b"], &[("a", "b"), ("x", "a")]),
+            Span::H1,
+        );
+        g.places = vec![("x".into(), NO_PLACE.into())];
+        let p = layout(&g);
+        assert_eq!(
+            p.titles.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(),
+            [NO_PLACE, NO_PLACE]
+        );
+        assert!(x(&g, &p, "x") < x(&g, &p, "a"));
+        assert!(x(&g, &p, "a") < x(&g, &p, "b"));
+        let s = svg(&g, &p, None);
+        assert!(
+            s.contains(r#"data-node="x" data-place="no place set""#),
+            "{s}"
+        );
+        assert!(s.contains(r#"data-node="b" data-place="""#));
+        runs_left_to_right(&g, &p);
+    }
+
+    #[test]
+    fn a_loop_fed_from_outside_starts_where_it_is_fed() {
+        // cam → strih, strih ↔ astream: the walk enters the loop from cam,
+        // not at the name first in order.
+        let mut g = Graph {
+            places: vec![("elsewhere".into(), "Attic".into())],
+            ..Graph::default()
+        };
+        with_video(
+            &mut g,
+            &video(
+                &["cam", "strih", "astream"],
+                &[("cam", "strih"), ("strih", "astream"), ("astream", "strih")],
+            ),
+            Span::H1,
+        );
+        let p = layout(&g);
+        assert!(x(&g, &p, "cam") < x(&g, &p, "strih"));
+        assert!(x(&g, &p, "strih") < x(&g, &p, "astream"));
+    }
+
+    #[test]
+    fn with_no_place_at_all_two_video_chains_do_not_cross_either() {
+        // The four columns of who sends and receives order their boxes by
+        // every kind of line too (#213).
+        let mut g = Graph::default();
+        with_video(
+            &mut g,
+            &video(
+                &["cam-a", "cam-b", "alpha", "zeta"],
+                &[("cam-a", "zeta"), ("cam-b", "alpha")],
+            ),
+            Span::H1,
+        );
+        let p = layout(&g);
+        assert!(p.areas.is_empty());
+        let y = |name: &str| p.nodes[at(&g, name)].y;
+        assert_eq!(y("cam-a") < y("cam-b"), y("zeta") < y("alpha"));
     }
 
     #[test]

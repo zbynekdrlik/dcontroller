@@ -507,13 +507,13 @@ mod tests {
         );
     }
 
-    /// vdisplay 0.1.34's status as SNV's CAM1 answered it (8.12.2026).
+    /// A live vdisplay 0.1.34's status (8.12.2026).
     #[test]
     fn a_status_object_is_a_short_list_its_numbers_rounded_and_config_left_out() {
         let s = Service {
             status: json!({"app": "vdisplay", "version": "0.1.34", "run_id": "r", "health": "warn",
                 "problems": ["sound +107 ms against the picture"],
-                "config": {"version": 1, "video": {"ndi_source": "RESOLUME-SNV (SP-program)"},
+                "config": {"version": 1, "video": {"ndi_source": "CAM-A (Arena - BG)"},
                     "output": {"card": "auto", "connector": "HDMI-A-2", "mode": "auto"}},
                 "config_error": null,
                 "totals": {"video_received": 37955, "video_dropped": 6, "audio_underruns": 7165},
@@ -525,6 +525,8 @@ mod tests {
                     "rates": {"video_received_fps": 29.79982481279009, "audio_underruns_ps": 5.599967078913574},
                     "av_offset_ms": 106.748},
                 "cards": ["card0", "card1"],
+                "outputs": [{"name": "HDMI-A-1", "hz": 50}, {"name": "DP-1", "hz": 60}],
+                "huge": 1e300,
                 "level": -0.004}),
             ..Service::default()
         };
@@ -541,6 +543,8 @@ mod tests {
                 "listing busy s",
                 "window",
                 "cards",
+                "outputs",
+                "huge",
                 "level"
             ]
         );
@@ -584,6 +588,13 @@ mod tests {
             ])
         );
         assert_eq!(row("cards"), Shown::Value("card0, card1".into()));
+        // Items that are objects: one apart from the next.
+        assert_eq!(
+            row("outputs"),
+            Shown::Value("name HDMI-A-1, hz 50; name DP-1, hz 60".into())
+        );
+        // A number past what a panel can show in figures: its power of ten.
+        assert_eq!(row("huge"), Shown::Value("1e300".into()));
         assert_eq!(row("level"), Shown::Value("0".into()), "no minus zero");
     }
 
