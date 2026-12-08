@@ -12,8 +12,6 @@ pub mod labels;
 mod onemodel;
 mod paths;
 mod subcols;
-#[cfg(test)]
-use paths::bezier;
 use subcols::Slot;
 #[cfg(test)]
 mod testkit;

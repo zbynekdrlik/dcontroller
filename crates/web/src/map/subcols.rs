@@ -243,6 +243,7 @@ impl Walk<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::paths::bezier;
     use super::super::testkit::{dev, rig};
     use super::super::*;
     use dcontroller_api::service::Service;
@@ -331,12 +332,12 @@ mod tests {
         [first.0, first.1, last.0, last.1]
     }
 
-    /// Inside "no place set": no line between two of its boxes starts and
-    /// ends at the same x (a curl off a column's edge back into it) or turns
-    /// back on its way, no line that comes into it runs under a box other
-    /// than its own two there, the lines on one side of a box leave it in
-    /// the order they head to (none crosses another at the box), and no two
-    /// boxes overlap.
+    /// Every line with an end in "no place set" (the other there or in a
+    /// real place): it never starts and ends at the same x (a curl off a
+    /// column's edge back into it) or turns back on its way, the part
+    /// inside "no place set"'s area runs under no box but its own two, the
+    /// lines on one side of a box leave it in the order they head to (none
+    /// crosses another at the box); and no two boxes overlap.
     fn runs_left_to_right(g: &Graph, p: &Placed) {
         let Some(none) = p.none else {
             return;
@@ -367,9 +368,6 @@ mod tests {
                         geo.d
                     );
                 }
-            }
-            if !(inside_from && inside_to) {
-                continue;
             }
             let (a, z) = ends(&geo.d);
             assert!(
