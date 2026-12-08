@@ -130,9 +130,11 @@ fn input(
         }
     };
     let k = key.clone();
+    // Its name for a screen reader: a table's cell has no label of its own.
+    let name = f.label.clone();
     let body = match &f.kind {
         Kind::Bool => view! {
-            <input type="checkbox" data-testid="svc-input" data-path=key.clone()
+            <input type="checkbox" data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                 prop:checked=move || now() == "true"
                 on:change=move |ev| set(event_target_checked(&ev).to_string())/>
         }
@@ -167,7 +169,7 @@ fn input(
                     .collect_view()
             };
             view! {
-                <select data-testid="svc-input" data-path=key.clone()
+                <select data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                     on:change=move |ev| set(event_target_value(&ev))>{opts}</select>
             }
             .into_any()
@@ -175,14 +177,14 @@ fn input(
         Kind::Number { integer } => {
             let step = if *integer { "1" } else { "any" };
             view! {
-                <input type="number" step=step data-testid="svc-input" data-path=key.clone()
+                <input type="number" step=step data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                     min=f.min.map(|x| x.to_string()) max=f.max.map(|x| x.to_string())
                     prop:value=now on:change=move |ev| set(event_target_value(&ev))/>
             }
             .into_any()
         }
         Kind::Text | Kind::Json => view! {
-            <input type="text" data-testid="svc-input" data-path=key.clone()
+            <input type="text" data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                 prop:value=now on:change=move |ev| set(event_target_value(&ev))/>
         }
         .into_any(),
@@ -337,19 +339,9 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
             return view! { <p class="status" data-testid="svc-gone">"not configured on this box"</p> }
                 .into_any();
         };
+        // Its health and app are the panel's state, what and figures (#213:
+        // one layout), not said again here.
         let (state, why) = s.state();
-        let chip = match state {
-            "unknown" => "chip none".to_owned(),
-            st => format!("chip {st}"),
-        };
-        let head = [s.app.clone(), s.version.clone()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let run = s.run_id.clone().map(|r| {
-            view! { <span class="muted small" title="run id">{r}</span> }
-        });
         let problems = (!s.problems.is_empty()).then(|| {
             view! {
                 <ul class="svc-problems" data-testid="svc-problems">
@@ -375,11 +367,6 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
         let legs = leg.with_value(|l| legs(&s, l.as_deref(), false));
         view! {
             <div class="svc-panel" data-testid="svc-panel" data-service=s.id.clone()>
-                <p class="svc-head">
-                    <span class=chip data-testid="svc-health" data-state=state>{state}</span>
-                    <b data-testid="svc-app">{head}</b>
-                    {run}
-                </p>
                 {problems}
                 {why}
                 {legs}

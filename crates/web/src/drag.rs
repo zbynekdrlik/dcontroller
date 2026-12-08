@@ -158,11 +158,10 @@ fn target(d: &Drag, x: f64, y: f64) -> Option<Target> {
                     continue;
                 }
                 let place = area.get_attribute("data-place").unwrap_or_default();
-                // The boxes at the top of the place's column: one per name
-                // that has a place (a box under another moves with it).
-                let mut boxes: Vec<Stack> = all(&d.wrap, "svg.map g.node[data-drag]")
+                // The boxes at the top of the place's column (`data-top`): one
+                // per name that has a place (a box under another moves with it).
+                let mut boxes: Vec<Stack> = all(&d.wrap, "svg.map g.node[data-top]")
                     .into_iter()
-                    .filter(|n| n.get_attribute("data-drag") == n.get_attribute("data-node"))
                     .filter(|n| n.get_attribute("data-place").unwrap_or_default() == place)
                     .filter(|n| n.get_attribute("data-drag").as_deref() != Some(name.as_str()))
                     .filter_map(|n| {

@@ -27,6 +27,7 @@ mod lat;
 mod map;
 mod mapdetail;
 mod mappage;
+mod mapstrip;
 mod matrix;
 mod mdns;
 mod mtr;

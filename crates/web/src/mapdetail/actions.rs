@@ -246,10 +246,28 @@ pub(super) fn actions(d: Detail) -> AnyView {
             <crate::svcpanel::Settings id=id/>
         }
         .into_any(),
-        map::Sel::Leg { service, .. } => view! {
-            <a class="act" href=map::Sel::Service { id: service.clone() }.hash() data-testid="map-act-service">"Its service and settings"</a>
+        map::Sel::Leg { service, id } => {
+            // A leg that ends at a box of its own: that box's place field
+            // (it moves the box it stands under, #213).
+            let leg = map::Sel::Leg {
+                service: service.clone(),
+                id,
+            };
+            let place = d.graph.with(|g| {
+                map::edge_of(g, &leg)
+                    .filter(|e| g.nodes[e.to].kind == map::NodeKind::Leg)
+                    .map(|e| {
+                        let owner = map::drag_owner(g, e.to).to_owned();
+                        let other = owner != g.nodes[e.to].name;
+                        view! { <PlaceEdit device=owner named=other/> }
+                    })
+            });
+            view! {
+                <a class="act" href=map::Sel::Service { id: service.clone() }.hash() data-testid="map-act-service">"Its service and settings"</a>
+                {place}
+            }
+            .into_any()
         }
-        .into_any(),
         map::Sel::Device { name } => device(d, &name, place.into_any()),
     }
 }

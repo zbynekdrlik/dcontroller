@@ -35,11 +35,17 @@ pub(super) fn tables(d: Detail) -> AnyView {
         map::Sel::Leg { service, id } => {
             view! { <crate::svcpanel::LegRow service=service id=id/> }.into_any()
         }
-        map::Sel::Device { .. } | map::Sel::Asio { .. } => match d.chosen_box() {
-            Some(n) => d.all.with(|g| connections(d.m, g, n)),
-            None => view! { <p class="muted" data-testid="map-dev-none">"No connection."</p> }
-                .into_any(),
-        },
+        // A box's lines in the view shown (#213: what is drawn there).
+        map::Sel::Device { .. } | map::Sel::Asio { .. } => {
+            d.graph
+                .with(|g| match map::chosen_box(g, d.shown.get().as_ref()) {
+                    Some(n) => connections(d.m, g, n),
+                    None => {
+                        view! { <p class="muted" data-testid="map-dev-none">"No connection."</p> }
+                            .into_any()
+                    }
+                })
+        }
     }
 }
 
@@ -115,7 +121,7 @@ fn link(d: Detail, from: &str, to: &str) -> AnyView {
             </div>
         }
     });
-    let others: Vec<Row> = d.all.with(|g| {
+    let others: Vec<Row> = d.graph.with(|g| {
         let Some(n) = map::node_of(g, to) else {
             return Vec::new();
         };

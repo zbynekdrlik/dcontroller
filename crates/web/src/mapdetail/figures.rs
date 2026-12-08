@@ -24,7 +24,8 @@ pub(super) fn figures(d: Detail) -> AnyView {
 
 /// A device, absent device or video node: its own state, its lines.
 fn device(d: Detail, name: &str) -> AnyView {
-    d.all.with(|g| {
+    // Its lines in the view shown (#213: what is drawn there).
+    d.graph.with(|g| {
         let Some(n) = map::node_of(g, name).or_else(|| map::video_node_of(g, name)) else {
             return ().into_any();
         };
@@ -118,7 +119,7 @@ fn service(d: Detail, id: &str) -> AnyView {
             {tile("map-fig-health", "Health".to_owned(), state.to_owned(), why, matches!(state, "bad" | "warn"))}
             {tile("map-fig-problems", "Problems".to_owned(), x.problems.len().to_string(), String::new(), !x.problems.is_empty())}
             {tile("map-fig-legs", "Legs".to_owned(), legs.len().to_string(), if bad_legs > 0 { format!("{bad_legs} in trouble") } else { String::new() }, bad_legs > 0)}
-            {tile("map-fig-version", "Version".to_owned(), x.version.clone().unwrap_or_else(|| "–".to_owned()), x.app.clone().unwrap_or_default(), false)}
+            {tile("map-fig-version", "Version".to_owned(), x.version.clone().unwrap_or_else(|| "–".to_owned()), [x.app.clone(), x.run_id.as_ref().map(|r| format!("run {r}"))].into_iter().flatten().collect::<Vec<_>>().join(" · "), false)}
         }
         .into_any()
     })

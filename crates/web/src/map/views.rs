@@ -126,7 +126,8 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// the network (dimmed, no colour). Its lines carry their own states.
 pub fn node_state(n: &super::Node) -> (State, String) {
     if let Some(h) = n.health {
-        return (h, n.lines[1].clone());
+        // Its own word; its problems are its panel's figures and list.
+        return (h, h.class().to_owned());
     }
     match n.kind {
         NodeKind::Missing => (State::Unknown, n.lines[0].clone()),

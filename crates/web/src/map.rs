@@ -1179,7 +1179,13 @@ pub fn has(g: &Graph, sel: &Sel) -> bool {
 /// A device's connections: into it, out of it, and inside it (a bridge's
 /// two ways), each in the graph's order.
 pub fn edges_of(g: &Graph, node: usize) -> [Vec<&Edge>; 3] {
-    let dante = |e: &&Edge| matches!(e.sel, Sel::Link { .. } | Sel::Video { .. });
+    // Every line drawn to or from a box, a leg too (#213).
+    let dante = |e: &&Edge| {
+        matches!(
+            e.sel,
+            Sel::Link { .. } | Sel::Video { .. } | Sel::Leg { .. }
+        )
+    };
     [
         g.edges
             .iter()
@@ -1272,9 +1278,16 @@ fn by_place(g: &Graph) -> (Vec<usize>, Vec<f64>, Vec<String>) {
             .find(|(d, _)| *d == n.name)
             .map(|(_, p)| p.as_str())
     };
+    // A place is a column when a box at the top stands in it: a box under
+    // another stands in that one's column, whatever place its own name has
+    // (#213: a service alone on one view, under its PC on another).
     let mut names: Vec<String> = Vec::new();
     for (_, p) in &g.places {
-        if !names.contains(p) && g.nodes.iter().any(|n| of(n) == Some(p.as_str())) {
+        if !names.contains(p)
+            && g.nodes
+                .iter()
+                .any(|n| n.of.is_none() && of(n) == Some(p.as_str()))
+        {
             names.push(p.clone());
         }
     }
@@ -1895,6 +1908,9 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         // What a drag of this box moves (#213): the name its place is kept
         // by, the box it hangs from at the top.
         let drag = esc(drag_owner(g, i));
+        // A box at the top of its column (#213): `drag.rs` orders a place's
+        // column by these.
+        let top = if n.of.is_none() { " data-top" } else { "" };
         // What a click on it chooses (#213: every kind of box is chosen).
         let pick = node_sel(g, i).map_or_else(String::new, |s| {
             format!(r#" data-sel="{}""#, esc(&s.hash()))
@@ -1909,7 +1925,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
                     format!(r#" data-edge="{}""#, esc(&e.sel.hash()))
                 });
             s.push_str(&format!(
-                r#"<g class="node leg{}{}" data-testid="map-node" data-node="{}"{leg} data-place="{}" data-drag="{drag}"{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text></g>"#,
+                r#"<g class="node leg{}{}" data-testid="map-node" data-node="{}"{leg} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text></g>"#,
                 if ends.contains(&i) { " rel" } else { "" },
                 if hit(n) { " hit" } else { "" },
                 esc(&n.name),
@@ -2001,7 +2017,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             24
         };
         s.push_str(&format!(
-            r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service_attr} data-place="{}" data-drag="{drag}"{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}</g>"#,
+            r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service_attr} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}</g>"#,
             if device == Some(i) {
                 " sel"
             } else if ends.contains(&i) {
