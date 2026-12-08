@@ -202,6 +202,16 @@ test("a label lies over every line and under every box; a click on it chooses it
   const hash = (await good.getAttribute("data-edge"))!;
   const [, , from, to] = hash.split("/");
   expect(await edgeColour(label(page, from, to))).toBe(await lineColour(from, to));
+  // Pointing at a label lights its line (the label lies in its own layer;
+  // the page marks both): the line wider than the others.
+  const width = (h: string) =>
+    map(page).locator(`[data-testid="map-edge"][data-edge="${h}"] path.line`).evaluate((p) => parseFloat(getComputedStyle(p).strokeWidth));
+  const calmWidth = await width(hash);
+  await label(page, from, to).hover();
+  await expect(map(page).locator(`[data-testid="map-edge"][data-edge="${hash}"]`)).toHaveClass(/\bhov\b/);
+  await expect(label(page, from, to)).toHaveClass(/\bhov\b/);
+  await expect.poll(() => width(hash)).toBeGreaterThan(calmWidth);
+  await expect(map(page).locator(".hov")).toHaveCount(2);
   // A real click on the label (no force: nothing may lie over it) chooses
   // its line; the label takes the chosen look, the others step back.
   await label(page, from, to).click();

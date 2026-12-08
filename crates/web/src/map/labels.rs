@@ -131,15 +131,14 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
 /// A kept label as SVG: the line's label, and the audio it lost. It lies
 /// in the labels' own layer (over every line, #206), so it carries its
 /// line's `look` (state, chosen, pointed, stepped back: the style sheet
-/// colours and dims it as its line) and its line's choice, `data-edge`,
-/// which a click on it takes.
-pub fn svg(e: &Edge, l: &Rect, look: &str) -> String {
+/// colours and dims it as its line) and its line's choice, `data-edge`
+/// (`hash`, escaped), which a click on it takes.
+pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str) -> String {
     let lost = e.lost.as_ref().map_or(String::new(), |t| {
         format!(r#"<tspan class="lost"> · {}</tspan>"#, esc(t))
     });
     format!(
-        r#"<g class="lbl {look}" data-testid="map-label" data-edge="{}" data-state="{}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
-        esc(&e.sel.hash()),
+        r#"<g class="lbl {look}" data-testid="map-label" data-edge="{hash}" data-state="{}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
         e.state.class(),
         l.x,
         l.y,
@@ -600,7 +599,7 @@ mod tests {
             rest = comment.split_once("*/").map_or("", |(_, after)| after);
         }
         plain.push_str(rest);
-        let (mut looks, mut blind) = (0, 0);
+        let (mut looks, mut blind) = (0, String::new());
         for (sel, body) in plain.split('}').filter_map(|r| r.split_once('{')) {
             // A label is not inside its line any more: no selector goes
             // from a line to a label in it. The selectors of a list are cut
@@ -640,11 +639,18 @@ mod tests {
             }
             // A label stepped back takes no click (#206): it lies over
             // every line, and the line seen under it must get the click.
-            if sel.contains(".lbl.quiet") && props.contains(&"pointer-events") {
-                blind += 1;
+            if body.replace(' ', "").contains("pointer-events:none") && sel.contains(".lbl") {
+                blind.push_str(sel);
             }
         }
         assert!(looks >= 10, "{looks} looks");
-        assert_eq!(blind, 1, "a quiet label takes no click");
+        // Stepped back by "problems only" or by a chosen device; never the
+        // chosen line's label or the one pointed at.
+        for dim in [
+            "svg.map.problems .lbl.quiet:not(.sel):not(.hov)",
+            "svg.map.has-device .lbl:not(.of):not(.sel)",
+        ] {
+            assert!(blind.contains(dim), "{dim} takes no click: {blind}");
+        }
     }
 }

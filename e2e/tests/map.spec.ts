@@ -341,11 +341,12 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   await expect(page.getByTestId("map-problems")).toHaveAttribute("aria-pressed", "true");
   await expect(map.locator("svg.map")).toHaveClass(/\bproblems\b/);
   const good = states.filter((s) => s === "ok" || s === "unknown").length;
+  expect(good).toBeGreaterThan(0);
   await expect(map.locator('[data-testid="map-edge"].quiet')).toHaveCount(good);
-  if (good > 0) await expect(map.locator('[data-testid="map-edge"].quiet').first()).toHaveCSS("opacity", "0.1");
+  await expect(map.locator('[data-testid="map-edge"].quiet').first()).toHaveCSS("opacity", "0.1");
   // Their labels step back with them (#206: a label is no longer inside its
   // line, it carries the line's look itself).
-  if (good > 0) {
+  {
     const quiet = map.locator('[data-testid="map-label"].quiet');
     await expect(quiet.first()).toHaveCSS("opacity", "0.1");
     // A label stepped back takes no click: the line seen under it does.

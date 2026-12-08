@@ -1943,6 +1943,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         let (e, geo) = (&g.edges[k], &p.edges[k]);
         let class = e.state.class();
         let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
+        let hash = esc(&e.sel.hash());
         // The line's look, its label's too: its state, chosen, of the
         // chosen device, its box pointed at, stepped back, itself pointed
         // at (or its label).
@@ -1956,7 +1957,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             } else {
                 ""
             },
-            if show.line.as_deref() == Some(e.sel.hash().as_str()) {
+            if show.line.as_deref().is_some_and(|l| esc(l) == hash) {
                 " hov"
             } else {
                 ""
@@ -1964,7 +1965,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         );
         // Its label, when it fits (#206).
         if let Some(l) = kept[k] {
-            lbls.push_str(&labels::svg(e, &l, &look));
+            lbls.push_str(&labels::svg(e, &l, &look, &hash));
         }
         let (leg, leg_attrs, arrows) = marks(e);
         s.push_str(&format!(
@@ -1975,7 +1976,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             } else {
                 ""
             },
-            esc(&e.sel.hash()),
+            hash,
             esc(from),
             esc(to),
             geo.d,

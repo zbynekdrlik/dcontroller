@@ -436,10 +436,10 @@ svg.map.has-device .edge.of path.line { stroke-width: 3; }
 /* Problems only beats a chosen device: its good lines stay back too (owner 5.12). */
 svg.map.problems :is(.edge, .lbl).quiet:not(.sel):not(:hover):not(.hov) { opacity: 0.1; }
 /* A label stepped back takes no click: it lies over every line (#206), and
-   the line seen under it must get the click. */
+   the line seen under it must get the click. (A pointed box's dimming needs
+   none: the pointer is on the box.) */
 svg.map.problems .lbl.quiet:not(.sel):not(.hov),
-svg.map.has-device .lbl:not(.of):not(.sel),
-svg.map.focus-on .lbl:not(.focus):not(.sel) { pointer-events: none; }
+svg.map.has-device .lbl:not(.of):not(.sel) { pointer-events: none; }
 table.grid tr.click { cursor: pointer; }
 /* A choice scrolls its detail to the top of the window (#142): the panel
    holds a window's height so the scroll always lands, and the chart does
