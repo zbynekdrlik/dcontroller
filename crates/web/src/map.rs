@@ -1434,17 +1434,33 @@ pub fn layout(g: &Graph) -> Placed {
     } else {
         (columns(g), COL_X.to_vec(), Vec::new())
     };
+    // "no place set" (the last place) in sub-columns by its own lines
+    // (#213, `subcols`): a box's column in the layout is its place's plus
+    // its sub-column, each sub-column a place's width further right.
+    let none = names.iter().position(|n| n == NO_PLACE);
+    let sub = subcols::of(g, &cols, none);
+    let lcols: Vec<usize> = cols.iter().zip(&sub.depth).map(|(c, d)| c + d).collect();
+    let deepest = sub.depth.iter().copied().max().unwrap_or(0);
+    let lxs: Vec<f64> = match none {
+        Some(c) => xs
+            .iter()
+            .copied()
+            .chain((1..=deepest).map(|d| xs[c] + d as f64 * PLACE_PITCH))
+            .collect(),
+        None => xs.clone(),
+    };
     let width = if placed {
-        (PLACE_EDGE * 2.0 + BOX_W + (xs.len() - 1) as f64 * PLACE_PITCH).max(900.0)
+        (PLACE_EDGE * 2.0 + BOX_W + (lxs.len() - 1) as f64 * PLACE_PITCH).max(900.0)
     } else {
         WIDTH
     };
     let lower = |i: usize| g.nodes[i].name.to_lowercase();
-    // A column's order: its devices (an ASIO side follows its bridge).
-    let mut order: Vec<Vec<usize>> = vec![Vec::new(); xs.len()];
-    for (i, n) in g.nodes.iter().enumerate() {
-        if n.of.is_none() {
-            order[cols[i]].push(i);
+    // A column's order: its devices (an ASIO side follows its bridge), and
+    // in "no place set" every box heading a stack of its own.
+    let mut order: Vec<Vec<usize>> = vec![Vec::new(); lxs.len()];
+    for i in 0..g.nodes.len() {
+        if sub.head[i] {
+            order[lcols[i]].push(i);
         }
     }
     // With places: a place's devices stand as the owner put them (the
@@ -1463,7 +1479,7 @@ pub fn layout(g: &Graph) -> Placed {
     // followed by its legs' own boxes (#198).
     let attached = |i: usize| -> Vec<usize> {
         let mut a: Vec<usize> = (0..g.nodes.len())
-            .filter(|&k| g.nodes[k].of == Some(i))
+            .filter(|&k| g.nodes[k].of == Some(i) && !sub.head[k])
             .collect();
         a.sort_by_key(|&k| g.nodes[k].kind != NodeKind::Asio);
         a
@@ -1494,7 +1510,7 @@ pub fn layout(g: &Graph) -> Placed {
                         BOX_H
                     };
                     rects[k] = Rect {
-                        x: xs[c],
+                        x: lxs[c],
                         y,
                         w: BOX_W,
                         h,
@@ -1507,17 +1523,18 @@ pub fn layout(g: &Graph) -> Placed {
         }
         let tallest = heights.iter().copied().fold(BOX_H, f64::max);
         for (i, r) in rects.iter_mut().enumerate() {
-            r.y += TOP + (tallest - heights[cols[i]]) / 2.0;
+            r.y += TOP + (tallest - heights[lcols[i]]) / 2.0;
         }
         (rects, TOP + tallest + 24.0)
     };
     let (mut rects, mut height) = place(&order);
     // Each column in turn by the mean height of its devices' partners in
-    // the other columns: connected devices end up at the same height.
-    let turns: Vec<usize> = if placed {
-        (0..xs.len()).filter(|&c| names[c] == NO_PLACE).collect()
-    } else {
-        vec![1, 2, 0, 3]
+    // the other columns: connected devices end up at the same height. With
+    // places only the sub-columns of "no place set" are ordered so.
+    let turns: Vec<usize> = match none {
+        Some(c) => (c..lxs.len()).collect(),
+        None if placed => Vec::new(),
+        None => vec![1, 2, 0, 3],
     };
     for _ in 0..3 {
         for &c in &turns {
@@ -1525,13 +1542,13 @@ pub fn layout(g: &Graph) -> Placed {
                 let partners: Vec<f64> = g
                     .edges
                     .iter()
-                    .filter(|e| matches!(e.sel, Sel::Link { .. }))
+                    .filter(|e| subcols::across(e))
                     .filter_map(|e| match (e.from == i, e.to == i) {
                         (true, false) => Some(e.to),
                         (false, true) => Some(e.from),
                         _ => None,
                     })
-                    .filter(|&o| cols[o] != c)
+                    .filter(|&o| lcols[o] != c)
                     .map(|o| rects[o].mid_y())
                     .collect();
                 if partners.is_empty() {
@@ -1561,7 +1578,7 @@ pub fn layout(g: &Graph) -> Placed {
         {
             return None;
         }
-        Some(match cols[e.from].cmp(&cols[e.to]) {
+        Some(match lcols[e.from].cmp(&lcols[e.to]) {
             std::cmp::Ordering::Less => (Side::Right, Side::Left),
             std::cmp::Ordering::Greater => (Side::Left, Side::Right),
             std::cmp::Ordering::Equal if rects[e.from].y < rects[e.to].y => {
@@ -1674,11 +1691,19 @@ pub fn layout(g: &Graph) -> Placed {
                 .enumerate()
                 .map(|(c, n)| (xs[c] - 8.0, n))
                 .collect(),
+            // "no place set"'s area holds all its sub-columns.
             xs.iter()
-                .map(|&x| Rect {
+                .enumerate()
+                .map(|(c, &x)| Rect {
                     x: x - 20.0,
                     y: 4.0,
-                    w: BOX_W + 40.0,
+                    w: BOX_W
+                        + 40.0
+                        + if Some(c) == none {
+                            deepest as f64 * PLACE_PITCH
+                        } else {
+                            0.0
+                        },
                     h: height - 8.0,
                 })
                 .collect(),

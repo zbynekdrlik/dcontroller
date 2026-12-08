@@ -1,5 +1,154 @@
 //! "no place set" in sub-columns by its own lines (#213, main session's
-//! live read of v0.1.145, 8.12.2026).
+//! live read of v0.1.145, 8.12.2026). The boxes with no place have no
+//! arrangement of the owner's, so their lines give them one: a box fed
+//! from another box there stands one sub-column right of it (a leg runs
+//! from its service), so every line there runs left to right instead of
+//! leaving one column's edge and curling back into it. A real place keeps
+//! the owner's single column and order. Pure: [`super::layout`] calls it.
+
+use super::{Edge, Graph, Sel};
+
+/// Where each box stands in "no place set".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sub {
+    /// Its sub-column there (0 the first); 0 for every box elsewhere.
+    pub depth: Vec<usize>,
+    /// It heads a stack of its own: a box at the top, or, in "no place
+    /// set" only, a box hanging under another that a line joins to a box
+    /// of its own stack (a leg's own box under its service, a hub under the
+    /// PC one of its legs ends at). Any other box stands under the one it
+    /// hangs from, as everywhere.
+    pub head: Vec<bool>,
+}
+
+/// A line between two boxes that runs across: a Dante, video or leg line
+/// (each orders a column's boxes by their partners too, so two chains in
+/// "no place set" do not cross). A bridge's two lines to its ASIO side
+/// stand straight down under it.
+pub fn across(e: &Edge) -> bool {
+    matches!(
+        e.sel,
+        Sel::Link { .. } | Sel::Video { .. } | Sel::Leg { .. }
+    ) && e.from != e.to
+}
+
+/// The sub-columns of "no place set" (its column in `cols` is `none`;
+/// `None`: the map is not laid out by places, every box at depth 0). Only
+/// the lines between two of its boxes count: a box stands one sub-column
+/// right of its deepest source there (none: the first sub-column), a leg
+/// going from its service to its end. A loop is broken by a depth-first
+/// walk in name order dropping the line that closes it, so the same rig is
+/// laid out the same way every time.
+pub fn of(g: &Graph, cols: &[usize], none: Option<usize>) -> Sub {
+    let n = g.nodes.len();
+    let mut head: Vec<bool> = g.nodes.iter().map(|b| b.of.is_none()).collect();
+    let mut depth = vec![0; n];
+    let Some(none) = none else {
+        return Sub { depth, head };
+    };
+    let here = |i: usize| cols[i] == none;
+    let lines: Vec<&Edge> = g
+        .edges
+        .iter()
+        .filter(|e| across(e) && here(e.from) && here(e.to))
+        .collect();
+    // The box heading `i`'s stack, and how many steps `i` hangs under it.
+    let stack = |head: &[bool], mut i: usize| -> (usize, usize) {
+        let mut steps = 0;
+        while !head[i] && steps < n {
+            match g.nodes[i].of {
+                Some(up) => {
+                    i = up;
+                    steps += 1;
+                }
+                None => break,
+            }
+        }
+        (i, steps)
+    };
+    // A line inside one stack would curl: the box hanging deeper (the
+    // line's end when both hang as deep) heads a stack of its own. Each
+    // turn makes one more head, so this ends.
+    while let Some(i) = lines.iter().find_map(|e| {
+        let ((a, da), (z, dz)) = (stack(&head, e.from), stack(&head, e.to));
+        (a == z).then_some(if da > dz { e.from } else { e.to })
+    }) {
+        head[i] = true;
+    }
+    // The stacks in name order, and the lines between them.
+    let key = |i: usize| (g.nodes[i].name.to_lowercase(), i);
+    let mut heads: Vec<usize> = (0..n).filter(|&i| head[i] && here(i)).collect();
+    heads.sort_by_key(|&i| key(i));
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for e in &lines {
+        let (a, z) = (stack(&head, e.from).0, stack(&head, e.to).0);
+        if a != z && !next[a].contains(&z) {
+            next[a].push(z);
+        }
+    }
+    for list in &mut next {
+        list.sort_by_key(|&i| key(i));
+    }
+    let mut walk = Walk {
+        next: &next,
+        seen: vec![Seen::Not; n],
+        kept: vec![Vec::new(); n],
+        done: Vec::new(),
+    };
+    for &i in &heads {
+        if walk.seen[i] == Seen::Not {
+            walk.from(i);
+        }
+    }
+    // Every kept line runs forward in the walk's reversed finishing order.
+    for &a in walk.done.iter().rev() {
+        for &z in &walk.kept[a] {
+            depth[z] = depth[z].max(depth[a] + 1);
+        }
+    }
+    for i in 0..n {
+        if here(i) && !head[i] {
+            depth[i] = depth[stack(&head, i).0];
+        }
+    }
+    Sub { depth, head }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Not,
+    OnTheWalk,
+    Done,
+}
+
+/// A depth-first walk over the stacks' lines that keeps every line but
+/// those that close a loop.
+struct Walk<'a> {
+    next: &'a [Vec<usize>],
+    seen: Vec<Seen>,
+    kept: Vec<Vec<usize>>,
+    /// The stacks in the order the walk finished them.
+    done: Vec<usize>,
+}
+
+impl Walk<'_> {
+    fn from(&mut self, i: usize) {
+        self.seen[i] = Seen::OnTheWalk;
+        for &z in &self.next[i] {
+            match self.seen[z] {
+                Seen::Not => {
+                    self.kept[i].push(z);
+                    self.from(z);
+                }
+                // Back to a stack still on the walk: the line closes a loop.
+                Seen::OnTheWalk => {}
+                Seen::Done => self.kept[i].push(z),
+            }
+        }
+        self.seen[i] = Seen::Done;
+        self.done.push(i);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -270,6 +419,28 @@ mod tests {
         assert_eq!(x(&g, &p, "amp"), x(&g, &p, "src"), "fed only from Stage");
         runs_left_to_right(&g, &p);
         inside_areas(&g, &p);
+    }
+
+    #[test]
+    fn two_chains_side_by_side_do_not_cross() {
+        // By name the cameras stand cam-a, cam-b and their receivers
+        // alpha, zeta: cam-a's line to zeta would cross cam-b's to alpha.
+        let mut g = Graph {
+            places: vec![("elsewhere".into(), "Attic".into())],
+            ..Graph::default()
+        };
+        with_video(
+            &mut g,
+            &video(
+                &["cam-a", "cam-b", "alpha", "zeta"],
+                &[("cam-a", "zeta"), ("cam-b", "alpha")],
+            ),
+            Span::H1,
+        );
+        let p = layout(&g);
+        let y = |name: &str| p.nodes[at(&g, name)].y;
+        assert_eq!(y("cam-a") < y("cam-b"), y("zeta") < y("alpha"));
+        runs_left_to_right(&g, &p);
     }
 
     #[test]
