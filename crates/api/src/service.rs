@@ -310,15 +310,21 @@ pub fn words(key: &str) -> String {
 }
 
 /// A status value for the eye (#213): a number with at most two decimals
-/// and no trailing zeros (an integer as one, never `-0`), a string bare,
-/// `null` or nothing as `none`, a list's items and an object's fields
-/// (`key value`) joined by commas.
+/// and no trailing zeros (an integer as one, never `-0`, past 1e15 by its
+/// power of ten), a string bare, `null` or nothing as `none`, an object's
+/// fields (`key value`) joined by commas, a list's items too (items that
+/// are objects set apart by semicolons).
 pub fn figure(v: &Value) -> String {
     match v {
         Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
         Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), rounded),
         Value::Array(items) if !items.is_empty() => {
-            items.iter().map(figure).collect::<Vec<_>>().join(", ")
+            let apart = if items.iter().any(Value::is_object) {
+                "; "
+            } else {
+                ", "
+            };
+            items.iter().map(figure).collect::<Vec<_>>().join(apart)
         }
         Value::Object(fields) if !fields.is_empty() => fields
             .iter()
@@ -331,8 +337,14 @@ pub fn figure(v: &Value) -> String {
 }
 
 fn rounded(x: f64) -> String {
-    let two = format!("{x:.2}");
-    match two.trim_end_matches('0').trim_end_matches('.') {
+    // Two decimals at most, their trailing zeros dropped.
+    let trim = |t: &str| t.trim_end_matches('0').trim_end_matches('.').to_owned();
+    if x.abs() >= 1e15 {
+        let e = format!("{x:.2e}");
+        let (digits, power) = e.split_once('e').unwrap_or((&e, "0"));
+        return format!("{}e{power}", trim(digits));
+    }
+    match trim(&format!("{x:.2}")).as_str() {
         "-0" => "0".to_owned(),
         t => t.to_owned(),
     }

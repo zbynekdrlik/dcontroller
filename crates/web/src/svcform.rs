@@ -130,15 +130,23 @@ pub fn fields(schema: &Value) -> Vec<Field> {
     out
 }
 
+/// The one value a node allows: its `const`, or an `enum` of one value.
+fn one_value(node: &Value) -> Option<&Value> {
+    node.get("const")
+        .or_else(|| match node.get("enum")?.as_array()?.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        })
+}
+
+fn read_only(node: &Value) -> bool {
+    node.get("readOnly") == Some(&Value::Bool(true))
+}
+
 /// A value the operator cannot change (#213): a `const`, an `enum` of one
 /// value, or `readOnly` (vdisplay's config format `version`, `const: 1`).
 fn fixed(node: &Value) -> bool {
-    node.get("const").is_some()
-        || node.get("readOnly") == Some(&Value::Bool(true))
-        || node
-            .get("enum")
-            .and_then(Value::as_array)
-            .is_some_and(|e| e.len() == 1)
+    read_only(node) || one_value(node).is_some()
 }
 
 fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<Field>) {
@@ -151,7 +159,9 @@ fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<
         return;
     }
     let (node, nullable) = unnull(root, node);
-    if fixed(node) {
+    // The one value or none (pydantic's `Optional[Literal]`) is a choice.
+    let one = one_value(node);
+    if read_only(node) || (one.is_some() && !nullable) {
         return;
     }
     let props = node.get("properties").and_then(Value::as_object);
@@ -181,6 +191,8 @@ fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<
         Kind::Picker(key)
     } else if let Some(path) = text(node, "x-options-in") {
         Kind::Nested(path)
+    } else if let Some(v) = one {
+        Kind::Choice(vec![v.clone()])
     } else if let Some(e) = node.get("enum").and_then(Value::as_array) {
         Kind::Choice(e.iter().filter(|v| !v.is_null()).cloned().collect())
     } else if t.contains(&"boolean") {

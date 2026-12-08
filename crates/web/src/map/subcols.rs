@@ -6,7 +6,13 @@
 //! leaving one column's edge and curling back into it. A real place keeps
 //! the owner's single column and order. Pure: [`super::layout`] calls it.
 
-use super::{Edge, Graph, Sel};
+use super::{BOX_W, Edge, Graph, Sel, bezier};
+
+/// From one sub-column to the next: room for a line and its label (a
+/// place's column keeps more, for its area's frame).
+pub const SUB_PITCH: f64 = BOX_W + 150.0;
+/// A gap's height in a column's stack: the line passing it.
+pub const GAP_H: f64 = 10.0;
 
 /// Where each box stands in "no place set".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,14 +38,135 @@ pub fn across(e: &Edge) -> bool {
     ) && e.from != e.to
 }
 
+/// A place in a column's stack: a box (with what hangs under it), or the
+/// gap a line keeps in a sub-column of "no place set" it passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slot {
+    Box(usize),
+    /// Its index in [`Grid::gaps`].
+    Gap(usize),
+}
+
+/// The layout's columns once "no place set" stands in sub-columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grid {
+    pub sub: Sub,
+    /// Each box's column in the layout: its place's plus its sub-column
+    /// ("no place set" is the last place, its sub-columns follow it).
+    pub cols: Vec<usize>,
+    /// Where each column of the layout starts.
+    pub xs: Vec<f64>,
+    /// "no place set"'s place, its first column.
+    pub none: Option<usize>,
+    /// Its sub-columns past the first.
+    pub deepest: usize,
+    /// A gap per sub-column of "no place set" a line passes without a box
+    /// of its own there: (the line, the column), by line, then column. The
+    /// line runs straight through it, so it never runs under a box there.
+    pub gaps: Vec<(usize, usize)>,
+}
+
+impl Grid {
+    /// `cols`, `xs`: each box's place and where each place's column starts.
+    pub fn of(g: &Graph, cols: &[usize], xs: &[f64], none: Option<usize>) -> Grid {
+        let sub = of(g, cols, none);
+        let lcols: Vec<usize> = cols.iter().zip(&sub.depth).map(|(c, d)| c + d).collect();
+        let deepest = sub.depth.iter().copied().max().unwrap_or(0);
+        let mut lxs = xs.to_vec();
+        if let Some(c) = none {
+            lxs.extend((1..=deepest).map(|d| xs[c] + d as f64 * SUB_PITCH));
+        }
+        let gaps = g
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| across(e))
+            .flat_map(|(k, e)| {
+                let (a, z) = (lcols[e.from], lcols[e.to]);
+                (a.min(z) + 1..a.max(z))
+                    .filter(move |&c| none.is_some_and(|n| c >= n))
+                    .map(move |c| (k, c))
+            })
+            .collect();
+        Grid {
+            sub,
+            cols: lcols,
+            xs: lxs,
+            none,
+            deepest,
+            gaps,
+        }
+    }
+
+    /// How much wider than one column place `c`'s area is: "no place
+    /// set"'s holds every sub-column.
+    pub fn wider(&self, c: usize) -> f64 {
+        if Some(c) == self.none {
+            self.deepest as f64 * SUB_PITCH
+        } else {
+            0.0
+        }
+    }
+
+    /// The gaps line `k` passes, as (column, gap index), in column order.
+    pub fn gaps_of(&self, k: usize) -> Vec<(usize, usize)> {
+        self.gaps
+            .iter()
+            .enumerate()
+            .filter(|(_, (e, _))| *e == k)
+            .map(|(i, &(_, c))| (c, i))
+            .collect()
+    }
+}
+
+/// Where a label may sit along a curve, best first: a line that crosses a
+/// column has fewer free places, so along all of it.
+pub const ALONG: [f64; 13] = [
+    0.5, 0.36, 0.64, 0.26, 0.74, 0.18, 0.82, 0.44, 0.56, 0.31, 0.69, 0.12, 0.88,
+];
+
+/// A line through `points`: from the first to the last, curving from each
+/// point to the next and straight through each gap (`points` = start, a
+/// gap's way in and out per gap passed, end). Its path and where its label
+/// may sit, best first: along the middle curve first.
+pub fn through(points: &[(f64, f64)]) -> (String, Vec<(f64, f64)>) {
+    let mut d = format!("M{:.1},{:.1}", points[0].0, points[0].1);
+    let mut curves = Vec::new();
+    for (k, pair) in points.chunks(2).enumerate() {
+        let [(x1, y1), (x2, y2)] = [pair[0], pair[pair.len() - 1]];
+        if k > 0 {
+            d.push_str(&format!(" L{x1:.1},{y1:.1}"));
+        }
+        let bend = ((x2 - x1).abs() * 0.45).max(60.0) * (x2 - x1).signum();
+        let p = [(x1, y1), (x1 + bend, y1), (x2 - bend, y2), (x2, y2)];
+        d.push_str(&format!(
+            " C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}",
+            p[1].0, p[1].1, p[2].0, p[2].1, p[3].0, p[3].1
+        ));
+        curves.push(p);
+    }
+    let mid = curves.len() / 2;
+    let mut order: Vec<usize> = (0..curves.len()).collect();
+    order.sort_by_key(|&k| k.abs_diff(mid));
+    let spots = order
+        .into_iter()
+        .flat_map(|k| {
+            let p = curves[k];
+            ALONG.iter().map(move |&t| bezier(p, t))
+        })
+        .collect();
+    (d, spots)
+}
+
 /// The sub-columns of "no place set" (its column in `cols` is `none`;
 /// `None`: the map is not laid out by places, every box at depth 0). Only
 /// the lines between two of its boxes count: a box stands one sub-column
 /// right of its deepest source there (none: the first sub-column), a leg
 /// going from its service to its end. A loop is broken by a depth-first
-/// walk in name order dropping the line that closes it, so the same rig is
-/// laid out the same way every time.
-pub fn of(g: &Graph, cols: &[usize], none: Option<usize>) -> Sub {
+/// walk, from the stacks nothing there feeds first, then by name, dropping
+/// the line that closes it, so the same rig is laid out the same way every
+/// time.
+fn of(g: &Graph, cols: &[usize], none: Option<usize>) -> Sub {
     let n = g.nodes.len();
     let mut head: Vec<bool> = g.nodes.iter().map(|b| b.of.is_none()).collect();
     let mut depth = vec![0; n];
@@ -75,17 +202,20 @@ pub fn of(g: &Graph, cols: &[usize], none: Option<usize>) -> Sub {
     }) {
         head[i] = true;
     }
-    // The stacks in name order, and the lines between them.
+    // The lines between the stacks; the stacks nothing feeds first, then
+    // by name: a loop is entered where it is fed.
     let key = |i: usize| (g.nodes[i].name.to_lowercase(), i);
-    let mut heads: Vec<usize> = (0..n).filter(|&i| head[i] && here(i)).collect();
-    heads.sort_by_key(|&i| key(i));
     let mut next: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut fed = vec![false; n];
     for e in &lines {
         let (a, z) = (stack(&head, e.from).0, stack(&head, e.to).0);
         if a != z && !next[a].contains(&z) {
             next[a].push(z);
+            fed[z] = true;
         }
     }
+    let mut heads: Vec<usize> = (0..n).filter(|&i| head[i] && here(i)).collect();
+    heads.sort_by_key(|&i| (fed[i], key(i)));
     for list in &mut next {
         list.sort_by_key(|&i| key(i));
     }
