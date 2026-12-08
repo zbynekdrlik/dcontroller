@@ -506,6 +506,13 @@ fn row_of(g: &map::Graph, e: &map::Edge, name: String, links: Option<&Links>) ->
             _ => name,
         },
         label: e.label.clone(),
+        // A rig service's leg (#206): no figure of its own; its hover (its
+        // kind first) on the row, as on its line.
+        title: if e.leg.is_some() {
+            e.title.clone()
+        } else {
+            String::new()
+        },
         lost: e.lost.clone(),
         chip: chip(e.state, kind_of(&e.sel)),
         sum,
@@ -518,6 +525,8 @@ struct Row {
     hash: String,
     name: String,
     label: String,
+    /// The row's hover: a leg's kind, values and problems; else none.
+    title: String,
     lost: Option<String>,
     chip: (&'static str, String),
     sum: Option<dcontroller_api::LinkSummary>,
@@ -583,7 +592,8 @@ fn row_marked(r: Row, on: bool, span: map::Span) -> impl IntoView {
     // A rig service's leg has no figure on its line (#206): a dash.
     let label = if r.label.is_empty() { dash() } else { r.label };
     view! {
-        <tr class=if on { "click sel" } else { "click" } data-testid="map-dev-row" data-use="1" data-edge=r.hash.clone() on:click=go>
+        <tr class=if on { "click sel" } else { "click" } data-testid="map-dev-row" data-use="1" data-edge=r.hash.clone()
+            title=(!r.title.is_empty()).then_some(r.title) on:click=go>
             <td><a class="strong" href=r.hash.clone() data-testid="map-dev-row-open">{r.name}</a></td>
             <td>{r.sum.as_ref().map(|s| pages::spark_of(&s.spark, "spark"))}</td>
             <td class="num">{label}</td>
@@ -710,12 +720,16 @@ pub fn MapPage() -> impl IntoView {
     // trouble ones, so a hover draws the schema again (only the labels and
     // the focus change; the layout is kept).
     let hover = RwSignal::new(None::<String>);
+    // The line pointed at, or its label (#206): the label lies in its own
+    // layer over every line, so the two stand out together by the drawing.
+    let hover_line = RwSignal::new(None::<String>);
     let placed = Memo::new(move |_| graph.with(map::layout));
     let drawing = move || {
         let show = map::Show {
             problems: m.problems.get(),
             find: m.find.get().trim().to_lowercase(),
             hover: hover.get(),
+            line: hover_line.get(),
         };
         graph.with(|g| placed.with(|p| map::svg_with(g, p, shown.get().as_ref(), &show)))
     };
@@ -763,21 +777,29 @@ pub fn MapPage() -> impl IntoView {
         }
     };
     // Pointing at a box brings its connections forward, with their labels
-    // (#206). The box is read off the element the pointer comes to: over
-    // (its target) or out (where it goes), so a move inside one box, or a
-    // drawing replaced under the pointer, changes nothing; leaving the map
-    // lets go whatever the drawing did meanwhile. A mouse only: a tap must
-    // not draw the map again under the finger before its click.
+    // (#206); pointing at a line or its label lights both. The box or line
+    // is read off the element the pointer comes to: over (its target) or
+    // out (where it goes), so a move inside one box or line, or a drawing
+    // replaced under the pointer, changes nothing; leaving the map lets go
+    // whatever the drawing did meanwhile. A mouse only: a tap must not draw
+    // the map again under the finger before its click.
     let point = move |ev: &web_sys::PointerEvent, to: Option<web_sys::EventTarget>| {
         if ev.pointer_type() != "mouse" {
             return;
         }
-        let name = to
-            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-            .and_then(|t| t.closest("svg.map g.node").ok().flatten())
-            .and_then(|n| n.get_attribute("data-node"));
+        let to = to.and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+        let mark = |sel: &str, attr: &str| {
+            to.as_ref()
+                .and_then(|t| t.closest(sel).ok().flatten())
+                .and_then(|n| n.get_attribute(attr))
+        };
+        let name = mark("svg.map g.node", "data-node");
+        let line = mark("svg.map g.edge, svg.map g.lbl", "data-edge");
         if hover.with_untracked(|h| *h != name) {
             hover.set(name);
+        }
+        if hover_line.with_untracked(|l| *l != line) {
+            hover_line.set(line);
         }
     };
     let status = move || match ctl.devices.get() {

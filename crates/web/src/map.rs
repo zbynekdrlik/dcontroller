@@ -265,6 +265,7 @@ pub struct Edge {
     pub to: usize,
     pub state: State,
     /// On the line: the receiver's latency (a bridge: its hold time).
+    /// Empty for none: a rig service's leg has no label (#206).
     pub label: String,
     /// On the line when audio was lost in the last hour: `12 late`.
     pub lost: Option<String>,
@@ -324,6 +325,9 @@ pub struct Show {
     /// The box pointed at (its `data-node`): its lines come forward and
     /// their labels go first after the trouble ones (#206).
     pub hover: Option<String>,
+    /// The line pointed at, or its label (its `data-edge`): the two stand
+    /// out together, though the label lies in its own layer (#206).
+    pub line: Option<String>,
 }
 
 /// How long ago a device was last seen, in words.
@@ -1721,6 +1725,13 @@ pub fn layout(g: &Graph) -> Placed {
                 .collect(),
             )
         };
+        // A line with no text (a rig service's leg, #206) has no place for
+        // a label, even in trouble.
+        let spots = if e.label.is_empty() && e.lost.is_none() {
+            Vec::new()
+        } else {
+            spots
+        };
         edges.push(Geo {
             d,
             spots: labels::Spots { at: spots, w: lw },
@@ -1805,7 +1816,6 @@ pub fn svg(g: &Graph, p: &Placed, chosen: Option<&Sel>) -> String {
 /// drawn like every line, an arrow per way, its kind only as data (#206).
 fn marks(e: &Edge) -> (&'static str, String, String) {
     let class = e.state.class();
-    let start = format!(r#" marker-start="url(#map-arrow-start-{class})""#);
     let end = format!(r#" marker-end="url(#map-arrow-{class})""#);
     match &e.leg {
         None => ("", String::new(), end),
@@ -1815,14 +1825,15 @@ fn marks(e: &Edge) -> (&'static str, String, String) {
                 w => w,
             };
             let (at_start, at_end) = l.arrows;
+            let start = if at_start {
+                format!(r#" marker-start="url(#map-arrow-start-{class})""#)
+            } else {
+                String::new()
+            };
             (
                 " leg",
                 format!(r#" data-kind="{}" data-direction="{dir}""#, esc(&l.kind)),
-                format!(
-                    "{}{}",
-                    if at_start { start.as_str() } else { "" },
-                    if at_end { end.as_str() } else { "" }
-                ),
+                format!("{start}{}", if at_end { end.as_str() } else { "" }),
             )
         }
     }
@@ -1933,14 +1944,20 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         let class = e.state.class();
         let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
         // The line's look, its label's too: its state, chosen, of the
-        // chosen device, pointed at, stepped back.
+        // chosen device, its box pointed at, stepped back, itself pointed
+        // at (or its label).
         let look = format!(
-            "{class}{}{}{}{}",
+            "{class}{}{}{}{}{}",
             if on(e) { " sel" } else { "" },
             if of(e) { " of" } else { "" },
             if pointed(e) { " focus" } else { "" },
             if show.problems && good(e) {
                 " quiet"
+            } else {
+                ""
+            },
+            if show.line.as_deref() == Some(e.sel.hash().as_str()) {
+                " hov"
             } else {
                 ""
             },

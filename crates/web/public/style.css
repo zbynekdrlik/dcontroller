@@ -350,7 +350,8 @@ svg.map .node.leg text.name { font-size: 12px; font-weight: 600; }
 svg.map .node.leg { cursor: pointer; }
 table.svc-legs tr.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* A line and its label (its own layer over every line, #206) share the
-   line's look: its state colour, chosen, pointed at, stepped back. */
+   line's look: its state colour, chosen, pointed at, stepped back. `.hov`
+   is the line pointed at, or its label (the page marks both). */
 svg.map :is(.edge, .lbl) { cursor: pointer; }
 svg.map :is(.edge, .lbl).ok { color: var(--ok); }
 svg.map :is(.edge, .lbl).warn { color: var(--warn); }
@@ -366,10 +367,10 @@ svg.map marker.arrow.unknown path { fill: var(--muted); }
 svg.map .lbl rect { fill: var(--bg); stroke: currentColor; stroke-width: 1; }
 svg.map .lbl text { fill: var(--text); font-size: 11px; font-weight: 600; text-anchor: middle; pointer-events: none; }
 svg.map .lbl text .lost { fill: var(--bad); }
-svg.map .edge:hover path.line, svg.map .edge.sel path.line { stroke-width: 4.5; }
+svg.map .edge:is(:hover, .hov) path.line, svg.map .edge.sel path.line { stroke-width: 4.5; }
 svg.map .lbl.sel rect { fill: var(--surface-3); stroke-width: 2; }
 svg.map.has-sel :is(.edge, .lbl):not(.sel) { opacity: 0.6; }
-svg.map.has-sel :is(.edge, .lbl):not(.sel):hover { opacity: 1; }
+svg.map.has-sel :is(.edge, .lbl):not(.sel):is(:hover, .hov) { opacity: 1; }
 svg.map.has-sel .node.rel rect { stroke: var(--accent); }
 .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; font-size: 0.8rem; color: var(--muted); margin-top: 0.5rem; }
 .legend i { display: inline-block; width: 22px; height: 3px; vertical-align: middle; margin-right: 0.35rem; border-radius: 2px; }
@@ -387,11 +388,11 @@ svg.map.has-sel .node.rel rect { stroke: var(--accent); }
 .act { display: inline-block; color: inherit; font-family: inherit; cursor: pointer; background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 0.3rem 0.7rem; font-size: 0.82rem; text-decoration: none; margin: 0.6rem 0.4rem 0 0; }
 .act:hover { border-color: var(--accent); }
 svg.map.dense .edge path.line { stroke-width: 1.6; }
-svg.map.dense .edge:hover path.line, svg.map.dense .edge.sel path.line { stroke-width: 4; }
+svg.map.dense .edge:is(:hover, .hov) path.line, svg.map.dense .edge.sel path.line { stroke-width: 4; }
 /* "Problems only" (#122): the good lines and the calm devices step back;
    a pointed or chosen one comes back. */
 svg.map.problems :is(.edge, .lbl).quiet { opacity: 0.1; }
-svg.map.problems :is(.edge, .lbl).quiet:hover, svg.map.problems :is(.edge, .lbl).quiet.sel { opacity: 1; }
+svg.map.problems :is(.edge, .lbl).quiet:is(:hover, .hov), svg.map.problems :is(.edge, .lbl).quiet.sel { opacity: 1; }
 svg.map .node.calm { opacity: 0.3; }
 svg.map .node.calm:hover, svg.map .node.calm.sel, svg.map .node.calm.rel { opacity: 1; }
 /* A chosen device: only its connections and their other ends stay bright. */
@@ -433,7 +434,12 @@ svg.map.has-device :is(.edge, .lbl):not(.of) { opacity: 0.12; }
 svg.map.has-device :is(.edge, .lbl).of { opacity: 1; }
 svg.map.has-device .edge.of path.line { stroke-width: 3; }
 /* Problems only beats a chosen device: its good lines stay back too (owner 5.12). */
-svg.map.problems :is(.edge, .lbl).quiet:not(.sel):not(:hover) { opacity: 0.1; }
+svg.map.problems :is(.edge, .lbl).quiet:not(.sel):not(:hover):not(.hov) { opacity: 0.1; }
+/* A label stepped back takes no click: it lies over every line (#206), and
+   the line seen under it must get the click. */
+svg.map.problems .lbl.quiet:not(.sel):not(.hov),
+svg.map.has-device .lbl:not(.of):not(.sel),
+svg.map.focus-on .lbl:not(.focus):not(.sel) { pointer-events: none; }
 table.grid tr.click { cursor: pointer; }
 /* A choice scrolls its detail to the top of the window (#142): the panel
    holds a window's height so the scroll always lands, and the chart does

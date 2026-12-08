@@ -345,7 +345,33 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   if (good > 0) await expect(map.locator('[data-testid="map-edge"].quiet').first()).toHaveCSS("opacity", "0.1");
   // Their labels step back with them (#206: a label is no longer inside its
   // line, it carries the line's look itself).
-  if (good > 0) await expect(map.locator('[data-testid="map-label"].quiet').first()).toHaveCSS("opacity", "0.1");
+  if (good > 0) {
+    const quiet = map.locator('[data-testid="map-label"].quiet');
+    await expect(quiet.first()).toHaveCSS("opacity", "0.1");
+    // A label stepped back takes no click: the line seen under it does.
+    await expect(quiet.first()).toHaveCSS("pointer-events", "none");
+    // Pointing at a quiet line lights it and its label together, though
+    // the label lies in its own layer: a point on the line that is its own.
+    const hash = (await quiet.first().getAttribute("data-edge"))!;
+    const at = await map.locator(`[data-testid="map-edge"][data-edge="${hash}"] path.hit`).evaluate((p) => {
+      const path = p as SVGPathElement;
+      const m = path.getScreenCTM()!;
+      for (const t of [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8]) {
+        const q = path.getPointAtLength(path.getTotalLength() * t);
+        const [x, y] = [q.x * m.a + q.y * m.c + m.e, q.y * m.d + q.x * m.b + m.f];
+        if (document.elementFromPoint(x, y)?.closest("g.edge") === path.closest("g.edge")) return { x, y };
+      }
+      return null;
+    });
+    expect(at).not.toBeNull();
+    await page.mouse.move(at!.x, at!.y);
+    const lit = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
+    await expect(lit).toHaveClass(/\bhov\b/);
+    await expect(lit).toHaveCSS("opacity", "1");
+    await expect(map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`)).toHaveCSS("opacity", "1");
+    await page.mouse.move(0, 0);
+    await expect(lit).toHaveCSS("opacity", "0.1");
+  }
   // A device chosen while showing problems: its good lines stay back too
   // (owner 5.12: "problems only" showed a green line without errors).
   await node(DEVICE).click();

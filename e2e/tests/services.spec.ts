@@ -197,7 +197,10 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     const dashes = () => map.locator("g.edge.leg path.line").evaluateAll((es) => [...new Set(es.map((e) => getComputedStyle(e).strokeDasharray))]);
     expect(await dashes()).toEqual(["none"]);
     await expect(map.locator("g.lbl")).toHaveCount(0);
-    await expect(page.getByTestId("map-legend-intercom")).not.toHaveAttribute("title", /Text on a line/);
+    await expect(page.getByTestId("map-legend-intercom")).toHaveAttribute(
+      "title",
+      "Point at a line: its kind, values and problems. Click a line: its service's panel.",
+    );
     // An arrow per way, coloured by the leg's own health.
     await expect(edge("phone")).toHaveAttribute("data-direction", "up");
     await expect(edge("desk")).toHaveAttribute("data-direction", "both");
@@ -216,6 +219,14 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     const title = (id: string) => edge(id).locator("path.hit title");
     await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms");
     await expect(title("desk")).toHaveText("dante\n48 kHz · RX 4 / TX 0");
+    // The Links table (#206): a leg's row has no figure of its own (a
+    // dash), its hover is the line's, the kind first.
+    await page.getByTestId("map-view-links").click();
+    const legRow = page.getByTestId("map-links").locator(`[data-testid="map-dev-row"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`);
+    await expect(legRow).toHaveAttribute("title", "webrtc\nopus 32 kbit/s · 40 ms");
+    await expect(legRow.locator("td").nth(2)).toHaveText("–");
+    await page.getByTestId("map-view-schema").click();
+    await expect(edge("phone")).toBeVisible();
 
     // The hub says one leg went bad: that line turns red, the others stay.
     await hub("/_test/link?id=phone&health=bad");

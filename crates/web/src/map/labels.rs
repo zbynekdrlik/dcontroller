@@ -1,7 +1,7 @@
 //! Which lines keep their label, and where it sits (#206, owner 7.12.2026).
 //!
-//! A line's label (a link's latency, a bridge's hold, a leg's kind) is
-//! drawn only where it fits: on the canvas, off every box and off every
+//! A line's label (a link's latency, a bridge's hold; a rig service's leg
+//! has none, #206) is drawn only where it fits: on the canvas, off every box and off every
 //! label already kept. The lines in trouble go first and always keep
 //! theirs; then the lines of the box pointed at or chosen (and the chosen
 //! line); then the rest. So a small view keeps every label and a dense one
@@ -115,24 +115,10 @@ pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> 
 }
 
 /// The labels a drawing keeps (see [`place`]). A line with no text (a rig
-/// service's leg, #206) has no place for one, even in trouble.
+/// service's leg, #206) has no spots from the layout, so none, even in
+/// trouble.
 pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Option<Rect>> {
-    let none = Spots {
-        at: Vec::new(),
-        w: 0.0,
-    };
-    let spots: Vec<&Spots> = g
-        .edges
-        .iter()
-        .zip(&p.edges)
-        .map(|(e, geo)| {
-            if e.label.is_empty() && e.lost.is_none() {
-                &none
-            } else {
-                &geo.spots
-            }
-        })
-        .collect();
+    let spots: Vec<&Spots> = p.edges.iter().map(|e| &e.spots).collect();
     place(
         &spots,
         &ranks(g, chosen, hover),
@@ -526,9 +512,15 @@ mod tests {
         let ok = g.edges.iter().position(|e| e.state == State::Ok).unwrap();
         let chosen = g.edges[ok].sel.clone();
         let pointed = g.nodes[g.edges[ok].to].name.clone();
+        // Another line pointed at (or its label): both stand out.
+        let other = (ok + 1..g.edges.len())
+            .find(|&k| g.edges[k].state == State::Ok)
+            .unwrap();
+        let line = g.edges[other].sel.hash();
         let show = Show {
             problems: true,
             hover: Some(pointed.clone()),
+            line: Some(line.clone()),
             ..Show::default()
         };
         let same = |s: &str, want: &[&str]| {
@@ -554,12 +546,22 @@ mod tests {
             labels
         };
         let s = svg_with(&g, &p, Some(&chosen), &show);
-        let labels = same(&s, &["sel", "focus", "quiet", "ok", "bad"]);
+        let labels = same(&s, &["sel", "focus", "quiet", "ok", "bad", "hov"]);
         assert_eq!(
             labels.last().unwrap().0,
             chosen.hash(),
             "the chosen one on top"
         );
+        // Only the line pointed at and its label carry `hov`.
+        let hov = |testid: &str| {
+            looks(&s, testid)
+                .into_iter()
+                .filter(|(_, c)| c.iter().any(|x| x == "hov"))
+                .map(|(e, _)| e)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hov("map-edge"), [esc(&line)]);
+        assert_eq!(hov("map-label"), [esc(&line)]);
         let device = Sel::Device { name: pointed };
         same(&svg(&g, &p, Some(&device)), &["of"]);
     }
@@ -577,6 +579,7 @@ mod tests {
             g.edges[k].lost = None;
         }
         let p = layout(&g);
+        assert!(p.edges[bad].spots.at.is_empty() && p.edges[ok].spots.at.is_empty());
         let kept = of(&g, &p, None, None);
         assert_eq!((kept[bad], kept[ok]), (None, None));
         let s = svg(&g, &p, None);
@@ -597,11 +600,28 @@ mod tests {
             rest = comment.split_once("*/").map_or("", |(_, after)| after);
         }
         plain.push_str(rest);
-        let mut looks = 0;
+        let (mut looks, mut blind) = (0, 0);
         for (sel, body) in plain.split('}').filter_map(|r| r.split_once('{')) {
             // A label is not inside its line any more: no selector goes
-            // from a line to a label in it.
-            for one in sel.split(',') {
+            // from a line to a label in it. The selectors of a list are cut
+            // at the commas outside `:is(…)`; a line-or-label `:is` names
+            // the one element, not a label in a line.
+            let mut list = vec![String::new()];
+            let mut depth = 0;
+            for c in sel.chars() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    ',' if depth == 0 => {
+                        list.push(String::new());
+                        continue;
+                    }
+                    _ => {}
+                }
+                list.last_mut().unwrap().push(c);
+            }
+            for one in list {
+                let one = one.replace(":is(.edge, .lbl)", "");
                 assert!(
                     !(one.contains(".edge") && one.contains(".lbl")),
                     "{}",
@@ -618,7 +638,13 @@ mod tests {
                 looks += 1;
                 assert!(sel.contains(".lbl"), "{}", sel.trim());
             }
+            // A label stepped back takes no click (#206): it lies over
+            // every line, and the line seen under it must get the click.
+            if sel.contains(".lbl.quiet") && props.contains(&"pointer-events") {
+                blind += 1;
+            }
         }
         assert!(looks >= 10, "{looks} looks");
+        assert_eq!(blind, 1, "a quiet label takes no click");
     }
 }
