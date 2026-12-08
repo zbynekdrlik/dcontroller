@@ -10,6 +10,7 @@ use dcontroller_api::{Devices, LinkSummary, Links};
 pub mod labels;
 #[cfg(test)]
 mod onemodel;
+mod subcols;
 #[cfg(test)]
 mod testkit;
 mod views;
