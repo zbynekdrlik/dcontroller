@@ -130,8 +130,13 @@ fn input(
         }
     };
     let k = key.clone();
-    // Its name for a screen reader: a table's cell has no label of its own.
-    let name = f.label.clone();
+    // Its name for a screen reader in a table's cell, which has no label of
+    // its own (its row and column name it on screen): its change-list name
+    // and its unit. In a section its visible label names it.
+    let name = cell.then(|| match &f.unit {
+        Some(u) => format!("{} ({u})", f.label),
+        None => f.label.clone(),
+    });
     let body = match &f.kind {
         Kind::Bool => view! {
             <input type="checkbox" data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
@@ -339,9 +344,8 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
             return view! { <p class="status" data-testid="svc-gone">"not configured on this box"</p> }
                 .into_any();
         };
-        // Its health and app are the panel's state, what and figures (#213:
-        // one layout), not said again here.
-        let (state, why) = s.state();
+        // Its health, app and why are the panel's state, words and Health
+        // tile (#213: one layout), not said again here.
         let problems = (!s.problems.is_empty()).then(|| {
             view! {
                 <ul class="svc-problems" data-testid="svc-problems">
@@ -349,9 +353,6 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
                 </ul>
             }
         });
-        // With no problem listed, a state that is not ok says why.
-        let why = (s.problems.is_empty() && state != "ok")
-            .then(|| view! { <p class="status" data-testid="svc-why">{why}</p> });
         let rows = s.own_fields();
         let table = (!rows.is_empty()).then(|| {
             view! {
@@ -368,7 +369,6 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
         view! {
             <div class="svc-panel" data-testid="svc-panel" data-service=s.id.clone()>
                 {problems}
-                {why}
                 {legs}
                 {table}
             </div>

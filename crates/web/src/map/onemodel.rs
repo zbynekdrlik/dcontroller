@@ -94,6 +94,8 @@ fn every_box_can_be_dragged_and_an_attached_one_moves_the_box_it_hangs_from() {
     assert_eq!(owner(Layer::Intercom, "10.9.9.9:8790"), "10.9.9.9:8790");
     assert_eq!(owner(Layer::Intercom, "phone-ana"), "10.9.9.9:8790");
     assert_eq!(owner(Layer::Intercom, "desk"), "desk");
+    // Under its PC on the Intercom view: it moves the PC.
+    assert_eq!(owner(Layer::Intercom, "10.0.7.21:9000"), "desk");
 }
 
 #[test]
@@ -125,6 +127,53 @@ fn every_box_is_chosen_by_a_click_and_the_choice_names_that_box() {
             assert_eq!(tags[i].contains(" data-top"), n.of.is_none(), "{}", tags[i]);
         }
     }
+    // By name: what a click on each box chooses, and which stand at the top.
+    let tag = |layer: Layer, name: &str| -> String {
+        let v = only(&g, layer);
+        let s = svg(&v, &layout(&v), None);
+        node_tags(&s)
+            .into_iter()
+            .find(|t| t.contains(&format!(r#"data-node="{name}""#)))
+            .unwrap()
+            .to_owned()
+    };
+    for (layer, name, sel, top) in [
+        (Layer::Audio, "desk", "#map/device/desk", true),
+        (Layer::Audio, "gone", "#map/device/gone", true),
+        (Layer::Audio, "SoundGrid", "#map/asio/bridge", false),
+        (Layer::Video, "cam1", "#map/device/cam1", true),
+        (
+            Layer::Video,
+            "10.0.7.21:9000",
+            "#map/service/10.0.7.21%3A9000",
+            true,
+        ),
+        (
+            Layer::Video,
+            "screen-1",
+            "#map/leg/10.0.7.21%3A9000/hdmi",
+            false,
+        ),
+        (
+            Layer::Intercom,
+            "10.0.7.21:9000",
+            "#map/service/10.0.7.21%3A9000",
+            false,
+        ),
+        (
+            Layer::Intercom,
+            "phone-ana",
+            "#map/leg/10.9.9.9%3A8790/ana",
+            false,
+        ),
+    ] {
+        let t = tag(layer, name);
+        assert!(
+            t.contains(&format!(r#" data-sel="{sel}""#)),
+            "{layer:?} {name}: {t}"
+        );
+        assert_eq!(t.contains(" data-top"), top, "{layer:?} {name}: {t}");
+    }
     // An ASIO side by its bridge, the case aside.
     let a = only(&g, Layer::Audio);
     let asio = Sel::Asio {
@@ -153,9 +202,9 @@ fn every_box_is_chosen_by_a_click_and_the_choice_names_that_box() {
 #[test]
 fn a_box_under_another_adds_no_place_column_of_its_own() {
     // The vdisplay stands alone on the Video view (its PC draws no video
-    // line) and was given a place there. Where its PC is a box (the whole
-    // rig), it stands under that box, in that box's column: its own place
-    // is no empty column there.
+    // line) and was given a place there. On the Intercom view it ends the
+    // hub's screen leg under its PC (the desk), in the desk's column: its
+    // own place is no empty column there.
     let mut g = rig();
     g.places = vec![
         ("10.0.7.21:9000".into(), "Rack".into()),
@@ -170,11 +219,7 @@ fn a_box_under_another_adds_no_place_column_of_its_own() {
     };
     // Video: the vdisplay alone, in its own place.
     assert_eq!(titles(Layer::Video), ["Rack", NO_PLACE]);
-    // The whole rig (as the Audio view would draw it if it kept services):
-    // the vdisplay under the desk stands in FOH; no empty "Rack" column.
-    let p = layout(&g);
-    let names: Vec<&str> = p.titles.iter().map(|t| t.1.as_str()).collect();
-    assert_eq!(names, ["FOH", NO_PLACE]);
+    assert_eq!(titles(Layer::Intercom), ["FOH", NO_PLACE]);
 }
 
 #[test]
@@ -236,16 +281,21 @@ fn a_box_shows_in_its_subsystems_view_and_as_the_end_of_a_line_drawn_there() {
     assert_eq!(v.edges.iter().filter(|e| e.leg.is_some()).count(), 1);
     let vd = service_node_of(&v, "10.0.7.21:9000").unwrap();
     assert_eq!(v.nodes[vd].of, None);
-    // Intercom: the hub, its legs and their ends.
+    // Intercom: the hub, its legs and their ends; the vdisplay as the end
+    // of the hub's screen leg, under its PC (the desk, an end too).
+    let ic = only(&g, Layer::Intercom);
     assert_eq!(
-        names(&only(&g, Layer::Intercom)),
+        names(&ic),
         [
+            ("10.0.7.21:9000", Service),
             ("10.9.9.9:8790", Service),
             ("cam1", Video),
             ("desk", Device),
             ("phone-ana", Leg)
         ]
     );
+    let vd = service_node_of(&ic, "10.0.7.21:9000").unwrap();
+    assert_eq!(ic.nodes[ic.nodes[vd].of.unwrap()].name, "desk");
     // A service or a leg names no view of its own: the view that has it.
     let hub = Sel::Service {
         id: "10.9.9.9:8790".into(),
@@ -399,6 +449,11 @@ fn a_box_shows_its_own_trouble_by_its_frame_and_an_absent_one_is_dimmed() {
             r#"<g class="node service warn" data-testid="map-node" data-node="10.9.9.9:8790""#
         ),
         "{s}"
+    );
+    // Its state's word is its health's, as its panel's chip says it.
+    assert_eq!(
+        node_state(&ic.nodes[service_node_of(&ic, "10.9.9.9:8790").unwrap()]),
+        (State::Warn, "warn".to_owned())
     );
     let mut g = rig();
     let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();

@@ -138,14 +138,16 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
     // `drawn`: what the drawing marks chosen — the box itself, or for a
     // leg's own box its leg (the line and its label).
     const legPhone = `#map/leg/${encodeURIComponent(INTERCOM.at)}/phone`;
-    const boxes: { kind: string; view: View; name: string; hash: RegExp; drawn: string[] }[] = [
-      { kind: "Dante device", view: "audio", name: DEVICE, hash: new RegExp(`#map/device/${DEVICE}$`), drawn: [DEVICE] },
-      { kind: "absent device", view: "audio", name: GONE, hash: new RegExp(`#map/device/${GONE}$`), drawn: [GONE] },
-      { kind: "ASIO side", view: "audio", name: "SoundGrid", hash: new RegExp(`#map/asio/${BRIDGE}$`), drawn: ["SoundGrid"] },
-      { kind: "video node", view: "video", name: VIDEO.cam, hash: new RegExp(`#map/device/${VIDEO.cam}$`), drawn: [VIDEO.cam] },
-      { kind: "rig service", view: "video", name: VDISPLAY.at, hash: new RegExp(`#map/service/${encodeURIComponent(VDISPLAY.at)}$`), drawn: [VDISPLAY.at] },
-      { kind: "intercom hub", view: "intercom", name: INTERCOM.at, hash: new RegExp(`#map/service/${encodeURIComponent(INTERCOM.at)}$`), drawn: [INTERCOM.at] },
-      { kind: "leg box", view: "intercom", name: INTERCOM.phone, hash: new RegExp(`${legPhone}$`), drawn: [legPhone, legPhone] },
+    // `moves`: the name its place field (in the panel's actions) sets, the
+    // one its drag moves.
+    const boxes: { kind: string; view: View; name: string; hash: RegExp; drawn: string[]; moves: string }[] = [
+      { kind: "Dante device", view: "audio", name: DEVICE, hash: new RegExp(`#map/device/${DEVICE}$`), drawn: [DEVICE], moves: DEVICE },
+      { kind: "absent device", view: "audio", name: GONE, hash: new RegExp(`#map/device/${GONE}$`), drawn: [GONE], moves: GONE },
+      { kind: "ASIO side", view: "audio", name: "SoundGrid", hash: new RegExp(`#map/asio/${BRIDGE}$`), drawn: ["SoundGrid"], moves: BRIDGE },
+      { kind: "video node", view: "video", name: VIDEO.cam, hash: new RegExp(`#map/device/${VIDEO.cam}$`), drawn: [VIDEO.cam], moves: VIDEO.cam },
+      { kind: "rig service", view: "video", name: VDISPLAY.at, hash: new RegExp(`#map/service/${encodeURIComponent(VDISPLAY.at)}$`), drawn: [VDISPLAY.at], moves: VDISPLAY.at },
+      { kind: "intercom hub", view: "intercom", name: INTERCOM.at, hash: new RegExp(`#map/service/${encodeURIComponent(INTERCOM.at)}$`), drawn: [INTERCOM.at], moves: DEVICE },
+      { kind: "leg box", view: "intercom", name: INTERCOM.phone, hash: new RegExp(`${legPhone}$`), drawn: [legPhone, legPhone], moves: DEVICE },
     ];
     for (const b of boxes) {
       await view(page, b.view);
@@ -159,6 +161,8 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
       await page.mouse.click(at.x, at.y);
       await expect(page, b.kind).toHaveURL(b.hash);
       await onePanel(page, b.kind);
+      // Its actions hold its place field, for the name its drag moves.
+      await expect(page.getByTestId("map-actions").getByTestId("place-edit"), b.kind).toHaveAttribute("data-device", b.moves);
       await page.waitForTimeout(700);
       expect(await scrollY(page), `${b.kind}: the page stays where it is`).toBe(before);
       // Drawn as chosen: that box only, or for a leg's own box its leg.
@@ -197,6 +201,8 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
     // one fill and the one stroke every other such box has.
     await page.mouse.move(2, 2);
     const plain = new Set<string>();
+    const fills = new Set<string>();
+    const kinds = new Set<string>();
     for (const v of ["audio", "video", "intercom"] as View[]) {
       await view(page, v);
       const looks = await map.locator("svg.map g.node > rect").evaluateAll((es) =>
@@ -204,13 +210,23 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
           const c = getComputedStyle(e);
           const g = e.parentElement!;
           const own = ["warn", "bad", "sel", "rel", "hit"].some((k) => g.classList.contains(k));
-          return { dash: c.strokeDasharray, rx: e.getAttribute("rx"), own, look: `${c.fill}|${c.stroke}|${c.strokeWidth}` };
+          const kind = ["missing", "asio", "video", "service", "leg"].find((k) => g.classList.contains(k)) ?? "device";
+          return { dash: c.strokeDasharray, rx: e.getAttribute("rx"), own, kind, fill: c.fill, look: `${c.fill}|${c.stroke}|${c.strokeWidth}` };
         }),
       );
       expect(new Set(looks.map((l) => l.dash)), v).toEqual(new Set(["none"]));
       expect(new Set(looks.map((l) => l.rx)), v).toEqual(new Set(["10"]));
+      for (const l of looks) {
+        fills.add(l.fill);
+        kinds.add(l.kind);
+      }
       for (const l of looks.filter((l) => !l.own)) plain.add(l.look);
     }
+    // Every kind was compared: one fill for every box (trouble is only the
+    // stroke's colour; the suite's Dante devices are in trouble, their
+    // dsync clocks are not locked here), one stroke for every plain box.
+    expect([...kinds].sort()).toEqual(["asio", "device", "leg", "missing", "service", "video"]);
+    expect([...fills]).toHaveLength(1);
     expect([...plain]).toHaveLength(1);
   } finally {
     await subscribe(null);

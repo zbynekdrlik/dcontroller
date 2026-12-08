@@ -501,10 +501,12 @@ pub fn MapPage() -> impl IntoView {
                     devlist::Joined::AtStart => format!("there at start ({start})"),
                     devlist::Joined::At(t) => format!("joined {}", pages::time_text(t as i64)),
                 };
-                // Its connections: how many, and the worst one's state.
+                // Its connections: how many, and the worst one's state. The
+                // rig's connections, as its tile counts them: a service's leg
+                // (#198) is its service's, not a Dante device's connection.
                 let (count, worst) = all.with(|g| {
                     map::node_of(g, &dev.name).map_or((0, None), |n| {
-                        let all: Vec<&map::Edge> = map::edges_of(g, n).into_iter().flatten().collect();
+                        let all: Vec<&map::Edge> = map::edges_of(g, n).into_iter().flatten().filter(|e| e.leg.is_none()).collect();
                         let worst = all.iter().map(|e| (e.state, kind_of(&e.sel))).max();
                         (all.len(), worst)
                     })

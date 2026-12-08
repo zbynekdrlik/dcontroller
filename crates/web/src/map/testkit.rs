@@ -52,7 +52,7 @@ pub fn sum(from: &str, to: &str, lat: u32, peak: u32, late_1h: u64, late_6h: u64
 /// (`cam1` and `cam2` into `strih`, `cam2`'s latency not measured), a
 /// vdisplay under the desk's PC with a leg to a screen the Map has no box
 /// for, and an intercom hub on a PC with no box, its legs to the desk, a
-/// camera and a phone.
+/// camera, the vdisplay and a phone.
 pub fn rig() -> super::Graph {
     use dcontroller_api::service::Service;
     use dcontroller_api::{
@@ -130,6 +130,7 @@ pub fn rig() -> super::Graph {
             serde_json::json!([
                 {"id": "desk", "to": "desk", "kind": "dante", "direction": "both", "health": "ok"},
                 {"id": "cam1", "to": "cam1", "kind": "vban", "direction": "both", "health": "warn"},
+                {"id": "screen", "to": "10.0.7.21:9000", "kind": "hdmi", "direction": "down", "health": "ok"},
                 {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "ok"}
             ]),
         ),

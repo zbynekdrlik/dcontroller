@@ -1180,7 +1180,7 @@ pub fn has(g: &Graph, sel: &Sel) -> bool {
 /// two ways), each in the graph's order.
 pub fn edges_of(g: &Graph, node: usize) -> [Vec<&Edge>; 3] {
     // Every line drawn to or from a box, a leg too (#213).
-    let dante = |e: &&Edge| {
+    let drawn = |e: &&Edge| {
         matches!(
             e.sel,
             Sel::Link { .. } | Sel::Video { .. } | Sel::Leg { .. }
@@ -1189,12 +1189,12 @@ pub fn edges_of(g: &Graph, node: usize) -> [Vec<&Edge>; 3] {
     [
         g.edges
             .iter()
-            .filter(dante)
+            .filter(drawn)
             .filter(|e| e.to == node)
             .collect(),
         g.edges
             .iter()
-            .filter(dante)
+            .filter(drawn)
             .filter(|e| e.from == node)
             .collect(),
         g.edges

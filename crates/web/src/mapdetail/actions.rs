@@ -189,13 +189,19 @@ fn PlaceEdit(
 
 /// The name a drag of the chosen box moves, in the view shown (#213: a box
 /// standing under another moves that one), and whether it is another's.
+/// A leg that ends at a box of its own: that box's.
 fn place_of(d: Detail) -> Option<(String, bool)> {
     d.graph.with(|g| {
-        map::chosen_box(g, d.shown.get().as_ref()).map(|i| {
-            let owner = map::drag_owner(g, i).to_owned();
-            let other = owner != g.nodes[i].name;
-            (owner, other)
-        })
+        let sel = d.shown.get()?;
+        let i = match &sel {
+            map::Sel::Leg { .. } => map::edge_of(g, &sel)
+                .map(|e| e.to)
+                .filter(|&i| g.nodes[i].kind == map::NodeKind::Leg),
+            _ => map::chosen_box(g, Some(&sel)),
+        }?;
+        let owner = map::drag_owner(g, i).to_owned();
+        let other = owner != g.nodes[i].name;
+        Some((owner, other))
     })
 }
 
@@ -246,28 +252,11 @@ pub(super) fn actions(d: Detail) -> AnyView {
             <crate::svcpanel::Settings id=id/>
         }
         .into_any(),
-        map::Sel::Leg { service, id } => {
-            // A leg that ends at a box of its own: that box's place field
-            // (it moves the box it stands under, #213).
-            let leg = map::Sel::Leg {
-                service: service.clone(),
-                id,
-            };
-            let place = d.graph.with(|g| {
-                map::edge_of(g, &leg)
-                    .filter(|e| g.nodes[e.to].kind == map::NodeKind::Leg)
-                    .map(|e| {
-                        let owner = map::drag_owner(g, e.to).to_owned();
-                        let other = owner != g.nodes[e.to].name;
-                        view! { <PlaceEdit device=owner named=other/> }
-                    })
-            });
-            view! {
-                <a class="act" href=map::Sel::Service { id: service.clone() }.hash() data-testid="map-act-service">"Its service and settings"</a>
-                {place}
-            }
-            .into_any()
+        map::Sel::Leg { service, .. } => view! {
+            <a class="act" href=map::Sel::Service { id: service.clone() }.hash() data-testid="map-act-service">"Its service and settings"</a>
+            {place}
         }
+        .into_any(),
         map::Sel::Device { name } => device(d, &name, place.into_any()),
     }
 }
