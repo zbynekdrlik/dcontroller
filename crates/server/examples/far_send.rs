@@ -2,6 +2,7 @@
 //! 1 kHz tone at -12 dBFS on both channels to a bridge, in real time.
 //!
 //! Usage: `far_send <bind ip:port> <bridge ip:port> <seconds> [drop every n-th datagram]`
+//! or `far_send <bind ip:port> <bridge ip:port> <seconds> rename <name> [reroute]`
 //!
 //! With a drop, every n-th datagram is never sent and no NACK is answered
 //! (no resend brings it): the bridge conceals it, so a test sees its
@@ -9,13 +10,86 @@
 //!
 //! Without a drop it prints `dante name: <name>` at the end: the Dante name
 //! the bridge sent it (empty when none came).
+//!
+//! `rename` (#217) asks what dtray's Rename… dialog asks (dstack v0.6.268):
+//! after a second of tone the bridge's PLAN for `name`, printed as
+//! `plan {json}` once answered, then the RENAME of that plan (with the
+//! re-route when `reroute` is given, as "Rename and re-route"; else as
+//! "Rename only"), printed as `renamed {json}`; each asked again as dsend
+//! asks until its answer or 20 s.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use std::net::UdpSocket;
 
+use dstack_far::rename::{AskStep, Asking};
 use dstack_far::send::{FRAMES, Packets, Sender, stream_id};
+
+/// A rename asked of the bridge (`rename <name> [reroute]`).
+struct Rename {
+    id: u32,
+    name: String,
+    reroute: bool,
+    step: Step,
+}
+
+enum Step {
+    Wait,
+    Plan(Asking),
+    Rename(Asking),
+    Done,
+}
+
+/// Nanoseconds since `start`.
+fn ns(start: Instant) -> i64 {
+    i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
+
+impl Rename {
+    /// The next step after a chunk was sent, at `now` since the start.
+    fn tick(&mut self, sender: &mut Sender, now: i64) -> Result<(), String> {
+        let stats = sender.stats();
+        match &mut self.step {
+            Step::Wait if now >= 1_000_000_000 => {
+                stats.forget_rename();
+                self.step = Step::Plan(Asking::new(self.id, now));
+            }
+            Step::Wait | Step::Done => {}
+            Step::Plan(a) => match a.step(now, stats.plan_result().map(|p| p.id)) {
+                AskStep::Send => sender.plan(self.id, &self.name),
+                AskStep::Wait => {}
+                AskStep::NoAnswer => return Err("no plan answer in 20 s".into()),
+                AskStep::Answered => {
+                    let p = stats.plan_result().ok_or("the plan's answer is gone")?;
+                    println!(
+                        "plan {}",
+                        serde_json::json!({"ok": p.ok, "name": p.name, "receivers": p.receivers, "reason": p.reason})
+                    );
+                    if !p.ok {
+                        self.step = Step::Done;
+                        return Ok(());
+                    }
+                    self.step = Step::Rename(Asking::new(self.id, now));
+                }
+            },
+            Step::Rename(a) => match a.step(now, stats.rename_result().map(|r| r.id)) {
+                AskStep::Send => sender.rename(self.id, &self.name, self.reroute),
+                AskStep::Wait => {}
+                AskStep::NoAnswer => return Err("no rename answer in 20 s".into()),
+                AskStep::Answered => {
+                    let r = stats.rename_result().ok_or("the rename's answer is gone")?;
+                    println!(
+                        "renamed {}",
+                        serde_json::json!({"ok": r.ok, "name": r.name, "rerouted": r.rerouted, "reason": r.reason})
+                    );
+                    self.step = Step::Done;
+                }
+            },
+        }
+        Ok(())
+    }
+}
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,10 +101,31 @@ fn main() -> Result<(), String> {
     let bind: SocketAddr = args[0].parse().map_err(|e| format!("bind: {e}"))?;
     let bridge: SocketAddr = args[1].parse().map_err(|e| format!("bridge: {e}"))?;
     let seconds: u64 = args[2].parse().map_err(|e| format!("seconds: {e}"))?;
-    let drop_every: Option<u64> = args
-        .get(3)
-        .map(|a| a.parse().map_err(|e| format!("drop every: {e}")))
-        .transpose()?;
+    let mut rename = match args.get(3).map(String::as_str) {
+        Some("rename") => Some(Rename {
+            // New for each run (the bridge answers a request it knows
+            // again with its kept answer), as dtray's.
+            id: u32::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_millis()
+                    % u128::from(u32::MAX),
+            )
+            .map_err(|e| e.to_string())?,
+            name: args.get(4).ok_or("rename needs a name")?.clone(),
+            reroute: args.get(5).map(String::as_str) == Some("reroute"),
+            step: Step::Wait,
+        }),
+        _ => None,
+    };
+    let drop_every: Option<u64> = match rename {
+        Some(_) => None,
+        None => args
+            .get(3)
+            .map(|a| a.parse().map_err(|e| format!("drop every: {e}")))
+            .transpose()?,
+    };
     let rate = 48_000u32;
     let frames = (rate / 100) as usize;
     let amp = 10f32.powf(-12.0 / 20.0);
@@ -63,8 +158,17 @@ fn main() -> Result<(), String> {
             while start.elapsed() < until {
                 tone(&mut buf);
                 sender.send(&buf);
+                if let Some(r) = rename.as_mut() {
+                    r.tick(&mut sender, ns(start))?;
+                }
                 chunk += 1;
                 pace(chunk);
+            }
+            if rename
+                .as_ref()
+                .is_some_and(|r| !matches!(r.step, Step::Done))
+            {
+                return Err("the rename was not answered before the end".into());
             }
             // The Dante name the bridge told this sender (dstack v0.6.266,
             // #217), as dsend's far status and dtray show it; none from an
