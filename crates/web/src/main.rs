@@ -30,9 +30,11 @@ mod mappage;
 mod mapstrip;
 mod matrix;
 mod mdns;
+mod menu;
 mod mtr;
 mod net;
 mod pages;
+mod panelmeters;
 mod parts;
 mod rename;
 mod renamed;
@@ -108,21 +110,11 @@ fn App() -> impl IntoView {
         chosen: RwSignal::new(map::Sel::from_hash(
             &window().location().hash().unwrap_or_default(),
         )),
-        // A phone holds one column of the schema: it opens on the table of
-        // connections, the schema one tap away (#123).
+        // The Map is the drawing on every screen (#221, mockup v2); its
+        // tables open from the menu's "Map as tables" (`#map/links`).
         view: RwSignal::new(
-            if let Some(t) = map::tab_of(&window().location().hash().unwrap_or_default()) {
-                mappage::MapView::of(t)
-            } else if window()
-                .inner_width()
-                .ok()
-                .and_then(|w| w.as_f64())
-                .is_some_and(|w| w < 700.0)
-            {
-                mappage::MapView::Links
-            } else {
-                mappage::MapView::Schema
-            },
+            map::tab_of(&window().location().hash().unwrap_or_default())
+                .map_or(mappage::MapView::Schema, mappage::MapView::of),
         ),
         // The chart's range is the window (#200): one choice.
         span: Memo::new(move |_| map::Span::of_secs(hst.range.get())),
@@ -385,6 +377,19 @@ fn App() -> impl IntoView {
         });
     };
     let _ = set_interval_with_handle(poll_levels, MTR_POLL);
+    // The panel's meters under the Map (#221): the open choice's devices,
+    // only while the Map shows one.
+    panelmeters::provide(move || {
+        if view_now.get_untracked() != View::Map {
+            return Vec::new();
+        }
+        devices.with_untracked(|d| {
+            panelmeters::wanted(
+                mp.chosen.get_untracked().as_ref(),
+                d.as_ref().and_then(|r| r.as_ref().ok()),
+            )
+        })
+    });
     Effect::new(move |_| {
         let _ = (mtr.device.get(), view_now.get());
         poll_meters();
@@ -444,11 +449,12 @@ fn App() -> impl IntoView {
     };
     load_far();
     let _ = set_interval_with_handle(load_far, POLL);
-    // The switch ports (#215), read while the Network page shows.
-    swpage::provide(move || view_now.get_untracked() == View::Network);
+    // The switch ports (#215), read while their page shows (#221: the
+    // Switches page, out of the Network page).
+    swpage::provide(move || view_now.get_untracked() == View::Switches);
     Effect::new(move |_| {
         // Opening the page reads them at once.
-        if view_now.get() == View::Network {
+        if view_now.get() == View::Switches {
             let c = expect_context::<swpage::SwCtl>();
             c.secs.set(c.secs.get_untracked());
         }
@@ -495,15 +501,7 @@ fn App() -> impl IntoView {
         <div class="scrim" data-testid="menu-scrim" data-use="1" on:click=move |_| menu.set(false)></div>
         <aside class="side" data-testid="menu" aria-hidden=move || (!menu.get()).to_string()>
             <div class="brand">{logo()}<span>"dcontroller"</span></div>
-            <nav class="nav">
-                {View::ALL.into_iter().map(|v| view! {
-                    <a href=v.hash() data-testid=format!("tab-{}", v.slug())
-                        class=move || if view_now.get() == v { "nav-item on" } else { "nav-item" }
-                        on:click=move |_| { view_now.set(v); menu.set(false); }>
-                        {icon(v)}<span>{v.title()}</span>
-                    </a>
-                }).collect_view()}
-            </nav>
+            <menu::Menu view_now=view_now open=menu/>
             <div class="side-foot">
                 <span class="iface" data-testid="iface">{iface}</span>
             </div>
@@ -565,6 +563,7 @@ fn App() -> impl IntoView {
                 // its zoom across the device poll; the parts read the
                 // device list inside.
                 (View::Network, _) => view! { <NetworkView/> }.into_any(),
+                (View::Switches, _) => view! { <swpage::SwitchesPage/> }.into_any(),
                 // The search box stays outside the matrix, which is built
                 // again on every change, so it keeps its focus (#176).
                 (View::Routing, _) => view! {
@@ -579,7 +578,9 @@ fn App() -> impl IntoView {
                         View::Changes => view! { <ChangeLog/> }.into_any(),
                         View::Meters => view! { <MeterView d=d/> }.into_any(),
                         View::Clock => view! { <ClockView d=d/> }.into_any(),
-                        View::Map | View::Scenes | View::Routing | View::Network => ().into_any(),
+                        View::Map | View::Scenes | View::Routing | View::Network | View::Switches => {
+                            ().into_any()
+                        }
                     },
                     _ => ().into_any(),
                 }).into_any(),
@@ -601,6 +602,8 @@ enum View {
     Map,
     Routing,
     Meters,
+    /// The switch ports (#215), out of the Network page (#221).
+    Switches,
     Clock,
     Network,
     Scenes,
@@ -608,12 +611,13 @@ enum View {
 }
 
 impl View {
-    /// The views in the sidebar's order.
+    /// Every view; the menu orders them (`menu.rs`, #221).
     /// The Overview and Devices pages live on the Map now (#130).
-    const ALL: [View; 7] = [
+    const ALL: [View; 8] = [
         View::Map,
         View::Routing,
         View::Meters,
+        View::Switches,
         View::Clock,
         View::Network,
         View::Scenes,
@@ -625,6 +629,7 @@ impl View {
             View::Map => "map",
             View::Routing => "routing",
             View::Meters => "meters",
+            View::Switches => "switches",
             View::Clock => "clock",
             View::Network => "network",
             View::Scenes => "scenes",
@@ -637,6 +642,7 @@ impl View {
             View::Map => "Map",
             View::Routing => "Routing",
             View::Meters => "Meters",
+            View::Switches => "Switches",
             View::Clock => "Clock",
             View::Network => "Network",
             View::Scenes => "Scenes",
@@ -665,27 +671,6 @@ impl View {
             .into_iter()
             .find(|v| v.slug() == head)
             .unwrap_or(View::Map)
-    }
-}
-
-/// The sidebar's icon for a view (inline SVG, stroke icons).
-fn icon(v: View) -> impl IntoView {
-    let d = match v {
-        View::Map => {
-            "M3 4h6v5H3zM15 4h6v5h-6zM9 15h6v5H9zM9 6.5h6M6 9v3.5a2 2 0 0 0 2 2h1M18 9v3.5a2 2 0 0 1-2 2h-1"
-        }
-        View::Routing => {
-            "M4 4h4v4H4zM16 4h4v4h-4zM4 16h4v4H4zM16 16h4v4h-4zM8 6h8M6 8v8M18 8v8M8 18h8"
-        }
-        View::Meters => "M5 20V10M10 20V4M15 20v-7M20 20V8",
-        View::Clock => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 3",
-        View::Network => "M12 3v6M5 21v-4h14v4M12 9v8M5 13h14M5 13v4M19 13v4",
-        View::Scenes => "M4 5h16v4H4zM4 15h16v4H4zM8 9v6M16 9v6",
-        View::Changes => "M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3",
-    };
-    view! {
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=d /></svg>
     }
 }
 
@@ -2476,8 +2461,9 @@ fn parts_view(parts: Vec<Part>) -> AnyView {
 }
 
 /// The network view: every device's interfaces, what the mDNS meter
-/// hears on the Dante leg and the rig's switch ports (#215), as parts, the
-/// ones in trouble first. Mounted once: each part reads what it shows.
+/// hears on the Dante leg and the far senders, as parts, the ones in
+/// trouble first (the switch ports are their own page since #221).
+/// Mounted once: each part reads what it shows.
 #[component]
 fn NetworkView() -> impl IntoView {
     let ctl = expect_context::<Ctl>();
@@ -2490,8 +2476,6 @@ fn NetworkView() -> impl IntoView {
             f => Some(far::state(f.as_ref())),
         })
     });
-    // The switch ports' part (#215), only when the box reads switches.
-    let sw_state = swpage::part_state(expect_context::<swpage::SwCtl>());
     let slow = Memo::new(move |_| {
         ctl.devices.with(|d| match d {
             Some(Ok(d)) => net::summary(&net::rows(d)).1,
@@ -2557,14 +2541,6 @@ fn NetworkView() -> impl IntoView {
                 title: "Far senders",
                 state,
                 body: view! { <FarSenders/> }.into_any(),
-            });
-        }
-        if let Some(state) = sw_state.get() {
-            parts.push(Part {
-                id: "switches",
-                title: "Switches",
-                state,
-                body: view! { <swpage::SwitchesPart/> }.into_any(),
             });
         }
         parts_view(parts)

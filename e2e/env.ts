@@ -44,10 +44,16 @@ export const VIDEO = {
 } as const;
 
 /// Opens the menu behind the burger and goes to a page (#122: the menu is
-/// closed until asked for).
+/// closed until asked for). A page in the closed "Advanced" group (#221:
+/// map-tables, clock, network, changes) is behind its head: opened first.
 export async function nav(page: import("@playwright/test").Page, slug: string) {
   await page.getByTestId("menu-button").click();
-  await page.getByTestId(`tab-${slug}`).click();
+  const tab = page.getByTestId(`tab-${slug}`);
+  const group = page.getByTestId("menu-advanced");
+  if ((await tab.locator("xpath=ancestor::details[@data-testid='menu-advanced']").count()) > 0 && !(await group.evaluate((d) => (d as HTMLDetailsElement).open))) {
+    await page.getByTestId("menu-advanced-open").click();
+  }
+  await tab.click();
 }
 
 // A far sender's bridge (#190): the server hosts one for `sender`, a Dante

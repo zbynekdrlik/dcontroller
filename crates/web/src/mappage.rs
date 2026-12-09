@@ -143,7 +143,8 @@ async fn send_place_order(
     res.json().await.map_err(|e| e.to_string())
 }
 
-/// The map's three views of the same network.
+/// The map's three views of the same network: the drawing (the Map), and
+/// its two tables (the menu's "Map as tables", #221).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapView {
     Schema,
@@ -596,11 +597,15 @@ pub fn MapPage() -> impl IntoView {
     view! {
         {tiles_top}
         <div class="bar">
-            <div class="seg-group" data-testid="map-view">
-                {tab(MapView::Schema, "Schema", "map-view-schema")}
-                {tab(MapView::Links, "Links", "map-view-links")}
-                {tab(MapView::Devices, "Devices", "map-view-devices")}
-            </div>
+            // The Map is the drawing (#221, mockup v2): its tables come from
+            // the menu's "Map as tables", and only there do Links and
+            // Devices switch between the two.
+            {move || (m.view.get() != MapView::Schema).then(|| view! {
+                <div class="seg-group" data-testid="map-view">
+                    {tab(MapView::Links, "Links", "map-view-links")}
+                    {tab(MapView::Devices, "Devices", "map-view-devices")}
+                </div>
+            })}
             // Audio or video (#124): one network at a time.
             <div class="seg-group" data-testid="map-layer" title="Which network the schema and the list show"
                 style=move || if m.view.get() == MapView::Devices { "display:none" } else { "" }>

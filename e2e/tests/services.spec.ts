@@ -244,13 +244,13 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(title("desk")).toHaveText("dante\n48 kHz · RX 4 / TX 0");
     // The Links table (#206): a leg's row has no figure of its own (a
     // dash), its hover is the line's, the kind first.
-    await page.getByTestId("map-view-links").click();
+    await nav(page, "map-tables");
     const legRow = page.getByTestId("map-links").locator(`[data-testid="map-dev-row"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`);
     await expect(legRow).toHaveAttribute("title", "webrtc\nopus 32 kbit/s · 40 ms");
     await expect(legRow.locator("td").nth(2)).toHaveText("40.5 ms");
     const deskRow = page.getByTestId("map-links").locator(`[data-testid="map-dev-row"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/desk"]`);
     await expect(deskRow.locator("td").nth(2)).toHaveText("–");
-    await page.getByTestId("map-view-schema").click();
+    await nav(page, "map");
     await expect(edge("phone")).toBeVisible();
 
     // The hub says one leg went bad: that line turns red, the others stay.
@@ -293,7 +293,9 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(panel.getByTestId("svc-status")).toContainText("clients");
     await expect(panel.getByTestId("svc-status")).not.toContainText("links");
     await expect(detail.getByTestId("svc-form")).toBeVisible({ timeout: 15_000 });
-    // A row chooses its leg; the leg's own box chooses its leg.
+    // A row chooses its leg (its table under "Details", #221); the leg's
+    // own box chooses its leg.
+    await detail.getByTestId("map-details-open").click();
     await panel.locator('[data-testid="svc-leg"][data-leg="desk"] a').click();
     await expect(detail.locator('[data-testid="svc-leg"][data-leg="desk"]')).toHaveClass(/\bsel\b/);
     await expect(edge("desk")).toHaveClass(/\bsel\b/);

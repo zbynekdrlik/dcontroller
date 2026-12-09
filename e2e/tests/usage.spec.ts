@@ -1,4 +1,5 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
+import { nav } from "../env";
 
 // #200: one time choice on the Map (5 min, 1 h, 3 h, 6 h) sets both the
 // colours' window and the chart's range; every control's use is recorded
@@ -59,7 +60,7 @@ test("each control used shows in /api/usage per control and value", async ({ pag
   const count = async (control: string, value: string) =>
     (await controls()).find((c) => c.control === control && c.value === value)?.count ?? 0;
   await page.goto("/#map");
-  await expect(page.getByTestId("map-view")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("map-span")).toBeVisible({ timeout: 30_000 });
   // Earlier specs click the same controls: count from what is there now.
   const watched: [string, string, number][] = [
     ["map-range", "6 h", 1],
@@ -68,6 +69,9 @@ test("each control used shows in /api/usage per control and value", async ({ pag
     ["map-problems", "on", 1],
     ["map-problems", "off", 1],
     ["map-view-links", "Links", 1],
+    // The menu's lines (#221): the Map's tables, back to the drawing.
+    ["tab-map-tables", "", 1],
+    ["tab-map", "", 1],
     ["map-find", "", 1],
   ];
   const before = new Map<string, number>();
@@ -76,8 +80,10 @@ test("each control used shows in /api/usage per control and value", async ({ pag
   await range(page, 3600).click();
   await page.getByTestId("map-problems").click();
   await page.getByTestId("map-problems").click();
+  await nav(page, "map-tables");
+  await page.getByTestId("map-view-devices").click();
   await page.getByTestId("map-view-links").click();
-  await page.getByTestId("map-view-schema").click();
+  await nav(page, "map");
   // Typed text is a use of the box, never sent.
   await page.getByTestId("map-find").fill("secret words");
   await page.getByTestId("map-find").press("Enter");
@@ -104,7 +110,7 @@ test("each control used shows in /api/usage per control and value", async ({ pag
   const zooms = await count("map-chart", "");
   const unzooms = await count("map-unzoom", "");
   await page.goto(`/#map/link/${DEVICE}/${DEVICE}`);
-  await expect(page.getByTestId("map-flows").getByTestId("lat-source").first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("map-flows").getByTestId("lat-source").first()).toBeAttached({ timeout: 30_000 });
   const over = page.getByTestId("map-chart").locator(".u-over");
   await expect(over).toBeVisible();
   await over.scrollIntoViewIfNeeded();

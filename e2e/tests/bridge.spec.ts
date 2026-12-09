@@ -58,6 +58,8 @@ test("a bridge device's figures show under its latency; a device without a bridg
   for (const th of [lineDante.locator("th"), lineAsio.locator("th")]) {
     expect(await th.evaluate((el) => getComputedStyle(el).textTransform)).toBe("none");
   }
+  // The tables are under "Details", closed until asked for (#221).
+  await panel.getByTestId("map-details-open").click();
   await expect(panel.getByTestId("bridge-table")).toBeVisible();
   await expect(panel.getByTestId("bridge-to").locator("td").first()).toHaveText("2.17 ms");
   await expect(panel.getByTestId("bridge-to")).toContainText("latency 1.00 ms + target 1.00 ms + converter 0.17 ms");

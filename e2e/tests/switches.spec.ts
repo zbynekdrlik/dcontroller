@@ -35,7 +35,8 @@ function consoleOf(page: Page): string[] {
 test("the switches tab lists each switch's ports, who is on them, the load and the FCS errors", async ({ page }) => {
   test.setTimeout(150_000);
   const msgs = consoleOf(page);
-  await page.goto("/#network");
+  // Their own every-day page (#221, out of the Network page).
+  await page.goto("/#switches");
   // Two reads 10 s apart give a rate; the MAC table names the ports.
   await expect
     .poll(
@@ -56,10 +57,10 @@ test("the switches tab lists each switch's ports, who is on them, the load and t
     )
     .toEqual({ states: ["ok", "ok"], rate: 100, named: true, up: SWITCHES.sw2, fcs: true });
 
-  await expect(page.locator('[data-testid="part-chip"][data-part="switches"]')).toHaveAttribute("data-state", "bad", {
+  await expect(page.getByTestId("sw-page")).toHaveAttribute("data-state", "bad", {
     timeout: 20_000,
   });
-  const part = page.locator('[data-testid="part"][data-part="switches"]');
+  const part = page.getByTestId("sw-page");
   await expect(part.getByTestId("sw-summary")).toHaveText(/^2 switches · 6 ports up · FCS on 1 port$/, { timeout: 20_000 });
   // The switch in trouble first.
   await expect(part.getByTestId("sw-switch")).toHaveCount(2);
@@ -171,8 +172,8 @@ test("a device moved to another port is a change, and its history follows it", a
 
     // The Devices tab: on its new port, its FCS errors there, and a click
     // lists where it was: the new port first, then the old one.
-    await nav(page, "network");
-    const part = page.locator('[data-testid="part"][data-part="switches"]');
+    await nav(page, "switches");
+    const part = page.getByTestId("sw-page");
     await part.locator('[data-testid="sw-tab"][data-value="devices"]').click();
     await expect(part.locator('[data-testid="sw-tab"][data-value="devices"]')).toHaveClass(/\bon\b/);
     const dev = part.locator(`[data-testid="sw-device"][data-mac="${SWITCHES.mover}"]`);
