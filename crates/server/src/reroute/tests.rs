@@ -312,38 +312,6 @@ fn only_a_request_cloudflared_did_not_forward_is_from_the_box() {
 }
 
 #[test]
-fn the_bridge_hears_why_when_none_was_re_routed() {
-    let none = Outcome {
-        failed: vec![(
-            "stage-rx 1 · In 1".into(),
-            crate::change::NOT_IN_TIME.into(),
-        )],
-        touched: vec!["stage-rx".into()],
-        ..Outcome::default()
-    };
-    assert_eq!(
-        far_answer("nb-bridge", "nb-studio", Ok(none)).unwrap_err(),
-        "re-routed 0 of 1 receiver(s) from nb-bridge to nb-studio; not: stage-rx 1 · In 1 (not sent: the bridge's wait ran out)"
-    );
-    // Some re-routed: the list (the wire carries no reason with it).
-    let part = Outcome {
-        rerouted: vec!["stage-rx 2 · In 2".into()],
-        failed: vec![("stage-rx 1 · In 1".into(), "device refused: busy".into())],
-        touched: vec!["stage-rx".into()],
-    };
-    assert_eq!(
-        far_answer("a", "b", Ok(part)).unwrap(),
-        ["stage-rx 2 · In 2"]
-    );
-    // Nobody planned: nothing to say.
-    assert_eq!(
-        far_answer("a", "b", Ok(Outcome::default())).unwrap(),
-        Vec::<String>::new()
-    );
-    assert_eq!(far_answer("a", "b", Err("no".into())).unwrap_err(), "no");
-}
-
-#[test]
 fn the_scenes_move_only_after_a_re_route_that_ran() {
     let st = crate::history::Store::memory().unwrap();
     st.add_scene(&api::Scene {

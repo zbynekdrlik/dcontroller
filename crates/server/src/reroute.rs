@@ -460,17 +460,6 @@ pub async fn far_reroute_route(
     })
 }
 
-/// A far re-route's answer for the bridge: the receivers re-routed; none
-/// re-routed of some planned is an error with the reason, so dtray shows
-/// why (a partial list carries no reason on the wire).
-pub fn far_answer(old: &str, new: &str, r: Result<Outcome, String>) -> Result<Vec<String>, String> {
-    match r {
-        Ok(o) if o.rerouted.is_empty() && !o.failed.is_empty() => Err(summary(old, new, &Ok(o)).1),
-        Ok(o) => Ok(o.rerouted),
-        Err(e) => Err(e),
-    }
-}
-
 /// A far re-route's reply for the bridge's host (dstack issue 577): a
 /// refusal (`ok: false`, the host's `HostError::Refused`), or the receivers
 /// re-routed with, when not all of them (each one tried), why (`message`,
