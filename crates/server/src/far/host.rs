@@ -364,6 +364,34 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_reads_the_ask_and_closes_was_reached() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = server.local_addr().unwrap();
+        let closed = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let mut buf = vec![0u8; 4096];
+            let mut got = String::new();
+            while !got.trim_end().ends_with('}') {
+                let n = c.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            drop(c);
+        });
+        let e = ServerHost::new(bind, "nb")
+            .plan("nb-bridge", "nb-studio")
+            .unwrap_err();
+        // A plan changes nothing: no "see its Changes".
+        assert!(
+            matches!(&e, HostError::Refused(why) if why.contains("gave no answer") && !why.contains("Changes")),
+            "{e:?}"
+        );
+        closed.join().unwrap();
+    }
+
+    #[test]
     fn a_partial_re_route_comes_back_with_its_reason() {
         let (bind, seen) = answering(vec![
             (
