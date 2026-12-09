@@ -57,12 +57,16 @@ fn mac(d: &api::Device) -> Option<&str> {
 }
 
 /// Whether `a` and `b` are one box: their clock ids when both are read
-/// (a Dante clock id is the device's MAC), else their primary MACs (#217:
-/// a device whose clock does not answer, as dstack's own in a test).
+/// (a Dante clock id is the device's MAC), else (#217: a device whose
+/// clock does not answer, as dstack's own in a test) their primary MACs
+/// at one ARC address: several addresses of one interface share its MAC.
 fn same_box(a: &api::Device, b: &api::Device) -> bool {
     match (clock_id(a), clock_id(b)) {
         (Some(x), Some(y)) => x == y,
-        _ => matches!((mac(a), mac(b)), (Some(x), Some(y)) if x.eq_ignore_ascii_case(y)),
+        _ => {
+            a.address == b.address
+                && matches!((mac(a), mac(b)), (Some(x), Some(y)) if x.eq_ignore_ascii_case(y))
+        }
     }
 }
 
@@ -274,6 +278,18 @@ mod tests {
         let r = renames(&known, &listed);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].new, "e2e-nb-outside");
+        // Another address of the same interface (its MAC), the same port:
+        // another device (the suite's devices on 10.199.0.3 and .4).
+        let elsewhere = [
+            nic(dev("e2e-nb-outside", "10.199.0.3:4441", "", &[])),
+            nic(dev(
+                "dc-e2e-device",
+                "10.199.0.1:4440",
+                "",
+                &[("e2e-nb-bridge", "L")],
+            )),
+        ];
+        assert!(renames(&known, &elsewhere).is_empty());
         // No clock id and no MAC read: nothing to know it by.
         let bare = |mut d: api::Device| {
             d.clock = None;
