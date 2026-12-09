@@ -227,12 +227,16 @@ test("a bridge whose host cannot reach its server says the host is unreachable",
     await expect
       .poll(async () => (await a.devices()).devices.map((d: any) => d.name), { timeout: 60_000, intervals: [2_000] })
       .toContain(FAR.device);
-    const out = await send(10, "rename", NEW, "reroute");
+    const out = await send(20, "rename", NEW, "reroute");
+    // The rename stays possible ("Rename only"), with no receivers and why.
     const plan = answer(out, "plan");
-    expect(plan.ok).toBe(false);
+    expect(plan).toMatchObject({ ok: true, name: FAR.device, receivers: [] });
     expect(plan.reason).toMatch(/^the host is unreachable: the dcontroller server at http:\/\/127\.0\.0\.1:9: /);
-    // No plan: no rename asked.
-    expect(out).not.toContain("renamed ");
+    // Renamed; the re-route says the host is down, not that it refused.
+    const renamed = answer(out, "renamed");
+    expect(renamed).toMatchObject({ ok: true, name: NEW, rerouted: [] });
+    expect(renamed.reason).toMatch(/^renamed; .*the host is unreachable: the dcontroller server at http:\/\/127\.0\.0\.1:9: /);
+    expect(renamed.reason).not.toContain("not re-routed:");
   } finally {
     if (bridge.exitCode === null) {
       const exited = new Promise((x) => bridge.once("exit", x));
