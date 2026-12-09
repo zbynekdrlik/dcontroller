@@ -465,6 +465,13 @@ fn a_service_that_serves_no_settings_is_said_so_and_is_no_error() {
         "{}",
         f.message
     );
+    // Said in the log once while it holds: a panel opened again says
+    // nothing new; settings found (or an error) forget it.
+    assert!(!s.says_no_settings(&addr, true));
+    assert!(!s.form(&addr).ok);
+    assert!(!s.says_no_settings(&addr, true));
+    assert!(!s.says_no_settings(&addr, false));
+    assert!(s.says_no_settings(&addr, true));
     // A 404 or a 2xx that is no JSON is no settings too.
     static OTHERS: &[(&str, u16, &str)] = &[
         ("/api/status", 200, STATUS),
@@ -493,4 +500,30 @@ fn a_service_that_serves_no_settings_is_said_so_and_is_no_error() {
     assert!(!f.none && f.message.contains("config not read"), "{f:?}");
     let gone = Services::new(&["127.0.0.1:1".to_owned()]).form("127.0.0.1:1");
     assert!(!gone.none, "{gone:?}");
+}
+
+#[test]
+fn an_answer_is_no_settings_for_a_4xx_or_a_2xx_that_is_no_json() {
+    let a = |code: u16, body: &str| {
+        Ok(Answer {
+            code,
+            etag: None,
+            body: body.to_owned(),
+        })
+    };
+    assert_eq!(
+        absent(&a(426, "Failed to open a WebSocket connection")),
+        Some("HTTP 426: Failed to open a WebSocket connection".to_owned())
+    );
+    assert_eq!(
+        absent(&a(404, r#"{"error": "no such path"}"#)),
+        Some("HTTP 404: no such path".to_owned())
+    );
+    assert_eq!(
+        absent(&a(200, "<html>")),
+        Some("HTTP 200: no JSON".to_owned())
+    );
+    assert_eq!(absent(&a(200, r#"{"fps": 50}"#)), None);
+    assert_eq!(absent(&a(503, "busy")), None);
+    assert_eq!(absent(&Err("connection refused".to_owned())), None);
 }

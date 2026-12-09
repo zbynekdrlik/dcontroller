@@ -620,3 +620,48 @@ pub fn LegRow(service: String, id: String) -> impl IntoView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_that_serves_no_settings_has_no_settings_part() {
+        let form = |none: bool| ServiceForm {
+            ok: !none,
+            none,
+            ..ServiceForm::default()
+        };
+        let read = |id: &str, f: Result<ServiceForm, String>| Some((id.to_owned(), f));
+        // A form read with settings, or an error, or nothing read yet: shown.
+        assert!(settings_shown(
+            read("tally:9240", Ok(form(false))).as_ref(),
+            "tally:9240",
+            false
+        ));
+        assert!(settings_shown(
+            read("tally:9240", Err("reading".into())).as_ref(),
+            "tally:9240",
+            false
+        ));
+        assert!(settings_shown(None, "tally:9240", false));
+        // Its read says none (the id's case aside): not shown.
+        assert!(!settings_shown(
+            read("TALLY:9240", Ok(form(true))).as_ref(),
+            "tally:9240",
+            false
+        ));
+        // Known to serve none while it is read again: not shown.
+        assert!(!settings_shown(
+            read("tally:9240", Err("reading".into())).as_ref(),
+            "tally:9240",
+            true
+        ));
+        // Another service's "none" says nothing about this one.
+        assert!(settings_shown(
+            read("other:80", Ok(form(true))).as_ref(),
+            "tally:9240",
+            false
+        ));
+    }
+}
