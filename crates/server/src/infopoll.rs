@@ -60,6 +60,35 @@ impl Peer {
     }
 }
 
+/// Which due devices one round asks (#219). A device known not to answer
+/// (asked, no reply) costs the whole wait, so one of them a round: a rig
+/// of many other devices never holds up the reads of those that answer. A
+/// device never asked is asked at once (the first round reads every
+/// device, as a start always did); one the ask cannot reach (no device
+/// id) takes no turn.
+#[derive(Debug, Default)]
+pub struct Turns {
+    quiet_asked: bool,
+}
+
+impl Turns {
+    fn known_quiet(peer: &Peer) -> bool {
+        !peer.answers && peer.next.is_some()
+    }
+
+    /// Whether `peer` is asked now.
+    pub fn take(&self, peer: &Peer, now: Instant) -> bool {
+        peer.next.is_none_or(|n| n <= now) && !(Turns::known_quiet(peer) && self.quiet_asked)
+    }
+
+    /// `peer` was asked (as it stood before the reply).
+    pub fn asked(&mut self, peer: &Peer) {
+        if Turns::known_quiet(peer) {
+            self.quiet_asked = true;
+        }
+    }
+}
+
 /// What one ask of one device came to.
 #[derive(Debug)]
 pub enum Heard<T> {
@@ -98,10 +127,11 @@ impl Poll {
         }
     }
 
-    /// One round over the listed devices: each one due is asked with `ask`
-    /// (`None`: not asked now, e.g. no device id yet; at most one device
-    /// that does not answer a round) and what it came to goes to `on`. Gives the listed devices' keys (their names in lower
-    /// case), for the reader to drop what it keeps of the others.
+    /// One round over the listed devices: each one [`Turns`] gives a turn
+    /// is asked with `ask` (`None`: not asked now, e.g. no device id yet)
+    /// and what it came to goes to `on`. Gives the listed devices' keys
+    /// (their names in lower case), for the reader to drop what it keeps
+    /// of the others.
     pub fn round<T>(
         &mut self,
         dante: &dante::Shared,
@@ -134,28 +164,20 @@ impl Poll {
         let Some((_, sock)) = &self.sock else {
             return keys;
         };
-        // A device that does not answer costs the whole wait: one of them a
-        // round, so a rig of many other devices never holds up the reads
-        // of those that answer.
-        let mut quiet_asked = false;
+        let mut turns = Turns::default();
         for (d, _) in &devices {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
             let peer = self.peers.entry(d.name.to_ascii_lowercase()).or_default();
-            if peer.next.is_some_and(|n| n > Instant::now()) {
+            if !turns.take(peer, Instant::now()) {
                 continue;
-            }
-            if !peer.answers {
-                if quiet_asked {
-                    continue;
-                }
-                quiet_asked = true;
             }
             let asked = Instant::now();
             let Some(r) = ask(sock, d) else {
                 continue;
             };
+            turns.asked(peer);
             let heard = match r {
                 Ok(value) => {
                     let first = !peer.answers;
@@ -198,6 +220,63 @@ pub fn pause(stop: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const C: Cadence = Cadence {
+        every: Duration::from_secs(5),
+        retry_quiet: Duration::from_secs(300),
+        misses: 2,
+    };
+
+    /// One round over `peers` (each with whether the ask reaches it and
+    /// whether it answers): the ones asked, the peers moved on as a round
+    /// moves them.
+    fn round(peers: &mut [(Peer, bool, bool)], now: Instant) -> Vec<usize> {
+        let mut turns = Turns::default();
+        let mut out = Vec::new();
+        for (i, (p, reach, answers)) in peers.iter_mut().enumerate() {
+            if !turns.take(p, now) || !*reach {
+                continue;
+            }
+            turns.asked(p);
+            out.push(i);
+            if *answers {
+                p.answered_at(now, C);
+            } else {
+                p.quiet_at(now, C);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn one_device_known_quiet_is_asked_a_round_and_none_is_left_out() {
+        let t = Instant::now();
+        // A device with no id first, two that never answer, one that does.
+        let mut peers = vec![
+            (Peer::default(), false, false),
+            (Peer::default(), true, false),
+            (Peer::default(), true, false),
+            (Peer::default(), true, true),
+        ];
+        // Never asked: every device it reaches is asked in the first round.
+        assert_eq!(round(&mut peers, t), [1, 2, 3]);
+        // Known quiet, due again after the long wait: one of them a round,
+        // the one that answers every round; the one with no id never
+        // takes a turn.
+        let later = t + C.retry_quiet;
+        assert_eq!(round(&mut peers, later), [1, 3]);
+        assert_eq!(round(&mut peers, later + C.every), [2, 3]);
+        assert_eq!(round(&mut peers, later + 2 * C.every), [3]);
+        // One that answered and then stops is asked every round until its
+        // misses run out, then it is known quiet.
+        peers[3].2 = false;
+        let then = later + 3 * C.every;
+        assert_eq!(round(&mut peers, then), [3]);
+        assert!(peers[3].0.answers);
+        assert_eq!(round(&mut peers, then + C.every), [3]);
+        assert!(!peers[3].0.answers);
+        assert_eq!(peers[3].0.next, Some(then + C.every + C.retry_quiet));
+    }
 
     #[test]
     fn a_device_that_stops_answering_is_asked_rarely_after_a_few_misses() {

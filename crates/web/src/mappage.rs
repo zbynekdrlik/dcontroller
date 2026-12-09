@@ -172,28 +172,26 @@ pub fn load_links(m: MapCtl) {
 /// [`load_links`], awaited: a caller that must show what the server
 /// says now (#219: a switch's button) waits for it.
 pub async fn fetch_links(m: MapCtl) {
+    let r = pages::get_json::<Links>("/api/links").await;
+    let p = pages::get_json::<dcontroller_api::Places>("/api/places").await;
+    let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
+    let s = read_services().await;
+    // All four set in one go, each only when it changed: the schema is
+    // drawn again once, not once per answer (its boxes are replaced on
+    // every draw).
+    if m.links.with_untracked(|old| old.as_ref() != Some(&r)) {
+        m.links.set(Some(r));
+    }
+    if let Ok(p) = p
+        && m.places.with_untracked(|old| old.as_ref() != Some(&p))
     {
-        let r = pages::get_json::<Links>("/api/links").await;
-        let p = pages::get_json::<dcontroller_api::Places>("/api/places").await;
-        let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
-        let s = read_services().await;
-        // All four set in one go, each only when it changed: the schema is
-        // drawn again once, not once per answer (its boxes are replaced on
-        // every draw).
-        if m.links.with_untracked(|old| old.as_ref() != Some(&r)) {
-            m.links.set(Some(r));
-        }
-        if let Ok(p) = p
-            && m.places.with_untracked(|old| old.as_ref() != Some(&p))
-        {
-            m.places.set(Some(p));
-        }
-        if m.video.with_untracked(|old| old.as_ref() != Some(&v)) {
-            m.video.set(Some(v));
-        }
-        if m.services.with_untracked(|old| old.as_ref() != Some(&s)) {
-            m.services.set(Some(s));
-        }
+        m.places.set(Some(p));
+    }
+    if m.video.with_untracked(|old| old.as_ref() != Some(&v)) {
+        m.video.set(Some(v));
+    }
+    if m.services.with_untracked(|old| old.as_ref() != Some(&s)) {
+        m.services.set(Some(s));
     }
 }
 

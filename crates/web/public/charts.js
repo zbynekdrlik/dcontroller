@@ -93,7 +93,8 @@
 
   // The resend band (#219): its height, 0 when nothing was resent.
   function drawResend(u, el, d) {
-    const r = d.resend;
+    // The line's own bars: hidden with it in the legend.
+    const r = u.series[1] && u.series[1].show ? d.resend : null;
     const marks = [];
     if (r) {
       d.t.forEach((t, i) => {

@@ -22,7 +22,7 @@ use tracing::{info, warn};
 
 use crate::dante::Shared;
 use crate::history::unix_now;
-pub use crate::infopoll::{Cadence, Peer};
+pub use crate::infopoll::Cadence;
 use crate::infopoll::{Heard, Poll};
 
 /// How often an answering device is asked.

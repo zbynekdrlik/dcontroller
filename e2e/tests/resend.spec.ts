@@ -124,6 +124,10 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     });
     await button.click();
     await expect(page.getByTestId("map-resend-note")).toHaveText("Resend on", { timeout: 15_000 });
+    // The links were read again before the answer shows: the button is
+    // free and says the new state at once.
+    await expect(button).toBeEnabled({ timeout: 1_000 });
+    await expect(button).toHaveText("Resend: on", { timeout: 1_000 });
     expect(asked).toBe(`Switch resend on: ${RESEND} ← ${SOURCE}?\nLost packets from ${SOURCE} are asked again.`);
     expect(posts.map((p) => JSON.parse(p))).toEqual([{ receiver: RESEND, source: SOURCE, on: true }]);
     await expect(button).toHaveText("Resend: on", { timeout: 15_000 });
@@ -134,14 +138,18 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await expect(page.getByTestId("map-state")).toContainText("resend on", { timeout: 15_000 });
     const hash = await page.evaluate(() => location.hash);
     const label = page.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
-    await expect(label).toContainText("↻ 0", { timeout: 15_000 });
+    // Its recovered in the window next to the latency (0 on a first run;
+    // a run before this one within 5 min left its counts).
+    await expect(label).toContainText(/↻ \d/, { timeout: 15_000 });
+    const was = (await line()).recovered[0];
+    const missed = (await line()).missing[0];
 
     // The network loses a tenth of the flow's packets: asked again and
     // recovered, read by the server, on the line, its tiles and its chart.
     tc("qdisc", "add", "dev", "lo", "root", "handle", "1:", "prio", "bands", "5", "priomap", "1", "2", "2", "2", "1", "2", "0", "0", "1", "1", "1", "1", "1", "1", "1", "1");
     shaped = true;
     drop(4, RX_PORTS, "10%");
-    await expect.poll(async () => (await line())?.recovered?.[0] ?? 0, { timeout: 60_000, intervals: [2_000] }).toBeGreaterThan(0);
+    await expect.poll(async () => (await line())?.recovered?.[0] ?? 0, { timeout: 60_000, intervals: [2_000] }).toBeGreaterThan(was);
     await expect(label).toContainText(/↻ [1-9]/, { timeout: 30_000 });
     await expect(page.getByTestId("map-recovered").locator(".v")).not.toHaveText("0", { timeout: 30_000 });
     await expect(page.getByTestId("map-chart")).not.toHaveAttribute("data-resend-marks", "0", { timeout: 30_000 });
@@ -149,11 +157,13 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
 
     // Its resends lost as well: holes stay open, the line is in trouble.
     drop(5, RESEND_PORT, "100%");
-    await expect.poll(async () => (await line())?.missing?.[0] ?? 0, { timeout: 90_000, intervals: [2_000] }).toBeGreaterThan(0);
-    await expect(page.getByTestId("map-state")).toHaveClass(/bad/, { timeout: 30_000 });
-    await expect(page.getByTestId("map-state")).toContainText("still missing in the last");
-    await expect(page.getByTestId("map-missing")).toHaveClass(/bad/);
-    await expect(label).toContainText(/ missing/);
+    await expect.poll(async () => (await line())?.missing?.[0] ?? 0, { timeout: 90_000, intervals: [2_000] }).toBeGreaterThan(missed);
+    // The page reads the links on its own 10 s poll (the chip may be red
+    // already: a source that stops answering is not working).
+    await expect(page.getByTestId("map-state")).toContainText("still missing in the last", { timeout: 30_000 });
+    await expect(page.getByTestId("map-state")).toHaveClass(/bad/);
+    await expect(page.getByTestId("map-missing")).toHaveClass(/bad/, { timeout: 30_000 });
+    await expect(label).toContainText(/ missing/, { timeout: 30_000 });
     tc("qdisc", "del", "dev", "lo", "root");
     shaped = false;
 
@@ -194,7 +204,9 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await nav(page, "changes");
     const rows = page.locator('[data-testid="change-row"][data-kind="resend"]');
     await expect(rows.first()).toContainText(`resend @ ${DEVICE} ← ${DEVICE}`, { timeout: 15_000 });
-    await expect(rows.filter({ hasText: `resend @ ${RESEND} ← ${SOURCE}` })).toHaveCount(2);
+    // This run's three (on, off, the refusal), whatever earlier runs left.
+    expect((await logged()).length - before).toBe(3);
+    await expect(rows.filter({ hasText: `resend @ ${RESEND} ← ${SOURCE}` }).nth(1)).toBeVisible();
   } finally {
     if (shaped) tc("qdisc", "del", "dev", "lo", "root");
     // Off whatever happened above, then the devices go.

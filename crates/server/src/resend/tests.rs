@@ -536,3 +536,24 @@ fn a_read_asked_before_a_newer_kept_one_does_not_replace_it() {
     assert_eq!(kept(&latest), 0);
     assert_eq!(latest.read().unwrap()["stream-obs"].device, "Stream-OBS");
 }
+
+#[test]
+fn only_a_dstack_device_that_answers_the_resend_state_is_asked() {
+    let dev = |txt: &[(&str, &str)]| Device {
+        name: "x".into(),
+        arc: "10.0.0.1:4440".parse().unwrap(),
+        dbc: None,
+        cmc: None,
+        device_id: Some([0; 8]),
+        txt: txt
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+    };
+    assert!(answers_resend(&dev(&[(VERSION_KEY, "0.6.271")])));
+    assert!(answers_resend(&dev(&[(VERSION_KEY, "0.6.267")])));
+    // An older dstack, Dante hardware, a version that does not read.
+    assert!(!answers_resend(&dev(&[(VERSION_KEY, "0.6.264")])));
+    assert!(!answers_resend(&dev(&[("mf", "Audinate")])));
+    assert!(!answers_resend(&dev(&[(VERSION_KEY, "new")])));
+}

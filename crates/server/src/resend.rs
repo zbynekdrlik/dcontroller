@@ -7,10 +7,11 @@
 //! [`CADENCE`]'s 5 s: dstack's own doc says dcontroller polls it every
 //! few seconds and diffs the counts of two reads; 5 s gives the 5-minute
 //! chart 60 points of bars and costs at most 5 pages of 1376 bytes per
-//! answering device, half of a second of its 10-a-second bound. A device
-//! that does not answer (no dstack device, or one older than v0.6.267:
-//! a timeout) is said once in the log and asked again only every 5
-//! minutes; its lines have no switch. What each read added on each line
+//! answering device, half of a second of its 10-a-second bound. Only a
+//! device whose ARC record names dstack v0.6.267 or newer is asked (an
+//! older one, or Dante hardware, would only time out); each other is said
+//! once in the log, and its lines have no switch. One that does not answer
+//! all the same is asked again only every 5 minutes. What each read added on each line
 //! ([`step`]) goes to the history DB (`store.rs`, schema step 16), the
 //! newest read per device stays in [`Latest`] for `/api/links`.
 //! `switch.rs` switches one link (`d5 b9`), confirmed and logged.
@@ -21,8 +22,11 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use dcontroller_api::resend as api;
+use dstack::announce::VERSION_KEY;
+use dstack::discover::Device;
 use dstack::info::client;
 use dstack::info::resend_links::{Ability, ResendState, SlotState};
+use dstack::network_floor::Version;
 use dstack::resend::asking::AskCounts;
 use tracing::{info, warn};
 
@@ -362,6 +366,19 @@ pub fn name_in(listed: &[String], name: &str) -> String {
         .unwrap_or_else(|| name.to_owned())
 }
 
+/// The first dstack that answers the resend state (dstack #524).
+pub const FIRST: Version = Version::new(0, 6, 267);
+
+/// Whether `d` is a dstack device that answers the resend state: its ARC
+/// record's `dstack_vers` is [`FIRST`] or newer. Anything else (Dante
+/// hardware, an older dstack) is never asked: it would only time out.
+pub fn answers_resend(d: &Device) -> bool {
+    d.txt
+        .get(VERSION_KEY)
+        .and_then(|v| Version::parse(v))
+        .is_some_and(|v| v >= FIRST)
+}
+
 /// Starts the reader thread.
 pub fn start(dante: dante::Shared, store: Arc<Store>, latest: Latest, stop: Arc<AtomicBool>) {
     std::thread::Builder::new()
@@ -380,17 +397,27 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
     }
     let mut poll = Poll::new("resend", CADENCE);
     let mut base: HashMap<String, Baseline> = HashMap::new();
-    // Devices whose first silence was said in the log.
+    // Devices whose first silence was said in the log, and those not
+    // asked (their ARC record names no dstack that answers).
     let mut told: HashSet<String> = HashSet::new();
+    let mut skipped: HashSet<String> = HashSet::new();
     let mut rolled = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let names = dante.read().unwrap_or_else(|e| e.into_inner()).names();
         let keys = poll.round(
             dante,
             stop,
-            // Several devices can share an address: never asked without
-            // its own id.
+            // Only a dstack device that can answer (its ARC record says
+            // so), and never without its own id (several devices can share
+            // an address).
             |s, d| {
+                if !answers_resend(d) {
+                    if skipped.insert(d.name.to_ascii_lowercase()) {
+                        info!(device = %d.name, dstack = d.txt.get(VERSION_KEY).map_or("none", String::as_str),
+                            "resend: not asked: no dstack device, or one older than v0.6.267 (its lines get no switch)");
+                    }
+                    return None;
+                }
                 d.device_id
                     .map(|id| client::resend_state(s, *d.arc.ip(), id, WAIT))
             },
@@ -432,7 +459,7 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
                     Heard::Quiet => {
                         if told.insert(key) {
                             info!(device = %d.name,
-                                "resend: device does not answer the resend state (no dstack device, or one older than v0.6.267): its lines get no switch");
+                                "resend: device does not answer the resend state (another app holds its address's info port?): its lines get no switch");
                         }
                     }
                     Heard::Failed(e) => {
