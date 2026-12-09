@@ -867,4 +867,17 @@ mod tests {
         assert_eq!(place_of(&st), "pc-vox");
         assert!(changes.list().unwrap().iter().all(|e| e.what != "follow"));
     }
+
+    #[test]
+    fn a_product_info_that_answered_in_part_is_told_by_the_mdns_record() {
+        // Only the encoding came of the product info (UDP 8700 silent):
+        // the view's maker and model are the mDNS record's, on both sides.
+        let mut old = app("desk", "192.0.2.20:4440", "board-x");
+        old.info = Some(api::Info {
+            encoding_bits: Some(24),
+            ..api::Info::default()
+        });
+        let new = app("desk-2", "192.0.2.20:4440", "board-x");
+        assert_eq!(same_app(&old, &new), Some(true));
+    }
 }
