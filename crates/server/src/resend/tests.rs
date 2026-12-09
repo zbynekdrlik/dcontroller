@@ -22,8 +22,11 @@ fn slot(slot: u8, source: &str, state: SlotState, c: AskCounts) -> SlotEntry {
     }
 }
 
+/// A version-1 read (dstack before v0.6.278: no `given_up`, so still
+/// missing is the two-reads estimate).
 fn read(started: u64, links: &[&str], slots: Vec<SlotEntry>) -> ResendState {
     ResendState {
+        version: 1,
         started_unix_ms: started,
         ability: Ability::Asks,
         links: links.iter().map(|n| Name::new(n)).collect(),
