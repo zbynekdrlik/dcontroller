@@ -4,8 +4,8 @@
 //! FCS errors or drops in the range; load is a neutral bar (owner, mockup
 //! v1 approved 9.12.2026).
 
+use crate::hist::{Chart, ChartSource, Threshold};
 use dcontroller_api::switch::{NetDevice, Port, PortHistory, Switch, Switches};
-use serde::Serialize;
 
 /// The range picker: 5 min, 1 h, 3 h, 6 h, 7 d (seconds).
 pub const RANGES: &[(&str, i64)] = &[
@@ -135,14 +135,14 @@ pub fn ports(s: &Switch) -> Vec<&Port> {
 /// answered stopped, `none` when it never answered (SNMP off: no trouble),
 /// `ok` otherwise; with its words.
 pub fn switch_state(s: &Switch) -> (&'static str, String) {
-    if s.state == "no answer" {
+    if s.state == dcontroller_api::switch::NO_ANSWER {
         return if s.answered {
             ("warn", "no answer".to_owned())
         } else {
             ("none", "no answer".to_owned())
         };
     }
-    if s.state == "not asked yet" {
+    if s.state == dcontroller_api::switch::NOT_ASKED {
         return ("none", "not asked yet".to_owned());
     }
     let fcs = s.ports.iter().filter(|p| p.fcs > 0).count();
@@ -206,7 +206,7 @@ pub fn summary(sw: &Switches) -> String {
     let silent = sw
         .switches
         .iter()
-        .filter(|s| s.state == "no answer")
+        .filter(|s| s.state == dcontroller_api::switch::NO_ANSWER)
         .count();
     let mut parts = vec![
         format!("{n} switch{}", if n == 1 { "" } else { "es" }),
@@ -255,36 +255,6 @@ pub fn stint_when(from: (&str, &str), last: (&str, &str), now: bool) -> String {
     }
 }
 
-#[derive(Serialize)]
-struct Series {
-    label: String,
-    color: &'static str,
-    values: Vec<Option<f64>>,
-    late: Vec<u64>,
-    #[serde(rename = "lateText")]
-    late_text: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct Line {
-    label: String,
-    color: &'static str,
-    value: f64,
-}
-
-#[derive(Serialize)]
-struct Chart<'a> {
-    t: &'a [i64],
-    unit: &'static str,
-    axis: &'static str,
-    #[serde(rename = "lateName")]
-    late_name: &'static str,
-    sources: Vec<Series>,
-    thresholds: Vec<Line>,
-    floor: f64,
-    height: u32,
-}
-
 /// The in line's colour (the accent) and the out line's.
 pub const IN_COLOR: &str = "#5b9dff";
 pub const OUT_COLOR: &str = "#a78bfa";
@@ -322,16 +292,16 @@ pub fn chart_json(h: &PortHistory, height: u32) -> String {
         axis: "busiest 10 s, Mbit/s",
         late_name: "FCS errors and drops",
         sources: vec![
-            Series {
+            ChartSource {
                 label: "in".to_owned(),
-                color: IN_COLOR,
+                color: IN_COLOR.to_owned(),
                 values: mbit(&h.in_bps),
                 late: marks.clone(),
-                late_text: words.clone(),
+                late_text: words,
             },
-            Series {
+            ChartSource {
                 label: "out".to_owned(),
-                color: OUT_COLOR,
+                color: OUT_COLOR.to_owned(),
                 values: mbit(&h.out_bps),
                 late: vec![0; marks.len()],
                 late_text: Vec::new(),
@@ -339,7 +309,7 @@ pub fn chart_json(h: &PortHistory, height: u32) -> String {
         ],
         thresholds: speeds
             .iter()
-            .map(|s| Line {
+            .map(|s| Threshold {
                 label: format!("link {}", speed_long(*s)),
                 color: "#8b97ad",
                 value: f64::from(*s),

@@ -39,8 +39,10 @@ pub const Q_FDB_STATUS: &str = "1.3.6.1.2.1.17.7.1.2.2.1.3";
 pub const MT_NEIGHBOR_MAC: &str = "1.3.6.1.4.1.14988.1.1.11.1.1.3";
 pub const MT_NEIGHBOR_IDENTITY: &str = "1.3.6.1.4.1.14988.1.1.11.1.1.6";
 
-/// `ifType` of an ethernet port (`ethernetCsmacd`): the ports shown.
-pub const ETHERNET: i32 = 6;
+/// The `ifType`s of the ports shown: ethernet (`ethernetCsmacd`), a
+/// bond (`ieee8023adLag`) and wireless (`ieee80211`): what a device can be
+/// learned on. A bridge, VLAN or loopback is none.
+pub const PORT_TYPES: [i32; 3] = [6, 161, 71];
 /// `dot1qTpFdbStatus` of a MAC learned on a port (not the switch's own).
 pub const LEARNED: i32 = 3;
 /// Rows a GETBULK asks for: a switch's table of ~30 interfaces in one
@@ -56,7 +58,8 @@ pub struct Iface {
     pub index: u32,
     pub name: String,
     pub alias: String,
-    /// An ethernet port (`ifType` 6): not a bridge, VLAN or loopback.
+    /// A port a device can be on ([`PORT_TYPES`]): not a bridge, VLAN or
+    /// loopback.
     pub physical: bool,
 }
 
@@ -184,7 +187,7 @@ pub fn parse_tables(w: &Walked) -> Tables {
             index: *i,
             name: name.clone(),
             alias: aliases.get(i).cloned().unwrap_or_default(),
-            physical: kinds.get(i) == Some(&ETHERNET),
+            physical: kinds.get(i).is_some_and(|k| PORT_TYPES.contains(k)),
         })
         .collect();
     let base_if = by_index(w, BASE_PORT_IF, unsigned);

@@ -101,7 +101,11 @@ function children(b: Buffer): Node[] {
   return out;
 }
 
-const int = (b: Buffer) => b.reduce((a, x) => a * 256 + x, b.length && b[0] & 0x80 ? -(256 ** b.length) : 0);
+// A BER INTEGER: its bytes unsigned, less 256^n when its top bit is set.
+function int(b: Buffer): number {
+  const u = b.reduce((a, x) => a * 256 + x, 0);
+  return b.length && b[0] & 0x80 ? u - 256 ** b.length : u;
+}
 
 function oidOf(b: Buffer): number[] {
   const o = [Math.floor(b[0] / 40), b[0] % 40];

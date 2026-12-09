@@ -128,15 +128,22 @@ fn a_short_range_reads_each_10_s_and_leaves_unread_buckets_empty() {
         sample("sw", "e1", T0 + 30, 40, 20, 3),
     ])
     .unwrap();
-    let h = s.port_history("sw", "e1", T0, T0 + 60, T0 + 60).unwrap();
+    // Buckets on whole steps up to and with `to`, as the latency history's.
+    let h = s
+        .port_history("sw", "e1", T0 + 5, T0 + 60, T0 + 60)
+        .unwrap();
     assert_eq!(h.step_s, 10);
-    assert_eq!(h.t, [T0, T0 + 10, T0 + 20, T0 + 30, T0 + 40, T0 + 50]);
-    assert_eq!(h.in_bps, [Some(10), None, None, Some(40), None, None]);
-    assert_eq!(h.fcs, [0, 0, 0, 3, 0, 0]);
+    assert_eq!(
+        h.t,
+        [T0, T0 + 10, T0 + 20, T0 + 30, T0 + 40, T0 + 50, T0 + 60]
+    );
+    // The read at T0 is in the first bucket, though before `from`.
+    assert_eq!(h.in_bps, [Some(10), None, None, Some(40), None, None, None]);
+    assert_eq!(h.fcs, [0, 0, 0, 3, 0, 0, 0]);
     assert_eq!(h.speed_mbit[0], Some(1000));
     // A port never stored: empty buckets, no error.
     let none = s.port_history("sw", "nope", T0, T0 + 60, T0 + 60).unwrap();
-    assert_eq!(none.in_bps, vec![None; 6]);
+    assert_eq!(none.in_bps, vec![None; 7]);
 }
 
 #[test]
@@ -219,10 +226,11 @@ fn a_device_moved_between_events_keeps_both_stretches_and_each_ports_figures() {
         }
     );
 
+    let cache = StintCache::default();
     // Over a week: both stretches, the newest first, each with its port's
     // figures while the device was there; its peak over both.
     let now = next + 40;
-    let all = s.net_devices(now - 7 * 24 * 3600, now, 90).unwrap();
+    let all = s.net_devices(now - 7 * 24 * 3600, now, 90, &cache).unwrap();
     assert_eq!(all.len(), 1);
     let d = &all[0];
     assert_eq!(d.name, "wireless-mics");
@@ -247,10 +255,90 @@ fn a_device_moved_between_events_keeps_both_stretches_and_each_ports_figures() {
     assert_eq!(d.peak_speed_mbit, Some(1000));
     assert_eq!(d.fcs, 1);
     // Over the last 5 minutes: only the FOH port counts.
-    let recent = s.net_devices(now - 300, now, 90).unwrap();
+    let recent = s.net_devices(now - 300, now, 90, &cache).unwrap();
     assert_eq!(recent[0].peak_bps, Some(45_000_000));
     assert_eq!(recent[0].fcs, 0);
     // Long gone: not listed for a short range, nor "now".
-    let later = s.net_devices(now + 3600 - 300, now + 3600, 90).unwrap();
+    let later = s
+        .net_devices(now + 3600 - 300, now + 3600, 90, &cache)
+        .unwrap();
     assert!(later.is_empty());
+}
+
+#[test]
+fn a_closed_stretchs_figures_are_read_once_and_kept() {
+    let s = st();
+    let mac = "00:1d:c1:00:00:42";
+    s.take_plugs(
+        T0,
+        &[Act::Start {
+            mac: mac.into(),
+            at: key("a", "ether1"),
+        }],
+        &[],
+    )
+    .unwrap();
+    s.add_port_samples(&[sample("a", "ether1", T0 + 10, 5_000_000, 1, 2)])
+        .unwrap();
+    s.take_plugs(
+        T0 + 60,
+        &[Act::Extend {
+            mac: mac.into(),
+            first: T0,
+        }],
+        &[],
+    )
+    .unwrap();
+    let cache = StintCache::default();
+    let now = T0 + 3600;
+    let first = s.net_devices(now - 7200, now, 90, &cache).unwrap();
+    assert_eq!(first[0].stints[0].peak_bps, Some(5_000_000));
+    assert_eq!(cache.lock().unwrap().len(), 1);
+    // Its reads gone from the store: the kept figures still answer.
+    s.conn().execute("DELETE FROM port_sample", []).unwrap();
+    let again = s.net_devices(now - 7200, now, 90, &cache).unwrap();
+    assert_eq!(again[0].stints[0].peak_bps, Some(5_000_000));
+    assert_eq!(again[0].stints[0].fcs, 2);
+    assert_eq!(again[0].peak_bps, Some(5_000_000));
+    // No longer listed: no longer kept.
+    s.net_devices(now + 7200, now + 7300, 90, &cache).unwrap();
+    assert!(cache.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_catch_up_rolls_the_hours_left_from_before_a_long_stop() {
+    let s = st();
+    let reads: Vec<Sample> = (0..5 * 360)
+        .map(|i| sample("sw", "e1", T0 + i * 10, 100, 50, 0))
+        .collect();
+    s.add_port_samples(&reads).unwrap();
+    let now = T0 + 5 * 3600 + 120;
+    s.catch_up_ports(now).unwrap();
+    let (minutes, hours, n): (i64, i64, i64) = s
+        .conn()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM port_minute), (SELECT COUNT(*) FROM port_hour),
+                 (SELECT SUM(n) FROM port_hour)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((minutes, hours, n), (300, 5, 1800));
+    // A name with no stretch left goes with the prune.
+    s.take_plugs(
+        T0,
+        &[],
+        &[dcontroller_api::switch::PortMac {
+            mac: "aa".into(),
+            name: "x".into(),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    s.roll_ports(now, 600).unwrap();
+    let names: i64 = s
+        .conn()
+        .query_row("SELECT COUNT(*) FROM net_name", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(names, 0);
 }

@@ -4,8 +4,9 @@
 //! [`READ_EVERY`] each switch's port counters (rates, FCS errors, drops)
 //! go to the history DB; every [`TABLES_EVERY`]th read also its port names
 //! and MAC table, from which the uplinks, the device on each port and its
-//! moves are worked out. A switch that does not answer is said once in the
-//! log, shown as `no answer` and asked again; it never holds up the others.
+//! moves are worked out (`reader.rs`). A switch that does not answer is said
+//! once in the log, shown as `no answer` and asked again; it never holds up
+//! the others; one MNDP no longer hears for [`SILENT_LONG`] is forgotten.
 //!
 //! The config's `[switches]` section turns it on: `community` (a site fact,
 //! one for every switch), optional `exclude` (identities to leave out) and
@@ -17,22 +18,20 @@ pub mod mndp;
 pub mod names;
 pub mod plugs;
 pub mod rates;
+mod reader;
 pub mod snmp;
 pub mod store;
 pub mod topo;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use dcontroller_api::switch::PortMac;
 use serde::Deserialize;
-use tracing::{debug, error, info, warn};
-
-use rates::Counters;
-use snmp::{Iface, Tables};
+use tracing::{error, info};
 
 /// How often every switch's counters are read.
 pub const READ_EVERY: Duration = Duration::from_secs(10);
@@ -48,12 +47,18 @@ pub const RETRIES: usize = 1;
 pub const READ_BUDGET: Duration = Duration::from_secs(8);
 /// Failed reads in a row after which a switch that answered is silent.
 pub const MISSES: u32 = 3;
-/// A switch silent this long (or the reader this young, for a MikroTik
-/// MNDP never heard) is not read: the devices behind it are placed on the
-/// port leading to it.
+/// A switch that never answered is taken as not read (SNMP off) only once
+/// it was heard this long: at power-on SNMP can come up after MNDP.
+pub const NEVER_AFTER: Duration = Duration::from_secs(120);
+/// A switch silent this long is not read (the devices behind it are on the
+/// port leading to it); one MNDP has not heard this long is forgotten; a
+/// MikroTik only a neighbour table names is not read once the reader has
+/// run this long.
 pub const SILENT_LONG: Duration = Duration::from_secs(600);
 /// A device seen on a port this recently is on it now.
 pub const NOW_S: i64 = 3 * TABLES_EVERY_S;
+/// How often a missing LAN or a taken MNDP port is tried again.
+pub const RETRY: Duration = Duration::from_secs(5);
 
 /// The `[switches]` section of the box's config.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -105,6 +110,9 @@ pub struct PortNow {
 pub struct Seen {
     pub heard: mndp::Announce,
     pub address: Ipv4Addr,
+    /// When MNDP first and last heard it.
+    pub found: Instant,
+    pub last_heard: Instant,
     pub answered: Option<Instant>,
     pub error: Option<String>,
     pub misses: u32,
@@ -112,14 +120,40 @@ pub struct Seen {
 }
 
 impl Seen {
+    /// A switch MNDP just announced, not asked yet.
+    pub fn new(heard: mndp::Announce, address: Ipv4Addr, now: Instant) -> Self {
+        Seen {
+            heard,
+            address,
+            found: now,
+            last_heard: now,
+            answered: None,
+            error: None,
+            misses: 0,
+            ports: Vec::new(),
+        }
+    }
+
     /// `ok`, `no answer` or `not asked yet`: one that answered stays `ok`
     /// until [`MISSES`] failed reads in a row; one that never did is `no
     /// answer` after its first.
     pub fn state(&self) -> &'static str {
         match (self.answered, self.misses, &self.error) {
-            (_, _, None) if self.answered.is_none() => "not asked yet",
-            (Some(_), m, _) if m < MISSES => "ok",
-            _ => "no answer",
+            (_, _, None) if self.answered.is_none() => dcontroller_api::switch::NOT_ASKED,
+            (Some(_), m, _) if m < MISSES => dcontroller_api::switch::OK,
+            _ => dcontroller_api::switch::NO_ANSWER,
+        }
+    }
+
+    /// Whether it is not read now: it never answered though heard for
+    /// [`NEVER_AFTER`] and asked [`MISSES`] times, or it has been silent for
+    /// [`SILENT_LONG`].
+    pub fn unread(&self, now: Instant) -> bool {
+        match self.answered {
+            None => {
+                self.misses >= MISSES && now.saturating_duration_since(self.found) >= NEVER_AFTER
+            }
+            Some(t) => now.saturating_duration_since(t) >= SILENT_LONG,
         }
     }
 }
@@ -130,8 +164,13 @@ pub struct State {
     pub enabled: bool,
     /// Why no switch can be found (no LAN, MNDP port taken).
     pub error: Option<String>,
-    /// By identity, lower case.
+    /// By identity, lower case (a second switch announcing an identity
+    /// already taken by another MAC at another address: identity and MAC).
     pub switches: BTreeMap<String, Seen>,
+    /// The ones the config leaves out, never read.
+    pub excluded: BTreeMap<String, Seen>,
+    /// The closed stretches' figures for the Devices list (`store.rs`).
+    pub stints: Arc<store::StintCache>,
 }
 
 pub type Latest = Arc<RwLock<State>>;
@@ -144,6 +183,58 @@ pub struct Sources {
     pub services: Arc<crate::services::Services>,
 }
 
+/// The MikroTiks not read now: the ones left out, the ones [`Seen::unread`]
+/// says so, and, once the reader has run [`SILENT_LONG`], the ones only a
+/// neighbour table names (MNDP never heard them on the LAN). `named` is
+/// every MikroTik identity known by MAC.
+pub fn unread_of<'a>(
+    st: &State,
+    named: impl Iterator<Item = &'a String>,
+    running: Duration,
+    now: Instant,
+) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = st
+        .excluded
+        .values()
+        .map(|s| s.heard.identity.clone())
+        .collect();
+    out.extend(
+        st.switches
+            .values()
+            .filter(|s| s.unread(now))
+            .map(|s| s.heard.identity.clone()),
+    );
+    if running >= SILENT_LONG {
+        let heard: BTreeSet<String> = st
+            .switches
+            .values()
+            .chain(st.excluded.values())
+            .map(|s| s.heard.identity.to_lowercase())
+            .collect();
+        out.extend(
+            named
+                .filter(|id| !heard.contains(&id.to_lowercase()))
+                .cloned(),
+        );
+    }
+    out
+}
+
+/// Whether a device placed on a port that learned `learned` merely shows
+/// there because the switch it was on (`was_on`) is not read now: the port
+/// leads to that switch, so it is no move.
+pub fn behind(
+    learned: &BTreeSet<String>,
+    was_on: &str,
+    mikrotiks: &BTreeMap<String, String>,
+) -> bool {
+    learned.iter().any(|m| {
+        mikrotiks
+            .get(m)
+            .is_some_and(|id| id.eq_ignore_ascii_case(was_on))
+    })
+}
+
 /// The interface of the default route (`/proc/net/route`).
 pub fn default_route_iface(table: &str) -> Option<String> {
     table.lines().skip(1).find_map(|l| {
@@ -152,8 +243,9 @@ pub fn default_route_iface(table: &str) -> Option<String> {
     })
 }
 
-/// The LAN the switches are read on: its name, IPv4 and netmask.
-fn lan(cfg: &Config) -> Result<(String, Ipv4Addr, Ipv4Addr), String> {
+/// The LAN the switches are read on: its name, IPv4 and netmask; never the
+/// Dante leg.
+fn lan(cfg: &Config, dante: Option<&str>) -> Result<(String, Ipv4Addr, Ipv4Addr), String> {
     let iface = match &cfg.interface {
         Some(i) => i.clone(),
         None => std::fs::read_to_string("/proc/net/route")
@@ -162,6 +254,11 @@ fn lan(cfg: &Config) -> Result<(String, Ipv4Addr, Ipv4Addr), String> {
             .and_then(default_route_iface)
             .ok_or("no default route to find the LAN by (set [switches] interface)")?,
     };
+    if Some(iface.as_str()) == dante {
+        return Err(format!(
+            "the LAN interface {iface} is the Dante interface: no switch is read on the Dante leg"
+        ));
+    }
     let ip = crate::dante::interface_ipv4(&iface)?;
     let mask = crate::dante::interface_netmask(&iface, ip)
         .ok_or_else(|| format!("interface {iface} has no netmask for {ip}"))?;
@@ -169,6 +266,7 @@ fn lan(cfg: &Config) -> Result<(String, Ipv4Addr, Ipv4Addr), String> {
 }
 
 /// Starts the reader on its own thread when the config has `[switches]`.
+/// A LAN with no IPv4 yet (a late DHCP) is tried again every [`RETRY`].
 pub fn start(
     cfg: Option<Config>,
     dante_interface: Option<String>,
@@ -183,25 +281,28 @@ pub fn start(
         return;
     };
     latest.write().unwrap_or_else(|e| e.into_inner()).enabled = true;
-    let lan = match lan(&cfg) {
-        Ok(l) if Some(l.0.as_str()) == dante_interface.as_deref() => Err(format!(
-            "the LAN interface {} is the Dante interface: no switch is read on the Dante leg",
-            l.0
-        )),
-        other => other,
-    };
-    let lan = match lan {
-        Ok(l) => l,
-        Err(e) => {
-            error!(error = %e, "switches: no LAN to read the switches on");
-            latest.write().unwrap_or_else(|e| e.into_inner()).error = Some(e);
-            return;
-        }
-    };
-    info!(interface = %lan.0, address = %lan.1, exclude = ?cfg.exclude, "switches: reading the MikroTiks on the LAN");
     std::thread::Builder::new()
         .name("switches".into())
         .spawn(move || {
+            let mut said: Option<String> = None;
+            let lan = loop {
+                match lan(&cfg, dante_interface.as_deref()) {
+                    Ok(l) => break l,
+                    Err(e) => {
+                        if said.as_deref() != Some(e.as_str()) {
+                            error!(error = %e, "switches: no LAN to read the switches on, trying again");
+                            latest.write().unwrap_or_else(|e| e.into_inner()).error = Some(e.clone());
+                            said = Some(e);
+                        }
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(RETRY);
+                    }
+                }
+            };
+            latest.write().unwrap_or_else(|e| e.into_inner()).error = None;
+            info!(interface = %lan.0, address = %lan.1, exclude = ?cfg.exclude, "switches: reading the MikroTiks on the LAN");
             let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -214,588 +315,10 @@ pub fn start(
                     return;
                 }
             };
-            let reader = Reader::new(cfg, lan, latest, history, changes, sources);
-            rt.block_on(reader.run(stop));
+            let r = reader::Reader::new(cfg, lan, latest, history, changes, sources);
+            rt.block_on(r.run(stop));
         })
         .expect("spawn the switch reader");
-}
-
-/// What the reader keeps per switch between rounds.
-#[derive(Default)]
-struct Kept {
-    client: Option<(Ipv4Addr, Arc<csnmp::Snmp2cClient>)>,
-    /// The last counters by `ifIndex`, and when they were read.
-    counters: Option<(Instant, BTreeMap<u32, Counters>)>,
-    ifaces: Vec<Iface>,
-    tables: Option<(Instant, Tables)>,
-}
-
-/// One switch's read in a round.
-struct Got {
-    key: String,
-    at: Instant,
-    t: i64,
-    read: Result<(snmp::Read, Option<Tables>), String>,
-}
-
-struct Reader {
-    cfg: Config,
-    lan: (String, Ipv4Addr, Ipv4Addr),
-    latest: Latest,
-    history: Arc<crate::history::Store>,
-    changes: Arc<crate::change::Changes>,
-    sources: Sources,
-    kept: HashMap<String, Kept>,
-    plugs: plugs::Plugs,
-    /// The names last stored per MAC.
-    named: BTreeMap<String, PortMac>,
-    oui: names::Oui,
-    host: String,
-    own: Vec<String>,
-    started: Instant,
-}
-
-impl Reader {
-    fn new(
-        cfg: Config,
-        lan: (String, Ipv4Addr, Ipv4Addr),
-        latest: Latest,
-        history: Arc<crate::history::Store>,
-        changes: Arc<crate::change::Changes>,
-        sources: Sources,
-    ) -> Self {
-        let oui = match names::load_oui(std::path::Path::new(names::OUI_FILE)) {
-            Ok(o) => {
-                info!(makers = o.len(), "switches: IEEE register read");
-                o
-            }
-            Err(e) => {
-                warn!(error = %e, "switches: no IEEE register, devices are not named by their maker");
-                names::Oui::new()
-            }
-        };
-        let open = history.open_plugs().unwrap_or_else(|e| {
-            warn!(error = %e, "switches: stored plugs not read, devices start anew");
-            BTreeMap::new()
-        });
-        info!(devices = open.len(), "switches: stored plugs read");
-        Reader {
-            cfg,
-            lan,
-            latest,
-            history,
-            changes,
-            sources,
-            kept: HashMap::new(),
-            plugs: plugs::Plugs::with(open),
-            named: BTreeMap::new(),
-            oui,
-            host: std::fs::read_to_string("/proc/sys/kernel/hostname")
-                .map(|h| h.trim().to_owned())
-                .unwrap_or_default(),
-            own: own_macs(),
-            started: Instant::now(),
-        }
-    }
-
-    fn excluded(&self, identity: &str) -> bool {
-        self.cfg
-            .exclude
-            .iter()
-            .any(|x| x.eq_ignore_ascii_case(identity))
-    }
-
-    async fn run(mut self, stop: Arc<AtomicBool>) {
-        let socket = match tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, mndp::PORT)).await {
-            Ok(s) => Some(s),
-            Err(e) => {
-                let e = format!("MNDP port {} not open: {e}", mndp::PORT);
-                error!(error = %e, "switches: no switch can be found");
-                self.latest.write().unwrap_or_else(|e| e.into_inner()).error = Some(e);
-                None
-            }
-        };
-        match self.history.catch_up_ports(crate::history::unix_now()) {
-            Ok(()) => info!("switches: rollup caught up"),
-            Err(e) => warn!(error = %e, "switches: catch-up rollup failed"),
-        }
-        let mut tick = tokio::time::interval(READ_EVERY);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut round: u32 = 0;
-        let mut rolled = Instant::now();
-        let mut buf = vec![0u8; 2048];
-        while !stop.load(Ordering::Relaxed) {
-            tokio::select! {
-                got = async { socket.as_ref().expect("checked").recv_from(&mut buf).await }, if socket.is_some() => {
-                    match got {
-                        Ok((n, from)) => self.heard(&buf[..n], from),
-                        Err(e) => warn!(error = %e, "switches: MNDP receive failed"),
-                    }
-                }
-                _ = tick.tick() => {
-                    self.round(round.is_multiple_of(TABLES_EVERY)).await;
-                    round = round.wrapping_add(1);
-                    if rolled.elapsed() >= Duration::from_secs(60) {
-                        rolled = Instant::now();
-                        if let Err(e) = self.history.roll_ports(crate::history::unix_now(), 600) {
-                            warn!(error = %e, "switches: rollup failed");
-                        }
-                    }
-                }
-            }
-        }
-        info!("switches: reader stopped");
-    }
-
-    /// An MNDP packet from `from`.
-    fn heard(&mut self, packet: &[u8], from: SocketAddr) {
-        let IpAddr::V4(src) = from.ip() else { return };
-        if !mndp::on_network(src, self.lan.1, self.lan.2) {
-            debug!(%from, "switches: MNDP from another network, not read");
-            return;
-        }
-        let Some(a) = mndp::parse(packet) else {
-            debug!(%from, len = packet.len(), "switches: MNDP packet with no announcement");
-            return;
-        };
-        let address = a.ipv4.unwrap_or(src);
-        let key = a.identity.to_lowercase();
-        let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
-        match st.switches.get_mut(&key) {
-            Some(s) => {
-                if s.address != address {
-                    info!(switch = %a.identity, was = %s.address, now = %address, "switches: a switch's address changed");
-                    s.address = address;
-                }
-                s.heard = a;
-            }
-            None => {
-                if self.excluded(&a.identity) {
-                    if !st.switches.contains_key(&format!("-{key}")) {
-                        info!(switch = %a.identity, %address, "switches: found, left out by the config");
-                    }
-                    // Kept under a key the page never shows, so it is
-                    // said once.
-                    st.switches.insert(
-                        format!("-{key}"),
-                        Seen {
-                            heard: a,
-                            address,
-                            answered: None,
-                            error: None,
-                            misses: 0,
-                            ports: Vec::new(),
-                        },
-                    );
-                    return;
-                }
-                info!(switch = %a.identity, board = %a.board, version = %a.version, %address, mac = %a.mac, "switches: found");
-                st.switches.insert(
-                    key,
-                    Seen {
-                        heard: a,
-                        address,
-                        answered: None,
-                        error: None,
-                        misses: 0,
-                        ports: Vec::new(),
-                    },
-                );
-            }
-        }
-    }
-
-    /// One round: every switch's counters (and its tables when `tables`),
-    /// all at once, each within [`READ_BUDGET`].
-    async fn round(&mut self, tables: bool) {
-        let targets: Vec<(String, Ipv4Addr)> = {
-            let st = self.latest.read().unwrap_or_else(|e| e.into_inner());
-            st.switches
-                .iter()
-                .filter(|(k, _)| !k.starts_with('-'))
-                .map(|(k, s)| (k.clone(), s.address))
-                .collect()
-        };
-        if targets.is_empty() {
-            return;
-        }
-        let mut set = tokio::task::JoinSet::new();
-        for (key, address) in targets {
-            let client = match self.client(&key, address).await {
-                Ok(c) => c,
-                Err(e) => {
-                    self.failed(&key, &e);
-                    continue;
-                }
-            };
-            // A switch never read whole yet is asked its names first.
-            let want_tables = tables || self.kept.get(&key).is_none_or(|k| k.ifaces.is_empty());
-            set.spawn(async move {
-                let at = Instant::now();
-                let t = crate::history::unix_now();
-                let read = tokio::time::timeout(READ_BUDGET, async {
-                    let counters = snmp::parse_read(&snmp::walk(&client, snmp::COUNTERS).await?);
-                    let tables = if want_tables {
-                        Some(snmp::parse_tables(
-                            &snmp::walk(&client, snmp::TABLES).await?,
-                        ))
-                    } else {
-                        None
-                    };
-                    Ok::<_, String>((counters, tables))
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    Err(format!("read took more than {} s", READ_BUDGET.as_secs()))
-                });
-                Got { key, at, t, read }
-            });
-        }
-        let mut samples = Vec::new();
-        let mut fresh = false;
-        while let Some(done) = set.join_next().await {
-            match done {
-                Ok(got) => {
-                    fresh |= matches!(&got.read, Ok((_, Some(_))));
-                    samples.extend(self.take(got));
-                }
-                Err(e) => error!(error = %e, "switches: a read's task failed"),
-            }
-        }
-        if !samples.is_empty()
-            && let Err(e) = self.history.add_port_samples(&samples)
-        {
-            warn!(error = %e, samples = samples.len(), "switches: port reads not stored");
-        }
-        if fresh {
-            self.mac_round(crate::history::unix_now());
-        }
-    }
-
-    /// The SNMP client of `key`, made anew when its address changed.
-    async fn client(
-        &mut self,
-        key: &str,
-        address: Ipv4Addr,
-    ) -> Result<Arc<csnmp::Snmp2cClient>, String> {
-        let kept = self.kept.entry(key.to_owned()).or_default();
-        if let Some((a, c)) = &kept.client
-            && *a == address
-        {
-            return Ok(Arc::clone(c));
-        }
-        let c = csnmp::Snmp2cClient::new(
-            SocketAddr::new(IpAddr::V4(address), 161),
-            self.cfg.community.as_bytes().to_vec(),
-            Some(SocketAddr::new(IpAddr::V4(self.lan.1), 0)),
-            Some(WAIT),
-            RETRIES,
-        )
-        .await
-        .map_err(|e| format!("SNMP socket: {}", snmp::brief(&e)))?;
-        let c = Arc::new(c);
-        kept.client = Some((address, Arc::clone(&c)));
-        Ok(c)
-    }
-
-    /// A switch's read failed: said once, kept as `no answer`.
-    fn failed(&mut self, key: &str, e: &str) {
-        let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
-        let Some(s) = st.switches.get_mut(key) else {
-            return;
-        };
-        s.misses = s.misses.saturating_add(1);
-        let was = s.error.replace(e.to_owned());
-        if s.answered.is_some() && s.misses == MISSES {
-            warn!(switch = %s.heard.identity, address = %s.address, error = %e, "switches: a switch stopped answering");
-        } else if s.answered.is_none() && was.is_none() {
-            warn!(switch = %s.heard.identity, address = %s.address, error = %e,
-                "switches: a switch does not answer SNMP (off, or another community)");
-        }
-    }
-
-    /// Takes one switch's read: its ports now, and the samples to store.
-    fn take(&mut self, got: Got) -> Vec<store::Sample> {
-        let (read, tables) = match got.read {
-            Ok(r) => r,
-            Err(e) => {
-                self.failed(&got.key, &e);
-                return Vec::new();
-            }
-        };
-        let kept = self.kept.entry(got.key.clone()).or_default();
-        if let Some(t) = tables {
-            kept.ifaces = t.ifaces.clone();
-            kept.tables = Some((got.at, t));
-        }
-        let before = kept.counters.replace((got.at, read.counters.clone()));
-        let dt = before
-            .as_ref()
-            .map(|(at, _)| got.at.saturating_duration_since(*at).as_secs_f64());
-        let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
-        let Some(s) = st.switches.get_mut(&got.key) else {
-            return Vec::new();
-        };
-        if s.answered.is_none() || s.misses >= MISSES {
-            info!(switch = %s.heard.identity, address = %s.address, ports = kept.ifaces.iter().filter(|i| i.physical).count(),
-                "switches: a switch answers");
-        }
-        s.answered = Some(got.at);
-        s.misses = 0;
-        s.error = None;
-        let identity = s.heard.identity.clone();
-        let mut samples = Vec::new();
-        let old_ports = std::mem::take(&mut s.ports);
-        for i in kept.ifaces.iter().filter(|i| i.physical) {
-            let up = read.up.get(&i.index).copied().unwrap_or(false);
-            let speed = if up {
-                read.speed_mbit.get(&i.index).copied().unwrap_or(0)
-            } else {
-                0
-            };
-            let step = match (&before, dt, read.counters.get(&i.index)) {
-                (Some((_, old)), Some(dt), Some(new)) => {
-                    old.get(&i.index).and_then(|o| rates::step(o, new, dt))
-                }
-                _ => None,
-            };
-            if let Some(st) = step
-                && (up || st.fcs + st.drops + st.errors > 0)
-            {
-                samples.push(store::Sample {
-                    switch: identity.clone(),
-                    port: i.name.clone(),
-                    t: got.t,
-                    in_bps: st.in_bps,
-                    out_bps: st.out_bps,
-                    speed_mbit: speed,
-                    fcs: st.fcs,
-                    drops: st.drops,
-                    errors: st.errors,
-                });
-            }
-            // What the MAC round said of the port stays until the next.
-            let was = old_ports.iter().find(|p| p.name == i.name);
-            s.ports.push(PortNow {
-                name: i.name.clone(),
-                alias: i.alias.clone(),
-                up,
-                speed_mbit: speed,
-                in_bps: step.map(|x| x.in_bps),
-                out_bps: step.map(|x| x.out_bps),
-                uplink: was.is_some_and(|p| p.uplink),
-                uplink_to: was.and_then(|p| p.uplink_to.clone()),
-                mac_count: was.map_or(0, |p| p.mac_count),
-                macs: was.map(|p| p.macs.clone()).unwrap_or_default(),
-            });
-        }
-        samples
-    }
-
-    /// The MAC round: the uplinks, each device's port and name, the moves.
-    fn mac_round(&mut self, now: i64) {
-        let fresh_after = Instant::now() - READ_EVERY * 2;
-        let stale_after = Instant::now() - SILENT_LONG;
-        // Every switch read (or to be read), each MikroTik's MAC and
-        // address, and the MikroTiks not read: left out, never answered,
-        // or silent for long.
-        let mut identities: BTreeMap<String, String> = BTreeMap::new();
-        let mut mikrotiks: BTreeMap<String, String> = BTreeMap::new();
-        let mut addresses: Vec<(Ipv4Addr, String)> = Vec::new();
-        let mut unread: BTreeSet<String> = BTreeSet::new();
-        {
-            let st = self.latest.read().unwrap_or_else(|e| e.into_inner());
-            for (k, s) in &st.switches {
-                if !s.heard.mac.is_empty() {
-                    mikrotiks.insert(s.heard.mac.clone(), s.heard.identity.clone());
-                }
-                addresses.push((s.address, s.heard.identity.clone()));
-                let silent = match s.answered {
-                    None => s.misses > 0,
-                    Some(t) => t < stale_after,
-                };
-                if k.starts_with('-') || silent {
-                    unread.insert(s.heard.identity.clone());
-                } else {
-                    identities.insert(k.clone(), s.heard.identity.clone());
-                }
-            }
-        }
-        let as_macs = |id: &str, t: &Tables| topo::SwitchMacs {
-            identity: id.to_owned(),
-            ports: t
-                .ifaces
-                .iter()
-                .filter(|i| i.physical)
-                .map(|i| {
-                    (
-                        i.name.clone(),
-                        t.learned.get(&i.index).cloned().unwrap_or_default(),
-                    )
-                })
-                .collect(),
-        };
-        let mut fresh = Vec::new();
-        let mut known_tables = Vec::new();
-        for (key, id) in &identities {
-            let Some((at, t)) = self.kept.get(key).and_then(|k| k.tables.as_ref()) else {
-                continue;
-            };
-            for (m, n) in &t.neighbours {
-                mikrotiks.entry(names::norm(m)).or_insert_with(|| n.clone());
-            }
-            if *at >= stale_after {
-                known_tables.push(as_macs(id, t));
-            }
-            if *at >= fresh_after {
-                fresh.push(as_macs(id, t));
-            }
-        }
-        // A MikroTik only a neighbour table names (MNDP never heard it on
-        // the LAN) is not read: once the reader has heard a few rounds of
-        // MNDP, the devices behind it are on the port leading to it.
-        if self.started.elapsed() >= SILENT_LONG {
-            let heard: Vec<String> = addresses.iter().map(|(_, id)| id.to_lowercase()).collect();
-            for id in mikrotiks.values() {
-                if !heard.contains(&id.to_lowercase()) {
-                    unread.insert(id.clone());
-                }
-            }
-        }
-        let up = topo::uplinks(&known_tables, &mikrotiks);
-        let placed = topo::place(&fresh, &unread, &mikrotiks);
-        let k = self.known(&mikrotiks, &addresses);
-        let acts = self.plugs.take(now, &placed);
-        let mut changed = Vec::new();
-        let mut by_port: BTreeMap<topo::PortKey, Vec<PortMac>> = BTreeMap::new();
-        for (mac, at) in &placed {
-            let n = k.name(mac);
-            if self.named.get(mac) != Some(&n) {
-                changed.push(n.clone());
-                self.named.insert(mac.clone(), n.clone());
-            }
-            by_port.entry(at.clone()).or_default().push(n);
-        }
-        if let Err(e) = self.history.take_plugs(now, &acts, &changed) {
-            warn!(error = %e, "switches: plugs not stored");
-        }
-        let moves: Vec<dcontroller_api::ChangeEntry> = acts
-            .iter()
-            .filter_map(|a| match a {
-                plugs::Act::Move { mac, from, to } => Some(move_entry(now, &k.name(mac), from, to)),
-                _ => None,
-            })
-            .collect();
-        if !moves.is_empty() {
-            self.changes.log_detected(&moves);
-        }
-        debug!(
-            devices = placed.len(),
-            uplinks = up.len(),
-            names = changed.len(),
-            "switches: MAC round"
-        );
-        let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
-        for sw in &fresh {
-            let Some(s) = st.switches.get_mut(&sw.identity.to_lowercase()) else {
-                continue;
-            };
-            for p in &mut s.ports {
-                let key = (sw.identity.clone(), p.name.clone());
-                let u = up.get(&key);
-                p.uplink = u.is_some();
-                p.uplink_to = u.and_then(|u| u.to.clone());
-                p.mac_count = sw
-                    .ports
-                    .iter()
-                    .find(|(n, _)| *n == p.name)
-                    .map_or(0, |(_, m)| u32::try_from(m.len()).unwrap_or(u32::MAX));
-                let mut macs = by_port.remove(&key).unwrap_or_default();
-                macs.sort_by(|a, b| {
-                    a.dante
-                        .is_empty()
-                        .cmp(&b.dante.is_empty())
-                        .then(a.name.cmp(&b.name))
-                });
-                p.macs = macs;
-            }
-        }
-    }
-
-    /// What the box knows to name devices with, now.
-    fn known(
-        &self,
-        mikrotiks: &BTreeMap<String, String>,
-        addresses: &[(Ipv4Addr, String)],
-    ) -> names::Known {
-        let mut k = names::Known {
-            oui: self.oui.clone(),
-            arp: std::fs::read_to_string("/proc/net/arp")
-                .map(|t| names::parse_arp(&t, &self.lan.0))
-                .unwrap_or_default(),
-            ..names::Known::default()
-        };
-        for (mac, id) in mikrotiks {
-            k.hosts.insert(mac.clone(), id.clone());
-        }
-        // A MikroTik's other MACs (each port has its own) by its address.
-        for (ip, id) in addresses {
-            k.by_ip.insert(*ip, id.clone());
-        }
-        if !self.host.is_empty() {
-            for m in &self.own {
-                k.hosts.insert(m.clone(), self.host.clone());
-            }
-        }
-        for s in self.sources.services.snapshot(Instant::now()) {
-            if let (Ok(ip), Some(app)) = (s.host.parse::<Ipv4Addr>(), s.app) {
-                k.by_ip.insert(ip, app);
-            }
-        }
-        for (name, host) in &self
-            .sources
-            .video
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .hosts
-        {
-            if let Ok(ip) = host.parse::<Ipv4Addr>() {
-                k.by_ip.insert(ip, name.clone());
-            }
-        }
-        for d in crate::dante::snapshot(&self.sources.dante).devices {
-            for p in d.network.iter().flatten() {
-                if !p.mac.is_empty() {
-                    k.dante
-                        .entry(names::norm(&p.mac))
-                        .or_default()
-                        .push(d.name.clone());
-                }
-            }
-            if let Some(ip) = d
-                .address
-                .split(':')
-                .next()
-                .and_then(|a| a.parse::<Ipv4Addr>().ok())
-            {
-                k.by_ip.insert(ip, d.name.clone());
-            }
-        }
-        k
-    }
-}
-
-/// The box's own MACs (`/sys/class/net/*/address`), loopback aside.
-fn own_macs() -> Vec<String> {
-    let Ok(dir) = std::fs::read_dir("/sys/class/net") else {
-        return Vec::new();
-    };
-    dir.flatten()
-        .filter(|e| e.file_name() != "lo")
-        .filter_map(|e| std::fs::read_to_string(e.path().join("address")).ok())
-        .map(|m| names::norm(&m))
-        .filter(|m| m.len() == 17 && m != "00:00:00:00:00:00")
-        .collect()
 }
 
 /// A port as its row in the changes log writes it.
@@ -852,6 +375,8 @@ mod tests {
         };
         let e = check(&leg, Some("enp2s0.70")).unwrap_err();
         assert!(e.contains("Dante interface"), "{e}");
+        let e = lan(&leg, Some("enp2s0.70")).unwrap_err();
+        assert!(e.contains("Dante interface"), "{e}");
     }
 
     #[test]
@@ -888,23 +413,102 @@ mod tests {
         assert_eq!(e.rx_label, "00:1b:66:43:f9:ea");
     }
 
+    fn seen(id: &str, at: Instant) -> Seen {
+        Seen::new(
+            mndp::Announce {
+                identity: id.into(),
+                ..mndp::Announce::default()
+            },
+            Ipv4Addr::LOCALHOST,
+            at,
+        )
+    }
+
     #[test]
     fn a_switch_is_ok_while_it_answers_and_no_answer_once_silent() {
-        let mut s = Seen {
-            heard: mndp::Announce::default(),
-            address: Ipv4Addr::LOCALHOST,
-            answered: None,
-            error: None,
-            misses: 0,
-            ports: Vec::new(),
-        };
+        let t0 = Instant::now();
+        let mut s = seen("sw", t0);
         assert_eq!(s.state(), "not asked yet");
         s.error = Some("no answer".into());
         s.misses = 1;
         assert_eq!(s.state(), "no answer");
-        s.answered = Some(Instant::now());
+        s.answered = Some(t0);
         assert_eq!(s.state(), "ok");
         s.misses = MISSES;
         assert_eq!(s.state(), "no answer");
+    }
+
+    #[test]
+    fn a_switch_is_unread_only_once_it_is_known_not_to_answer() {
+        let t0 = Instant::now();
+        let later = |d: Duration| t0 + d;
+        let mut st = State::default();
+        // Not asked yet; asked and missed once (SNMP may come up after
+        // MNDP at power-on): read, its devices wait.
+        let mut fresh = seen("stage_av_switch", t0);
+        st.switches.insert("stage_av_switch".into(), fresh.clone());
+        let none: Vec<String> = Vec::new();
+        assert!(
+            unread_of(
+                &st,
+                none.iter(),
+                Duration::ZERO,
+                later(Duration::from_secs(1))
+            )
+            .is_empty()
+        );
+        fresh.misses = MISSES;
+        st.switches.insert("stage_av_switch".into(), fresh.clone());
+        assert!(
+            unread_of(
+                &st,
+                none.iter(),
+                Duration::ZERO,
+                later(Duration::from_secs(60))
+            )
+            .is_empty()
+        );
+        // Never answered, heard for two minutes, asked three times: SNMP off.
+        assert_eq!(
+            unread_of(&st, none.iter(), Duration::ZERO, later(NEVER_AFTER)),
+            ["stage_av_switch".to_owned()].into()
+        );
+        // Answered, then silent: read for ten minutes, then not.
+        let mut silent = seen("foh1", t0);
+        silent.answered = Some(t0);
+        silent.misses = 50;
+        st.switches.insert("foh1".into(), silent);
+        assert!(
+            !unread_of(
+                &st,
+                none.iter(),
+                Duration::ZERO,
+                later(Duration::from_secs(300))
+            )
+            .contains("foh1")
+        );
+        assert!(unread_of(&st, none.iter(), Duration::ZERO, later(SILENT_LONG)).contains("foh1"));
+        // Left out by the config: never read.
+        st.excluded
+            .insert("poe-switch".into(), seen("poe-switch", t0));
+        assert!(unread_of(&st, none.iter(), Duration::ZERO, t0).contains("poe-switch"));
+        // Only a neighbour table names it: read (unplaced) until the reader
+        // has heard MNDP for ten minutes.
+        let named = ["far-away".to_owned(), "FOH1".to_owned()];
+        assert!(!unread_of(&st, named.iter(), Duration::from_secs(60), t0).contains("far-away"));
+        let u = unread_of(&st, named.iter(), SILENT_LONG, t0);
+        assert!(u.contains("far-away"));
+        // One MNDP hears is not named twice.
+        assert!(!u.contains("FOH1"));
+    }
+
+    #[test]
+    fn a_device_showing_behind_the_port_to_its_silent_switch_has_not_moved() {
+        let mikrotiks: BTreeMap<String, String> =
+            [("st".to_owned(), "stage_av_switch".to_owned())].into();
+        let towards_stage: BTreeSet<String> = ["st".to_owned(), "mics".to_owned()].into();
+        assert!(behind(&towards_stage, "Stage_AV_Switch", &mikrotiks));
+        let elsewhere: BTreeSet<String> = ["mics".to_owned()].into();
+        assert!(!behind(&elsewhere, "stage_av_switch", &mikrotiks));
     }
 }

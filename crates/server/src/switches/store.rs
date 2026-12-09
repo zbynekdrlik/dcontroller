@@ -126,9 +126,10 @@ pub fn plan(span_s: i64, age_s: i64) -> (Tier, i64) {
     } else {
         Tier::Hour
     };
-    let unit = tier.unit_s();
-    let per = (span + dcontroller_api::HISTORY_POINTS - 1) / dcontroller_api::HISTORY_POINTS;
-    (tier, ((per + unit - 1) / unit).max(1) * unit)
+    (
+        tier,
+        crate::tiers::step(span, tier.unit_s(), dcontroller_api::HISTORY_POINTS),
+    )
 }
 
 /// The tier a range's figures are summed from: as few rows as keep them
@@ -155,15 +156,18 @@ pub struct Row {
     pub errors: u64,
 }
 
-/// `rows` (oldest first) into buckets of `step` from `from` to `to`.
+/// `rows` (oldest first) into buckets of `step` from `from` to `to`, on
+/// whole steps as the latency history's (the first bucket holds `from`).
 pub fn bucket(rows: &[Row], from: i64, to: i64, step: i64) -> PortHistory {
     let step = step.max(1);
-    let n = usize::try_from(((to - from).max(0) + step - 1) / step).unwrap_or(0);
+    let t = crate::tiers::buckets(from, to, step);
+    let first = t.first().copied().unwrap_or(from);
+    let n = t.len();
     let mut h = PortHistory {
         from,
         to,
         step_s: step,
-        t: (0..n).map(|i| from + i as i64 * step).collect(),
+        t,
         in_bps: vec![None; n],
         out_bps: vec![None; n],
         speed_mbit: vec![None; n],
@@ -173,7 +177,7 @@ pub fn bucket(rows: &[Row], from: i64, to: i64, step: i64) -> PortHistory {
         ..PortHistory::default()
     };
     for r in rows {
-        let Ok(i) = usize::try_from((r.t - from).div_euclid(step)) else {
+        let Ok(i) = usize::try_from((r.t - first).div_euclid(step)) else {
             continue;
         };
         if i >= n {
@@ -196,11 +200,6 @@ fn u(v: i64) -> u64 {
 
 fn i(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
-}
-
-/// `t` rounded up to a whole `unit`.
-fn ceil(t: i64, unit: i64) -> i64 {
-    (t + unit - 1).div_euclid(unit) * unit
 }
 
 /// The id of port `name` of `switch` (case aside), made when new.
@@ -288,8 +287,8 @@ impl Store {
     }
 
     fn roll_ports_at(&self, at: i64, window: i64, now: i64) -> Result<(), String> {
-        let minute = at - at.rem_euclid(60);
-        let hour = at - at.rem_euclid(3600);
+        let minutes = crate::tiers::minute_span(at, window, now, KEEP_SECONDS);
+        let hours = crate::tiers::hour_span(at, window, now, KEEP_MINUTES);
         let db = self.conn();
         db.execute(
             "INSERT OR REPLACE INTO port_minute (port, t, in_max, out_max, top_max, top_sum, n,
@@ -298,10 +297,7 @@ impl Store {
                  SUM(MAX(in_bps, out_bps)), COUNT(*), MAX(speed_mbit), SUM(fcs), SUM(drops),
                  SUM(errors) FROM port_sample WHERE t >= ?1 AND t < ?2 GROUP BY port, t - t % 60",
             // Whole minutes only: a part would replace a complete row.
-            params![
-                ((minute - window).div_euclid(60) * 60).max(ceil(now - KEEP_SECONDS, 60)),
-                minute
-            ],
+            params![minutes.0, minutes.1],
         )
         .map_err(|e| format!("roll port reads: {e}"))?;
         db.execute(
@@ -310,11 +306,7 @@ impl Store {
              SELECT port, t - t % 3600, MAX(in_max), MAX(out_max), MAX(top_max), SUM(top_sum),
                  SUM(n), MAX(speed_mbit), SUM(fcs), SUM(drops), SUM(errors) FROM port_minute
              WHERE t >= ?1 AND t < ?2 GROUP BY port, t - t % 3600",
-            params![
-                ((hour - 3600 - window).div_euclid(3600) * 3600)
-                    .max(ceil(now - KEEP_MINUTES, 3600)),
-                hour
-            ],
+            params![hours.0, hours.1],
         )
         .map_err(|e| format!("roll port minutes: {e}"))?;
         for (table, column, keep) in [
@@ -322,7 +314,6 @@ impl Store {
             ("port_minute", "t", KEEP_MINUTES),
             ("port_hour", "t", KEEP_HOURS),
             ("net_plug", "last", KEEP_HOURS),
-            ("net_name", "at", KEEP_HOURS),
         ] {
             db.execute(
                 &format!("DELETE FROM {table} WHERE {column} < ?1"),
@@ -330,6 +321,13 @@ impl Store {
             )
             .map_err(|e| format!("prune {table}: {e}"))?;
         }
+        // A MAC's name goes with its last stretch (a name that never
+        // changes is never written again).
+        db.execute(
+            "DELETE FROM net_name WHERE mac NOT IN (SELECT mac FROM net_plug)",
+            [],
+        )
+        .map_err(|e| format!("prune net_name: {e}"))?;
         Ok(())
     }
 
@@ -354,10 +352,8 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         if let Some(since) = since.map(|t| t.max(now - KEEP_MINUTES)) {
-            let mut at = since - since.rem_euclid(3600);
-            while at < now {
-                self.roll_ports_at((at + 3600).min(now), 3600 + 60, now)?;
-                at += 3600;
+            for at in crate::tiers::catch_up_steps(since, now) {
+                self.roll_ports_at(at, crate::tiers::CATCH_UP_WINDOW, now)?;
             }
         }
         self.roll_ports(now, 600)
@@ -407,25 +403,23 @@ impl Store {
         let mut q = db
             .prepare(&format!(
                 "SELECT t, in_max, out_max, speed_mbit, fcs, drops, errors FROM ({})
-                 WHERE t >= ?2 AND t < ?3 ORDER BY t",
+                 WHERE t >= ?2 AND t <= ?3 ORDER BY t",
                 tier.source()
             ))
             .map_err(|e| e.to_string())?;
+        // From the first bucket's start: it holds `from`.
         let rows = q
-            .query_map(
-                params![id, from - from.rem_euclid(tier.unit_s()), to],
-                |r| {
-                    Ok(Row {
-                        t: r.get(0)?,
-                        in_max: u(r.get(1)?),
-                        out_max: u(r.get(2)?),
-                        speed_mbit: u32::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
-                        fcs: u(r.get(4)?),
-                        drops: u(r.get(5)?),
-                        errors: u(r.get(6)?),
-                    })
-                },
-            )
+            .query_map(params![id, from - from.rem_euclid(step), to], |r| {
+                Ok(Row {
+                    t: r.get(0)?,
+                    in_max: u(r.get(1)?),
+                    out_max: u(r.get(2)?),
+                    speed_mbit: u32::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                    fcs: u(r.get(4)?),
+                    drops: u(r.get(5)?),
+                    errors: u(r.get(6)?),
+                })
+            })
             .map_err(|e| e.to_string())?
             .collect::<rusqlite::Result<Vec<Row>>>()
             .map_err(|e| e.to_string())?;
@@ -507,18 +501,27 @@ impl Store {
     /// year (the newest first, at most [`STINTS`]) each with its port's peak
     /// and FCS while it was there, and its peak and counts over the range.
     /// `seen` is how recent a stretch's end must be for it to count as now.
-    pub fn net_devices(&self, from: i64, now: i64, seen: i64) -> Result<Vec<NetDevice>, String> {
-        let db = self.conn();
-        let mut q = db
-            .prepare(
-                "SELECT p.mac, p.port, n.switch, n.name, p.first, p.last FROM net_plug p
-                 JOIN net_port n ON n.id = p.port
-                 WHERE p.mac IN (SELECT mac FROM net_plug WHERE last >= ?1)
-                 ORDER BY p.mac, p.first DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = q
-            .query_map([from], |r| {
+    /// The store is taken per query, never for the whole list (the latency
+    /// recorder writes to it every second), and a closed stretch's figures,
+    /// which no longer change, come from `cache` once read.
+    pub fn net_devices(
+        &self,
+        from: i64,
+        now: i64,
+        seen: i64,
+        cache: &StintCache,
+    ) -> Result<Vec<NetDevice>, String> {
+        let rows = {
+            let db = self.conn();
+            let mut q = db
+                .prepare(
+                    "SELECT p.mac, p.port, n.switch, n.name, p.first, p.last FROM net_plug p
+                     JOIN net_port n ON n.id = p.port
+                     WHERE p.mac IN (SELECT mac FROM net_plug WHERE last >= ?1)
+                     ORDER BY p.mac, p.first DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            q.query_map([from], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
@@ -530,12 +533,18 @@ impl Store {
             })
             .map_err(|e| e.to_string())?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        };
+        let figures = |port: i64, tier: Tier, a: i64, b: i64| {
+            sum_rows(&self.conn(), port, tier, a, b).map_err(|e| e.to_string())
+        };
+        let mut kept = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut used = std::collections::HashSet::new();
         let mut out: Vec<NetDevice> = Vec::new();
         let range_tier = figure_tier(now - from, now - from);
         for (mac, port, switch, name, first, last) in rows {
             if out.last().is_none_or(|d| d.mac != mac) {
-                let named = named(&db, &mac).map_err(|e| e.to_string())?;
+                let named = named(&self.conn(), &mac).map_err(|e| e.to_string())?;
                 out.push(NetDevice {
                     mac: mac.clone(),
                     name: named.name,
@@ -552,9 +561,20 @@ impl Store {
             // A stretch's own figures over its whole time (the reads up to
             // one round after its last sighting belong to it).
             let end = (last + super::TABLES_EVERY_S).min(now);
-            let own = sum_rows(&db, port, figure_tier(end - first, now - first), first, end)
-                .map_err(|e| e.to_string())?;
-            let is_now = d.stints.is_empty() && now - last <= seen;
+            let closed = now - last > seen;
+            let key = (mac.clone(), first, last);
+            let own = match kept.get(&key) {
+                Some(f) if closed => *f,
+                _ => {
+                    let f = figures(port, figure_tier(end - first, now - first), first, end)?;
+                    if closed {
+                        kept.insert(key.clone(), f);
+                    }
+                    f
+                }
+            };
+            used.insert(key);
+            let is_now = d.stints.is_empty() && !closed;
             if is_now {
                 d.now = Some(dcontroller_api::switch::Plug {
                     switch: switch.clone(),
@@ -563,8 +583,12 @@ impl Store {
                 });
             }
             if end >= from {
-                let r = sum_rows(&db, port, range_tier, first.max(from), end)
-                    .map_err(|e| e.to_string())?;
+                // A closed stretch wholly in the range counts whole.
+                let r = if closed && first >= from {
+                    own
+                } else {
+                    figures(port, range_tier, first.max(from), end)?
+                };
                 if r.peak_bps > d.peak_bps {
                     d.peak_bps = r.peak_bps;
                     d.peak_speed_mbit = r.speed_mbit;
@@ -583,9 +607,15 @@ impl Store {
                 fcs: own.fcs,
             });
         }
+        // Only what is still listed stays kept.
+        kept.retain(|k, _| used.contains(k));
         Ok(out)
     }
 }
+
+/// The figures of closed stretches, by (MAC, first, last): they never
+/// change once a device left the port.
+pub type StintCache = std::sync::Mutex<std::collections::HashMap<(String, i64, i64), Figures>>;
 
 /// The most stretches a device lists.
 pub const STINTS: usize = 20;
@@ -622,8 +652,8 @@ fn named(db: &Connection, mac: &str) -> rusqlite::Result<PortMac> {
 /// A range asked for, kept inside what is stored: at least a minute, at
 /// most the year, never past now.
 pub fn clamp(from: i64, to: i64, now: i64) -> (i64, i64) {
-    let to = to.min(now);
-    let from = from.clamp(to - KEEP_HOURS, to - 60);
+    let to = to.min(now).max(now.saturating_sub(KEEP_HOURS) + 60);
+    let from = from.clamp(to.saturating_sub(KEEP_HOURS), to - 60);
     (from, to)
 }
 

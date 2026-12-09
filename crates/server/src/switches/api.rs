@@ -31,11 +31,7 @@ pub fn report(latest: &Latest, history: &Store, secs: i64, now: i64) -> Result<S
         (
             st.enabled,
             st.error.clone(),
-            st.switches
-                .iter()
-                .filter(|(k, _)| !k.starts_with('-'))
-                .map(|(_, s)| s.clone())
-                .collect::<Vec<_>>(),
+            st.switches.values().cloned().collect::<Vec<_>>(),
         )
     };
     let keys: Vec<(String, String)> = seen
@@ -46,7 +42,7 @@ pub fn report(latest: &Latest, history: &Store, secs: i64, now: i64) -> Result<S
                 .map(|p| (s.heard.identity.clone(), p.name.clone()))
         })
         .collect();
-    let figures = history.port_figures(&keys, now - secs, now)?;
+    let figures = history.port_figures(&keys, now.saturating_sub(secs), now)?;
     let switches = seen
         .into_iter()
         .map(|s| {
@@ -110,7 +106,8 @@ pub fn devices(
     secs: i64,
     now: i64,
 ) -> Result<NetDevices, String> {
-    let mut devices = history.net_devices(now - secs, now, super::NOW_S)?;
+    let cache = std::sync::Arc::clone(&latest.read().unwrap_or_else(|e| e.into_inner()).stints);
+    let mut devices = history.net_devices(now.saturating_sub(secs), now, super::NOW_S, &cache)?;
     // A device plugged in now takes its port's speed as read now.
     {
         let st = latest.read().unwrap_or_else(|e| e.into_inner());
@@ -180,7 +177,7 @@ pub async fn port_route(
 ) -> Result<axum::Json<PortHistory>, StatusCode> {
     let now = unix_now();
     let to = q.to.unwrap_or(now);
-    let from = q.from.unwrap_or(to - 3600);
+    let from = q.from.unwrap_or(to.saturating_sub(3600));
     tokio::task::spawn_blocking(move || s.history.port_history(&q.switch, &q.port, from, to, now))
         .await
         .map_err(|e| {

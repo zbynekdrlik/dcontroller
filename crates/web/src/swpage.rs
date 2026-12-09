@@ -67,7 +67,10 @@ fn load_switches(c: SwCtl) {
         if let Err(e) = &r {
             leptos::logging::log!("switches: {e}");
         }
-        put(c.data, r);
+        // An answer for a range no longer chosen is dropped.
+        if c.secs.get_untracked() == secs {
+            put(c.data, r);
+        }
     });
 }
 
@@ -78,7 +81,9 @@ fn load_devices(c: SwCtl) {
         if let Err(e) = &r {
             leptos::logging::log!("switch devices: {e}");
         }
-        put(c.devices, r);
+        if c.secs.get_untracked() == secs {
+            put(c.devices, r);
+        }
     });
 }
 
@@ -86,9 +91,10 @@ fn load_port(c: SwCtl) {
     let Some((switch, port)) = c.port.get_untracked() else {
         return;
     };
-    let (from, to) = c.zoom.get_untracked().unwrap_or_else(|| {
+    let asked = (c.zoom.get_untracked(), c.secs.get_untracked());
+    let (from, to) = asked.0.unwrap_or_else(|| {
         let to = now_s();
-        (to - c.secs.get_untracked(), to)
+        (to - asked.1, to)
     });
     spawn_local(async move {
         let url = format!(
@@ -100,8 +106,10 @@ fn load_port(c: SwCtl) {
         if let Err(e) = &r {
             leptos::logging::log!("switch port: {e}");
         }
-        // A read for a port no longer chosen is dropped.
-        if c.port.get_untracked() == Some((switch, port)) {
+        // A read for a port, a range or a zoom no longer chosen is dropped.
+        if c.port.get_untracked() == Some((switch, port))
+            && (c.zoom.get_untracked(), c.secs.get_untracked()) == asked
+        {
             put(c.hist, r);
         }
     });
@@ -392,13 +400,6 @@ fn row_cells(p: &Port) -> AnyView {
     .into_any()
 }
 
-#[wasm_bindgen]
-extern "C" {
-    /// `charts.js`: the chart in `el`, drawn or updated in place.
-    #[wasm_bindgen(js_namespace = dcChart, js_name = latency)]
-    fn chart_draw(el: &JsValue, json: &str);
-}
-
 /// A chosen port: its speed, peaks, FCS and drops, and its chart (in and
 /// out, the link speed, red marks for FCS errors and drops).
 #[component]
@@ -409,34 +410,17 @@ fn PortDetail(switch: String, port: String) -> impl IntoView {
         let (Some(el), Some(Ok(h))) = (chart_ref.get(), c.hist.get()) else {
             return;
         };
-        chart_draw(el.unchecked_ref(), &sw::chart_json(&h, 240));
+        pages::draw_chart(el.unchecked_ref(), &sw::chart_json(&h, 240));
     });
     // A drag on the chart zooms, a double click goes back to the range.
-    Effect::new(move |prev: Option<bool>| {
-        if prev == Some(true) {
+    Effect::new(move |wired: Option<bool>| {
+        if wired == Some(true) {
             return true;
         }
         let Some(el) = chart_ref.get() else {
             return false;
         };
-        let on_zoom =
-            Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |ev: web_sys::CustomEvent| {
-                let d = ev.detail();
-                let get = |k: &str| {
-                    js_sys::Reflect::get(&d, &JsValue::from_str(k))
-                        .ok()
-                        .and_then(|v| v.as_f64())
-                };
-                if let (Some(from), Some(to)) = (get("from"), get("to")) {
-                    c.zoom.set(Some((from as i64, to as i64)));
-                }
-            });
-        let on_unzoom = Closure::<dyn Fn()>::new(move || c.zoom.set(None));
-        let t: &web_sys::EventTarget = el.unchecked_ref();
-        let _ = t.add_event_listener_with_callback("dc-zoom", on_zoom.as_ref().unchecked_ref());
-        let _ = t.add_event_listener_with_callback("dc-unzoom", on_unzoom.as_ref().unchecked_ref());
-        on_zoom.forget();
-        on_unzoom.forget();
+        pages::wire_zoom(el.unchecked_ref(), c.zoom);
         true
     });
     let range = move || sw::range_word(c.secs.get());
@@ -525,54 +509,92 @@ fn day_clock(unix: i64) -> (String, String) {
 }
 
 /// Every device plugged in within the range: where it is now, its peak,
-/// its share of its link and its FCS errors; a click lists where it was.
+/// its share of its link, its FCS errors and drops; a click lists where it
+/// was. The rows are keyed by MAC, so a poll updates their cells and an
+/// open list stays put.
 #[component]
 fn DeviceList() -> impl IntoView {
     let c = expect_context::<SwCtl>();
-    move || {
-        let r = sw::range_word(c.secs.get());
-        let Some(read) = c.devices.get() else {
-            return view! { <p class="status" data-testid="sw-devices-words">"Reading the devices…"</p> }.into_any();
-        };
-        let list = match read {
-            Ok(l) => l.devices,
-            Err(e) => {
-                return view! { <p class="status error" data-testid="sw-devices-words">{format!("Not read: {e}")}</p> }
-                    .into_any();
+    let macs = Memo::new(move |_| {
+        c.devices.with(|d| match d {
+            Some(Ok(l)) => l.devices.iter().map(|x| x.mac.clone()).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+    });
+    let words = move || {
+        c.devices.with(|d| match d {
+            None => Some(("status", "Reading the devices…".to_owned())),
+            Some(Err(e)) => Some(("status error", format!("Not read: {e}"))),
+            Some(Ok(l)) if l.devices.is_empty() => {
+                Some(("status", "No device seen in this range.".to_owned()))
             }
-        };
-        let open = c.device.get();
-        let rows = list
-            .into_iter()
-            .map(|d| device_rows(c, &d, open.as_deref() == Some(d.mac.as_str())))
-            .collect_view();
-        view! {
-            <div class="sw-card">
-                <div class="sw-wrap"><table class="sw-ports" data-testid="sw-devices">
-                    <thead><tr>
-                        <th>"Device"</th><th>"Now on"</th><th>"Speed"</th>
-                        <th class="num" title="Its ports' busier way, busiest 10 s, while it was on them">{format!("Peak {r}")}</th>
-                        <th title="That peak against its port's speed then">"Of its link"</th>
-                        <th class="num" title="FCS errors on its ports while it was on them">{format!("FCS {r}")}</th>
-                    </tr></thead>
-                    <tbody>{rows}</tbody>
-                </table></div>
-            </div>
-        }
-        .into_any()
+            Some(Ok(_)) => None,
+        })
+    };
+    let r = move || sw::range_word(c.secs.get());
+    view! {
+        {move || words().map(|(class, text)| view! { <p class=class data-testid="sw-devices-words">{text}</p> })}
+        <div class="sw-card" style=move || if macs.with(Vec::is_empty) { "display:none" } else { "" }>
+            <div class="sw-wrap"><table class="sw-ports" data-testid="sw-devices">
+                <thead><tr>
+                    <th>"Device"</th><th>"Now on"</th><th>"Speed"</th>
+                    <th class="num" title="Its ports' busier way, busiest 10 s, while it was on them">{move || format!("Peak {}", r())}</th>
+                    <th title="That peak against its port's speed then">"Of its link"</th>
+                    <th class="num" title="FCS errors on its ports while it was on them">{move || format!("FCS {}", r())}</th>
+                    <th class="num" title="Frames its ports dropped on the way out while it was on them">{move || format!("Drops {}", r())}</th>
+                </tr></thead>
+                <tbody>
+                    <For each=move || macs.get() key=|m: &String| m.clone()
+                        children=move |mac: String| view! { <DeviceRow mac=mac/> } />
+                </tbody>
+            </table></div>
+        </div>
     }
 }
 
-/// A device's row, and where it was plugged when it is open.
-fn device_rows(c: SwCtl, d: &NetDevice, open: bool) -> AnyView {
-    let mac = d.mac.clone();
+/// A device's row, and where it was plugged under it while it is open.
+#[component]
+fn DeviceRow(mac: String) -> impl IntoView {
+    let c = expect_context::<SwCtl>();
+    let me = mac.clone();
+    let d = Memo::new(move |_| {
+        c.devices.with(|l| match l {
+            Some(Ok(l)) => l.devices.iter().find(|x| x.mac == me).cloned(),
+            _ => None,
+        })
+    });
+    let mine = mac.clone();
+    let open = Memo::new(move |_| c.device.with(|x| x.as_deref() == Some(mine.as_str())));
+    let toggled = mac.clone();
     let toggle = move |_| {
-        if c.device.get_untracked().as_deref() == Some(mac.as_str()) {
+        if open.get_untracked() {
             c.device.set(None);
         } else {
-            c.device.set(Some(mac.clone()));
+            c.device.set(Some(toggled.clone()));
         }
     };
+    let cells = move || d.get().map(|d| device_cells(&d));
+    let detail = move || {
+        if !open.get() {
+            return None;
+        }
+        d.get().map(|d| {
+            view! {
+                <tr class="sw-detail-row"><td colspan="7">{device_detail(&d)}</td></tr>
+            }
+        })
+    };
+    view! {
+        <tr class=move || if open.get() { "sw-port sel" } else { "sw-port" } data-testid="sw-device" data-mac=mac.clone()
+            data-use="sw-device" on:click=toggle>
+            {cells}
+        </tr>
+        {detail}
+    }
+}
+
+/// A device's cells.
+fn device_cells(d: &NetDevice) -> AnyView {
     let now = d.now.as_ref();
     let share = sw::device_share(d).map(|s| {
         view! {
@@ -585,48 +607,49 @@ fn device_rows(c: SwCtl, d: &NetDevice, open: bool) -> AnyView {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-    let detail = open.then(|| {
-        let rows = d
-            .stints
-            .iter()
-            .map(|s| {
-                let (fd, fc) = day_clock(s.from);
-                let (ld, lc) = day_clock(s.last);
-                let when = sw::stint_when((&fd, &fc), (&ld, &lc), s.now);
-                view! {
-                    <tr data-testid="sw-stint" data-now=s.now.to_string()>
-                        <td>{when}</td>
-                        <td data-testid="sw-stint-at">{format!("{} · {}", s.switch, s.port)}</td>
-                        <td class="mono">{s.speed_mbit.map(sw::speed).unwrap_or_else(|| "–".to_owned())}</td>
-                        <td class="num">{s.peak_bps.map(sw::rate).unwrap_or_else(|| "–".to_owned())}</td>
-                        <td class={if s.fcs > 0 { "num bad" } else { "num muted" }}>{s.fcs.to_string()}</td>
-                    </tr>
-                }
-            })
-            .collect_view();
-        view! {
-            <tr class="sw-detail-row"><td colspan="6">
-                <div class="sw-detail" data-testid="sw-device-detail">
-                    <h3>{d.name.clone()}</h3>
-                    <table class="sw-ports sw-stints">
-                        <thead><tr><th>"When"</th><th>"Plugged into"</th><th>"Speed"</th><th class="num">"Peak"</th><th class="num">"FCS"</th></tr></thead>
-                        <tbody>{rows}</tbody>
-                    </table>
-                </div>
-            </td></tr>
-        }
-    });
+    let count = |n: u64, id: &'static str| {
+        view! { <td class={if n > 0 { "num bad" } else { "num muted" }} data-testid=id>{n.to_string()}</td> }
+    };
     view! {
-        <tr class=if open { "sw-port sel" } else { "sw-port" } data-testid="sw-device" data-mac=d.mac.clone()
-            data-use="sw-device" on:click=toggle>
-            <td class="who" data-testid="sw-device-name" title=hover>{d.name.clone()}</td>
-            <td data-testid="sw-device-now">{now.map_or_else(|| "–".to_owned(), |p| format!("{} · {}", p.switch, p.port))}</td>
-            <td class="mono">{now.map_or_else(|| "–".to_owned(), |p| sw::speed(p.speed_mbit))}</td>
-            <td class="num" data-testid="sw-device-peak">{d.peak_bps.map(sw::rate).unwrap_or_else(|| "–".to_owned())}</td>
-            <td>{share}</td>
-            <td class={if d.fcs > 0 { "num bad" } else { "num muted" }} data-testid="sw-device-fcs">{d.fcs.to_string()}</td>
-        </tr>
-        {detail}
+        <td class="who" data-testid="sw-device-name" title=hover>{d.name.clone()}</td>
+        <td data-testid="sw-device-now">{now.map_or_else(|| "–".to_owned(), |p| format!("{} · {}", p.switch, p.port))}</td>
+        <td class="mono">{now.map_or_else(|| "–".to_owned(), |p| sw::speed(p.speed_mbit))}</td>
+        <td class="num" data-testid="sw-device-peak">{d.peak_bps.map(sw::rate).unwrap_or_else(|| "–".to_owned())}</td>
+        <td>{share}</td>
+        {count(d.fcs, "sw-device-fcs")}
+        {count(d.drops, "sw-device-drops")}
+    }
+    .into_any()
+}
+
+/// Where a device was plugged, the newest first.
+fn device_detail(d: &NetDevice) -> AnyView {
+    let rows = d
+        .stints
+        .iter()
+        .map(|s| {
+            let (fd, fc) = day_clock(s.from);
+            let (ld, lc) = day_clock(s.last);
+            let when = sw::stint_when((&fd, &fc), (&ld, &lc), s.now);
+            view! {
+                <tr data-testid="sw-stint" data-now=s.now.to_string()>
+                    <td>{when}</td>
+                    <td data-testid="sw-stint-at">{format!("{} · {}", s.switch, s.port)}</td>
+                    <td class="mono">{s.speed_mbit.map(sw::speed).unwrap_or_else(|| "–".to_owned())}</td>
+                    <td class="num">{s.peak_bps.map(sw::rate).unwrap_or_else(|| "–".to_owned())}</td>
+                    <td class={if s.fcs > 0 { "num bad" } else { "num muted" }}>{s.fcs.to_string()}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="sw-detail" data-testid="sw-device-detail">
+            <h3>{d.name.clone()}</h3>
+            <table class="sw-ports sw-stints">
+                <thead><tr><th>"When"</th><th>"Plugged into"</th><th>"Speed"</th><th class="num">"Peak"</th><th class="num">"FCS"</th></tr></thead>
+                <tbody>{rows}</tbody>
+            </table>
+        </div>
     }
     .into_any()
 }

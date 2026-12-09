@@ -291,8 +291,9 @@ pub(crate) fn draw_chart(el: &JsValue, json: &str) {
     chart_latency(el, json);
 }
 
-/// A chart's drag-zoom and double-click, into the page's zoom.
-pub(crate) fn wire_zoom(target: &web_sys::EventTarget, h: Hist) {
+/// A chart's drag-zoom and double-click, into a page's zoom (`zoom`: the
+/// Map's `Hist.zoom`, the switch ports' `SwCtl.zoom`).
+pub(crate) fn wire_zoom(target: &web_sys::EventTarget, zoom: RwSignal<Option<(i64, i64)>>) {
     let on_zoom = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |ev: web_sys::CustomEvent| {
         let d = ev.detail();
         let get = |k: &str| {
@@ -301,10 +302,10 @@ pub(crate) fn wire_zoom(target: &web_sys::EventTarget, h: Hist) {
                 .and_then(|v| v.as_f64())
         };
         if let (Some(from), Some(to)) = (get("from"), get("to")) {
-            h.zoom.set(Some((from as i64, to as i64)));
+            zoom.set(Some((from as i64, to as i64)));
         }
     });
-    let on_unzoom = Closure::<dyn Fn()>::new(move || h.zoom.set(None));
+    let on_unzoom = Closure::<dyn Fn()>::new(move || zoom.set(None));
     let _ = target.add_event_listener_with_callback("dc-zoom", on_zoom.as_ref().unchecked_ref());
     let _ =
         target.add_event_listener_with_callback("dc-unzoom", on_unzoom.as_ref().unchecked_ref());

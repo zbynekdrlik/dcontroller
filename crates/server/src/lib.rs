@@ -19,6 +19,7 @@ pub mod samename;
 pub mod scenes;
 pub mod services;
 pub mod switches;
+pub mod tiers;
 pub mod video;
 pub mod who;
 

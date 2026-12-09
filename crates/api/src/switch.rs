@@ -20,6 +20,11 @@ pub struct Switches {
     pub switches: Vec<Switch>,
 }
 
+/// A switch's states.
+pub const OK: &str = "ok";
+pub const NO_ANSWER: &str = "no answer";
+pub const NOT_ASKED: &str = "not asked yet";
+
 /// One switch, as MNDP names it and as its last SNMP read gave it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

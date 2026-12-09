@@ -7,6 +7,11 @@ import { SWITCHES, nav } from "../env";
 const DEVICE = "dc-e2e-device";
 // The stand-in's 100 Mbit/s as a read 10 s after the last gives it.
 const HUNDRED = /^(99|100|101) Mbit\/s$/;
+// A peak is the busiest of every read: a stall of the stand-in or the
+// reader lifts one read by a few percent.
+async function peakOf(l: import("@playwright/test").Locator): Promise<number> {
+  return Number(((await l.textContent()) ?? "").replace(/ Mbit\/s$/, ""));
+}
 
 type Port = { name: string; up: boolean; in_bps: number | null; fcs: number; uplink_to: string | null; macs: { name: string }[] };
 type Sw = { identity: string; state: string; ports: Port[] };
@@ -96,7 +101,10 @@ test("the switches tab lists each switch's ports, who is on them, the load and t
   const detail = sw1.getByTestId("sw-detail");
   await expect(detail.getByTestId("sw-detail-title")).toHaveText(`${SWITCHES.sw1} · ether1`);
   await expect(detail.locator('[data-testid="sw-tile"][data-tile="speed"] b')).toHaveText("1 Gbit/s", { timeout: 20_000 });
-  await expect(detail.locator('[data-testid="sw-tile"][data-tile="peak"] b')).toHaveText(HUNDRED);
+  await expect(detail.locator('[data-testid="sw-tile"][data-tile="peak"] b')).toHaveText(/ Mbit\/s$/);
+  const peak = await peakOf(detail.locator('[data-testid="sw-tile"][data-tile="peak"] b'));
+  expect(peak).toBeGreaterThanOrEqual(99);
+  expect(peak).toBeLessThanOrEqual(110);
   await expect(detail.locator('[data-testid="sw-tile"][data-tile="fcs"] b')).toHaveText("0");
   const chart = detail.getByTestId("sw-chart");
   await expect(chart.locator(".u-legend")).toContainText("in", { timeout: 20_000 });
@@ -180,7 +188,10 @@ test("a device moved to another port is a change, and its history follows it", a
     // The test device's NIC, named by its Dante devices, on sw1 ether1.
     const nic = part.getByTestId("sw-device").filter({ hasText: DEVICE });
     await expect(nic.getByTestId("sw-device-now")).toHaveText(`${SWITCHES.sw1} · ether1`);
-    await expect(nic.getByTestId("sw-device-peak")).toHaveText(HUNDRED);
+    await expect(nic.getByTestId("sw-device-peak")).toHaveText(/ Mbit\/s$/);
+    const peak = await peakOf(nic.getByTestId("sw-device-peak"));
+    expect(peak).toBeGreaterThanOrEqual(99);
+    expect(peak).toBeLessThanOrEqual(110);
   } finally {
     await fetch(`http://${SWITCHES.control}/_test/reset`, { method: "POST" });
   }

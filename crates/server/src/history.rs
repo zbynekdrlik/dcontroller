@@ -207,11 +207,6 @@ fn thin<T>(rows: Vec<T>, max: usize) -> Vec<T> {
         .collect()
 }
 
-/// `t` rounded up to a whole `unit`.
-fn ceil(t: i64, unit: i64) -> i64 {
-    (t + unit - 1).div_euclid(unit) * unit
-}
-
 /// Now, unix seconds.
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -251,10 +246,10 @@ pub fn plan(span_s: i64, age_s: i64) -> (Tier, i64) {
     } else {
         Tier::Hour
     };
-    let unit = tier.unit_s();
-    let per = (span + api::HISTORY_POINTS - 1) / api::HISTORY_POINTS;
-    let step = ((per + unit - 1) / unit).max(1) * unit;
-    (tier, step)
+    (
+        tier,
+        crate::tiers::step(span, tier.unit_s(), api::HISTORY_POINTS),
+    )
 }
 
 /// A stored resolution.
@@ -1086,8 +1081,8 @@ impl Store {
     /// The rollup as of `at` (the window before it), with the prune edges
     /// of the real `now`.
     fn roll(&self, at: i64, window: i64, now: i64) -> Result<(), String> {
-        let minute = at - at.rem_euclid(60);
-        let hour = at - at.rem_euclid(3600);
+        let minutes = crate::tiers::minute_span(at, window, now, KEEP_SECONDS);
+        let hours = crate::tiers::hour_span(at, window, now, KEEP_MINUTES);
         let db = self.conn();
         db.execute(
             "INSERT OR REPLACE INTO minute (device, slot, t, peak, sum, n, late)
@@ -1095,10 +1090,7 @@ impl Store {
              WHERE t >= ?1 AND t < ?2 GROUP BY device, slot, t - t % 60",
             // Whole minutes only: a partial one would replace a complete row
             // (one starting before the window, or one the prune already cut).
-            params![
-                ((minute - window).div_euclid(60) * 60).max(ceil(now - KEEP_SECONDS, 60)),
-                minute
-            ],
+            params![minutes.0, minutes.1],
         )
         .map_err(|e| format!("roll seconds: {e}"))?;
         db.execute(
@@ -1106,11 +1098,7 @@ impl Store {
              SELECT device, slot, t - t % 3600, MAX(peak), SUM(sum), SUM(n), SUM(late) FROM minute
              WHERE t >= ?1 AND t < ?2 GROUP BY device, slot, t - t % 3600",
             // Whole hours only, likewise.
-            params![
-                ((hour - 3600 - window).div_euclid(3600) * 3600)
-                    .max(ceil(now - KEEP_MINUTES, 3600)),
-                hour
-            ],
+            params![hours.0, hours.1],
         )
         .map_err(|e| format!("roll minutes: {e}"))?;
         for (table, keep) in [
@@ -1152,10 +1140,8 @@ impl Store {
         if let Some(since) = since.map(|t| t.max(now - KEEP_MINUTES)) {
             // From the hour holding the oldest unrolled row, an hour at a
             // time: each call rolls that hour's minutes, then its hour.
-            let mut at = since - since.rem_euclid(3600);
-            while at < now {
-                self.roll((at + 3600).min(now), 3600 + 60, now)?;
-                at += 3600;
+            for at in crate::tiers::catch_up_steps(since, now) {
+                self.roll(at, crate::tiers::CATCH_UP_WINDOW, now)?;
             }
         }
         self.rollup(now, 600)
@@ -1628,11 +1614,8 @@ impl Store {
             tier_s: tier.unit_s(),
             ..api::History::default()
         };
-        let first = from - from.rem_euclid(step);
-        out.t = (0..)
-            .map(|k| first + k * step)
-            .take_while(|&b| b <= to)
-            .collect();
+        out.t = crate::tiers::buckets(from, to, step);
+        let first = out.t.first().copied().unwrap_or(from);
         let db = self.conn();
         out.source_order = Self::source_order(&db).map_err(|e| e.to_string())?;
         let Some(id) = db
