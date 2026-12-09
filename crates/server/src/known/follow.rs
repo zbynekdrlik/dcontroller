@@ -848,11 +848,13 @@ mod tests {
             app("pc-vox", "192.0.2.13:4440", "dsend"),
             app("pc-gtr", "192.0.2.13:4441", "dsend"),
         ];
-        for t in [T - 60, T - 30] {
+        // Side by side, then pc-vox alone (pc-gtr restarting: a gap), then
+        // pc-gtr up on :4440 while pc-vox's going is still in the window.
+        for t in [T - 90, T - 60] {
             step(&st, &changes, &mut f, &both, t, false);
         }
-        step(&st, &changes, &mut f, &[], T, false);
-        for t in [T + 31, T + 62, T + 93] {
+        step(&st, &changes, &mut f, &both[..1], T - 30, false);
+        for t in [T, T + 31, T + 62] {
             step(
                 &st,
                 &changes,
