@@ -235,16 +235,24 @@ impl Reader {
                 };
                 if let Some(mut s) = map.remove(&from) {
                     info!(was = %s.name, now = %a.identity, mac = %a.mac, "switches: a switch was renamed");
-                    match self.history.rename_switch(&s.name, &a.identity) {
-                        Ok(true) => {
-                            info!(was = %s.name, now = %a.identity, "switches: its ports' history goes on under the new name")
+                    let t = crate::history::unix_now();
+                    let restart = match self.history.rename_switch(&s.name, &a.identity, t) {
+                        Ok(store::Renamed::Ports) => {
+                            info!(was = %s.name, now = %a.identity, "switches: its ports' history goes on under the new name");
+                            None
                         }
-                        Ok(false) => {
-                            info!(was = %s.name, now = %a.identity, "switches: the new name had ports: its devices moved to them")
+                        Ok(store::Renamed::Stretches(n)) => {
+                            info!(was = %s.name, now = %a.identity, devices = n,
+                                "switches: the new name had ports: its devices start anew on them");
+                            Some(t)
                         }
-                        Err(e) => warn!(error = %e, "switches: its ports' history not renamed"),
-                    }
-                    self.plugs.rename_switch(&s.name, &a.identity);
+                        Ok(store::Renamed::Nothing) => None,
+                        Err(e) => {
+                            warn!(error = %e, "switches: its ports' history not renamed");
+                            None
+                        }
+                    };
+                    self.plugs.rename_switch(&s.name, &a.identity, restart);
                     if let Some(k) = self.kept.remove(&from) {
                         self.kept.insert(key.clone(), k);
                     }
@@ -559,9 +567,11 @@ impl Reader {
         let mut known_tables = Vec::new();
         let unread = {
             let st = self.latest.read().unwrap_or_else(|e| e.into_inner());
-            for s in st.switches.values().chain(st.excluded.values()) {
-                if !s.heard.mac.is_empty() {
-                    mikrotiks.insert(s.heard.mac.clone(), s.name.clone());
+            // The left-out (and twins) first: a read switch's name wins for
+            // a MAC both hold.
+            for s in st.excluded.values().chain(st.switches.values()) {
+                for m in &s.macs {
+                    mikrotiks.insert(m.clone(), s.name.clone());
                 }
                 addresses.push((s.address, s.name.clone()));
             }

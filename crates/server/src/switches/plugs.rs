@@ -61,15 +61,27 @@ impl Plugs {
     }
 
     /// A switch renamed from `old` to `new`: its devices' stretches and
-    /// waiting moves follow it, so the rename is no move.
-    pub fn rename_switch(&mut self, old: &str, new: &str) {
+    /// waiting moves follow it, so the rename is no move. With `restart`
+    /// (the new name had ports, `Store::rename_switch`), a device on it now
+    /// (seen within [`GAP_S`]) starts a stretch at that time, as the store
+    /// does.
+    pub fn rename_switch(&mut self, old: &str, new: &str, restart: Option<i64>) {
         let swap = |k: &mut PortKey| {
             if k.0.eq_ignore_ascii_case(old) {
                 k.0 = new.to_owned();
             }
         };
         for o in self.open.values_mut() {
+            if !o.at.0.eq_ignore_ascii_case(old) {
+                continue;
+            }
             swap(&mut o.at);
+            if let Some(now) = restart
+                && now - o.last <= GAP_S
+            {
+                o.first = now;
+                o.last = now;
+            }
         }
         for (k, _) in self.pending.values_mut() {
             swap(k);
@@ -264,11 +276,54 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_onto_a_used_name_starts_its_devices_anew_there() {
+        let mut p = Plugs::with(
+            [
+                (
+                    "now".to_owned(),
+                    Open {
+                        at: at("spare", "ether1"),
+                        first: 0,
+                        last: 1000,
+                    },
+                ),
+                (
+                    "gone".to_owned(),
+                    Open {
+                        at: at("spare", "ether2"),
+                        first: 0,
+                        last: 10,
+                    },
+                ),
+            ]
+            .into(),
+        );
+        p.rename_switch("spare", "stage", Some(1030));
+        assert_eq!(
+            p.open["now"],
+            Open {
+                at: at("stage", "ether1"),
+                first: 1030,
+                last: 1030
+            }
+        );
+        // Long gone: its last stretch keeps its time.
+        assert_eq!(
+            p.open["gone"],
+            Open {
+                at: at("stage", "ether2"),
+                first: 0,
+                last: 10
+            }
+        );
+    }
+
+    #[test]
     fn a_renamed_switchs_devices_have_not_moved() {
         let mut p = Plugs::default();
         p.take(0, &round(&[("m", at("old", "ether8"))]));
         p.take(30, &round(&[("m", at("new", "ether8"))]));
-        p.rename_switch("OLD", "new");
+        p.rename_switch("OLD", "new", None);
         assert_eq!(p.open["m"].at, at("new", "ether8"));
         assert_eq!(
             p.take(60, &round(&[("m", at("new", "ether8"))])),

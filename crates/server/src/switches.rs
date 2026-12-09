@@ -318,8 +318,10 @@ pub enum Placing {
 }
 
 /// The [`Placing`] of a device whose last stretch is `open` (`None`: never
-/// seen), placed on `to` at `now`; `learned_to` / `learned_from` are what
-/// the new and the old port learned this round (`None`: not read now).
+/// seen), placed on `to` at `now`; `learned_to` is what the new port
+/// learned this round, `learned_from` what the old port learned in its
+/// switch's last tables (up to [`SILENT_LONG`] old: where a port leads is
+/// topology); `None`: not read.
 pub fn placing(
     open: Option<&plugs::Open>,
     to: &topo::PortKey,

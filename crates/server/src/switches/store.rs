@@ -438,11 +438,12 @@ impl Store {
         })
     }
 
-    /// A switch renamed: its ports' history goes on under the new name;
-    /// when the new name has ports already (an earlier switch had it), its
-    /// devices' stretches move to them and the old reads stay where they
-    /// are. `true` when the reads moved too.
-    pub fn rename_switch(&self, old: &str, new: &str) -> Result<bool, String> {
+    /// A switch renamed from `old` to `new` at `now`: its ports' rows go on
+    /// under the new name. When the new name has ports already (an earlier
+    /// switch had it), the old rows stay (their stretches read their own
+    /// reads) and each device on it now (seen within a stretch's gap)
+    /// starts a stretch on the new name's port.
+    pub fn rename_switch(&self, old: &str, new: &str, now: i64) -> Result<Renamed, String> {
         let mut db = self.conn();
         let tx = db.transaction().map_err(|e| e.to_string())?;
         let n = tx
@@ -452,7 +453,9 @@ impl Store {
                 params![old, new],
             )
             .map_err(|e| format!("rename switch: {e}"))?;
-        if n == 0 {
+        let done = if n > 0 {
+            Renamed::Ports
+        } else {
             let ports: Vec<(i64, String)> = {
                 let mut q = tx
                     .prepare("SELECT id, name FROM net_port WHERE switch = ?1 COLLATE NOCASE")
@@ -462,17 +465,27 @@ impl Store {
                     .collect::<rusqlite::Result<_>>()
                     .map_err(|e| e.to_string())?
             };
-            for (id, name) in ports {
-                let to = port_id(&tx, new, &name).map_err(|e| format!("port id: {e}"))?;
-                tx.execute(
-                    "UPDATE net_plug SET port = ?2 WHERE port = ?1",
-                    params![id, to],
-                )
-                .map_err(|e| format!("rename switch plugs: {e}"))?;
+            if ports.is_empty() {
+                Renamed::Nothing
+            } else {
+                let mut started = 0;
+                for (id, name) in ports {
+                    let to = port_id(&tx, new, &name).map_err(|e| format!("port id: {e}"))?;
+                    started += tx
+                        .execute(
+                            "INSERT OR IGNORE INTO net_plug (mac, port, first, last)
+                             SELECT p.mac, ?2, ?3, ?3 FROM net_plug p WHERE p.port = ?1
+                                 AND p.last >= ?3 - ?4
+                                 AND p.first = (SELECT MAX(first) FROM net_plug WHERE mac = p.mac)",
+                            params![id, to, now, super::plugs::GAP_S],
+                        )
+                        .map_err(|e| format!("rename switch plugs: {e}"))?;
+                }
+                Renamed::Stretches(started)
             }
-        }
+        };
         tx.commit().map_err(|e| e.to_string())?;
-        Ok(n > 0)
+        Ok(done)
     }
 
     /// Every device's latest stretch, to carry on from after a restart.
@@ -663,6 +676,17 @@ pub type StintCache =
 
 /// A kept stretch no list used this long (seconds) goes.
 pub const CACHE_KEEP_S: i64 = 600;
+
+/// What a switch's rename did to the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renamed {
+    /// Its ports' rows go on under the new name.
+    Ports,
+    /// The new name had ports: this many devices start a stretch on them.
+    Stretches(usize),
+    /// It had no ports stored (never answered, left out).
+    Nothing,
+}
 
 /// The most stretches a device lists.
 pub const STINTS: usize = 20;

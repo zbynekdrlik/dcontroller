@@ -381,14 +381,17 @@ fn a_renamed_switchs_ports_keep_their_history() {
     let s = st();
     s.add_port_samples(&[sample("stage", "ether8", T0, 7, 7, 1)])
         .unwrap();
-    assert!(s.rename_switch("Stage", "stage_av_switch").unwrap());
+    assert_eq!(
+        s.rename_switch("Stage", "stage_av_switch", T0).unwrap(),
+        Renamed::Ports
+    );
     let f = s
         .port_figures(&[key("stage_av_switch", "ether8")], T0 - 60, T0 + 60)
         .unwrap();
     assert_eq!(f[&key("stage_av_switch", "ether8")].fcs, 1);
-    // A name that has ports already: the reads stay, the devices'
-    // stretches move to the new name's ports.
-    s.add_port_samples(&[sample("other", "ether1", T0, 7, 7, 0)])
+    // A name that has ports already: the old rows and their reads stay,
+    // a device on it now starts a stretch on the new name's port.
+    s.add_port_samples(&[sample("other", "ether1", T0, 7, 7, 3)])
         .unwrap();
     s.take_plugs(
         T0,
@@ -399,10 +402,28 @@ fn a_renamed_switchs_ports_keep_their_history() {
         &[],
     )
     .unwrap();
-    assert!(!s.rename_switch("other", "stage_av_switch").unwrap());
     assert_eq!(
-        s.open_plugs().unwrap()["m"].at,
-        key("stage_av_switch", "ether1")
+        s.rename_switch("other", "stage_av_switch", T0 + 30)
+            .unwrap(),
+        Renamed::Stretches(1)
+    );
+    assert_eq!(
+        s.open_plugs().unwrap()["m"],
+        Open {
+            at: key("stage_av_switch", "ether1"),
+            first: T0 + 30,
+            last: T0 + 30
+        }
+    );
+    // The closed stretch on the old port still reads its own reads.
+    let d = s
+        .net_devices(T0 - 60, T0 + 40, 90, &StintCache::default())
+        .unwrap();
+    assert_eq!(d[0].stints[1].fcs, 3);
+    // A name with no ports: nothing to move.
+    assert_eq!(
+        s.rename_switch("never-read", "x", T0).unwrap(),
+        Renamed::Nothing
     );
 }
 
