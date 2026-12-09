@@ -8,7 +8,9 @@
 //! earlier than one pass before it went, on the same box and ARC port
 //! ([`renamed_to`]), and the new name has no records of its own: no place,
 //! and no record from before it came up, unless it is the reverse of a
-//! rename this run followed (a rename back). It then waits, past that pass
+//! rename this run followed (a rename back; after a restart it is the
+//! alarm's); a row with no clock id or MAC yet (the name listed before its
+//! first read) is no evidence either way. It then waits, past that pass
 //! if it must, until the new name reads as the same app ([`same_app`]:
 //! maker and model from the same source, the channels' labels) and no
 //! carried rename runs; a new name that gets a place meanwhile keeps it.
@@ -51,14 +53,16 @@ struct Seen {
 }
 
 impl Sightings {
-    /// The names `listed` at `now`; a name not listed for an hour is
-    /// forgotten (a rename that old is no longer seen as it happened).
+    /// The names `listed` at `now`, with no records known (the tests').
+    #[cfg(test)]
     pub fn see(&mut self, listed: &[api::Device], now: i64) {
         self.see_with(listed, now, &[]);
     }
 
-    /// As [`Sightings::see`], with `known`, the store's records before
-    /// this pass writes the listing: a name coming up keeps its own.
+    /// The names `listed` at `now`, with `known`, the store's records
+    /// before this pass writes the listing (a name coming up keeps its
+    /// own); a name not listed for an hour is forgotten (a rename that old
+    /// is no longer seen as it happened).
     pub fn see_with(&mut self, listed: &[api::Device], now: i64, known: &[(api::Device, i64)]) {
         let gap = every_s() * 3 / 2;
         let prior = |name: &str| {
@@ -125,12 +129,20 @@ pub fn follows(
             // pass of slack: a pass takes its work on top of its wait).
             let slack = every_s() / 2;
             let in_place = gone >= now - 2 * every_s() - slack && came >= gone - every_s() - slack;
-            // The new name's own records: another box's or another port's,
-            // now or when it came up (a same-port record is "a rename back"
-            // only as the reverse of one followed: `Follower::pass`).
-            let other = |k: &api::Device| port(&k.address) != port(&d.address) || !same_box(k, d);
-            let own = record(&new.name).is_some_and(|(k, _)| other(k))
-                || seen.prior(&new.name).is_some_and(other);
+            // The new name's own records now: another box's or another
+            // port's (a record from when it came up is "a rename back" only
+            // as the reverse of one followed: `Follower::pass`).
+            // A row with no identity (listed before its first read) is no
+            // evidence of another box; one from when the name came up is
+            // `Follower::pass`'s to judge.
+            let identified = |k: &api::Device| {
+                k.clock.as_ref().is_some_and(|c| !c.id.is_empty())
+                    || k.network.as_ref().is_some_and(|n| !n.is_empty())
+            };
+            let other = |k: &api::Device| {
+                identified(k) && (port(&k.address) != port(&d.address) || !same_box(k, d))
+            };
+            let own = record(&new.name).is_some_and(|(k, _)| other(k));
             let has_place = placed.iter().any(|p| p.eq_ignore_ascii_case(&new.name));
             (in_place && !own && !has_place).then(|| (d.name.clone(), new.name.clone()))
         })
@@ -157,25 +169,28 @@ pub fn same_app(old: &api::Device, new: &api::Device) -> Option<bool> {
             )
         })
     };
-    // Maker and model with where they came from: product info, else the
-    // mDNS record. Two sources say different things of one device.
-    let maker = |d: &api::Device| match &d.info {
-        Some(api::Info {
-            manufacturer: Some(m),
-            model: Some(o),
-            ..
-        }) => Some((true, m.clone(), o.clone())),
-        // No product info, or one that answered only in part: the mDNS
-        // record's (the view takes each field from it then).
-        _ => Some((false, d.manufacturer.clone()?, d.model.clone()?)),
+    // Maker and model, each with where it came from: product info, else
+    // the mDNS record (the view takes each field so). Two sources say
+    // different things of one device: compared only field by field alike.
+    let maker = |d: &api::Device| {
+        let i = d.info.as_ref();
+        Some((
+            i.and_then(|i| i.manufacturer.as_ref()).is_some(),
+            d.manufacturer.clone()?,
+            i.and_then(|i| i.model.as_ref()).is_some(),
+            d.model.clone()?,
+        ))
     };
     let (a, b) = (labels(old)?, labels(new)?);
-    let ((from_a, ma, mo_a), (from_b, mb, mo_b)) = (maker(old)?, maker(new)?);
-    if from_a != from_b {
+    let ((src_ma, ma, src_mo_a, mo_a), (src_mb, mb, src_mo_b, mo_b)) = (maker(old)?, maker(new)?);
+    if src_ma != src_mb || src_mo_a != src_mo_b {
         return None;
     }
     Some(a == b && ma.eq_ignore_ascii_case(&mb) && mo_a.eq_ignore_ascii_case(&mo_b))
 }
+
+/// The followed renames kept for "a rename back".
+const DONE_KEPT: usize = 256;
 
 /// The most passes a rename waits for the new name's maker, model and
 /// channels to be read (10 minutes) before it is left to the alarm.
@@ -215,8 +230,8 @@ pub struct Follower {
     followed: Followed,
     pending: Vec<((String, String), u32)>,
     others: Vec<(String, String)>,
-    /// Every rename this run followed and when (unix seconds), for an
-    /// hour: only the reverse of one is "a rename back".
+    /// Every rename this run followed and when (unix seconds), the newest
+    /// [`DONE_KEPT`]: only the reverse of one is "a rename back".
     done: Vec<((String, String), i64)>,
 }
 
@@ -257,7 +272,13 @@ impl Follower {
                     .and_then(|r| renamed_to(r, listed.iter()))
                     .is_some_and(|l| l.name.eq_ignore_ascii_case(new))
         };
-        self.done.retain(|(_, at)| now - *at < 3600);
+        // The renames followed this run, the newest few hundred: a rename
+        // back finds its own however late (after a restart it is the
+        // alarm's).
+        if self.done.len() > DONE_KEPT {
+            let drop = self.done.len() - DONE_KEPT;
+            self.done.drain(..drop);
+        }
         let done = &self.done;
         // The new name's own records: a place, or a last record that is not
         // the reverse of a rename this run followed (another device that

@@ -98,9 +98,12 @@ impl ServerHost {
     /// As [`ServerHost::new`], each ask waiting `wait` for its answer.
     fn with_wait(bind: SocketAddr, sender: &str, wait: Duration) -> ServerHost {
         ServerHost {
+            // A fresh connection per ask: a pooled one the server reset
+            // fails before anything is sent, which is no answer withheld.
             agent: ureq::AgentBuilder::new()
                 .timeout_connect(CONNECT_WAIT)
                 .timeout(wait)
+                .max_idle_connections(0)
                 .build(),
             base: server_url(bind),
             sender: sender.to_owned(),
