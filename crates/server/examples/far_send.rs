@@ -2,7 +2,7 @@
 //! 1 kHz tone at -12 dBFS on both channels to a bridge, in real time.
 //!
 //! Usage: `far_send <bind ip:port> <bridge ip:port> <seconds> [drop every n-th datagram]`
-//! or `far_send <bind ip:port> <bridge ip:port> <seconds> rename <name> [reroute]`
+//! or `far_send <bind ip:port> <bridge ip:port> <seconds> rename <name> [reroute [after <s>]]`
 //!
 //! With a drop, every n-th datagram is never sent and no NACK is answered
 //! (no resend brings it): the bridge conceals it, so a test sees its
@@ -16,7 +16,9 @@
 //! `plan {json}` once answered, then the RENAME of that plan (with the
 //! re-route when `reroute` is given, as "Rename and re-route"; else as
 //! "Rename only"), printed as `renamed {json}`; each asked again as dsend
-//! asks until its answer or 20 s.
+//! asks until its answer or 20 s. `after <s>` waits that long between the
+//! plan's answer and the RENAME, as a user reading the dialog does (a test
+//! changes the receivers meanwhile).
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -31,12 +33,16 @@ struct Rename {
     id: u32,
     name: String,
     reroute: bool,
+    /// The wait between the plan's answer and the RENAME, ns.
+    after_ns: i64,
     step: Step,
 }
 
 enum Step {
     Wait,
     Plan(Asking),
+    /// The plan answered; the RENAME goes at this time.
+    Hold(i64),
     Rename(Asking),
     Done,
 }
@@ -55,7 +61,8 @@ impl Rename {
                 stats.forget_rename();
                 self.step = Step::Plan(Asking::new(self.id, now));
             }
-            Step::Wait | Step::Done => {}
+            Step::Hold(at) if now >= *at => self.step = Step::Rename(Asking::new(self.id, now)),
+            Step::Wait | Step::Hold(_) | Step::Done => {}
             Step::Plan(a) => match a.step(now, stats.plan_result().map(|p| p.id)) {
                 AskStep::Send => sender.plan(self.id, &self.name),
                 AskStep::Wait => {}
@@ -70,7 +77,7 @@ impl Rename {
                         self.step = Step::Done;
                         return Ok(());
                     }
-                    self.step = Step::Rename(Asking::new(self.id, now));
+                    self.step = Step::Hold(now + self.after_ns);
                 }
             },
             Step::Rename(a) => match a.step(now, stats.rename_result().map(|r| r.id)) {
@@ -115,6 +122,13 @@ fn main() -> Result<(), String> {
             .map_err(|e| e.to_string())?,
             name: args.get(4).ok_or("rename needs a name")?.clone(),
             reroute: args.get(5).map(String::as_str) == Some("reroute"),
+            after_ns: match (args.get(6).map(String::as_str), args.get(7)) {
+                (Some("after"), Some(s)) => {
+                    let s: i64 = s.parse().map_err(|e| format!("after: {e}"))?;
+                    s * 1_000_000_000
+                }
+                _ => 0,
+            },
             step: Step::Wait,
         }),
         _ => None,

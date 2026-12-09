@@ -471,6 +471,18 @@ pub fn far_answer(old: &str, new: &str, r: Result<Outcome, String>) -> Result<Ve
     }
 }
 
+/// A far re-route's reply for the bridge's host (dstack issue 577): a
+/// refusal (`ok: false`, the host's `HostError::Refused`), or the receivers
+/// re-routed with, when not all of them, why (`message`, the host's
+/// `Rerouted::reason`). (A stub until the next commit: the answer as before.)
+pub fn far_reply(
+    old: &str,
+    new: &str,
+    r: Result<Outcome, String>,
+) -> api::RenameReply<Vec<String>> {
+    far_answer(old, new, r).into()
+}
+
 /// Whether the server sees `old` renamed to `new` now (`renamed`, as
 /// `/api/devices` lists it).
 pub fn seen_renamed(renamed: &[api::Renamed], old: &str, new: &str) -> bool {

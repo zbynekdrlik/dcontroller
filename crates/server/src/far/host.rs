@@ -188,6 +188,107 @@ mod tests {
         );
     }
 
+    /// A server on loopback that answers each request in turn with
+    /// `(status, body)`, and gives back what it was asked.
+    fn answering(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = server.local_addr().unwrap();
+        let seen = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for (status, answer) in answers {
+                let (mut c, _) = server.accept().unwrap();
+                let mut buf = vec![0u8; 4096];
+                let mut got = String::new();
+                while !got.contains("\r\n\r\n") || !got.trim_end().ends_with('}') {
+                    let n = c.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    got.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                asked.push(got);
+                let body = answer.as_bytes();
+                write!(
+                    c,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                c.write_all(body).unwrap();
+            }
+            asked
+        });
+        (bind, seen)
+    }
+
+    #[test]
+    fn a_server_that_answers_and_refuses_is_refused_never_down() {
+        let (bind, seen) = answering(vec![
+            (
+                200,
+                r#"{"ok":false,"message":"a name two boxes answer to: nb-studio","value":null}"#,
+            ),
+            (
+                200,
+                r#"{"ok":false,"message":"the receivers on nb-bridge changed since the plan (0 now, 1 planned): nothing re-routed","value":null}"#,
+            ),
+            (500, r#"{}"#),
+        ]);
+        let host = ServerHost::new(bind, "nb");
+        assert_eq!(
+            host.plan("nb-bridge", "nb-studio"),
+            Err(HostError::Refused(
+                "a name two boxes answer to: nb-studio".into()
+            ))
+        );
+        assert_eq!(
+            host.reroute("nb-bridge", "nb-studio", &["mixer 1 · In 1".to_owned()]),
+            Err(HostError::Refused(
+                "the receivers on nb-bridge changed since the plan (0 now, 1 planned): nothing re-routed".into()
+            ))
+        );
+        // A server error is an answer too: reached.
+        let e = host.plan("nb-bridge", "nb-studio").unwrap_err();
+        assert!(
+            matches!(&e, HostError::Refused(why) if why.contains("HTTP 500")),
+            "{e:?}"
+        );
+        seen.join().unwrap();
+    }
+
+    #[test]
+    fn a_partial_re_route_comes_back_with_its_reason() {
+        let (bind, seen) = answering(vec![
+            (
+                200,
+                r#"{"ok":true,"message":"re-routed 1 of 2 receiver(s) from nb-bridge to nb-studio; not: mixer 2 · In 2 (no reply)","value":["mixer 1 · In 1"]}"#,
+            ),
+            (
+                200,
+                r#"{"ok":true,"message":"","value":["mixer 1 · In 1","mixer 2 · In 2"]}"#,
+            ),
+        ]);
+        let host = ServerHost::new(bind, "nb");
+        let both = ["mixer 1 · In 1".to_owned(), "mixer 2 · In 2".to_owned()];
+        assert_eq!(
+            host.reroute("nb-bridge", "nb-studio", &both),
+            Ok(Rerouted {
+                receivers: vec!["mixer 1 · In 1".into()],
+                reason: Some(
+                    "re-routed 1 of 2 receiver(s) from nb-bridge to nb-studio; not: mixer 2 · In 2 (no reply)".into()
+                ),
+            })
+        );
+        // All of them: nothing to say.
+        assert_eq!(
+            host.reroute("nb-bridge", "nb-studio", &both),
+            Ok(Rerouted::all(both.to_vec()))
+        );
+        seen.join().unwrap();
+    }
+
     #[test]
     fn the_host_posts_the_senders_plan_and_reroute_and_takes_the_answer() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -37,6 +37,28 @@ function send(seconds: number, ...extra: string[]): Promise<string> {
   });
 }
 
+// The stand-in sender, calling `onPlan` once its plan is answered (the
+// rename goes `after` seconds later): what it printed once it ended.
+function sendWith(seconds: number, onPlan: () => Promise<unknown>, ...extra: string[]): Promise<string> {
+  const args = [`${FAR.senderIp}:0`, FAR.stream, String(seconds), ...extra];
+  return new Promise((ok, fail) => {
+    const c = spawn(SEND, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    let planned: Promise<unknown> = Promise.resolve();
+    c.stdout.on("data", (d: Buffer) => {
+      const was = out;
+      out += d.toString();
+      if (!was.includes("plan ") && out.includes("plan ")) planned = onPlan();
+    });
+    c.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    c.once("error", fail);
+    c.once("close", (code) =>
+      planned.then(() => (code === 0 ? ok(out) : fail(new Error(`far_send exited with ${code}: ${err}`))), fail),
+    );
+  });
+}
+
 // The `plan {json}` or `renamed {json}` line of a run.
 function answer(out: string, what: "plan" | "renamed"): any {
   const line = out.split("\n").find((l) => l.startsWith(`${what} `));
@@ -155,6 +177,34 @@ test("a far sender renames its bridge, re-routes only the receivers it confirmed
       .poll(async () => (await a.devices()).devices.map((d: any) => d.name), { timeout: 60_000, intervals: [2_000] })
       .toContain(FAR.device);
     expect(await a.source()).toBe(`L@${NEW}`);
+  } finally {
+    await restore(page);
+  }
+  expect(msgs).toEqual([]);
+});
+
+test("a re-route refused by the server reads as refused, never as an unreachable host", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs = watch(page);
+  const a = api(page);
+  try {
+    await startBridge(page);
+    expect((await (await a.subscribe(FAR.device)).json()).ok).toBe(true);
+    await expect.poll(a.source, { timeout: 15_000 }).toBe(`L@${FAR.device}`);
+    // "Rename and re-route", but the receiver is re-patched while the user
+    // reads the plan: the server refuses the re-route (dstack v0.6.275,
+    // `HostError::Refused`), and dtray hears why.
+    const out = await sendWith(25, () => a.subscribe(null), "rename", NEW, "reroute", "after", "4");
+    expect(answer(out, "plan")).toEqual({ ok: true, name: FAR.device, receivers: [RECEIVER], reason: null });
+    const renamed = answer(out, "renamed");
+    expect(renamed).toMatchObject({ ok: true, name: NEW, rerouted: [] });
+    expect(renamed.reason).toContain("not re-routed");
+    expect(renamed.reason).toContain(`the receivers on ${FAR.device} changed since the plan`);
+    expect(renamed.reason).not.toContain("unreachable");
+    // Nothing moved, and the refusal is logged as the bridge's sender.
+    expect(await a.source()).toBeNull();
+    const refused = (await a.changes()).find((e: any) => e.kind === "rename" && e.what === "reroute" && e.user === `far:${FAR.sender}` && !e.ok);
+    expect(refused?.message).toContain("changed since the plan");
   } finally {
     await restore(page);
   }
