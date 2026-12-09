@@ -347,37 +347,16 @@ mod tests {
 
     #[test]
     fn the_host_posts_the_senders_plan_and_reroute_and_takes_the_answer() {
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let bind = server.local_addr().unwrap();
-        let seen = std::thread::spawn(move || {
-            let mut asked = Vec::new();
-            for answer in [
+        let (bind, seen) = answering(vec![
+            (
+                200,
                 r#"{"ok":true,"message":"","value":["mixer 1 · In 1"]}"#,
+            ),
+            (
+                200,
                 r#"{"ok":false,"message":"the receivers on nb-bridge changed since the plan (0 now, 1 planned): nothing re-routed","value":null}"#,
-            ] {
-                let (mut c, _) = server.accept().unwrap();
-                let mut buf = vec![0u8; 4096];
-                let mut got = String::new();
-                // Head and body (small, one or two reads).
-                while !got.contains("\r\n\r\n") || !got.trim_end().ends_with('}') {
-                    let n = c.read(&mut buf).unwrap();
-                    if n == 0 {
-                        break;
-                    }
-                    got.push_str(&String::from_utf8_lossy(&buf[..n]));
-                }
-                asked.push(got);
-                let body = answer.as_bytes();
-                write!(
-                    c,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                )
-                .unwrap();
-                c.write_all(body).unwrap();
-            }
-            asked
-        });
+            ),
+        ]);
         let host = ServerHost::new(bind, "nb");
         assert_eq!(
             host.plan("nb-bridge", "nb-studio").unwrap(),
