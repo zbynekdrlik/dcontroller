@@ -106,7 +106,13 @@ pub fn Menu(view_now: RwSignal<View>, open: RwSignal<bool>) -> impl IntoView {
     let here = move || Entry::of(view_now.get(), m.view.get() != MapView::Schema);
     // Open while one of its pages shows, closed on an every-day page; the
     // user's own click on it holds until the page changes.
-    let advanced = RwSignal::new(here().advanced());
+    let advanced = RwSignal::new(
+        Entry::of(
+            view_now.get_untracked(),
+            m.view.get_untracked() != MapView::Schema,
+        )
+        .advanced(),
+    );
     Effect::new(move |_| {
         let adv = here().advanced();
         if advanced.get_untracked() != adv {
