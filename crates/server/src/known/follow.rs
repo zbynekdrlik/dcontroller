@@ -969,4 +969,51 @@ mod tests {
         }
         assert_eq!(place_of(&st), "nb-bridge");
     }
+
+    #[test]
+    fn a_rename_back_onto_a_name_another_box_used_meanwhile_is_never_merged() {
+        // Box X (nb-bridge) renamed to nb-studio and followed; box Y (another
+        // clock id) then runs as nb-bridge a while and goes; X renamed back.
+        let x = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&x);
+        let studio = [app("nb-studio", "192.0.2.13:4442", "dstack-far")];
+        step(&st, &changes, &mut f, &studio, T, false);
+        assert_eq!(place_of(&st), "nb-studio");
+        let mut y = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        y.clock = Some(api::Clock {
+            id: "02:00:00:00:00:99".into(),
+            ..api::Clock::default()
+        });
+        for t in [T + 31, T + 62] {
+            step(
+                &st,
+                &changes,
+                &mut f,
+                &[studio[0].clone(), y.clone()],
+                t,
+                false,
+            );
+        }
+        step(&st, &changes, &mut f, &studio, T + 93, false);
+        step(&st, &changes, &mut f, &studio, T + 124, false);
+        // X back as nb-bridge: nb-bridge's records are Y's now.
+        for k in 1..=3 {
+            step(
+                &st,
+                &changes,
+                &mut f,
+                std::slice::from_ref(&x),
+                T + 124 + 31 * k,
+                false,
+            );
+        }
+        assert_eq!(place_of(&st), "nb-studio");
+        let follows = changes
+            .list()
+            .unwrap()
+            .iter()
+            .filter(|e| e.what == "follow")
+            .count();
+        assert_eq!(follows, 1);
+    }
 }
