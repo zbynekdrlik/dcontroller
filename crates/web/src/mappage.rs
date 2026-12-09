@@ -584,7 +584,12 @@ pub fn MapPage() -> impl IntoView {
                 .is_some_and(|c| all.with_untracked(|g| !map::has(&map::only(g, l), &c)));
             if gone {
                 m.chosen.set(None);
-                let _ = window().location().set_hash("#map");
+                // The address of what shows (#221: `#map` is the drawing).
+                let _ = window().location().set_hash(match m.view.get_untracked() {
+                    MapView::Schema => "#map",
+                    MapView::Links => "#map/links",
+                    MapView::Devices => "#map/devices",
+                });
             }
             m.layer.set(l);
         };

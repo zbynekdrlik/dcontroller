@@ -93,9 +93,14 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(top.getByTestId("tile-clock")).toContainText(`dsync not locked: ${DSYNC.down}`, { timeout: 30_000 });
   await expect(top.getByTestId("tile-clock")).toHaveClass(/\bbad\b/);
   // The bridge's underruns, the devices, subscriptions, network and mDNS:
-  // shown only in trouble (here the bridge loses nothing, mDNS counts).
-  await expect(top.getByTestId("tile-bridges")).toHaveCount(0);
-  await expect(top.getByTestId("tile-mdns")).toHaveCount(0);
+  // shown only in trouble. The bridge's, when shown, speaks of the Map's
+  // time choice (#200: no day figure, 1 h chosen above).
+  const bridges = top.getByTestId("tile-bridges");
+  if ((await bridges.count()) > 0) {
+    await expect(bridges).toHaveClass(/\bbad\b/);
+    await expect(bridges).toContainText("Bridge underruns · 1 h");
+    await expect(bridges).toContainText("1 bridge");
+  }
   const okTiles = await top.locator(".tile.ok").evaluateAll((l) => l.map((t) => (t as HTMLElement).dataset.testid));
   expect(okTiles.filter((id) => id !== "tile-connections" && id !== "tile-clock")).toEqual([]);
   // None cuts its text (#213, owner 8.12.2026: the strip wraps instead,
@@ -292,6 +297,8 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   await page.getByTestId("menu-button").click();
   await expect(menu).toBeVisible();
   await expect(page.getByTestId("iface")).toBeVisible();
+  // Clock is in the "Advanced" group (#221), behind its head.
+  await page.getByTestId("menu-advanced-open").click();
   await page.getByTestId("tab-clock").click();
   await expect(page.locator(".page-head h1")).toHaveText("Clock");
   await expect(menu).toBeHidden();

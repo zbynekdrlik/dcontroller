@@ -455,6 +455,11 @@ test("vdisplay's status reads as values: objects as short lists, numbers rounded
     await page.setViewportSize({ width, height: 800 });
     await page.goto(`/#map/service/${encodeURIComponent(VDISPLAY.at)}`);
     const panel = page.getByTestId("map-detail");
+    // Its status table is under "Details" (#221), opened as a user would.
+    await expect(panel.getByTestId("map-title"), `${width} px`).toContainText("vdisplay", { timeout: 30_000 });
+    if (!(await panel.getByTestId("map-details").evaluate((d) => (d as HTMLDetailsElement).open))) {
+      await panel.getByTestId("map-details-open").click();
+    }
     const status = panel.getByTestId("svc-status");
     await expect(status, `${width} px`).toBeVisible({ timeout: 30_000 });
     const row = (name: string) => status.locator("tr").filter({ has: page.getByRole("rowheader", { name, exact: true }) });
@@ -508,7 +513,7 @@ test("a service that serves no settings shows no Settings part", async ({ page }
   await expect(detail.getByTestId("map-title")).toContainText(NOSETTINGS.app, { timeout: 30_000 });
   await read;
   // The panel's other parts are there; the Settings part is not.
-  await expect(detail.getByTestId("svc-status")).toBeAttached({ timeout: 15_000 });
+  await expect(detail.getByTestId("svc-panel")).toBeAttached({ timeout: 15_000 });
   await expect(detail.getByTestId("svc-reading")).toHaveCount(0, { timeout: 15_000 });
   await expect(detail.getByTestId("svc-form-error")).toHaveCount(0);
   await expect(detail.getByTestId("svc-save")).toHaveCount(0);
