@@ -152,9 +152,24 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(page.getByTestId("map-auto")).toBeVisible();
 
   // A click on the line's label (nothing lies over it): its chart under the
-  // schema, the choice in the URL.
-  await lineLabel.scrollIntoViewIfNeeded();
-  const scrolled = await page.evaluate(() => window.scrollY);
+  // schema, the choice in the URL. The drawing is replaced whenever its data
+  // or what the mouse points at changes (#206). The mouse still stands where
+  // the menu's "Map" was clicked, over the drawing that came under it:
+  // Chromium points again after a layout change or a scroll, so a box or
+  // line put under the still mouse is pointed at, its labels are placed
+  // again and the label found is replaced (v0.1.151 main CI run 48417686150:
+  // "Element is not attached" during the scroll). Off the Map, nothing is
+  // pointed at; the drawing settles once the links are read (the label's
+  // latency). A poll's redraw (the links every 10 s) can still replace it
+  // between finding and scrolling: the scroll and the read of where the
+  // page stands go again on a fresh label then.
+  await page.mouse.move(1, 1);
+  await expect(lineLabel.locator("text")).toContainText("10 ms", { timeout: 30_000 });
+  let scrolled = -1;
+  await expect(async () => {
+    await lineLabel.scrollIntoViewIfNeeded({ timeout: 2_000 });
+    scrolled = await page.evaluate(() => window.scrollY);
+  }).toPass({ timeout: 20_000 });
   await lineLabel.click();
   await expect(page).toHaveURL(new RegExp(`#map/link/${DEVICE}/${DEVICE}$`));
   await expect(line).toHaveClass(/\bsel\b/);
