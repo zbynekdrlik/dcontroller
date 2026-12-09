@@ -223,7 +223,10 @@ test("a bridge whose host cannot reach its server says the host is unreachable",
   writeFileSync(config, suite.replace(/^bind = "127\.0\.0\.1:\d+"$/m, 'bind = "127.0.0.1:9"'));
   await page.request.post("/api/far", { data: { sender: FAR.sender, action: "stop" } });
   const bridge = spawn(resolve(root, "target/debug/dcontroller"), ["far-bridge", config, FAR.sender], { stdio: "ignore" });
+  const failed = new Promise<never>((_, fail) => bridge.once("error", fail));
+  failed.catch(() => {});
   try {
+    await Promise.race([new Promise((ok) => bridge.once("spawn", ok)), failed]);
     await expect
       .poll(async () => (await a.devices()).devices.map((d: any) => d.name), { timeout: 60_000, intervals: [2_000] })
       .toContain(FAR.device);
@@ -238,7 +241,7 @@ test("a bridge whose host cannot reach its server says the host is unreachable",
     expect(renamed.reason).toMatch(/^renamed; .*the host is unreachable: the dcontroller server at http:\/\/127\.0\.0\.1:9: /);
     expect(renamed.reason).not.toContain("not re-routed:");
   } finally {
-    if (bridge.exitCode === null) {
+    if (bridge.exitCode === null && bridge.signalCode === null && bridge.pid !== undefined) {
       const exited = new Promise((x) => bridge.once("exit", x));
       bridge.kill("SIGTERM");
       await exited;

@@ -121,7 +121,11 @@ fn main() -> Result<(), String> {
             )
             .map_err(|e| e.to_string())?,
             name: args.get(4).ok_or("rename needs a name")?.clone(),
-            reroute: args.get(5).map(String::as_str) == Some("reroute"),
+            reroute: match args.get(5).map(String::as_str) {
+                None => false,
+                Some("reroute") => true,
+                Some(other) => return Err(format!("rename: {other:?} is no `reroute`")),
+            },
             after_ns: match (args.get(6).map(String::as_str), args.get(7), args.get(8)) {
                 (None, _, _) => 0,
                 (Some("after"), Some(s), None) => {

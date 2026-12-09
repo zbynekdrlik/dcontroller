@@ -61,6 +61,23 @@ fn transport(t: &ureq::Transport) -> String {
     )
 }
 
+/// Whether a transport error came after the connection was made: a read
+/// that timed out or broke (a refused or failed connect is
+/// `ConnectionFailed`, a name not found `Dns`).
+fn connected(t: &ureq::Transport) -> bool {
+    std::error::Error::source(t)
+        .and_then(|s| s.downcast_ref::<std::io::Error>())
+        .is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::WouldBlock
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+            )
+        })
+}
+
 /// The most of an error answer's body a reason carries.
 const BODY_WORDS: usize = 200;
 
@@ -74,10 +91,15 @@ pub struct ServerHost {
 impl ServerHost {
     /// The host for `sender`, asking the server bound at `bind`.
     pub fn new(bind: SocketAddr, sender: &str) -> ServerHost {
+        ServerHost::with_wait(bind, sender, ASK_WAIT)
+    }
+
+    /// As [`ServerHost::new`], each ask waiting `wait` for its answer.
+    fn with_wait(bind: SocketAddr, sender: &str, wait: Duration) -> ServerHost {
         ServerHost {
             agent: ureq::AgentBuilder::new()
                 .timeout_connect(CONNECT_WAIT)
-                .timeout(ASK_WAIT)
+                .timeout(wait)
                 .build(),
             base: server_url(bind),
             sender: sender.to_owned(),
@@ -120,6 +142,14 @@ impl ServerHost {
                 };
                 return Err(HostError::Refused(format!(
                     "the dcontroller server at {at} answered HTTP {code}{words}"
+                )));
+            }
+            // Reached, but no answer in time: the re-route may have run
+            // in part; never "unreachable".
+            Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::Io && connected(&t) => {
+                return Err(HostError::Refused(format!(
+                    "the dcontroller server at {at} gave no answer in time ({}): see its Changes",
+                    transport(&t)
                 )));
             }
             Err(ureq::Error::Transport(t)) => {
@@ -312,6 +342,25 @@ mod tests {
             "{e:?}"
         );
         seen.join().unwrap();
+    }
+
+    #[test]
+    fn a_server_that_takes_the_ask_and_does_not_answer_in_time_was_reached() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = server.local_addr().unwrap();
+        let held = std::thread::spawn(move || {
+            let (c, _) = server.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(c);
+        });
+        let e = ServerHost::with_wait(bind, "nb", Duration::from_millis(300))
+            .reroute("nb-bridge", "nb-studio", &["mixer 1 · In 1".to_owned()])
+            .unwrap_err();
+        assert!(
+            matches!(&e, HostError::Refused(why) if why.contains("gave no answer in time")),
+            "{e:?}"
+        );
+        held.join().unwrap();
     }
 
     #[test]

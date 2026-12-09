@@ -5,15 +5,20 @@
 //! The move is made without a confirmation, so it is made only for a rename
 //! seen as it happened ([`follows`]): the old name was listed in the last
 //! two passes of this run and is gone, the new name came up (or back) no
-//! earlier than one pass before it went, on the same box and ARC port ([`renamed_to`]),
-//! and the new name has no records of its own (no place, no last record of
-//! another box or port); then it waits, past that pass if it must, until
-//! the new name is read as the same app ([`same_app`]: maker, model and
-//! channel counts) and no carried rename runs. A dstack app that takes a slot another one freed
-//! (dsend closed, dlisten started on its port) is another device, and its
-//! own place and history must never be merged into the gone one's; it
-//! stays the rename alarm's, whose re-route someone confirms. Each move is
-//! a `rename`/`follow` entry in Changes.
+//! earlier than one pass before it went, on the same box and ARC port
+//! ([`renamed_to`]), and the new name has no records of its own: no place,
+//! and no record from before it came up, unless it is the reverse of a
+//! rename this run followed (a rename back). It then waits, past that pass
+//! if it must, until the new name reads as the same app ([`same_app`]:
+//! maker and model from the same source, the channels' labels) and no
+//! carried rename runs; a new name that gets a place meanwhile keeps it.
+//! Another app that takes a slot another one freed (dsend closed, dlisten
+//! started on its port), or a device that ran there before, is never
+//! followed: it stays the rename alarm's, whose re-route someone confirms.
+//! What cannot be told apart is a fresh instance of the same app with the
+//! same channel labels taking the slot within a pass (an instance id from
+//! dstack would tell: a follow-up for dstack). Each move is a
+//! `rename`/`follow` entry in Changes.
 
 use std::collections::HashMap;
 
@@ -100,14 +105,34 @@ pub fn follows(
 }
 
 /// Whether the record `new` is the same app as the gone `old`: its maker
-/// and model and its TX and RX channel counts as `old`'s last record had
-/// them (a rename keeps them; another dstack app that took the freed slot
-/// differs); `None` while either is not read.
+/// and model (from the same source: product info, else the mDNS record)
+/// and its TX and RX channels' labels as `old`'s last record had them (a
+/// rename keeps them; another dstack app that took the freed slot
+/// differs); `None` while either is not read, or the two models come from
+/// different sources.
 pub fn same_app(old: &api::Device, new: &api::Device) -> Option<bool> {
-    let counts = |d: &api::Device| d.channels.as_ref().map(|c| (c.tx.len(), c.rx.len()));
-    let maker = |d: &api::Device| Some((d.manufacturer.clone()?, d.model.clone()?));
-    let (a, b) = (counts(old)?, counts(new)?);
-    let ((ma, mo_a), (mb, mo_b)) = (maker(old)?, maker(new)?);
+    // The channels' labels, which are the app's own (a device rename
+    // keeps them; another instance of the app may not).
+    let labels = |d: &api::Device| {
+        d.channels.as_ref().map(|c| {
+            let low = |l: &str| l.to_ascii_lowercase();
+            (
+                c.tx.iter().map(|t| low(&t.label)).collect::<Vec<_>>(),
+                c.rx.iter().map(|r| low(&r.label)).collect::<Vec<_>>(),
+            )
+        })
+    };
+    // Maker and model with where they came from: product info, else the
+    // mDNS record. Two sources say different things of one device.
+    let maker = |d: &api::Device| match &d.info {
+        Some(i) => Some((true, i.manufacturer.clone()?, i.model.clone()?)),
+        None => Some((false, d.manufacturer.clone()?, d.model.clone()?)),
+    };
+    let (a, b) = (labels(old)?, labels(new)?);
+    let ((from_a, ma, mo_a), (from_b, mb, mo_b)) = (maker(old)?, maker(new)?);
+    if from_a != from_b {
+        return None;
+    }
     Some(a == b && ma.eq_ignore_ascii_case(&mb) && mo_a.eq_ignore_ascii_case(&mo_b))
 }
 
@@ -121,7 +146,9 @@ const UNREAD_PASSES: u32 = 20;
 pub struct Followed(Vec<(String, String)>);
 
 impl Followed {
-    /// The renames of this pass (`now`, from [`follows`]) not followed yet.
+    /// The renames that hold this pass (`now`: those [`follows`] found,
+    /// those waiting and those followed) not followed yet; a followed one
+    /// that no longer holds is forgotten.
     pub fn due(&mut self, now: Vec<(String, String)>) -> Vec<(String, String)> {
         // A rename no longer seen (renamed back, forgotten) is due again
         // when it comes again.
@@ -147,6 +174,9 @@ pub struct Follower {
     followed: Followed,
     pending: Vec<((String, String), u32)>,
     others: Vec<(String, String)>,
+    /// Every rename this run followed and when (unix seconds), for an
+    /// hour: only the reverse of one is "a rename back".
+    done: Vec<((String, String), i64)>,
 }
 
 impl Follower {
@@ -185,6 +215,27 @@ impl Follower {
                     .and_then(|r| renamed_to(r, listed.iter()))
                     .is_some_and(|l| l.name.eq_ignore_ascii_case(new))
         };
+        self.done.retain(|(_, at)| now - *at < 3600);
+        let done = &self.done;
+        // The new name's own records: a place, or a last record that is not
+        // the reverse of a rename this run followed (another device that
+        // ran on the slot, perhaps another instance of the same app).
+        // A record of the new name written since it came up is this run's
+        // own write, not one of its own.
+        let seen = &self.seen;
+        let earlier = |name: &str| {
+            let since = seen.of(name).map_or(i64::MAX, |(since, _)| since);
+            known
+                .iter()
+                .any(|(k, at)| k.name.eq_ignore_ascii_case(name) && *at < since)
+        };
+        let own = |(old, new): &(String, String)| {
+            placed.iter().any(|p| p.eq_ignore_ascii_case(new))
+                || (earlier(new)
+                    && !done.iter().any(|((a, b), _)| {
+                        a.eq_ignore_ascii_case(new) && b.eq_ignore_ascii_case(old)
+                    }))
+        };
         let mut holding: Vec<(String, String)> = follows(&known, listed, &self.seen, &placed, now)
             .into_iter()
             .chain(self.pending.iter().map(|(p, _)| p.clone()))
@@ -195,6 +246,16 @@ impl Follower {
         holding.dedup();
         self.others.retain(|p| holds(p));
         let waited: HashMap<(String, String), u32> = self.pending.drain(..).collect();
+        // A rename waiting, whose new name got records of its own meanwhile
+        // (a place the operator gave it): its own device, never moved over.
+        let mut owned = Vec::new();
+        for p in holding.iter().filter(|p| own(p)) {
+            if waited.contains_key(p) {
+                info!(old = %p.0, new = %p.1, "known devices: the new name has records of its own now, its place and history are kept");
+            }
+            owned.push(p.clone());
+        }
+        holding.retain(|p| !owned.contains(p) || self.followed.0.contains(p));
         // Not followed yet (the followed ones that no longer hold are
         // forgotten: a rename back and forth follows again).
         self.pending = self
@@ -232,6 +293,7 @@ impl Follower {
                 Some(true) => match store.follow_name(&old, &new) {
                     Ok(m) => {
                         self.followed.done(&old, &new);
+                        self.done.push(((old.clone(), new.clone()), now));
                         if m != Moved::default() {
                             info!(%old, %new, moved = %m.text(), "known devices: a rename seen, the place and the history follow the new name");
                             log(changes, &old, &new, now, &m);
@@ -663,6 +725,21 @@ mod tests {
             T + 107,
             false,
         );
+        assert_eq!(place_of(&st), "nb-studio");
+    }
+
+    #[test]
+    fn a_waiting_rename_follows_though_the_new_names_record_was_written_meanwhile() {
+        // As the thread runs: each pass, then the listing written down.
+        let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        let mut unread = app("nb-studio", "192.0.2.13:4442", "dstack-far");
+        unread.channels = None;
+        f.pass(&st, &changes, std::slice::from_ref(&unread), T, false);
+        st.remember(T, std::slice::from_ref(&unread)).unwrap();
+        let read = app("nb-studio", "192.0.2.13:4442", "dstack-far");
+        f.pass(&st, &changes, std::slice::from_ref(&read), T + 31, false);
+        st.remember(T + 31, &[read]).unwrap();
         assert_eq!(place_of(&st), "nb-studio");
     }
 }
