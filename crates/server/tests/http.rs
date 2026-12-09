@@ -615,3 +615,56 @@ async fn a_resend_switch_of_a_device_not_listed_is_refused_in_words_and_logged()
     assert_eq!(status, StatusCode::OK);
     assert!(text.contains(r#""resend":[]"#), "{text}");
 }
+
+#[tokio::test]
+async fn an_automated_browsers_uses_are_not_recorded() {
+    // #223: a page in a browser with `navigator.webdriver` marks what it
+    // sends; the server keeps none of it, and answers as for any use.
+    let shared = off();
+    let dir = web();
+    let send = |uri: &str, body: String| {
+        let req = Request::post(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let svc = app(dir.path(), shared.clone());
+        async move { svc.oneshot(req).await.unwrap().status() }
+    };
+    let ev = r#"{"view":"map","control":"map-range","value":"1 h","kind":"click"}"#;
+    let used = |s: &dcontroller::Shared| {
+        s.history
+            .usage(dcontroller::history::unix_now(), None)
+            .unwrap()
+    };
+    assert_eq!(
+        send(
+            "/api/usage/controls",
+            format!(r#"{{"events":[{ev}],"automated":true}}"#)
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(
+            "/api/usage",
+            r#"{"view":"devices","automated":true}"#.into()
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let u = used(&shared);
+    assert!(u.controls.is_empty() && u.per_control.is_empty() && u.rows.is_empty());
+    // The same use from a person's browser is kept.
+    assert_eq!(
+        send("/api/usage/controls", format!(r#"{{"events":[{ev}]}}"#)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send("/api/usage", r#"{"view":"devices"}"#.into()).await,
+        StatusCode::NO_CONTENT
+    );
+    let u = used(&shared);
+    assert_eq!(u.per_control.len(), 1);
+    assert_eq!(u.per_control[0].control, "map-range");
+    assert_eq!(u.rows.len(), 1);
+}

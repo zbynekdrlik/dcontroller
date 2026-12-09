@@ -680,6 +680,11 @@ async fn record_use(
     axum::Json(e): axum::Json<dcontroller_api::UseEvent>,
 ) -> StatusCode {
     let who = user(&headers);
+    if e.automated {
+        // #223: a Playwright run or a post-deploy check is no use.
+        tracing::debug!(user = %who, view = %e.view, "usage: an automated browser's open not recorded");
+        return StatusCode::NO_CONTENT;
+    }
     let now = history::unix_now();
     tracing::info!(user = %who, view = %e.view, target = %e.target, "opened");
     match tokio::task::spawn_blocking(move || s.history.record_use(now, &who, &e)).await {
@@ -703,8 +708,13 @@ async fn record_controls(
     axum::Json(b): axum::Json<dcontroller_api::ControlEvents>,
 ) -> StatusCode {
     let who = user(&headers);
-    let now = history::unix_now();
     let sent = b.events.len();
+    if b.automated {
+        // #223: a Playwright run or a post-deploy check is no use.
+        tracing::debug!(user = %who, sent, "usage: an automated browser's controls not recorded");
+        return StatusCode::NO_CONTENT;
+    }
+    let now = history::unix_now();
     match tokio::task::spawn_blocking(move || s.history.record_controls(now, &who, &b.events)).await
     {
         Ok(Ok(n)) => {

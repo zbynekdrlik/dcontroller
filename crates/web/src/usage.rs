@@ -7,6 +7,9 @@
 //! with no `data-testid`). The uses are queued and sent together every
 //! [`FLUSH`] to `POST /api/usage/controls`, so typing or dragging never
 //! floods the server; a field's text is never sent, only that it changed.
+//! An automated browser (`navigator.webdriver`, set by every Playwright run,
+//! the post-deploy checks on the boxes among them: songplayer's rule, #223)
+//! marks what it sends `automated`, and the server keeps none of it.
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -107,6 +110,22 @@ pub fn push(queue: &mut Vec<ControlEvent>, e: ControlEvent) {
 
 thread_local! {
     static QUEUE: RefCell<Vec<ControlEvent>> = const { RefCell::new(Vec::new()) };
+    /// `navigator.webdriver`, read once.
+    static AUTOMATED: bool = webdriver();
+}
+
+/// `navigator.webdriver === true`: an automated browser (#223).
+fn webdriver() -> bool {
+    let get = |o: &wasm_bindgen::JsValue, k: &str| js_sys::Reflect::get(o, &k.into()).ok();
+    get(&js_sys::global(), "navigator")
+        .and_then(|n| get(&n, "webdriver"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// This page runs in an automated browser: what it sends is marked so.
+pub fn automated() -> bool {
+    AUTOMATED.with(|a| *a)
 }
 
 fn read(el: &Element) -> Used {
@@ -215,7 +234,10 @@ fn flush() {
         return;
     }
     let n = events.len();
-    let body = match serde_json::to_string(&dcontroller_api::ControlEvents { events }) {
+    let body = match serde_json::to_string(&dcontroller_api::ControlEvents {
+        events,
+        automated: automated(),
+    }) {
         Ok(b) => b,
         Err(e) => {
             leptos::logging::log!("usage: {n} controls not encoded: {e}");

@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
-import { SERVICE, nav } from "../env";
+import { SERVICE, asPerson, nav } from "../env";
 
 // The lean UI (#221, mockup v2 approved 9.12.2026): the every-day pages on
 // top of the menu, the rest under a closed "Advanced"; the Map's strip shows
@@ -28,6 +28,8 @@ const uses = async (page: Page, control: string) =>
 test("the menu: every-day pages on top, the rest under a closed Advanced, each page where it was and counted", async ({ page }) => {
   test.setTimeout(90_000);
   const msgs = watchConsole(page);
+  // Its uses are counted: a person's browser (#223).
+  await asPerson(page);
   const moved = ["tab-switches", "tab-map-tables", "tab-clock", "tab-network", "tab-changes", "tab-map", "menu-advanced-open"];
   const before = new Map<string, number>();
   for (const c of moved) before.set(c, await uses(page, c));
@@ -222,6 +224,8 @@ test("the strip: Connections and Clock always, any other tile only while it is i
 test("the panel: a chosen line's and a chosen box's live channel meters under the chart, the tables under a closed Details", async ({ page }) => {
   test.setTimeout(120_000);
   const msgs = watchConsole(page);
+  // Its uses are counted: a person's browser (#223).
+  await asPerson(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   let levels = 0;
   page.on("request", (r) => {

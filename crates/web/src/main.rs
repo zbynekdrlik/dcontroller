@@ -1642,7 +1642,11 @@ fn use_of(hash: &str) -> dcontroller_api::UseEvent {
         .ok()
         .map(String::from)
         .unwrap_or(target);
-    dcontroller_api::UseEvent { view, target }
+    dcontroller_api::UseEvent {
+        view,
+        target,
+        automated: usage::automated(),
+    }
 }
 
 /// Tells the server what was just opened; a failure costs nothing but

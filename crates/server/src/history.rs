@@ -496,7 +496,7 @@ impl Store {
         let db = self.conn();
         let mut q = db
             .prepare(
-                "SELECT control, value, COUNT(*), COUNT(DISTINCT t / 86400), MAX(t)
+                "SELECT control, value, COUNT(*), COUNT(DISTINCT t / 86400), MIN(t), MAX(t)
                  FROM control_use WHERE t >= ?1 GROUP BY control, value
                  ORDER BY COUNT(*) DESC, MAX(t) DESC, control, value LIMIT 500",
             )
@@ -508,6 +508,34 @@ impl Store {
                     value: r.get(1)?,
                     count: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
                     days: u32::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                    first: r.get(4)?,
+                    last: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    /// Each control used in the last `days`, all its values together: its
+    /// uses, distinct days, first and last use, the most used first (#223).
+    fn control_totals(&self, now: i64, days: u32) -> Result<Vec<api::ControlTotal>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare(
+                "SELECT control, COUNT(*), COUNT(DISTINCT t / 86400), MIN(t), MAX(t)
+                 FROM control_use WHERE t >= ?1 GROUP BY control
+                 ORDER BY COUNT(*) DESC, MAX(t) DESC, control LIMIT 500",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![now - i64::from(days) * 86_400], |r| {
+                Ok(api::ControlTotal {
+                    control: r.get(0)?,
+                    count: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                    days: u32::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                    first: r.get(3)?,
                     last: r.get(4)?,
                 })
             })
@@ -774,6 +802,7 @@ impl Store {
             days,
             rows,
             controls: self.controls(now, days)?,
+            per_control: self.control_totals(now, days)?,
         })
     }
 
@@ -2165,6 +2194,67 @@ mod tests {
     }
 
     #[test]
+    fn each_control_is_counted_with_all_its_values_its_days_and_its_first_and_last_use() {
+        let st = Store::memory().unwrap();
+        let now = 40_000_000;
+        let ev = |control: &str, value: &str| api::ControlEvent {
+            view: "map".into(),
+            control: control.into(),
+            value: value.into(),
+            kind: "click".into(),
+        };
+        st.record_controls(now - 3 * 86_400, "owner", &[ev("map-range", "6 h")])
+            .unwrap();
+        st.record_controls(
+            now - 86_400,
+            "owner",
+            &[ev("map-range", "1 h"), ev("map-range", "6 h")],
+        )
+        .unwrap();
+        st.record_controls(
+            now - 10,
+            "owner",
+            &[ev("map-range", "1 h"), ev("map-find", "")],
+        )
+        .unwrap();
+        let u = st.usage(now, None).unwrap();
+        // One row per control: every value's uses, the days (a day with
+        // two values counts once), the first and the last use.
+        assert_eq!(
+            u.per_control,
+            [
+                api::ControlTotal {
+                    control: "map-range".into(),
+                    count: 4,
+                    days: 3,
+                    first: now - 3 * 86_400,
+                    last: now - 10,
+                },
+                api::ControlTotal {
+                    control: "map-find".into(),
+                    count: 1,
+                    days: 1,
+                    first: now - 10,
+                    last: now - 10,
+                },
+            ]
+        );
+        // Per value, its own first use.
+        let six = u
+            .controls
+            .iter()
+            .find(|c| c.control == "map-range" && c.value == "6 h")
+            .unwrap();
+        assert_eq!(
+            (six.count, six.days, six.first, six.last),
+            (2, 2, now - 3 * 86_400, now - 86_400)
+        );
+        // Only the days asked for: a use before them is not the first.
+        let one = st.usage(now, Some(2)).unwrap();
+        assert_eq!(one.per_control[0].first, now - 86_400);
+    }
+
+    #[test]
     fn each_control_and_value_is_counted_with_its_days_and_last_use() {
         let st = Store::memory().unwrap();
         let now = 40_000_000;
@@ -2247,6 +2337,7 @@ mod tests {
         let ev = |view: &str, target: &str| api::UseEvent {
             view: view.into(),
             target: target.into(),
+            ..api::UseEvent::default()
         };
         st.record_use(now - 400 * 86_400, "owner", &ev("old", ""))
             .unwrap();
