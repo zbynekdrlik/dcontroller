@@ -62,9 +62,10 @@ impl Plugs {
 
     /// A switch renamed from `old` to `new`: its devices' stretches and
     /// waiting moves follow it, so the rename is no move. With `restart`
-    /// (the new name had ports, `Store::rename_switch`), a device on it now
-    /// (seen within [`GAP_S`]) starts a stretch at that time, as the store
-    /// does.
+    /// (the new name had ports, `Store::rename_switch`), only a device on
+    /// it now (seen within [`GAP_S`]) follows, starting a stretch at that
+    /// time; one gone longer keeps its last stretch under the old name, as
+    /// the store does.
     pub fn rename_switch(&mut self, old: &str, new: &str, restart: Option<i64>) {
         let swap = |k: &mut PortKey| {
             if k.0.eq_ignore_ascii_case(old) {
@@ -75,12 +76,14 @@ impl Plugs {
             if !o.at.0.eq_ignore_ascii_case(old) {
                 continue;
             }
-            swap(&mut o.at);
-            if let Some(now) = restart
-                && now - o.last <= GAP_S
-            {
-                o.first = now;
-                o.last = now;
+            match restart {
+                None => swap(&mut o.at),
+                Some(now) if now - o.last <= GAP_S => {
+                    swap(&mut o.at);
+                    o.first = now;
+                    o.last = now;
+                }
+                Some(_) => {}
             }
         }
         for (k, _) in self.pending.values_mut() {
@@ -277,24 +280,16 @@ mod tests {
 
     #[test]
     fn a_rename_onto_a_used_name_starts_its_devices_anew_there() {
+        let open = |sw: &str, last: i64| Open {
+            at: at(sw, "ether1"),
+            first: 0,
+            last,
+        };
         let mut p = Plugs::with(
             [
-                (
-                    "now".to_owned(),
-                    Open {
-                        at: at("spare", "ether1"),
-                        first: 0,
-                        last: 1000,
-                    },
-                ),
-                (
-                    "gone".to_owned(),
-                    Open {
-                        at: at("spare", "ether2"),
-                        first: 0,
-                        last: 10,
-                    },
-                ),
+                ("now".to_owned(), open("spare", 1000)),
+                ("gone".to_owned(), open("spare", 10)),
+                ("elsewhere".to_owned(), open("foh1", 1000)),
             ]
             .into(),
         );
@@ -307,15 +302,11 @@ mod tests {
                 last: 1030
             }
         );
-        // Long gone: its last stretch keeps its time.
-        assert_eq!(
-            p.open["gone"],
-            Open {
-                at: at("stage", "ether2"),
-                first: 0,
-                last: 10
-            }
-        );
+        // Gone longer than the gap: its last stretch stays under the old
+        // name, as the store keeps it.
+        assert_eq!(p.open["gone"], open("spare", 10));
+        // On another switch: untouched.
+        assert_eq!(p.open["elsewhere"], open("foh1", 1000));
     }
 
     #[test]

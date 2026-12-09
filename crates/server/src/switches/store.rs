@@ -473,7 +473,9 @@ impl Store {
                     let to = port_id(&tx, new, &name).map_err(|e| format!("port id: {e}"))?;
                     started += tx
                         .execute(
-                            "INSERT OR IGNORE INTO net_plug (mac, port, first, last)
+                            // REPLACE: a row of this very second (a round's
+                            // Start) has no reads of its own yet.
+                            "INSERT OR REPLACE INTO net_plug (mac, port, first, last)
                              SELECT p.mac, ?2, ?3, ?3 FROM net_plug p WHERE p.port = ?1
                                  AND p.last >= ?3 - ?4
                                  AND p.first = (SELECT MAX(first) FROM net_plug WHERE mac = p.mac)",

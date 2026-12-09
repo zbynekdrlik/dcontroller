@@ -1,4 +1,5 @@
 use super::*;
+use crate::switches::plugs;
 
 const T0: i64 = 1_800_000_000;
 
@@ -402,11 +403,43 @@ fn a_renamed_switchs_ports_keep_their_history() {
         &[],
     )
     .unwrap();
+    // Gone longer than a stretch's gap: stays. Its latest stretch on
+    // another switch (an older one on the old port): stays.
+    s.take_plugs(
+        T0 - 3 * plugs::GAP_S,
+        &[Act::Start {
+            mac: "gone".into(),
+            at: key("other", "ether1"),
+        }],
+        &[],
+    )
+    .unwrap();
+    s.take_plugs(
+        T0 - 3 * plugs::GAP_S,
+        &[Act::Start {
+            mac: "moved".into(),
+            at: key("other", "ether1"),
+        }],
+        &[],
+    )
+    .unwrap();
+    s.take_plugs(
+        T0,
+        &[Act::Start {
+            mac: "moved".into(),
+            at: key("foh1", "ether3"),
+        }],
+        &[],
+    )
+    .unwrap();
     assert_eq!(
         s.rename_switch("other", "stage_av_switch", T0 + 30)
             .unwrap(),
         Renamed::Stretches(1)
     );
+    let open = s.open_plugs().unwrap();
+    assert_eq!(open["gone"].at, key("other", "ether1"));
+    assert_eq!(open["moved"].at, key("foh1", "ether3"));
     assert_eq!(
         s.open_plugs().unwrap()["m"],
         Open {
