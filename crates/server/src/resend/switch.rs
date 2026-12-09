@@ -175,9 +175,23 @@ impl Switcher {
         user: &str,
         req: &api::ResendSwitch,
     ) -> api::ResendReply {
+        self.switch_for(dante, latest, changes, user, req, "")
+    }
+
+    /// [`Switcher::switch`] as part of another confirmed change (a
+    /// re-route, #217): its log line says `because` after its words.
+    pub fn switch_for(
+        &self,
+        dante: &dante::Shared,
+        latest: &Latest,
+        changes: &Changes,
+        user: &str,
+        req: &api::ResendSwitch,
+        because: &str,
+    ) -> api::ResendReply {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let (receiver, source) = (req.receiver.trim(), req.source.trim());
-        info!(%user, %receiver, %source, on = req.on, "resend: switch asked");
+        info!(%user, %receiver, %source, on = req.on, %because, "resend: switch asked");
         // The receiver as discovery names it (the log, the kept read).
         let (done, receiver) = self.run(dante, receiver, source, req.on);
         let receiver = receiver.as_str();
@@ -198,7 +212,11 @@ impl Switcher {
             name_asked: named(Some(req.on)),
             name_after: named(done.after),
             ok: done.ok,
-            message: done.message.clone(),
+            message: if because.is_empty() {
+                done.message.clone()
+            } else {
+                format!("{} ({because})", done.message)
+            },
             ..dapi::ChangeEntry::default()
         });
         if let Some(s) = done.read {

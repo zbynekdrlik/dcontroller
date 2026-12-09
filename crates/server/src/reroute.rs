@@ -39,6 +39,7 @@ use crate::change::Changes;
 use crate::dante;
 use crate::history::unix_now;
 
+pub mod links;
 #[cfg(test)]
 mod tests;
 
@@ -115,6 +116,9 @@ pub struct Outcome {
     /// The receiving devices a subscription was asked of, sent or refused
     /// before sending (read again).
     pub touched: Vec<String>,
+    /// The receiving devices with a channel re-routed (their resend links
+    /// follow, [`links`]).
+    pub moved: Vec<String>,
 }
 
 /// What `old` to `new` is: no rename to re-route (`Err`), one in letter
@@ -191,6 +195,9 @@ pub fn run_with(
         }
         if r.ok {
             out.rerouted.push(receiver(c));
+            if !out.moved.contains(&c.rx_device) {
+                out.moved.push(c.rx_device.clone());
+            }
         } else {
             out.failed.push((receiver(c), r.message));
         }
@@ -450,6 +457,13 @@ pub async fn far_reroute_route(
             &ask,
             Some(deadline),
         );
+        // The receivers' resend links follow (#217), after the answer: the
+        // bridge waits only for the re-route.
+        if let Some(o) = r.as_ref().ok().filter(|o| !o.moved.is_empty()) {
+            let (s, moved) = (s.clone(), o.moved.clone());
+            let (old, new) = (ask.old.trim().to_owned(), ask.new.trim().to_owned());
+            std::thread::spawn(move || links::after(&s, &user, &old, &new, &moved));
+        }
         far_reply(&ask.old, &ask.new, r)
     })
     .await
@@ -518,10 +532,15 @@ pub async fn reroute_route(
             log(&s.changes, &who, old, new, false, format!("refused: {why}"));
             return Err(why).into();
         }
-        s.reroute
-            .run(&s.dante, &s.history, &s.changes, &who, &req, None)
-            .map(|o| o.rerouted)
-            .into()
+        let r = s
+            .reroute
+            .run(&s.dante, &s.history, &s.changes, &who, &req, None);
+        // The receivers' resend links follow (#217) before the answer, so
+        // the page's next read shows them on the new name.
+        if let Ok(o) = &r {
+            links::after(&s, &who, old, new, &o.moved);
+        }
+        r.map(|o| o.rerouted).into()
     })
     .await
     .map(axum::Json)

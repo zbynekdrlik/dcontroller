@@ -420,3 +420,33 @@ fn a_far_re_route_answers_a_refusal_or_the_receivers_with_why_not_all() {
         (true, "", Some(Vec::new()))
     );
 }
+
+#[test]
+fn a_run_names_each_receiving_device_it_re_routed_a_channel_of_once() {
+    // Two channels of stage-rx and one of mixer on the old name; mixer
+    // refuses: only stage-rx's links follow (#217).
+    let listed = vec![
+        dev(
+            "stage-rx",
+            &[
+                ("In 1", Some(("nb-bridge", "L"))),
+                ("In 2", Some(("nb-bridge", "R"))),
+            ],
+        ),
+        dev("mixer", &[("Ch 1", Some(("nb-bridge", "L")))]),
+    ];
+    let mut net = Fake::new(listed);
+    net.refuse.push(("mixer".into(), 1));
+    let planned = [
+        "stage-rx 1 · In 1".to_owned(),
+        "stage-rx 2 · In 2".to_owned(),
+        "mixer 1 · Ch 1".to_owned(),
+    ];
+    let o = run_with(&mut net, "nb-bridge", "nb-studio", &planned, NEVER).unwrap();
+    assert_eq!(o.moved, ["stage-rx"]);
+    assert_eq!(o.touched, ["stage-rx", "mixer"]);
+    // A refused run moves no device.
+    let mut net = Fake::new(rig());
+    let o = run_with(&mut net, "nb-bridge", "nb-studio", &planned[..1], NEVER);
+    assert!(o.is_err());
+}
