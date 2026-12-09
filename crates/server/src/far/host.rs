@@ -62,8 +62,9 @@ fn transport(t: &ureq::Transport) -> String {
 }
 
 /// Whether a transport error came after the connection was made: a read
-/// that timed out or broke (a refused or failed connect is
-/// `ConnectionFailed`, a name not found `Dns`).
+/// that timed out, or a connection the server closed or reset with no
+/// answer (ureq 2 reads that as `ConnectionAborted` "Unexpected EOF"); a
+/// refused or failed connect is `ConnectionFailed`, a name not found `Dns`.
 fn connected(t: &ureq::Transport) -> bool {
     std::error::Error::source(t)
         .and_then(|s| s.downcast_ref::<std::io::Error>())
@@ -72,7 +73,7 @@ fn connected(t: &ureq::Transport) -> bool {
                 e.kind(),
                 std::io::ErrorKind::TimedOut
                     | std::io::ErrorKind::WouldBlock
-                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionAborted
                     | std::io::ErrorKind::ConnectionReset
             )
         })
@@ -108,8 +109,10 @@ impl ServerHost {
 
     /// Posts `body` to `/api/far/<what>`: the server's answer, or why
     /// there is none (dstack issue 577): `Down` only when the server was
-    /// not reached (no connection, no answer in time); an answer that
-    /// refuses, an HTTP error or one that does not read is `Refused`.
+    /// not reached (no connection made, no name, nothing sent); one that
+    /// took the request and then gave no answer in time or closed, an
+    /// answer that refuses, an HTTP error or one that does not read is
+    /// `Refused`.
     fn ask(
         &self,
         what: &str,
@@ -147,8 +150,14 @@ impl ServerHost {
             // Reached, but no answer in time: the re-route may have run
             // in part; never "unreachable".
             Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::Io && connected(&t) => {
+                // A re-route may have run in part: Changes says.
+                let see = if what == "reroute" {
+                    ": see its Changes"
+                } else {
+                    ""
+                };
                 return Err(HostError::Refused(format!(
-                    "the dcontroller server at {at} gave no answer in time ({}): see its Changes",
+                    "the dcontroller server at {at} gave no answer ({}){see}",
                     transport(&t)
                 )));
             }
@@ -357,7 +366,7 @@ mod tests {
             .reroute("nb-bridge", "nb-studio", &["mixer 1 · In 1".to_owned()])
             .unwrap_err();
         assert!(
-            matches!(&e, HostError::Refused(why) if why.contains("gave no answer in time")),
+            matches!(&e, HostError::Refused(why) if why.contains("gave no answer") && why.ends_with("see its Changes")),
             "{e:?}"
         );
         held.join().unwrap();

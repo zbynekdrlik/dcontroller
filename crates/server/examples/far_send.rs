@@ -102,7 +102,7 @@ fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 3 {
         return Err(
-            "usage: far_send <bind ip:port> <bridge ip:port> <seconds> [drop every n]".into(),
+            "usage: far_send <bind ip:port> <bridge ip:port> <seconds> [drop every n | rename <name> [reroute [after <s>]]]".into(),
         );
     }
     let bind: SocketAddr = args[0].parse().map_err(|e| format!("bind: {e}"))?;
@@ -129,8 +129,10 @@ fn main() -> Result<(), String> {
             after_ns: match (args.get(6).map(String::as_str), args.get(7), args.get(8)) {
                 (None, _, _) => 0,
                 (Some("after"), Some(s), None) => {
-                    let s: i64 = s.parse().map_err(|e| format!("after: {e}"))?;
-                    s * 1_000_000_000
+                    let s: u32 = s.parse().map_err(|e| format!("after: {e}"))?;
+                    i64::from(s)
+                        .checked_mul(1_000_000_000)
+                        .ok_or("after: too long")?
                 }
                 (Some("after"), None, _) => return Err("after needs its seconds".into()),
                 _ => return Err(format!("unknown arguments: {:?}", &args[6..])),
