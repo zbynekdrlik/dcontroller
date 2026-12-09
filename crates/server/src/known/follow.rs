@@ -546,4 +546,50 @@ mod tests {
         f.pass(&st, &changes, &new, T + 62, false);
         assert_eq!(place_of(&st), "nb-studio");
     }
+
+    #[test]
+    fn a_new_name_never_read_is_left_to_the_alarm_once() {
+        let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        let mut unread = app("nb-studio", "192.0.2.13:4442", "dstack-far");
+        unread.channels = None;
+        for k in 0..25 {
+            f.pass(
+                &st,
+                &changes,
+                std::slice::from_ref(&unread),
+                T + 31 * k,
+                false,
+            );
+        }
+        // Read only after the last wait: no longer followed.
+        f.pass(
+            &st,
+            &changes,
+            &[app("nb-studio", "192.0.2.13:4442", "dstack-far")],
+            T + 31 * 25,
+            false,
+        );
+        assert_eq!(place_of(&st), "nb-bridge");
+    }
+
+    #[test]
+    fn a_rename_read_late_is_still_followed_and_the_window_has_its_slack() {
+        let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        let mut unread = app("nb-studio", "192.0.2.13:4442", "dstack-far");
+        unread.channels = None;
+        // Seen at the window's edge (gone 75 s ago), read 2 passes later.
+        f.pass(&st, &changes, std::slice::from_ref(&unread), T + 45, false);
+        f.pass(&st, &changes, std::slice::from_ref(&unread), T + 76, false);
+        assert_eq!(place_of(&st), "nb-bridge");
+        f.pass(
+            &st,
+            &changes,
+            &[app("nb-studio", "192.0.2.13:4442", "dstack-far")],
+            T + 107,
+            false,
+        );
+        assert_eq!(place_of(&st), "nb-studio");
+    }
 }
