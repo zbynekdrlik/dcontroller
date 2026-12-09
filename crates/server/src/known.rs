@@ -117,6 +117,34 @@ pub fn renames(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<api:
     out
 }
 
+/// Every remembered device that `listed` holds under a new name (#217:
+/// [`renamed_to`], the identity the absent list and [`renames`] key on),
+/// with receivers left on the old name or none, as `(old, new)`: its Map
+/// place and its history follow the new name at once
+/// (`Store::follow_name`); its routing never does by itself.
+pub fn follows(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<(String, String)> {
+    let _ = (known, listed);
+    Vec::new()
+}
+
+/// The renames already followed while they hold (#217): each is followed
+/// once, again only after it stopped (renamed back) and came again.
+#[derive(Debug, Default)]
+pub struct Followed(Vec<(String, String)>);
+
+impl Followed {
+    /// The renames of this pass (`now`, from [`follows`]) not followed yet.
+    pub fn due(&mut self, now: Vec<(String, String)>) -> Vec<(String, String)> {
+        let _ = now;
+        Vec::new()
+    }
+
+    /// `old` to `new` is followed: not due again while it holds.
+    pub fn done(&mut self, old: &str, new: &str) {
+        let _ = (old, new);
+    }
+}
+
 /// [`renames`] of the remembered devices in `store`.
 pub fn renamed(store: &Store, listed: &[api::Device]) -> Vec<api::Renamed> {
     match store.known() {
@@ -326,6 +354,55 @@ mod tests {
             )),
         ];
         assert!(renames(&known, &listed).is_empty());
+    }
+
+    #[test]
+    fn a_device_seen_under_a_new_name_is_followed_with_or_without_receivers() {
+        let known = vec![
+            (dev("nb-bridge", "192.0.2.13:4442", MAC, &[]), 100),
+            (dev("pc-bridge", "192.0.2.13:4441", MAC, &[]), 100),
+        ];
+        // Renamed, and nobody subscribes to either name (no alarm, still
+        // followed: the place and the history are dcontroller's own).
+        let listed = [
+            dev("nb-studio", "192.0.2.13:4442", MAC, &[]),
+            dev("pc-bridge", "192.0.2.13:4441", MAC, &[]),
+        ];
+        assert!(renames(&known, &listed).is_empty());
+        assert_eq!(
+            follows(&known, &listed),
+            [("nb-bridge".to_owned(), "nb-studio".to_owned())]
+        );
+        // Still listed under its name, or another box on its port: none.
+        let same = [dev("nb-bridge", "192.0.2.13:4442", MAC, &[])];
+        assert!(follows(&known, &same).is_empty());
+        let other = [dev(
+            "nb-studio",
+            "192.0.2.13:4442",
+            "aa:bb:cc:dd:ee:ff",
+            &[],
+        )];
+        assert!(follows(&known, &other).is_empty());
+        // A case-only rename is the same name.
+        let case = [dev("NB-Bridge", "192.0.2.13:4442", MAC, &[])];
+        assert!(follows(&known, &case).is_empty());
+    }
+
+    #[test]
+    fn a_rename_is_followed_once_while_it_holds_and_again_after_a_rename_back() {
+        let pair = |a: &str, b: &str| vec![(a.to_owned(), b.to_owned())];
+        let mut f = Followed::default();
+        assert_eq!(f.due(pair("a", "b")), pair("a", "b"));
+        // Not done (the store failed): due again on the next pass.
+        assert_eq!(f.due(pair("a", "b")), pair("a", "b"));
+        f.done("a", "b");
+        assert!(f.due(pair("a", "b")).is_empty());
+        // Renamed back: b to a is due, and a to b again once it comes again.
+        assert_eq!(f.due(pair("b", "a")), pair("b", "a"));
+        f.done("b", "a");
+        assert_eq!(f.due(pair("a", "b")), pair("a", "b"));
+        // Nothing renamed on a pass: nothing due.
+        assert!(f.due(Vec::new()).is_empty());
     }
 
     #[test]

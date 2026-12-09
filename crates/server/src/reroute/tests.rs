@@ -342,3 +342,50 @@ fn the_bridge_hears_why_when_none_was_re_routed() {
     );
     assert_eq!(far_answer("a", "b", Err("no".into())).unwrap_err(), "no");
 }
+
+#[test]
+fn the_scenes_move_only_after_a_re_route_that_ran() {
+    let st = crate::history::Store::memory().unwrap();
+    st.add_scene(&api::Scene {
+        name: "show".into(),
+        devices: vec!["stage-rx".into()],
+        rows: vec![api::SceneRow {
+            rx_device: "stage-rx".into(),
+            rx_channel: 1,
+            rx_label: "In 1".into(),
+            source: Some(api::Source {
+                channel: "L".into(),
+                device: "nb-bridge".into(),
+            }),
+        }],
+        ..api::Scene::default()
+    })
+    .unwrap();
+    let source = |st: &crate::history::Store| {
+        st.scene("show").unwrap().unwrap().rows[0]
+            .source
+            .clone()
+            .unwrap()
+            .device
+    };
+    // Refused (the receivers changed since the plan): nothing moves.
+    let refused: Result<Outcome, String> = Err("the receivers changed".into());
+    assert_eq!(scenes_after(&st, "nb-bridge", "nb-studio", &refused), None);
+    assert_eq!(source(&st), "nb-bridge");
+    // A case-only rename is the same name: nothing to move.
+    assert_eq!(
+        scenes_after(&st, "nb-bridge", "NB-Bridge", &Ok(Outcome::default())),
+        None
+    );
+    assert_eq!(source(&st), "nb-bridge");
+    // The confirmed re-route ran: the scene follows.
+    let ran = Ok(Outcome {
+        rerouted: vec!["stage-rx 1 · In 1".into()],
+        ..Outcome::default()
+    });
+    assert_eq!(
+        scenes_after(&st, "nb-bridge", "nb-studio", &ran),
+        Some(vec!["show".to_owned()])
+    );
+    assert_eq!(source(&st), "nb-studio");
+}

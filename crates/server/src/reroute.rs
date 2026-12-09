@@ -323,6 +323,21 @@ impl Reroute {
     }
 }
 
+/// After a confirmed re-route that ran (#217, decided 9.12.2026: a scene
+/// is routing), the saved scenes' rows naming `old` move to `new`; the
+/// scenes moved, `None` when nothing moves (refused, or a case-only
+/// rename). The place and the history moved already when the rename was
+/// seen (`known::follows`).
+pub fn scenes_after(
+    store: &crate::history::Store,
+    old: &str,
+    new: &str,
+    r: &Result<Outcome, String>,
+) -> Option<Vec<String>> {
+    let _ = (store, old, new, r);
+    None
+}
+
 /// The re-route's entry in the changes log.
 fn log(changes: &Changes, user: &str, old: &str, new: &str, ok: bool, message: String) {
     changes.log_made(&api::ChangeEntry {

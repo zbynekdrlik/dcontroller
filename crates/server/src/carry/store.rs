@@ -194,6 +194,25 @@ impl Store {
         info!(%old, %new, moved = %moved.text(), "carry: the stored names moved");
         Ok(moved)
     }
+
+    /// A device seen under a new name (#217, decided 9.12.2026): what is
+    /// dcontroller's own follows it at once, all or nothing: the Map place,
+    /// the latency history (its `device` row, the receivers' `flow.sources`)
+    /// and the record of use. Never the scenes (a scene is routing: they
+    /// move with the confirmed re-route, [`Store::move_scene_names`]), and
+    /// the old name's last record stays (the rename alarm and the re-route
+    /// know the box by it).
+    pub fn follow_name(&self, old: &str, new: &str) -> Result<Moved, String> {
+        let _ = (old, new);
+        Ok(Moved::default())
+    }
+
+    /// The saved scenes' rows (receivers, sources, addresses) naming `old`
+    /// moved to `new`, after a confirmed re-route (#217); the scenes moved.
+    pub fn move_scene_names(&self, old: &str, new: &str) -> Result<Vec<String>, String> {
+        let _ = (old, new);
+        Ok(Vec::new())
+    }
 }
 
 fn device_id(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<Option<i64>> {
