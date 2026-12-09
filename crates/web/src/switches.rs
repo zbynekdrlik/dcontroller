@@ -24,15 +24,17 @@ pub fn range_word(secs: i64) -> &'static str {
         .map_or("1 h", |(w, _)| w)
 }
 
-/// A bit rate in words: "1.54 Gbit/s", "288 Mbit/s", "1.6 Mbit/s".
+/// A bit rate in words: "1.54 Gbit/s", "288 Mbit/s", "1.6 Mbit/s", by
+/// what it rounds to (9.998 Mbit/s reads "10 Mbit/s", never "10.0").
 pub fn rate(bps: u64) -> String {
     let b = bps as f64;
-    if b >= 1e9 {
+    let mbit = b / 1e6;
+    if b >= 999.5e6 {
         format!("{:.2} Gbit/s", b / 1e9)
-    } else if b >= 1e7 {
-        format!("{:.0} Mbit/s", b / 1e6)
-    } else if b >= 1e5 {
-        format!("{:.1} Mbit/s", b / 1e6)
+    } else if mbit >= 9.95 {
+        format!("{mbit:.0} Mbit/s")
+    } else if mbit >= 0.0995 {
+        format!("{mbit:.1} Mbit/s")
     } else if bps == 0 {
         "0".to_owned()
     } else {
@@ -368,6 +370,11 @@ mod tests {
         assert_eq!(rate(288_000_000), "288 Mbit/s");
         assert_eq!(rate(1_600_000), "1.6 Mbit/s");
         assert_eq!(rate(74_180), "74 kbit/s");
+        // A rate reads as what it rounds to.
+        assert_eq!(rate(9_998_000), "10 Mbit/s");
+        assert_eq!(rate(9_940_000), "9.9 Mbit/s");
+        assert_eq!(rate(999_700_000), "1.00 Gbit/s");
+        assert_eq!(rate(99_960), "0.1 Mbit/s");
         assert_eq!(rate(0), "0");
         assert_eq!(speed(10_000), "10G");
         assert_eq!(speed(2500), "2.5G");
