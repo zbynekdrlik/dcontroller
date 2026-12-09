@@ -21,10 +21,16 @@ const port = 18080;
 const config = resolve(run, "config.toml");
 const changes = resolve(run, "changes.jsonl");
 const history = resolve(run, "history.db");
-rmSync(changes, { force: true });
-// No far bridge status from an earlier run (#190).
-rmSync(resolve(run, "far"), { recursive: true, force: true });
-for (const f of [history, `${history}-wal`, `${history}-shm`]) rmSync(f, { force: true });
+// Only the run's own process starts afresh: each test worker loads this
+// file again while the server runs, and deleting its files then cut the
+// server's history DB from under it (#215: its second, reading connection
+// opened a new WAL index, "disk I/O error") and the changes logged so far.
+if (!process.env.TEST_WORKER_INDEX) {
+  rmSync(changes, { force: true });
+  // No far bridge status from an earlier run (#190).
+  rmSync(resolve(run, "far"), { recursive: true, force: true });
+  for (const f of [history, `${history}-wal`, `${history}-shm`]) rmSync(f, { force: true });
+}
 writeFileSync(
   config,
   `bind = "127.0.0.1:${port}"\nweb_dir = "${resolve(root, "crates/web/dist")}"\ndante_interface = "${routed.iface}"\nchanges_log = "${changes}"\nhistory_db = "${history}"\ndsync_nodes = ["${DSYNC.up}", "${DSYNC.down}", "${DSYNC.old}", "${DSYNC.newer}"]\nvideo_nodes_url = "http://${VIDEO.list}/video-nodes.json"\nother_networks = ["e2e1"]\n` +
