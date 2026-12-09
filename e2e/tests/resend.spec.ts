@@ -142,7 +142,6 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     // a run before this one within 5 min left its counts).
     await expect(label).toContainText(/↻ \d/, { timeout: 15_000 });
     const was = (await line()).recovered[0];
-    const missed = (await line()).missing[0];
 
     // The network loses a tenth of the flow's packets: asked again and
     // recovered, read by the server, on the line, its tiles and its chart.
@@ -156,6 +155,7 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await expect(page.getByTestId("map-chart")).toHaveAttribute("data-resend-marks", /^[1-9]/);
 
     // Its resends lost as well: holes stay open, the line is in trouble.
+    const missed = (await line()).missing[0];
     drop(5, RESEND_PORT, "100%");
     await expect.poll(async () => (await line())?.missing?.[0] ?? 0, { timeout: 90_000, intervals: [2_000] }).toBeGreaterThan(missed);
     // The page reads the links on its own 10 s poll (the chip may be red

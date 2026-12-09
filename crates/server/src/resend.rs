@@ -2,18 +2,19 @@
 //! asks its source device again for the packets the network lost, per
 //! link (receiver ← source device), from dstack v0.6.267.
 //!
-//! The reader asks every listed device for its resend state on the Dante
-//! leg (dstack's `info::client::resend_state`, request `d5 b7`) every
-//! [`CADENCE`]'s 5 s: dstack's own doc says dcontroller polls it every
-//! few seconds and diffs the counts of two reads; 5 s gives the 5-minute
-//! chart 60 points of bars and costs at most 5 pages of 1376 bytes per
-//! answering device, half of a second of its 10-a-second bound. Only a
-//! device whose ARC record names dstack v0.6.267 or newer is asked (an
-//! older one, or Dante hardware, would only time out); each other is said
-//! once in the log, and its lines have no switch. One that does not answer
-//! all the same is asked again only every 5 minutes. What each read added on each line
-//! ([`step`]) goes to the history DB (`store.rs`, schema step 16), the
-//! newest read per device stays in [`Latest`] for `/api/links`.
+//! The reader asks every listed dstack device from v0.6.267 for its
+//! resend state on the Dante leg (dstack's `info::client::resend_state`,
+//! request `d5 b7`) every [`CADENCE`]'s 5 s: dstack's own doc says
+//! dcontroller polls it every few seconds and diffs the counts of two
+//! reads; 5 s gives the 5-minute chart 60 points of bars and costs at most
+//! 5 pages of 1376 bytes per answering device, half of a second of its
+//! 10-a-second bound. A device whose ARC record names no such dstack (an
+//! older one, or Dante hardware, would only time out) is never asked: it
+//! is said once in the log, and its lines have no switch. One that does
+//! not answer all the same is asked again only every 5 minutes. What each
+//! read added on each line ([`step`]) goes to the history DB (`store.rs`,
+//! schema step 16), the newest read per device stays in [`Latest`] for
+//! `/api/links`.
 //! `switch.rs` switches one link (`d5 b9`), confirmed and logged.
 
 use std::collections::{HashMap, HashSet};
@@ -372,6 +373,8 @@ pub const FIRST: Version = Version::new(0, 6, 267);
 /// Whether `d` is a dstack device that answers the resend state: its ARC
 /// record's `dstack_vers` is [`FIRST`] or newer. Anything else (Dante
 /// hardware, an older dstack) is never asked: it would only time out.
+/// (dstack keeps such checks on its `Device`, as `states_flow_slots`: this
+/// one belongs there too, a follow-up for dstack; until then it is here.)
 pub fn answers_resend(d: &Device) -> bool {
     d.txt
         .get(VERSION_KEY)
@@ -469,6 +472,9 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
             },
         );
         base.retain(|k, _| keys.contains(k));
+        // A device that leaves and comes back is said again.
+        told.retain(|k| keys.contains(k));
+        skipped.retain(|k| keys.contains(k));
         latest
             .write()
             .unwrap_or_else(|e| e.into_inner())

@@ -164,48 +164,76 @@ impl Poll {
         let Some((_, sock)) = &self.sock else {
             return keys;
         };
-        let mut turns = Turns::default();
-        for (d, _) in &devices {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            let peer = self.peers.entry(d.name.to_ascii_lowercase()).or_default();
-            if !turns.take(peer, Instant::now()) {
-                continue;
-            }
-            let asked = Instant::now();
-            let Some(r) = ask(sock, d) else {
-                continue;
-            };
-            turns.asked(peer);
-            let heard = match r {
-                Ok(value) => {
-                    let first = !peer.answers;
-                    peer.answered_at(Instant::now(), self.cadence);
-                    Heard::Reply {
-                        value,
-                        first,
-                        asked,
-                    }
-                }
-                Err(InfoError::Timeout { .. }) => {
-                    let was = peer.answers;
-                    peer.quiet_at(Instant::now(), self.cadence);
-                    match (was, peer.answers) {
-                        (true, false) => Heard::Stopped,
-                        (false, _) => Heard::Quiet,
-                        // A miss it is still given time for.
-                        (true, true) => continue,
-                    }
-                }
-                Err(e) => {
-                    peer.quiet_at(Instant::now(), self.cadence);
-                    Heard::Failed(e)
-                }
-            };
-            on(d, heard);
-        }
+        let devices: Vec<&Device> = devices.iter().map(|(d, _)| d).collect();
+        ask_round(
+            sock,
+            &devices,
+            &mut self.peers,
+            self.cadence,
+            stop,
+            &Instant::now,
+            &mut ask,
+            &mut on,
+        );
         keys
+    }
+}
+
+/// The asks of one round (the loop of [`Poll::round`], over any socket):
+/// each of `devices` that [`Turns`] gives a turn at `now()` is asked with
+/// `ask`; a `None` (not reachable now) takes no turn; what a reply or its
+/// absence came to moves its [`Peer`] at `cadence` and goes to `on`.
+#[allow(clippy::too_many_arguments)]
+fn ask_round<S, T>(
+    sock: &S,
+    devices: &[&Device],
+    peers: &mut HashMap<String, Peer>,
+    cadence: Cadence,
+    stop: &AtomicBool,
+    now: &dyn Fn() -> Instant,
+    ask: &mut impl FnMut(&S, &Device) -> Option<Result<T, InfoError>>,
+    on: &mut impl FnMut(&Device, Heard<T>),
+) {
+    let mut turns = Turns::default();
+    for d in devices {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let peer = peers.entry(d.name.to_ascii_lowercase()).or_default();
+        if !turns.take(peer, now()) {
+            continue;
+        }
+        let asked = now();
+        let Some(r) = ask(sock, d) else {
+            continue;
+        };
+        turns.asked(peer);
+        let heard = match r {
+            Ok(value) => {
+                let first = !peer.answers;
+                peer.answered_at(now(), cadence);
+                Heard::Reply {
+                    value,
+                    first,
+                    asked,
+                }
+            }
+            Err(InfoError::Timeout { .. }) => {
+                let was = peer.answers;
+                peer.quiet_at(now(), cadence);
+                match (was, peer.answers) {
+                    (true, false) => Heard::Stopped,
+                    (false, _) => Heard::Quiet,
+                    // A miss it is still given time for.
+                    (true, true) => continue,
+                }
+            }
+            Err(e) => {
+                peer.quiet_at(now(), cadence);
+                Heard::Failed(e)
+            }
+        };
+        on(d, heard);
     }
 }
 
@@ -227,55 +255,104 @@ mod tests {
         misses: 2,
     };
 
-    /// One round over `peers` (each with whether the ask reaches it and
-    /// whether it answers): the ones asked, the peers moved on as a round
-    /// moves them.
-    fn round(peers: &mut [(Peer, bool, bool)], now: Instant) -> Vec<usize> {
-        let mut turns = Turns::default();
-        let mut out = Vec::new();
-        for (i, (p, reach, answers)) in peers.iter_mut().enumerate() {
-            if !turns.take(p, now) || !*reach {
-                continue;
-            }
-            turns.asked(p);
-            out.push(i);
-            if *answers {
-                p.answered_at(now, C);
-            } else {
-                p.quiet_at(now, C);
-            }
+    fn dev(name: &str) -> Device {
+        Device {
+            name: name.into(),
+            arc: "10.0.0.1:4440".parse().unwrap(),
+            dbc: None,
+            cmc: None,
+            device_id: Some([0; 8]),
+            txt: Default::default(),
         }
-        out
     }
 
     #[test]
     fn one_device_known_quiet_is_asked_a_round_and_none_is_left_out() {
-        let t = Instant::now();
-        // A device with no id first, two that never answer, one that does.
-        let mut peers = vec![
-            (Peer::default(), false, false),
-            (Peer::default(), true, false),
-            (Peer::default(), true, false),
-            (Peer::default(), true, true),
-        ];
+        use std::cell::Cell;
+        use std::collections::BTreeMap;
+        // A device the ask cannot reach first (no id), two that never
+        // answer, one that answers until told otherwise.
+        let names = ["a-no-id", "b-quiet", "c-quiet", "d-answers"];
+        let devices: Vec<Device> = names.iter().map(|n| dev(n)).collect();
+        let devices: Vec<&Device> = devices.iter().collect();
+        let answers = Cell::new(true);
+        let t0 = Instant::now();
+        let at = Cell::new(t0);
+        let mut peers = HashMap::new();
+        let stop = AtomicBool::new(false);
+        let mut heard: BTreeMap<String, String> = BTreeMap::new();
+        let round = |peers: &mut HashMap<String, Peer>, heard: &mut BTreeMap<String, String>| {
+            let mut asked: Vec<String> = Vec::new();
+            ask_round(
+                &(),
+                &devices,
+                peers,
+                C,
+                &stop,
+                &|| at.get(),
+                &mut |_: &(), d: &Device| -> Option<Result<(), InfoError>> {
+                    let timeout = InfoError::Timeout {
+                        ask: client::Ask::Clock,
+                    };
+                    match d.name.as_str() {
+                        "a-no-id" => None,
+                        "d-answers" if answers.get() => {
+                            asked.push(d.name.clone());
+                            Some(Ok(()))
+                        }
+                        _ => {
+                            asked.push(d.name.clone());
+                            Some(Err(timeout))
+                        }
+                    }
+                },
+                &mut |d: &Device, h: Heard<()>| {
+                    let word = match h {
+                        Heard::Reply { first, .. } => {
+                            if first {
+                                "first"
+                            } else {
+                                "reply"
+                            }
+                        }
+                        Heard::Stopped => "stopped",
+                        Heard::Quiet => "quiet",
+                        Heard::Failed(_) => "failed",
+                    };
+                    heard.insert(d.name.clone(), word.to_owned());
+                },
+            );
+            asked
+        };
         // Never asked: every device it reaches is asked in the first round.
-        assert_eq!(round(&mut peers, t), [1, 2, 3]);
-        // Known quiet, due again after the long wait: one of them a round,
-        // the one that answers every round; the one with no id never
-        // takes a turn.
-        let later = t + C.retry_quiet;
-        assert_eq!(round(&mut peers, later), [1, 3]);
-        assert_eq!(round(&mut peers, later + C.every), [2, 3]);
-        assert_eq!(round(&mut peers, later + 2 * C.every), [3]);
-        // One that answered and then stops is asked every round until its
-        // misses run out, then it is known quiet.
-        peers[3].2 = false;
-        let then = later + 3 * C.every;
-        assert_eq!(round(&mut peers, then), [3]);
-        assert!(peers[3].0.answers);
-        assert_eq!(round(&mut peers, then + C.every), [3]);
-        assert!(!peers[3].0.answers);
-        assert_eq!(peers[3].0.next, Some(then + C.every + C.retry_quiet));
+        assert_eq!(
+            round(&mut peers, &mut heard),
+            ["b-quiet", "c-quiet", "d-answers"]
+        );
+        assert_eq!(heard["b-quiet"], "quiet");
+        assert_eq!(heard["d-answers"], "first");
+        // Known quiet, due again after the long wait: one of them a round
+        // (the one with no id never takes that turn), the answering one
+        // every round.
+        at.set(t0 + C.retry_quiet);
+        assert_eq!(round(&mut peers, &mut heard), ["b-quiet", "d-answers"]);
+        at.set(t0 + C.retry_quiet + C.every);
+        assert_eq!(round(&mut peers, &mut heard), ["c-quiet", "d-answers"]);
+        at.set(t0 + C.retry_quiet + 2 * C.every);
+        assert_eq!(round(&mut peers, &mut heard), ["d-answers"]);
+        assert_eq!(heard["d-answers"], "reply");
+        // One that answered and then stops: asked every round until its
+        // misses run out (said once, then known quiet).
+        answers.set(false);
+        heard.clear();
+        at.set(t0 + C.retry_quiet + 3 * C.every);
+        assert_eq!(round(&mut peers, &mut heard), ["d-answers"]);
+        assert!(heard.is_empty());
+        at.set(t0 + C.retry_quiet + 4 * C.every);
+        assert_eq!(round(&mut peers, &mut heard), ["d-answers"]);
+        assert_eq!(heard["d-answers"], "stopped");
+        at.set(t0 + C.retry_quiet + 5 * C.every);
+        assert!(round(&mut peers, &mut heard).is_empty());
     }
 
     #[test]
