@@ -333,6 +333,15 @@ pub struct Carry {
 }
 
 impl Carry {
+    /// Whether a carried rename runs now (#217: the known devices then
+    /// leave the stored names to it).
+    pub fn busy(&self) -> bool {
+        matches!(
+            self.lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// Plans a rename from the live state: every listed device that has RX
     /// channels (or was not read yet) is read now.
     pub fn plan(

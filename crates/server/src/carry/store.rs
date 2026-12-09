@@ -203,15 +203,30 @@ impl Store {
     /// the old name's last record stays (the rename alarm and the re-route
     /// know the box by it).
     pub fn follow_name(&self, old: &str, new: &str) -> Result<Moved, String> {
-        let _ = (old, new);
-        Ok(Moved::default())
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(e)?;
+        let moved = Moved {
+            place: move_place(&tx, old, new).map_err(e)?,
+            receiver: move_device(&tx, old, new).map_err(e)?,
+            flows: move_flows(&tx, old, new).map_err(e)?,
+            uses: move_uses(&tx, old, new).map_err(e)?,
+            ..Moved::default()
+        };
+        tx.commit().map_err(e)?;
+        Ok(moved)
     }
 
     /// The saved scenes' rows (receivers, sources, addresses) naming `old`
     /// moved to `new`, after a confirmed re-route (#217); the scenes moved.
     pub fn move_scene_names(&self, old: &str, new: &str) -> Result<Vec<String>, String> {
-        let _ = (old, new);
-        Ok(Vec::new())
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(e)?;
+        let scenes = move_scenes(&tx, old, new)?;
+        tx.commit().map_err(e)?;
+        if !scenes.is_empty() {
+            info!(%old, %new, ?scenes, "carry: the scenes moved to the new name");
+        }
+        Ok(scenes)
     }
 }
 

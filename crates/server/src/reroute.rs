@@ -290,6 +290,7 @@ impl Reroute {
     pub fn run(
         &self,
         dante: &dante::Shared,
+        store: &crate::history::Store,
         changes: &Changes,
         user: &str,
         req: &api::Reroute,
@@ -306,13 +307,17 @@ impl Reroute {
         };
         let expired = || deadline.is_some_and(|d| Instant::now() >= d);
         let r = run_with(&mut net, old, new, &req.receivers, expired);
+        let scenes = scenes_after(store, old, new, &r);
         let mut due: Vec<String> = match &r {
             Ok(o) => o.touched.clone(),
             Err(_) => Vec::new(),
         };
         due.push(new.to_owned());
         dante::mark_all_due(dante, &due);
-        let (ok, message) = summary(old, new, &r);
+        let (ok, mut message) = summary(old, new, &r);
+        if let Some(moved) = scenes.filter(|m| !m.is_empty()) {
+            message.push_str(&format!("; scenes moved: {}", moved.join(", ")));
+        }
         if ok {
             info!(%user, %old, %new, %message, "reroute: done");
         } else {
@@ -334,8 +339,16 @@ pub fn scenes_after(
     new: &str,
     r: &Result<Outcome, String>,
 ) -> Option<Vec<String>> {
-    let _ = (store, old, new, r);
-    None
+    if r.is_err() || old.eq_ignore_ascii_case(new) {
+        return None;
+    }
+    match store.move_scene_names(old, new) {
+        Ok(moved) => Some(moved),
+        Err(e) => {
+            warn!(%old, %new, error = %e, "reroute: the scenes did not move to the new name");
+            None
+        }
+    }
 }
 
 /// The re-route's entry in the changes log.
@@ -423,9 +436,14 @@ pub async fn far_reroute_route(
             receivers: req.receivers,
         };
         let user = format!("far:{}", req.sender);
-        let r = s
-            .reroute
-            .run(&s.dante, &s.changes, &user, &ask, Some(deadline));
+        let r = s.reroute.run(
+            &s.dante,
+            &s.history,
+            &s.changes,
+            &user,
+            &ask,
+            Some(deadline),
+        );
         far_answer(&ask.old, &ask.new, r).into()
     })
     .await
@@ -475,7 +493,7 @@ pub async fn reroute_route(
             return Err(why).into();
         }
         s.reroute
-            .run(&s.dante, &s.changes, &who, &req, None)
+            .run(&s.dante, &s.history, &s.changes, &who, &req, None)
             .map(|o| o.rerouted)
             .into()
     })

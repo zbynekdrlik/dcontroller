@@ -16,7 +16,12 @@ use crate::history::{Store, unix_now};
 const EVERY: Duration = Duration::from_secs(30);
 
 /// Writes down every listed device every [`EVERY`], until `stop`.
-pub fn start(dante: dante::Shared, store: Arc<Store>, stop: Arc<AtomicBool>) {
+pub fn start(
+    dante: dante::Shared,
+    store: Arc<Store>,
+    carry: Arc<crate::carry::Carry>,
+    stop: Arc<AtomicBool>,
+) {
     std::thread::Builder::new()
         .name("known-devices".into())
         .spawn(move || {
@@ -24,8 +29,12 @@ pub fn start(dante: dante::Shared, store: Arc<Store>, stop: Arc<AtomicBool>) {
                 every_s = EVERY.as_secs(),
                 "known devices: remembering what is listed"
             );
+            let mut followed = Followed::default();
             while !stop.load(Ordering::Relaxed) {
                 let listed = dante::snapshot(&dante).devices;
+                // Before the new name's record is written: the old one
+                // still names the box (#217).
+                follow(&store, &listed, &mut followed, carry.busy());
                 if let Err(e) = store.remember(unix_now(), &listed) {
                     warn!(error = %e, devices = listed.len(), "known devices: not written");
                 }
@@ -123,8 +132,13 @@ pub fn renames(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<api:
 /// place and its history follow the new name at once
 /// (`Store::follow_name`); its routing never does by itself.
 pub fn follows(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<(String, String)> {
-    let _ = (known, listed);
-    Vec::new()
+    let mut out: Vec<(String, String)> = known
+        .iter()
+        .filter(|(d, _)| !listed.iter().any(|l| l.name.eq_ignore_ascii_case(&d.name)))
+        .filter_map(|(d, _)| renamed_to(d, listed.iter()).map(|l| (d.name.clone(), l.name.clone())))
+        .collect();
+    out.sort();
+    out
 }
 
 /// The renames already followed while they hold (#217): each is followed
@@ -135,13 +149,52 @@ pub struct Followed(Vec<(String, String)>);
 impl Followed {
     /// The renames of this pass (`now`, from [`follows`]) not followed yet.
     pub fn due(&mut self, now: Vec<(String, String)>) -> Vec<(String, String)> {
-        let _ = now;
-        Vec::new()
+        // A rename no longer seen (renamed back, forgotten) is due again
+        // when it comes again.
+        self.0.retain(|p| now.contains(p));
+        now.into_iter().filter(|p| !self.0.contains(p)).collect()
     }
 
     /// `old` to `new` is followed: not due again while it holds.
     pub fn done(&mut self, old: &str, new: &str) {
-        let _ = (old, new);
+        let p = (old.to_owned(), new.to_owned());
+        if !self.0.contains(&p) {
+            self.0.push(p);
+        }
+    }
+}
+
+/// One pass of [`follows`] (#217): each rename not followed yet moves the
+/// place and the history to the new name (`Store::follow_name`), unless
+/// dcontroller's own carried rename runs now (`carrying`: it moves the
+/// stored names itself and says what it moved).
+fn follow(store: &Store, listed: &[api::Device], followed: &mut Followed, carrying: bool) {
+    let known = match store.known() {
+        Ok(k) => k,
+        Err(e) => {
+            warn!(error = %e, "known devices: not read, no rename followed");
+            return;
+        }
+    };
+    let due = followed.due(follows(&known, listed));
+    if carrying {
+        if !due.is_empty() {
+            info!(renames = ?due, "known devices: a carried rename runs, renames followed on the next pass");
+        }
+        return;
+    }
+    for (old, new) in due {
+        match store.follow_name(&old, &new) {
+            Ok(m) => {
+                followed.done(&old, &new);
+                if m != crate::carry::store::Moved::default() {
+                    info!(%old, %new, moved = %m.text(), "known devices: a rename seen, the place and the history follow the new name");
+                }
+            }
+            Err(e) => {
+                warn!(%old, %new, error = %e, "known devices: the place and the history did not follow the rename (tried again on the next pass)")
+            }
+        }
     }
 }
 
