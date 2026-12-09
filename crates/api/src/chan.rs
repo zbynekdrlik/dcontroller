@@ -35,10 +35,18 @@ pub fn unnumbered(device: &str, label: &str) -> String {
 /// A source given its device's TX channels (`None`: the device is not
 /// listed), as [`Index::source`] writes it.
 pub fn source_in(tx: Option<&[TxChannel]>, s: &Source) -> String {
-    match tx.and_then(|tx| tx.iter().find(|t| same(&t.label, &s.channel))) {
-        Some(t) => on(&s.device, t.channel, &s.channel),
+    match tx_number(tx, &s.channel) {
+        Some(n) => on(&s.device, n, &s.channel),
         None => unnumbered(&s.device, &s.channel),
     }
+}
+
+/// The number of the TX channel named `label` (case aside, the first of
+/// two same names) among a device's TX channels (`None`: not listed).
+pub fn tx_number(tx: Option<&[TxChannel]>, label: &str) -> Option<u16> {
+    tx?.iter()
+        .find(|t| same(&t.label, label))
+        .map(|t| t.channel)
 }
 
 /// An [`Index`] key: both names in ASCII lower case.
@@ -176,6 +184,9 @@ mod tests {
         assert_eq!(source_in(tx, &s("vox 2", "dsg")), "dsg 12 · vox 2");
         assert_eq!(source_in(tx, &s("Gone", "dsg")), "dsg ? · Gone");
         assert_eq!(source_in(None, &s("Vox 2", "dsg")), "dsg ? · Vox 2");
+        assert_eq!(tx_number(tx, "VOX 2"), Some(12));
+        assert_eq!(tx_number(tx, "Gone"), None);
+        assert_eq!(tx_number(None, "Vox 2"), None);
     }
 
     #[test]

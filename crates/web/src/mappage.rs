@@ -155,6 +155,16 @@ pub enum MapView {
 }
 
 impl MapView {
+    /// Its own address (#221: `#map` is the drawing, each table its own):
+    /// where a choice let go of lands.
+    pub fn hash(self) -> &'static str {
+        match self {
+            MapView::Schema => "#map",
+            MapView::Links => "#map/links",
+            MapView::Devices => "#map/devices",
+        }
+    }
+
     /// The view [`map::tab_of`] names.
     pub fn of(tab: &str) -> MapView {
         match tab {
@@ -585,11 +595,7 @@ pub fn MapPage() -> impl IntoView {
             if gone {
                 m.chosen.set(None);
                 // The address of what shows (#221: `#map` is the drawing).
-                let _ = window().location().set_hash(match m.view.get_untracked() {
-                    MapView::Schema => "#map",
-                    MapView::Links => "#map/links",
-                    MapView::Devices => "#map/devices",
-                });
+                let _ = window().location().set_hash(m.view.get_untracked().hash());
             }
             m.layer.set(l);
         };

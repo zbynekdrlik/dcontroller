@@ -93,12 +93,10 @@ pub fn columns(sel: &Sel, d: &Devices) -> Vec<Column> {
         Sel::Link { from, to } => {
             // The source's TX channel by its name, as `chan::source_in`
             // numbers it (the first of two same names).
-            let source_tx = find(from).and_then(|x| x.channels.as_ref());
-            let number = |label: &str| {
-                source_tx
-                    .and_then(|c| c.tx.iter().find(|t| t.label.eq_ignore_ascii_case(label)))
-                    .map(|t| t.channel)
-            };
+            let source_tx = find(from)
+                .and_then(|x| x.channels.as_ref())
+                .map(|c| c.tx.as_slice());
+            let number = |label: &str| chan::tx_number(source_tx, label);
             let pairs: Vec<(Chan, Chan)> = find(to)
                 .and_then(|x| x.channels.as_ref())
                 .map(|c| {

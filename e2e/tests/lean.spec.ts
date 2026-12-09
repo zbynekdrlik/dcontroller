@@ -151,6 +151,7 @@ test("the strip: Connections and Clock always, any other tile only while it is i
     cls: RegExp;
     text: RegExp;
     href: string;
+    value?: string;
   }[] = [
     {
       path: "**/api/devices",
@@ -182,8 +183,9 @@ test("the strip: Connections and Clock always, any other tile only while it is i
       },
       id: "tile-bridges",
       cls: /\bbad\b/,
-      text: /^Bridge underruns · 1 h/,
+      text: /^Bridge underruns · 1 h.*1 bridge$/s,
       href: "#map",
+      value: "5",
     },
     {
       path: "**/api/mdns",
@@ -211,6 +213,7 @@ test("the strip: Connections and Clock always, any other tile only while it is i
     await expect(t, f.id).toHaveText(f.text);
     await expect(t, f.id).not.toContainText("24 h");
     await expect(t, f.id).toHaveAttribute("href", f.href);
+    if (f.value) await expect(t.locator(".tile-value"), f.id).toHaveText(f.value);
     await page.unroute(f.path);
   }
   expect(msgs).toEqual([]);
