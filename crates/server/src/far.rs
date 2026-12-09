@@ -13,6 +13,15 @@
 //! - **Control**: `POST /api/far` runs the config's `far_control` command
 //!   (`systemctl <action> dcontroller-far@<sender>.service`), a confirmed,
 //!   logged change ([`act`]).
+//! - **Its name** (#217): the bridge owns its Dante name. It renames
+//!   itself when its sender asks (dtray's Rename…, dstack v0.6.268) and
+//!   keeps the name in its state file, as a Dante Controller rename. The
+//!   process always starts it under the config's name `<sender>-bridge`
+//!   with that state file, so the kept name wins (dstack's rule: the
+//!   state's name under the same config name). The status file carries the
+//!   name the device has now; with none, [`kept_name`] reads the state.
+//!   The receivers a rename leaves on the old name are re-routed only on a
+//!   user's confirmation ([`host`], `crate::reroute`).
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -25,6 +34,7 @@ use dcontroller_api as api;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+pub mod host;
 pub mod run;
 
 /// A file older than this is a bridge that does not run.
@@ -41,8 +51,8 @@ pub const SENDER_LEN: usize = 31 - "-bridge".len();
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeConfig {
-    /// The far sender's name; the bridge's Dante device is
-    /// `<sender>-bridge`.
+    /// The far sender's name; the bridge's Dante device starts as
+    /// `<sender>-bridge` (its config name) and keeps a rename (#217).
     pub sender: String,
     /// The far sender's address: only its datagrams are taken.
     pub sender_ip: IpAddr,
@@ -69,10 +79,50 @@ pub struct BridgeConfig {
 }
 
 impl BridgeConfig {
-    /// The bridge's Dante device name.
+    /// The bridge's Dante device's config name: the name it is started
+    /// under (and has until renamed, [`kept_name`]).
     pub fn device(&self) -> String {
         format!("{}-bridge", self.sender)
     }
+}
+
+/// The bridge's state file in `dir` (its Dante settings, dstack's format).
+pub fn state_path(dir: &Path, b: &BridgeConfig) -> PathBuf {
+    dir.join(format!("{}.state.toml", b.device()))
+}
+
+/// The name the bridge's device starts with (#217): its state file's name
+/// when the state was made under its config name (or records none), as
+/// dstack's `DeviceState::follow_config_name` decides; else, and with no
+/// state file, the config's. Read only.
+pub fn kept_name(dir: &Path, b: &BridgeConfig) -> String {
+    let config = b.device();
+    let path = state_path(dir, b);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return config;
+    };
+    match toml::from_str::<dstack::device::DeviceState>(&text) {
+        Ok(s)
+            if (s.config_name.is_empty() || s.config_name == config)
+                && dstack::device::valid_device_name(&s.name) =>
+        {
+            s.name
+        }
+        Ok(_) => config,
+        Err(e) => {
+            warn!(path = %path.display(), error = %e, "far bridge: state file does not parse");
+            config
+        }
+    }
+}
+
+/// The bridge's device name now: its status file's (written every second
+/// while it runs), else the name it keeps.
+pub fn name_now(dir: &Path, b: &BridgeConfig) -> String {
+    read_status(dir, &b.sender)
+        .map(|f| f.device)
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| kept_name(dir, b))
 }
 
 /// The rates a bridge's Dante device can run at, Hz.
@@ -323,20 +373,30 @@ impl Watch {
                     if let Some(f) = &file {
                         self.sample(&b.sender, f);
                     }
-                    self.one(b, file.as_ref(), now_ms)
+                    self.one(b, dir, file.as_ref(), now_ms)
                 })
                 .collect(),
         }
     }
 
-    fn one(&self, b: &BridgeConfig, file: Option<&StatusFile>, now_ms: u64) -> api::FarBridge {
+    fn one(
+        &self,
+        b: &BridgeConfig,
+        dir: &Path,
+        file: Option<&StatusFile>,
+        now_ms: u64,
+    ) -> api::FarBridge {
         let minute = file.map(|f| self.minute(&b.sender, f)).unwrap_or_default();
         let (state, note) = judge(file, now_ms, minute);
         let running = !matches!((state, note.as_str()), ("bad", "not running"));
         let far = file.map(|f| f.status.far.clone()).unwrap_or_default();
         api::FarBridge {
             sender: b.sender.clone(),
-            device: b.device(),
+            // The device's real name (#217): a rename is kept.
+            device: file
+                .map(|f| f.device.clone())
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| kept_name(dir, b)),
             sender_ip: b.sender_ip.to_string(),
             stream: b.stream.to_string(),
             running,
@@ -388,10 +448,12 @@ pub fn command(control: &[String], action: &str, sender: &str) -> Vec<String> {
 }
 
 /// Why `req` may not run, if it may not: an unknown sender or action, or a
-/// start of a bridge whose name another device on the network already has
-/// (at an address other than ours, `leg`; #169).
+/// start of a bridge whose name (the one it starts with, in `dir`: a
+/// rename is kept, #217) another device on the network already has (at an
+/// address other than ours, `leg`; #169).
 pub fn refusal(
     bridges: &[BridgeConfig],
+    dir: &Path,
     req: &api::FarAction,
     listed: &[api::Device],
     leg: Option<Ipv4Addr>,
@@ -405,7 +467,7 @@ pub fn refusal(
     if req.action == "stop" {
         return None;
     }
-    let name = b.device();
+    let name = kept_name(dir, b);
     let ours = leg.map(|ip| ip.to_string());
     let host = |a: &str| a.rsplit_once(':').map_or(a, |(h, _)| h).to_owned();
     listed

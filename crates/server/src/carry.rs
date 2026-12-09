@@ -115,21 +115,7 @@ pub fn plan(
             .filter(|s| s.device.eq_ignore_ascii_case(old))
             .map(|s| s.channel.clone())
     };
-    let subscriptions = devices
-        .devices
-        .iter()
-        .flat_map(|d| {
-            d.channels.iter().flat_map(|c| &c.rx).filter_map(|r| {
-                names_old(r).map(|channel| api::Carried {
-                    rx_device: d.name.clone(),
-                    rx_channel: r.channel,
-                    rx_label: r.label.clone(),
-                    channel,
-                    state: r.state.clone(),
-                })
-            })
-        })
-        .collect();
+    let subscriptions = crate::reroute::subscribed_to(&devices.devices, old);
     let not_carried = devices
         .absent
         .iter()
@@ -327,6 +313,19 @@ fn log(changes: &Changes, user: &str, plan: &api::RenamePlan, r: &api::RenameRes
     }
 }
 
+/// The listed devices with every receiver (a device with RX channels, or
+/// not read yet) read just now, and those that did not answer
+/// ([`crate::scenes::live`]).
+pub fn live_receivers(dante: &Shared) -> (api::Devices, Vec<String>) {
+    let names: Vec<String> = dante::snapshot(dante)
+        .devices
+        .iter()
+        .filter(|d| d.channels.as_ref().is_none_or(|c| !c.rx.is_empty()))
+        .map(|d| d.name.clone())
+        .collect();
+    crate::scenes::live(dante, &names)
+}
+
 /// Carried renames, one at a time.
 #[derive(Debug, Default)]
 pub struct Carry {
@@ -342,13 +341,7 @@ impl Carry {
         dante: &Shared,
         req: &api::DeviceRename,
     ) -> Result<api::RenamePlan, String> {
-        let names: Vec<String> = dante::snapshot(dante)
-            .devices
-            .iter()
-            .filter(|d| d.channels.as_ref().is_none_or(|c| !c.rx.is_empty()))
-            .map(|d| d.name.clone())
-            .collect();
-        let (mut devices, unread) = crate::scenes::live(dante, &names);
+        let (mut devices, unread) = live_receivers(dante);
         devices.absent = crate::known::absent(store, &devices.devices, unix_now());
         let scenes = store
             .scenes()

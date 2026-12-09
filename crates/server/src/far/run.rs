@@ -1,16 +1,19 @@
 //! One far sender's bridge as a process (`dcontroller far-bridge <config>
 //! <sender>`, #190): the dstack-far bridge on the Dante leg, its status
 //! written every second until SIGTERM, or until the bridge ends by itself
-//! (then the process exits non-zero and systemd starts it again).
+//! (then the process exits non-zero and systemd starts it again). Its host
+//! ([`super::host::ServerHost`], #217) is this box's dcontroller server:
+//! a rename its sender asks re-routes receivers only through it.
 
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use dstack_far::bridge::{Bridge, Options};
+use dstack_far::rename::RenameHost;
 use tracing::{error, info};
 
 use super::{BridgeConfig, BridgeJson, StatusFile, on_leg, status_path};
@@ -59,8 +62,13 @@ pub fn run(cfg: &Config, sender: &str, stop: &Arc<AtomicBool>) -> anyhow::Result
     }
     std::fs::create_dir_all(&cfg.far_dir)
         .map_err(|e| anyhow::anyhow!("far_dir {}: {e}", cfg.far_dir.display()))?;
+    // Started under its config name with its state file: a rename it keeps
+    // there wins (#217, dstack's rule), never forced back.
     let name = b.device();
-    let mut options = Options::new(cfg.far_dir.join(format!("{name}.state.toml")));
+    let mut options = Options::new(super::state_path(&cfg.far_dir, b));
+    options.host = Some(RenameHost::new(super::host::ServerHost::new(
+        cfg.bind, sender,
+    )));
     options.ports = b
         .ports
         .map(|[arc, cmc, flows]| dlink::Ports { arc, cmc, flows });
@@ -84,12 +92,14 @@ pub fn run(cfg: &Config, sender: &str, stop: &Arc<AtomicBool>) -> anyhow::Result
     }
     .map_err(anyhow::Error::msg)?;
     let stream: SocketAddr = bridge.stream_addr();
-    info!(device = %name, leg = %leg, stream = %stream, sender = %b.sender_ip, rate = options.dante_rate,
+    let mut named = device_name(&bridge).unwrap_or_else(|| name.clone());
+    info!(device = %named, config_name = %name, leg = %leg, stream = %stream, sender = %b.sender_ip,
+        rate = options.dante_rate, host = %super::host::server_url(cfg.bind),
         "far bridge: running; the sender is told: dsend --bridge {stream}");
     let path = status_path(&cfg.far_dir, sender);
-    let file = |ended: Option<String>, bridge: &Bridge| StatusFile {
+    let file = |ended: Option<String>, bridge: &Bridge, device: &str| StatusFile {
         sender: sender.to_owned(),
-        device: name.clone(),
+        device: device.to_owned(),
         stream: stream.to_string(),
         sender_ip: b.sender_ip.to_string(),
         at_ms: now_ms(),
@@ -99,7 +109,13 @@ pub fn run(cfg: &Config, sender: &str, stop: &Arc<AtomicBool>) -> anyhow::Result
     let mut failed_write = false;
     loop {
         let ended = bridge.ended();
-        let f = file(ended.clone(), &bridge);
+        if let Some(now) = device_name(&bridge)
+            && now != named
+        {
+            info!(device = %now, was = %named, "far bridge: the device has a new name");
+            named = now;
+        }
+        let f = file(ended.clone(), &bridge, &named);
         match write_status(&path, &f) {
             Ok(()) => failed_write = false,
             Err(e) if !failed_write => {
@@ -109,7 +125,7 @@ pub fn run(cfg: &Config, sender: &str, stop: &Arc<AtomicBool>) -> anyhow::Result
             Err(_) => {}
         }
         if let Some(why) = ended {
-            error!(device = %name, %why, "far bridge: ended by itself");
+            error!(device = %named, %why, "far bridge: ended by itself");
             let _ = bridge.stop();
             anyhow::bail!("the bridge ended: {why}");
         }
@@ -118,9 +134,22 @@ pub fn run(cfg: &Config, sender: &str, stop: &Arc<AtomicBool>) -> anyhow::Result
         }
         std::thread::sleep(WRITE_EVERY);
     }
-    info!(device = %name, "far bridge: stopping");
+    info!(device = %named, "far bridge: stopping");
     let _ = bridge.stop();
     // The page says "not running" at once, not after the file goes stale.
     let _ = std::fs::remove_file(&path);
     Ok(())
+}
+
+/// The bridge's Dante device's name now (a rename by its sender or by Dante
+/// Controller too, #217), as the device lists itself.
+fn device_name(bridge: &Bridge) -> Option<String> {
+    bridge.link().map(|l| {
+        l.media()
+            .manager
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .host()
+            .to_string()
+    })
 }

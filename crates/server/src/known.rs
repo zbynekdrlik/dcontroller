@@ -72,6 +72,39 @@ fn renamed_to<'a>(
     })
 }
 
+/// Each remembered device that `listed` holds under a new name (#217:
+/// [`renamed_to`], the identity the absent list already keys on) while
+/// listed receivers still subscribe to its old name: who lost their
+/// source. A rename with no receiver left on the old name is none.
+pub fn renames(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<api::Renamed> {
+    let mut out: Vec<api::Renamed> = known
+        .iter()
+        .filter(|(d, _)| !listed.iter().any(|l| l.name.eq_ignore_ascii_case(&d.name)))
+        .filter_map(|(d, _)| {
+            let new = renamed_to(d, listed.iter())?;
+            let receivers = crate::reroute::subscribed_to(listed, &d.name);
+            (!receivers.is_empty()).then(|| api::Renamed {
+                old: d.name.clone(),
+                new: new.name.clone(),
+                receivers,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.old.cmp(&b.old));
+    out
+}
+
+/// [`renames`] of the remembered devices in `store`.
+pub fn renamed(store: &Store, listed: &[api::Device]) -> Vec<api::Renamed> {
+    match store.known() {
+        Ok(k) => renames(&k, listed),
+        Err(e) => {
+            warn!(error = %e, "known devices: not read");
+            Vec::new()
+        }
+    }
+}
+
 /// The devices remembered that `listed` does not hold (case aside, and not
 /// renamed), the most recently seen first.
 pub fn absent(store: &Store, listed: &[api::Device], now: i64) -> Vec<api::Absent> {
@@ -124,4 +157,116 @@ pub fn absent(store: &Store, listed: &[api::Device], now: i64) -> Vec<api::Absen
             .then(a.device.name.cmp(&b.device.name))
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device at `address` with clock id `id` and RX channels subscribed
+    /// to `sources` (`device`, `channel`).
+    fn dev(name: &str, address: &str, id: &str, sources: &[(&str, &str)]) -> api::Device {
+        api::Device {
+            name: name.into(),
+            address: address.into(),
+            clock: Some(api::Clock {
+                id: id.into(),
+                ..api::Clock::default()
+            }),
+            channels: Some(api::Channels {
+                tx: Vec::new(),
+                rx: sources
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (d, c))| api::RxChannel {
+                        channel: u16::try_from(i + 1).unwrap(),
+                        label: format!("RX {}", i + 1),
+                        source: Some(api::Source {
+                            channel: (*c).into(),
+                            device: (*d).into(),
+                        }),
+                        ..api::RxChannel::default()
+                    })
+                    .collect(),
+            }),
+            ..api::Device::default()
+        }
+    }
+
+    const MAC: &str = "68:1d:ef:57:b0:2f";
+
+    #[test]
+    fn a_rename_outside_shows_with_the_receivers_left_on_the_old_name() {
+        // Remembered: both bridges of one box (one clock id, a port each).
+        let known = vec![
+            (dev("zbynek-nb-bridge", "10.77.7.113:4442", MAC, &[]), 100),
+            (dev("marek-nb-bridge", "10.77.7.113:4441", MAC, &[]), 100),
+        ];
+        let listed = [
+            // zbynek-nb-bridge renamed (same clock id, same port).
+            dev("zbynek-studio", "10.77.7.113:4442", MAC, &[]),
+            dev("marek-nb-bridge", "10.77.7.113:4441", MAC, &[]),
+            dev(
+                "repraciky-zbor",
+                "10.77.7.200:4440",
+                "00:1d:c1:2e:ba:07",
+                &[
+                    ("zbynek-nb-bridge", "L"),
+                    ("zbynek-nb-bridge", "R"),
+                    ("marek-nb-bridge", "L"),
+                ],
+            ),
+        ];
+        let r = renames(&known, &listed);
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (r[0].old.as_str(), r[0].new.as_str()),
+            ("zbynek-nb-bridge", "zbynek-studio")
+        );
+        let rx: Vec<String> = r[0]
+            .receivers
+            .iter()
+            .map(crate::reroute::receiver)
+            .collect();
+        assert_eq!(rx, ["repraciky-zbor 1 · RX 1", "repraciky-zbor 2 · RX 2"]);
+    }
+
+    #[test]
+    fn a_rename_with_no_receiver_left_or_another_device_is_none() {
+        let known = vec![(dev("zbynek-nb-bridge", "10.77.7.113:4442", MAC, &[]), 100)];
+        // Re-routed already: nobody on the old name.
+        let rerouted = [
+            dev("zbynek-studio", "10.77.7.113:4442", MAC, &[]),
+            dev(
+                "iem-mixer",
+                "10.77.7.111:4440",
+                "e0",
+                &[("zbynek-studio", "L")],
+            ),
+        ];
+        assert!(renames(&known, &rerouted).is_empty());
+        // Gone, and another device (another port of the box) holds
+        // receivers of nobody: no rename, the old name is just gone.
+        let gone = [
+            dev("presenter-listen-snv", "10.77.7.113:4440", MAC, &[]),
+            dev(
+                "iem-mixer",
+                "10.77.7.111:4440",
+                "e0",
+                &[("zbynek-nb-bridge", "L")],
+            ),
+        ];
+        assert!(renames(&known, &gone).is_empty());
+        // Still listed under its name: no rename.
+        let same = [
+            dev("zbynek-nb-bridge", "10.77.7.113:4442", MAC, &[]),
+            dev(
+                "iem-mixer",
+                "10.77.7.111:4440",
+                "e0",
+                &[("zbynek-nb-bridge", "L")],
+            ),
+        ];
+        assert!(renames(&known, &same).is_empty());
+    }
 }
