@@ -11,10 +11,14 @@
 //!   and re-route", exactly the receivers of that plan, logged as
 //!   `far:<sender>`; refused when they changed since.
 //!
-//! A server that does not answer, or refuses, is an error: dstack answers
-//! "the host is unreachable: <why>" and dtray offers only "Rename only"
-//! (the page offers the re-route later, `crate::reroute`). Never a re-route
-//! the user did not confirm, never one at start.
+//! A server that is not reached is `HostError::Down` (dtray: "the host is
+//! unreachable: <why>"); one that answers and refuses is
+//! `HostError::Refused` with its own words ("the host did not plan: …",
+//! "renamed; not re-routed: …"); a re-route of fewer receivers than asked
+//! carries the server's reason (`Rerouted::reason`) — dstack v0.6.275,
+//! dstack issue 577. dtray then offers only "Rename only" for a plan it did
+//! not get (the page offers the re-route later, `crate::reroute`). Never a
+//! re-route the user did not confirm, never one at start.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -82,36 +86,68 @@ impl ServerHost {
         }
     }
 
-    /// Posts `body` to `/api/far/<what>`: the receivers, or why not.
-    fn ask(&self, what: &str, body: &impl Serialize) -> Result<Vec<String>, String> {
+    /// Posts `body` to `/api/far/<what>`: the server's answer, or why
+    /// there is none (dstack issue 577): `Down` only when the server was
+    /// not reached (no connection, no answer in time); an answer that
+    /// refuses, an HTTP error or one that does not read is `Refused`.
+    fn ask(
+        &self,
+        what: &str,
+        body: &impl Serialize,
+    ) -> Result<api::RenameReply<Vec<String>>, HostError> {
         let url = format!("{}/api/far/{what}", self.base);
-        let json = serde_json::to_string(body).map_err(|e| e.to_string())?;
-        let text = self
+        let json = serde_json::to_string(body).map_err(|e| HostError::Refused(e.to_string()))?;
+        let at = &self.base;
+        let res = match self
             .agent
             .post(&url)
             .set("content-type", "application/json")
             .send_string(&json)
-            .map_err(|e| format!("the dcontroller server at {}: {}", self.base, transport(e)))?
-            .into_string()
-            .map_err(|e| format!("the dcontroller server's answer not read: {e}"))?;
-        let reply: api::RenameReply<Vec<String>> = serde_json::from_str(&text)
-            .map_err(|e| format!("the dcontroller server's answer does not parse: {e}"))?;
-        reply.into_result()
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, _)) => {
+                return Err(HostError::Refused(format!(
+                    "the dcontroller server at {at} answered HTTP {code}"
+                )));
+            }
+            Err(e) => {
+                return Err(HostError::Down(format!(
+                    "the dcontroller server at {at}: {}",
+                    transport(e)
+                )));
+            }
+        };
+        let text = res.into_string().map_err(|e| {
+            HostError::Refused(format!("the dcontroller server's answer not read: {e}"))
+        })?;
+        let reply: api::RenameReply<Vec<String>> = serde_json::from_str(&text).map_err(|e| {
+            HostError::Refused(format!(
+                "the dcontroller server's answer does not parse: {e}"
+            ))
+        })?;
+        if reply.ok {
+            Ok(reply)
+        } else {
+            Err(HostError::Refused(reply.message))
+        }
     }
 
-    fn logged(
+    fn logged<T: std::fmt::Debug>(
         &self,
         what: &str,
         old: &str,
         new: &str,
-        r: Result<Vec<String>, String>,
-    ) -> Result<Vec<String>, String> {
+        r: Result<T, HostError>,
+    ) -> Result<T, HostError> {
         match &r {
-            Ok(receivers) => {
-                info!(sender = %self.sender, %old, %new, ?receivers, "far bridge: the host's {what}");
+            Ok(v) => {
+                info!(sender = %self.sender, %old, %new, answer = ?v, "far bridge: the host's {what}");
             }
-            Err(why) => {
-                warn!(sender = %self.sender, %old, %new, %why, "far bridge: the host's {what} failed");
+            Err(HostError::Down(why)) => {
+                warn!(sender = %self.sender, %old, %new, %why, "far bridge: the host's {what}: the server not reached");
+            }
+            Err(HostError::Refused(why)) => {
+                warn!(sender = %self.sender, %old, %new, %why, "far bridge: the host's {what}: refused");
             }
         }
         r
@@ -126,8 +162,10 @@ impl Host for ServerHost {
             old: old.to_owned(),
             new: new.to_owned(),
         };
-        let r = self.ask("plan", &req);
-        self.logged("plan", old, new, r).map_err(HostError::Down)
+        let r = self
+            .ask("plan", &req)
+            .map(|reply| reply.value.unwrap_or_default());
+        self.logged("plan", old, new, r)
     }
 
     fn reroute(&self, old: &str, new: &str, receivers: &[String]) -> Result<Rerouted, HostError> {
@@ -138,10 +176,12 @@ impl Host for ServerHost {
             new: new.to_owned(),
             receivers: receivers.to_vec(),
         };
-        let r = self.ask("reroute", &req);
+        // Fewer than asked come with the server's reason.
+        let r = self.ask("reroute", &req).map(|reply| Rerouted {
+            receivers: reply.value.unwrap_or_default(),
+            reason: (!reply.message.is_empty()).then_some(reply.message),
+        });
         self.logged("re-route", old, new, r)
-            .map(Rerouted::all)
-            .map_err(HostError::Down)
     }
 }
 

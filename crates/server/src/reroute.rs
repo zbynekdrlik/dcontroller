@@ -450,7 +450,7 @@ pub async fn far_reroute_route(
             &ask,
             Some(deadline),
         );
-        far_answer(&ask.old, &ask.new, r).into()
+        far_reply(&ask.old, &ask.new, r)
     })
     .await
     .map(axum::Json)
@@ -473,14 +473,28 @@ pub fn far_answer(old: &str, new: &str, r: Result<Outcome, String>) -> Result<Ve
 
 /// A far re-route's reply for the bridge's host (dstack issue 577): a
 /// refusal (`ok: false`, the host's `HostError::Refused`), or the receivers
-/// re-routed with, when not all of them, why (`message`, the host's
-/// `Rerouted::reason`). (A stub until the next commit: the answer as before.)
+/// re-routed with, when not all of them (each one tried), why (`message`,
+/// the host's `Rerouted::reason`).
 pub fn far_reply(
     old: &str,
     new: &str,
     r: Result<Outcome, String>,
 ) -> api::RenameReply<Vec<String>> {
-    far_answer(old, new, r).into()
+    match r {
+        Err(why) => Err(why).into(),
+        Ok(o) => {
+            let why = if o.failed.is_empty() {
+                String::new()
+            } else {
+                summary(old, new, &Ok(o.clone())).1
+            };
+            api::RenameReply {
+                ok: true,
+                message: why,
+                value: Some(o.rerouted),
+            }
+        }
+    }
 }
 
 /// Whether the server sees `old` renamed to `new` now (`renamed`, as
