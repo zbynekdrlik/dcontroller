@@ -239,7 +239,8 @@ fn link(d: Detail, from: &str, to: &str) -> AnyView {
 }
 
 /// A Dante line's resend (#219): recovered and still missing in the
-/// chart's range, only while the link is on or with counts.
+/// chart's range, only while the link is on or with counts; what the late
+/// originals filled (dstack v0.6.278), only when there is any.
 fn resend(
     d: Detail,
     hd: &dcontroller_api::History,
@@ -250,13 +251,18 @@ fn resend(
         crate::resend::line_of(l.as_ref().and_then(|r| r.as_ref().ok()), from, to).cloned()
     });
     let (rec, miss) = crate::resend::range_sums(hd, from);
-    if !line.as_ref().is_some_and(|l| l.on) && rec + miss == 0 {
+    let filled = crate::resend::range_filled(hd, from);
+    if !line.as_ref().is_some_and(|l| l.on) && rec + miss + filled == 0 {
         return None;
     }
+    let exact = line.as_ref().is_some_and(|l| l.exact);
     let span = d.m.span.get();
     let (wrec, wmiss) = line
         .as_ref()
         .map_or((0, 0), |l| crate::resend::in_window(l, span));
+    let wfilled = line
+        .as_ref()
+        .map_or(0, |l| l.filled_late[crate::resend::window_of(span)]);
     let last = |n: u64| {
         format!(
             "in this range · {} in the last {}",
@@ -268,7 +274,9 @@ fn resend(
         {tile_titled("map-recovered", "Recovered".to_owned(), map::num(rec), last(wrec), false,
             format!("Lost on the wire, asked again from {from} and played in time."))}
         {tile_titled("map-missing", "Still missing".to_owned(), map::num(miss), last(wmiss), miss > 0,
-            "Lost and not recovered in time: gaps the audio had. About: lost minus recovered, a hole counted once it is open at two reads in a row.".to_owned())}
+            missing_hover(exact).to_owned())}
+        {(filled > 0).then(|| tile_titled("map-filled", "Filled late".to_owned(), map::num(filled), last(wfilled), false,
+            "Lost on the wire at first, then the late original came in time and was played: no resend needed.".to_owned()))}
     })
 }
 
@@ -298,5 +306,15 @@ fn bridge(d: Detail, to_dante: bool) -> AnyView {
             }
             .into_any()
         }
+    }
+}
+
+/// The Still missing tile's hover: the receiver's own count (dstack
+/// v0.6.278) or the estimate of an older one.
+fn missing_hover(exact: bool) -> &'static str {
+    if exact {
+        "Lost and not recovered in time: gaps the audio had. The receiver's own count of packets given up at the playout point."
+    } else {
+        "Lost and not recovered in time: gaps the audio had. About: lost minus recovered, a hole counted once it is open at two reads in a row (the receiver runs dstack older than 0.6.278)."
     }
 }

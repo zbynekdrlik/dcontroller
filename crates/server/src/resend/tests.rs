@@ -205,6 +205,17 @@ fn a_line_says_whether_it_is_on_and_the_worst_of_its_slots() {
     assert_eq!(line_state(&ok, "a"), (true, "granted"));
 }
 
+/// A line's windows: recovered and still missing, nothing filled late.
+fn win(rx: &str, tx: &str, recovered: [u64; 4], missing: [u64; 4]) -> store::Window {
+    store::Window {
+        rx: rx.into(),
+        tx: tx.into(),
+        recovered,
+        missing,
+        filled: [0; 4],
+    }
+}
+
 #[test]
 fn the_links_part_has_every_read_line_and_every_line_with_counts() {
     let reads = vec![(
@@ -216,21 +227,11 @@ fn the_links_part_has_every_read_line_and_every_line_with_counts() {
         ),
     )];
     let windows: store::Windows = vec![
-        (
-            "stream-obs".into(),
-            "mbc-snv".into(),
-            [1, 2, 3, 4],
-            [0, 1, 1, 1],
-        ),
+        win("stream-obs", "mbc-snv", [1, 2, 3, 4], [0, 1, 1, 1]),
         // Counts on a line that is off now, into a receiver that answers.
-        (
-            "stream-obs".into(),
-            "dsg".into(),
-            [0, 5, 5, 5],
-            [0, 0, 0, 0],
-        ),
+        win("stream-obs", "dsg", [0, 5, 5, 5], [0, 0, 0, 0]),
         // Counts into a receiver that no longer answers.
-        ("old-rx".into(), "dsg".into(), [0, 0, 0, 9], [0, 0, 0, 2]),
+        win("old-rx", "dsg", [0, 0, 0, 9], [0, 0, 0, 2]),
     ];
     let listed = ["mbc-snv".to_owned(), "dsg".to_owned()];
     let (lines, devices) = lines(&reads, &windows, |n| name_in(&listed, n));
@@ -296,7 +297,13 @@ fn the_store_keeps_the_counts_per_window_and_per_bucket_and_rolls_them_up() {
         .unwrap();
     let w = st.resend_windows(now).unwrap();
     assert_eq!(w.len(), 1);
-    let (rx, tx, rec, miss) = &w[0];
+    let store::Window {
+        rx,
+        tx,
+        recovered: rec,
+        missing: miss,
+        ..
+    } = &w[0];
     assert_eq!((rx.as_str(), tx.as_str()), ("stream-obs", "mbc-snv"));
     assert_eq!(*rec, [27, 27, 27, 28]);
     assert_eq!(*miss, [5, 9, 9, 9]);
@@ -360,7 +367,7 @@ fn a_rename_moves_a_lines_counts_as_receiver_and_as_source() {
     let w = st.resend_windows(now).unwrap();
     let got: Vec<(&str, &str, u64, u64)> = w
         .iter()
-        .map(|(rx, tx, r, m)| (rx.as_str(), tx.as_str(), r[0], m[0]))
+        .map(|w| (w.rx.as_str(), w.tx.as_str(), w.recovered[0], w.missing[0]))
         .collect();
     assert_eq!(
         got,
@@ -369,8 +376,8 @@ fn a_rename_moves_a_lines_counts_as_receiver_and_as_source() {
     // A case-only rename changes the spelling only.
     st.follow_name("wireless", "Wireless").unwrap();
     let w = st.resend_windows(now).unwrap();
-    assert_eq!(w[0].1, "Wireless");
-    assert_eq!((w[0].2[0], w[0].3[0]), (4, 1));
+    assert_eq!(w[0].tx, "Wireless");
+    assert_eq!((w[0].recovered[0], w[0].missing[0]), (4, 1));
 }
 
 /// A receiver's links for a switch: its reads in turn, the switch's answer.
@@ -559,4 +566,179 @@ fn only_a_dstack_device_that_answers_the_resend_state_is_asked() {
     assert!(!answers_resend(&dev(&[(VERSION_KEY, "0.6.264")])));
     assert!(!answers_resend(&dev(&[("mf", "Audinate")])));
     assert!(!answers_resend(&dev(&[(VERSION_KEY, "new")])));
+}
+
+/// A version-2 read (dstack v0.6.278): each slot carries `given_up`.
+fn read2(started: u64, links: &[&str], slots: Vec<SlotEntry>) -> ResendState {
+    ResendState {
+        version: 2,
+        ..read(started, links, slots)
+    }
+}
+
+fn given(lost: u64, recovered: u64, given_up: u64) -> AskCounts {
+    AskCounts {
+        given_up,
+        ..counts(lost, recovered)
+    }
+}
+
+#[test]
+fn a_version_2_read_counts_still_missing_as_its_given_up_and_what_the_originals_filled() {
+    let r = |lost, recovered, given_up| {
+        read2(
+            1000,
+            &["a"],
+            vec![slot(
+                1,
+                "a",
+                SlotState::Granted,
+                given(lost, recovered, given_up),
+            )],
+        )
+    };
+    let (rows, base) = step(None, &r(100, 90, 4));
+    assert!(rows.is_empty(), "the first read is a baseline");
+    // 20 lost: 14 recovered, 4 given up, 2 the late originals filled.
+    let (rows, base) = step(Some(&base), &r(120, 104, 8));
+    let want = Counts {
+        asked: 20,
+        lost: 20,
+        recovered: 14,
+        missing: 4,
+        filled: 2,
+        ..Counts::default()
+    };
+    assert_eq!(rows, [("a".to_owned(), want)]);
+    // A hole open at one read is no missing packet: only what the device
+    // gave up is (no two-reads estimate on a version-2 read).
+    let (rows, base) = step(Some(&base), &r(125, 104, 8));
+    assert_eq!(rows[0].1.missing, 0);
+    assert_eq!(rows[0].1.filled, 5);
+    // Given up at the next read: missing once, and what looked filled
+    // counts back (a range's sum is exact).
+    let (rows, base) = step(Some(&base), &r(125, 104, 13));
+    assert_eq!((rows[0].1.missing, rows[0].1.filled), (5, -5));
+    let (rows, base) = step(Some(&base), &r(125, 104, 13));
+    assert!(rows.is_empty());
+    // A given_up that fell: the counters started again, counted whole.
+    let (rows, base) = step(Some(&base), &r(125, 104, 2));
+    assert_eq!((rows[0].1.lost, rows[0].1.missing), (125, 2));
+    // Another start of the device: from zero.
+    let (rows, _) = step(
+        Some(&base),
+        &read2(
+            2000,
+            &["a"],
+            vec![slot(1, "a", SlotState::Granted, given(3, 1, 1))],
+        ),
+    );
+    assert_eq!(
+        (rows[0].1.lost, rows[0].1.missing, rows[0].1.filled),
+        (3, 1, 1)
+    );
+}
+
+#[test]
+fn a_version_1_read_keeps_the_estimate_and_fills_nothing() {
+    let r = |lost, recovered| {
+        read(
+            1000,
+            &["a"],
+            vec![slot(1, "a", SlotState::Granted, counts(lost, recovered))],
+        )
+    };
+    let (_, base) = step(None, &r(10, 10));
+    let (rows, base) = step(Some(&base), &r(14, 11));
+    assert_eq!((rows[0].1.missing, rows[0].1.filled), (0, 0));
+    let (rows, _) = step(Some(&base), &r(14, 11));
+    assert_eq!((rows[0].1.missing, rows[0].1.filled), (3, 0));
+}
+
+#[test]
+fn a_line_says_whether_its_receiver_counts_still_missing_exactly_and_what_was_filled() {
+    let reads = vec![
+        (
+            "new-rx".to_owned(),
+            read2(
+                1,
+                &["src"],
+                vec![slot(1, "src", SlotState::Granted, given(0, 0, 0))],
+            ),
+        ),
+        (
+            "old-rx".to_owned(),
+            read(
+                1,
+                &["src"],
+                vec![slot(1, "src", SlotState::Granted, counts(0, 0))],
+            ),
+        ),
+    ];
+    let windows = vec![
+        store::Window {
+            filled: [1, 2, 3, 4],
+            ..win("new-rx", "src", [5; 4], [1; 4])
+        },
+        // Counts from a source it no longer lists, into a version-2 reader.
+        win("new-rx", "gone", [0, 0, 0, 7], [0; 4]),
+    ];
+    let (lines, _) = lines(&reads, &windows, str::to_owned);
+    let line = |to: &str, from: &str| {
+        lines
+            .iter()
+            .find(|l| l.to == to && l.from == from)
+            .unwrap()
+            .clone()
+    };
+    assert!(line("new-rx", "src").exact);
+    assert_eq!(line("new-rx", "src").filled_late, [1, 2, 3, 4]);
+    assert!(line("new-rx", "gone").exact);
+    assert!(!line("old-rx", "src").exact);
+    assert_eq!(line("old-rx", "src").filled_late, [0; 4]);
+}
+
+#[test]
+fn the_store_keeps_what_was_filled_signed_per_read_and_shows_its_sums_clamped() {
+    let st = Store::memory().unwrap();
+    let now = 1_800_003_600;
+    let f = |filled: i64| Counts {
+        lost: 1,
+        filled,
+        ..Counts::default()
+    };
+    st.add_resend(now - 400, "rx", &[("tx".into(), f(4))])
+        .unwrap();
+    st.add_resend(now - 100, "rx", &[("tx".into(), f(-1))])
+        .unwrap();
+    st.add_resend(now - 50, "rx", &[("tx".into(), f(-2))])
+        .unwrap();
+    let w = st.resend_windows(now).unwrap();
+    // The last 5 minutes: -3, shown as 0; the hour: 1.
+    assert_eq!(w[0].filled, [0, 1, 1, 1]);
+    let series = |st: &Store| {
+        let mut h = dcontroller_api::History {
+            device: "rx".into(),
+            step_s: 60,
+            tier_s: 60,
+            t: (0..60).map(|k| now - 3600 + k * 60).collect(),
+            ..dcontroller_api::History::default()
+        };
+        st.resend_series(&mut h).unwrap();
+        h.resend
+    };
+    let before = series(&st);
+    assert_eq!(before[0].filled_late.iter().sum::<i64>(), 1);
+    // Each read in its minute, signed.
+    let k = |t: i64| usize::try_from((t - (now - 3600)).div_euclid(60)).unwrap();
+    let fl = &before[0].filled_late;
+    assert_eq!(
+        (fl[k(now - 400)], fl[k(now - 100)], fl[k(now - 50)]),
+        (4, -1, -2)
+    );
+    // Rolled up and renamed, the sum holds.
+    st.roll_resend(now, 5 * 3600).unwrap();
+    assert_eq!(series(&st), before);
+    st.follow_name("tx", "tx2").unwrap();
+    assert_eq!(st.resend_windows(now).unwrap()[0].filled, [0, 1, 1, 1]);
 }

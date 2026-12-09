@@ -32,15 +32,40 @@ pub const SCHEMA: &str = "CREATE TABLE resend_sample (rx TEXT NOT NULL COLLATE N
          PRIMARY KEY (rx, tx, t)) WITHOUT ROWID;
      CREATE INDEX resend_hour_t ON resend_hour (t);";
 
+/// Schema step 17 (dstack v0.6.278, #219): what the late originals filled
+/// per read ([`Counts::filled`], signed), 0 in the rows before it.
+pub const SCHEMA_FILLED: &str =
+    "ALTER TABLE resend_sample ADD COLUMN filled INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE resend_minute ADD COLUMN filled INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE resend_hour ADD COLUMN filled INTEGER NOT NULL DEFAULT 0;";
+
 /// The tables, finest first.
 const TABLES: [&str; 3] = ["resend_sample", "resend_minute", "resend_hour"];
 
 /// The counted columns, in [`Counts`]' order.
-const COLUMNS: &str = "asked, lost, recovered, missing, duplicated, too_late";
+const COLUMNS: &str = "asked, lost, recovered, missing, duplicated, too_late, filled";
 
-/// Each line's counts over the Map's windows ([`WINDOWS`]): receiver,
-/// source, recovered and still missing per window.
-pub type Windows = Vec<(String, String, [u64; 4], [u64; 4])>;
+/// A row already there at the same key adds the new one's counts.
+const ADD_UP: &str = "ON CONFLICT (rx, tx, t) DO UPDATE SET asked = asked + excluded.asked,
+     lost = lost + excluded.lost, recovered = recovered + excluded.recovered,
+     missing = missing + excluded.missing,
+     duplicated = duplicated + excluded.duplicated,
+     too_late = too_late + excluded.too_late, filled = filled + excluded.filled";
+
+/// One line's counts over the Map's windows ([`WINDOWS`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Window {
+    /// The receiver and the source device.
+    pub rx: String,
+    pub tx: String,
+    pub recovered: [u64; 4],
+    pub missing: [u64; 4],
+    /// What the late originals filled (the sum clamped at 0).
+    pub filled: [u64; 4],
+}
+
+/// Every line with counts in the last 6 hours.
+pub type Windows = Vec<Window>;
 
 fn i(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
@@ -51,13 +76,13 @@ fn u(v: i64) -> u64 {
 }
 
 /// The rows of receiver `?1` at a stored resolution `unit_s` (1: the
-/// reads, 60, 3600) as `(tx, t, recovered, missing)`: the tier's own rows,
-/// then what the finer tiers hold past its last rolled-up row.
+/// reads, 60, 3600) as `(tx, t, recovered, missing, filled)`: the tier's
+/// own rows, then what the finer tiers hold past its last rolled-up row.
 fn source(unit_s: i64) -> String {
-    const READS: &str = "SELECT tx, t, recovered, missing FROM resend_sample WHERE rx = ?1";
+    const READS: &str = "SELECT tx, t, recovered, missing, filled FROM resend_sample WHERE rx = ?1";
     let minutes = format!(
-        "SELECT tx, t, recovered, missing FROM resend_minute WHERE rx = ?1 UNION ALL
-         SELECT tx, t - t % 60, SUM(recovered), SUM(missing) FROM ({READS})
+        "SELECT tx, t, recovered, missing, filled FROM resend_minute WHERE rx = ?1 UNION ALL
+         SELECT tx, t - t % 60, SUM(recovered), SUM(missing), SUM(filled) FROM ({READS})
          WHERE t >= (SELECT COALESCE(MAX(t) + 60, 0) FROM resend_minute WHERE rx = ?1)
          GROUP BY tx, t - t % 60"
     );
@@ -65,8 +90,8 @@ fn source(unit_s: i64) -> String {
         1 => READS.to_owned(),
         60 => minutes,
         _ => format!(
-            "SELECT tx, t, recovered, missing FROM resend_hour WHERE rx = ?1 UNION ALL
-             SELECT tx, t - t % 3600, SUM(recovered), SUM(missing) FROM ({minutes})
+            "SELECT tx, t, recovered, missing, filled FROM resend_hour WHERE rx = ?1 UNION ALL
+             SELECT tx, t - t % 3600, SUM(recovered), SUM(missing), SUM(filled) FROM ({minutes})
              WHERE t >= (SELECT COALESCE(MAX(t) + 3600, 0) FROM resend_hour WHERE rx = ?1)
              GROUP BY tx, t - t % 3600"
         ),
@@ -94,11 +119,7 @@ pub fn move_names(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Resul
                 &format!(
                     "INSERT INTO {table} ({col}, {other}, t, {COLUMNS})
                      SELECT ?2, {other}, t, {COLUMNS} FROM {table} WHERE {col} = ?1 AND true
-                     ON CONFLICT (rx, tx, t) DO UPDATE SET asked = asked + excluded.asked,
-                         lost = lost + excluded.lost, recovered = recovered + excluded.recovered,
-                         missing = missing + excluded.missing,
-                         duplicated = duplicated + excluded.duplicated,
-                         too_late = too_late + excluded.too_late"
+                     {ADD_UP}"
                 ),
                 params![old, new],
             )?;
@@ -120,12 +141,8 @@ impl Store {
         for (source, c) in rows.iter().filter(|(_, c)| c.any()) {
             txn.execute(
                 &format!(
-                    "INSERT INTO resend_sample (rx, tx, t, {COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                     ON CONFLICT (rx, tx, t) DO UPDATE SET asked = asked + excluded.asked,
-                         lost = lost + excluded.lost, recovered = recovered + excluded.recovered,
-                         missing = missing + excluded.missing,
-                         duplicated = duplicated + excluded.duplicated,
-                         too_late = too_late + excluded.too_late"
+                    "INSERT INTO resend_sample (rx, tx, t, {COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) {ADD_UP}"
                 ),
                 params![
                     rx,
@@ -136,7 +153,8 @@ impl Store {
                     i(c.recovered),
                     i(c.missing),
                     i(c.duplicated),
-                    i(c.too_late)
+                    i(c.too_late),
+                    c.filled
                 ],
             )
             .map_err(|e| format!("resend row: {e}"))?;
@@ -155,8 +173,8 @@ impl Store {
         let minutes = crate::tiers::minute_span(at, window, now, KEEP_SECONDS);
         let hours = crate::tiers::hour_span(at, window, now, KEEP_MINUTES);
         let db = self.conn();
-        let sums =
-            "SUM(asked), SUM(lost), SUM(recovered), SUM(missing), SUM(duplicated), SUM(too_late)";
+        let sums = "SUM(asked), SUM(lost), SUM(recovered), SUM(missing), SUM(duplicated),
+            SUM(too_late), SUM(filled)";
         for (into, from, unit, (a, b)) in [
             ("resend_minute", "resend_sample", 60, minutes),
             ("resend_hour", "resend_minute", 3600, hours),
@@ -216,8 +234,9 @@ impl Store {
     }
 
     /// `h`'s resend series (#219): per source device into its receiver,
-    /// recovered and still missing per bucket of `h.t` (`h.step_s`, from
-    /// the tier `h.tier_s` names); only sources with counts.
+    /// recovered, still missing and what the late originals filled per
+    /// bucket of `h.t` (`h.step_s`, from the tier `h.tier_s` names); only
+    /// sources with counts.
     pub fn resend_series(&self, h: &mut History) -> Result<(), String> {
         let (Some(&first), Some(&last)) = (h.t.first(), h.t.last()) else {
             return Ok(());
@@ -227,7 +246,7 @@ impl Store {
         let db = self.read_conn();
         let mut q = db
             .prepare(&format!(
-                "SELECT tx, t, recovered, missing FROM ({}) WHERE t >= ?2 AND t < ?3 ORDER BY t",
+                "SELECT tx, t, recovered, missing, filled FROM ({}) WHERE t >= ?2 AND t < ?3 ORDER BY t",
                 source(h.tier_s)
             ))
             .map_err(|e| e.to_string())?;
@@ -238,16 +257,17 @@ impl Store {
                     r.get::<_, i64>(1)?,
                     u(r.get(2)?),
                     u(r.get(3)?),
+                    r.get::<_, i64>(4)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         let mut out: Vec<ResendSeries> = Vec::new();
         for row in rows {
-            let (source, t, recovered, missing) = row.map_err(|e| e.to_string())?;
+            let (source, t, recovered, missing, filled) = row.map_err(|e| e.to_string())?;
             let Ok(k) = usize::try_from((t - first).div_euclid(step)) else {
                 continue;
             };
-            if k >= n || recovered + missing == 0 {
+            if k >= n || (recovered + missing == 0 && filled == 0) {
                 continue;
             }
             let s = match out
@@ -260,12 +280,14 @@ impl Store {
                         source,
                         recovered: vec![0; n],
                         missing: vec![0; n],
+                        filled_late: vec![0; n],
                     });
                     out.last_mut().expect("pushed above")
                 }
             };
             s.recovered[k] += recovered;
             s.missing[k] += missing;
+            s.filled_late[k] += filled;
         }
         out.sort_by_key(|s| s.source.to_ascii_lowercase());
         h.resend = out;
@@ -275,7 +297,7 @@ impl Store {
 
 fn windows_in(db: &Connection, now: i64) -> rusqlite::Result<Windows> {
     let sum = |col: &str, w: i64| format!("SUM(CASE WHEN t > {} THEN {col} ELSE 0 END)", now - w);
-    let cols: Vec<String> = ["recovered", "missing"]
+    let cols: Vec<String> = ["recovered", "missing", "filled"]
         .iter()
         .flat_map(|c| WINDOWS.iter().map(move |&w| sum(c, w)))
         .collect();
@@ -287,13 +309,18 @@ fn windows_in(db: &Connection, now: i64) -> rusqlite::Result<Windows> {
         cols.join(", ")
     ))?;
     let rows = q.query_map(params![now - WINDOWS[3], now], |r| {
-        let mut rec = [0u64; 4];
-        let mut miss = [0u64; 4];
+        let mut w = Window {
+            rx: r.get(0)?,
+            tx: r.get(1)?,
+            ..Window::default()
+        };
         for k in 0..4 {
-            rec[k] = u(r.get(3 + k)?);
-            miss[k] = u(r.get(7 + k)?);
+            w.recovered[k] = u(r.get(3 + k)?);
+            w.missing[k] = u(r.get(7 + k)?);
+            // A signed sum: clamped at 0 (`u`).
+            w.filled[k] = u(r.get(11 + k)?);
         }
-        Ok((r.get(0)?, r.get(1)?, rec, miss))
+        Ok(w)
     })?;
     rows.collect()
 }

@@ -48,9 +48,18 @@ pub struct ResendLine {
     /// window ([`WINDOWS`]).
     pub recovered: [u64; 4],
     /// Packets lost and not recovered in time (gaps the audio had), per
-    /// window: about `lost - recovered`, a hole counted once it is open at
-    /// two reads in a row (the counts are per slot, not per hole).
+    /// window: the receiver's own count of packets given up (dstack
+    /// v0.6.278, [`ResendLine::exact`]), else about `lost - recovered`, a
+    /// hole counted once it is open at two reads in a row (the counts are
+    /// per slot, not per hole).
     pub missing: [u64; 4],
+    /// Packets lost on the wire at first whose late original still came in
+    /// time (`lost - recovered - given_up`), per window; 0 from a receiver
+    /// older than dstack v0.6.278.
+    pub filled_late: [u64; 4],
+    /// The receiver's last read gives still missing exactly (its state
+    /// body is version 2, dstack v0.6.278).
+    pub exact: bool,
 }
 
 /// The resend counts of one source device into a receiver over a range,
@@ -61,6 +70,10 @@ pub struct ResendSeries {
     pub source: String,
     pub recovered: Vec<u64>,
     pub missing: Vec<u64>,
+    /// What the late originals filled, per bucket, signed (a hole lost in
+    /// one bucket and given up in the next counts +1 then -1): a sum over
+    /// buckets, clamped at 0, is the range's figure.
+    pub filled_late: Vec<i64>,
 }
 
 /// `POST /api/resend`: switch one link on or off, confirmed by the user.

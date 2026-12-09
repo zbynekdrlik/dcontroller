@@ -2676,6 +2676,7 @@ mod tests {
             state: "granted".into(),
             recovered: [10, 1280, 1300, 1300],
             missing: [0, missing, missing, missing],
+            ..ResendLine::default()
         };
         let links = |l: Option<ResendLine>| Links {
             links: vec![sum("mbc", "obs", 13_000, 3100, 0, 0)],

@@ -124,6 +124,9 @@ const MIGRATIONS: &[&str] = &[
     // resend state added per line, and their minutes and hours
     // (`resend/store.rs`).
     crate::resend::store::SCHEMA,
+    // 17: what the late originals filled per read (#219, dstack v0.6.278:
+    // lost - recovered - given_up of a version-2 read, 0 for version 1).
+    crate::resend::store::SCHEMA_FILLED,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
