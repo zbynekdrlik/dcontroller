@@ -23,6 +23,11 @@ pub struct Open {
     pub last: i64,
 }
 
+/// Whether two ports are one: names case aside, as the store keeps them.
+pub fn same(a: &PortKey, b: &PortKey) -> bool {
+    a.0.eq_ignore_ascii_case(&b.0) && a.1.eq_ignore_ascii_case(&b.1)
+}
+
 /// What a round does to the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
@@ -81,7 +86,7 @@ impl Plugs {
                     mac: mac.clone(),
                     at: at.clone(),
                 }),
-                Some(o) if &o.at == at => {
+                Some(o) if same(&o.at, at) => {
                     self.pending.remove(mac);
                     if now - o.last <= GAP_S {
                         o.last = now;
@@ -98,7 +103,7 @@ impl Plugs {
                 }
                 Some(o) => {
                     let seen = match self.pending.get_mut(mac) {
-                        Some((p, n)) if p == at => {
+                        Some((p, n)) if same(p, at) => {
                             *n += 1;
                             *n
                         }
@@ -225,6 +230,37 @@ mod tests {
         );
         // The flicker is forgotten: one more round there is again no move.
         assert!(p.take(90, &round(&[("m", at("b", "ether2"))])).is_empty());
+    }
+
+    #[test]
+    fn a_switch_name_in_another_case_is_the_same_port() {
+        // The store keeps a port's first spelling; the switch now says
+        // "STAGE": no move.
+        let mut p = Plugs::with(
+            [(
+                "m".to_owned(),
+                Open {
+                    at: at("stage", "ether8"),
+                    first: 0,
+                    last: 30,
+                },
+            )]
+            .into(),
+        );
+        assert_eq!(
+            p.take(60, &round(&[("m", at("STAGE", "ether8"))])),
+            [Act::Extend {
+                mac: "m".into(),
+                first: 0
+            }]
+        );
+        assert_eq!(
+            p.take(90, &round(&[("m", at("STAGE", "ether8"))])),
+            [Act::Extend {
+                mac: "m".into(),
+                first: 0
+            }]
+        );
     }
 
     #[test]

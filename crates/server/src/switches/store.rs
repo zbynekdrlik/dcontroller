@@ -438,18 +438,40 @@ impl Store {
         })
     }
 
-    /// A switch renamed: its ports' history goes on under the new name,
-    /// unless that name already has ports (then the old ones stay as they
-    /// are). `true` when moved.
+    /// A switch renamed: its ports' history goes on under the new name;
+    /// when the new name has ports already (an earlier switch had it), its
+    /// devices' stretches move to them and the old reads stay where they
+    /// are. `true` when the reads moved too.
     pub fn rename_switch(&self, old: &str, new: &str) -> Result<bool, String> {
-        let db = self.conn();
-        let n = db
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let n = tx
             .execute(
                 "UPDATE net_port SET switch = ?2 WHERE switch = ?1 COLLATE NOCASE
                  AND NOT EXISTS (SELECT 1 FROM net_port WHERE switch = ?2 COLLATE NOCASE)",
                 params![old, new],
             )
             .map_err(|e| format!("rename switch: {e}"))?;
+        if n == 0 {
+            let ports: Vec<(i64, String)> = {
+                let mut q = tx
+                    .prepare("SELECT id, name FROM net_port WHERE switch = ?1 COLLATE NOCASE")
+                    .map_err(|e| e.to_string())?;
+                q.query_map([old], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| e.to_string())?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(|e| e.to_string())?
+            };
+            for (id, name) in ports {
+                let to = port_id(&tx, new, &name).map_err(|e| format!("port id: {e}"))?;
+                tx.execute(
+                    "UPDATE net_plug SET port = ?2 WHERE port = ?1",
+                    params![id, to],
+                )
+                .map_err(|e| format!("rename switch plugs: {e}"))?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(n > 0)
     }
 

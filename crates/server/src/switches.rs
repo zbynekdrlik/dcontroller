@@ -111,6 +111,9 @@ pub struct Seen {
     pub heard: mndp::Announce,
     /// Its name on the page and in the history: its identity.
     pub name: String,
+    /// Every MAC it announced from (a switch can from several interfaces):
+    /// a rename is found by them.
+    pub macs: BTreeSet<String>,
     pub address: Ipv4Addr,
     /// When MNDP first and last heard it.
     pub found: Instant,
@@ -126,6 +129,10 @@ impl Seen {
     pub fn new(heard: mndp::Announce, address: Ipv4Addr, now: Instant) -> Self {
         Seen {
             name: heard.identity.clone(),
+            macs: (!heard.mac.is_empty())
+                .then(|| heard.mac.clone())
+                .into_iter()
+                .collect(),
             heard,
             address,
             found: now,
@@ -201,15 +208,44 @@ pub fn key_of(a: &mndp::Announce) -> String {
     a.identity.to_lowercase()
 }
 
-/// Whether an announcement under an identity already kept comes from
-/// another switch: another MAC at another address (two left at RouterOS's
-/// default "MikroTik"). That one is not read: it would mix its counters
-/// with the first one's under one name.
-pub fn twin(kept: &Seen, a: &mndp::Announce, address: Ipv4Addr) -> bool {
-    !kept.heard.mac.is_empty()
-        && !a.mac.is_empty()
-        && kept.heard.mac != a.mac
-        && kept.address != address
+/// What an announcement is to the switches kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// A switch kept under its identity: updated.
+    Known,
+    /// A switch kept under another identity, found by one of its MACs:
+    /// renamed from that key (`left_out`: it was in the left-out map).
+    Renamed { from: String, left_out: bool },
+    /// Another switch under an identity already kept: another MAC at
+    /// another address (two left at RouterOS's default "MikroTik"). Not
+    /// read: it would mix its counters with the first one's under one name.
+    Twin,
+    /// A new switch.
+    New,
+}
+
+/// The [`Fate`] of announcement `a`, heard at `address`.
+pub fn fate(st: &State, a: &mndp::Announce, address: Ipv4Addr) -> Fate {
+    let key = key_of(a);
+    if let Some(s) = st.switches.get(&key).or_else(|| st.excluded.get(&key)) {
+        let other = !a.mac.is_empty() && !s.macs.is_empty() && !s.macs.contains(&a.mac);
+        return if other && s.address != address {
+            Fate::Twin
+        } else {
+            Fate::Known
+        };
+    }
+    if !a.mac.is_empty() {
+        for (left_out, map) in [(false, &st.switches), (true, &st.excluded)] {
+            if let Some((k, _)) = map.iter().find(|(_, s)| s.macs.contains(&a.mac)) {
+                return Fate::Renamed {
+                    from: k.clone(),
+                    left_out,
+                };
+            }
+        }
+    }
+    Fate::New
 }
 
 /// The address SNMP asks a switch on: the one its announcement names when
@@ -589,33 +625,54 @@ mod tests {
     }
 
     #[test]
-    fn a_second_switch_under_a_kept_identity_is_a_twin_the_same_one_is_not() {
+    fn an_announcement_is_known_renamed_a_twin_or_new() {
         let t0 = Instant::now();
-        let first = Seen::new(announce("MikroTik", "aa"), Ipv4Addr::new(10, 0, 0, 1), t0);
+        let at = |n: u8| Ipv4Addr::new(10, 0, 0, n);
+        let mut st = State::default();
+        assert_eq!(fate(&st, &announce("stage", "aa"), at(1)), Fate::New);
+        st.switches.insert(
+            "stage".into(),
+            Seen::new(announce("stage", "aa"), at(1), t0),
+        );
+        assert_eq!(fate(&st, &announce("stage", "aa"), at(1)), Fate::Known);
+        // A case-only rename is the same key.
+        assert_eq!(fate(&st, &announce("STAGE", "aa"), at(1)), Fate::Known);
+        // The same switch from another interface at its address.
+        assert_eq!(fate(&st, &announce("stage", "ab"), at(1)), Fate::Known);
+        // Another switch under the same identity elsewhere: a twin.
+        assert_eq!(fate(&st, &announce("stage", "bb"), at(2)), Fate::Twin);
+        // Renamed: its MAC under a new identity.
+        assert_eq!(
+            fate(&st, &announce("stage_av_switch", "aa"), at(1)),
+            Fate::Renamed {
+                from: "stage".into(),
+                left_out: false
+            }
+        );
+        // Also by a second MAC it announced from before.
+        st.switches
+            .get_mut("stage")
+            .unwrap()
+            .macs
+            .insert("ab".into());
+        assert_eq!(
+            fate(&st, &announce("stage_av_switch", "ab"), at(1)),
+            Fate::Renamed {
+                from: "stage".into(),
+                left_out: false
+            }
+        );
+        // A left-out one renamed is found in its map.
+        st.excluded
+            .insert("poe".into(), Seen::new(announce("poe", "cc"), at(3), t0));
+        assert_eq!(
+            fate(&st, &announce("poe-switch", "cc"), at(3)),
+            Fate::Renamed {
+                from: "poe".into(),
+                left_out: true
+            }
+        );
         assert_eq!(key_of(&announce("Stage_AV", "aa")), "stage_av");
-        // Another MAC at another address: another switch.
-        assert!(twin(
-            &first,
-            &announce("MikroTik", "bb"),
-            Ipv4Addr::new(10, 0, 0, 2)
-        ));
-        // Another MAC at the same address: the same switch announcing from
-        // another interface.
-        assert!(!twin(
-            &first,
-            &announce("MikroTik", "bb"),
-            Ipv4Addr::new(10, 0, 0, 1)
-        ));
-        assert!(!twin(
-            &first,
-            &announce("MikroTik", "aa"),
-            Ipv4Addr::new(10, 0, 0, 9)
-        ));
-        assert!(!twin(
-            &first,
-            &announce("MikroTik", ""),
-            Ipv4Addr::new(10, 0, 0, 2)
-        ));
     }
 
     #[test]

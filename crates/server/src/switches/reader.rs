@@ -57,9 +57,6 @@ pub(super) struct Reader {
     host: String,
     own: Vec<String>,
     started: Instant,
-    /// The MACs of second switches under an identity already read, said
-    /// once.
-    twins: std::collections::BTreeSet<String>,
 }
 
 /// The box's own MACs (`/sys/class/net/*/address`), loopback aside.
@@ -122,7 +119,6 @@ impl Reader {
                 .unwrap_or_default(),
             own: own_macs(),
             started: Instant::now(),
-            twins: std::collections::BTreeSet::new(),
         }
     }
 
@@ -211,33 +207,52 @@ impl Reader {
         let excluded = self.excluded(&a.identity);
         let key = super::key_of(&a);
         let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
-        // Renamed: the same MAC under another identity. Its entry, its
-        // reads, its devices' stretches and its ports' history follow it.
-        let renamed = (!a.mac.is_empty() && !st.switches.contains_key(&key))
-            .then(|| {
-                st.switches
-                    .iter()
-                    .find(|(k, s)| **k != key && s.heard.mac == a.mac)
-                    .map(|(k, _)| k.clone())
-            })
-            .flatten();
-        if let Some(old) = renamed
-            && let Some(mut s) = st.switches.remove(&old)
-        {
-            info!(was = %s.name, now = %a.identity, mac = %a.mac, "switches: a switch was renamed");
-            self.plugs.rename_switch(&s.name, &a.identity);
-            match self.history.rename_switch(&s.name, &a.identity) {
-                Ok(true) => {
-                    info!(was = %s.name, now = %a.identity, "switches: its ports' history goes on under the new name")
+        match super::fate(&st, &a, address) {
+            super::Fate::Twin => {
+                // Kept left out under its own key and name, so the devices
+                // behind it are placed on the port leading to it.
+                let twin_key = format!("{key} {}", a.mac);
+                if !st.excluded.contains_key(&twin_key) {
+                    let kept = st.switches.get(&key).or_else(|| st.excluded.get(&key));
+                    warn!(switch = %a.identity, mac = %a.mac, %address, kept_at = ?kept.map(|s| s.address),
+                        "switches: a second switch announces an identity already read, not read (give it its own identity)");
                 }
-                Ok(false) => {}
-                Err(e) => warn!(error = %e, "switches: its ports' history not renamed"),
+                let name = format!("{} ({})", a.identity, a.mac);
+                let e = st
+                    .excluded
+                    .entry(twin_key)
+                    .or_insert_with(|| Seen::new(a.clone(), address, now));
+                e.name = name;
+                e.address = address;
+                e.last_heard = now;
+                return;
             }
-            if let Some(k) = self.kept.remove(&old) {
-                self.kept.insert(key.clone(), k);
+            super::Fate::Renamed { from, left_out } => {
+                let map = if left_out {
+                    &mut st.excluded
+                } else {
+                    &mut st.switches
+                };
+                if let Some(mut s) = map.remove(&from) {
+                    info!(was = %s.name, now = %a.identity, mac = %a.mac, "switches: a switch was renamed");
+                    match self.history.rename_switch(&s.name, &a.identity) {
+                        Ok(true) => {
+                            info!(was = %s.name, now = %a.identity, "switches: its ports' history goes on under the new name")
+                        }
+                        Ok(false) => {
+                            info!(was = %s.name, now = %a.identity, "switches: the new name had ports: its devices moved to them")
+                        }
+                        Err(e) => warn!(error = %e, "switches: its ports' history not renamed"),
+                    }
+                    self.plugs.rename_switch(&s.name, &a.identity);
+                    if let Some(k) = self.kept.remove(&from) {
+                        self.kept.insert(key.clone(), k);
+                    }
+                    s.name = a.identity.clone();
+                    st.switches.insert(key.clone(), s);
+                }
             }
-            s.name = a.identity.clone();
-            st.switches.insert(key.clone(), s);
+            super::Fate::Known | super::Fate::New => {}
         }
         // Left out now, read before (or back in): kept in one map only, and
         // read anew when back.
@@ -246,8 +261,14 @@ impl Reader {
         } else {
             &mut st.excluded
         };
-        if other.remove(&key).is_some() {
+        if let Some(s) = other.remove(&key) {
             self.kept.remove(&key);
+            let map = if excluded {
+                &mut st.excluded
+            } else {
+                &mut st.switches
+            };
+            map.insert(key.clone(), s);
         }
         let map = if excluded {
             &mut st.excluded
@@ -255,16 +276,13 @@ impl Reader {
             &mut st.switches
         };
         match map.get_mut(&key) {
-            Some(s) if super::twin(s, &a, address) => {
-                if self.twins.insert(a.mac.clone()) {
-                    warn!(switch = %a.identity, mac = %a.mac, %address, kept = %s.heard.mac, kept_at = %s.address,
-                        "switches: a second switch announces an identity already read, not read (give it its own identity)");
-                }
-            }
             Some(s) => {
                 if s.address != address {
                     info!(switch = %s.name, was = %s.address, now = %address, "switches: a switch's address changed");
                     s.address = address;
+                }
+                if !a.mac.is_empty() {
+                    s.macs.insert(a.mac.clone());
                 }
                 s.name = a.identity.clone();
                 s.heard = a;
@@ -567,18 +585,21 @@ impl Reader {
         let mut placed = topo::place(&fresh, &unread, &mikrotiks);
         // A device behind its silent switch is held, then placed quietly,
         // and comes back quietly (`switches::placing`): it did not move.
-        let learned = |k: &topo::PortKey| {
-            fresh
+        let learned = |tables: &[topo::SwitchMacs], k: &topo::PortKey| {
+            tables
                 .iter()
                 .find(|s| s.identity.eq_ignore_ascii_case(&k.0))
-                .and_then(|s| s.ports.iter().find(|(p, _)| *p == k.1))
-                .map(|(_, l)| l)
+                .and_then(|s| s.ports.iter().find(|(p, _)| p.eq_ignore_ascii_case(&k.1)))
+                .map(|(_, l)| l.clone())
         };
         let mut quiet = std::collections::BTreeSet::new();
         placed.retain(|mac, to| {
             let open = self.plugs.open.get(mac);
-            let from = open.and_then(|o| learned(&o.at));
-            match super::placing(open, to, learned(to), from, &mikrotiks, now) {
+            // Where a port leads is topology: an older read of the old
+            // port's switch answers it (its last tables may have failed).
+            let from = open.and_then(|o| learned(&known_tables, &o.at));
+            let to_l = learned(&fresh, to);
+            match super::placing(open, to, to_l.as_ref(), from.as_ref(), &mikrotiks, now) {
                 super::Placing::Place => true,
                 super::Placing::Hold => {
                     debug!(%mac, shows = %super::port_text(to), "switches: a device behind its silent switch, not moved");

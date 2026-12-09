@@ -386,10 +386,24 @@ fn a_renamed_switchs_ports_keep_their_history() {
         .port_figures(&[key("stage_av_switch", "ether8")], T0 - 60, T0 + 60)
         .unwrap();
     assert_eq!(f[&key("stage_av_switch", "ether8")].fcs, 1);
-    // A name that has ports already: left as they are.
+    // A name that has ports already: the reads stay, the devices'
+    // stretches move to the new name's ports.
     s.add_port_samples(&[sample("other", "ether1", T0, 7, 7, 0)])
         .unwrap();
+    s.take_plugs(
+        T0,
+        &[Act::Start {
+            mac: "m".into(),
+            at: key("other", "ether1"),
+        }],
+        &[],
+    )
+    .unwrap();
     assert!(!s.rename_switch("other", "stage_av_switch").unwrap());
+    assert_eq!(
+        s.open_plugs().unwrap()["m"].at,
+        key("stage_av_switch", "ether1")
+    );
 }
 
 #[test]
