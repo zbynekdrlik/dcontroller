@@ -212,6 +212,21 @@ mod tests {
              view! {{ <b title={{A_HOVER}}>{{A_HOVERS}}</b> <i title=A_HOVER>\"x\"</i> }}"
         );
         assert!(hover_shown(&quiet).is_empty(), "{quiet}");
+        // A view's body ends at its own closing brace: a brace in a string,
+        // an escaped quote, a nested block do not end it; past it, a Rust
+        // block is no text.
+        for body in [
+            r#"<p>"}"</p> <p>{A_HOVER}</p>"#,
+            r#"<p>"\"}"</p> <p>{A_HOVER}</p>"#,
+            r#"<p class={c}>"x"</p> <p>{A_HOVER}</p>"#,
+        ] {
+            let code = format!("{one}\nview! {{ {body} }}");
+            assert_eq!(hover_shown(&code), ["A_HOVER"], "{body}");
+        }
+        let after = format!(
+            "{one}\nview! {{ <p class={{c}}>\"x\"</p> }} fn g(c: bool) -> &'static str {{ if c {{ A_HOVER }} else {{ A_HOVER }} }}"
+        );
+        assert!(hover_shown(&after).is_empty(), "{after}");
         // A static hover is skipped and checked as a const is.
         let st = "static C_HOVER: &str = \"Lost on the wire, asked again from its source and played in time.\";";
         assert!(standing_in("f", st).is_empty());
