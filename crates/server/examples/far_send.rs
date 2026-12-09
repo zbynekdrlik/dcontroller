@@ -122,12 +122,14 @@ fn main() -> Result<(), String> {
             .map_err(|e| e.to_string())?,
             name: args.get(4).ok_or("rename needs a name")?.clone(),
             reroute: args.get(5).map(String::as_str) == Some("reroute"),
-            after_ns: match (args.get(6).map(String::as_str), args.get(7)) {
-                (Some("after"), Some(s)) => {
+            after_ns: match (args.get(6).map(String::as_str), args.get(7), args.get(8)) {
+                (None, _, _) => 0,
+                (Some("after"), Some(s), None) => {
                     let s: i64 = s.parse().map_err(|e| format!("after: {e}"))?;
                     s * 1_000_000_000
                 }
-                _ => 0,
+                (Some("after"), None, _) => return Err("after needs its seconds".into()),
+                _ => return Err(format!("unknown arguments: {:?}", &args[6..])),
             },
             step: Step::Wait,
         }),

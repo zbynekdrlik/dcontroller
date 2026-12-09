@@ -461,9 +461,9 @@ pub async fn far_reroute_route(
 }
 
 /// A far re-route's reply for the bridge's host (dstack issue 577): a
-/// refusal (`ok: false`, the host's `HostError::Refused`), or the receivers
-/// re-routed with, when not all of them (each one tried), why (`message`,
-/// the host's `Rerouted::reason`).
+/// refusal (`ok: false`, the host's `HostError::Refused`: refused, or none
+/// of the planned re-routed), or the receivers re-routed with, when not
+/// all of them, why (`message`, the host's `Rerouted::reason`).
 pub fn far_reply(
     old: &str,
     new: &str,
@@ -471,6 +471,11 @@ pub fn far_reply(
 ) -> api::RenameReply<Vec<String>> {
     match r {
         Err(why) => Err(why).into(),
+        // Reached and re-routed none of the planned (each tried): refused
+        // with why (dstack's NOT_REROUTED).
+        Ok(o) if o.rerouted.is_empty() && !o.failed.is_empty() => {
+            Err(summary(old, new, &Ok(o)).1).into()
+        }
         Ok(o) => {
             let why = if o.failed.is_empty() {
                 String::new()

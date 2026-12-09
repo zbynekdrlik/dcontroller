@@ -51,20 +51,18 @@ pub fn server_url(bind: SocketAddr) -> String {
 
 /// A transport error in words: the kind and its cause ("Network Error"
 /// alone says nothing).
-fn transport(e: ureq::Error) -> String {
-    match e {
-        ureq::Error::Status(code, _) => format!("HTTP {code}"),
-        ureq::Error::Transport(t) => {
-            let cause = std::error::Error::source(&t).map(|s| format!(": {s}"));
-            format!(
-                "{}{}{}",
-                t.kind(),
-                t.message().map_or_else(String::new, |m| format!(": {m}")),
-                cause.unwrap_or_default()
-            )
-        }
-    }
+fn transport(t: &ureq::Transport) -> String {
+    let cause = std::error::Error::source(t).map(|s| format!(": {s}"));
+    format!(
+        "{}{}{}",
+        t.kind(),
+        t.message().map_or_else(String::new, |m| format!(": {m}")),
+        cause.unwrap_or_default()
+    )
 }
+
+/// The most of an error answer's body a reason carries.
+const BODY_WORDS: usize = 200;
 
 /// The host of `sender`'s bridge: the dcontroller server at `base`.
 pub struct ServerHost {
@@ -96,7 +94,9 @@ impl ServerHost {
         body: &impl Serialize,
     ) -> Result<api::RenameReply<Vec<String>>, HostError> {
         let url = format!("{}/api/far/{what}", self.base);
-        let json = serde_json::to_string(body).map_err(|e| HostError::Refused(e.to_string()))?;
+        // Nothing was sent: no server was reached.
+        let json = serde_json::to_string(body)
+            .map_err(|e| HostError::Down(format!("the request does not serialize: {e}")))?;
         let at = &self.base;
         let res = match self
             .agent
@@ -105,15 +105,27 @@ impl ServerHost {
             .send_string(&json)
         {
             Ok(r) => r,
-            Err(ureq::Error::Status(code, _)) => {
+            Err(ureq::Error::Status(code, r)) => {
+                // Reached: its own words (a 4xx says what it did not take).
+                let words: String = r
+                    .into_string()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(BODY_WORDS)
+                    .collect();
+                let words = if words.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", words.trim())
+                };
                 return Err(HostError::Refused(format!(
-                    "the dcontroller server at {at} answered HTTP {code}"
+                    "the dcontroller server at {at} answered HTTP {code}{words}"
                 )));
             }
-            Err(e) => {
+            Err(ureq::Error::Transport(t)) => {
                 return Err(HostError::Down(format!(
                     "the dcontroller server at {at}: {}",
-                    transport(e)
+                    transport(&t)
                 )));
             }
         };

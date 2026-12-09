@@ -7,7 +7,9 @@
 //! two passes of this run and is gone, the new name came up (or back) no
 //! earlier than one pass before it went, on the same box and ARC port ([`renamed_to`]),
 //! and the new name has no records of its own (no place, no last record of
-//! another box or port). A dstack app that takes a slot another one freed
+//! another box or port); then it waits, past that pass if it must, until
+//! the new name is read as the same app ([`same_app`]: maker, model and
+//! channel counts) and no carried rename runs. A dstack app that takes a slot another one freed
 //! (dsend closed, dlisten started on its port) is another device, and its
 //! own place and history must never be merged into the gone one's; it
 //! stays the rename alarm's, whose re-route someone confirms. Each move is
@@ -81,8 +83,10 @@ pub fn follows(
             let new = renamed_to(d, listed.iter())?;
             let (_, gone) = seen.of(&d.name)?;
             let (came, _) = seen.of(&new.name)?;
-            // Gone just now, and the new name came up as it went.
-            let in_place = gone >= now - 2 * every_s() && came >= gone - every_s();
+            // Gone just now, and the new name came up as it went (half a
+            // pass of slack: a pass takes its work on top of its wait).
+            let slack = every_s() / 2;
+            let in_place = gone >= now - 2 * every_s() - slack && came >= gone - every_s() - slack;
             // The new name's own records: none, or this box's under it
             // before (a rename back).
             let own = record(&new.name)
@@ -98,12 +102,18 @@ pub fn follows(
 /// Whether the record `new` is the same app as the gone `old`: its maker
 /// and model and its TX and RX channel counts as `old`'s last record had
 /// them (a rename keeps them; another dstack app that took the freed slot
-/// differs); `None` while either is not read. (A stub until the next
-/// commit.)
+/// differs); `None` while either is not read.
 pub fn same_app(old: &api::Device, new: &api::Device) -> Option<bool> {
-    let _ = (old, new);
-    Some(true)
+    let counts = |d: &api::Device| d.channels.as_ref().map(|c| (c.tx.len(), c.rx.len()));
+    let maker = |d: &api::Device| Some((d.manufacturer.clone()?, d.model.clone()?));
+    let (a, b) = (counts(old)?, counts(new)?);
+    let ((ma, mo_a), (mb, mo_b)) = (maker(old)?, maker(new)?);
+    Some(a == b && ma.eq_ignore_ascii_case(&mb) && mo_a.eq_ignore_ascii_case(&mo_b))
 }
+
+/// The most passes a rename waits for the new name's maker, model and
+/// channels to be read (10 minutes) before it is left to the alarm.
+const UNREAD_PASSES: u32 = 20;
 
 /// The renames already followed while they hold: each is followed once,
 /// again only after it stopped (renamed back) and came again.
@@ -128,11 +138,15 @@ impl Followed {
     }
 }
 
-/// The known-devices thread's follow state across its passes.
+/// The known-devices thread's follow state across its passes: the renames
+/// seen as they happened and still to follow (with the passes they waited
+/// for the new name to be read), and those that are another app's.
 #[derive(Debug, Default)]
 pub struct Follower {
     seen: Sightings,
     followed: Followed,
+    pending: Vec<((String, String), u32)>,
+    others: Vec<(String, String)>,
 }
 
 impl Follower {
@@ -157,29 +171,80 @@ impl Follower {
             }
         };
         let placed: Vec<String> = places.places.into_iter().map(|p| p.device).collect();
-        let due = self
+        let record = |name: &str| {
+            known
+                .iter()
+                .map(|(k, _)| k)
+                .find(|k| k.name.eq_ignore_ascii_case(name))
+        };
+        let listed_as = |name: &str| listed.iter().find(|l| l.name.eq_ignore_ascii_case(name));
+        // Still `old` gone and seen under `new` (the same box and port).
+        let holds = |(old, new): &(String, String)| {
+            listed_as(old).is_none()
+                && record(old)
+                    .and_then(|r| renamed_to(r, listed.iter()))
+                    .is_some_and(|l| l.name.eq_ignore_ascii_case(new))
+        };
+        let mut holding: Vec<(String, String)> = follows(&known, listed, &self.seen, &placed, now)
+            .into_iter()
+            .chain(self.pending.iter().map(|(p, _)| p.clone()))
+            .chain(self.followed.0.iter().cloned())
+            .filter(|p| holds(p))
+            .collect();
+        holding.sort();
+        holding.dedup();
+        self.others.retain(|p| holds(p));
+        let waited: HashMap<(String, String), u32> = self.pending.drain(..).collect();
+        // Not followed yet (the followed ones that no longer hold are
+        // forgotten: a rename back and forth follows again).
+        self.pending = self
             .followed
-            .due(follows(&known, listed, &self.seen, &placed, now));
+            .due(holding)
+            .into_iter()
+            .filter(|p| !self.others.contains(p))
+            .map(|p| {
+                let n = waited.get(&p).copied().unwrap_or(0);
+                (p, n)
+            })
+            .collect();
         if carrying {
-            if !due.is_empty() {
-                info!(renames = ?due, "known devices: a carried rename runs, renames followed on the next pass");
+            if !self.pending.is_empty() {
+                info!(renames = ?self.pending, "known devices: a carried rename runs, renames followed on a later pass");
             }
             return;
         }
-        for (old, new) in due {
-            match store.follow_name(&old, &new) {
-                Ok(m) => {
-                    self.followed.done(&old, &new);
-                    if m != Moved::default() {
-                        info!(%old, %new, moved = %m.text(), "known devices: a rename seen, the place and the history follow the new name");
-                        log(changes, &old, &new, now, &m);
+        let mut still = Vec::new();
+        for ((old, new), waits) in std::mem::take(&mut self.pending) {
+            let same = match (record(&old), listed_as(&new)) {
+                (Some(r), Some(l)) => same_app(r, l),
+                _ => None,
+            };
+            match same {
+                Some(false) => {
+                    info!(%old, %new, "known devices: another device took the slot of the gone one, its place and history are not moved");
+                    self.others.push((old, new));
+                }
+                None if waits + 1 >= UNREAD_PASSES => {
+                    info!(%old, %new, "known devices: the new name's model and channels were never read, the rename is left to the alarm");
+                    self.others.push((old, new));
+                }
+                None => still.push(((old, new), waits + 1)),
+                Some(true) => match store.follow_name(&old, &new) {
+                    Ok(m) => {
+                        self.followed.done(&old, &new);
+                        if m != Moved::default() {
+                            info!(%old, %new, moved = %m.text(), "known devices: a rename seen, the place and the history follow the new name");
+                            log(changes, &old, &new, now, &m);
+                        }
                     }
-                }
-                Err(e) => {
-                    warn!(%old, %new, error = %e, "known devices: the place and the history did not follow the rename (tried again on the next pass)")
-                }
+                    Err(e) => {
+                        warn!(%old, %new, error = %e, "known devices: the place and the history did not follow the rename (tried again on the next pass)");
+                        still.push(((old, new), waits));
+                    }
+                },
             }
         }
+        self.pending = still;
     }
 }
 
