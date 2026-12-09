@@ -1,0 +1,21 @@
+---
+paths:
+  - "crates/server/src/switches.rs"
+  - "crates/server/src/switches/**"
+  - "crates/web/src/switches.rs"
+  - "crates/web/src/swpage.rs"
+  - "e2e/fake-switch.ts"
+---
+
+# Switch ports (#215)
+
+- The reader finds MikroTiks by MNDP (UDP 5678, bound on 0.0.0.0, only announcements whose source lies in the LAN interface's network) and reads them with csnmp (read-only GETBULK walks, never a SET). `[switches] community` turns it on; `exclude` leaves identities out, `interface` names the LAN (default: the default route's, never the Dante leg: refused at config load and at start).
+- RouterOS 7.23–7.25: the BRIDGE-MIB MAC table (`dot1dTpFdbPort`) comes back in VLAN blocks with MACs repeated and out of order; csnmp's walk stops on the duplicate. Read Q-BRIDGE `dot1qTpFdbPort` + `dot1qTpFdbStatus` (learned = 3), merged over VLANs, `dot1dBasePortIfIndex` for the ifIndex.
+- The MIKROTIK-MIB neighbour table's interface column is the VLAN interface (`vlan::89::basic`), never the port: uplinks come from the MAC table (a port that learned a MikroTik's MAC; the direct one is the switch whose port back learned none of the others behind). Its MAC and identity columns name MikroTiks MNDP does not hear.
+- A device is placed only on a port that learned no MikroTik that is (or may be) read: a switch not asked yet, or silent for under `SILENT_LONG`, keeps its devices unplaced instead of moving them onto the port leading to it (the first live run logged ~80 false moves before this). Unread = left out, never answered, silent 10 min, or only a neighbour table names it after 10 min of running.
+- "Many MACs" counts makers' (universal) MACs only: a PC with containers (locally administered MACs) is no switch.
+- A router's interface name can carry spaces (`sfp-sfpplus1 FOH1 audio` on router_snv): it is the name, keep it whole; `ifAlias` is the comment.
+- The IEEE register is `/usr/share/ieee-data/oui.txt` (ieee-data); some names are cut short there ("Audinate Pty L"): `short_vendor` drops legal forms and a last single letter.
+- A switch tried from the box before code: `scratchpad/i215/swprobe` (a throwaway crate on `crates/server` as a path dependency that starts the reader and prints `/api/switches` and the devices after N s); share it with `airuleset.py share --private` and fetch it on the box from dev1's tailscale address.
+- SNV: four CRS310 + the CRS320 router answer `public`; `poe-switch` (RB960PGS) has SNMP off (shown "no answer", no trouble). PP's four MikroTiks did not answer `public` on 9.12.2026: no `[switches]` there until they do.
+- E2E: `e2e/fake-switch.ts` binds UDP 161 on 10.198.0.11/.12 (e2e1, the namespace's mapped root may) and announces MNDP to 10.198.0.1; its counters are computed per request from the elapsed time, so a rate the page shows is 100 Mbit/s give or take the reads' timing (assert 99–101). A move needs two MAC rounds (30 s apart): poll `/api/changes` up to 150 s.
