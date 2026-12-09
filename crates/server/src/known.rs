@@ -47,6 +47,25 @@ fn clock_id(d: &api::Device) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+/// The MAC of a device's primary interface, when read.
+fn mac(d: &api::Device) -> Option<&str> {
+    d.network
+        .as_ref()?
+        .first()
+        .map(|n| n.mac.as_str())
+        .filter(|m| !m.is_empty())
+}
+
+/// Whether `a` and `b` are one box: their clock ids when both are read
+/// (a Dante clock id is the device's MAC), else their primary MACs (#217:
+/// a device whose clock does not answer, as dstack's own in a test).
+fn same_box(a: &api::Device, b: &api::Device) -> bool {
+    match (clock_id(a), clock_id(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => matches!((mac(a), mac(b)), (Some(x), Some(y)) if x.eq_ignore_ascii_case(y)),
+    }
+}
+
 /// The port of an ARC address `ip:port`.
 fn port(address: &str) -> Option<&str> {
     address
@@ -55,20 +74,20 @@ fn port(address: &str) -> Option<&str> {
         .filter(|p| !p.is_empty())
 }
 
-/// `listed` is `gone` under another name: the same clock id on the same ARC
-/// port. A rename keeps both, even with a new address (6.12: strih-obs on
+/// `listed` is `gone` under another name: the same box ([`same_box`]: its
+/// clock id, else its MAC) on the same ARC port (one per process on a
+/// host). A rename keeps both, even with a new address (6.12: strih-obs on
 /// .103 became strih-pp-obs on .202); another device on the same host has
 /// another port, and another box that took the address another clock id.
 fn renamed_to<'a>(
     gone: &api::Device,
     mut listed: impl Iterator<Item = &'a api::Device>,
 ) -> Option<&'a api::Device> {
-    let id = clock_id(gone)?;
     let at = port(&gone.address)?;
     listed.find(|l| {
         !l.name.eq_ignore_ascii_case(&gone.name)
             && port(&l.address) == Some(at)
-            && clock_id(l) == Some(id)
+            && same_box(gone, l)
     })
 }
 
@@ -232,6 +251,48 @@ mod tests {
     }
 
     #[test]
+    fn a_box_whose_clock_does_not_answer_is_known_by_its_mac() {
+        let nic = |mut d: api::Device| {
+            d.clock = None;
+            d.network = Some(vec![api::NetPort {
+                mac: "42:ED:e4:fe:db:77".into(),
+                ..api::NetPort::default()
+            }]);
+            d
+        };
+        let known = vec![(nic(dev("e2e-nb-bridge", "10.199.0.1:4441", "", &[])), 100)];
+        let listed = [
+            nic(dev("e2e-nb-outside", "10.199.0.1:4441", "", &[])),
+            // Another process on the box (its own port): not it.
+            nic(dev(
+                "dc-e2e-device",
+                "10.199.0.1:4440",
+                "",
+                &[("e2e-nb-bridge", "L")],
+            )),
+        ];
+        let r = renames(&known, &listed);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].new, "e2e-nb-outside");
+        // No clock id and no MAC read: nothing to know it by.
+        let bare = |mut d: api::Device| {
+            d.clock = None;
+            d
+        };
+        let known = vec![(bare(dev("e2e-nb-bridge", "10.199.0.1:4441", "", &[])), 100)];
+        let listed = [
+            bare(dev("e2e-nb-outside", "10.199.0.1:4441", "", &[])),
+            bare(dev(
+                "dc-e2e-device",
+                "10.199.0.1:4440",
+                "",
+                &[("e2e-nb-bridge", "L")],
+            )),
+        ];
+        assert!(renames(&known, &listed).is_empty());
+    }
+
+    #[test]
     fn a_rename_with_no_receiver_left_or_another_device_is_none() {
         let known = vec![(dev("zbynek-nb-bridge", "10.77.7.113:4442", MAC, &[]), 100)];
         // Re-routed already: nobody on the old name.
@@ -257,6 +318,24 @@ mod tests {
             ),
         ];
         assert!(renames(&known, &gone).is_empty());
+        // Another box (another clock id) that took the port, whatever its MAC.
+        let mut other = dev(
+            "zbynek-studio",
+            "10.77.7.113:4442",
+            "aa:bb:cc:dd:ee:ff",
+            &[],
+        );
+        other.network = Some(vec![api::NetPort {
+            mac: MAC.into(),
+            ..api::NetPort::default()
+        }]);
+        let iem = dev(
+            "iem-mixer",
+            "10.77.7.111:4440",
+            "e0",
+            &[("zbynek-nb-bridge", "L")],
+        );
+        assert!(renames(&known, &[other, iem]).is_empty());
         // Still listed under its name: no rename.
         let same = [
             dev("zbynek-nb-bridge", "10.77.7.113:4442", MAC, &[]),

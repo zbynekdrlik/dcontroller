@@ -157,11 +157,12 @@ test("a bridge renamed outside dcontroller is shown, and its receivers move only
     await startBridge(page);
     expect((await (await a.subscribe(FAR.device)).json()).ok).toBe(true);
     await expect.poll(a.source, { timeout: 15_000 }).toBe(`L@${FAR.device}`);
-    // The server knows a device across a rename by its last record (clock
-    // id on its ARC port), written every 30 s (`known.rs`): its clock read,
-    // then one write period.
+    // The server knows a device across a rename by its last record (its
+    // clock id, else its MAC, on its ARC port; dstack's devices here have no
+    // clock answer), written every 30 s (`known.rs`): its MAC read, then one
+    // write period.
     await expect
-      .poll(async () => (await a.devices()).devices.find((d: any) => d.name === FAR.device)?.clock?.id ?? "", { timeout: 60_000 })
+      .poll(async () => (await a.devices()).devices.find((d: any) => d.name === FAR.device)?.network?.[0]?.mac ?? "", { timeout: 60_000 })
       .not.toBe("");
     await page.waitForTimeout(31_000);
 
