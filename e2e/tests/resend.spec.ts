@@ -150,6 +150,23 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     drop(4, RX_PORTS, "10%");
     await expect.poll(async () => (await line())?.recovered?.[0] ?? 0, { timeout: 60_000, intervals: [2_000] }).toBeGreaterThan(was);
     await expect(label).toContainText(/↻ [1-9]/, { timeout: 30_000 });
+    // Its latency not recorded yet (the recorder reads a new receiver's
+    // flows within a minute): the panel says so and still shows the
+    // resend tiles (the server's real answer, its latency left out).
+    const history = (u: URL) => u.pathname === `/api/history/${RESEND}`;
+    await page.route(history, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.flows = [];
+      await route.fulfill({ response, json: body });
+    });
+    await expect(page.getByTestId("map-nothing")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("map-recovered").locator(".v")).not.toHaveText("0", { timeout: 30_000 });
+    await page.unroute(history);
+    // Its latency recorded: the tiles and the chart with its resend bars.
+    const now = () => Math.floor(Date.now() / 1000);
+    await expect.poll(async () => ((await json(`/api/history/${RESEND}?from=${now() - 300}&to=${now()}`)).flows as any[]).length, { timeout: 90_000, intervals: [2_000] }).toBeGreaterThan(0);
+    await expect(page.getByTestId("map-nothing")).toHaveCount(0, { timeout: 30_000 });
     await expect(page.getByTestId("map-recovered").locator(".v")).not.toHaveText("0", { timeout: 30_000 });
     await expect(page.getByTestId("map-chart")).not.toHaveAttribute("data-resend-marks", "0", { timeout: 30_000 });
     await expect(page.getByTestId("map-chart")).toHaveAttribute("data-resend-marks", /^[1-9]/);
