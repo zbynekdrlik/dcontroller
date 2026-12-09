@@ -880,4 +880,72 @@ mod tests {
         let new = app("desk-2", "192.0.2.20:4440", "board-x");
         assert_eq!(same_app(&old, &new), Some(true));
     }
+
+    #[test]
+    fn a_new_name_listed_before_its_first_read_is_still_followed() {
+        // Discovery lists the new name before its first read: no clock id,
+        // no MAC, no channels (and that bare row is written down); read a
+        // pass later.
+        let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        let bare = api::Device {
+            name: "nb-studio".into(),
+            address: "192.0.2.13:4442".into(),
+            ..api::Device::default()
+        };
+        step(&st, &changes, &mut f, std::slice::from_ref(&bare), T, false);
+        for t in [T + 31, T + 62] {
+            step(
+                &st,
+                &changes,
+                &mut f,
+                &[app("nb-studio", "192.0.2.13:4442", "dstack-far")],
+                t,
+                false,
+            );
+        }
+        assert_eq!(place_of(&st), "nb-studio");
+    }
+
+    #[test]
+    fn makers_and_models_are_compared_field_by_field_from_like_sources() {
+        // The old record's maker from product info, its model from mDNS (a
+        // product info that answered in part); the new one's both from
+        // mDNS: the makers come from different sources, cannot tell.
+        let mut old = app("desk", "192.0.2.20:4440", "board-x");
+        old.manufacturer = Some("Acme".into());
+        old.info = Some(api::Info {
+            manufacturer: Some("Acme".into()),
+            ..api::Info::default()
+        });
+        let mut new = app("desk-2", "192.0.2.20:4440", "board-x");
+        new.manufacturer = Some("Audinate".into());
+        assert_eq!(same_app(&old, &new), None);
+    }
+
+    #[test]
+    fn a_rename_back_after_an_hour_is_followed_back() {
+        let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        let studio = [app("nb-studio", "192.0.2.13:4442", "dstack-far")];
+        step(&st, &changes, &mut f, &studio, T, false);
+        assert_eq!(place_of(&st), "nb-studio");
+        // Listed as nb-studio for over an hour, then renamed back.
+        let mut t = T;
+        while t < T + 4000 {
+            t += 31;
+            step(&st, &changes, &mut f, &studio, t, false);
+        }
+        for k in 1..=3 {
+            step(
+                &st,
+                &changes,
+                &mut f,
+                std::slice::from_ref(&old),
+                t + 31 * k,
+                false,
+            );
+        }
+        assert_eq!(place_of(&st), "nb-bridge");
+    }
 }
