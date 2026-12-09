@@ -35,6 +35,7 @@ mod net;
 mod pages;
 mod parts;
 mod rename;
+mod renamed;
 mod samename;
 mod scenes;
 mod services;
@@ -425,6 +426,7 @@ fn App() -> impl IntoView {
         RwSignal::new(false),
     );
     provide_context(far_now);
+    provide_context(renamed::Last(RwSignal::new(None)));
     let load_far = move || {
         spawn_local(async move {
             match fetch_far().await {
@@ -533,6 +535,12 @@ fn App() -> impl IntoView {
                 _ => None,
             }).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="carriage-alarm">{line}</p>
+            })}
+            {move || devices.with(|d| match d {
+                Some(Ok(d)) => renamed::alarm(d),
+                _ => None,
+            }).map(|(line, href)| view! {
+                <p class="alarm" role="alert" data-testid="renamed-alarm"><a href=href data-testid="renamed-alarm-open">{line}</a></p>
             })}
             {move || devices.with(|d| match d {
                 Some(Ok(d)) => samename::alarm(d),
@@ -1104,6 +1112,12 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("rename", "device") => format!("rename device {}", e.rx_device),
         ("rename", "carry") => format!("rename device {}, carried along", e.rx_device),
         ("rename", "restore") => format!("put back device {}", e.rx_device),
+        // A renamed device's receivers re-routed to its new name (#217).
+        ("rename", "reroute") => format!(
+            "re-route the receivers of {} to device {}",
+            e.name_before.as_deref().unwrap_or("?"),
+            e.rx_device
+        ),
         ("rename", "tx") => format!("rename TX {} @ {}", e.rx_channel, e.rx_device),
         ("rename", _) => format!("rename RX {} @ {}", e.rx_channel, e.rx_device),
         ("setting", w) => format!("{} @ {}", w.replace('_', " "), e.rx_device),
@@ -3282,6 +3296,7 @@ mod tests {
             devices: vec![Device::default(); n],
             absent: Vec::new(),
             same_names: Vec::new(),
+            renamed: Vec::new(),
         }
     }
 

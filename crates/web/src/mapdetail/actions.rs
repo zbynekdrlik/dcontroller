@@ -283,6 +283,12 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         _ => None,
     });
     let video_box = d.all.with(|g| map::video_node_of(g, name).is_some());
+    // Renamed outside dcontroller, receivers left on the old name (#217):
+    // on the card of either name.
+    let renamed = d.ctl.devices.with(|x| match x {
+        Some(Ok(x)) => crate::renamed::of(x, name).cloned(),
+        _ => None,
+    });
     // Two or more devices answer under this name (#169).
     let twins = d.ctl.devices.with(|x| match x {
         Some(Ok(x)) => crate::samename::of(x, name).cloned(),
@@ -297,6 +303,8 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         (None, Some(a)) => view! { <AbsentDevice absent=a/> }.into_any(),
         // A video node (#182): the way off the Map.
         (None, None) if video_box => view! { <VideoNodeCard name=name.to_owned()/> }.into_any(),
+        // The old name of a renamed device: its card says where it went.
+        (None, None) if renamed.is_some() => ().into_any(),
         (None, None) => view! {
             <p class="muted" data-testid="map-dev-absent">"Not on the network: never seen."</p>
         }
@@ -310,6 +318,8 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
                 <span class="alarm-note">{crate::samename::BLIND}</span>
             </p>
         })}
+        {renamed.map(|r| view! { <crate::renamed::Card r=r/> })}
+        {crate::renamed::note(&name)}
         {(!video_box).then(|| view! { <a class="act" href=changes data-testid="map-changes">{format!("Changes of {name}")}</a> })}
         {place}
         {body}
