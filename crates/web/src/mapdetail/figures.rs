@@ -272,11 +272,11 @@ fn resend(
     };
     Some(view! {
         {tile_titled("map-recovered", "Recovered".to_owned(), map::num(rec), last(wrec), false,
-            format!("Lost on the wire, asked again from {from} and played in time."))}
+            RECOVERED_HOVER.to_owned())}
         {tile_titled("map-missing", "Still missing".to_owned(), map::num(miss), last(wmiss), miss > 0,
             missing_hover(exact).to_owned())}
         {(filled > 0).then(|| tile_titled("map-filled", "Filled late".to_owned(), map::num(filled), last(wfilled), false,
-            "Lost on the wire at first, then the late original came in time and was played: no resend needed.".to_owned()))}
+            FILLED_HOVER.to_owned()))}
     })
 }
 
@@ -312,9 +312,10 @@ fn bridge(d: Detail, to_dante: bool) -> AnyView {
 /// The Still missing tile's hover: the receiver's own count (dstack
 /// v0.6.278) or the estimate of an older one.
 fn missing_hover(exact: bool) -> &'static str {
-    if exact {
-        "Lost and not recovered in time: gaps the audio had. The receiver's own count of packets given up at the playout point."
-    } else {
-        "Lost and not recovered in time: gaps the audio had. About: lost minus recovered, a hole counted once it is open at two reads in a row (the receiver runs dstack older than 0.6.278)."
-    }
+    if exact { EXACT_HOVER } else { ABOUT_HOVER }
 }
+
+const RECOVERED_HOVER: &str = "Lost on the wire, asked again from its source and played in time.";
+const FILLED_HOVER: &str = "Lost on the wire at first, then the late original came in time and was played: no resend needed.";
+const EXACT_HOVER: &str = "Lost and not recovered in time: gaps the audio had. The receiver's own count of packets given up at the playout point.";
+const ABOUT_HOVER: &str = "Lost and not recovered in time: gaps the audio had. About: lost minus recovered, a hole counted once it is open at two reads in a row (the receiver runs dstack older than 0.6.278).";

@@ -718,6 +718,10 @@ async fn an_addressing_set_or_a_reboot_of_a_device_not_listed_is_refused_in_word
             ("addressing", "set", false)
         ]
     );
+    // What was asked, also when refused before the device was read.
     assert_eq!(log[2].rx_label, "primary");
-    assert_eq!(log[2].name_asked, None);
+    assert_eq!(
+        log[2].name_asked.as_deref(),
+        Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
+    );
 }

@@ -158,6 +158,16 @@ impl Link for Live<'_> {
     }
 }
 
+/// A switch's words in the log: what it came to, and why it was asked
+/// when it was part of another confirmed change (a re-route, #217).
+pub fn logged(message: &str, because: &str) -> String {
+    if because.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{message} ({because})")
+    }
+}
+
 /// The switches, one at a time.
 #[derive(Debug, Default)]
 pub struct Switcher {
@@ -212,11 +222,7 @@ impl Switcher {
             name_asked: named(Some(req.on)),
             name_after: named(done.after),
             ok: done.ok,
-            message: if because.is_empty() {
-                done.message.clone()
-            } else {
-                format!("{} ({because})", done.message)
-            },
+            message: logged(&done.message, because),
             ..dapi::ChangeEntry::default()
         });
         if let Some(s) = done.read {

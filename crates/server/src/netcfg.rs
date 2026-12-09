@@ -22,9 +22,10 @@
 //! reboot's confirm. The flow runs over [`NetDevice`], so its rules are
 //! tested with a stand-in for the device (`netcfg/tests.rs`).
 
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -104,7 +105,11 @@ pub fn view(a: Addressing) -> napi::Addressing {
 }
 
 /// The API's addressing as dstack takes it: every address IPv4, a gateway
-/// or DNS server left empty is none (`0.0.0.0`).
+/// or DNS server left empty is none (`0.0.0.0`). A static address whose
+/// gateway and DNS server differ is refused: dstack's write puts them in
+/// netaudio's order (DNS, then gateway), which no device has proven yet
+/// (dstack v0.6.276's known limit, dstack#580: every site device runs one
+/// address for both), so two different ones could come back swapped.
 pub fn parse(a: &napi::Addressing) -> Result<Addressing, String> {
     let Some((ip, netmask, gateway, dns)) = (match a {
         napi::Addressing::Dhcp => None,
@@ -125,12 +130,31 @@ pub fn parse(a: &napi::Addressing) -> Result<Addressing, String> {
         s.parse()
             .map_err(|_| format!("the {what} is not an IPv4 address: {s:?}"))
     };
+    let (gateway, dns) = (
+        addr("gateway", gateway, true)?,
+        addr("DNS server", dns, true)?,
+    );
+    if gateway != dns {
+        return Err(format!(
+            "the gateway ({gateway}) and the DNS server ({dns}) differ: dstack has not proven their order in the write on a device yet, so set both to one address"
+        ));
+    }
     Ok(Addressing::Static {
         ip: addr("address", ip, false)?,
         netmask: addr("netmask", netmask, false)?,
-        gateway: addr("gateway", gateway, true)?,
-        dns: addr("DNS server", dns, true)?,
+        gateway,
+        dns,
     })
+}
+
+/// A set's words for a dstack device the write was not confirmed on: its
+/// address is its PC's (dstack takes no addressing write).
+pub fn dstack_note(message: String, dstack: bool, ok: bool) -> String {
+    if dstack && !ok && message.starts_with("sent, but") {
+        format!("{message}: a dstack device takes no addressing write, its address is its PC's")
+    } else {
+        message
+    }
 }
 
 /// One interface in words: `primary DHCP 10.77.7.104/24`, `secondary
@@ -299,20 +323,22 @@ pub fn is_back(list: &[NetInterface], mac: [u8; 6], todo: &[(usize, Addressing)]
         })
 }
 
-/// Reads the device behind `dev` up to `tries` times, `pause` between,
-/// until it is back with `todo` applied ([`is_back`]).
+/// Reads the device behind `dev` until it is back with `todo` applied
+/// ([`is_back`]); `again` waits before each next read and says whether
+/// there is time for one (the follower's deadline).
 pub fn back_with(
     dev: &mut impl NetDevice,
     mac: [u8; 6],
     todo: &[(usize, Addressing)],
-    tries: usize,
-    mut pause: impl FnMut(),
+    mut again: impl FnMut() -> bool,
 ) -> Done {
     let mut last: Option<Vec<NetInterface>> = None;
-    for k in 0..tries {
-        if k > 0 {
-            pause();
+    let mut first = true;
+    loop {
+        if !first && !again() {
+            break;
         }
+        first = false;
         if let Ok(list) = dev.read() {
             let back = is_back(&list, mac, todo);
             last = Some(list);
@@ -383,10 +409,13 @@ impl NetDevice for Live<'_> {
     }
 }
 
-/// Sets and reboots, one at a time.
+/// Sets and reboots, one at a time; the devices whose return after a
+/// reboot is being followed get neither (a second reboot before the first
+/// took it down would find the configuration still pending).
 #[derive(Debug, Default)]
 pub struct NetCfg {
     lock: Mutex<()>,
+    following: Mutex<HashSet<String>>,
 }
 
 /// The device as discovery names it, or `name`.
@@ -420,7 +449,22 @@ fn reply(d: Done) -> napi::NetReply {
     }
 }
 
+/// Whether the ARC record of the device discovery lists as `name` names
+/// a dstack.
+fn is_dstack(dante: &dante::Shared, name: &str) -> bool {
+    dante::State::target(&dante.read().unwrap_or_else(|e| e.into_inner()), name)
+        .is_some_and(|(_, d)| d.txt.contains_key(dstack::announce::VERSION_KEY))
+}
+
 impl NetCfg {
+    /// Whether `device`'s return after a reboot is being followed.
+    fn rebooting(&self, device: &str) -> bool {
+        self.following
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&device.to_ascii_lowercase())
+    }
+
     /// One confirmed set by `user`, logged; the device is read again soon
     /// so `/api/devices` shows it.
     pub fn set(
@@ -434,11 +478,15 @@ impl NetCfg {
         let device = listed_name(dante, req.device.trim());
         let port = napi::port_name(req.port);
         info!(%user, %device, port, asked = %req.addressing.words(), "addressing: set asked");
-        let done = match parse(&req.addressing) {
+        let mut done = match parse(&req.addressing) {
             Err(why) => Done::refused(format!("refused: {why}: nothing sent"), None),
             Ok(_) if req.port > 1 => {
                 Done::refused("refused: no such interface: nothing sent".to_owned(), None)
             }
+            Ok(_) if self.rebooting(&device) => Done::refused(
+                format!("refused: {device} is rebooting (its return is followed): nothing sent"),
+                None,
+            ),
             Ok(a) => set_with(
                 &mut Live {
                     dante,
@@ -448,6 +496,11 @@ impl NetCfg {
                 a,
             ),
         };
+        // What was asked, also when it was refused before the device was
+        // read (the log's asked is never empty).
+        done.asked
+            .get_or_insert_with(|| format!("{port} {}", req.addressing.words()));
+        done.message = dstack_note(done.message, is_dstack(dante, &device), done.ok);
         if done.ok {
             info!(%user, %device, port, message = %done.message, after = ?done.after, "addressing: set");
         } else {
@@ -464,10 +517,16 @@ impl NetCfg {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let device = listed_name(&s.dante, req.device.trim());
         info!(%user, %device, "addressing: reboot asked");
-        let (done, todo) = reboot_with(&mut Live {
-            dante: &s.dante,
-            name: &device,
-        });
+        let (done, todo) = if self.rebooting(&device) {
+            let why =
+                format!("refused: {device} is rebooting (its return is followed): no reboot sent");
+            (Done::refused(why, None), Vec::new())
+        } else {
+            reboot_with(&mut Live {
+                dante: &s.dante,
+                name: &device,
+            })
+        };
         if done.ok {
             info!(%user, %device, asked = ?done.asked, "addressing: reboot sent");
         } else {
@@ -476,12 +535,29 @@ impl NetCfg {
         log(&s.changes, user, "reboot", &device, "", &done);
         let mac = done.read.as_ref().and_then(|l| l.first()).map(|p| p.mac);
         if let (true, Some(mac)) = (done.ok, mac) {
+            let key = device.to_ascii_lowercase();
+            self.following
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone());
             let (s, user, name) = (s.clone(), user.to_owned(), device.clone());
-            std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("addressing-back".into())
-                .spawn(move || follow(&s, &user, &name, mac, &todo))
-                .map_err(|e| warn!(error = %e, "addressing: the return cannot be followed"))
-                .ok();
+                .spawn(move || {
+                    follow(&s, &user, &name, mac, &todo);
+                    s.netcfg
+                        .following
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&key);
+                });
+            if let Err(e) = spawned {
+                warn!(%device, error = %e, "addressing: the return cannot be followed");
+                self.following
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&device.to_ascii_lowercase());
+            }
         }
         reply(done)
     }
@@ -497,7 +573,7 @@ pub fn follow(
     mac: [u8; 6],
     todo: &[(usize, Addressing)],
 ) {
-    let tries = usize::try_from(BACK_WAIT.as_secs() / BACK_EVERY.as_secs()).unwrap_or(60);
+    let deadline = Instant::now() + BACK_WAIT;
     let done = back_with(
         &mut Live {
             dante: &s.dante,
@@ -505,8 +581,13 @@ pub fn follow(
         },
         mac,
         todo,
-        tries,
-        || std::thread::sleep(BACK_EVERY),
+        || {
+            if Instant::now() + BACK_EVERY >= deadline {
+                return false;
+            }
+            std::thread::sleep(BACK_EVERY);
+            true
+        },
     );
     if done.ok {
         info!(%user, %device, after = ?done.after, "addressing: back after the reboot");

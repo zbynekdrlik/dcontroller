@@ -31,6 +31,16 @@ pub struct Moved {
     pub on: (bool, String),
 }
 
+/// The receiving devices whose links a run's outcome asks to move: those
+/// it re-routed a channel of; `None` for a refused run or one that moved
+/// none (both re-route routes ask this).
+pub fn due(r: &Result<super::Outcome, String>) -> Option<&[String]> {
+    r.as_ref()
+        .ok()
+        .map(|o| o.moved.as_slice())
+        .filter(|m| !m.is_empty())
+}
+
 /// The receiving devices among `moved` (those the run re-routed a channel
 /// of) whose read in `reads` has the link from `old` on, as `moved` names
 /// them.
@@ -174,13 +184,60 @@ mod tests {
         assert!(to_move(&[("obs".into(), slotted)], &moved, "nb-bridge").is_empty());
     }
 
-    /// A stand-in switch: every switch asked, and its answer.
-    struct Stand {
+    use crate::resend::{Link, switch_with};
+    use dstack::info::resend_links::{Outcome, Switched};
+
+    /// A stand-in for the receiving devices on the network: each one's
+    /// links on (by source name) and whether it has room for another. A
+    /// switch goes through the real read → switch → read flow
+    /// (`resend::switch_with`, its words `resend::outcome`) over the
+    /// device's state; every switch asked is kept.
+    #[derive(Default)]
+    struct Rig {
+        links: std::collections::HashMap<String, Vec<String>>,
+        full: Vec<String>,
         asked: Vec<(String, String, bool, String)>,
-        refuse_on: Option<&'static str>,
     }
 
-    impl Switch for Stand {
+    struct Rx<'a> {
+        links: &'a mut Vec<String>,
+        full: bool,
+        source: String,
+    }
+
+    impl Link for Rx<'_> {
+        fn read(&mut self) -> Result<ResendState, String> {
+            let mut names: Vec<&str> = self.links.iter().map(String::as_str).collect();
+            names.sort_unstable();
+            Ok(state(&names))
+        }
+        fn switch(&mut self, on: bool) -> Result<Switched, String> {
+            let has = self.links.contains(&self.source);
+            let outcome = match (on, has) {
+                (true, false) if self.full => Outcome::TooMany,
+                (true, false) => {
+                    self.links.push(self.source.clone());
+                    Outcome::Done
+                }
+                (false, true) => {
+                    self.links.retain(|l| *l != self.source);
+                    Outcome::Done
+                }
+                _ => Outcome::Unchanged,
+            };
+            Ok(Switched {
+                outcome,
+                on: u8::from(on),
+                sequence: 1,
+                tag: 1,
+                linked: self.links.contains(&self.source),
+                links_total: u16::try_from(self.links.len()).unwrap(),
+                source: Name::new(&self.source),
+            })
+        }
+    }
+
+    impl Switch for Rig {
         fn switch(
             &mut self,
             receiver: &str,
@@ -190,23 +247,37 @@ mod tests {
         ) -> (bool, String) {
             self.asked
                 .push((receiver.into(), source.into(), on, because.into()));
-            match self.refuse_on {
-                Some(rx) if on && rx == receiver => {
-                    (false, "refused: too_many (8 links are on already)".into())
-                }
-                _ => (true, format!("switched {}", if on { "on" } else { "off" })),
-            }
+            let full = self.full.iter().any(|f| f == receiver);
+            let mut rx = Rx {
+                links: self.links.entry(receiver.to_owned()).or_default(),
+                full,
+                source: source.to_ascii_lowercase(),
+            };
+            let done = switch_with(&mut rx, source, on);
+            (done.ok, done.message)
         }
     }
 
     #[test]
+    fn a_run_asks_its_links_moved_only_when_it_re_routed_a_channel() {
+        let ran = Ok(super::super::Outcome {
+            moved: vec!["obs".into()],
+            ..Default::default()
+        });
+        assert_eq!(due(&ran), Some(&["obs".to_owned()][..]));
+        assert_eq!(due(&Ok(super::super::Outcome::default())), None);
+        assert_eq!(due(&Err("the receivers changed".into())), None);
+    }
+
+    #[test]
     fn each_link_is_switched_off_for_the_old_name_then_on_for_the_new_one_and_said() {
-        let mut sw = Stand {
-            asked: Vec::new(),
-            refuse_on: Some("mics"),
-        };
+        let mut rig = Rig::default();
+        rig.links.insert("obs".into(), vec!["nb-bridge".into()]);
+        rig.links
+            .insert("mics".into(), vec!["nb-bridge".into(), "a".into()]);
+        rig.full.push("mics".into());
         let moves = move_with(
-            &mut sw,
+            &mut rig,
             &["obs".into(), "mics".into()],
             "nb-bridge",
             "nb-studio",
@@ -214,7 +285,7 @@ mod tests {
         let why = "with the re-route of nb-bridge to nb-studio";
         let ask = |rx: &str, src: &str, on| (rx.to_owned(), src.to_owned(), on, why.to_owned());
         assert_eq!(
-            sw.asked,
+            rig.asked,
             [
                 ask("obs", "nb-bridge", false),
                 ask("obs", "nb-studio", true),
@@ -222,9 +293,14 @@ mod tests {
                 ask("mics", "nb-studio", true),
             ]
         );
+        // obs: off for the old name, on for the new one, read back.
         assert_eq!(moves[0].off, (true, "switched off".to_owned()));
         assert_eq!(moves[0].on, (true, "switched on".to_owned()));
+        assert_eq!(rig.links["obs"], ["nb-studio"]);
+        // mics has no room for the new one: its old link went, the new one
+        // was refused, said with the device's words.
         assert!(!moves[1].on.0);
+        assert_eq!(rig.links["mics"], ["a"]);
         assert_eq!(
             summary(&moves, "nb-studio").as_deref(),
             Some(

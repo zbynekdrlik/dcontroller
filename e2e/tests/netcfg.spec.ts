@@ -60,41 +60,61 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   await expect(dialog).toHaveCount(0);
   expect(posts).toEqual([]);
 
-  // A static address outside the server's subnet: dstack refuses before
-  // anything is sent (the server would not reach the device after its
-  // reboot), at the dialog.
+  // A gateway and a DNS server that differ: refused before anything is
+  // read or sent (dstack has not proven their order in the write on a
+  // device), at the dialog; the DNS server follows the gateway while the
+  // two are one address.
   await page.getByTestId("map-set-ip").click();
   await page.locator('[data-testid="netcfg-mode"][data-value="static"]').click();
   await expect(page.getByTestId("netcfg-ip")).toHaveValue(port.ip);
   await page.getByTestId("netcfg-ip").fill("10.55.0.10");
   await page.getByTestId("netcfg-mask").fill("255.255.255.0");
   await page.getByTestId("netcfg-gateway").fill("10.55.0.1");
+  await expect(page.getByTestId("netcfg-dns")).toHaveValue("10.55.0.1");
   await page.getByTestId("netcfg-dns").fill("");
   await expect(page.getByTestId("netcfg-sends")).toHaveText("primary → static 10.55.0.10/24 · gw 10.55.0.1");
   await page.getByTestId("netcfg-set").click();
   const note = page.getByTestId("netcfg-note");
   await expect(note).toHaveText(
-    "refused: the asking PC is outside the new subnet: it would not reach the device after the reboot: nothing sent",
+    "refused: the gateway (10.55.0.1) and the DNS server (0.0.0.0) differ: dstack has not proven their order in the write on a device yet, so set both to one address: nothing sent",
     { timeout: 15_000 },
   );
   await expect(note).toHaveClass(/warn/);
   await expect(dialog).toBeVisible();
   await expect(page.getByTestId("netcfg-cancel")).toHaveText("Close");
+  expect((await logged())[0]).toMatchObject({ user: "local", what: "set", rx_device: DEVICE, rx_label: "primary", ok: false, name_asked: "primary static 10.55.0.10/24 · gw 10.55.0.1" });
+
+  // One address for both, outside the server's subnet: dstack refuses
+  // before anything is sent (the server would not reach the device after
+  // its reboot), at the dialog.
+  await page.getByTestId("netcfg-dns").fill("10.55.0.1");
+  await expect(page.getByTestId("netcfg-sends")).toHaveText("primary → static 10.55.0.10/24 · gw 10.55.0.1 · DNS 10.55.0.1");
+  await page.getByTestId("netcfg-set").click();
+  await expect(note).toHaveText(
+    "refused: the asking PC is outside the new subnet: it would not reach the device after the reboot: nothing sent",
+    { timeout: 15_000 },
+  );
+  const asked = (gw: string) => ({ mode: "static", ip: "10.55.0.10", netmask: "255.255.255.0", gateway: "10.55.0.1", dns: gw });
   expect(posts.map((p) => JSON.parse(p.split(" ").slice(1).join(" ")))).toEqual([
-    { device: DEVICE, port: 0, addressing: { mode: "static", ip: "10.55.0.10", netmask: "255.255.255.0", gateway: "10.55.0.1", dns: "" } },
+    { device: DEVICE, port: 0, addressing: asked("") },
+    { device: DEVICE, port: 0, addressing: asked("10.55.0.1") },
   ]);
   const refused = (await logged())[0];
-  expect(refused).toMatchObject({ user: "local", what: "set", rx_device: DEVICE, rx_label: "primary", ok: false, name_asked: "primary static 10.55.0.10/24 · gw 10.55.0.1" });
+  expect(refused).toMatchObject({ what: "set", ok: false, name_asked: "primary static 10.55.0.10/24 · gw 10.55.0.1 · DNS 10.55.0.1" });
   expect(refused.name_before).toContain(`primary DHCP ${port.ip}`);
 
   // In the server's subnet: sent; the test device takes no write, so it is
   // not confirmed, said at the dialog and in Changes with what it runs.
   await page.getByTestId("netcfg-ip").fill("10.199.0.77");
   await page.getByTestId("netcfg-gateway").fill("10.199.0.254");
+  await expect(page.getByTestId("netcfg-dns")).toHaveValue("10.199.0.254");
   await page.getByTestId("netcfg-set").click();
-  await expect(note).toHaveText("sent, but the device does not show it (not confirmed)", { timeout: 20_000 });
+  await expect(note).toHaveText(
+    "sent, but the device does not show it (not confirmed): a dstack device takes no addressing write, its address is its PC's",
+    { timeout: 20_000 },
+  );
   const unconfirmed = (await logged())[0];
-  expect(unconfirmed).toMatchObject({ what: "set", ok: false, name_asked: "primary static 10.199.0.77/24 · gw 10.199.0.254" });
+  expect(unconfirmed).toMatchObject({ what: "set", ok: false, name_asked: "primary static 10.199.0.77/24 · gw 10.199.0.254 · DNS 10.199.0.254" });
   expect(unconfirmed.name_after).toContain(`primary DHCP ${port.ip}`);
 
   // DHCP, which it runs: taken.
@@ -106,7 +126,7 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   expect((await logged())[0]).toMatchObject({ what: "set", ok: true, name_asked: "primary DHCP" });
   await page.getByTestId("netcfg-cancel").click();
   await expect(dialog).toHaveCount(0);
-  expect(posts.length).toBe(3);
+  expect(posts.length).toBe(4);
 
   // A configuration waiting for the next reboot (the server's real answer
   // passed on with one): the line says so and Reboot is offered.
@@ -115,7 +135,7 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
     const response = await route.fetch();
     const body = await response.json();
     const dev = body.devices.find((d: any) => d.name === DEVICE);
-    dev.network[0].configured = { mode: "static", ip: "10.199.0.77", netmask: "255.255.255.0", gateway: "10.199.0.254", dns: "0.0.0.0" };
+    dev.network[0].configured = { mode: "static", ip: "10.199.0.77", netmask: "255.255.255.0", gateway: "10.199.0.254", dns: "10.199.0.254" };
     dev.network[0].reboot_needed = true;
     await route.fulfill({ response, json: body });
   });
@@ -129,9 +149,9 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   expect(posts.filter((p) => p.startsWith("/api/reboot"))).toEqual([]);
   // Confirmed: the question names what it applies; the server reads the
   // device itself, finds nothing waiting and sends no reboot.
-  let asked = "";
+  let question = "";
   page.once("dialog", (d) => {
-    asked = d.message();
+    question = d.message();
     d.accept();
   });
   await reboot.click();
@@ -139,7 +159,7 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
     "refused: nothing is configured for the next reboot: no reboot needed",
     { timeout: 15_000 },
   );
-  expect(asked).toBe(`Reboot ${DEVICE}?\nIt applies: primary static 10.199.0.77/24 · gw 10.199.0.254.\nIts audio stops until it is back.`);
+  expect(question).toBe(`Reboot ${DEVICE}?\nIt applies: primary static 10.199.0.77/24 · gw 10.199.0.254 · DNS 10.199.0.254.\nIts audio stops until it is back.`);
   expect(posts.filter((p) => p.startsWith("/api/reboot"))).toEqual([`/api/reboot {"device":"${DEVICE}"}`]);
   expect((await logged())[0]).toMatchObject({ user: "local", what: "reboot", rx_device: DEVICE, ok: false });
   await page.unroute(devices);

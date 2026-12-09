@@ -116,7 +116,18 @@ pub fn result_text(r: &Renamed, res: &Result<Vec<String>, String>) -> String {
     }
 }
 
-async fn send(req: &Reroute) -> Result<Vec<String>, String> {
+/// The note with what the re-route did to the receivers' resend links
+/// (#217), when it did anything.
+pub fn with_links(text: String, links: &str) -> String {
+    if links.is_empty() {
+        text
+    } else {
+        format!("{text} · {links}")
+    }
+}
+
+/// The receivers re-routed and the answer's words (their resend links).
+async fn send(req: &Reroute) -> Result<(Vec<String>, String), String> {
     let res = gloo_net::http::Request::post("/api/reroute")
         .json(req)
         .map_err(|e| e.to_string())?
@@ -127,7 +138,8 @@ async fn send(req: &Reroute) -> Result<Vec<String>, String> {
         return Err(format!("server answered {}", res.status()));
     }
     let reply: RenameReply<Vec<String>> = res.json().await.map_err(|e| e.to_string())?;
-    reply.into_result()
+    let words = reply.message.clone();
+    reply.into_result().map(|v| (v, words))
 }
 
 /// The rename on a device's card: the line (its receivers in the hover)
@@ -163,7 +175,14 @@ pub fn Card(r: Renamed) -> impl IntoView {
                 receivers: r.receivers.iter().map(receiver).collect(),
             };
             let res = send(&req).await;
-            note.set(Some((r.new.clone(), result_text(&r, &res))));
+            let links = res
+                .as_ref()
+                .map_or_else(|_| String::new(), |(_, w)| w.clone());
+            let res = res.map(|(v, _)| v);
+            note.set(Some((
+                r.new.clone(),
+                with_links(result_text(&r, &res), &links),
+            )));
             busy.set(false);
         });
     };
@@ -284,6 +303,16 @@ mod tests {
         assert_eq!(
             result_text(&r, &Err("the receivers changed".into())),
             "Not re-routed: the receivers changed"
+        );
+    }
+
+    #[test]
+    fn the_note_says_what_the_re_route_did_to_the_resend_links() {
+        let text = "Re-routed 1 receiver to nb-studio".to_owned();
+        assert_eq!(with_links(text.clone(), ""), text);
+        assert_eq!(
+            with_links(text, "resend links moved to nb-studio: obs"),
+            "Re-routed 1 receiver to nb-studio · resend links moved to nb-studio: obs"
         );
     }
 }

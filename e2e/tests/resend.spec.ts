@@ -218,7 +218,8 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
       const seen = (await logged()).length;
       page.once("dialog", (d) => d.accept());
       await card.getByTestId("renamed-reroute").click();
-      await expect(page.getByTestId("renamed-note")).toHaveText(`Re-routed 1 receiver to ${to}`, { timeout: 30_000 });
+      // The answer says what the re-route did to the link.
+      await expect(page.getByTestId("renamed-note")).toHaveText(`Re-routed 1 receiver to ${to} · resend links moved to ${to}: ${RESEND}`, { timeout: 30_000 });
       // Its resend link moved with the confirmed re-route: off for the old
       // name, on for the new one, read back, each in Changes.
       await expect.poll(async () => (await lineFrom(to))?.on ?? false, { timeout: 30_000 }).toBe(true);

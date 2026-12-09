@@ -459,10 +459,15 @@ pub async fn far_reroute_route(
         );
         // The receivers' resend links follow (#217), after the answer: the
         // bridge waits only for the re-route.
-        if let Some(o) = r.as_ref().ok().filter(|o| !o.moved.is_empty()) {
-            let (s, moved) = (s.clone(), o.moved.clone());
+        if let Some(moved) = links::due(&r) {
+            let (s, moved) = (s.clone(), moved.to_vec());
             let (old, new) = (ask.old.trim().to_owned(), ask.new.trim().to_owned());
-            std::thread::spawn(move || links::after(&s, &user, &old, &new, &moved));
+            let spawned = std::thread::Builder::new()
+                .name("reroute-links".into())
+                .spawn(move || links::after(&s, &user, &old, &new, &moved));
+            if let Err(e) = spawned {
+                warn!(sender = %req.sender, error = %e, "reroute: the resend links cannot be moved");
+            }
         }
         far_reply(&ask.old, &ask.new, r)
     })
@@ -536,11 +541,19 @@ pub async fn reroute_route(
             .reroute
             .run(&s.dante, &s.history, &s.changes, &who, &req, None);
         // The receivers' resend links follow (#217) before the answer, so
-        // the page's next read shows them on the new name.
-        if let Ok(o) = &r {
-            links::after(&s, &who, old, new, &o.moved);
+        // the page's next read shows them on the new name; the answer says
+        // what they came to.
+        let moves = links::due(&r)
+            .map(|m| links::after(&s, &who, old, new, m))
+            .unwrap_or_default();
+        match r {
+            Ok(o) => api::RenameReply {
+                ok: true,
+                message: links::summary(&moves, new).unwrap_or_default(),
+                value: Some(o.rerouted),
+            },
+            Err(why) => Err(why).into(),
         }
-        r.map(|o| o.rerouted).into()
     })
     .await
     .map(axum::Json)

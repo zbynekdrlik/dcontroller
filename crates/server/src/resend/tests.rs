@@ -742,3 +742,12 @@ fn the_store_keeps_what_was_filled_signed_per_read_and_shows_its_sums_clamped() 
     st.follow_name("tx", "tx2").unwrap();
     assert_eq!(st.resend_windows(now).unwrap()[0].filled, [0, 1, 1, 1]);
 }
+
+#[test]
+fn a_switch_asked_by_a_re_route_says_so_in_the_log() {
+    assert_eq!(switch::logged("switched on", ""), "switched on");
+    assert_eq!(
+        switch::logged("switched off", "with the re-route of a to b"),
+        "switched off (with the re-route of a to b)"
+    );
+}

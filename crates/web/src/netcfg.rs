@@ -146,6 +146,15 @@ impl Draft {
         }
     }
 
+    /// A new gateway; the DNS server follows it while the two were one
+    /// address (dstack's write is safe only with both the same, #224).
+    pub fn set_gateway(&mut self, v: String) {
+        if self.dns == self.gateway {
+            self.dns = v.clone();
+        }
+        self.gateway = v;
+    }
+
     /// What Set sends, in words: `primary → static 10.77.7.10/24 · …`.
     pub fn sends(&self) -> String {
         format!(
@@ -155,6 +164,16 @@ impl Draft {
         )
     }
 }
+
+/// A field's hover: why the DNS server is the gateway's address.
+fn hover_of(id: &str) -> &'static str {
+    match id {
+        "netcfg-gateway" | "netcfg-dns" => SAME_ADDRESS_HOVER,
+        _ => "",
+    }
+}
+
+const SAME_ADDRESS_HOVER: &str = "The same address for both: dstack has not proven the order of the two in the write on a device yet, so the server refuses two that differ.";
 
 /// The dialog and the reboot's state, kept past the panel's rebuilds: the
 /// device's interfaces when the dialog opened, the draft, the last answer
@@ -327,7 +346,7 @@ pub fn Dialog() -> impl IntoView {
                           get: fn(&Draft) -> String,
                           put: fn(&mut Draft, String)| {
             view! {
-                <label for=id>{label}</label>
+                <label for=id title=hover_of(id)>{label}</label>
                 <input id=id data-testid=id prop:value=move || n.draft.with(get)
                     on:input=move |ev| {
                         let v = event_target_value(&ev);
@@ -340,7 +359,7 @@ pub fn Dialog() -> impl IntoView {
                 view! {
                     {input("netcfg-ip", "Address", |d| d.ip.clone(), |d, v| d.ip = v)}
                     {input("netcfg-mask", "Netmask", |d| d.netmask.clone(), |d, v| d.netmask = v)}
-                    {input("netcfg-gateway", "Gateway (empty: none)", |d| d.gateway.clone(), |d, v| d.gateway = v)}
+                    {input("netcfg-gateway", "Gateway (empty: none)", |d| d.gateway.clone(), Draft::set_gateway)}
                     {input("netcfg-dns", "DNS (empty: none)", |d| d.dns.clone(), |d, v| d.dns = v)}
                 }
             })
@@ -465,6 +484,23 @@ mod tests {
         assert_eq!(
             d.sends(),
             "secondary → static 10.77.9.230/23 · DNS 10.77.7.1"
+        );
+    }
+
+    #[test]
+    fn the_dns_server_follows_the_gateway_while_they_are_one_address() {
+        let mut d = Draft::of("amp", &[port("10.77.7.104", "255.255.255.0", false)], 0);
+        d.set_gateway("10.77.7.254".into());
+        assert_eq!(
+            (d.gateway.as_str(), d.dns.as_str()),
+            ("10.77.7.254", "10.77.7.254")
+        );
+        // Once the DNS server is its own, it stays.
+        d.dns = "10.77.7.53".into();
+        d.set_gateway("10.77.7.1".into());
+        assert_eq!(
+            (d.gateway.as_str(), d.dns.as_str()),
+            ("10.77.7.1", "10.77.7.53")
         );
     }
 }

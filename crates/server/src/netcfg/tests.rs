@@ -107,26 +107,44 @@ fn an_interface_reads_as_its_mode_address_and_what_the_next_reboot_takes() {
 #[test]
 fn an_addressing_from_the_page_is_parsed_for_dstack_and_a_bad_address_is_refused() {
     assert_eq!(parse(&napi::Addressing::Dhcp), Ok(Addressing::Dhcp));
-    let page = |ip: &str, gw: &str| napi::Addressing::Static {
+    let page = |ip: &str, gw: &str, dns: &str| napi::Addressing::Static {
         ip: ip.into(),
         netmask: "255.255.255.0".into(),
         gateway: gw.into(),
-        dns: String::new(),
+        dns: dns.into(),
     };
     assert_eq!(
-        parse(&page(" 10.77.7.10 ", "10.77.7.1")),
+        parse(&page(" 10.77.7.10 ", "10.77.7.1", " 10.77.7.1")),
+        Ok(fixed("10.77.7.10"))
+    );
+    // Neither: both none.
+    assert_eq!(
+        parse(&page("10.77.7.10", "", "")),
         Ok(Addressing::Static {
             ip: ip("10.77.7.10"),
             netmask: ip("255.255.255.0"),
-            gateway: ip("10.77.7.1"),
+            gateway: Ipv4Addr::UNSPECIFIED,
             dns: Ipv4Addr::UNSPECIFIED,
         })
     );
     assert_eq!(
-        parse(&page("10.77.7.300", "")),
+        parse(&page("10.77.7.300", "", "")),
         Err("the address is not an IPv4 address: \"10.77.7.300\"".into())
     );
-    assert!(parse(&page("", "")).unwrap_err().contains("address"));
+    assert!(parse(&page("", "", "")).unwrap_err().contains("address"));
+    // A gateway and a DNS server that differ (one of them none too): their
+    // order in dstack's write is not proven on a device, refused.
+    for (gw, dns) in [
+        ("10.77.7.1", "10.77.7.2"),
+        ("10.77.7.1", ""),
+        ("", "10.77.7.1"),
+    ] {
+        let why = parse(&page("10.77.7.10", gw, dns)).unwrap_err();
+        assert!(
+            why.contains("differ: dstack has not proven their order"),
+            "{why}"
+        );
+    }
     // dstack's view and back.
     assert_eq!(parse(&view(fixed("10.77.7.10"))), Ok(fixed("10.77.7.10")));
 }
@@ -160,13 +178,25 @@ fn a_set_reads_before_sends_with_the_primary_mac_and_reads_back() {
             .unwrap()
             .contains("(next reboot: static 10.77.7.10/24")
     );
-    // The secondary by its own index, with the primary's MAC.
+    // The static secondary to DHCP, by its own index with the primary's
+    // MAC: configured, so a reboot is needed.
+    let mut second = now[1];
+    second.configured = Some(Addressing::Dhcp);
     let mut dev = Stand::new(vec![Ok(now.clone()), Ok(now.clone())]);
-    dev.set = Ok(now[1]);
+    dev.set = Ok(second);
     let d = set_with(&mut dev, 1, Addressing::Dhcp);
     assert_eq!(dev.sets[0].0, MAC);
     assert_eq!(dev.sets[0].1, NetPort::Secondary);
-    assert_eq!(d.message, "set: secondary DHCP; the device runs it already");
+    assert_eq!(
+        d.message,
+        "set: secondary DHCP; it takes effect at the device's reboot"
+    );
+    // The DHCP primary to DHCP (as dstack's own device shows it: running
+    // it, nothing configured): nothing for a reboot to do.
+    let mut dev = Stand::new(vec![Ok(now.clone()), Ok(now.clone())]);
+    dev.set = Ok(now[0]);
+    let d = set_with(&mut dev, 0, Addressing::Dhcp);
+    assert_eq!(d.message, "set: primary DHCP; the device runs it already");
 }
 
 #[test]
@@ -280,7 +310,10 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
         Ok(new.clone()),
     ]);
     let mut pauses = 0;
-    let d = back_with(&mut dev, MAC, &todo, 10, || pauses += 1);
+    let d = back_with(&mut dev, MAC, &todo, || {
+        pauses += 1;
+        pauses < 10
+    });
     assert!(d.ok);
     assert_eq!(pauses, 3);
     assert_eq!(
@@ -288,8 +321,13 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
         Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
     );
     // Never back as configured: said with what it runs.
-    let mut dev = Stand::new(vec![Ok(old.clone()), Ok(old.clone())]);
-    let d = back_with(&mut dev, MAC, &todo, 2, || {});
+    // Its time up (the second read is the last).
+    let mut dev = Stand::new(vec![Ok(old.clone()), Ok(old.clone()), Ok(new.clone())]);
+    let mut more = 1;
+    let d = back_with(&mut dev, MAC, &todo, || {
+        more -= 1;
+        more >= 0
+    });
     assert!(!d.ok);
     assert_eq!(
         d.message,
@@ -297,9 +335,28 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
     );
     assert!(d.after.is_some());
     let mut dev = Stand::new(vec![]);
-    let d = back_with(&mut dev, MAC, &todo, 3, || {});
+    let mut more = 2;
+    let d = back_with(&mut dev, MAC, &todo, || {
+        more -= 1;
+        more >= 0
+    });
     assert_eq!(
         d.message,
         "not back after the reboot: the device does not answer"
     );
+}
+
+#[test]
+fn a_write_a_dstack_device_did_not_show_says_its_address_is_its_pcs() {
+    let sent = "sent, but the device does not show it (not confirmed)".to_owned();
+    assert_eq!(
+        dstack_note(sent.clone(), true, false),
+        "sent, but the device does not show it (not confirmed): a dstack device takes no addressing write, its address is its PC's"
+    );
+    // Hardware, a refusal, a taken set: as they are.
+    assert_eq!(dstack_note(sent.clone(), false, false), sent);
+    let refused = "refused: the asking PC is outside the new subnet: nothing sent".to_owned();
+    assert_eq!(dstack_note(refused.clone(), true, false), refused);
+    let set = "set: primary DHCP; the device runs it already".to_owned();
+    assert_eq!(dstack_note(set.clone(), true, true), set);
 }

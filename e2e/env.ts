@@ -42,10 +42,6 @@ export const VIDEO = {
   obs: "obs-e2e",
   conn: "jxs:cam-e2e->obs-e2e:JXS cam-e2e src",
 } as const;
-
-/// Opens the menu behind the burger and goes to a page (#122: the menu is
-/// closed until asked for). A page in the closed "Advanced" group (#221:
-/// map-tables, clock, network, changes) is behind its head: opened first.
 // The E2E browser is automated (`navigator.webdriver`), so the page marks
 // its record of use and the server keeps none of it (#223, songplayer's
 // rule). A spec that checks a use is recorded opens its page as a person's
@@ -56,6 +52,9 @@ export async function asPerson(page: import("@playwright/test").Page) {
   });
 }
 
+/// Opens the menu behind the burger and goes to a page (#122: the menu is
+/// closed until asked for). A page in the closed "Advanced" group (#221:
+/// map-tables, clock, network, changes) is behind its head: opened first.
 export async function nav(page: import("@playwright/test").Page, slug: string) {
   await page.getByTestId("menu-button").click();
   const tab = page.getByTestId(`tab-${slug}`);

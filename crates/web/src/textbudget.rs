@@ -4,7 +4,8 @@
 //! the element it explains. This test counts the long sentences the page
 //! code can put on screen (outside a `title`, a comment or a test) and
 //! fails when there are more than the confirm dialogs and warnings that
-//! need them.
+//! need them. A hover passed on to a `title` elsewhere (a tile's, a
+//! label's) is a `const …_HOVER: &str`: its line and the next are skipped.
 
 #[cfg(test)]
 mod tests {
@@ -20,6 +21,12 @@ mod tests {
         ("lat.rs", include_str!("lat.rs")),
         ("main.rs", include_str!("main.rs")),
         ("map.rs", include_str!("map.rs")),
+        ("mapdetail.rs", include_str!("mapdetail.rs")),
+        ("mapdetail/actions.rs", include_str!("mapdetail/actions.rs")),
+        ("mapdetail/figures.rs", include_str!("mapdetail/figures.rs")),
+        ("mapdetail/rows.rs", include_str!("mapdetail/rows.rs")),
+        ("mapdetail/tables.rs", include_str!("mapdetail/tables.rs")),
+        ("mapdetail/words.rs", include_str!("mapdetail/words.rs")),
         ("mappage.rs", include_str!("mappage.rs")),
         ("matrix.rs", include_str!("matrix.rs")),
         ("mdns.rs", include_str!("mdns.rs")),
@@ -43,8 +50,10 @@ mod tests {
         ("swpage.rs", include_str!("swpage.rs")),
     ];
 
-    /// Confirm dialogs (what will change) and warnings about a change.
-    const BUDGET: usize = 12;
+    /// Confirm dialogs (what will change) and warnings about a change
+    /// (the Map panel's files are read too since #224: its "Forget" and
+    /// "Leave out" confirms count).
+    const BUDGET: usize = 13;
 
     /// The string literals of `line` that read as a sentence of 60
     /// characters or more.
@@ -69,9 +78,12 @@ mod tests {
         let mut out = Vec::new();
         for (file, text) in SOURCES {
             let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            let mut hover = false;
             for line in code.lines() {
                 let t = line.trim_start();
-                if t.starts_with("//") || t.contains("title=") {
+                // A hover's const: its text may stand on the next line.
+                let was = std::mem::replace(&mut hover, t.contains("_HOVER: &str"));
+                if t.starts_with("//") || t.contains("title=") || hover || was {
                     continue;
                 }
                 out.extend(long(line).into_iter().map(|l| format!("{file}: {l}")));
