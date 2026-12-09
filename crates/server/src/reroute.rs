@@ -112,7 +112,8 @@ pub struct Outcome {
     pub rerouted: Vec<String>,
     /// The receivers that were not, and why.
     pub failed: Vec<(String, String)>,
-    /// The receiving devices a subscription was sent to (read again).
+    /// The receiving devices a subscription was asked of, sent or refused
+    /// before sending (read again).
     pub touched: Vec<String>,
 }
 
@@ -142,8 +143,8 @@ pub fn plan_of(
 /// Re-routes exactly `planned` from `old` to `new` on `net`: refused,
 /// nothing sent, when the receivers on `old` are not that list now; else
 /// each one re-subscribed to its TX channel at `new`. Once `expired` says
-/// so (the far bridge's wait), the rest is not sent: named in `failed`,
-/// or the run is an error when nothing was re-routed yet.
+/// so (the far bridge's wait), the rest is not asked: named in `failed`,
+/// or the run is an error when no receiver was asked yet.
 pub fn run_with(
     net: &mut impl Net,
     old: &str,
@@ -407,10 +408,10 @@ pub async fn far_reroute_route(
             receivers: req.receivers,
         };
         let user = format!("far:{}", req.sender);
-        s.reroute
-            .run(&s.dante, &s.changes, &user, &ask, Some(deadline))
-            .map(|o| o.rerouted)
-            .into()
+        let r = s
+            .reroute
+            .run(&s.dante, &s.changes, &user, &ask, Some(deadline));
+        far_answer(&ask.old, &ask.new, r).into()
     })
     .await
     .map(axum::Json)
@@ -418,6 +419,17 @@ pub async fn far_reroute_route(
         tracing::error!(error = %e, "far re-route: task failed");
         StatusCode::INTERNAL_SERVER_ERROR
     })
+}
+
+/// A far re-route's answer for the bridge: the receivers re-routed; none
+/// re-routed of some planned is an error with the reason, so dtray shows
+/// why (a partial list carries no reason on the wire).
+pub fn far_answer(old: &str, new: &str, r: Result<Outcome, String>) -> Result<Vec<String>, String> {
+    match r {
+        Ok(o) if o.rerouted.is_empty() && !o.failed.is_empty() => Err(summary(old, new, &Ok(o)).1),
+        Ok(o) => Ok(o.rerouted),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether the server sees `old` renamed to `new` now (`renamed`, as
