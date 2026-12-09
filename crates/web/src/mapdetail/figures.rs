@@ -4,7 +4,7 @@
 
 use super::super::*;
 use super::Detail;
-use super::rows::{leg_of, tile, video_of};
+use super::rows::{leg_of, tile, tile_titled, video_of};
 
 /// The tiles for what is shown.
 pub(super) fn figures(d: Detail) -> AnyView {
@@ -228,10 +228,45 @@ fn link(d: Detail, from: &str, to: &str) -> AnyView {
                 {tile("map-typical", "Typical lateness".to_owned(), hist::typical_us(&s).map_or_else(|| "–".to_owned(), hist::ms), "most packets arrive this late".to_owned(), false)}
                 {tile("map-worst", "Worst peak".to_owned(), hist::ms(s.peak_us), if over { "over the latency".to_owned() } else { share }, over)}
                 {tile("map-late", "Late packets (not played)".to_owned(), map::num(s.late_total), format!("in this range · {last}"), s.late_total > 0)}
+                {resend(d, &hd, from, to)}
             }
             .into_any()
         }
     }
+}
+
+/// A Dante line's resend (#219): recovered and still missing in the
+/// chart's range, only while the link is on or with counts.
+fn resend(
+    d: Detail,
+    hd: &dcontroller_api::History,
+    from: &str,
+    to: &str,
+) -> Option<impl IntoView + use<>> {
+    let line = d.m.links.with(|l| {
+        crate::resend::line_of(l.as_ref().and_then(|r| r.as_ref().ok()), from, to).cloned()
+    });
+    let (rec, miss) = crate::resend::range_sums(hd, from);
+    if !line.as_ref().is_some_and(|l| l.on) && rec + miss == 0 {
+        return None;
+    }
+    let span = d.m.span.get();
+    let (wrec, wmiss) = line
+        .as_ref()
+        .map_or((0, 0), |l| crate::resend::in_window(l, span));
+    let last = |n: u64| {
+        format!(
+            "in this range · {} in the last {}",
+            map::num(n),
+            span.words()
+        )
+    };
+    Some(view! {
+        {tile_titled("map-recovered", "Recovered".to_owned(), map::num(rec), last(wrec), false,
+            format!("Lost on the wire, asked again from {from} and played in time."))}
+        {tile_titled("map-missing", "Still missing".to_owned(), map::num(miss), last(wmiss), miss > 0,
+            "Lost and not recovered in time: gaps the audio had.".to_owned())}
+    })
 }
 
 /// A bridge's way: held now, most in the range, underruns.

@@ -27,6 +27,8 @@ fn off() -> dcontroller::Shared {
         elsewhere: std::sync::Arc::default(),
         services: std::sync::Arc::default(),
         switches: std::sync::Arc::default(),
+        resend: std::sync::Arc::default(),
+        resend_switch: std::sync::Arc::default(),
     }
 }
 
@@ -545,4 +547,71 @@ async fn a_far_request_cloudflared_forwarded_is_refused_even_without_a_user() {
     let text = res.into_body().collect().await.unwrap().to_bytes();
     let r: dcontroller_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
     assert_eq!(r.message, "only a far bridge on this box asks this");
+}
+
+#[tokio::test]
+async fn a_resend_switch_of_a_device_not_listed_is_refused_in_words_and_logged() {
+    let dir = web();
+    let shared = off();
+    let body = r#"{"receiver":"stream-obs","source":"mbc-snv","on":true}"#;
+    let res = app(dir.path(), shared.clone())
+        .oneshot(
+            Request::post("/api/resend")
+                .header("content-type", "application/json")
+                .header("cf-access-authenticated-user-email", "op@example.com")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    // A refusal is an answer (the browser logs no error), never a 4xx.
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let r: dcontroller_api::resend::ResendReply = serde_json::from_slice(&text).unwrap();
+    assert!(!r.ok);
+    assert_eq!(
+        r.message,
+        "refused: stream-obs is not listed (or discovery does not run)"
+    );
+    let res = app(dir.path(), shared.clone())
+        .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let e = log
+        .iter()
+        .find(|e| e.kind == "resend")
+        .expect("the refused switch is logged");
+    assert_eq!(
+        (
+            e.user.as_str(),
+            e.ok,
+            e.rx_device.as_str(),
+            e.rx_label.as_str(),
+            e.name_asked.as_deref()
+        ),
+        ("op@example.com", false, "stream-obs", "mbc-snv", Some("on"))
+    );
+    // A name Dante would not take is refused before anything is asked.
+    let (status, text) = post(
+        dir.path(),
+        "/api/resend",
+        "application/json",
+        r#"{"receiver":"stream-obs","source":"","on":true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        text.contains(r#""ok":false"#) && text.contains("not a Dante device name"),
+        "{text}"
+    );
+    // The links and the history carry the resend parts (empty here).
+    let (status, text, _) = get(dir.path(), "/api/links").await;
+    assert_eq!(status, StatusCode::OK);
+    let l: dcontroller_api::Links = serde_json::from_str(&text).unwrap();
+    assert!(l.resend.is_empty() && l.resend_devices.is_empty());
+    let (status, text, _) = get(dir.path(), "/api/history/stream-obs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text.contains(r#""resend":[]"#), "{text}");
 }

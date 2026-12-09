@@ -1,0 +1,410 @@
+//! Resend on the Map line (#219, mockup v2 approved 9.12.2026): a dstack
+//! receiver asks its source device again for the packets the network
+//! lost. Everything is on the line receiver ← source and in its panel:
+//! the label "13 ms · ↻ 1 280" while it is on, the state words, two tiles,
+//! two bar series in the line's chart, and one confirmed, logged switch.
+//! Off by default: nothing switches on without a user's confirmed click.
+
+use super::*;
+use crate::mappage::{MapCtl, load_links};
+use dcontroller_api::resend::{ResendDevice, ResendLine, ResendReply, ResendSeries, ResendSwitch};
+use dcontroller_api::{History, Links};
+
+/// The line `from` → `to` in `links` (case aside).
+pub fn line_of<'a>(links: Option<&'a Links>, from: &str, to: &str) -> Option<&'a ResendLine> {
+    links?
+        .resend
+        .iter()
+        .find(|l| l.from.eq_ignore_ascii_case(from) && l.to.eq_ignore_ascii_case(to))
+}
+
+/// The receiver `to` when it answers its resend state now: its lines can
+/// be switched.
+pub fn device_of<'a>(links: Option<&'a Links>, to: &str) -> Option<&'a ResendDevice> {
+    links?
+        .resend_devices
+        .iter()
+        .find(|d| d.device.eq_ignore_ascii_case(to))
+}
+
+/// Recovered and still missing in the Map's window `span`.
+pub fn in_window(l: &ResendLine, span: map::Span) -> (u64, u64) {
+    let k = map::Span::ALL.iter().position(|s| *s == span).unwrap_or(1);
+    (l.recovered[k], l.missing[k])
+}
+
+/// What the link does, after the line's state (dstack#524's slot table):
+/// `None` while it is off.
+pub fn state_words(l: &ResendLine) -> Option<String> {
+    if !l.on {
+        return None;
+    }
+    let why = match l.state.as_str() {
+        "granted" => return Some("resend on".to_owned()),
+        "asking" | "off" => "not working yet: no answer from the source yet",
+        "silent" => "not working: the source does not answer",
+        "multicast" => "not supported: a multicast flow",
+        "no_dstack" => "not supported: the source is no dstack device",
+        "no_flow" => "not supported: the source sends no flow here",
+        "too_wide" => "not supported: the flow is too wide",
+        "no_slot" => "no flow from the source now",
+        "" => "its state not read now",
+        other => other,
+    };
+    Some(format!("resend on · {why}"))
+}
+
+/// A link that is on and does not work: trouble.
+pub fn not_working(l: &ResendLine) -> bool {
+    l.on && l.state == "silent"
+}
+
+/// What the Map's line takes from its resend link in `span`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OnLine {
+    /// After the latency while the link is on: `↻ 1 280`.
+    pub label: Option<String>,
+    /// What is wrong: `4 missing`.
+    pub missing: Option<String>,
+    /// Still missing in the window or not working: the line is in trouble.
+    pub trouble: bool,
+    /// After the line's other state words: "resend on" or why it does not
+    /// work, and what stayed missing.
+    pub words: Vec<String>,
+    /// After its hover.
+    pub title: String,
+}
+
+/// The line's resend part (`None` when the link is off and counted
+/// nothing in the window).
+pub fn on_line(l: Option<&ResendLine>, span: map::Span) -> Option<OnLine> {
+    let l = l?;
+    let (rec, miss) = in_window(l, span);
+    if !l.on && rec + miss == 0 {
+        return None;
+    }
+    let mut words: Vec<String> = Vec::new();
+    if miss > 0 {
+        words.push(format!(
+            "{} still missing in the last {}",
+            map::num(miss),
+            span.words()
+        ));
+    }
+    words.extend(state_words(l));
+    Some(OnLine {
+        label: l.on.then(|| format!("\u{21bb} {}", map::num(rec))),
+        missing: (miss > 0).then(|| format!("{} missing", map::num(miss))),
+        trouble: miss > 0 || not_working(l),
+        title: format!(
+            " · resend {} · recovered {}, still missing {} in the last {}",
+            if l.on { "on" } else { "off" },
+            map::num(rec),
+            map::num(miss),
+            span.words()
+        ),
+        words,
+    })
+}
+
+/// The series of `from` in a receiver's history.
+pub fn series_of<'a>(h: &'a History, from: &str) -> Option<&'a ResendSeries> {
+    h.resend
+        .iter()
+        .find(|s| s.source.eq_ignore_ascii_case(from))
+}
+
+/// Recovered and still missing over the whole range of `h`, from `from`.
+pub fn range_sums(h: &History, from: &str) -> (u64, u64) {
+    series_of(h, from).map_or((0, 0), |s| {
+        (s.recovered.iter().sum(), s.missing.iter().sum())
+    })
+}
+
+/// The line's chart (`hist::link_chart_json`) with its resend bars: per
+/// bucket, recovered and still missing (`charts.js` draws them in a band
+/// of their own, with their counts under the cursor).
+pub fn chart_json(h: &History, from: &str, height: u32) -> String {
+    let json = hist::link_chart_json(h, from, height);
+    let Some(s) = series_of(h, from) else {
+        return json;
+    };
+    match serde_json::from_str::<serde_json::Value>(&json) {
+        Ok(serde_json::Value::Object(mut o)) => {
+            o.insert(
+                "resend".to_owned(),
+                serde_json::json!({ "recovered": s.recovered, "missing": s.missing }),
+            );
+            serde_json::Value::Object(o).to_string()
+        }
+        _ => json,
+    }
+}
+
+/// The confirmation question of a switch.
+pub fn question(from: &str, to: &str, on: bool) -> String {
+    if on {
+        format!(
+            "Switch resend on: {to} \u{2190} {from}?\nLost packets from {from} are asked again."
+        )
+    } else {
+        format!(
+            "Switch resend off: {to} \u{2190} {from}?\nLost packets from {from} are no longer asked again."
+        )
+    }
+}
+
+/// The switch's state kept past the panel's rebuilds (every links poll):
+/// the last answer per line (its hash, the words, taken) and whether one
+/// runs (one at a time).
+#[derive(Clone, Copy)]
+pub struct Last {
+    pub note: RwSignal<Option<(String, String, bool)>>,
+    pub busy: RwSignal<bool>,
+}
+
+impl Last {
+    pub fn new() -> Last {
+        Last {
+            note: RwSignal::new(None),
+            busy: RwSignal::new(false),
+        }
+    }
+}
+
+async fn send(req: &ResendSwitch) -> Result<bool, String> {
+    let res = gloo_net::http::Request::post("/api/resend")
+        .json(req)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !res.ok() {
+        return Err(format!("server answered {}", res.status()));
+    }
+    let reply: ResendReply = res.json().await.map_err(|e| e.to_string())?;
+    reply.into_result()
+}
+
+/// The line's one action (#219): "Resend: on/off", on a line whose
+/// receiver answers its resend state. Confirmed, posted, then the links
+/// are read again before the button shows the new state; the answer (a
+/// refusal's reason) stays at the button.
+#[component]
+pub fn Switch(from: String, to: String) -> impl IntoView {
+    let m = expect_context::<MapCtl>();
+    let Last { note, busy } = expect_context::<Last>();
+    let hash = map::Sel::Link {
+        from: from.clone(),
+        to: to.clone(),
+    }
+    .hash();
+    let ends = StoredValue::new((from.clone(), to.clone(), hash.clone()));
+    let on = move || {
+        let (from, to, _) = ends.get_value();
+        m.links.with(|l| {
+            line_of(l.as_ref().and_then(|r| r.as_ref().ok()), &from, &to).is_some_and(|x| x.on)
+        })
+    };
+    let ability = m.links.with_untracked(|l| {
+        device_of(l.as_ref().and_then(|r| r.as_ref().ok()), &to).map(|d| d.ability.clone())
+    });
+    let hover = match ability.as_deref() {
+        Some("asks") | None => format!("Lost packets from {from} are asked again."),
+        Some(a) => format!("{to} is {a}: a switch on is refused."),
+    };
+    let go = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        let (from, to, hash) = ends.get_value();
+        let want = !on();
+        if !window()
+            .confirm_with_message(&question(&from, &to, want))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let req = ResendSwitch {
+                receiver: to.clone(),
+                source: from.clone(),
+                on: want,
+            };
+            let res = send(&req).await;
+            let (text, ok) = match &res {
+                Ok(now) => (format!("Resend {}", if *now { "on" } else { "off" }), true),
+                Err(why) => (why.clone(), false),
+            };
+            note.set(Some((hash, text, ok)));
+            load_links(m);
+            busy.set(false);
+        });
+    };
+    let shown = move || {
+        let (_, _, hash) = ends.get_value();
+        note.get()
+            .filter(|(of, ..)| *of == hash)
+            .map(|(_, text, ok)| {
+                view! { <span class=if ok { "muted small" } else { "bad small" } data-testid="map-resend-note">{text}</span> }
+            })
+    };
+    view! {
+        <button class="act" data-testid="map-resend" title=hover
+            aria-pressed=move || if on() { "true" } else { "false" }
+            prop:disabled=move || busy.get() on:click=go>
+            {move || if on() { "Resend: on" } else { "Resend: off" }}
+        </button>
+        {shown}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(on: bool, state: &str, recovered: [u64; 4], missing: [u64; 4]) -> ResendLine {
+        ResendLine {
+            from: "mbc-snv".into(),
+            to: "stream-obs".into(),
+            on,
+            state: state.into(),
+            recovered,
+            missing,
+        }
+    }
+
+    #[test]
+    fn a_line_with_resend_on_says_so_and_counts_its_recovered_in_the_window() {
+        let l = line(true, "granted", [5, 1280, 1300, 1400], [0; 4]);
+        let o = on_line(Some(&l), map::Span::H1).unwrap();
+        assert_eq!(o.label.as_deref(), Some("\u{21bb} 1 280"));
+        assert_eq!(o.missing, None);
+        assert!(!o.trouble);
+        assert_eq!(o.words, ["resend on"]);
+        assert_eq!(
+            o.title,
+            " · resend on · recovered 1 280, still missing 0 in the last hour"
+        );
+        // The window chosen on the Map.
+        let o = on_line(Some(&l), map::Span::M5).unwrap();
+        assert_eq!(o.label.as_deref(), Some("\u{21bb} 5"));
+        // On with nothing recovered: still said, the link is on.
+        let o = on_line(Some(&line(true, "granted", [0; 4], [0; 4])), map::Span::H1).unwrap();
+        assert_eq!(o.label.as_deref(), Some("\u{21bb} 0"));
+    }
+
+    #[test]
+    fn still_missing_or_not_working_is_trouble_and_off_says_nothing_but_its_counts() {
+        let l = line(true, "granted", [0, 10, 10, 10], [0, 4, 4, 4]);
+        let o = on_line(Some(&l), map::Span::H1).unwrap();
+        assert!(o.trouble);
+        assert_eq!(o.missing.as_deref(), Some("4 missing"));
+        assert_eq!(o.words, ["4 still missing in the last hour", "resend on"]);
+        // Not working: trouble with nothing missing.
+        let o = on_line(Some(&line(true, "silent", [0; 4], [0; 4])), map::Span::H1).unwrap();
+        assert!(o.trouble);
+        assert_eq!(
+            o.words,
+            ["resend on · not working: the source does not answer"]
+        );
+        // Not supported: said, no trouble.
+        let o = on_line(
+            Some(&line(true, "multicast", [0; 4], [0; 4])),
+            map::Span::H1,
+        )
+        .unwrap();
+        assert!(!o.trouble);
+        assert_eq!(o.words, ["resend on · not supported: a multicast flow"]);
+        // Off: no label, no state words; counts from before are still said.
+        let off = line(false, "off", [0, 3, 3, 3], [0, 1, 1, 1]);
+        let o = on_line(Some(&off), map::Span::H1).unwrap();
+        assert_eq!(o.label, None);
+        assert_eq!(o.words, ["1 still missing in the last hour"]);
+        assert!(o.trouble);
+        // Off and nothing in the window: nothing on the line.
+        assert_eq!(on_line(Some(&off), map::Span::M5), None);
+        assert_eq!(on_line(None, map::Span::H1), None);
+    }
+
+    #[test]
+    fn every_slot_state_has_its_words() {
+        for (state, words) in [
+            (
+                "asking",
+                "resend on · not working yet: no answer from the source yet",
+            ),
+            (
+                "no_dstack",
+                "resend on · not supported: the source is no dstack device",
+            ),
+            (
+                "no_flow",
+                "resend on · not supported: the source sends no flow here",
+            ),
+            (
+                "too_wide",
+                "resend on · not supported: the flow is too wide",
+            ),
+            ("no_slot", "resend on · no flow from the source now"),
+        ] {
+            assert_eq!(
+                state_words(&line(true, state, [0; 4], [0; 4])).as_deref(),
+                Some(words)
+            );
+        }
+        assert_eq!(state_words(&line(false, "granted", [0; 4], [0; 4])), None);
+    }
+
+    #[test]
+    fn the_lines_chart_carries_its_bars_and_the_range_its_sums() {
+        let h = History {
+            device: "stream-obs".into(),
+            t: vec![0, 60, 120],
+            step_s: 60,
+            tier_s: 60,
+            resend: vec![ResendSeries {
+                source: "MBC-SNV".into(),
+                recovered: vec![0, 120, 5],
+                missing: vec![0, 4, 0],
+            }],
+            ..History::default()
+        };
+        assert_eq!(range_sums(&h, "mbc-snv"), (125, 4));
+        assert_eq!(range_sums(&h, "dsg"), (0, 0));
+        let v: serde_json::Value = serde_json::from_str(&chart_json(&h, "mbc-snv", 300)).unwrap();
+        assert_eq!(v["resend"]["recovered"], serde_json::json!([0, 120, 5]));
+        assert_eq!(v["resend"]["missing"], serde_json::json!([0, 4, 0]));
+        // Another source: no bars.
+        let v: serde_json::Value = serde_json::from_str(&chart_json(&h, "dsg", 300)).unwrap();
+        assert!(v.get("resend").is_none());
+    }
+
+    #[test]
+    fn the_confirm_names_the_line_and_what_changes() {
+        assert_eq!(
+            question("mbc-snv", "stream-obs", true),
+            "Switch resend on: stream-obs \u{2190} mbc-snv?\nLost packets from mbc-snv are asked again."
+        );
+        assert!(question("mbc-snv", "stream-obs", false).starts_with("Switch resend off: "));
+    }
+
+    #[test]
+    fn a_line_and_its_receiver_are_found_case_aside() {
+        let links = Links {
+            resend: vec![line(true, "granted", [0; 4], [0; 4])],
+            resend_devices: vec![ResendDevice {
+                device: "Stream-OBS".into(),
+                ability: "asks".into(),
+                serves: true,
+                links_on: 1,
+            }],
+            ..Links::default()
+        };
+        assert!(line_of(Some(&links), "MBC-SNV", "stream-obs").is_some());
+        assert!(line_of(Some(&links), "dsg", "stream-obs").is_none());
+        assert!(device_of(Some(&links), "stream-obs").is_some());
+        assert!(device_of(Some(&links), "dsg").is_none());
+    }
+}

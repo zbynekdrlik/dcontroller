@@ -106,7 +106,11 @@ pub fn MapDetail(
         }
         match (sel, data, bridge) {
             (Some(map::Sel::Link { from, .. }), Some(Ok(hd)), _) => {
-                pages::draw_chart(el.unchecked_ref(), &hist::link_chart_json(&hd, &from, 300));
+                // With its resend bars (#219).
+                pages::draw_chart(
+                    el.unchecked_ref(),
+                    &crate::resend::chart_json(&hd, &from, 300),
+                );
             }
             (Some(map::Sel::Bridge { to_dante, .. }), _, Some(b)) => {
                 pages::draw_chart(
@@ -139,10 +143,7 @@ pub fn MapDetail(
                 let (st, word) = map::node_state(&g.nodes[i]);
                 box_chip(st, word)
             }),
-            None => {
-                let st = all.with(|g| map::edge_of(g, &s).map(|e| e.state))?;
-                chip(st, kind_of(&s))
-            }
+            None => all.with(|g| map::edge_of(g, &s).map(rows::edge_chip))?,
         };
         Some(view! { <span class=class data-testid="map-state">{text}</span> })
     };
@@ -180,7 +181,7 @@ pub fn MapDetail(
             <p class="muted small" data-testid="map-what">{what}</p>
             <div class="figs" data-testid="map-tiles">{move || figures::figures(d)}</div>
             <div class="chart" node_ref=chart_ref data-testid="map-chart"
-                title="How late packets arrive (a bridge: how long it holds a sample). Red bars: audio lost. Drag to zoom in; double-click to zoom out."
+                title="How late packets arrive (a bridge: how long it holds a sample). Red bars: audio lost. Green and red bars below: packets a resend recovered and those still missing. Drag to zoom in; double-click to zoom out."
                 style=move || if has_chart.get() { "" } else { "display:none" }></div>
             <div class="map-tables" data-testid="map-tables">{move || tables::tables(d)}</div>
             <div class="actions" data-testid="map-actions">{move || actions::actions(d)}</div>

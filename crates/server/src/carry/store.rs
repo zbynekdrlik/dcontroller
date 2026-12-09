@@ -19,13 +19,15 @@ pub struct Moved {
     pub flows: usize,
     pub known: bool,
     pub uses: usize,
+    /// Rows of its resend history (#219, as receiver or source).
+    pub resend: usize,
 }
 
 impl Moved {
     /// One line for the log and the step.
     pub fn text(&self) -> String {
         format!(
-            "place {}; scenes {}; latency history as receiver {}; {} flow record(s); last record {}; {} view(s) in the record of use",
+            "place {}; scenes {}; latency history as receiver {}; {} flow record(s); last record {}; {} view(s) in the record of use; {} resend row(s)",
             self.place.as_deref().unwrap_or("none"),
             if self.scenes.is_empty() {
                 "none".to_owned()
@@ -40,6 +42,7 @@ impl Moved {
                 "none"
             },
             self.uses,
+            self.resend,
         )
     }
 }
@@ -189,6 +192,7 @@ impl Store {
                 .map_err(e)?
                 > 0,
             uses: move_uses(&tx, old, new).map_err(e)?,
+            resend: crate::resend::store::move_names(&tx, old, new).map_err(e)?,
         };
         tx.commit().map_err(e)?;
         info!(%old, %new, moved = %moved.text(), "carry: the stored names moved");
@@ -210,6 +214,7 @@ impl Store {
             receiver: move_device(&tx, old, new).map_err(e)?,
             flows: move_flows(&tx, old, new).map_err(e)?,
             uses: move_uses(&tx, old, new).map_err(e)?,
+            resend: crate::resend::store::move_names(&tx, old, new).map_err(e)?,
             ..Moved::default()
         };
         tx.commit().map_err(e)?;

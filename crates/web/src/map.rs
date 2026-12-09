@@ -295,6 +295,10 @@ pub struct Edge {
     pub uncarried: usize,
     /// A rig service's leg (#198): how its line is drawn.
     pub leg: Option<LegLine>,
+    /// The state's words when the line's own say more than its kind's
+    /// (#219: a Dante line's late packets, still missing and its resend
+    /// link); `None`: the kind's words for its state.
+    pub words: Option<String>,
 }
 
 /// A rig service's leg as the Map draws it (#198): its kind (`data-kind`
@@ -641,6 +645,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             lost: (lost > 0).then(|| format!("{lost} lost")),
             uncarried: 0,
             leg: None,
+            words: None,
             title: format!(
                 "{} → {} · {} {} · latency {latency} · frames lost {lost}, duplicated {dup}, skipped {skip} in the last {}",
                 video_from(c),
@@ -922,10 +927,47 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             for c in &bad {
                 title.push_str(&format!(" · {}", c.text()));
             }
-            let lost = sum
-                .map(|s| span.late(s))
-                .filter(|&n| n > 0)
-                .map(|n| format!("{} late", num(n)));
+            let late = sum.map_or(0, |s| span.late(s));
+            // Its resend link (#219), only while the receiver is listed.
+            let rs = crate::resend::on_line(
+                crate::resend::line_of(links, &source, &dev.name).filter(|_| !off),
+                span,
+            );
+            let lost = [
+                (late > 0).then(|| format!("{} late", num(late))),
+                rs.as_ref().and_then(|r| r.missing.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            let label = [Some(label), rs.as_ref().and_then(|r| r.label.clone())]
+                .into_iter()
+                .flatten()
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if let Some(r) = &rs {
+                title.push_str(&r.title);
+            }
+            let state = if !bad.is_empty() || rs.as_ref().is_some_and(|r| r.trouble) {
+                State::Bad
+            } else {
+                sum.map_or(State::Unknown, |s| link_state(s, span))
+            };
+            // The state's words: late packets or none, then the resend's.
+            let words = rs.as_ref().filter(|_| bad.is_empty()).map(|r| {
+                let first = if late > 0 {
+                    format!("late packets in the last {}", span.words())
+                } else if sum.is_some() {
+                    "no late packets".to_owned()
+                } else {
+                    "not measured".to_owned()
+                };
+                std::iter::once(first)
+                    .chain(r.words.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            });
             g.edges.push(Edge {
                 sel: Sel::Link {
                     from: g.nodes[from].name.clone(),
@@ -933,14 +975,10 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 },
                 from,
                 to,
-                state: if bad.is_empty() {
-                    sum.map_or(State::Unknown, |s| link_state(s, span))
-                } else {
-                    State::Bad
-                },
+                state,
                 label,
                 lost: if bad.is_empty() {
-                    lost
+                    (!lost.is_empty()).then(|| lost.join(" · "))
                 } else {
                     Some(format!("{} not carried", bad.len()))
                 },
@@ -948,6 +986,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 weight: sum.map_or((0, 0), |s| (s.late_1h, per_mille(s))),
                 uncarried: bad.len(),
                 leg: None,
+                words,
             });
         }
     }
@@ -1015,6 +1054,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 weight: (under, 0),
                 uncarried: 0,
                 leg: None,
+                words: None,
             });
         }
     }
@@ -2648,6 +2688,63 @@ mod tests {
     use dcontroller_api::{BridgePoint, BridgeSummary, Clock, Source};
 
     #[test]
+    fn a_line_with_resend_on_shows_its_recovered_and_its_missing_as_trouble() {
+        use dcontroller_api::resend::ResendLine;
+        let d = Devices {
+            devices: vec![dev("mbc", 2, &[]), dev("obs", 0, &[Some("mbc")])],
+            ..Devices::default()
+        };
+        let line = |on: bool, missing: u64| ResendLine {
+            from: "MBC".into(),
+            to: "obs".into(),
+            on,
+            state: "granted".into(),
+            recovered: [10, 1280, 1300, 1300],
+            missing: [0, missing, missing, missing],
+        };
+        let links = |l: Option<ResendLine>| Links {
+            links: vec![sum("mbc", "obs", 13_000, 3100, 0, 0)],
+            resend: l.into_iter().collect(),
+            ..Links::default()
+        };
+        // Off by default: the line as before.
+        let g = build(&d, Some(&links(None)), Span::H1);
+        let e = &g.edges[0];
+        assert_eq!(
+            (e.label.as_str(), e.state, e.words.as_ref()),
+            ("13 ms", State::Ok, None)
+        );
+        // On: the recovered in the window next to the latency, the words.
+        let g = build(&d, Some(&links(Some(line(true, 0)))), Span::H1);
+        let e = &g.edges[0];
+        assert_eq!(e.label, "13 ms · \u{21bb} 1 280");
+        assert_eq!((e.state, e.lost.as_deref()), (State::Ok, None));
+        assert_eq!(e.words.as_deref(), Some("no late packets · resend on"));
+        assert!(
+            e.title
+                .ends_with(" · resend on · recovered 1 280, still missing 0 in the last hour"),
+            "{}",
+            e.title
+        );
+        assert!(!e.title.contains(" of "));
+        // Still missing: trouble, said on the line and in the words.
+        let g = build(&d, Some(&links(Some(line(true, 4)))), Span::H1);
+        let e = &g.edges[0];
+        assert_eq!(
+            (e.state, e.lost.as_deref()),
+            (State::Bad, Some("4 missing"))
+        );
+        assert_eq!(
+            e.words.as_deref(),
+            Some("no late packets · 4 still missing in the last hour · resend on")
+        );
+        // Off with counts from before: no ↻, the counts still said.
+        let g = build(&d, Some(&links(Some(line(false, 4)))), Span::H1);
+        let e = &g.edges[0];
+        assert_eq!((e.label.as_str(), e.state), ("13 ms", State::Bad));
+    }
+
+    #[test]
     fn a_link_with_a_channel_no_live_flow_carries_is_red_and_named() {
         // #163: the receiver says connected, the flow to it has the slot empty.
         let mut d = net();
@@ -2730,6 +2827,7 @@ mod tests {
                 to_asio_underruns_6h: 5,
                 from_asio_underruns_6h: 1,
             }],
+            ..Links::default()
         }
     }
 

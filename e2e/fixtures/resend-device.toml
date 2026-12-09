@@ -1,0 +1,15 @@
+# A dstack receiver of the `normal` timing profile (#219): its resend
+# endpoint asks, so a switch of its link takes effect (the suite's test
+# device is `low_latency`: it refuses). resend.spec.ts starts it on the
+# namespace's third address, subscribes it to the test device, switches its
+# link on and off, then stops and forgets it. state_file is appended by
+# the spec.
+name = "dc-e2e-resend"
+manufacturer = "dcontroller-e2e"
+model = "resend-box"
+sample_rate = 48000
+encoding = 24
+latency_ns = 5000000
+timing = "normal"
+rx = ["In L", "In R"]
+tx = ["Out L", "Out R"]

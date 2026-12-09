@@ -58,6 +58,13 @@ pub(crate) fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
     }
 }
 
+/// A line's chip: its kind's words for its state, or the line's own when
+/// they say more (#219: still missing, the resend link).
+pub(crate) fn edge_chip(e: &map::Edge) -> (&'static str, String) {
+    let (class, text) = chip(e.state, kind_of(&e.sel));
+    (class, e.words.clone().unwrap_or(text))
+}
+
 /// A rig service's leg (#198) as the service last reported it.
 pub(crate) fn leg_of(
     m: MapCtl,
@@ -112,7 +119,7 @@ pub(crate) fn row_of(g: &map::Graph, e: &map::Edge, name: String, links: Option<
             String::new()
         },
         lost: e.lost.clone(),
-        chip: chip(e.state, kind_of(&e.sel)),
+        chip: edge_chip(e),
         sum,
         bridge,
     }
@@ -214,6 +221,24 @@ pub(crate) fn tile(
 ) -> impl IntoView {
     view! {
         <div class=if bad { "fig bad" } else { "fig" } data-testid=id>
+            <div class="k">{key}</div>
+            <div class="v">{value}</div>
+            <div class="s">{sub}</div>
+        </div>
+    }
+}
+
+/// A figure with its explanation in its hover (#192: never standing text).
+pub(crate) fn tile_titled(
+    id: &'static str,
+    key: String,
+    value: String,
+    sub: String,
+    bad: bool,
+    title: String,
+) -> impl IntoView {
+    view! {
+        <div class=if bad { "fig bad" } else { "fig" } data-testid=id title=title>
             <div class="k">{key}</div>
             <div class="v">{value}</div>
             <div class="s">{sub}</div>

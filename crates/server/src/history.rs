@@ -120,6 +120,10 @@ const MIGRATIONS: &[&str] = &[
     // minutes and hours, where each device (a MAC) was plugged and when,
     // and each MAC's last name (`switches/store.rs`).
     crate::switches::store::SCHEMA,
+    // 16: the resend links' counts (#219): what each read of a receiver's
+    // resend state added per line, and their minutes and hours
+    // (`resend/store.rs`).
+    crate::resend::store::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.

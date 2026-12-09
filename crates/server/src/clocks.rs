@@ -119,6 +119,24 @@ pub fn snapshot(latest: &Latest, now: Instant) -> api::Clocks {
     }
 }
 
+/// How often a reader on the info port asks a device: every `every`
+/// while it answers; after `misses` unanswered reads in a row (or one,
+/// when it never answered) only every `retry_quiet`. The clock reader's
+/// is [`CADENCE`]; the resend reader has its own (#219).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cadence {
+    pub every: Duration,
+    pub retry_quiet: Duration,
+    pub misses: u32,
+}
+
+/// The clock reader's cadence.
+pub const CADENCE: Cadence = Cadence {
+    every: READ_EVERY,
+    retry_quiet: RETRY_QUIET,
+    misses: MISSES,
+};
+
 /// What the reader knows of one listed device.
 #[derive(Debug, Default)]
 pub struct Peer {
@@ -131,25 +149,35 @@ pub struct Peer {
 }
 
 impl Peer {
-    /// Takes a reply read at `now`.
+    /// Takes a reply read at `now`, at the clock reader's cadence.
     pub fn answered(&mut self, now: Instant) {
+        self.answered_at(now, CADENCE);
+    }
+
+    /// Takes a read with no reply at `now`, at the clock reader's cadence.
+    pub fn quiet(&mut self, now: Instant) {
+        self.quiet_at(now, CADENCE);
+    }
+
+    /// Takes a reply read at `now`.
+    pub fn answered_at(&mut self, now: Instant, c: Cadence) {
         self.answers = true;
         self.misses = 0;
-        self.next = Some(now + READ_EVERY);
+        self.next = Some(now + c.every);
     }
 
     /// Takes a read with no reply at `now`.
-    pub fn quiet(&mut self, now: Instant) {
+    pub fn quiet_at(&mut self, now: Instant, c: Cadence) {
         if self.answers {
             self.misses += 1;
-            if self.misses < MISSES {
-                self.next = Some(now + READ_EVERY);
+            if self.misses < c.misses {
+                self.next = Some(now + c.every);
                 return;
             }
             self.answers = false;
             self.misses = 0;
         }
-        self.next = Some(now + RETRY_QUIET);
+        self.next = Some(now + c.retry_quiet);
     }
 }
 

@@ -178,7 +178,17 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         },
         Arc::clone(&stop),
     );
+    // The resend links (#219): every answering dstack receiver's state.
+    let resend = dcontroller::resend::Latest::default();
+    dcontroller::resend::start(
+        Arc::clone(&dante),
+        Arc::clone(&history),
+        Arc::clone(&resend),
+        Arc::clone(&stop),
+    );
     let shared = dcontroller::Shared {
+        resend,
+        resend_switch: Arc::default(),
         switches,
         services,
         far,

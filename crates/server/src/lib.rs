@@ -16,6 +16,7 @@ pub mod mdns;
 pub mod meters;
 pub mod othernet;
 pub mod reroute;
+pub mod resend;
 pub mod samename;
 pub mod scenes;
 pub mod services;
@@ -194,6 +195,10 @@ pub struct Shared {
     pub services: std::sync::Arc<services::Services>,
     /// The switch reader's state (#215).
     pub switches: switches::Latest,
+    /// Every answering dstack receiver's newest resend state (#219).
+    pub resend: resend::Latest,
+    /// Resend link switches, one at a time (#219).
+    pub resend_switch: std::sync::Arc<resend::Switcher>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -751,17 +756,27 @@ async fn usage(
 
 async fn links(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Links>, StatusCode> {
     let now = history::unix_now();
-    tokio::task::spawn_blocking(move || s.history.links(now))
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "links: task failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .map(axum::Json)
-        .map_err(|e| {
-            tracing::error!(error = %e, "links: read failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::task::spawn_blocking(move || {
+        let mut l = s.history.links(now)?;
+        // The resend links (#219): each line's state and windows.
+        let listed: Vec<String> = dante::snapshot(&s.dante)
+            .devices
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        (l.resend, l.resend_devices) = resend::links_part(&s.resend, &s.history, &listed, now)?;
+        Ok::<_, String>(l)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "links: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "links: read failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// `?from=&to=` of `/api/history`, unix seconds; `to` defaults to now and
@@ -780,17 +795,22 @@ async fn history_report(
     let now = history::unix_now();
     let to = r.to.unwrap_or(now);
     let from = r.from.unwrap_or(to.saturating_sub(3600));
-    tokio::task::spawn_blocking(move || s.history.history(&device, from, to, now))
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "history: task failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .map(axum::Json)
-        .map_err(|e| {
-            tracing::error!(error = %e, "history: read failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::task::spawn_blocking(move || {
+        let mut h = s.history.history(&device, from, to, now)?;
+        // The resend counts on the same buckets (#219).
+        s.history.resend_series(&mut h)?;
+        Ok::<_, String>(h)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "history: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "history: read failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// A bridge device's own figures over a range (dcontroller #108).
@@ -1121,6 +1141,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/reroute", post(reroute::reroute_route))
         .route("/api/far/plan", post(reroute::far_plan_route))
         .route("/api/far/reroute", post(reroute::far_reroute_route))
+        .route("/api/resend", post(resend::switch_route))
         .route("/api/setting", axum::routing::post(setting))
         .route("/api/changes", get(changes))
         .route("/api/multicast", axum::routing::post(multicast))

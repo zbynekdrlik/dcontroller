@@ -100,6 +100,7 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
                 kind: l.kind.clone(),
                 arrows: l.arrows(),
             }),
+            words: None,
         });
     }
 }
@@ -558,6 +559,7 @@ mod tests {
             weight: (0, 0),
             uncarried: 0,
             leg: None,
+            words: None,
         });
         with_services(&mut g, &[hub(links)], &d);
         assert!(

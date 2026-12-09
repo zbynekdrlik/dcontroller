@@ -220,7 +220,13 @@ pub(super) fn actions(d: Detail) -> AnyView {
     match sel {
         map::Sel::Link { from, to } => {
             let changes = format!("#changes/{}", map::encode(&to));
+            // Its resend switch (#219): only when the receiver answers.
+            let answers = d.m.links.with(|l| {
+                crate::resend::device_of(l.as_ref().and_then(|r| r.as_ref().ok()), &to).is_some()
+            });
+            let switch = answers.then(|| view! { <crate::resend::Switch from=from.clone() to=to.clone()/> });
             view! {
+                {switch}
                 <a class="act" href=dev(&to) data-testid="map-act-latency">{format!("Change the latency of {to}")}</a>
                 <a class="act" href=dev(&to) data-testid="map-act-to">{format!("Device {to}")}</a>
                 <a class="act" href=dev(&from) data-testid="map-act-from">{format!("Device {from}")}</a>

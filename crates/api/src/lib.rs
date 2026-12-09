@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod chan;
 mod rename;
+pub mod resend;
 pub use rename::*;
 mod scene;
 pub use scene::*;
@@ -629,6 +630,10 @@ pub struct History {
     pub source_order: Vec<String>,
     /// Why there is nothing, when there is nothing.
     pub error: Option<String>,
+    /// The resend counts per source device into this receiver (#219), on
+    /// the same buckets as the flows; only sources with counts.
+    #[serde(default)]
+    pub resend: Vec<resend::ResendSeries>,
 }
 
 /// `GET /api/overview`: every recorded receiver's latency over the last
@@ -1016,6 +1021,14 @@ pub struct Links {
     pub now: i64,
     pub links: Vec<LinkSummary>,
     pub bridges: Vec<BridgeSummary>,
+    /// The resend links (#219): each line with its link on, or with counts
+    /// in the last 6 hours.
+    #[serde(default)]
+    pub resend: Vec<resend::ResendLine>,
+    /// Every receiver that answers the resend state now: the lines into
+    /// it can be switched.
+    #[serde(default)]
+    pub resend_devices: Vec<resend::ResendDevice>,
 }
 
 /// One connection's latency: a receiver's flows from one source device.

@@ -11,6 +11,10 @@
 // by its count against the range's most (#120: full-height lines in the
 // lines' colours made a wall of them). The legend gives each source's
 // level and late packets under the cursor.
+//
+// A Dante line's resend (#219): per bucket a green bar (packets lost on the
+// wire and recovered in time) and a red one beside it (still missing), in
+// a band of their own at the very bottom; the late band then stands on it.
 "use strict";
 (() => {
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -80,7 +84,70 @@
   // The late band: the bottom fifth of the plot.
   const BAND = 0.2;
 
-  function drawLate(u, el, d) {
+  // The bars' width: at least 2 px, at most `share` of a bucket and `cap` px.
+  function barWidth(u, d, share, cap) {
+    const px = uPlot.pxRatio;
+    const step = d.t.length > 1 ? Math.abs(u.valToPos(d.t[1], "x", true) - u.valToPos(d.t[0], "x", true)) : 4 * px;
+    return Math.max(2 * px, Math.min(step * share, cap * px));
+  }
+
+  // The resend band (#219): its height, 0 when nothing was resent.
+  function drawResend(u, el, d) {
+    const r = d.resend;
+    const marks = [];
+    if (r) {
+      d.t.forEach((t, i) => {
+        const rec = r.recovered[i] || 0;
+        const miss = r.missing[i] || 0;
+        if (rec || miss) marks.push({ t, rec, miss });
+      });
+    }
+    el.dataset.resendMarks = String(marks.length);
+    const most = marks.reduce((m, k) => Math.max(m, k.rec, k.miss), 0);
+    el.dataset.resendMost = String(most);
+    if (!most) return 0;
+    const { left, top, width, height } = u.bbox;
+    const px = uPlot.pxRatio;
+    const ctx = u.ctx;
+    const band = height * BAND;
+    const bottom = top + height;
+    const green = css("--ok") || "#34d399";
+    const red = css("--bad") || "#f87171";
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = green;
+    ctx.lineWidth = 1 * px;
+    ctx.beginPath();
+    ctx.moveTo(left, bottom - band);
+    ctx.lineTo(left + width, bottom - band);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = green;
+    ctx.font = `600 ${11 * px}px system-ui, sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(`recovered · still missing, most ${most}`, left + 4 * px, bottom - band - 2 * px);
+    const w = barWidth(u, d, 0.4, 4);
+    for (const m of marks) {
+      const x = u.valToPos(m.t, "x", true);
+      if (x < left || x > left + width) continue;
+      const h = (n) => Math.max(2 * px, band * Math.sqrt(n / most));
+      if (m.rec) {
+        ctx.fillStyle = green;
+        ctx.fillRect(Math.round(x - w), Math.round(bottom - h(m.rec)), Math.round(w), Math.round(h(m.rec)));
+      }
+      if (m.miss) {
+        ctx.fillStyle = red;
+        ctx.fillRect(Math.round(x), Math.round(bottom - h(m.miss)), Math.round(w), Math.round(h(m.miss)));
+      }
+    }
+    ctx.restore();
+    return band;
+  }
+
+  // `lift`: the height of the resend band under it.
+  function drawLate(u, el, d, lift) {
     const marks = lateMarks(u, d);
     el.dataset.lateMarks = String(marks.length);
     const { left, top, width, height } = u.bbox;
@@ -90,7 +157,7 @@
     el.dataset.lateMost = String(most);
     if (!most) return;
     const band = height * BAND;
-    const bottom = top + height;
+    const bottom = top + height - (lift || 0);
     const red = css("--bad") || "#f87171";
     ctx.save();
     ctx.setLineDash([]);
@@ -109,8 +176,7 @@
     ctx.textBaseline = "bottom";
     ctx.fillText(`${d.lateName || "late packets"}, most ${most}`, left + 4 * px, bottom - band - 2 * px);
     // One bar per bucket, at least 2 px wide, at most the bucket's width.
-    const step = d.t.length > 1 ? Math.abs(u.valToPos(d.t[1], "x", true) - u.valToPos(d.t[0], "x", true)) : 4 * px;
-    const w = Math.max(2 * px, Math.min(step * 0.8, 8 * px));
+    const w = barWidth(u, d, 0.8, 8);
     for (const m of marks) {
       const x = u.valToPos(m.t, "x", true);
       if (x < left || x > left + width) continue;
@@ -148,21 +214,28 @@
     const fmt = (v) => (v == null ? "–" : `${v.toFixed(2)} ${unit}`);
     const axis = axisStyle();
     const series = [{ value: (_, t) => (t == null ? "–" : `${when(fmtDate, t)} ${when(fmtSeconds, t)}`) }];
-    for (const s of d.sources) {
+    d.sources.forEach((s, k) => {
       series.push({
         label: s.label,
         stroke: s.color,
         width: 1.5,
         points: { show: d.t.length < 120 },
         spanGaps: false,
-        // A bar's own words (each count apart), else its count of late packets.
+        // A bar's own words (each count apart), else its count of late
+        // packets; the first source also its resend counts (#219). Read
+        // from the data shown now: a poll replaces it without a rebuild.
         value: (_, v, __, i) => {
-          if (i == null || !s.late[i]) return fmt(v);
-          const words = s.lateText && s.lateText[i];
-          return `${fmt(v)} · ${words || `${s.late[i]} late`}`;
+          const now = el._dcData;
+          const src = now.sources[k];
+          if (i == null || !src) return fmt(v);
+          let text = fmt(v);
+          if (src.late[i]) text += ` · ${(src.lateText && src.lateText[i]) || `${src.late[i]} late`}`;
+          const r = k === 0 && now.resend;
+          if (r && (r.recovered[i] || r.missing[i])) text += ` · ${r.recovered[i] || 0} recovered · ${r.missing[i] || 0} still missing`;
+          return text;
         },
       });
-    }
+    });
     for (const th of d.thresholds) {
       series.push({
         label: th.label,
@@ -188,7 +261,10 @@
         { ...axis, label: d.axis || "typical peak, ms", labelSize: 14, size: 52, values: (u, v) => v.map((x) => x.toFixed(2)) },
       ],
       series,
-      hooks: { ...zoomHooks(el), draw: [(u) => drawLate(u, el, el._dcData), (u) => drawThresholds(u, el, el._dcData)] },
+      hooks: {
+        ...zoomHooks(el),
+        draw: [(u) => drawLate(u, el, el._dcData, drawResend(u, el, el._dcData)), (u) => drawThresholds(u, el, el._dcData)],
+      },
     };
     return new uPlot(opts, chartData(d), el);
   }
