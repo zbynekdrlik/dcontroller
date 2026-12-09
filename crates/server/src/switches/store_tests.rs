@@ -300,9 +300,42 @@ fn a_closed_stretchs_figures_are_read_once_and_kept() {
     assert_eq!(again[0].stints[0].peak_bps, Some(5_000_000));
     assert_eq!(again[0].stints[0].fcs, 2);
     assert_eq!(again[0].peak_bps, Some(5_000_000));
-    // No longer listed: no longer kept.
-    s.net_devices(now + 7200, now + 7300, 90, &cache).unwrap();
+    // Another viewer's range keeps it: only what no list used for a while
+    // goes.
+    assert!(s.net_devices(now - 60, now, 90, &cache).unwrap().is_empty());
+    assert_eq!(cache.lock().unwrap().len(), 1);
+    s.net_devices(now - 60 + CACHE_KEEP_S, now + CACHE_KEEP_S, 90, &cache)
+        .unwrap();
     assert!(cache.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_open_stretchs_figures_are_read_again_on_every_list() {
+    let s = st();
+    let mac = "00:1d:c1:00:00:43";
+    s.take_plugs(
+        T0,
+        &[Act::Start {
+            mac: mac.into(),
+            at: key("a", "ether2"),
+        }],
+        &[],
+    )
+    .unwrap();
+    s.add_port_samples(&[sample("a", "ether2", T0 + 10, 1_000_000, 1, 0)])
+        .unwrap();
+    let cache = StintCache::default();
+    let now = T0 + 20;
+    let first = s.net_devices(now - 300, now, 90, &cache).unwrap();
+    assert_eq!(first[0].stints[0].peak_bps, Some(1_000_000));
+    assert!(first[0].stints[0].now);
+    // Still plugged in: nothing kept, the next read counts.
+    assert!(cache.lock().unwrap().is_empty());
+    s.add_port_samples(&[sample("a", "ether2", T0 + 20, 9_000_000, 1, 1)])
+        .unwrap();
+    let again = s.net_devices(now - 300, now + 5, 90, &cache).unwrap();
+    assert_eq!(again[0].stints[0].peak_bps, Some(9_000_000));
+    assert_eq!(again[0].fcs, 1);
 }
 
 #[test]

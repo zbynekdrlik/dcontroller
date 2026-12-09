@@ -298,6 +298,11 @@ impl Tier {
 /// The store: one SQLite file, one connection, one writer at a time.
 pub struct Store {
     db: Mutex<Connection>,
+    /// A second, read-only connection to the same file for the readings
+    /// that sum many rows (the switch ports' Devices list, #215): in WAL
+    /// mode it never waits for the writer nor holds it up. `None` in
+    /// memory (tests), where the one connection serves both.
+    reader: Option<Mutex<Connection>>,
 }
 
 impl Store {
@@ -311,7 +316,14 @@ impl Store {
             .map_err(|e| format!("WAL: {e}"))?;
         db.pragma_update(None, "synchronous", "NORMAL")
             .map_err(|e| format!("synchronous: {e}"))?;
-        Self::with(db)
+        let mut st = Self::with(db)?;
+        let reader = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("open {} to read: {e}", path.display()))?;
+        st.reader = Some(Mutex::new(reader));
+        Ok(st)
     }
 
     /// An in-memory store (tests).
@@ -335,11 +347,24 @@ impl Store {
             .map_err(|e| format!("schema step {}: {e}", i + 1))?;
             info!(version = i + 1, "history: schema step applied");
         }
-        Ok(Store { db: Mutex::new(db) })
+        Ok(Store {
+            db: Mutex::new(db),
+            reader: None,
+        })
     }
 
     pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The read-only connection (the one connection in memory): for
+    /// readings that must never hold up the writers.
+    pub(crate) fn read_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.reader
+            .as_ref()
+            .unwrap_or(&self.db)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// The id of the device named `name`, case aside (as Dante compares
@@ -2969,6 +2994,25 @@ mod tests {
         for i in ["hour_t", "minute_t", "second_t"] {
             assert!(names.contains(&i.to_owned()), "{i} in {names:?}");
         }
+    }
+
+    #[test]
+    fn the_read_connection_reads_what_the_writer_stored_without_its_lock() {
+        let dir = std::env::temp_dir().join(format!("dc-history-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let st = Store::open(&dir.join("h.db")).unwrap();
+        st.add("desk", &[s(1, 1_800_000_000, 100, 0)]).unwrap();
+        // The writer's lock held: the reader still answers.
+        let _w = st.conn();
+        let n: i64 = st
+            .read_conn()
+            .query_row("SELECT COUNT(*) FROM second", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        // It cannot write.
+        assert!(st.read_conn().execute("DELETE FROM second", []).is_err());
+        drop(_w);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

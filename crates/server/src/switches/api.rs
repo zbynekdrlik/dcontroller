@@ -36,17 +36,13 @@ pub fn report(latest: &Latest, history: &Store, secs: i64, now: i64) -> Result<S
     };
     let keys: Vec<(String, String)> = seen
         .iter()
-        .flat_map(|s| {
-            s.ports
-                .iter()
-                .map(|p| (s.heard.identity.clone(), p.name.clone()))
-        })
+        .flat_map(|s| s.ports.iter().map(|p| (s.name.clone(), p.name.clone())))
         .collect();
     let figures = history.port_figures(&keys, now.saturating_sub(secs), now)?;
     let switches = seen
         .into_iter()
         .map(|s| {
-            let identity = s.heard.identity.clone();
+            let identity = s.name.clone();
             let ports = s
                 .ports
                 .iter()
@@ -116,7 +112,7 @@ pub fn devices(
                 && let Some(speed) = st
                     .switches
                     .values()
-                    .filter(|s| s.heard.identity.eq_ignore_ascii_case(&p.switch))
+                    .filter(|s| s.name.eq_ignore_ascii_case(&p.switch))
                     .flat_map(|s| s.ports.iter())
                     .find(|x| x.name == p.port)
                     .map(|x| x.speed_mbit)

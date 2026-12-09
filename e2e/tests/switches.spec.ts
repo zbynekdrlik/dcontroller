@@ -101,10 +101,10 @@ test("the switches tab lists each switch's ports, who is on them, the load and t
   const detail = sw1.getByTestId("sw-detail");
   await expect(detail.getByTestId("sw-detail-title")).toHaveText(`${SWITCHES.sw1} · ether1`);
   await expect(detail.locator('[data-testid="sw-tile"][data-tile="speed"] b')).toHaveText("1 Gbit/s", { timeout: 20_000 });
-  await expect(detail.locator('[data-testid="sw-tile"][data-tile="peak"] b')).toHaveText(/ Mbit\/s$/);
-  const peak = await peakOf(detail.locator('[data-testid="sw-tile"][data-tile="peak"] b'));
-  expect(peak).toBeGreaterThanOrEqual(99);
-  expect(peak).toBeLessThanOrEqual(110);
+  await expect
+    .poll(() => peakOf(detail.locator('[data-testid="sw-tile"][data-tile="peak"] b')), { timeout: 20_000 })
+    .toBeGreaterThanOrEqual(99);
+  expect(await peakOf(detail.locator('[data-testid="sw-tile"][data-tile="peak"] b'))).toBeLessThanOrEqual(110);
   await expect(detail.locator('[data-testid="sw-tile"][data-tile="fcs"] b')).toHaveText("0");
   const chart = detail.getByTestId("sw-chart");
   await expect(chart.locator(".u-legend")).toContainText("in", { timeout: 20_000 });
@@ -188,10 +188,11 @@ test("a device moved to another port is a change, and its history follows it", a
     // The test device's NIC, named by its Dante devices, on sw1 ether1.
     const nic = part.getByTestId("sw-device").filter({ hasText: DEVICE });
     await expect(nic.getByTestId("sw-device-now")).toHaveText(`${SWITCHES.sw1} · ether1`);
-    await expect(nic.getByTestId("sw-device-peak")).toHaveText(/ Mbit\/s$/);
-    const peak = await peakOf(nic.getByTestId("sw-device-peak"));
-    expect(peak).toBeGreaterThanOrEqual(99);
-    expect(peak).toBeLessThanOrEqual(110);
+    await expect.poll(() => peakOf(nic.getByTestId("sw-device-peak")), { timeout: 20_000 }).toBeGreaterThanOrEqual(99);
+    expect(await peakOf(nic.getByTestId("sw-device-peak"))).toBeLessThanOrEqual(110);
+    // No drops on its port: the Drops column says 0, not red.
+    await expect(nic.getByTestId("sw-device-drops")).toHaveText("0");
+    await expect(nic.getByTestId("sw-device-drops")).not.toHaveClass(/\bbad\b/);
   } finally {
     await fetch(`http://${SWITCHES.control}/_test/reset`, { method: "POST" });
   }

@@ -109,6 +109,9 @@ pub struct PortNow {
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub heard: mndp::Announce,
+    /// Its name on the page and in the history: its identity, with its MAC
+    /// while another switch announces the same identity ([`name_all`]).
+    pub name: String,
     pub address: Ipv4Addr,
     /// When MNDP first and last heard it.
     pub found: Instant,
@@ -123,6 +126,7 @@ impl Seen {
     /// A switch MNDP just announced, not asked yet.
     pub fn new(heard: mndp::Announce, address: Ipv4Addr, now: Instant) -> Self {
         Seen {
+            name: heard.identity.clone(),
             heard,
             address,
             found: now,
@@ -145,6 +149,14 @@ impl Seen {
         }
     }
 
+    /// Whether it is forgotten: MNDP has not heard it for [`SILENT_LONG`]
+    /// and it does not answer (one still answering stays, MNDP may be off
+    /// on it).
+    pub fn gone(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_heard) >= SILENT_LONG
+            && (self.unread(now) || self.misses >= MISSES)
+    }
+
     /// Whether it is not read now: it never answered though heard for
     /// [`NEVER_AFTER`] and asked [`MISSES`] times, or it has been silent for
     /// [`SILENT_LONG`].
@@ -164,8 +176,8 @@ pub struct State {
     pub enabled: bool,
     /// Why no switch can be found (no LAN, MNDP port taken).
     pub error: Option<String>,
-    /// By identity, lower case (a second switch announcing an identity
-    /// already taken by another MAC at another address: identity and MAC).
+    /// By [`key_of`]: its MAC (its identity when it announced none), so
+    /// a renamed switch stays one and two with one identity stay two.
     pub switches: BTreeMap<String, Seen>,
     /// The ones the config leaves out, never read.
     pub excluded: BTreeMap<String, Seen>,
@@ -183,6 +195,40 @@ pub struct Sources {
     pub services: Arc<crate::services::Services>,
 }
 
+/// The key a switch is kept under: its MAC, or its identity when its
+/// announcement names no MAC.
+pub fn key_of(a: &mndp::Announce) -> String {
+    if a.mac.is_empty() {
+        format!("id:{}", a.identity.to_lowercase())
+    } else {
+        a.mac.clone()
+    }
+}
+
+/// Names every switch: its identity, with its MAC while another switch (read
+/// or left out) announces the same identity, whatever order they came in.
+pub fn name_all(st: &mut State) {
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for s in st.switches.values().chain(st.excluded.values()) {
+        *count.entry(s.heard.identity.to_lowercase()).or_default() += 1;
+    }
+    for s in st.switches.values_mut().chain(st.excluded.values_mut()) {
+        s.name = if count[&s.heard.identity.to_lowercase()] > 1 && !s.heard.mac.is_empty() {
+            format!("{} ({})", s.heard.identity, s.heard.mac)
+        } else {
+            s.heard.identity.clone()
+        };
+    }
+}
+
+/// The address SNMP asks a switch on: the one its announcement names when
+/// that lies on the LAN, else the one it came from (never off the LAN).
+pub fn address_of(a: &mndp::Announce, src: Ipv4Addr, lan: Ipv4Addr, mask: Ipv4Addr) -> Ipv4Addr {
+    a.ipv4
+        .filter(|ip| mndp::on_network(*ip, lan, mask))
+        .unwrap_or(src)
+}
+
 /// The MikroTiks not read now: the ones left out, the ones [`Seen::unread`]
 /// says so, and, once the reader has run [`SILENT_LONG`], the ones only a
 /// neighbour table names (MNDP never heard them on the LAN). `named` is
@@ -193,16 +239,12 @@ pub fn unread_of<'a>(
     running: Duration,
     now: Instant,
 ) -> BTreeSet<String> {
-    let mut out: BTreeSet<String> = st
-        .excluded
-        .values()
-        .map(|s| s.heard.identity.clone())
-        .collect();
+    let mut out: BTreeSet<String> = st.excluded.values().map(|s| s.name.clone()).collect();
     out.extend(
         st.switches
             .values()
             .filter(|s| s.unread(now))
-            .map(|s| s.heard.identity.clone()),
+            .map(|s| s.name.clone()),
     );
     if running >= SILENT_LONG {
         let heard: BTreeSet<String> = st
@@ -500,6 +542,75 @@ mod tests {
         assert!(u.contains("far-away"));
         // One MNDP hears is not named twice.
         assert!(!u.contains("FOH1"));
+    }
+
+    fn announce(id: &str, mac: &str) -> mndp::Announce {
+        mndp::Announce {
+            identity: id.into(),
+            mac: mac.into(),
+            ..mndp::Announce::default()
+        }
+    }
+
+    #[test]
+    fn two_switches_with_one_identity_stay_two_whatever_order_they_come_in() {
+        let t0 = Instant::now();
+        for order in [["aa", "bb"], ["bb", "aa"]] {
+            let mut st = State::default();
+            for mac in order {
+                let a = announce("MikroTik", mac);
+                st.switches
+                    .insert(key_of(&a), Seen::new(a, Ipv4Addr::LOCALHOST, t0));
+                name_all(&mut st);
+            }
+            let names: Vec<&str> = st.switches.values().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, ["MikroTik (aa)", "MikroTik (bb)"]);
+        }
+        // One of them gone: the other is plain again.
+        let mut st = State::default();
+        let a = announce("MikroTik", "aa");
+        st.switches
+            .insert(key_of(&a), Seen::new(a, Ipv4Addr::LOCALHOST, t0));
+        name_all(&mut st);
+        assert_eq!(st.switches["aa"].name, "MikroTik");
+        // A rename keeps its key (its MAC).
+        assert_eq!(key_of(&announce("stage_av_switch", "aa")), "aa");
+        assert_eq!(key_of(&announce("Stage", "")), "id:stage");
+    }
+
+    #[test]
+    fn a_switch_is_asked_only_on_the_lan() {
+        let lan = (
+            Ipv4Addr::new(10, 77, 9, 205),
+            Ipv4Addr::new(255, 255, 254, 0),
+        );
+        let src = Ipv4Addr::new(10, 77, 9, 2);
+        let mut a = announce("sw", "aa");
+        a.ipv4 = Some(Ipv4Addr::new(10, 77, 8, 1));
+        assert_eq!(
+            address_of(&a, src, lan.0, lan.1),
+            Ipv4Addr::new(10, 77, 8, 1)
+        );
+        // An address off the LAN (spoofed, another leg) is not taken.
+        a.ipv4 = Some(Ipv4Addr::new(8, 8, 8, 8));
+        assert_eq!(address_of(&a, src, lan.0, lan.1), src);
+        a.ipv4 = None;
+        assert_eq!(address_of(&a, src, lan.0, lan.1), src);
+    }
+
+    #[test]
+    fn a_switch_mndp_no_longer_hears_is_forgotten_once_it_does_not_answer() {
+        let t0 = Instant::now();
+        let mut s = seen("sw", t0);
+        let later = t0 + SILENT_LONG;
+        // Still answering SNMP this round: kept (MNDP may be off on it).
+        s.answered = Some(later);
+        assert!(!s.gone(later));
+        s.misses = MISSES;
+        assert!(s.gone(later));
+        // Heard a minute ago: kept.
+        s.last_heard = later - Duration::from_secs(60);
+        assert!(!s.gone(later));
     }
 
     #[test]

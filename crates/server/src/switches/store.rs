@@ -367,7 +367,7 @@ impl Store {
         now: i64,
     ) -> Result<BTreeMap<PortKey, Figures>, String> {
         let tier = figure_tier(now - from, now - from);
-        let db = self.conn();
+        let db = self.read_conn();
         let mut out = BTreeMap::new();
         for key in ports {
             if let Some(id) = known_port(&db, &key.0, &key.1).map_err(|e| e.to_string())? {
@@ -392,7 +392,10 @@ impl Store {
     ) -> Result<PortHistory, String> {
         let (from, to) = clamp(from, to, now);
         let (tier, step) = plan(to - from, now - from);
-        let db = self.conn();
+        // The chart and its tiles from its first bucket's start, which
+        // holds `from`.
+        let first = from - from.rem_euclid(step);
+        let db = self.read_conn();
         let Some(id) = known_port(&db, switch, port).map_err(|e| e.to_string())? else {
             return Ok(PortHistory {
                 switch: switch.to_owned(),
@@ -407,9 +410,8 @@ impl Store {
                 tier.source()
             ))
             .map_err(|e| e.to_string())?;
-        // From the first bucket's start: it holds `from`.
         let rows = q
-            .query_map(params![id, from - from.rem_euclid(step), to], |r| {
+            .query_map(params![id, first, to], |r| {
                 Ok(Row {
                     t: r.get(0)?,
                     in_max: u(r.get(1)?),
@@ -423,7 +425,7 @@ impl Store {
             .map_err(|e| e.to_string())?
             .collect::<rusqlite::Result<Vec<Row>>>()
             .map_err(|e| e.to_string())?;
-        let range = sum_rows(&db, id, figure_tier(to - from, now - from), from, to)
+        let range = sum_rows(&db, id, figure_tier(to - first, now - first), first, to)
             .map_err(|e| e.to_string())?;
         let week =
             sum_rows(&db, id, Tier::Hour, now - 7 * 24 * 3600, now).map_err(|e| e.to_string())?;
@@ -512,7 +514,7 @@ impl Store {
         cache: &StintCache,
     ) -> Result<Vec<NetDevice>, String> {
         let rows = {
-            let db = self.conn();
+            let db = self.read_conn();
             let mut q = db
                 .prepare(
                     "SELECT p.mac, p.port, n.switch, n.name, p.first, p.last FROM net_plug p
@@ -536,15 +538,15 @@ impl Store {
             .map_err(|e| e.to_string())?
         };
         let figures = |port: i64, tier: Tier, a: i64, b: i64| {
-            sum_rows(&self.conn(), port, tier, a, b).map_err(|e| e.to_string())
+            sum_rows(&self.read_conn(), port, tier, a, b).map_err(|e| e.to_string())
         };
         let mut kept = cache.lock().unwrap_or_else(|e| e.into_inner());
-        let mut used = std::collections::HashSet::new();
+        let used = now;
         let mut out: Vec<NetDevice> = Vec::new();
         let range_tier = figure_tier(now - from, now - from);
         for (mac, port, switch, name, first, last) in rows {
             if out.last().is_none_or(|d| d.mac != mac) {
-                let named = named(&self.conn(), &mac).map_err(|e| e.to_string())?;
+                let named = named(&self.read_conn(), &mac).map_err(|e| e.to_string())?;
                 out.push(NetDevice {
                     mac: mac.clone(),
                     name: named.name,
@@ -563,17 +565,19 @@ impl Store {
             let end = (last + super::TABLES_EVERY_S).min(now);
             let closed = now - last > seen;
             let key = (mac.clone(), first, last);
-            let own = match kept.get(&key) {
-                Some(f) if closed => *f,
+            let own = match kept.get_mut(&key) {
+                Some((f, at)) if closed => {
+                    *at = used;
+                    *f
+                }
                 _ => {
                     let f = figures(port, figure_tier(end - first, now - first), first, end)?;
                     if closed {
-                        kept.insert(key.clone(), f);
+                        kept.insert(key, (f, used));
                     }
                     f
                 }
             };
-            used.insert(key);
             let is_now = d.stints.is_empty() && !closed;
             if is_now {
                 d.now = Some(dcontroller_api::switch::Plug {
@@ -607,15 +611,21 @@ impl Store {
                 fcs: own.fcs,
             });
         }
-        // Only what is still listed stays kept.
-        kept.retain(|k, _| used.contains(k));
+        // What no list asked for a while goes (two viewers on two ranges
+        // keep each other's).
+        kept.retain(|_, (_, at)| used - *at < CACHE_KEEP_S);
         Ok(out)
     }
 }
 
-/// The figures of closed stretches, by (MAC, first, last): they never
-/// change once a device left the port.
-pub type StintCache = std::sync::Mutex<std::collections::HashMap<(String, i64, i64), Figures>>;
+/// The figures of closed stretches, by (MAC, first, last), and when a list
+/// last used them (unix seconds): they never change once a device left
+/// the port.
+pub type StintCache =
+    std::sync::Mutex<std::collections::HashMap<(String, i64, i64), (Figures, i64)>>;
+
+/// A kept stretch no list used this long (seconds) goes.
+pub const CACHE_KEEP_S: i64 = 600;
 
 /// The most stretches a device lists.
 pub const STINTS: usize = 20;

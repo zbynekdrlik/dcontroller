@@ -198,34 +198,22 @@ impl Reader {
             debug!(%from, "switches: MNDP from another network, not read");
             return;
         }
-        let Some(mut a) = mndp::parse(packet) else {
+        let Some(a) = mndp::parse(packet) else {
             debug!(%from, len = packet.len(), "switches: MNDP packet with no announcement");
             return;
         };
-        // The address it names only when it lies on the LAN: SNMP never
-        // goes anywhere else.
-        let address = a
-            .ipv4
-            .filter(|ip| mndp::on_network(*ip, lan_ip, mask))
-            .unwrap_or(src);
+        let address = super::address_of(&a, src, lan_ip, mask);
         let now = Instant::now();
         let excluded = self.excluded(&a.identity);
+        let key = super::key_of(&a);
         let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
-        let mut key = a.identity.to_lowercase();
-        // A second switch with an identity another MAC at another address
-        // already has (two left at RouterOS's default "MikroTik"): its own.
-        if let Some(s) = st.switches.get(&key)
-            && !s.heard.mac.is_empty()
-            && !a.mac.is_empty()
-            && s.heard.mac != a.mac
-            && s.address != address
-        {
-            key = format!("{key} {}", a.mac);
-            if !st.switches.contains_key(&key) {
-                warn!(identity = %a.identity, mac = %a.mac, %address, "switches: two switches announce one identity, kept apart by MAC");
-            }
-            a.identity = format!("{} ({})", a.identity, a.mac);
-        }
+        // Left out now, read before (or back in): kept in one map only.
+        let other = if excluded {
+            &mut st.switches
+        } else {
+            &mut st.excluded
+        };
+        other.remove(&key);
         let map = if excluded {
             &mut st.excluded
         } else {
@@ -234,8 +222,11 @@ impl Reader {
         match map.get_mut(&key) {
             Some(s) => {
                 if s.address != address {
-                    info!(switch = %a.identity, was = %s.address, now = %address, "switches: a switch's address changed");
+                    info!(switch = %s.name, was = %s.address, now = %address, "switches: a switch's address changed");
                     s.address = address;
+                }
+                if s.heard.identity != a.identity {
+                    info!(was = %s.heard.identity, now = %a.identity, mac = %a.mac, "switches: a switch was renamed");
                 }
                 s.heard = a;
                 s.last_heard = now;
@@ -249,26 +240,37 @@ impl Reader {
                 map.insert(key, Seen::new(a, address, now));
             }
         }
+        let before: Vec<String> = st.switches.values().map(|s| s.name.clone()).collect();
+        super::name_all(&mut st);
+        for s in st.switches.values() {
+            if !before.contains(&s.name) && s.name != s.heard.identity {
+                warn!(switch = %s.name, "switches: two switches announce one identity, named apart by MAC");
+            }
+        }
     }
 
-    /// Forgets the switches MNDP has not heard for [`SILENT_LONG`].
+    /// Forgets the switches MNDP has not heard for [`SILENT_LONG`] that do
+    /// not answer ([`Seen::gone`]).
     fn forget(&mut self) {
         let now = Instant::now();
         let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
         let gone: Vec<String> = st
             .switches
             .iter()
-            .filter(|(_, s)| now.saturating_duration_since(s.last_heard) >= SILENT_LONG)
+            .filter(|(_, s)| s.gone(now))
             .map(|(k, _)| k.clone())
             .collect();
-        for k in gone {
-            if let Some(s) = st.switches.remove(&k) {
-                info!(switch = %s.heard.identity, address = %s.address, "switches: a switch is gone (MNDP silent)");
+        for k in &gone {
+            if let Some(s) = st.switches.remove(k) {
+                info!(switch = %s.name, address = %s.address, "switches: a switch is gone (MNDP silent, no answer)");
             }
-            self.kept.remove(&k);
+            self.kept.remove(k);
         }
         st.excluded
             .retain(|_, s| now.saturating_duration_since(s.last_heard) < SILENT_LONG);
+        if !gone.is_empty() {
+            super::name_all(&mut st);
+        }
     }
 
     /// One round: every switch's counters (and its tables when `tables`),
@@ -298,23 +300,36 @@ impl Reader {
             set.spawn(async move {
                 let at = Instant::now();
                 let t = crate::history::unix_now();
-                let read = tokio::time::timeout(READ_BUDGET, async {
-                    let counters = snmp::parse_read(&snmp::walk(&client, snmp::COUNTERS).await?);
-                    let tables = if want_tables {
-                        Some(
-                            snmp::walk(&client, snmp::TABLES)
+                // The counters first, then the tables in what is left of the
+                // budget: tables that take too long keep the counters.
+                let end = tokio::time::Instant::now() + READ_BUDGET;
+                let read = match tokio::time::timeout_at(end, snmp::walk(&client, snmp::COUNTERS))
+                    .await
+                {
+                    Err(_) => Err(format!("read took more than {} s", READ_BUDGET.as_secs())),
+                    Ok(Err(e)) => Err(e),
+                    Ok(Ok(w)) => {
+                        let tables = if want_tables {
+                            Some(
+                                match tokio::time::timeout_at(
+                                    end,
+                                    snmp::walk(&client, snmp::TABLES),
+                                )
                                 .await
-                                .map(|w| snmp::parse_tables(&w)),
-                        )
-                    } else {
-                        None
-                    };
-                    Ok::<_, String>((counters, tables))
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    Err(format!("read took more than {} s", READ_BUDGET.as_secs()))
-                });
+                                {
+                                    Err(_) => Err(format!(
+                                        "tables read took more than the {} s left of the budget",
+                                        READ_BUDGET.as_secs()
+                                    )),
+                                    Ok(r) => r.map(|w| snmp::parse_tables(&w)),
+                                },
+                            )
+                        } else {
+                            None
+                        };
+                        Ok((snmp::parse_read(&w), tables))
+                    }
+                };
                 Got { key, at, t, read }
             });
         }
@@ -374,9 +389,9 @@ impl Reader {
         s.misses = s.misses.saturating_add(1);
         let was = s.error.replace(e.to_owned());
         if s.answered.is_some() && s.misses == MISSES {
-            warn!(switch = %s.heard.identity, address = %s.address, error = %e, "switches: a switch stopped answering");
+            warn!(switch = %s.name, address = %s.address, error = %e, "switches: a switch stopped answering");
         } else if s.answered.is_none() && was.is_none() {
-            warn!(switch = %s.heard.identity, address = %s.address, error = %e,
+            warn!(switch = %s.name, address = %s.address, error = %e,
                 "switches: a switch does not answer SNMP (off, or another community)");
         }
     }
@@ -417,13 +432,13 @@ impl Reader {
             return Vec::new();
         };
         if s.answered.is_none() || s.misses >= MISSES {
-            info!(switch = %s.heard.identity, address = %s.address, ports = kept.ifaces.iter().filter(|i| i.physical).count(),
+            info!(switch = %s.name, address = %s.address, ports = kept.ifaces.iter().filter(|i| i.physical).count(),
                 "switches: a switch answers");
         }
         s.answered = Some(got.at);
         s.misses = 0;
         s.error = None;
-        let identity = s.heard.identity.clone();
+        let identity = s.name.clone();
         let mut samples = Vec::new();
         let old_ports = std::mem::take(&mut s.ports);
         for i in kept.ifaces.iter().filter(|i| i.physical) {
@@ -499,9 +514,9 @@ impl Reader {
             let st = self.latest.read().unwrap_or_else(|e| e.into_inner());
             for s in st.switches.values().chain(st.excluded.values()) {
                 if !s.heard.mac.is_empty() {
-                    mikrotiks.insert(s.heard.mac.clone(), s.heard.identity.clone());
+                    mikrotiks.insert(s.heard.mac.clone(), s.name.clone());
                 }
-                addresses.push((s.address, s.heard.identity.clone()));
+                addresses.push((s.address, s.name.clone()));
             }
             for (key, s) in &st.switches {
                 let Some((t_at, t)) = self.kept.get(key).and_then(|k| k.tables.as_ref()) else {
@@ -511,10 +526,10 @@ impl Reader {
                     mikrotiks.entry(names::norm(m)).or_insert_with(|| n.clone());
                 }
                 if *t_at >= stale_after {
-                    known_tables.push(as_macs(&s.heard.identity, t));
+                    known_tables.push(as_macs(&s.name, t));
                 }
                 if *t_at >= fresh_after {
-                    fresh.push(as_macs(&s.heard.identity, t));
+                    fresh.push(as_macs(&s.name, t));
                 }
             }
             super::unread_of(&st, mikrotiks.values(), self.started.elapsed(), at)
@@ -530,16 +545,25 @@ impl Reader {
                 .and_then(|s| s.ports.iter().find(|(p, _)| *p == k.1))
                 .map(|(_, l)| l)
         };
+        // Once that switch has been silent past a stretch's gap, the device
+        // is placed on the port leading to it, as a new stretch, never a
+        // logged move (it did not move; its switch is not read).
+        let mut quiet = std::collections::BTreeSet::new();
         placed.retain(|mac, to| {
             let Some(o) = self.plugs.open.get(mac) else {
                 return true;
             };
-            let keep = o.at.0 == to.0
-                || !learned(to).is_some_and(|l| super::behind(l, &o.at.0, &mikrotiks));
-            if !keep {
-                debug!(%mac, was = %super::port_text(&o.at), shows = %super::port_text(to), "switches: a device behind its silent switch, not moved");
+            let behind = o.at.0 != to.0
+                && learned(to).is_some_and(|l| super::behind(l, &o.at.0, &mikrotiks));
+            if !behind {
+                return true;
             }
-            keep
+            if now - o.last <= plugs::GAP_S {
+                debug!(%mac, was = %super::port_text(&o.at), shows = %super::port_text(to), "switches: a device behind its silent switch, not moved");
+                return false;
+            }
+            quiet.insert(mac.clone());
+            true
         });
         let k = self.known(&mikrotiks, &addresses);
         let acts = self.plugs.take(now, &placed);
@@ -559,6 +583,10 @@ impl Reader {
         let mut moves = Vec::new();
         for a in &acts {
             match a {
+                plugs::Act::Move { mac, from, to } if quiet.contains(mac) => {
+                    info!(device = %k.name(mac).name, %mac, was = %super::port_text(from), port = %super::port_text(to),
+                        "switches: a device behind a switch no longer read, on the port leading to it");
+                }
                 plugs::Act::Move { mac, from, to } => {
                     moves.push(super::move_entry(now, &k.name(mac), from, to));
                 }
@@ -580,11 +608,7 @@ impl Reader {
         );
         let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
         for sw in &fresh {
-            let Some(s) = st
-                .switches
-                .values_mut()
-                .find(|s| s.heard.identity == sw.identity)
-            else {
+            let Some(s) = st.switches.values_mut().find(|s| s.name == sw.identity) else {
                 continue;
             };
             for p in &mut s.ports {
