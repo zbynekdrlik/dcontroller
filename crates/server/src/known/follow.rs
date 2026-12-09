@@ -548,6 +548,79 @@ mod tests {
     }
 
     #[test]
+    fn two_instances_of_one_app_that_swap_a_slot_are_never_merged() {
+        // pc-vox and pc-gtr (both dsend) have each run on slot :4440; pc-vox
+        // closes and pc-gtr takes the slot right after: no rename this run
+        // led from pc-gtr to pc-vox, so it is not "a rename back".
+        let old = app("pc-vox", "192.0.2.13:4440", "dsend");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        st.remember(T - 3000, &[app("pc-gtr", "192.0.2.13:4440", "dsend")])
+            .unwrap();
+        for t in [T, T + 31, T + 62] {
+            f.pass(
+                &st,
+                &changes,
+                &[app("pc-gtr", "192.0.2.13:4440", "dsend")],
+                t,
+                false,
+            );
+        }
+        assert_eq!(place_of(&st), "pc-vox");
+        assert!(changes.list().unwrap().iter().all(|e| e.what != "follow"));
+    }
+
+    #[test]
+    fn a_place_given_to_the_new_name_while_it_waits_is_kept() {
+        let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        let mut unread = app("nb-studio", "192.0.2.13:4442", "dstack-far");
+        unread.channels = None;
+        f.pass(&st, &changes, std::slice::from_ref(&unread), T, false);
+        // The operator places the new name meanwhile: it is its own now.
+        st.set_place("nb-studio", "FOH", None).unwrap();
+        f.pass(
+            &st,
+            &changes,
+            &[app("nb-studio", "192.0.2.13:4442", "dstack-far")],
+            T + 31,
+            false,
+        );
+        let places = st.places().unwrap();
+        let of = |d: &str| {
+            places
+                .places
+                .iter()
+                .find(|p| p.device == d)
+                .map(|p| p.place.clone())
+        };
+        assert_eq!(of("nb-studio").as_deref(), Some("FOH"));
+        assert_eq!(of("nb-bridge").as_deref(), Some("STAGE"));
+    }
+
+    #[test]
+    fn the_same_app_is_told_by_like_sources_only() {
+        // The old record's model from product info, the new name's from its
+        // mDNS record only (its product info not read): cannot tell.
+        let mut old = app("desk", "192.0.2.20:4440", "DSP-1");
+        old.info = Some(api::Info {
+            manufacturer: Some("dstack".into()),
+            model: Some("DSP-1".into()),
+            ..api::Info::default()
+        });
+        let txt_only = app("desk-2", "192.0.2.20:4440", "board-x");
+        assert_eq!(same_app(&old, &txt_only), None);
+        // Both from product info: compared.
+        let mut both = txt_only.clone();
+        both.info = old.info.clone();
+        both.model = Some("DSP-1".into());
+        assert_eq!(same_app(&old, &both), Some(true));
+        // Labels are the app's own: another instance's differ.
+        let mut relabelled = both.clone();
+        relabelled.channels.as_mut().unwrap().tx[0].label = "Mix L".into();
+        assert_eq!(same_app(&old, &relabelled), Some(false));
+    }
+
+    #[test]
     fn a_new_name_never_read_is_left_to_the_alarm_once() {
         let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
         let (st, changes, _log, mut f) = listed_once(&old);
