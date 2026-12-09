@@ -486,8 +486,8 @@ dependencies = [
 
 [[package]]
 name = "dlink"
-version = "0.6.271"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.271#61e6be6bfe67c936a2228aa5eb242028d5609a02"
+version = "0.6.275"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.275#caa08952d88109fb47ba48624ff5f0db2ca67725"
 dependencies = [
  "dstack",
  "dstack-audio-io",
@@ -504,8 +504,8 @@ checksum = "669a445ee724c5c69b1b06fe0b63e70a1c84bc9bb7d9696cd4f4e3ec45050408"
 
 [[package]]
 name = "dstack"
-version = "0.6.271"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.271#61e6be6bfe67c936a2228aa5eb242028d5609a02"
+version = "0.6.275"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.275#caa08952d88109fb47ba48624ff5f0db2ca67725"
 dependencies = [
  "dstack-audio-io",
  "dsync-ptp",
@@ -527,13 +527,13 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "0.6.271"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.271#61e6be6bfe67c936a2228aa5eb242028d5609a02"
+version = "0.6.275"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.275#caa08952d88109fb47ba48624ff5f0db2ca67725"
 
 [[package]]
 name = "dstack-far"
-version = "0.6.271"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.271#61e6be6bfe67c936a2228aa5eb242028d5609a02"
+version = "0.6.275"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.275#caa08952d88109fb47ba48624ff5f0db2ca67725"
 dependencies = [
  "dlink",
  "dstack",
@@ -544,8 +544,8 @@ dependencies = [
 
 [[package]]
 name = "dstack-resample"
-version = "0.6.271"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.271#61e6be6bfe67c936a2228aa5eb242028d5609a02"
+version = "0.6.275"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.275#caa08952d88109fb47ba48624ff5f0db2ca67725"
 dependencies = [
  "rubato",
 ]
@@ -1357,7 +1357,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "mdns-sd"
 version = "0.21.6"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.271#61e6be6bfe67c936a2228aa5eb242028d5609a02"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.275#caa08952d88109fb47ba48624ff5f0db2ca67725"
 dependencies = [
  "fastrand",
  "flume",

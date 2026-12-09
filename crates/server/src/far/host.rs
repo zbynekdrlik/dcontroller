@@ -20,7 +20,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use dcontroller_api as api;
-use dstack_far::rename::Host;
+use dstack_far::rename::{Host, HostError, Rerouted};
 use serde::Serialize;
 use tracing::{info, warn};
 
@@ -119,7 +119,7 @@ impl ServerHost {
 }
 
 impl Host for ServerHost {
-    fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, String> {
+    fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, HostError> {
         info!(sender = %self.sender, %old, %new, "far bridge: the sender asks a rename's plan");
         let req = api::FarPlan {
             sender: self.sender.clone(),
@@ -127,10 +127,10 @@ impl Host for ServerHost {
             new: new.to_owned(),
         };
         let r = self.ask("plan", &req);
-        self.logged("plan", old, new, r)
+        self.logged("plan", old, new, r).map_err(HostError::Down)
     }
 
-    fn reroute(&self, old: &str, new: &str, receivers: &[String]) -> Result<Vec<String>, String> {
+    fn reroute(&self, old: &str, new: &str, receivers: &[String]) -> Result<Rerouted, HostError> {
         info!(sender = %self.sender, %old, %new, ?receivers, "far bridge: renamed; the sender asks the re-route");
         let req = api::FarReroute {
             sender: self.sender.clone(),
@@ -140,6 +140,8 @@ impl Host for ServerHost {
         };
         let r = self.ask("reroute", &req);
         self.logged("re-route", old, new, r)
+            .map(Rerouted::all)
+            .map_err(HostError::Down)
     }
 }
 
@@ -177,6 +179,9 @@ mod tests {
         let e = ServerHost::new(bind, "nb")
             .plan("nb-bridge", "nb-studio")
             .unwrap_err();
+        let HostError::Down(e) = e else {
+            panic!("{e:?}")
+        };
         assert!(
             e.starts_with(&format!("the dcontroller server at http://{bind}: ")),
             "{e}"
@@ -224,7 +229,7 @@ mod tests {
         let e = host
             .reroute("nb-bridge", "nb-studio", &["mixer 1 · In 1".to_owned()])
             .unwrap_err();
-        assert!(e.contains("changed since the plan"), "{e}");
+        assert!(format!("{e:?}").contains("changed since the plan"), "{e:?}");
         let asked = seen.join().unwrap();
         assert!(asked[0].starts_with("POST /api/far/plan "), "{}", asked[0]);
         assert!(
