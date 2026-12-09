@@ -116,6 +116,10 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE control_use (t INTEGER NOT NULL, user TEXT NOT NULL, view TEXT NOT NULL,
          control TEXT NOT NULL, value TEXT NOT NULL, kind TEXT NOT NULL);
      CREATE INDEX control_use_t ON control_use (t);",
+    // 15: the switch ports (#215): each port's 10 s reads and their
+    // minutes and hours, where each device (a MAC) was plugged and when,
+    // and each MAC's last name (`switches/store.rs`).
+    crate::switches::store::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -203,11 +207,6 @@ fn thin<T>(rows: Vec<T>, max: usize) -> Vec<T> {
         .collect()
 }
 
-/// `t` rounded up to a whole `unit`.
-fn ceil(t: i64, unit: i64) -> i64 {
-    (t + unit - 1).div_euclid(unit) * unit
-}
-
 /// Now, unix seconds.
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -247,10 +246,10 @@ pub fn plan(span_s: i64, age_s: i64) -> (Tier, i64) {
     } else {
         Tier::Hour
     };
-    let unit = tier.unit_s();
-    let per = (span + api::HISTORY_POINTS - 1) / api::HISTORY_POINTS;
-    let step = ((per + unit - 1) / unit).max(1) * unit;
-    (tier, step)
+    (
+        tier,
+        crate::tiers::step(span, tier.unit_s(), api::HISTORY_POINTS),
+    )
 }
 
 /// A stored resolution.
@@ -296,9 +295,15 @@ impl Tier {
     }
 }
 
-/// The store: one SQLite file, one connection, one writer at a time.
+/// The store: one SQLite file, one writing connection (one writer at a
+/// time) and, on a file, one reading connection.
 pub struct Store {
     db: Mutex<Connection>,
+    /// A second, read-only connection to the same file for the readings
+    /// that sum many rows (the switch ports' Devices list, #215): in WAL
+    /// mode it never waits for the writer nor holds it up. `None` in
+    /// memory (tests), where the one connection serves both.
+    reader: Option<Mutex<Connection>>,
 }
 
 impl Store {
@@ -312,7 +317,19 @@ impl Store {
             .map_err(|e| format!("WAL: {e}"))?;
         db.pragma_update(None, "synchronous", "NORMAL")
             .map_err(|e| format!("synchronous: {e}"))?;
-        Self::with(db)
+        let mut st = Self::with(db)?;
+        // A plain connection told to only read (`query_only`): it shares
+        // the WAL index with the writer like any other connection.
+        let reader =
+            Connection::open(path).map_err(|e| format!("open {} to read: {e}", path.display()))?;
+        reader
+            .pragma_update(None, "query_only", true)
+            .map_err(|e| format!("query_only: {e}"))?;
+        reader
+            .busy_timeout(std::time::Duration::from_secs(2))
+            .map_err(|e| format!("busy timeout: {e}"))?;
+        st.reader = Some(Mutex::new(reader));
+        Ok(st)
     }
 
     /// An in-memory store (tests).
@@ -336,11 +353,24 @@ impl Store {
             .map_err(|e| format!("schema step {}: {e}", i + 1))?;
             info!(version = i + 1, "history: schema step applied");
         }
-        Ok(Store { db: Mutex::new(db) })
+        Ok(Store {
+            db: Mutex::new(db),
+            reader: None,
+        })
     }
 
     pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The read-only connection (the one connection in memory): for
+    /// readings that must never hold up the writers.
+    pub(crate) fn read_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.reader
+            .as_ref()
+            .unwrap_or(&self.db)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// The id of the device named `name`, case aside (as Dante compares
@@ -1082,8 +1112,8 @@ impl Store {
     /// The rollup as of `at` (the window before it), with the prune edges
     /// of the real `now`.
     fn roll(&self, at: i64, window: i64, now: i64) -> Result<(), String> {
-        let minute = at - at.rem_euclid(60);
-        let hour = at - at.rem_euclid(3600);
+        let minutes = crate::tiers::minute_span(at, window, now, KEEP_SECONDS);
+        let hours = crate::tiers::hour_span(at, window, now, KEEP_MINUTES);
         let db = self.conn();
         db.execute(
             "INSERT OR REPLACE INTO minute (device, slot, t, peak, sum, n, late)
@@ -1091,10 +1121,7 @@ impl Store {
              WHERE t >= ?1 AND t < ?2 GROUP BY device, slot, t - t % 60",
             // Whole minutes only: a partial one would replace a complete row
             // (one starting before the window, or one the prune already cut).
-            params![
-                ((minute - window).div_euclid(60) * 60).max(ceil(now - KEEP_SECONDS, 60)),
-                minute
-            ],
+            params![minutes.0, minutes.1],
         )
         .map_err(|e| format!("roll seconds: {e}"))?;
         db.execute(
@@ -1102,11 +1129,7 @@ impl Store {
              SELECT device, slot, t - t % 3600, MAX(peak), SUM(sum), SUM(n), SUM(late) FROM minute
              WHERE t >= ?1 AND t < ?2 GROUP BY device, slot, t - t % 3600",
             // Whole hours only, likewise.
-            params![
-                ((hour - 3600 - window).div_euclid(3600) * 3600)
-                    .max(ceil(now - KEEP_MINUTES, 3600)),
-                hour
-            ],
+            params![hours.0, hours.1],
         )
         .map_err(|e| format!("roll minutes: {e}"))?;
         for (table, keep) in [
@@ -1148,10 +1171,8 @@ impl Store {
         if let Some(since) = since.map(|t| t.max(now - KEEP_MINUTES)) {
             // From the hour holding the oldest unrolled row, an hour at a
             // time: each call rolls that hour's minutes, then its hour.
-            let mut at = since - since.rem_euclid(3600);
-            while at < now {
-                self.roll((at + 3600).min(now), 3600 + 60, now)?;
-                at += 3600;
+            for at in crate::tiers::catch_up_steps(since, now) {
+                self.roll(at, crate::tiers::CATCH_UP_WINDOW, now)?;
             }
         }
         self.rollup(now, 600)
@@ -1624,11 +1645,8 @@ impl Store {
             tier_s: tier.unit_s(),
             ..api::History::default()
         };
-        let first = from - from.rem_euclid(step);
-        out.t = (0..)
-            .map(|k| first + k * step)
-            .take_while(|&b| b <= to)
-            .collect();
+        out.t = crate::tiers::buckets(from, to, step);
+        let first = out.t.first().copied().unwrap_or(from);
         let db = self.conn();
         out.source_order = Self::source_order(&db).map_err(|e| e.to_string())?;
         let Some(id) = db
@@ -2982,6 +3000,41 @@ mod tests {
         for i in ["hour_t", "minute_t", "second_t"] {
             assert!(names.contains(&i.to_owned()), "{i} in {names:?}");
         }
+    }
+
+    #[test]
+    fn the_read_connection_reads_what_the_writer_stored_without_its_lock() {
+        let dir = std::env::temp_dir().join(format!("dc-history-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let st = Store::open(&dir.join("h.db")).unwrap();
+        st.add("desk", &[s(1, 1_800_000_000, 100, 0)]).unwrap();
+        // The writer's lock held: the reader still answers.
+        let _w = st.conn();
+        let n: i64 = st
+            .read_conn()
+            .query_row("SELECT COUNT(*) FROM second", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        // It cannot write.
+        assert!(st.read_conn().execute("DELETE FROM second", []).is_err());
+        drop(_w);
+        // Reads while the writer writes, from another thread, never fail.
+        let st = std::sync::Arc::new(st);
+        let w = std::sync::Arc::clone(&st);
+        let writer = std::thread::spawn(move || {
+            for i in 0..200 {
+                w.add("desk", &[s(1, 1_800_000_001 + i, 100, 0)]).unwrap();
+            }
+        });
+        for _ in 0..200 {
+            let n: i64 = st
+                .read_conn()
+                .query_row("SELECT COUNT(*) FROM second", [], |r| r.get(0))
+                .unwrap();
+            assert!(n >= 1);
+        }
+        writer.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

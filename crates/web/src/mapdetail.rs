@@ -99,7 +99,7 @@ pub fn MapDetail(
         };
         if !wired.get_value() {
             wired.set_value(true);
-            pages::wire_zoom(el.unchecked_ref(), h);
+            pages::wire_zoom(el.unchecked_ref(), h.zoom);
         }
         if !has_chart.get() {
             return;

@@ -41,6 +41,8 @@ mod services;
 mod settings;
 mod svcform;
 mod svcpanel;
+mod switches;
+mod swpage;
 mod testids;
 mod textbudget;
 mod usage;
@@ -438,6 +440,15 @@ fn App() -> impl IntoView {
     };
     load_far();
     let _ = set_interval_with_handle(load_far, POLL);
+    // The switch ports (#215), read while the Network page shows.
+    swpage::provide(move || view_now.get_untracked() == View::Network);
+    Effect::new(move |_| {
+        // Opening the page reads them at once.
+        if view_now.get() == View::Network {
+            let c = expect_context::<swpage::SwCtl>();
+            c.secs.set(c.secs.get_untracked());
+        }
+    });
     // A tab open across a deploy keeps running the old app: when the
     // server answers another version, load the new one, once no dialog
     // or change is open.
@@ -540,6 +551,10 @@ fn App() -> impl IntoView {
                 }.into_any(),
                 (View::Map, _) => view! { <mappage::MapPage/> }.into_any(),
                 (View::Scenes, _) => view! { <scenes::ScenesPage/> }.into_any(),
+                // Mounted once (#215): the switch ports' open chart keeps
+                // its zoom across the device poll; the parts read the
+                // device list inside.
+                (View::Network, _) => view! { <NetworkView/> }.into_any(),
                 // The search box stays outside the matrix, which is built
                 // again on every change, so it keeps its focus (#176).
                 (View::Routing, _) => view! {
@@ -554,8 +569,7 @@ fn App() -> impl IntoView {
                         View::Changes => view! { <ChangeLog/> }.into_any(),
                         View::Meters => view! { <MeterView d=d/> }.into_any(),
                         View::Clock => view! { <ClockView d=d/> }.into_any(),
-                        View::Network => view! { <NetworkView d=d/> }.into_any(),
-                        View::Map | View::Scenes | View::Routing => ().into_any(),
+                        View::Map | View::Scenes | View::Routing | View::Network => ().into_any(),
                     },
                     _ => ().into_any(),
                 }).into_any(),
@@ -1102,6 +1116,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("place", "order") => format!("order of the places on the Map: {}", e.rx_label),
         ("place", _) => format!("place on the Map @ {}", e.rx_device),
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
+        // A device seen on a new switch port (#215), by its name and MAC.
+        ("port", _) => format!("plugged in {} ({})", e.rx_device, e.rx_label),
         ("status", "mdns") => format!("mDNS sender {} ({})", e.rx_label, e.rx_device),
         ("status", "mdns-browser") => {
             format!("96 s browser {} ({})", e.rx_label, e.rx_device)
@@ -1707,7 +1723,7 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     let when = pages::time_text(e.at as i64);
     let names = matches!(
         e.kind.as_str(),
-        "rename" | "setting" | "multicast" | "status" | "place" | "scene" | "service"
+        "rename" | "setting" | "multicast" | "status" | "place" | "scene" | "service" | "port"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {
@@ -1723,21 +1739,24 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     } else {
         ""
     };
-    let who =
-        if e.user == "outside dcontroller" || e.user == "device status" || e.user == "flow check" {
-            // #175: who asked for an outside subscription change, as the
-            // device recorded it, or plainly that nobody can tell.
-            let by = (e.user == "outside dcontroller" && e.kind == "subscription").then(|| {
-                let text = e
-                    .controller
-                    .as_ref()
-                    .map_or_else(|| "unknown controller".to_owned(), |c| format!("by {c}"));
-                view! { <div class="who-by" data-testid="change-controller">{text}</div> }
-            });
-            view! { <span class="chip info">{e.user.clone()}</span>{by} }.into_any()
-        } else {
-            e.user.clone().into_any()
-        };
+    let who = if e.user == "outside dcontroller"
+        || e.user == "device status"
+        || e.user == "flow check"
+        || e.user == "switch read"
+    {
+        // #175: who asked for an outside subscription change, as the
+        // device recorded it, or plainly that nobody can tell.
+        let by = (e.user == "outside dcontroller" && e.kind == "subscription").then(|| {
+            let text = e
+                .controller
+                .as_ref()
+                .map_or_else(|| "unknown controller".to_owned(), |c| format!("by {c}"));
+            view! { <div class="who-by" data-testid="change-controller">{text}</div> }
+        });
+        view! { <span class="chip info">{e.user.clone()}</span>{by} }.into_any()
+    } else {
+        e.user.clone().into_any()
+    };
     view! {
         <tr data-testid="change-row" data-kind=e.kind.clone() class=class>
             <td>{when}</td>
@@ -2424,10 +2443,12 @@ fn parts_view(parts: Vec<Part>) -> AnyView {
     view! { <div class="parts" data-testid="parts">{chips}</div>{sections} }.into_any()
 }
 
-/// The network view: every device's interfaces and what the mDNS meter
-/// hears on the Dante leg, as parts, the ones in trouble first.
+/// The network view: every device's interfaces, what the mDNS meter
+/// hears on the Dante leg and the rig's switch ports (#215), as parts, the
+/// ones in trouble first. Mounted once: each part reads what it shows.
 #[component]
-fn NetworkView(d: Devices) -> impl IntoView {
+fn NetworkView() -> impl IntoView {
+    let ctl = expect_context::<Ctl>();
     let md = expect_context::<MdnsNow>();
     let fn_ = expect_context::<FarNow>();
     // The far senders' part (#190), only when the box hosts bridges.
@@ -2437,7 +2458,14 @@ fn NetworkView(d: Devices) -> impl IntoView {
             f => Some(far::state(f.as_ref())),
         })
     });
-    let (_, slow) = net::summary(&net::rows(&d));
+    // The switch ports' part (#215), only when the box reads switches.
+    let sw_state = swpage::part_state(expect_context::<swpage::SwCtl>());
+    let slow = Memo::new(move |_| {
+        ctl.devices.with(|d| match d {
+            Some(Ok(d)) => net::summary(&net::rows(d)).1,
+            _ => false,
+        })
+    });
     // The parts' states: the page is laid out again only when one changes.
     let states = Memo::new(move |_| {
         md.0.with(|m| match m {
@@ -2463,8 +2491,14 @@ fn NetworkView(d: Devices) -> impl IntoView {
             Part {
                 id: "links",
                 title: "Interfaces",
-                state: if slow { "warn" } else { "ok" },
-                body: links_table(&d),
+                state: if slow.get() { "warn" } else { "ok" },
+                body: (move || {
+                    ctl.devices.with(|d| match d {
+                        Some(Ok(d)) => links_table(d),
+                        _ => ().into_any(),
+                    })
+                })
+                .into_any(),
             },
             Part {
                 id: "mdns",
@@ -2491,6 +2525,14 @@ fn NetworkView(d: Devices) -> impl IntoView {
                 title: "Far senders",
                 state,
                 body: view! { <FarSenders/> }.into_any(),
+            });
+        }
+        if let Some(state) = sw_state.get() {
+            parts.push(Part {
+                id: "switches",
+                title: "Switches",
+                state,
+                body: view! { <swpage::SwitchesPart/> }.into_any(),
             });
         }
         parts_view(parts)

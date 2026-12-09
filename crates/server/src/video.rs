@@ -207,6 +207,17 @@ pub struct State {
     pub discovery_error: Option<String>,
     pub nodes: Vec<(api::VideoNode, Option<Instant>)>,
     pub conns: HashMap<String, Seen>,
+    /// Each listed node's name and the host of its URL: the switch
+    /// ports name a device by its address with it (#215).
+    pub hosts: Vec<(String, String)>,
+}
+
+/// The host of `url` (`http://10.77.9.62:8899/video.json` → `10.77.9.62`).
+pub fn url_host(url: &str) -> Option<&str> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let netloc = rest.split('/').next()?;
+    let host = netloc.rsplit_once(':').map_or(netloc, |(h, _)| h);
+    (!host.is_empty()).then_some(host)
 }
 
 pub type Latest = Arc<RwLock<State>>;
@@ -320,6 +331,10 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         .collect();
                     let names: Vec<&str> = nodes.iter().map(|l| l.name.as_str()).collect();
                     keep_listed(&mut st.conns, &names);
+                    st.hosts = nodes
+                        .iter()
+                        .filter_map(|l| url_host(&l.url).map(|h| (l.name.clone(), h.to_owned())))
+                        .collect();
                     listed = nodes;
                 }
                 Err(e) => {
@@ -492,6 +507,16 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nodes_url_gives_its_host() {
+        assert_eq!(
+            url_host("http://10.77.9.62:8899/video.json"),
+            Some("10.77.9.62")
+        );
+        assert_eq!(url_host("http://strih.lan/video.json"), Some("strih.lan"));
+        assert_eq!(url_host("http:///x"), None);
+    }
 
     #[test]
     fn a_connection_a_node_no_longer_reports_leaves_the_report() {

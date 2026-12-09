@@ -523,3 +523,40 @@ table.svc-table th[scope="row"] { text-align: left; font-weight: 600; padding-ri
 .svc-field input[type="checkbox"] { align-self: flex-start; width: 1.1rem; height: 1.1rem; }
 .svc-field .err { color: var(--bad); }
 .svc-changes { margin: 0 0 1rem; padding-left: 1.2rem; overflow-wrap: anywhere; }
+
+/* The switch ports (#215, mockup v1): per switch a card with its ports'
+   table; load is a neutral bar with the peak as its tick, red only for
+   FCS errors or drops in the range. */
+.sw-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 0 0 0.8rem; }
+.sw-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); margin: 0 0 1rem; overflow: hidden; min-width: 0; }
+.sw-head { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: baseline; padding: 0.75rem 0.9rem; border-bottom: 1px solid var(--border); }
+.sw-head b { font-size: 0.95rem; }
+.sw-head .muted { font-size: 0.78rem; }
+.sw-wrap { overflow-x: auto; }
+table.sw-ports { width: 100%; border-collapse: collapse; min-width: 900px; font-size: 0.86rem; }
+table.sw-ports th { text-align: left; font-size: 0.7rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted);
+  font-weight: 600; padding: 0.5rem 0.65rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.sw-ports td { padding: 0.45rem 0.65rem; border-bottom: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+table.sw-ports th.num, table.sw-ports td.num { text-align: right; }
+table.sw-ports td.who { white-space: normal; min-width: 14rem; overflow-wrap: anywhere; }
+table.sw-ports td.who.uplink { color: var(--accent); }
+table.sw-ports tr.sw-port { cursor: pointer; }
+table.sw-ports tr.sw-port:hover td { background: var(--surface-2); }
+table.sw-ports tr.sw-port.sel td { background: var(--accent-soft); }
+table.sw-ports tr.sw-port.down td { color: var(--muted); opacity: 0.55; }
+table.sw-ports td.num.bad { color: var(--bad); font-weight: 700; }
+table.sw-ports tr.sw-detail-row > td { padding: 0; background: var(--bg); white-space: normal; }
+table.sw-stints { min-width: 0; }
+.sw-load { display: flex; align-items: center; gap: 0.5rem; min-width: 9rem; }
+.sw-track { flex: 1; height: 8px; border-radius: 4px; background: var(--surface-3); overflow: visible; position: relative; }
+.sw-track i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 4px; }
+.sw-track em { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--text); opacity: 0.7; }
+.sw-load span { width: 2.6rem; text-align: right; font-size: 0.78rem; color: var(--muted); }
+.sw-detail { padding: 0.75rem 0.9rem 1rem; min-width: 0; }
+.sw-detail h3 { margin: 0 0 0.5rem; font-size: 0.9rem; }
+.sw-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+.sw-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; margin-bottom: 0.6rem; }
+.sw-tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 0.45rem 0.75rem; }
+.sw-tile small { display: block; color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; }
+.sw-tile b { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.sw-detail .chart { min-height: 240px; }

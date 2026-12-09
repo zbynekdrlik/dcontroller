@@ -9,6 +9,7 @@ pub use rename::*;
 mod scene;
 pub use scene::*;
 pub mod service;
+pub mod switch;
 
 /// `GET /api/devices`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

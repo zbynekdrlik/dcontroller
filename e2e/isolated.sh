@@ -41,5 +41,8 @@ ip link add e2e1 type dummy
 ip link set e2e1 multicast on up
 ip addr add 10.198.0.1/24 dev e2e1
 ip addr add 10.198.0.5/24 dev e2e1
+# Two stand-in MikroTik switches on the LAN the server reads them on (#215).
+ip addr add 10.198.0.11/24 dev e2e1
+ip addr add 10.198.0.12/24 dev e2e1
 ip route add default via 10.199.0.254 dev e2e0 onlink
 exec "$@"

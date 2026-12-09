@@ -229,42 +229,42 @@ pub fn chart_color(i: usize) -> &'static str {
 }
 
 #[derive(Serialize)]
-struct ChartSource {
-    label: String,
-    color: String,
+pub(crate) struct ChartSource {
+    pub(crate) label: String,
+    pub(crate) color: String,
     /// The margin: the typical second per bucket (the mean of its
     /// per-second peaks) in the chart's unit. The worst second of an hour
     /// would paint the whole hour; it stays in the table.
-    values: Vec<Option<f64>>,
+    pub(crate) values: Vec<Option<f64>>,
     /// The damage: late packets per bucket.
-    late: Vec<u64>,
+    pub(crate) late: Vec<u64>,
     /// What a bucket's bar holds, in words, under the cursor (empty: none,
     /// or the count with "late"). A bar that sums several counts says each.
     #[serde(rename = "lateText", skip_serializing_if = "Vec::is_empty")]
-    late_text: Vec<String>,
+    pub(crate) late_text: Vec<String>,
 }
 
 #[derive(Serialize)]
-struct Threshold {
-    label: String,
-    color: &'static str,
-    value: f64,
+pub(crate) struct Threshold {
+    pub(crate) label: String,
+    pub(crate) color: &'static str,
+    pub(crate) value: f64,
 }
 
 #[derive(Serialize)]
-struct Chart<'a> {
-    t: &'a [i64],
-    unit: &'static str,
+pub(crate) struct Chart<'a> {
+    pub(crate) t: &'a [i64],
+    pub(crate) unit: &'static str,
     /// The y axis's name.
-    axis: &'static str,
+    pub(crate) axis: &'static str,
     /// What the red bars at the bottom count (#120).
     #[serde(rename = "lateName")]
-    late_name: &'static str,
-    sources: Vec<ChartSource>,
-    thresholds: Vec<Threshold>,
+    pub(crate) late_name: &'static str,
+    pub(crate) sources: Vec<ChartSource>,
+    pub(crate) thresholds: Vec<Threshold>,
     /// The y axis reaches at least the (smallest) latency.
-    floor: f64,
-    height: u32,
+    pub(crate) floor: f64,
+    pub(crate) height: u32,
 }
 
 /// The chart's data for `dcChart.latency`, in ms: per source device its

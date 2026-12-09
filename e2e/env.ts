@@ -91,3 +91,22 @@ export const INTERCOM = {
 export const VDISPLAY = {
   at: `${routed.ip}:18792`,
 } as const;
+
+// Two MikroTik switches (#215): `e2e/fake-switch.ts` stands in for them on
+// e2e1 (`isolated.sh`'s 10.198.0.11 and .12), announcing by MNDP to the
+// server's address there and answering SNMP v2c with `community` only.
+// `sw1` ether1 holds the test device's NIC (every dstack device of the
+// suite runs on e2e0), ether2 the `mover` (an Audinate MAC) until
+// `POST http://${control}/_test/move?to=sw2` puts it on `sw2` ether5,
+// whose FCS errors rise; `sw2` ether3 holds `cam`; sfp-sfpplus1 joins them.
+export const SWITCHES = {
+  sw1: "e2e-sw1",
+  sw1Ip: "10.198.0.11",
+  sw2: "e2e-sw2",
+  sw2Ip: "10.198.0.12",
+  lan: "10.198.0.1",
+  community: "e2e-community",
+  mover: "00:1d:c1:00:00:42",
+  cam: "e0:4c:68:01:02:03",
+  control: "127.0.0.1:18793",
+} as const;

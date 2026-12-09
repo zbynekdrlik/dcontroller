@@ -3,6 +3,7 @@ import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
 import { DSYNC, INTERCOM, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
+import { startSwitches } from "./fake-switch";
 
 // The stand-in dsync service node: its status, as dsync's contract names
 // the fields (the ones it says are no health, `offset_ns` and `settled`,
@@ -430,7 +431,9 @@ export default async function globalSetup() {
   const service = await startService(SERVICE.at);
   const intercom = await startIntercom(INTERCOM.at);
   const vdisplay = await startVdisplay(VDISPLAY.at);
+  const switches = await startSwitches();
   return async () => {
+    await switches();
     for (const s of [...dsync, ...video, service, intercom, vdisplay]) await new Promise((done) => s.close(done));
     for (const [c, what] of [
       [child, "dstack-dev"],
