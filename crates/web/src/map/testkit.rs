@@ -81,6 +81,7 @@ pub fn rig() -> super::Graph {
             },
             ..BridgeSummary::default()
         }],
+        ..Links::default()
     };
     let mut g = super::build(&d, Some(&links), super::Span::H1);
     let conn = |id: &str, source: &str, latency_ms: Option<f64>| VideoConn {

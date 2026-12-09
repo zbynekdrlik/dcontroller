@@ -1161,3 +1161,99 @@ fn the_stored_names_move_in_one_go_and_the_latency_history_stays_whole() {
     let again = st.carry_name("mics", "wireless-mics").unwrap();
     assert_eq!(again, super::store::Moved::default());
 }
+
+#[test]
+fn a_rename_seen_moves_the_place_and_the_history_and_leaves_the_scenes_and_the_last_record() {
+    use crate::history::{FlowInfo, Sample};
+    let st = Store::memory().unwrap();
+    let t0 = 1_800_000_000;
+    // mics heard as a receiver (its own history) and as foh's source,
+    // placed on the Map, in a scene, remembered, opened on the Map.
+    st.add(
+        "mics",
+        &[Sample {
+            slot: 1,
+            t: t0,
+            peak_us: 500,
+            late: 1,
+        }],
+    )
+    .unwrap();
+    let flow = FlowInfo {
+        latency_us: 1000,
+        rate: 48000,
+        channels: vec!["Hand 1".into()],
+        sources: vec!["mics".into()],
+    };
+    st.set_flow("foh", 1, &flow, t0).unwrap();
+    st.set_place("mics", "STAGE", None).unwrap();
+    st.add_scene(&scene(
+        "mixed",
+        vec![srow("foh", 1, src("Hand mic", "mics"))],
+    ))
+    .unwrap();
+    st.remember(t0, &[dev("mics", vec![])]).unwrap();
+    st.record_use(
+        t0,
+        "u",
+        &api::UseEvent {
+            view: "map".into(),
+            target: "device/mics".into(),
+        },
+    )
+    .unwrap();
+
+    let m = st.follow_name("mics", "wireless-mics").unwrap();
+    assert_eq!(m.place.as_deref(), Some("STAGE"));
+    assert!(m.receiver);
+    assert_eq!((m.flows, m.uses), (1, 1));
+    // Routing stays: no scene moved; the last record stays for the alarm.
+    assert!(m.scenes.is_empty());
+    assert!(!m.known);
+    let places = st.places().unwrap();
+    assert_eq!(places.places.len(), 1);
+    assert_eq!(places.places[0].device, "wireless-mics");
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM device WHERE name = ?1",
+            "wireless-mics"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM flow WHERE sources = ?1",
+            r#"["wireless-mics"]"#
+        ),
+        1
+    );
+    assert_eq!(
+        count(&st, "SELECT COUNT(*) FROM known WHERE name = ?1", "mics"),
+        1
+    );
+    assert_eq!(
+        st.scene("mixed").unwrap().unwrap().rows[0].source,
+        src("Hand mic", "mics")
+    );
+    // Seen again on the next pass: nothing more to move.
+    assert_eq!(
+        st.follow_name("mics", "wireless-mics").unwrap(),
+        super::store::Moved::default()
+    );
+    // The confirmed re-route moves the scenes, once.
+    assert_eq!(
+        st.move_scene_names("mics", "wireless-mics").unwrap(),
+        ["mixed"]
+    );
+    assert_eq!(
+        st.scene("mixed").unwrap().unwrap().rows[0].source,
+        src("Hand mic", "wireless-mics")
+    );
+    assert!(
+        st.move_scene_names("mics", "wireless-mics")
+            .unwrap()
+            .is_empty()
+    );
+}

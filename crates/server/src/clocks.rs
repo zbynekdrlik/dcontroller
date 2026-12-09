@@ -10,19 +10,20 @@
 //! answering device and a few an hour per other device.
 
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use dcontroller_api as api;
 use dstack::info::ClockFigures;
-use dstack::info::client::{self, InfoError};
+use dstack::info::client;
 use dstack::info::clock_figures::{TimeSource, poll_code, waiting_code};
 use tracing::{info, warn};
 
 use crate::dante::Shared;
 use crate::history::unix_now;
+pub use crate::infopoll::Cadence;
+use crate::infopoll::{Heard, Poll};
 
 /// How often an answering device is asked.
 pub const READ_EVERY: Duration = Duration::from_secs(2);
@@ -119,39 +120,12 @@ pub fn snapshot(latest: &Latest, now: Instant) -> api::Clocks {
     }
 }
 
-/// What the reader knows of one listed device.
-#[derive(Debug, Default)]
-pub struct Peer {
-    /// It answered last time it was asked.
-    pub answers: bool,
-    /// When it is asked next; `None`: now.
-    pub next: Option<Instant>,
-    /// Unanswered reads in a row while answering.
-    pub misses: u32,
-}
-
-impl Peer {
-    /// Takes a reply read at `now`.
-    pub fn answered(&mut self, now: Instant) {
-        self.answers = true;
-        self.misses = 0;
-        self.next = Some(now + READ_EVERY);
-    }
-
-    /// Takes a read with no reply at `now`.
-    pub fn quiet(&mut self, now: Instant) {
-        if self.answers {
-            self.misses += 1;
-            if self.misses < MISSES {
-                self.next = Some(now + READ_EVERY);
-                return;
-            }
-            self.answers = false;
-            self.misses = 0;
-        }
-        self.next = Some(now + RETRY_QUIET);
-    }
-}
+/// The clock reader's cadence on the info port ([`crate::infopoll`]).
+pub const CADENCE: Cadence = Cadence {
+    every: READ_EVERY,
+    retry_quiet: RETRY_QUIET,
+    misses: MISSES,
+};
 
 /// Starts the reader thread.
 pub fn start(dante: Shared, latest: Latest, stop: Arc<AtomicBool>) {
@@ -162,81 +136,48 @@ pub fn start(dante: Shared, latest: Latest, stop: Arc<AtomicBool>) {
 }
 
 fn run(dante: &Shared, latest: &Latest, stop: &AtomicBool) {
-    let mut peers: HashMap<String, Peer> = HashMap::new();
-    let mut sock: Option<(Ipv4Addr, std::net::UdpSocket)> = None;
+    let mut poll = Poll::new("clocks", CADENCE);
     while !stop.load(Ordering::Relaxed) {
-        let (ip, devices) = {
-            let st = dante.read().unwrap_or_else(|e| e.into_inner());
-            (st.our_ip(), st.with_latency())
-        };
-        let keys: Vec<String> = devices
-            .iter()
-            .map(|(d, _)| d.name.to_ascii_lowercase())
-            .collect();
-        peers.retain(|k, _| keys.contains(k));
+        let keys = poll.round(
+            dante,
+            stop,
+            |s, d| Some(client::clock_figures(s, *d.arc.ip(), d.device_id, WAIT)),
+            |d, heard| heard_from(latest, &d.name, heard),
+        );
         latest
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| keys.contains(k));
-        if sock.as_ref().map(|(a, _)| Some(*a)) != Some(ip) {
-            sock = ip.and_then(|ip| match client::unicast_socket(ip) {
-                Ok(s) => {
-                    info!(%ip, "clocks: asking from the Dante address");
-                    Some((ip, s))
-                }
-                Err(e) => {
-                    warn!(%ip, error = %e, "clocks: no socket");
-                    None
-                }
-            });
-        }
-        if let Some((_, s)) = &sock {
-            for (d, _) in &devices {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let key = d.name.to_ascii_lowercase();
-                let peer = peers.entry(key.clone()).or_default();
-                if peer.next.is_some_and(|n| n > Instant::now()) {
-                    continue;
-                }
-                match client::clock_figures(s, *d.arc.ip(), d.device_id, WAIT) {
-                    Ok(f) => {
-                        let now = Instant::now();
-                        if !peer.answers {
-                            info!(device = %d.name, source = ?f.source, ready = f.ready,
-                                "clocks: device answers its clock figures");
-                        }
-                        peer.answered(now);
-                        let new = node(&d.name, &f);
-                        let mut map = latest.write().unwrap_or_else(|e| e.into_inner());
-                        // A change of health is worth a line: it is the event.
-                        let before = map.get(&key).map(|(n, _)| n.health());
-                        if before.as_ref().is_some_and(|b| *b != new.health()) {
-                            let (state, why) = new.health();
-                            info!(device = %d.name, state, why, "clocks: clock state changed");
-                        }
-                        map.insert(key, (new, now));
-                    }
-                    Err(InfoError::Timeout { .. }) => {
-                        let was = peer.answers;
-                        peer.quiet(Instant::now());
-                        if was && !peer.answers {
-                            warn!(device = %d.name, misses = MISSES,
-                                "clocks: device stopped answering its clock figures");
-                        }
-                    }
-                    Err(e) => {
-                        warn!(device = %d.name, error = %e, "clocks: figures not read");
-                        peer.quiet(Instant::now());
-                    }
-                }
+        crate::infopoll::pause(stop);
+    }
+}
+
+/// Keeps and logs what one ask of `device` came to.
+fn heard_from(latest: &Latest, device: &str, heard: Heard<ClockFigures>) {
+    match heard {
+        Heard::Reply {
+            value: f, first, ..
+        } => {
+            if first {
+                info!(%device, source = ?f.source, ready = f.ready,
+                    "clocks: device answers its clock figures");
             }
+            let new = node(device, &f);
+            let mut map = latest.write().unwrap_or_else(|e| e.into_inner());
+            let key = device.to_ascii_lowercase();
+            // A change of health is worth a line: it is the event.
+            let before = map.get(&key).map(|(n, _)| n.health());
+            if before.as_ref().is_some_and(|b| *b != new.health()) {
+                let (state, why) = new.health();
+                info!(%device, state, why, "clocks: clock state changed");
+            }
+            map.insert(key, (new, Instant::now()));
         }
-        let until = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
+        Heard::Stopped => {
+            warn!(%device, misses = MISSES, "clocks: device stopped answering its clock figures");
         }
+        Heard::Quiet => {}
+        Heard::Failed(e) => warn!(%device, error = %e, "clocks: figures not read"),
     }
 }
 
@@ -328,24 +269,5 @@ mod tests {
             .map(|n| (n.device.as_str(), n.age_s))
             .collect();
         assert_eq!(got, [("B", 3), ("c", 0)]);
-    }
-
-    #[test]
-    fn a_device_that_stops_answering_is_asked_rarely_after_a_few_misses() {
-        let t = Instant::now();
-        let mut p = Peer::default();
-        // Never answered: asked again only after the long wait.
-        p.quiet(t);
-        assert_eq!(p.next, Some(t + RETRY_QUIET));
-        p.answered(t);
-        assert_eq!((p.answers, p.next), (true, Some(t + READ_EVERY)));
-        for _ in 1..MISSES {
-            p.quiet(t);
-            assert!(p.answers);
-            assert_eq!(p.next, Some(t + READ_EVERY));
-        }
-        p.quiet(t);
-        assert!(!p.answers);
-        assert_eq!(p.next, Some(t + RETRY_QUIET));
     }
 }

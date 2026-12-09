@@ -312,33 +312,111 @@ fn only_a_request_cloudflared_did_not_forward_is_from_the_box() {
 }
 
 #[test]
-fn the_bridge_hears_why_when_none_was_re_routed() {
-    let none = Outcome {
-        failed: vec![(
-            "stage-rx 1 · In 1".into(),
-            crate::change::NOT_IN_TIME.into(),
-        )],
-        touched: vec!["stage-rx".into()],
+fn the_scenes_move_only_after_a_re_route_that_ran() {
+    let st = crate::history::Store::memory().unwrap();
+    st.add_scene(&api::Scene {
+        name: "show".into(),
+        devices: vec!["stage-rx".into()],
+        rows: vec![api::SceneRow {
+            rx_device: "stage-rx".into(),
+            rx_channel: 1,
+            rx_label: "In 1".into(),
+            source: Some(api::Source {
+                channel: "L".into(),
+                device: "nb-bridge".into(),
+            }),
+        }],
+        ..api::Scene::default()
+    })
+    .unwrap();
+    let source = |st: &crate::history::Store| {
+        st.scene("show").unwrap().unwrap().rows[0]
+            .source
+            .clone()
+            .unwrap()
+            .device
+    };
+    // Refused (the receivers changed since the plan): nothing moves.
+    let refused: Result<Outcome, String> = Err("the receivers changed".into());
+    assert_eq!(scenes_after(&st, "nb-bridge", "nb-studio", &refused), None);
+    assert_eq!(source(&st), "nb-bridge");
+    // Every receiver failed: nothing moved to the new name.
+    let failed = Ok(Outcome {
+        failed: vec![("stage-rx 1 · In 1".into(), "refused".into())],
         ..Outcome::default()
-    };
+    });
+    assert_eq!(scenes_after(&st, "nb-bridge", "nb-studio", &failed), None);
+    assert_eq!(source(&st), "nb-bridge");
+    // A case-only rename is the same name: nothing to move.
     assert_eq!(
-        far_answer("nb-bridge", "nb-studio", Ok(none)).unwrap_err(),
-        "re-routed 0 of 1 receiver(s) from nb-bridge to nb-studio; not: stage-rx 1 · In 1 (not sent: the bridge's wait ran out)"
+        scenes_after(&st, "nb-bridge", "NB-Bridge", &Ok(Outcome::default())),
+        None
     );
-    // Some re-routed: the list (the wire carries no reason with it).
-    let part = Outcome {
-        rerouted: vec!["stage-rx 2 · In 2".into()],
-        failed: vec![("stage-rx 1 · In 1".into(), "device refused: busy".into())],
-        touched: vec!["stage-rx".into()],
-    };
+    assert_eq!(source(&st), "nb-bridge");
+    // The confirmed re-route ran: the scene follows.
+    let ran = Ok(Outcome {
+        rerouted: vec!["stage-rx 1 · In 1".into()],
+        ..Outcome::default()
+    });
     assert_eq!(
-        far_answer("a", "b", Ok(part)).unwrap(),
-        ["stage-rx 2 · In 2"]
+        scenes_after(&st, "nb-bridge", "nb-studio", &ran),
+        Some(vec!["show".to_owned()])
+    );
+    assert_eq!(source(&st), "nb-studio");
+}
+
+#[test]
+fn a_far_re_route_answers_a_refusal_or_the_receivers_with_why_not_all() {
+    // Refused: the host's `HostError::Refused`, its words.
+    let r = far_reply(
+        "nb-bridge",
+        "nb-studio",
+        Err("the receivers changed".into()),
+    );
+    assert_eq!(
+        (r.ok, r.message.as_str(), r.value),
+        (false, "the receivers changed", None)
+    );
+    // All of them: nothing to say.
+    let all = Ok(Outcome {
+        rerouted: vec!["stage-rx 1 · In 1".into()],
+        ..Outcome::default()
+    });
+    let r = far_reply("nb-bridge", "nb-studio", all);
+    assert_eq!(
+        (r.ok, r.message.as_str(), r.value),
+        (true, "", Some(vec!["stage-rx 1 · In 1".to_owned()]))
+    );
+    // Some of them: the ones that moved, and why not the rest.
+    let some = Ok(Outcome {
+        rerouted: vec!["stage-rx 1 · In 1".into()],
+        failed: vec![("stage-rx 2 · In 2".into(), "no reply".into())],
+        ..Outcome::default()
+    });
+    let r = far_reply("nb-bridge", "nb-studio", some);
+    assert!(r.ok);
+    assert_eq!(r.value, Some(vec!["stage-rx 1 · In 1".to_owned()]));
+    assert_eq!(
+        r.message,
+        "re-routed 1 of 2 receiver(s) from nb-bridge to nb-studio; not: stage-rx 2 · In 2 (no reply)"
+    );
+    // None of them, each tried: re-routed none, refused with why (dstack's
+    // `NOT_REROUTED`: "reached and re-routed none").
+    let none = Ok(Outcome {
+        failed: vec![("stage-rx 2 · In 2".into(), "no reply".into())],
+        ..Outcome::default()
+    });
+    let r = far_reply("nb-bridge", "nb-studio", none);
+    assert_eq!((r.ok, r.value), (false, None));
+    assert!(
+        r.message.contains("not: stage-rx 2 · In 2 (no reply)"),
+        "{}",
+        r.message
     );
     // Nobody planned: nothing to say.
+    let r = far_reply("nb-bridge", "nb-studio", Ok(Outcome::default()));
     assert_eq!(
-        far_answer("a", "b", Ok(Outcome::default())).unwrap(),
-        Vec::<String>::new()
+        (r.ok, r.message.as_str(), r.value),
+        (true, "", Some(Vec::new()))
     );
-    assert_eq!(far_answer("a", "b", Err("no".into())).unwrap_err(), "no");
 }

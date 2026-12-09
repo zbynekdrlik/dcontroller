@@ -1,0 +1,13 @@
+# A dstack source of the `normal` timing profile (#219): it serves resends
+# of its unicast flows to dstack receivers that ask. resend.spec.ts starts
+# it on the namespace's fourth address as the source of resend-device.toml's
+# receiver, then stops and forgets it. state_file is appended by the spec.
+name = "dc-e2e-resend-src"
+manufacturer = "dcontroller-e2e"
+model = "resend-source"
+sample_rate = 48000
+encoding = 24
+latency_ns = 5000000
+timing = "normal"
+rx = ["In L", "In R"]
+tx = ["Out L", "Out R"]

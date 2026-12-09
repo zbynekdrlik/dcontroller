@@ -114,7 +114,16 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     info!(history_db = %cfg.history_db.display(), "history");
     dcontroller::latency::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
     dcontroller::bridge::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
-    dcontroller::known::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
+    // Carried renames (#164): the known devices leave the stored names to
+    // one that runs (#217).
+    let carry = Arc::new(dcontroller::carry::Carry::default());
+    dcontroller::known::start(
+        Arc::clone(&dante),
+        Arc::clone(&history),
+        Arc::clone(&carry),
+        Arc::clone(&changes),
+        Arc::clone(&stop),
+    );
     let clocks = dcontroller::clocks::Latest::default();
     dcontroller::clocks::start(Arc::clone(&dante), Arc::clone(&clocks), Arc::clone(&stop));
     let dsync = dcontroller::dsync::Latest::default();
@@ -170,7 +179,17 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         },
         Arc::clone(&stop),
     );
+    // The resend links (#219): every answering dstack receiver's state.
+    let resend = dcontroller::resend::Latest::default();
+    dcontroller::resend::start(
+        Arc::clone(&dante),
+        Arc::clone(&history),
+        Arc::clone(&resend),
+        Arc::clone(&stop),
+    );
     let shared = dcontroller::Shared {
+        resend,
+        resend_switch: Arc::default(),
         switches,
         services,
         far,
@@ -184,7 +203,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         meters: Arc::default(),
         mdns,
         scenes: Arc::default(),
-        carry: Arc::default(),
+        carry,
         reroute: Arc::default(),
     };
     axum::serve(listener, app(&cfg.web_dir, shared))

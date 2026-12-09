@@ -36,6 +36,7 @@ mod pages;
 mod parts;
 mod rename;
 mod renamed;
+mod resend;
 mod samename;
 mod scenes;
 mod services;
@@ -427,6 +428,7 @@ fn App() -> impl IntoView {
     );
     provide_context(far_now);
     provide_context(renamed::Last::new());
+    provide_context(resend::Last::new());
     let load_far = move || {
         spawn_local(async move {
             match fetch_far().await {
@@ -1112,6 +1114,12 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("rename", "device") => format!("rename device {}", e.rx_device),
         ("rename", "carry") => format!("rename device {}, carried along", e.rx_device),
         ("rename", "restore") => format!("put back device {}", e.rx_device),
+        // A rename seen (#217): the place and the history followed it.
+        ("rename", "follow") => format!(
+            "place and history of {} follow its new name {}",
+            e.name_before.as_deref().unwrap_or("?"),
+            e.rx_device
+        ),
         // A renamed device's receivers re-routed to its new name (#217).
         ("rename", "reroute") => format!(
             "re-route the receivers of {} to device {}",
@@ -1132,6 +1140,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
         // A device seen on a new switch port (#215), by its name and MAC.
         ("port", _) => format!("plugged in {} ({})", e.rx_device, e.rx_label),
+        // A resend link switched (#219): receiver ← source.
+        ("resend", _) => format!("resend @ {} \u{2190} {}", e.rx_device, e.rx_label),
         ("status", "mdns") => format!("mDNS sender {} ({})", e.rx_label, e.rx_device),
         ("status", "mdns-browser") => {
             format!("96 s browser {} ({})", e.rx_label, e.rx_device)
@@ -1737,7 +1747,15 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     let when = pages::time_text(e.at as i64);
     let names = matches!(
         e.kind.as_str(),
-        "rename" | "setting" | "multicast" | "status" | "place" | "scene" | "service" | "port"
+        "rename"
+            | "setting"
+            | "multicast"
+            | "status"
+            | "place"
+            | "scene"
+            | "service"
+            | "port"
+            | "resend"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {
@@ -3244,6 +3262,25 @@ mod tests {
         assert_eq!(change_target(&ix, &e), "put back device mics");
         e.what = "device".into();
         assert_eq!(change_target(&ix, &e), "rename device mics");
+        // A rename seen (#217): the place and the history followed it.
+        e.what = "follow".into();
+        e.name_before = Some("mic-rack".into());
+        assert_eq!(
+            change_target(&ix, &e),
+            "place and history of mic-rack follow its new name mics"
+        );
+        // A resend link switched (#219).
+        let r = ChangeEntry {
+            kind: "resend".into(),
+            what: "link".into(),
+            rx_device: "stream-obs".into(),
+            rx_label: "mbc-snv".into(),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&ix, &r),
+            "resend @ stream-obs \u{2190} mbc-snv"
+        );
     }
 
     #[test]

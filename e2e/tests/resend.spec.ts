@@ -1,0 +1,239 @@
+import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { nav, root, run } from "../env";
+
+// Resend on the Map line (#219, dstack #524, mockup v2): two dstack-dev of
+// the `normal` profile, a source that serves resends (10.199.0.4) and a
+// receiver whose endpoint asks (10.199.0.3). The line's one action switches
+// the link on and off, confirmed and logged. The namespace loses nothing by
+// itself, so netem drops a share of the flow's packets to the receiver
+// (its RX flow ports): the receiver asks them again, the server reads what
+// it recovered, and the line, its tiles and its chart show it; dropping
+// the resends too leaves holes still missing, and the line turns red. With
+// no line from the source any more, the link still on is switched off on
+// the receiver's own panel. The test device (`low_latency`) refuses a
+// switch of its own line.
+const DEVICE = "dc-e2e-device";
+const SOURCE = "dc-e2e-resend-src";
+const RESEND = "dc-e2e-resend";
+const LINE = `#map/link/${SOURCE}/${RESEND}`;
+const SELF = `#map/link/${DEVICE}/${DEVICE}`;
+// The receiver's RX flow ports (slot 0 of the dstack range: 29800 + 0..7)
+// and its resend port (31848), on its address.
+const RX_PORTS = ["29800", "0xfff8"];
+const RESEND_PORT = ["31848", "0xffff"];
+
+function watch(page: Page): string[] {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  return msgs;
+}
+
+// `tc` inside the namespace (iproute2; root there, as isolated.sh maps it).
+function tc(...args: string[]) {
+  execFileSync("tc", args, { env: { ...process.env, PATH: `${process.env.PATH}:/usr/sbin:/sbin` } });
+}
+
+// Packets to the receiver's address and `port` (value, mask) go to the
+// prio band `band`, whose netem drops `loss`.
+function drop(band: number, port: string[], loss: string) {
+  tc("qdisc", "add", "dev", "lo", "parent", `1:${band}`, "handle", `${band}0:`, "netem", "loss", loss);
+  tc(
+    "filter", "add", "dev", "lo", "protocol", "ip", "parent", "1:0", "prio", String(band), "u32",
+    "match", "ip", "dst", "10.199.0.3/32", "match", "ip", "protocol", "17", "0xff",
+    "match", "ip", "dport", port[0], port[1], "flowid", `1:${band}`,
+  );
+}
+
+function device(file: string, ip: string, name: string): ChildProcess {
+  const config = resolve(run, `${name}.toml`);
+  const state = resolve(run, `${name}-state.toml`);
+  rmSync(state, { force: true });
+  writeFileSync(config, readFileSync(resolve(root, `e2e/fixtures/${file}`), "utf8") + `state_file = "${state}"\n`);
+  return spawn(
+    resolve(root, "target/debug/dstack-dev"),
+    ["--config", config, "--ip", ip, "--clock", "system", "--control", resolve(run, `${name}-control.sock`)],
+    { stdio: "ignore" },
+  );
+}
+
+async function stop(child: ChildProcess) {
+  if (child.exitCode === null && child.pid !== undefined) {
+    const exited = new Promise((x) => child.once("exit", x));
+    child.kill("SIGTERM");
+    await exited;
+  }
+}
+
+test("a resend link is switched on only on a confirmed click, recovers what the network lost, shows what stays missing, and a refusal shows at the button", async ({ page }) => {
+  test.setTimeout(420_000);
+  const msgs = watch(page);
+  const json = async (path: string) => (await page.request.get(path)).json();
+  const line = async () => ((await json("/api/links")).resend as any[]).find((l) => l.from === SOURCE && l.to === RESEND) ?? null;
+  const answers = async () => ((await json("/api/links")).resend_devices as any[]).map((d) => `${d.device} ${d.ability}`);
+  // The resend entries, the newest first (as the log lists them).
+  const logged = async () => ((await json("/api/changes")) as any[]).filter((e) => e.kind === "resend");
+  const listed = async () => ((await json("/api/devices")).devices as any[]).map((d) => d.name);
+  // Every switch the page asks of the server.
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/resend")) posts.push(r.postData() ?? "");
+  });
+  const children = [device("resend-source.toml", "10.199.0.4", SOURCE), device("resend-device.toml", "10.199.0.3", RESEND)];
+  // A dstack-dev that cannot start fails the test, never hangs it.
+  const failed = Promise.race(children.map((c) => new Promise<never>((_, fail) => c.once("error", fail))));
+  failed.catch(() => {});
+  let shaped = false;
+  try {
+    await Promise.race([Promise.all(children.map((c) => new Promise((ok) => c.once("spawn", ok)))), failed]);
+    await expect.poll(async () => ((await json("/api/devices")).devices as any[]).find((d) => d.name === RESEND)?.channels?.rx?.length ?? 0, { timeout: 60_000 }).toBe(2);
+    await expect.poll(listed, { timeout: 60_000 }).toContain(SOURCE);
+    const sub = await page.request.post("/api/subscription", {
+      data: { rx_device: RESEND, rx_channel: 1, source: { channel: "Out L", device: SOURCE } },
+    });
+    expect((await sub.json()).ok).toBe(true);
+    // The receivers answer their resend state (dstack v0.6.271) with their
+    // ability; the link is off by default.
+    await expect.poll(answers, { timeout: 30_000 }).toEqual(expect.arrayContaining([`${RESEND} asks`, `${DEVICE} low_latency`]));
+    expect((await line())?.on ?? false).toBe(false);
+    const before = (await logged()).length;
+
+    await page.goto(`/${LINE}`);
+    const button = page.getByTestId("map-resend");
+    await expect(button).toHaveText("Resend: off", { timeout: 30_000 });
+    await expect(button).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByTestId("map-title")).toHaveText(`${SOURCE} → ${RESEND}`);
+
+    // A dismissed confirm asks the server nothing.
+    page.once("dialog", (d) => d.dismiss());
+    await button.click();
+    await expect(button).toBeEnabled();
+    expect(posts).toEqual([]);
+    expect((await logged()).length).toBe(before);
+
+    // Switched on: the question names the line; the state read again.
+    let asked = "";
+    page.once("dialog", (d) => {
+      asked = d.message();
+      d.accept();
+    });
+    await button.click();
+    await expect(page.getByTestId("map-resend-note")).toHaveText("Resend on", { timeout: 15_000 });
+    // The links were read again before the answer shows: the button is
+    // free and says the new state at once.
+    await expect(button).toBeEnabled({ timeout: 1_000 });
+    await expect(button).toHaveText("Resend: on", { timeout: 1_000 });
+    expect(asked).toBe(`Switch resend on: ${RESEND} ← ${SOURCE}?\nLost packets from ${SOURCE} are asked again.`);
+    expect(posts.map((p) => JSON.parse(p))).toEqual([{ receiver: RESEND, source: SOURCE, on: true }]);
+    await expect(button).toHaveText("Resend: on", { timeout: 15_000 });
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    expect((await logged())[0]).toMatchObject({ user: "local", rx_device: RESEND, rx_label: SOURCE, name_before: "off", name_asked: "on", name_after: "on", ok: true, message: "switched on" });
+    // The source answers: on and working.
+    await expect.poll(async () => (await line())?.state, { timeout: 30_000 }).toBe("granted");
+    await expect(page.getByTestId("map-state")).toContainText("resend on", { timeout: 15_000 });
+    const hash = await page.evaluate(() => location.hash);
+    const label = page.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
+    // Its recovered in the window next to the latency (0 on a first run;
+    // a run before this one within 5 min left its counts).
+    await expect(label).toContainText(/↻ \d/, { timeout: 15_000 });
+    const was = (await line()).recovered[0];
+
+    // The network loses a tenth of the flow's packets: asked again and
+    // recovered, read by the server, on the line, its tiles and its chart.
+    tc("qdisc", "add", "dev", "lo", "root", "handle", "1:", "prio", "bands", "5", "priomap", "1", "2", "2", "2", "1", "2", "0", "0", "1", "1", "1", "1", "1", "1", "1", "1");
+    shaped = true;
+    drop(4, RX_PORTS, "10%");
+    await expect.poll(async () => (await line())?.recovered?.[0] ?? 0, { timeout: 60_000, intervals: [2_000] }).toBeGreaterThan(was);
+    await expect(label).toContainText(/↻ [1-9]/, { timeout: 30_000 });
+    // Its latency not recorded yet (the recorder reads a new receiver's
+    // flows within a minute): the panel says so and still shows the
+    // resend tiles (the server's real answer, its latency left out).
+    const history = (u: URL) => u.pathname === `/api/history/${RESEND}`;
+    await page.route(history, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.flows = [];
+      await route.fulfill({ response, json: body });
+    });
+    await expect(page.getByTestId("map-nothing")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("map-recovered").locator(".v")).not.toHaveText("0", { timeout: 30_000 });
+    await page.unroute(history);
+    // Its latency recorded: the tiles and the chart with its resend bars.
+    const now = () => Math.floor(Date.now() / 1000);
+    await expect.poll(async () => ((await json(`/api/history/${RESEND}?from=${now() - 300}&to=${now()}`)).flows as any[]).length, { timeout: 90_000, intervals: [2_000] }).toBeGreaterThan(0);
+    await expect(page.getByTestId("map-nothing")).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.getByTestId("map-recovered").locator(".v")).not.toHaveText("0", { timeout: 30_000 });
+    await expect(page.getByTestId("map-chart")).not.toHaveAttribute("data-resend-marks", "0", { timeout: 30_000 });
+    await expect(page.getByTestId("map-chart")).toHaveAttribute("data-resend-marks", /^[1-9]/);
+
+    // Its resends lost as well: holes stay open, the line is in trouble.
+    const missed = (await line()).missing[0];
+    drop(5, RESEND_PORT, "100%");
+    await expect.poll(async () => (await line())?.missing?.[0] ?? 0, { timeout: 90_000, intervals: [2_000] }).toBeGreaterThan(missed);
+    // The page reads the links on its own 10 s poll (the chip may be red
+    // already: a source that stops answering is not working).
+    await expect(page.getByTestId("map-state")).toContainText("still missing in the last", { timeout: 30_000 });
+    await expect(page.getByTestId("map-state")).toHaveClass(/bad/);
+    await expect(page.getByTestId("map-missing")).toHaveClass(/bad/, { timeout: 30_000 });
+    await expect(label).toContainText(/ missing/, { timeout: 30_000 });
+    tc("qdisc", "del", "dev", "lo", "root");
+    shaped = false;
+
+    // Unsubscribed: no line from the source now. The link is still on, so
+    // the receiver's own panel offers its switch, named by its source.
+    const unsub = await page.request.post("/api/subscription", { data: { rx_device: RESEND, rx_channel: 1, source: null } });
+    expect((await unsub.json()).ok).toBe(true);
+    await expect.poll(async () => (await line())?.state, { timeout: 30_000 }).toBe("no_slot");
+    await page.goto(`/#map/device/${RESEND}`);
+    const orphan = page.getByTestId("map-resend");
+    await expect(orphan).toHaveText(`Resend from ${SOURCE}: on`, { timeout: 30_000 });
+    await expect(orphan).toHaveAttribute("aria-pressed", "true");
+    page.once("dialog", (d) => {
+      asked = d.message();
+      d.accept();
+    });
+    await orphan.click();
+    // Off: the switch goes with the link.
+    await expect(orphan).toHaveCount(0, { timeout: 15_000 });
+    expect(asked).toBe(`Switch resend off: ${RESEND} ← ${SOURCE}?\nLost packets from ${SOURCE} are no longer asked again.`);
+    expect((await line())?.on ?? false).toBe(false);
+    expect((await logged())[0]).toMatchObject({ rx_device: RESEND, rx_label: SOURCE, name_before: "on", name_asked: "off", name_after: "off", ok: true, message: "switched off" });
+
+    // The test device is `low_latency`: its own line's switch is refused
+    // by the device; the key stays at the button, its words in the hover.
+    await page.goto(`/${SELF}`);
+    await expect(button).toHaveText("Resend: off", { timeout: 30_000 });
+    page.once("dialog", (d) => d.accept());
+    await button.click();
+    const note = page.getByTestId("map-resend-note");
+    await expect(note).toHaveText("refused: low_latency", { timeout: 15_000 });
+    await expect(note).toHaveClass(/bad/);
+    await expect(note).toHaveAttribute("title", /^refused: low_latency \(/);
+    await expect(button).toHaveText("Resend: off");
+    expect((await logged())[0]).toMatchObject({ rx_device: DEVICE, rx_label: DEVICE, name_asked: "on", name_after: "off", ok: false });
+
+    // Changes names each switch.
+    await nav(page, "changes");
+    const rows = page.locator('[data-testid="change-row"][data-kind="resend"]');
+    await expect(rows.first()).toContainText(`resend @ ${DEVICE} ← ${DEVICE}`, { timeout: 15_000 });
+    // This run's three (on, off, the refusal), whatever earlier runs left.
+    expect((await logged()).length - before).toBe(3);
+    await expect(rows.filter({ hasText: `resend @ ${RESEND} ← ${SOURCE}` }).nth(1)).toBeVisible();
+  } finally {
+    if (shaped) tc("qdisc", "del", "dev", "lo", "root");
+    // Off whatever happened above, then the devices go.
+    await page.request.post("/api/resend", { data: { receiver: RESEND, source: SOURCE, on: false } }).catch(() => {});
+    await page.request.post("/api/subscription", { data: { rx_device: RESEND, rx_channel: 1, source: null } }).catch(() => {});
+    for (const c of children) await stop(c);
+    await expect
+      .poll(async () => (await listed()).filter((n) => n === RESEND || n === SOURCE).length, { timeout: 90_000, intervals: [2_000] })
+      .toBe(0);
+    for (const name of [RESEND, SOURCE]) await page.request.post("/api/forget", { data: { device: name } });
+  }
+  expect(msgs).toEqual([]);
+});

@@ -19,13 +19,15 @@ pub struct Moved {
     pub flows: usize,
     pub known: bool,
     pub uses: usize,
+    /// Rows of its resend history (#219, as receiver or source).
+    pub resend: usize,
 }
 
 impl Moved {
     /// One line for the log and the step.
     pub fn text(&self) -> String {
         format!(
-            "place {}; scenes {}; latency history as receiver {}; {} flow record(s); last record {}; {} view(s) in the record of use",
+            "place {}; scenes {}; latency history as receiver {}; {} flow record(s); last record {}; {} view(s) in the record of use; {} resend row(s)",
             self.place.as_deref().unwrap_or("none"),
             if self.scenes.is_empty() {
                 "none".to_owned()
@@ -40,6 +42,7 @@ impl Moved {
                 "none"
             },
             self.uses,
+            self.resend,
         )
     }
 }
@@ -189,10 +192,46 @@ impl Store {
                 .map_err(e)?
                 > 0,
             uses: move_uses(&tx, old, new).map_err(e)?,
+            resend: crate::resend::store::move_names(&tx, old, new).map_err(e)?,
         };
         tx.commit().map_err(e)?;
         info!(%old, %new, moved = %moved.text(), "carry: the stored names moved");
         Ok(moved)
+    }
+
+    /// A device seen under a new name (#217, decided 9.12.2026): what is
+    /// dcontroller's own follows it at once, all or nothing: the Map place,
+    /// the latency history (its `device` row, the receivers' `flow.sources`)
+    /// and the record of use. Never the scenes (a scene is routing: they
+    /// move with the confirmed re-route, [`Store::move_scene_names`]), and
+    /// the old name's last record stays (the rename alarm and the re-route
+    /// know the box by it).
+    pub fn follow_name(&self, old: &str, new: &str) -> Result<Moved, String> {
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(e)?;
+        let moved = Moved {
+            place: move_place(&tx, old, new).map_err(e)?,
+            receiver: move_device(&tx, old, new).map_err(e)?,
+            flows: move_flows(&tx, old, new).map_err(e)?,
+            uses: move_uses(&tx, old, new).map_err(e)?,
+            resend: crate::resend::store::move_names(&tx, old, new).map_err(e)?,
+            ..Moved::default()
+        };
+        tx.commit().map_err(e)?;
+        Ok(moved)
+    }
+
+    /// The saved scenes' rows (receivers, sources, addresses) naming `old`
+    /// moved to `new`, after a confirmed re-route (#217); the scenes moved.
+    pub fn move_scene_names(&self, old: &str, new: &str) -> Result<Vec<String>, String> {
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(e)?;
+        let scenes = move_scenes(&tx, old, new)?;
+        tx.commit().map_err(e)?;
+        if !scenes.is_empty() {
+            info!(%old, %new, ?scenes, "carry: the scenes moved to the new name");
+        }
+        Ok(scenes)
     }
 }
 

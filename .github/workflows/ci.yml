@@ -100,6 +100,16 @@ jobs:
       # allows unprivileged user namespaces once AppArmor's restriction is off.
       - name: Allow user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The resend spec (#219) drops packets with a prio qdisc, u32 filters
+      # and netem inside its namespace, which cannot load modules itself.
+      # A kernel without them in its base modules has them in -extra.
+      - name: Load the qdisc modules
+        run: |
+          if ! sudo modprobe -a sch_netem sch_prio cls_u32; then
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a sch_netem sch_prio cls_u32
+          fi
       - name: E2E
         working-directory: e2e
         run: ./isolated.sh npx playwright test

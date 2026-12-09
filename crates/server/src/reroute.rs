@@ -290,6 +290,7 @@ impl Reroute {
     pub fn run(
         &self,
         dante: &dante::Shared,
+        store: &crate::history::Store,
         changes: &Changes,
         user: &str,
         req: &api::Reroute,
@@ -306,13 +307,17 @@ impl Reroute {
         };
         let expired = || deadline.is_some_and(|d| Instant::now() >= d);
         let r = run_with(&mut net, old, new, &req.receivers, expired);
+        let scenes = scenes_after(store, old, new, &r);
         let mut due: Vec<String> = match &r {
             Ok(o) => o.touched.clone(),
             Err(_) => Vec::new(),
         };
         due.push(new.to_owned());
         dante::mark_all_due(dante, &due);
-        let (ok, message) = summary(old, new, &r);
+        let (ok, mut message) = summary(old, new, &r);
+        if let Some(moved) = scenes.filter(|m| !m.is_empty()) {
+            message.push_str(&format!("; scenes moved: {}", moved.join(", ")));
+        }
         if ok {
             info!(%user, %old, %new, %message, "reroute: done");
         } else {
@@ -320,6 +325,35 @@ impl Reroute {
         }
         log(changes, user, old, new, ok, message);
         r
+    }
+}
+
+/// After a confirmed re-route that ran (#217, decided 9.12.2026: a scene
+/// is routing), the saved scenes' rows naming `old` move to `new`; the
+/// scenes moved, `None` when nothing moves (refused, every receiver
+/// failed, or a case-only rename). The place and the history moved already when the rename was
+/// seen (`known::follows`).
+pub fn scenes_after(
+    store: &crate::history::Store,
+    old: &str,
+    new: &str,
+    r: &Result<Outcome, String>,
+) -> Option<Vec<String>> {
+    // A run that ran: not refused, and not one where every receiver
+    // failed (nothing moved to the new name; a run with none to move,
+    // dtray's "Rename and re-route" of a bridge nobody listens to, did).
+    let ran = r
+        .as_ref()
+        .is_ok_and(|o| o.failed.is_empty() || !o.rerouted.is_empty());
+    if !ran || old.eq_ignore_ascii_case(new) {
+        return None;
+    }
+    match store.move_scene_names(old, new) {
+        Ok(moved) => Some(moved),
+        Err(e) => {
+            warn!(%old, %new, error = %e, "reroute: the scenes did not move to the new name");
+            None
+        }
     }
 }
 
@@ -408,10 +442,15 @@ pub async fn far_reroute_route(
             receivers: req.receivers,
         };
         let user = format!("far:{}", req.sender);
-        let r = s
-            .reroute
-            .run(&s.dante, &s.changes, &user, &ask, Some(deadline));
-        far_answer(&ask.old, &ask.new, r).into()
+        let r = s.reroute.run(
+            &s.dante,
+            &s.history,
+            &s.changes,
+            &user,
+            &ask,
+            Some(deadline),
+        );
+        far_reply(&ask.old, &ask.new, r)
     })
     .await
     .map(axum::Json)
@@ -421,14 +460,34 @@ pub async fn far_reroute_route(
     })
 }
 
-/// A far re-route's answer for the bridge: the receivers re-routed; none
-/// re-routed of some planned is an error with the reason, so dtray shows
-/// why (a partial list carries no reason on the wire).
-pub fn far_answer(old: &str, new: &str, r: Result<Outcome, String>) -> Result<Vec<String>, String> {
+/// A far re-route's reply for the bridge's host (dstack issue 577): a
+/// refusal (`ok: false`, the host's `HostError::Refused`: refused, or none
+/// of the planned re-routed), or the receivers re-routed with, when not
+/// all of them, why (`message`, the host's `Rerouted::reason`).
+pub fn far_reply(
+    old: &str,
+    new: &str,
+    r: Result<Outcome, String>,
+) -> api::RenameReply<Vec<String>> {
     match r {
-        Ok(o) if o.rerouted.is_empty() && !o.failed.is_empty() => Err(summary(old, new, &Ok(o)).1),
-        Ok(o) => Ok(o.rerouted),
-        Err(e) => Err(e),
+        Err(why) => Err(why).into(),
+        // Reached and re-routed none of the planned (each tried): refused
+        // with why (dstack's NOT_REROUTED).
+        Ok(o) if o.rerouted.is_empty() && !o.failed.is_empty() => {
+            Err(summary(old, new, &Ok(o)).1).into()
+        }
+        Ok(o) => {
+            let why = if o.failed.is_empty() {
+                String::new()
+            } else {
+                summary(old, new, &Ok(o.clone())).1
+            };
+            api::RenameReply {
+                ok: true,
+                message: why,
+                value: Some(o.rerouted),
+            }
+        }
     }
 }
 
@@ -460,7 +519,7 @@ pub async fn reroute_route(
             return Err(why).into();
         }
         s.reroute
-            .run(&s.dante, &s.changes, &who, &req, None)
+            .run(&s.dante, &s.history, &s.changes, &who, &req, None)
             .map(|o| o.rerouted)
             .into()
     })
