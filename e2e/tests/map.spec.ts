@@ -254,7 +254,9 @@ test("the map is the start page: every device a box, every connection a line, a 
   await page.getByTestId("setting-cancel").click();
   await expect(page.getByTestId("setting-dialog")).toBeHidden();
   await page.screenshot({ path: "test-results/map-device.png", fullPage: true });
-  // A row leads to that connection's chart.
+  // A row leads to that connection's chart (the tables under "Details",
+  // opened as a user would, #221; it stays open across the choices).
+  await page.getByTestId("map-details-open").click();
   await incoming.click();
   await expect(page).toHaveURL(new RegExp(`#map/link/${DEVICE}/${DEVICE}$`));
   await expect(page.getByTestId("map-chart").locator("canvas")).toBeVisible();
