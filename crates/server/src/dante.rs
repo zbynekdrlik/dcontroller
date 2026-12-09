@@ -772,6 +772,7 @@ impl State {
             // Filled by the server from what it remembers (`history`).
             absent: Vec::new(),
             same_names: self.same_names.clone(),
+            renamed: Vec::new(),
             devices: self
                 .devices
                 .values()

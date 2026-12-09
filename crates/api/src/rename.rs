@@ -106,3 +106,49 @@ pub struct RenameResult {
     /// source it should have now).
     pub rows: Vec<ApplyRow>,
 }
+
+/// A device renamed outside dcontroller (Dante Controller, a far
+/// sender's dtray with "Rename only"; #217): the same device (its clock id
+/// on its ARC port, else its MAC at its ARC address) listed under `new`
+/// while `receivers` still subscribe to `old`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Renamed {
+    pub old: String,
+    pub new: String,
+    pub receivers: Vec<Carried>,
+}
+
+/// `POST /api/reroute`: the receivers of `old` the operator confirmed,
+/// re-subscribed to the same TX channel at `new` (each as
+/// [`crate::chan::on`] names it). Refused, nothing changed, unless the
+/// server still sees `old` renamed to `new` and exactly these receivers
+/// on `old`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reroute {
+    pub old: String,
+    pub new: String,
+    pub receivers: Vec<String>,
+}
+
+/// `POST /api/far/plan` (the far bridge's host, #217): which receivers a
+/// rename of `sender`'s bridge from `old` to `new` would re-route.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FarPlan {
+    pub sender: String,
+    pub old: String,
+    pub new: String,
+}
+
+/// `POST /api/far/reroute` (the far bridge's host, #217): the bridge is
+/// renamed already; re-route the receivers its plan returned.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FarReroute {
+    pub sender: String,
+    pub old: String,
+    pub new: String,
+    pub receivers: Vec<String>,
+}

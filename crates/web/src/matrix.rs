@@ -617,6 +617,7 @@ mod tests {
             started_at: 0,
             absent: Vec::new(),
             same_names: Vec::new(),
+            renamed: Vec::new(),
             enabled: true,
             interface: Some("eth1".into()),
             error: None,

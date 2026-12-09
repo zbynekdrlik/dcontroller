@@ -1,0 +1,248 @@
+//! The far bridge's host (#217, dstack v0.6.268 `dstack_far::rename::Host`):
+//! a rename the far sender asks (dtray's Rename… dialog) is made by the
+//! bridge itself; the receivers it would leave without a source are
+//! planned and re-routed by this server, which reads them live and logs
+//! every change. So the `dcontroller far-bridge` process asks the server it
+//! belongs to, on the box's loopback API (the config's `bind`):
+//!
+//! - [`Host::plan`] -> `POST /api/far/plan`: the receivers on the old name
+//!   (dtray shows them with "Rename and re-route" / "Rename only").
+//! - [`Host::reroute`] -> `POST /api/far/reroute`: after the user's "Rename
+//!   and re-route", exactly the receivers of that plan, logged as
+//!   `far:<sender>`; refused when they changed since.
+//!
+//! A server that does not answer, or refuses, is an error: dstack answers
+//! "the host is unreachable: <why>" and dtray offers only "Rename only"
+//! (the page offers the re-route later, `crate::reroute`). Never a re-route
+//! the user did not confirm, never one at start.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+
+use dcontroller_api as api;
+use dstack_far::rename::Host;
+use serde::Serialize;
+use tracing::{info, warn};
+
+/// The connect wait for the server on loopback: it runs or it does not.
+pub const CONNECT_WAIT: Duration = Duration::from_secs(2);
+/// The whole ask's wait. The sender gives a request up 20 s after its first
+/// ask (`dstack_far::rename::ASK_TIMEOUT_NS`) and the bridge's own checks
+/// and rename take ~2 s of it (the name's mDNS check waits 2 s). The
+/// server sends nothing of a re-route past its own, shorter limit
+/// (`crate::reroute::FAR_RUN_LIMIT`), so a late answer never hides a move.
+pub const ASK_WAIT: Duration = Duration::from_secs(15);
+const _: () = assert!(crate::reroute::FAR_RUN_LIMIT.as_secs() < ASK_WAIT.as_secs());
+
+/// The server's address for a request from this box: `bind`, a wildcard
+/// bind asked on loopback.
+pub fn server_url(bind: SocketAddr) -> String {
+    let ip = match bind.ip() {
+        IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("http://{}", SocketAddr::new(ip, bind.port()))
+}
+
+/// A transport error in words: the kind and its cause ("Network Error"
+/// alone says nothing).
+fn transport(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, _) => format!("HTTP {code}"),
+        ureq::Error::Transport(t) => {
+            let cause = std::error::Error::source(&t).map(|s| format!(": {s}"));
+            format!(
+                "{}{}{}",
+                t.kind(),
+                t.message().map_or_else(String::new, |m| format!(": {m}")),
+                cause.unwrap_or_default()
+            )
+        }
+    }
+}
+
+/// The host of `sender`'s bridge: the dcontroller server at `base`.
+pub struct ServerHost {
+    agent: ureq::Agent,
+    base: String,
+    sender: String,
+}
+
+impl ServerHost {
+    /// The host for `sender`, asking the server bound at `bind`.
+    pub fn new(bind: SocketAddr, sender: &str) -> ServerHost {
+        ServerHost {
+            agent: ureq::AgentBuilder::new()
+                .timeout_connect(CONNECT_WAIT)
+                .timeout(ASK_WAIT)
+                .build(),
+            base: server_url(bind),
+            sender: sender.to_owned(),
+        }
+    }
+
+    /// Posts `body` to `/api/far/<what>`: the receivers, or why not.
+    fn ask(&self, what: &str, body: &impl Serialize) -> Result<Vec<String>, String> {
+        let url = format!("{}/api/far/{what}", self.base);
+        let json = serde_json::to_string(body).map_err(|e| e.to_string())?;
+        let text = self
+            .agent
+            .post(&url)
+            .set("content-type", "application/json")
+            .send_string(&json)
+            .map_err(|e| format!("the dcontroller server at {}: {}", self.base, transport(e)))?
+            .into_string()
+            .map_err(|e| format!("the dcontroller server's answer not read: {e}"))?;
+        let reply: api::RenameReply<Vec<String>> = serde_json::from_str(&text)
+            .map_err(|e| format!("the dcontroller server's answer does not parse: {e}"))?;
+        reply.into_result()
+    }
+
+    fn logged(
+        &self,
+        what: &str,
+        old: &str,
+        new: &str,
+        r: Result<Vec<String>, String>,
+    ) -> Result<Vec<String>, String> {
+        match &r {
+            Ok(receivers) => {
+                info!(sender = %self.sender, %old, %new, ?receivers, "far bridge: the host's {what}");
+            }
+            Err(why) => {
+                warn!(sender = %self.sender, %old, %new, %why, "far bridge: the host's {what} failed");
+            }
+        }
+        r
+    }
+}
+
+impl Host for ServerHost {
+    fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, String> {
+        info!(sender = %self.sender, %old, %new, "far bridge: the sender asks a rename's plan");
+        let req = api::FarPlan {
+            sender: self.sender.clone(),
+            old: old.to_owned(),
+            new: new.to_owned(),
+        };
+        let r = self.ask("plan", &req);
+        self.logged("plan", old, new, r)
+    }
+
+    fn reroute(&self, old: &str, new: &str, receivers: &[String]) -> Result<Vec<String>, String> {
+        info!(sender = %self.sender, %old, %new, ?receivers, "far bridge: renamed; the sender asks the re-route");
+        let req = api::FarReroute {
+            sender: self.sender.clone(),
+            old: old.to_owned(),
+            new: new.to_owned(),
+            receivers: receivers.to_vec(),
+        };
+        let r = self.ask("reroute", &req);
+        self.logged("re-route", old, new, r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn the_server_is_asked_where_it_binds_a_wildcard_on_loopback() {
+        assert_eq!(
+            server_url("127.0.0.1:18080".parse().unwrap()),
+            "http://127.0.0.1:18080"
+        );
+        assert_eq!(
+            server_url("0.0.0.0:8080".parse().unwrap()),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            server_url("[::]:8080".parse().unwrap()),
+            "http://[::1]:8080"
+        );
+        assert_eq!(
+            server_url("100.64.0.9:8080".parse().unwrap()),
+            "http://100.64.0.9:8080"
+        );
+    }
+
+    #[test]
+    fn a_server_that_does_not_run_is_an_error_naming_it() {
+        // A port nothing listens on.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = free.local_addr().unwrap();
+        drop(free);
+        let e = ServerHost::new(bind, "nb")
+            .plan("nb-bridge", "nb-studio")
+            .unwrap_err();
+        assert!(
+            e.starts_with(&format!("the dcontroller server at http://{bind}: ")),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_host_posts_the_senders_plan_and_reroute_and_takes_the_answer() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = server.local_addr().unwrap();
+        let seen = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for answer in [
+                r#"{"ok":true,"message":"","value":["mixer 1 · In 1"]}"#,
+                r#"{"ok":false,"message":"the receivers on nb-bridge changed since the plan (0 now, 1 planned): nothing re-routed","value":null}"#,
+            ] {
+                let (mut c, _) = server.accept().unwrap();
+                let mut buf = vec![0u8; 4096];
+                let mut got = String::new();
+                // Head and body (small, one or two reads).
+                while !got.contains("\r\n\r\n") || !got.trim_end().ends_with('}') {
+                    let n = c.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    got.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                asked.push(got);
+                let body = answer.as_bytes();
+                write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                c.write_all(body).unwrap();
+            }
+            asked
+        });
+        let host = ServerHost::new(bind, "nb");
+        assert_eq!(
+            host.plan("nb-bridge", "nb-studio").unwrap(),
+            ["mixer 1 · In 1"]
+        );
+        let e = host
+            .reroute("nb-bridge", "nb-studio", &["mixer 1 · In 1".to_owned()])
+            .unwrap_err();
+        assert!(e.contains("changed since the plan"), "{e}");
+        let asked = seen.join().unwrap();
+        assert!(asked[0].starts_with("POST /api/far/plan "), "{}", asked[0]);
+        assert!(
+            asked[0].ends_with(r#"{"sender":"nb","old":"nb-bridge","new":"nb-studio"}"#),
+            "{}",
+            asked[0]
+        );
+        assert!(
+            asked[1].starts_with("POST /api/far/reroute "),
+            "{}",
+            asked[1]
+        );
+        assert!(
+            asked[1].ends_with(
+                r#"{"sender":"nb","old":"nb-bridge","new":"nb-studio","receivers":["mixer 1 · In 1"]}"#
+            ),
+            "{}",
+            asked[1]
+        );
+    }
+}

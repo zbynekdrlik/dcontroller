@@ -23,6 +23,7 @@ fn off() -> dcontroller::Shared {
         mdns: std::sync::Arc::default(),
         scenes: std::sync::Arc::default(),
         carry: std::sync::Arc::default(),
+        reroute: std::sync::Arc::default(),
         elsewhere: std::sync::Arc::default(),
         services: std::sync::Arc::default(),
         switches: std::sync::Arc::default(),
@@ -426,4 +427,122 @@ fn config_takes_a_switches_community_and_refuses_the_dante_leg() {
         .is_err()
     );
     assert!(Config::parse(base).unwrap().switches.is_none());
+}
+
+/// A POST as a process on the box sends it: no Access user.
+async fn post_local(shared: dcontroller::Shared, uri: &str, body: &str) -> String {
+    let dir = web();
+    let res = app(dir.path(), shared)
+        .oneshot(
+            Request::post(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn a_far_bridges_host_asks_only_from_the_box_and_for_a_configured_sender() {
+    type Reply = dcontroller_api::RenameReply<Vec<String>>;
+    let dir = web();
+    let json = "application/json";
+    let plan = r#"{"sender":"nb","old":"nb-bridge","new":"nb-studio"}"#;
+    // Through Access (a web user): refused, only the bridge on the box asks.
+    for uri in ["/api/far/plan", "/api/far/reroute"] {
+        let (status, text) = post(dir.path(), uri, json, plan).await;
+        assert_eq!(status, StatusCode::OK);
+        let r: Reply = serde_json::from_str(&text).unwrap();
+        assert!(!r.ok && r.value.is_none());
+        assert_eq!(r.message, "only a far bridge on this box asks this");
+    }
+    // From the box, for no configured sender: refused in words.
+    let r: Reply = serde_json::from_str(&post_local(off(), "/api/far/plan", plan).await).unwrap();
+    assert_eq!(r.message, "nb is not a configured far sender");
+    // A configured sender with discovery off: the server cannot tell.
+    let mut shared = off();
+    shared.far = std::sync::Arc::new(dcontroller::FarSetup {
+        bridges: vec![dcontroller::far::BridgeConfig {
+            sender: "nb".into(),
+            sender_ip: "192.0.2.50".parse().unwrap(),
+            stream: "100.64.0.1:4790".parse().unwrap(),
+            ports: None,
+            process_id: None,
+            clock: None,
+            dante_rate: None,
+        }],
+        ..dcontroller::FarSetup::default()
+    });
+    let r: Reply = serde_json::from_str(&post_local(shared, "/api/far/plan", plan).await).unwrap();
+    assert!(!r.ok);
+    assert_eq!(
+        r.message,
+        "Dante discovery is off: the receivers cannot be read"
+    );
+}
+
+#[tokio::test]
+async fn a_reroute_of_a_rename_the_server_does_not_see_is_refused_and_logged() {
+    let dir = web();
+    let shared = off();
+    let body = r#"{"old":"nb-bridge","new":"nb-studio","receivers":["mixer 1 · In 1"]}"#;
+    let res = app(dir.path(), shared.clone())
+        .oneshot(
+            Request::post("/api/reroute")
+                .header("content-type", "application/json")
+                .header("cf-access-authenticated-user-email", "op@example.com")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let r: dcontroller_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
+    assert!(!r.ok);
+    assert_eq!(
+        r.message,
+        "nb-bridge is not seen renamed to nb-studio now: nothing re-routed"
+    );
+    // The refusal is in the changes log, by the operator.
+    let res = app(dir.path(), shared)
+        .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let e = log
+        .iter()
+        .find(|e| e.kind == "rename" && e.what == "reroute")
+        .expect("the refused re-route is logged");
+    assert_eq!(
+        (e.user.as_str(), e.ok, e.rx_device.as_str()),
+        ("op@example.com", false, "nb-studio")
+    );
+    assert_eq!(e.name_before.as_deref(), Some("nb-bridge"));
+    assert!(e.message.starts_with("refused: "), "{}", e.message);
+}
+
+#[tokio::test]
+async fn a_far_request_cloudflared_forwarded_is_refused_even_without_a_user() {
+    let dir = web();
+    let res = app(dir.path(), off())
+        .oneshot(
+            Request::post("/api/far/plan")
+                .header("content-type", "application/json")
+                .header("cf-ray", "8f00000000000000-VIE")
+                .body(Body::from(
+                    r#"{"sender":"nb","old":"nb-bridge","new":"nb-studio"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let r: dcontroller_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
+    assert_eq!(r.message, "only a far bridge on this box asks this");
 }

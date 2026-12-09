@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resend on the Map</title>
+<style>
+:root {
+  --bg: #0b0f17; --surface: #111827; --surface-2: #162032; --border: #23314a;
+  --text: #e6ebf5; --muted: #8b97ad; --accent: #5b9dff;
+  --ok: #34d399; --warn: #fbbf24; --bad: #f87171;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+main { padding: 12px 16px 40px; max-width: 1200px; }
+.map { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; height: 190px; position: relative; overflow: hidden; }
+.map svg { width: 100%; height: 100%; display: block; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; margin-top: 12px; padding: 12px 14px 16px; }
+.panel h3 { margin: 0 0 6px; font-size: 15px; }
+.state { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; color: var(--ok); background: rgb(52 211 153 / 12%); margin-bottom: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.tile { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.tile small { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.tile b { font-size: 20px; }
+.tile.rec b { color: var(--ok); }
+.tile.miss b { color: var(--bad); }
+.chart { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 6px 8px; }
+.chart svg { width: 100%; height: 260px; display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: center; font-size: 12px; color: var(--muted); padding: 4px 0 2px; }
+.legend i { display: inline-block; width: 12px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+button.act { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 14px; font: inherit; font-size: 13px; cursor: pointer; }
+button.act[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin-bottom: 10px; }
+.seg button { background: var(--surface-2); color: var(--muted); border: 0; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.seg button.on { color: var(--text); background: rgb(91 157 255 / 18%); }
+dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; max-width: 420px; }
+dialog::backdrop { background: rgb(0 0 0 / 55%); }
+dialog h3 { margin: 0 0 12px; font-size: 15px; }
+dialog .row { display: flex; gap: 8px; justify-content: flex-end; }
+.note { margin: 24px 0 0; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 10px; color: var(--muted); font-size: 13px; }
+.note b { color: var(--text); }
+</style>
+</head>
+<body>
+<main>
+  <div class="seg"><button class="on">Audio</button><button>Video</button><button>Intercom</button></div>
+  <div class="map">
+    <svg viewBox="0 0 1200 190" preserveAspectRatio="xMidYMid meet">
+      <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5b9dff"/></marker></defs>
+      <rect x="250" y="70" width="170" height="44" rx="10" fill="#162032" stroke="#23314a"/>
+      <text x="335" y="97" fill="#e6ebf5" font-size="14" text-anchor="middle">mbc-snv</text>
+      <rect x="780" y="70" width="170" height="44" rx="10" fill="#162032" stroke="#5b9dff" stroke-width="2"/>
+      <text x="865" y="97" fill="#e6ebf5" font-size="14" text-anchor="middle">stream-obs</text>
+      <path d="M420 92 L778 92" stroke="#5b9dff" stroke-width="4" marker-end="url(#a)"/>
+      <rect x="520" y="60" width="160" height="22" rx="6" fill="#0b0f17" stroke="#23314a"/>
+      <text x="600" y="75" fill="#e6ebf5" font-size="12" text-anchor="middle">13 ms · ↻ 1 280</text>
+    </svg>
+  </div>
+
+  <section class="panel">
+    <h3>stream-obs ← mbc-snv</h3>
+    <span class="state" title="resend on: a lost packet is asked again from mbc-snv">ok · resend on</span>
+    <div class="tiles">
+      <div class="tile"><small>Peak (1 h)</small><b>3.1 ms</b></div>
+      <div class="tile"><small>Latency</small><b>13 ms</b></div>
+      <div class="tile"><small>Late packets (1 h)</small><b>0</b></div>
+      <div class="tile rec" title="lost on the wire, asked again and played in time"><small>Recovered (1 h)</small><b>1 280</b></div>
+      <div class="tile miss" title="lost and not recovered in time: gaps the stream really had"><small>Still missing (1 h)</small><b>4</b></div>
+    </div>
+    <div class="chart">
+      <svg id="ch" viewBox="0 0 1100 260" preserveAspectRatio="none"></svg>
+      <div class="legend">
+        <span><i style="background:#5b9dff"></i>how late packets arrive, ms</span>
+        <span><i style="background:#f87171;height:2px"></i>latency 13 ms</span>
+        <span><i style="background:#34d399"></i>recovered</span>
+        <span><i style="background:#f87171"></i>still missing</span>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="act" id="rs" aria-pressed="true" title="lost packets from mbc-snv are asked again">Resend: on</button>
+    </div>
+  </section>
+
+  <div class="note">
+    <b>Ukážka v2</b> pre #219, podľa tvojej pripomienky: žiadna nová tabuľka ani časť stránky. Všetko je na <b>čiare na Mape</b> (prijímač ← zdroj) a v jej <b>grafe</b>.
+    Po kliknutí na čiaru: k doterajšiemu grafu (ako neskoro chodia pakety, červené stĺpiky = neskoré pakety) pribudnú stĺpiky <b>zelené = obnovené</b> a <b>červené = aj tak chýbajúce</b>, za každý časový úsek v zvolenom rozsahu (5 min – 6 h).
+    Dve dlaždice navyše: Recovered a Still missing. Na čiare samotnej je pri latencii „↻ 1 280“ (obnovené v rozsahu), iba keď je resend zapnutý.
+    Jedno tlačidlo <b>Resend: on / off</b> pri čiare, s potvrdením a zápisom do Changes; nič sa nezapína samo. Čiara k prístroju so starším dstackom (pred 0.6.267) tlačidlo nemá.
+    Čísla sú vymyslené na ukážku (dnes na SNV ešte žiadne zariadenie nemá dstack 0.6.267+). Klikni na tlačidlo pre potvrdenie.
+  </div>
+</main>
+
+<dialog id="confirm">
+  <h3 id="q"></h3>
+  <div class="row"><button class="act" id="no">Cancel</button><button class="act" id="yes"></button></div>
+</dialog>
+
+<script>
+const W = 1100, H = 260, L = 46, R = 10, T = 10, B = 26;
+const n = 60, plotW = W - L - R, plotH = H - T - B;
+const svg = document.getElementById("ch");
+const ns = "http://www.w3.org/2000/svg";
+const el = (k, a) => { const e = document.createElementNS(ns, k); for (const x in a) e.setAttribute(x, a[x]); svg.appendChild(e); return e; };
+const yMax = 14, y = v => T + plotH * (1 - v / yMax), x = i => L + plotW * i / (n - 1);
+for (const v of [0, 5, 10]) { el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "#23314a" }); el("text", { x: L - 6, y: y(v) + 4, fill: "#8b97ad", "font-size": 11, "text-anchor": "end" }).textContent = v; }
+for (let i = 0; i < n; i += 10) { el("text", { x: x(i), y: H - 8, fill: "#8b97ad", "font-size": 11, "text-anchor": "middle" }).textContent = `13:${String(i).padStart(2, "0")}`; }
+el("line", { x1: L, x2: W - R, y1: y(13), y2: y(13), stroke: "#f87171", "stroke-dasharray": "6 4" });
+// bars: recovered (green) and still missing (red) per minute, on their own scale at the bottom
+const rec = Array.from({ length: n }, (_, i) => [12, 13, 31, 32, 33, 47].includes(i) ? [120, 340, 80, 260, 190, 290][[12, 13, 31, 32, 33, 47].indexOf(i)] : (i % 7 === 3 ? 0 : 0));
+const miss = Array.from({ length: n }, (_, i) => i === 32 ? 4 : 0);
+const barMax = 340, barH = plotH * 0.38, bw = plotW / n * 0.35;
+for (let i = 0; i < n; i++) {
+  if (rec[i]) el("rect", { x: x(i) - bw - 1, y: T + plotH - barH * rec[i] / barMax, width: bw, height: barH * rec[i] / barMax, fill: "#34d399", opacity: .85 }).appendChild(Object.assign(document.createElementNS(ns, "title"), { textContent: `${rec[i]} recovered` }));
+  if (miss[i]) el("rect", { x: x(i) + 1, y: T + plotH - Math.max(6, barH * miss[i] / barMax), width: bw, height: Math.max(6, barH * miss[i] / barMax), fill: "#f87171" }).appendChild(Object.assign(document.createElementNS(ns, "title"), { textContent: `${miss[i]} still missing` }));
+}
+let d = "";
+for (let i = 0; i < n; i++) { const v = 2.2 + Math.sin(i / 4) * 0.4 + (i === 32 ? 0.9 : 0); d += (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); }
+el("path", { d, fill: "none", stroke: "#5b9dff", "stroke-width": 2 });
+const dlg = document.getElementById("confirm"), btn = document.getElementById("rs");
+btn.onclick = () => {
+  const on = btn.getAttribute("aria-pressed") === "true";
+  document.getElementById("q").textContent = `Switch resend ${on ? "off" : "on"}: stream-obs ← mbc-snv?`;
+  document.getElementById("yes").textContent = on ? "Switch off" : "Switch on";
+  dlg.showModal();
+};
+document.getElementById("no").onclick = () => dlg.close();
+document.getElementById("yes").onclick = () => { const on = btn.getAttribute("aria-pressed") === "true"; btn.setAttribute("aria-pressed", String(!on)); btn.textContent = `Resend: ${on ? "off" : "on"}`; dlg.close(); };
+</script>
+</body>
+</html>

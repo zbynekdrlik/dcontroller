@@ -190,6 +190,10 @@ fn a_start_is_refused_for_an_unknown_sender_or_a_taken_name() {
         ..api::Device::default()
     };
     let leg = Some("10.77.7.113".parse().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let refusal = |b: &[BridgeConfig], r: &api::FarAction, listed: &[api::Device], leg| {
+        refusal(b, dir.path(), r, listed, leg)
+    };
     assert!(
         refusal(&b, &req("x", "start"), &[], leg)
             .unwrap()
@@ -298,5 +302,94 @@ fn counts_since_a_restart_start_again() {
             lost: 2,
             ..api::FarCounts::default()
         }
+    );
+}
+
+/// `b`'s state file in `dir` as dstack writes it, the device renamed
+/// `name` (dtray's Rename… or Dante Controller, #217).
+fn renamed_state(dir: &Path, b: &BridgeConfig, name: &str) {
+    let cfg = dstack_far::bridge::Options::new(state_path(dir, b))
+        .link_config(&b.device())
+        .device()
+        .unwrap();
+    let mut st = dstack::device::DeviceState::from_config(&cfg);
+    st.rename(name);
+    st.save(&cfg.state_file).unwrap();
+}
+
+#[test]
+fn the_bridge_keeps_a_rename_and_starts_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = bridge("nb");
+    // Never renamed: no state file, the config's name.
+    assert_eq!(kept_name(dir.path(), &b), "nb-bridge");
+    assert_eq!(
+        state_path(dir.path(), &b),
+        dir.path().join("nb-bridge.state.toml")
+    );
+    renamed_state(dir.path(), &b, "nb-studio");
+    assert_eq!(kept_name(dir.path(), &b), "nb-studio");
+    // A state made under another config name: the config's name wins
+    // (dstack's rule), as the bridge starts.
+    let text = std::fs::read_to_string(state_path(dir.path(), &b)).unwrap();
+    let other = text.replace(
+        "config_name = \"nb-bridge\"",
+        "config_name = \"someone-bridge\"",
+    );
+    assert_ne!(other, text);
+    std::fs::write(state_path(dir.path(), &b), other).unwrap();
+    assert_eq!(kept_name(dir.path(), &b), "nb-bridge");
+    // A file that does not parse: the config's name.
+    std::fs::write(state_path(dir.path(), &b), "name = ").unwrap();
+    assert_eq!(kept_name(dir.path(), &b), "nb-bridge");
+}
+
+#[test]
+fn the_report_names_the_device_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Watch::default();
+    let b = [bridge("nb")];
+    // Stopped, renamed before: the name it keeps.
+    renamed_state(dir.path(), &b[0], "nb-studio");
+    assert_eq!(
+        w.report(&b, dir.path(), 6_000).bridges[0].device,
+        "nb-studio"
+    );
+    assert_eq!(name_now(dir.path(), &b[0]), "nb-studio");
+    // Running: the name its status file carries (renamed since, by Dante
+    // Controller).
+    let mut f = file(5_000, true, 280.0, api::FarCounts::default());
+    f.device = "nb-other".into();
+    run::write_status(&status_path(dir.path(), "nb"), &f).unwrap();
+    assert_eq!(
+        w.report(&b, dir.path(), 6_000).bridges[0].device,
+        "nb-other"
+    );
+    assert_eq!(name_now(dir.path(), &b[0]), "nb-other");
+}
+
+#[test]
+fn a_start_checks_the_name_the_bridge_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = [bridge("nb")];
+    renamed_state(dir.path(), &b[0], "nb-studio");
+    let start = api::FarAction {
+        sender: "nb".into(),
+        action: "start".into(),
+    };
+    let leg = Some("192.0.2.13".parse().unwrap());
+    let at = |name: &str| api::Device {
+        name: name.into(),
+        address: "192.0.2.50:4440".into(),
+        ..api::Device::default()
+    };
+    // Its config name taken elsewhere is no clash now; its kept name is.
+    assert_eq!(
+        refusal(&b, dir.path(), &start, &[at("nb-bridge")], leg),
+        None
+    );
+    assert_eq!(
+        refusal(&b, dir.path(), &start, &[at("NB-studio")], leg).as_deref(),
+        Some("nb-studio is already the name of a device at 192.0.2.50")
     );
 }

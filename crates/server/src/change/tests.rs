@@ -264,3 +264,42 @@ fn the_log_lists_newest_first_and_skips_a_bad_line() {
     let at: Vec<u64> = changes.list().unwrap().iter().map(|e| e.at).collect();
     assert_eq!(at, [3, 2, 1]);
 }
+
+#[test]
+fn a_checked_change_is_sent_only_on_the_expected_source_and_in_time() {
+    let src = |c: &str, d: &str| api::Source {
+        channel: c.into(),
+        device: d.into(),
+    };
+    let want = src("L", "nb-bridge");
+    let t0 = Instant::now();
+    let later = t0 + Duration::from_secs(12);
+    // Still on it, case aside, in time.
+    assert_eq!(may_send(3, Some(&want), &want, None, t0), Ok(()));
+    assert_eq!(
+        may_send(3, Some(&src("l", "NB-Bridge")), &want, Some(later), t0),
+        Ok(())
+    );
+    // Re-patched since: another device, another channel, or none.
+    assert_eq!(
+        may_send(3, Some(&src("L", "desk")), &want, None, t0).unwrap_err(),
+        "not sent: RX 3 is on L@desk now, not L@nb-bridge"
+    );
+    assert_eq!(
+        may_send(3, Some(&src("R", "nb-bridge")), &want, None, t0).unwrap_err(),
+        "not sent: RX 3 is on R@nb-bridge now, not L@nb-bridge"
+    );
+    assert_eq!(
+        may_send(3, None, &want, None, t0).unwrap_err(),
+        "not sent: RX 3 is on nothing now, not L@nb-bridge"
+    );
+    // The bridge's wait ran out (after the lock and the read before).
+    assert_eq!(
+        may_send(3, Some(&want), &want, Some(t0), later).unwrap_err(),
+        NOT_IN_TIME
+    );
+    assert_eq!(
+        may_send(3, Some(&want), &want, Some(later), later).unwrap_err(),
+        NOT_IN_TIME
+    );
+}

@@ -35,6 +35,12 @@ pub struct Devices {
     /// warning (`Discovery::same_names`, dstack#527), never derived here.
     #[serde(default)]
     pub same_names: Vec<SameName>,
+    /// Devices seen under a new name while listed receivers still
+    /// subscribe to the old one (#217: Dante routes by name, a rename
+    /// outside dcontroller leaves them without a source). Shown with a
+    /// confirmed re-route; nothing moves by itself.
+    #[serde(default)]
+    pub renamed: Vec<Renamed>,
 }
 
 /// Two or more devices answering under one Dante name at once (#169).
@@ -1364,6 +1370,17 @@ mod tests {
                     device_id: Some("001dc10000000007".into()),
                     first_seen: 1_700_000_000,
                     last_seen: 1_700_000_030,
+                }],
+            }],
+            renamed: vec![Renamed {
+                old: "nb-bridge".into(),
+                new: "nb-studio".into(),
+                receivers: vec![Carried {
+                    rx_device: "stage-box".into(),
+                    rx_channel: 1,
+                    rx_label: "In 1".into(),
+                    channel: "L".into(),
+                    state: Some("pending".into()),
                 }],
             }],
             devices: vec![Device {

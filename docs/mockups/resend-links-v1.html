@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resend links mockup</title>
+<style>
+:root {
+  --bg: #0b0f17; --surface: #111827; --surface-2: #162032; --border: #23314a;
+  --text: #e6ebf5; --muted: #8b97ad; --accent: #5b9dff;
+  --ok: #34d399; --warn: #fbbf24; --bad: #f87171;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+main { padding: 12px 16px 40px; max-width: 1400px; }
+h2 { font-size: 16px; margin: 18px 0 8px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 12px; }
+.dim { color: var(--muted); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; margin: 0 0 16px; overflow: hidden; }
+.head { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.head b { font-size: 15px; }
+.head span { color: var(--muted); font-size: 12px; }
+.chip { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.chip.ok { color: var(--ok); background: rgb(52 211 153 / 12%); }
+.chip.warn { color: var(--warn); background: rgb(251 191 36 / 12%); }
+.chip.bad { color: var(--bad); background: rgb(248 113 113 / 14%); }
+.chip.off { color: var(--muted); background: var(--surface-2); }
+.wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; min-width: 980px; table-layout: fixed; }
+col.src { width: 220px; } col.n { width: 96px; } col.act { width: 120px; }
+td.state { white-space: normal; }
+td { overflow: hidden; text-overflow: ellipsis; }
+th { text-align: left; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; }
+tr.quiet td { color: var(--muted); }
+.bad { color: var(--bad); font-weight: 700; }
+button.act { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+button.act:hover { border-color: var(--accent); }
+button.act[disabled] { opacity: .45; cursor: default; }
+.refused { color: var(--bad); font-size: 12px; }
+.older { padding: 10px 14px; color: var(--muted); font-size: 13px; }
+.older b { color: var(--text); font-weight: 600; }
+dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; max-width: 420px; }
+dialog::backdrop { background: rgb(0 0 0 / 55%); }
+dialog h3 { margin: 0 0 10px; font-size: 15px; }
+dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+.note { margin: 24px 0 0; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 10px; color: var(--muted); font-size: 13px; }
+.note b { color: var(--text); }
+@media (max-width: 600px) { main { padding-left: 16px; padding-right: 16px; } }
+</style>
+</head>
+<body>
+<main>
+  <h2>Resend links</h2>
+  <div class="bar">
+    <span class="dim" title="receivers that answer the resend read · links on · links that recover now">3 receivers · 3 links on · 1 working</span>
+  </div>
+  <div id="cards"></div>
+  <section class="card">
+    <div class="older" title="a dstack device older than 0.6.267 does not answer the resend read: it shows here once it is updated">
+      <b>No answer (dstack before 0.6.267):</b> band-asio-dante 0.6.254 · dsg 0.6.235 · iem-mixer 0.6.227 · ABLETON-FOH-dlisten 0.6.215 · presenter-listen-snv 0.6.215 · strih-snv-intercom 0.6.215
+    </div>
+  </section>
+
+  <div class="note">
+    <b>Ukážka (návrh v1)</b> pre #219: nová časť <b>Resend links</b> na stránke Network, pod „Far senders“ a nad „Switches“. Mená sú zo SNV, čísla sú vymyslené na ukážku (dnes na SNV ešte žiadne zariadenie nemá dstack 0.6.267+).
+    Jedna karta = jeden prijímajúci dstack prístroj, riadok = zdroj, z ktorého prijíma (podľa jeho odberov) alebo s ktorým má link zapnutý.
+    Stav: <b>off</b> / <b>on · working</b> / <b>on · not working</b> (s dôvodom) / <b>on · not supported</b> (s dôvodom). Čísla sú od štartu prístroja; „Last minute“ je rozdiel dvoch čítaní.
+    „Switch on/off“ otvorí potvrdenie (klikni na niektoré), až potom sa link prepne, prečíta sa späť a zapíše sa do Changes. Odmietnutie od prístroja (napr. <i>not saved</i>, <i>too many: 8 links on</i>) ostane pri riadku červeným. Prístroj s nízkou latenciou link nikdy nepýta: jeho tlačidlo je sivé, dôvod je v nápovede.
+    Nič sa nezapína samo: všetky linky sú vypnuté, kým ich niekto nezapne. Červená je iba „still missing“ (stratené a neobnovené) a „not working“.
+  </div>
+</main>
+
+<dialog id="confirm">
+  <h3 id="q"></h3>
+  <div class="dim" id="sub"></div>
+  <div class="row"><button class="act" id="no">Cancel</button><button class="act" id="yes">Switch on</button></div>
+</dialog>
+
+<script>
+// receiver cards: [source, link on?, state, reason, lost, recovered, too late, duplicated, last minute lost, last minute recovered, refused?]
+const RX = [
+  { name: "stream-obs", ver: "0.6.271", ability: "asks", serves: true, since: "9.12. 08:41", rows: [
+    ["mbc-snv", 1, "working", "", 1284, 1280, 4, 12, 18, 18, ""],
+  ]},
+  { name: "strih-obs", ver: "0.6.271", ability: "asks", serves: true, since: "9.12. 08:40", rows: [
+    ["foh-abl-yamaha-accelerator", 1, "not supported", "the source is no dstack device", 0, 0, 0, 0, 0, 0, ""],
+  ]},
+  { name: "mbc-snv", ver: "0.6.271", ability: "asks", serves: true, since: "9.12. 08:39", rows: [
+    ["stream-obs", 1, "not working", "asking: no answer from the source yet", 37, 0, 0, 0, 3, 0, ""],
+    ["dsg", 0, "off", "", 0, 0, 0, 0, 0, 0, ""],
+    ["band-asio-dante", 0, "off", "", 0, 0, 0, 0, 0, 0, ""],
+    ["foh-abl-yamaha-accelerator", 0, "off", "", 0, 0, 0, 0, 0, 0, "refused: not saved (the state file could not be written)"],
+  ]},
+  { name: "MBC-SNV-dlisten", ver: "0.6.271", ability: "low latency", serves: false, since: "9.12. 08:39", rows: [
+    ["mbc-snv", 0, "off", "", 0, 0, 0, 0, 0, 0, ""],
+  ]},
+];
+const n = v => v.toLocaleString("en-US").replace(/,/g, " ");
+function chip(on, state) {
+  if (!on) return `<span class="chip off">off</span>`;
+  if (state === "working") return `<span class="chip ok">on · working</span>`;
+  if (state === "not working") return `<span class="chip bad">on · not working</span>`;
+  return `<span class="chip warn">on · not supported</span>`;
+}
+function draw() {
+  const box = document.getElementById("cards");
+  box.innerHTML = "";
+  for (const rx of RX) {
+    const on = rx.rows.filter(r => r[1]).length;
+    const sec = document.createElement("section");
+    sec.className = "card";
+    sec.innerHTML = `<div class="head"><b>${rx.name}</b><span>dstack ${rx.ver}</span>`
+      + `<span title="asks = its endpoint asks for lost packets · low latency = never asks · no endpoint = needs a restart with a link on">${rx.ability}</span>`
+      + `<span title="it resends to its own receivers when they ask">${rx.serves ? "serves" : "does not serve"}</span>`
+      + `<span>${on} of 8 links on</span><span title="the counters count from the device's start">since ${rx.since}</span></div>`;
+    const wrap = document.createElement("div");
+    wrap.className = "wrap";
+    const t = document.createElement("table");
+    t.innerHTML = `<colgroup><col class="src"><col><col class="n"><col class="n"><col class="n"><col class="n"><col class="n"><col class="n"><col class="act"></colgroup><thead><tr><th>Source</th><th>State</th>`
+      + `<th class="num" title="missing on the wire at the first ask">Lost</th><th class="num">Recovered</th>`
+      + `<th class="num" title="lost − recovered: gaps the stream really had">Still missing</th>`
+      + `<th class="num" title="resent, but after its play time">Too late</th><th class="num">Duplicated</th>`
+      + `<th class="num" title="lost / recovered in the last minute">Last minute</th><th></th></tr></thead>`;
+    const tb = document.createElement("tbody");
+    for (const r of rx.rows) {
+      const [src, lon, state, why, lost, rec, late, dup, ml, mr, refused] = r;
+      const miss = lost - rec;
+      const tr = document.createElement("tr");
+      if (!lon && !lost) tr.className = "quiet";
+      const canOn = rx.ability === "asks";
+      tr.innerHTML = `<td>${src}</td>`
+        + `<td class="state">${chip(lon, state)}${why ? ` <span class="dim">${why}</span>` : ""}${refused ? ` <span class="refused">${refused}</span>` : ""}</td>`
+        + `<td class="num">${n(lost)}</td><td class="num">${n(rec)}</td>`
+        + `<td class="num ${miss > 0 ? "bad" : ""}">${n(miss)}</td>`
+        + `<td class="num">${n(late)}</td><td class="num">${n(dup)}</td>`
+        + `<td class="num">${lon ? `${n(ml)} / ${n(mr)}` : "–"}</td>`
+        + `<td><button class="act" ${!lon && !canOn ? `disabled title="${rx.ability}: this device never asks"` : ""} data-rx="${rx.name}" data-src="${src}" data-on="${lon ? 0 : 1}">${lon ? "Switch off" : "Switch on"}</button>`
+        + `</td>`;
+      tb.appendChild(tr);
+    }
+    t.appendChild(tb);
+    wrap.appendChild(t);
+    sec.appendChild(wrap);
+    box.appendChild(sec);
+  }
+}
+draw();
+const dlg = document.getElementById("confirm");
+document.addEventListener("click", e => {
+  const b = e.target.closest("button.act[data-rx]");
+  if (!b || b.disabled) return;
+  const turnOn = b.dataset.on === "1";
+  document.getElementById("q").textContent = `Switch ${turnOn ? "on" : "off"} resend: ${b.dataset.rx} ← ${b.dataset.src}?`;
+  document.getElementById("sub").textContent = turnOn
+    ? "The receiver asks this source again for every lost packet. Logged in Changes."
+    : "Lost packets from this source are no longer asked again. Logged in Changes.";
+  document.getElementById("yes").textContent = turnOn ? "Switch on" : "Switch off";
+  dlg.showModal();
+});
+document.getElementById("no").onclick = () => dlg.close();
+document.getElementById("yes").onclick = () => dlg.close();
+</script>
+</body>
+</html>

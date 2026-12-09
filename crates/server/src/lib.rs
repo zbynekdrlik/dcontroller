@@ -15,6 +15,7 @@ pub mod latency;
 pub mod mdns;
 pub mod meters;
 pub mod othernet;
+pub mod reroute;
 pub mod samename;
 pub mod scenes;
 pub mod services;
@@ -182,6 +183,8 @@ pub struct Shared {
     pub scenes: std::sync::Arc<scenes::Scenes>,
     /// Carried device renames, one at a time (#164).
     pub carry: std::sync::Arc<carry::Carry>,
+    /// Re-routes of a renamed device's receivers, one at a time (#217).
+    pub reroute: std::sync::Arc<reroute::Reroute>,
     /// Dante devices heard on the other networks (#188).
     pub elsewhere: othernet::Heard,
     /// The far senders' bridges (#190): their config, status files and
@@ -278,8 +281,8 @@ async fn far_action(
             .bridges
             .iter()
             .find(|b| b.sender == req.sender)
-            .map_or_else(|| req.sender.clone(), far::BridgeConfig::device);
-        if let Some(why) = far::refusal(&s.far.bridges, &req, &snap.devices, leg) {
+            .map_or_else(|| req.sender.clone(), |b| far::name_now(&s.far.dir, b));
+        if let Some(why) = far::refusal(&s.far.bridges, &s.far.dir, &req, &snap.devices, leg) {
             tracing::warn!(sender = %req.sender, action = %req.action, %why, "far bridge: refused");
             s.changes.log_made(&dcontroller_api::ChangeEntry {
                 at: u64::try_from(history::unix_now()).unwrap_or(0),
@@ -310,16 +313,20 @@ async fn far_action(
 
 async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices> {
     let mut d = dante::snapshot(&s.dante);
-    // What was listed before and is not now (#122): its box stays on the Map.
+    // What was listed before and is not now (#122): its box stays on the
+    // Map. And what was renamed outside dcontroller with receivers left on
+    // the old name (#217): shown with a confirmed re-route, never moved by
+    // itself. One read of the remembered devices for both.
     let listed = d.devices.clone();
     let store = std::sync::Arc::clone(&s.history);
-    d.absent =
-        tokio::task::spawn_blocking(move || known::absent(&store, &listed, history::unix_now()))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::error!(error = %e, "known devices: task failed");
-                Vec::new()
-            });
+    (d.absent, d.renamed) = tokio::task::spawn_blocking(move || {
+        known::absent_and_renamed(&store, &listed, history::unix_now())
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::error!(error = %e, "known devices: task failed");
+        (Vec::new(), Vec::new())
+    });
     // Heard on another network instead (#188).
     othernet::mark(
         &mut d.absent,
@@ -1111,6 +1118,9 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/rename", axum::routing::post(rename))
         .route("/api/rename/device/plan", post(carry::plan_route))
         .route("/api/rename/device", post(carry::run_route))
+        .route("/api/reroute", post(reroute::reroute_route))
+        .route("/api/far/plan", post(reroute::far_plan_route))
+        .route("/api/far/reroute", post(reroute::far_reroute_route))
         .route("/api/setting", axum::routing::post(setting))
         .route("/api/changes", get(changes))
         .route("/api/multicast", axum::routing::post(multicast))
