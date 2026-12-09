@@ -52,6 +52,15 @@ pub fn speed(mbit: u32) -> String {
     }
 }
 
+/// A link speed in full: "10 Gbit/s", "2.5 Gbit/s", "100 Mbit/s".
+pub fn speed_long(mbit: u32) -> String {
+    match mbit {
+        0 => "no link".to_owned(),
+        m if m >= 1000 => format!("{} Gbit/s", f64::from(m) / 1000.0),
+        m => format!("{m} Mbit/s"),
+    }
+}
+
 /// A rate as a share of a link, percent.
 pub fn share(bps: u64, mbit: u32) -> Option<f64> {
     (mbit > 0).then(|| bps as f64 / (f64::from(mbit) * 1e6) * 100.0)
@@ -331,7 +340,7 @@ pub fn chart_json(h: &PortHistory, height: u32) -> String {
         thresholds: speeds
             .iter()
             .map(|s| Line {
-                label: format!("link {}bit/s", speed(*s)),
+                label: format!("link {}", speed_long(*s)),
                 color: "#8b97ad",
                 value: f64::from(*s),
             })
@@ -382,6 +391,9 @@ mod tests {
         assert_eq!(speed(100), "100M");
         assert_eq!(speed(0), "–");
         assert_eq!(range_word(604_800), "7 d");
+        assert_eq!(speed_long(2500), "2.5 Gbit/s");
+        assert_eq!(speed_long(10_000), "10 Gbit/s");
+        assert_eq!(speed_long(100), "100 Mbit/s");
     }
 
     #[test]
@@ -527,7 +539,7 @@ mod tests {
         assert_eq!(v["sources"][0]["late"], serde_json::json!([1, 0, 3]));
         assert_eq!(v["sources"][0]["lateText"][2], "FCS 3 · drops 0");
         assert_eq!(v["sources"][1]["late"], serde_json::json!([0, 0, 0]));
-        assert_eq!(v["thresholds"][0]["label"], "link 1Gbit/s");
+        assert_eq!(v["thresholds"][0]["label"], "link 1 Gbit/s");
         assert_eq!(v["thresholds"][0]["value"], 1000.0);
         assert_eq!(v["lateName"], "FCS errors and drops");
     }

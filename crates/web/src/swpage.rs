@@ -445,7 +445,7 @@ fn PortDetail(switch: String, port: String) -> impl IntoView {
         let h = h.as_ref().and_then(|r| r.as_ref().ok());
         let speed = h
             .and_then(|h| h.speed_mbit.iter().rev().flatten().next().copied())
-            .map_or_else(|| "–".to_owned(), |s| format!("{}bit/s", sw::speed(s)));
+            .map_or_else(|| "–".to_owned(), sw::speed_long);
         let peak = |v: Option<u64>| v.map_or_else(|| "–".to_owned(), sw::rate);
         let fcs: u64 = h.map_or(0, |h| h.fcs.iter().sum());
         let drops: u64 = h.map_or(0, |h| h.drops.iter().sum());

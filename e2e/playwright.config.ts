@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 import { rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
-import { DSYNC, FAR, INTERCOM, SERVICE, VDISPLAY, VIDEO, root, routed, run } from "./env";
+import { DSYNC, FAR, INTERCOM, SERVICE, SWITCHES, VDISPLAY, VIDEO, root, routed, run } from "./env";
 
 // The suite sends real Dante and mDNS packets (a test device, fake dstack
 // peers, floods, 96 s browsers): only inside isolated.sh's network
@@ -30,7 +30,9 @@ writeFileSync(
   `bind = "127.0.0.1:${port}"\nweb_dir = "${resolve(root, "crates/web/dist")}"\ndante_interface = "${routed.iface}"\nchanges_log = "${changes}"\nhistory_db = "${history}"\ndsync_nodes = ["${DSYNC.up}", "${DSYNC.down}", "${DSYNC.old}", "${DSYNC.newer}"]\nvideo_nodes_url = "http://${VIDEO.list}/video-nodes.json"\nother_networks = ["e2e1"]\n` +
     `far_dir = "${resolve(run, "far")}"\nfar_control = ["${resolve(root, "e2e/far-ctl.sh")}", "{action}", "{sender}"]\n` +
     `[[far_bridges]]\nsender = "${FAR.sender}"\nsender_ip = "${FAR.senderIp}"\nstream = "${FAR.stream}"\nports = [4441, 8801, 4456]\nprocess_id = 1\nclock = "system"\n` +
-    `[[services]]\naddress = "${SERVICE.at}"\n[[services]]\naddress = "${INTERCOM.at}"\n[[services]]\naddress = "${VDISPLAY.at}"\n`,
+    `[[services]]\naddress = "${SERVICE.at}"\n[[services]]\naddress = "${INTERCOM.at}"\n[[services]]\naddress = "${VDISPLAY.at}"\n` +
+    // The switch ports (#215): the stand-in switches on e2e1.
+    `[switches]\ncommunity = "${SWITCHES.community}"\ninterface = "e2e1"\n`,
 );
 
 export default defineConfig({
