@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod chan;
+pub mod netcfg;
 mod rename;
 pub mod resend;
 pub use rename::*;
@@ -304,6 +305,15 @@ pub struct NetPort {
     pub netmask: String,
     pub gateway: String,
     pub dns: String,
+    /// It runs a fixed address, not DHCP (#224, dstack v0.6.276).
+    #[serde(default)]
+    pub static_ip: bool,
+    /// What its next reboot takes, when the device says (#224).
+    #[serde(default)]
+    pub configured: Option<netcfg::Addressing>,
+    /// The configuration differs from what runs: a reboot applies it.
+    #[serde(default)]
+    pub reboot_needed: bool,
 }
 
 /// A device's channels, read over ARC.

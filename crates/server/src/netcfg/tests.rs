@@ -1,0 +1,305 @@
+use super::*;
+use std::collections::VecDeque;
+
+const MAC: [u8; 6] = [0x00, 0x1d, 0xc1, 0x08, 0x02, 0x14];
+
+fn ip(s: &str) -> Ipv4Addr {
+    s.parse().unwrap()
+}
+
+/// An interface as a device's network info gives it: running DHCP or the
+/// static address (`flags` bit 1), with what is configured.
+fn port(
+    mac: [u8; 6],
+    at: &str,
+    mask: &str,
+    fixed: bool,
+    configured: Option<Addressing>,
+) -> NetInterface {
+    NetInterface {
+        link_mbit: 1000,
+        flags: if fixed { 3 } else { 1 },
+        mac,
+        ip: ip(at),
+        netmask: ip(mask),
+        gateway: ip("10.77.7.1"),
+        dns: ip("10.77.7.1"),
+        configured,
+    }
+}
+
+fn fixed(at: &str) -> Addressing {
+    Addressing::Static {
+        ip: ip(at),
+        netmask: ip("255.255.255.0"),
+        gateway: ip("10.77.7.1"),
+        dns: ip("10.77.7.1"),
+    }
+}
+
+/// A stand-in for the device: its reads in turn, what a set and a reboot
+/// answer, and what was asked.
+struct Stand {
+    reads: VecDeque<Result<Vec<NetInterface>, String>>,
+    set: Result<NetInterface, String>,
+    reboot: Result<(), String>,
+    sets: Vec<([u8; 6], NetPort, Addressing)>,
+    reboots: Vec<[u8; 6]>,
+}
+
+impl Stand {
+    fn new(reads: Vec<Result<Vec<NetInterface>, String>>) -> Stand {
+        Stand {
+            reads: reads.into(),
+            set: Err("no answer".into()),
+            reboot: Ok(()),
+            sets: Vec::new(),
+            reboots: Vec::new(),
+        }
+    }
+}
+
+impl NetDevice for Stand {
+    fn read(&mut self) -> Result<Vec<NetInterface>, String> {
+        self.reads.pop_front().unwrap_or(Err("no reply".into()))
+    }
+    fn set(&mut self, mac: [u8; 6], port: NetPort, a: Addressing) -> Result<NetInterface, String> {
+        self.sets.push((mac, port, a));
+        self.set.clone()
+    }
+    fn reboot(&mut self, mac: [u8; 6]) -> Result<(), String> {
+        self.reboots.push(mac);
+        self.reboot.clone()
+    }
+}
+
+#[test]
+fn an_interface_reads_as_its_mode_address_and_what_the_next_reboot_takes() {
+    let dhcp = port(MAC, "10.77.7.104", "255.255.255.0", false, None);
+    assert_eq!(port_words(0, &dhcp), "primary DHCP 10.77.7.104/24");
+    let pending = port(
+        MAC,
+        "10.77.7.104",
+        "255.255.255.0",
+        false,
+        Some(fixed("10.77.7.10")),
+    );
+    assert_eq!(
+        port_words(0, &pending),
+        "primary DHCP 10.77.7.104/24 (next reboot: static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1)"
+    );
+    let mut second = port(
+        [0, 0x1d, 0xc1, 8, 2, 0x15],
+        "10.77.9.230",
+        "255.255.254.0",
+        true,
+        None,
+    );
+    second.gateway = Ipv4Addr::UNSPECIFIED;
+    second.dns = Ipv4Addr::UNSPECIFIED;
+    assert_eq!(port_words(1, &second), "secondary static 10.77.9.230/23");
+    assert_eq!(
+        words(&[dhcp, second]),
+        "primary DHCP 10.77.7.104/24; secondary static 10.77.9.230/23"
+    );
+}
+
+#[test]
+fn an_addressing_from_the_page_is_parsed_for_dstack_and_a_bad_address_is_refused() {
+    assert_eq!(parse(&napi::Addressing::Dhcp), Ok(Addressing::Dhcp));
+    let page = |ip: &str, gw: &str| napi::Addressing::Static {
+        ip: ip.into(),
+        netmask: "255.255.255.0".into(),
+        gateway: gw.into(),
+        dns: String::new(),
+    };
+    assert_eq!(
+        parse(&page(" 10.77.7.10 ", "10.77.7.1")),
+        Ok(Addressing::Static {
+            ip: ip("10.77.7.10"),
+            netmask: ip("255.255.255.0"),
+            gateway: ip("10.77.7.1"),
+            dns: Ipv4Addr::UNSPECIFIED,
+        })
+    );
+    assert_eq!(
+        parse(&page("10.77.7.300", "")),
+        Err("the address is not an IPv4 address: \"10.77.7.300\"".into())
+    );
+    assert!(parse(&page("", "")).unwrap_err().contains("address"));
+    // dstack's view and back.
+    assert_eq!(parse(&view(fixed("10.77.7.10"))), Ok(fixed("10.77.7.10")));
+}
+
+#[test]
+fn a_set_reads_before_sends_with_the_primary_mac_and_reads_back() {
+    let now = vec![
+        port(MAC, "10.77.7.104", "255.255.255.0", false, None),
+        port(
+            [0, 0x1d, 0xc1, 8, 2, 0x15],
+            "10.77.9.230",
+            "255.255.254.0",
+            true,
+            None,
+        ),
+    ];
+    let mut after = now.clone();
+    after[0].configured = Some(fixed("10.77.7.10"));
+    let mut dev = Stand::new(vec![Ok(now.clone()), Ok(after.clone())]);
+    dev.set = Ok(after[0]);
+    let d = set_with(&mut dev, 0, fixed("10.77.7.10"));
+    assert_eq!(dev.sets, [(MAC, NetPort::Primary, fixed("10.77.7.10"))]);
+    assert!(d.ok);
+    assert_eq!(
+        d.message,
+        "set: primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1; it takes effect at the device's reboot"
+    );
+    assert_eq!(d.before.as_deref(), Some(words(&now).as_str()));
+    assert!(
+        d.after
+            .unwrap()
+            .contains("(next reboot: static 10.77.7.10/24")
+    );
+    // The secondary by its own index, with the primary's MAC.
+    let mut dev = Stand::new(vec![Ok(now.clone()), Ok(now.clone())]);
+    dev.set = Ok(now[1]);
+    let d = set_with(&mut dev, 1, Addressing::Dhcp);
+    assert_eq!(dev.sets[0].0, MAC);
+    assert_eq!(dev.sets[0].1, NetPort::Secondary);
+    assert_eq!(d.message, "set: secondary DHCP; the device runs it already");
+}
+
+#[test]
+fn a_set_dstack_refuses_or_the_device_does_not_show_is_said_and_a_silent_device_gets_none() {
+    let now = vec![port(MAC, "10.77.7.104", "255.255.255.0", false, None)];
+    let mut dev = Stand::new(vec![Ok(now.clone()), Ok(now.clone())]);
+    dev.set = Err(info_words(&InfoError::Invalid {
+        ask: info_client::Ask::Network,
+        why: "the asking PC is outside the new subnet: it would not reach the device after the reboot",
+    }));
+    let d = set_with(&mut dev, 0, fixed("10.55.0.10"));
+    assert!(!d.ok);
+    assert_eq!(
+        d.message,
+        "refused: the asking PC is outside the new subnet: it would not reach the device after the reboot: nothing sent"
+    );
+    assert_eq!(d.before, d.after);
+    let mut dev = Stand::new(vec![Ok(now.clone()), Ok(now.clone())]);
+    dev.set = Err(info_words(&InfoError::NotConfirmed {
+        ask: info_client::Ask::Network,
+    }));
+    let d = set_with(&mut dev, 0, fixed("10.77.7.10"));
+    assert!(!d.ok);
+    assert_eq!(
+        d.message,
+        "sent, but the device does not show it (not confirmed)"
+    );
+    // No network info: nothing is sent.
+    let mut dev = Stand::new(vec![Err("no reply".into())]);
+    let d = set_with(&mut dev, 0, Addressing::Dhcp);
+    assert!(dev.sets.is_empty());
+    assert!(!d.ok);
+    assert!(
+        d.message
+            .starts_with("refused: the device does not answer its network info")
+    );
+}
+
+#[test]
+fn a_reboot_is_sent_only_while_a_configuration_is_pending() {
+    let plain = vec![port(MAC, "10.77.7.104", "255.255.255.0", false, None)];
+    let mut dev = Stand::new(vec![Ok(plain)]);
+    let (d, todo) = reboot_with(&mut dev);
+    assert!(dev.reboots.is_empty());
+    assert!(!d.ok && todo.is_empty());
+    assert_eq!(
+        d.message,
+        "refused: nothing is configured for the next reboot: no reboot needed"
+    );
+    // Pending: sent with the primary MAC, what it applies said.
+    let pending = vec![port(
+        MAC,
+        "10.77.7.104",
+        "255.255.255.0",
+        false,
+        Some(fixed("10.77.7.10")),
+    )];
+    let mut dev = Stand::new(vec![Ok(pending.clone())]);
+    let (d, todo) = reboot_with(&mut dev);
+    assert_eq!(dev.reboots, [MAC]);
+    assert!(d.ok);
+    assert_eq!(todo, [(0, fixed("10.77.7.10"))]);
+    assert_eq!(
+        d.asked.as_deref(),
+        Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
+    );
+    // Its check refused by dstack: nothing to follow.
+    let mut dev = Stand::new(vec![Ok(pending)]);
+    dev.reboot = Err("refused: another device answers at the address: nothing sent".into());
+    let (d, todo) = reboot_with(&mut dev);
+    assert!(!d.ok && todo.is_empty());
+    let mut dev = Stand::new(vec![]);
+    assert!(!reboot_with(&mut dev).0.ok);
+}
+
+#[test]
+fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
+    let todo = [(0, fixed("10.77.7.10"))];
+    let old = vec![port(
+        MAC,
+        "10.77.7.104",
+        "255.255.255.0",
+        false,
+        Some(fixed("10.77.7.10")),
+    )];
+    let new = vec![port(
+        MAC,
+        "10.77.7.10",
+        "255.255.255.0",
+        true,
+        Some(fixed("10.77.7.10")),
+    )];
+    let other = vec![port(
+        [2, 0, 0, 0, 0, 1],
+        "10.77.7.10",
+        "255.255.255.0",
+        true,
+        None,
+    )];
+    assert!(is_back(&new, MAC, &todo));
+    assert!(!is_back(&old, MAC, &todo), "not rebooted yet");
+    assert!(
+        !is_back(&other, MAC, &todo),
+        "another device at the address"
+    );
+    // Down for a while (no answer), still the old state once, then back.
+    let mut dev = Stand::new(vec![
+        Ok(old.clone()),
+        Err("no reply".into()),
+        Err("no reply".into()),
+        Ok(new.clone()),
+    ]);
+    let mut pauses = 0;
+    let d = back_with(&mut dev, MAC, &todo, 10, || pauses += 1);
+    assert!(d.ok);
+    assert_eq!(pauses, 3);
+    assert_eq!(
+        d.after.as_deref(),
+        Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
+    );
+    // Never back as configured: said with what it runs.
+    let mut dev = Stand::new(vec![Ok(old.clone()), Ok(old.clone())]);
+    let d = back_with(&mut dev, MAC, &todo, 2, || {});
+    assert!(!d.ok);
+    assert_eq!(
+        d.message,
+        "back after the reboot, but not running what was configured"
+    );
+    assert!(d.after.is_some());
+    let mut dev = Stand::new(vec![]);
+    let d = back_with(&mut dev, MAC, &todo, 3, || {});
+    assert_eq!(
+        d.message,
+        "not back after the reboot: the device does not answer"
+    );
+}

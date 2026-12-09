@@ -26,6 +26,7 @@ mod tests {
         ("menu.rs", include_str!("menu.rs")),
         ("mtr.rs", include_str!("mtr.rs")),
         ("net.rs", include_str!("net.rs")),
+        ("netcfg.rs", include_str!("netcfg.rs")),
         ("pages.rs", include_str!("pages.rs")),
         ("panelmeters.rs", include_str!("panelmeters.rs")),
         ("parts.rs", include_str!("parts.rs")),

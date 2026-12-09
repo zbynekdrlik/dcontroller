@@ -190,6 +190,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     let shared = dcontroller::Shared {
         resend,
         resend_switch: Arc::default(),
+        netcfg: Arc::default(),
         switches,
         services,
         far,

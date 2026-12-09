@@ -875,6 +875,9 @@ pub fn network_view(ports: &[NetInterface]) -> Vec<api::NetPort> {
             netmask: p.netmask.to_string(),
             gateway: p.gateway.to_string(),
             dns: p.dns.to_string(),
+            static_ip: p.is_static(),
+            configured: p.configured.map(crate::netcfg::view),
+            reboot_needed: p.reboot_needed(),
         })
         .collect()
 }

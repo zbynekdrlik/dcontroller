@@ -29,6 +29,7 @@ fn off() -> dcontroller::Shared {
         switches: std::sync::Arc::default(),
         resend: std::sync::Arc::default(),
         resend_switch: std::sync::Arc::default(),
+        netcfg: std::sync::Arc::default(),
     }
 }
 
@@ -667,4 +668,56 @@ async fn an_automated_browsers_uses_are_not_recorded() {
     assert_eq!(u.per_control.len(), 1);
     assert_eq!(u.per_control[0].control, "map-range");
     assert_eq!(u.rows.len(), 1);
+}
+
+#[tokio::test]
+async fn an_addressing_set_or_a_reboot_of_a_device_not_listed_is_refused_in_words_and_logged() {
+    // #224: a 200 with ok false (the browser logs nothing), nothing sent.
+    let shared = off();
+    let set = post_local(
+        shared.clone(),
+        "/api/addressing",
+        r#"{"device":"amp","port":0,"addressing":{"mode":"static","ip":"10.77.7.10","netmask":"255.255.255.0","gateway":"10.77.7.1","dns":"10.77.7.1"}}"#,
+    )
+    .await;
+    let set: dcontroller_api::netcfg::NetReply = serde_json::from_str(&set).unwrap();
+    assert!(!set.ok);
+    assert!(
+        set.message
+            .starts_with("refused: the device does not answer its network info"),
+        "{}",
+        set.message
+    );
+    assert!(set.message.ends_with("nothing sent"), "{}", set.message);
+    let bad = post_local(
+        shared.clone(),
+        "/api/addressing",
+        r#"{"device":"amp","port":0,"addressing":{"mode":"static","ip":"10.77.7","netmask":"255.255.255.0"}}"#,
+    )
+    .await;
+    assert!(bad.contains("the address is not an IPv4 address"), "{bad}");
+    let reboot = post_local(shared.clone(), "/api/reboot", r#"{"device":"amp"}"#).await;
+    let reboot: dcontroller_api::netcfg::NetReply = serde_json::from_str(&reboot).unwrap();
+    assert!(!reboot.ok);
+    assert!(
+        reboot.message.ends_with("no reboot sent"),
+        "{}",
+        reboot.message
+    );
+    // Each is in Changes, as asked.
+    let log = shared.changes.list().unwrap();
+    let kinds: Vec<(&str, &str, bool)> = log
+        .iter()
+        .map(|e| (e.kind.as_str(), e.what.as_str(), e.ok))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("addressing", "reboot", false),
+            ("addressing", "set", false),
+            ("addressing", "set", false)
+        ]
+    );
+    assert_eq!(log[2].rx_label, "primary");
+    assert_eq!(log[2].name_asked, None);
 }
