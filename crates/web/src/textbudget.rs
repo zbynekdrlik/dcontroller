@@ -5,7 +5,7 @@
 //! code can put on screen (outside a `title`, a comment or a test) and
 //! fails when there are more than the confirm dialogs and warnings that
 //! need them. A hover passed on to a `title` elsewhere (a tile's, a
-//! label's) is a `const …_HOVER: &str`: its text is skipped (on its line,
+//! label's) is a `const` (or `static`) `…_HOVER: &str`: its text is skipped (on its line,
 //! or on the next when it stands there), and a second test fails when such
 //! a const is shown as standing text (`{…_HOVER}` in a view).
 
@@ -103,32 +103,75 @@ mod tests {
             .collect()
     }
 
-    /// The hover consts (`…_HOVER: &str`, the lines `standing_in` skips)
-    /// that `text` shows as standing text in a view: `{X_HOVER}`, `{
-    /// X_HOVER.to_owned() }`, `{move || X_HOVER}`.
-    fn hover_shown(text: &str) -> Vec<String> {
-        let code = text.split("#[cfg(test)]").next().unwrap_or("");
-        let names: Vec<&str> = code
-            .lines()
-            .filter(|l| l.contains("_HOVER: &str"))
-            .filter_map(|l| l.split("const ").nth(1))
-            .filter_map(|l| l.split(':').next())
-            .map(str::trim)
-            .collect();
+    /// The names of the hover consts and statics of `code`: the
+    /// identifier ending in `_HOVER` before `: &str` (the lines
+    /// `standing_in` skips).
+    fn hover_names(code: &str) -> Vec<&str> {
+        code.lines()
+            .filter(|l| l.contains(": &str"))
+            .filter_map(|l| l.split(": &str").next())
+            .filter_map(|head| head.split_whitespace().last())
+            .filter(|n| n.ends_with("_HOVER"))
+            .collect()
+    }
+
+    /// The bodies of `code`'s `view! { … }` calls (braces balanced, string
+    /// literals skipped).
+    fn views(code: &str) -> Vec<&str> {
+        let b = code.as_bytes();
         let mut out = Vec::new();
-        for n in names {
-            let shown = code.match_indices('{').any(|(i, _)| {
-                let rest = code[i + 1..].trim_start();
-                let rest = rest.strip_prefix("move ||").map_or(rest, str::trim_start);
-                rest.strip_prefix(n).is_some_and(|r| {
-                    !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                })
-            });
-            if shown {
-                out.push(n.to_owned());
+        let mut from = 0;
+        while let Some(at) = code[from..].find("view! {") {
+            let start = from + at + "view! {".len();
+            let (mut depth, mut quoted, mut end) = (1usize, false, b.len());
+            let mut k = start;
+            while k < b.len() {
+                match b[k] {
+                    b'\\' if quoted => k += 1,
+                    b'"' => quoted = !quoted,
+                    b'{' if !quoted => depth += 1,
+                    b'}' if !quoted => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = k;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
             }
+            out.push(&code[start..end]);
+            from = end;
         }
         out
+    }
+
+    /// The hover consts that `text` shows as standing text: a `{…}` child
+    /// of a `view!` holding the name (`{X_HOVER}`, `{ X_HOVER.to_owned() }`,
+    /// `{move || X_HOVER}`); never `title={X_HOVER}`, nor a Rust block
+    /// outside a view.
+    fn hover_shown(text: &str) -> Vec<String> {
+        let code = text.split("#[cfg(test)]").next().unwrap_or("");
+        let bodies = views(code);
+        hover_names(code)
+            .into_iter()
+            .filter(|n| {
+                bodies.iter().any(|v| {
+                    v.match_indices('{').any(|(i, _)| {
+                        if v[..i].trim_end().ends_with('=') {
+                            return false;
+                        }
+                        let rest = v[i + 1..].trim_start();
+                        let rest = rest.strip_prefix("move ||").map_or(rest, str::trim_start);
+                        rest.strip_prefix(n).is_some_and(|r| {
+                            !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                        })
+                    })
+                })
+            })
+            .map(str::to_owned)
+            .collect()
     }
 
     #[test]
@@ -150,31 +193,54 @@ mod tests {
         assert_eq!(standing_in("f", one).len(), 1);
         let two = "pub(crate) const B_HOVER: &str =\n    \"Lost on the wire at first, then the late original came in time and was played.\";";
         assert!(standing_in("f", two).is_empty());
-        // Shown as text in any of its shapes, never where it is a title.
+        // Shown as text in a view in any of its shapes.
         for shape in [
             "<p>{A_HOVER}</p>",
             "<p>{ A_HOVER.to_owned() }</p>",
             "<p>{move || A_HOVER}</p>",
         ] {
-            assert_eq!(
-                hover_shown(&format!("{one}\n{shape}")),
-                ["A_HOVER"],
-                "{shape}"
-            );
+            let code = format!("{one}\nview! {{ {shape} }}");
+            assert_eq!(hover_shown(&code), ["A_HOVER"], "{shape}");
         }
-        assert!(hover_shown(&format!("{one}\n<b title=A_HOVER>{{A_HOVERS}}</b>")).is_empty());
-        assert_eq!(hover_shown(&format!("{two}\n{{B_HOVER}}")), ["B_HOVER"]);
+        assert_eq!(
+            hover_shown(&format!("{two}\nview! {{ <p>{{B_HOVER}}</p> }}")),
+            ["B_HOVER"]
+        );
+        // A title, another name and a Rust block outside a view are no text.
+        let quiet = format!(
+            "{one}\nfn f(c: bool) -> &'static str {{ if c {{ A_HOVER }} else {{ A_HOVER }} }}\n\
+             view! {{ <b title={{A_HOVER}}>{{A_HOVERS}}</b> <i title=A_HOVER>\"x\"</i> }}"
+        );
+        assert!(hover_shown(&quiet).is_empty(), "{quiet}");
+        // A static hover is skipped and checked as a const is.
+        let st = "static C_HOVER: &str = \"Lost on the wire, asked again from its source and played in time.\";";
+        assert!(standing_in("f", st).is_empty());
+        assert_eq!(
+            hover_shown(&format!("{st}\nview! {{ <p>{{C_HOVER}}</p> }}")),
+            ["C_HOVER"]
+        );
     }
 
     #[test]
     fn every_page_module_is_read() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-        for e in std::fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_none_or(|x| x != "rs") {
-                continue;
+        let src = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let (mut dirs, mut files) = (vec![src.clone()], Vec::new());
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    files.push(p);
+                }
             }
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        }
+        for p in files {
+            let name = p
+                .strip_prefix(&src)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             let code = std::fs::read_to_string(&p).unwrap();
             let page = code
                 .split("#[cfg(test)]")

@@ -272,6 +272,16 @@ fn a_reboot_is_sent_only_while_a_configuration_is_pending() {
     assert!(!reboot_with(&mut dev).0.ok);
 }
 
+/// `again` for `back_with`: `n` more reads after the first.
+fn reads(n: usize) -> impl FnMut() -> bool {
+    let mut left = n;
+    move || {
+        let more = left > 0;
+        left = left.saturating_sub(1);
+        more
+    }
+}
+
 #[test]
 fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
     let todo = [(0, fixed("10.77.7.10"))];
@@ -296,107 +306,68 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
         true,
         None,
     )];
+    let elsewhere = vec![port(MAC, "10.77.7.150", "255.255.255.0", false, None)];
     assert!(is_back(&new, MAC, &todo));
     assert!(!is_back(&old, MAC, &todo), "not rebooted yet");
     assert!(
         !is_back(&other, MAC, &todo),
         "another device at the address"
     );
-    // Down for a while (no answer), still the old state once, then back.
-    let mut dev = Stand::new(vec![
-        Ok(old.clone()),
-        Err("no reply".into()),
-        Err("no reply".into()),
-        Ok(new.clone()),
-    ]);
-    let mut pauses = 0;
-    let d = back_with(&mut dev, MAC, &todo, || {
-        pauses += 1;
-        pauses < 10
-    });
-    assert!(d.ok);
-    assert_eq!(pauses, 3);
-    assert_eq!(
-        d.after.as_deref(),
-        Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
-    );
-    // Never back as configured: said with what it runs.
-    // Its time up (the second read is the last) and never seen gone: no
-    // reboot seen, and what it ran before is no "after".
-    let mut dev = Stand::new(vec![Ok(old.clone()), Ok(old.clone()), Ok(new.clone())]);
-    let mut more = 1;
-    let d = back_with(&mut dev, MAC, &todo, || {
-        more -= 1;
-        more >= 0
-    });
-    assert!(!d.ok);
-    assert_eq!(
-        d.message,
-        "not back after the reboot: it still runs what it ran before, the configuration still waits (no reboot seen)"
-    );
-    assert_eq!(d.after, None);
-    // One reply lost on the way (no reboot), then the old state again: the
-    // same words, never "after the reboot".
-    let mut dev = Stand::new(vec![
-        Ok(old.clone()),
-        Err("no reply".into()),
-        Ok(old.clone()),
-    ]);
-    let mut more = 2;
-    let d = back_with(&mut dev, MAC, &todo, || {
-        more -= 1;
-        more >= 0
-    });
-    assert!(d.message.ends_with("(no reboot seen)"), "{}", d.message);
-    assert_eq!(d.after, None);
-    // A reboot so fast no read failed, back as configured: back.
-    let mut dev = Stand::new(vec![Ok(old.clone()), Ok(new.clone())]);
-    let d = back_with(&mut dev, MAC, &todo, || true);
+    let no = || Err::<Vec<NetInterface>, String>("no reply".into());
+    let run = |seen: Vec<Result<Vec<NetInterface>, String>>, more: usize| {
+        let mut dev = Stand::new(seen);
+        back_with(&mut dev, MAC, &old, &todo, reads(more))
+    };
+    // Still up, down for a while, then back as configured.
+    let d = run(vec![Ok(old.clone()), no(), no(), Ok(new.clone())], 10);
     assert!(d.ok);
     assert_eq!(
         d.after.as_deref(),
         Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
     );
-    // Gone, then back running something else than configured (DHCP gave it
-    // another address, nothing waits): said with what it runs.
-    let elsewhere = vec![port(MAC, "10.77.7.150", "255.255.255.0", false, None)];
-    let mut dev = Stand::new(vec![Ok(old.clone()), Err("no reply".into()), Ok(elsewhere)]);
-    let mut more = 2;
-    let d = back_with(&mut dev, MAC, &todo, || {
-        more -= 1;
-        more >= 0
-    });
-    assert_eq!(
-        d.message,
-        "back after the reboot, but not running what was configured"
-    );
-    assert!(d.after.is_some());
-    // Gone and not answering again.
-    let mut dev = Stand::new(vec![
-        Ok(old.clone()),
-        Err("no reply".into()),
-        Err("no reply".into()),
-    ]);
-    let mut more = 2;
-    let d = back_with(&mut dev, MAC, &todo, || {
-        more -= 1;
-        more >= 0
-    });
+    // A reboot so fast no read failed: back all the same.
+    assert!(run(vec![Ok(old.clone()), Ok(new.clone())], 1).ok);
+    // Its time up: said by what the last read showed, never guessing
+    // whether it rebooted. The same as before it (a reply lost on the way,
+    // the first one lost, or a reboot that did not apply it):
+    let same = "not back as configured: it runs what it ran before the reboot, the configuration still waits";
+    for seen in [
+        vec![Ok(old.clone()), Ok(old.clone())],
+        vec![Ok(old.clone()), no(), Ok(old.clone())],
+        vec![no(), Ok(old.clone())],
+        vec![Ok(old.clone()), no(), no(), Ok(old.clone())],
+    ] {
+        let n = seen.len() - 1;
+        let d = run(seen, n);
+        assert!(!d.ok);
+        assert_eq!(d.message, same);
+        assert!(
+            d.after
+                .unwrap()
+                .contains("(next reboot: static 10.77.7.10/24")
+        );
+    }
+    // Something else than configured (DHCP gave it another address),
+    // with or without a read that failed: said with what it runs.
+    for seen in [
+        vec![Ok(old.clone()), no(), Ok(elsewhere.clone())],
+        vec![Ok(old.clone()), Ok(elsewhere.clone())],
+    ] {
+        let n = seen.len() - 1;
+        let d = run(seen, n);
+        assert_eq!(
+            d.message,
+            "back after the reboot, but not running what was configured"
+        );
+        assert_eq!(d.after.as_deref(), Some("primary DHCP 10.77.7.150/24"));
+    }
+    // No answer at its last read.
+    let d = run(vec![Ok(old.clone()), no(), no()], 2);
     assert_eq!(
         d.message,
         "not back after the reboot: the device does not answer"
     );
     assert_eq!(d.after, None);
-    let mut dev = Stand::new(vec![]);
-    let mut more = 2;
-    let d = back_with(&mut dev, MAC, &todo, || {
-        more -= 1;
-        more >= 0
-    });
-    assert_eq!(
-        d.message,
-        "not back after the reboot: the device does not answer"
-    );
 }
 
 #[test]
