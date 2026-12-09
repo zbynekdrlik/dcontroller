@@ -5,7 +5,9 @@
 //! code can put on screen (outside a `title`, a comment or a test) and
 //! fails when there are more than the confirm dialogs and warnings that
 //! need them. A hover passed on to a `title` elsewhere (a tile's, a
-//! label's) is a `const …_HOVER: &str`: its line and the next are skipped.
+//! label's) is a `const …_HOVER: &str`: its text is skipped (on its line,
+//! or on the next when it stands there), and a second test fails when such
+//! a const is shown as standing text (`{…_HOVER}` in a view).
 
 #[cfg(test)]
 mod tests {
@@ -78,11 +80,13 @@ mod tests {
         let mut out = Vec::new();
         for (file, text) in SOURCES {
             let code = text.split("#[cfg(test)]").next().unwrap_or("");
-            let mut hover = false;
+            let mut next = false;
             for line in code.lines() {
                 let t = line.trim_start();
-                // A hover's const: its text may stand on the next line.
-                let was = std::mem::replace(&mut hover, t.contains("_HOVER: &str"));
+                // A hover's const; its text on the next line when this one
+                // does not hold it.
+                let hover = t.contains("_HOVER: &str");
+                let was = std::mem::replace(&mut next, hover && !t.contains("\";"));
                 if t.starts_with("//") || t.contains("title=") || hover || was {
                     continue;
                 }
@@ -90,6 +94,25 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_hover_const_is_never_shown_as_standing_text() {
+        for (file, text) in SOURCES {
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            let names: Vec<&str> = code
+                .lines()
+                .filter_map(|l| l.trim_start().strip_prefix("const "))
+                .filter_map(|l| l.split(':').next())
+                .filter(|n| n.ends_with("_HOVER"))
+                .collect();
+            for n in names {
+                assert!(
+                    !code.contains(&format!("{{{n}}}")),
+                    "{file}: {n} is a hover, shown as text"
+                );
+            }
+        }
     }
 
     #[test]

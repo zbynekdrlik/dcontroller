@@ -321,7 +321,8 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
         Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
     );
     // Never back as configured: said with what it runs.
-    // Its time up (the second read is the last).
+    // Its time up (the second read is the last) and never seen gone: no
+    // reboot seen, and what it ran before is no "after".
     let mut dev = Stand::new(vec![Ok(old.clone()), Ok(old.clone()), Ok(new.clone())]);
     let mut more = 1;
     let d = back_with(&mut dev, MAC, &todo, || {
@@ -331,9 +332,42 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
     assert!(!d.ok);
     assert_eq!(
         d.message,
+        "not back after the reboot: it answered only as before it, no reboot seen"
+    );
+    assert_eq!(d.after, None);
+    // Gone, then back but not running the configuration: said with what it
+    // runs.
+    let mut dev = Stand::new(vec![
+        Ok(old.clone()),
+        Err("no reply".into()),
+        Ok(old.clone()),
+    ]);
+    let mut more = 2;
+    let d = back_with(&mut dev, MAC, &todo, || {
+        more -= 1;
+        more >= 0
+    });
+    assert_eq!(
+        d.message,
         "back after the reboot, but not running what was configured"
     );
     assert!(d.after.is_some());
+    // Gone and not answering again.
+    let mut dev = Stand::new(vec![
+        Ok(old.clone()),
+        Err("no reply".into()),
+        Err("no reply".into()),
+    ]);
+    let mut more = 2;
+    let d = back_with(&mut dev, MAC, &todo, || {
+        more -= 1;
+        more >= 0
+    });
+    assert_eq!(
+        d.message,
+        "not back after the reboot: the device does not answer"
+    );
+    assert_eq!(d.after, None);
     let mut dev = Stand::new(vec![]);
     let mut more = 2;
     let d = back_with(&mut dev, MAC, &todo, || {
@@ -359,4 +393,48 @@ fn a_write_a_dstack_device_did_not_show_says_its_address_is_its_pcs() {
     assert_eq!(dstack_note(refused.clone(), true, false), refused);
     let set = "set: primary DHCP; the device runs it already".to_owned();
     assert_eq!(dstack_note(set.clone(), true, true), set);
+}
+
+#[test]
+fn a_device_whose_return_is_followed_takes_no_set_and_no_reboot_until_it_is_done() {
+    let cfg = std::sync::Arc::new(NetCfg::default());
+    let dante: dante::Shared =
+        std::sync::Arc::new(std::sync::RwLock::new(dante::State::off(None, None)));
+    let log = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let changes = Changes::new(log.to_path_buf());
+    let req = napi::SetAddressing {
+        device: "amp".into(),
+        port: 0,
+        addressing: napi::Addressing::Dhcp,
+    };
+    let held = Following::new(cfg.clone(), "AMP");
+    let r = cfg.set(&dante, &changes, "u", &req);
+    assert!(!r.ok);
+    assert_eq!(
+        r.message,
+        "refused: amp is rebooting (its return is followed): nothing sent"
+    );
+    assert_eq!(
+        cfg.reboot_refusal("amp").as_deref(),
+        Some("refused: amp is rebooting (its return is followed): no reboot sent")
+    );
+    // The follower gone (ended, panicked or never started): both are
+    // asked of the device again (here: not listed, so it does not answer).
+    drop(held);
+    assert_eq!(cfg.reboot_refusal("amp"), None);
+    let r = cfg.set(&dante, &changes, "u", &req);
+    assert!(
+        r.message
+            .starts_with("refused: the device does not answer its network info"),
+        "{}",
+        r.message
+    );
+    // Each is in Changes with what was asked.
+    let logged = changes.list().unwrap();
+    assert_eq!(logged.len(), 2);
+    assert!(
+        logged
+            .iter()
+            .all(|e| e.name_asked.as_deref() == Some("primary DHCP"))
+    );
 }

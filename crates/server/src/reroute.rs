@@ -459,16 +459,14 @@ pub async fn far_reroute_route(
         );
         // The receivers' resend links follow (#217), after the answer: the
         // bridge waits only for the re-route.
-        if let Some(moved) = links::due(&r) {
-            let (s, moved) = (s.clone(), moved.to_vec());
-            let (old, new) = (ask.old.trim().to_owned(), ask.new.trim().to_owned());
-            let spawned = std::thread::Builder::new()
-                .name("reroute-links".into())
-                .spawn(move || links::after(&s, &user, &old, &new, &moved));
-            if let Err(e) = spawned {
-                warn!(sender = %req.sender, error = %e, "reroute: the resend links cannot be moved");
-            }
-        }
+        let (s2, old, new) = (
+            s.clone(),
+            ask.old.trim().to_owned(),
+            ask.new.trim().to_owned(),
+        );
+        links::spawn_if_due(&r, move |moved| {
+            links::after(&s2, &user, &old, &new, &moved);
+        });
         far_reply(&ask.old, &ask.new, r)
     })
     .await

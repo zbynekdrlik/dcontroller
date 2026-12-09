@@ -41,6 +41,28 @@ pub fn due(r: &Result<super::Outcome, String>) -> Option<&[String]> {
         .filter(|m| !m.is_empty())
 }
 
+/// Runs `work` with the receiving devices a run's outcome asks to move
+/// ([`due`]) on a thread of its own (a far bridge's re-route answers its
+/// sender first); whether it started.
+pub fn spawn_if_due(
+    r: &Result<super::Outcome, String>,
+    work: impl FnOnce(Vec<String>) + Send + 'static,
+) -> bool {
+    let Some(moved) = due(r).map(<[String]>::to_vec) else {
+        return false;
+    };
+    match std::thread::Builder::new()
+        .name("reroute-links".into())
+        .spawn(move || work(moved))
+    {
+        Ok(_) => true,
+        Err(e) => {
+            warn!(error = %e, "reroute: the resend links cannot be moved");
+            false
+        }
+    }
+}
+
 /// The receiving devices among `moved` (those the run re-routed a channel
 /// of) whose read in `reads` has the link from `old` on, as `moved` names
 /// them.
@@ -188,20 +210,21 @@ mod tests {
     use dstack::info::resend_links::{Outcome, Switched};
 
     /// A stand-in for the receiving devices on the network: each one's
-    /// links on (by source name) and whether it has room for another. A
-    /// switch goes through the real read → switch → read flow
-    /// (`resend::switch_with`, its words `resend::outcome`) over the
-    /// device's state; every switch asked is kept.
+    /// links on (by source name; at most 8, as dstack keeps them) and the
+    /// devices that cannot save a change. A switch goes through the real
+    /// read → switch → read flow (`resend::switch_with`, its words
+    /// `resend::outcome`) over the device's state; every switch asked is
+    /// kept.
     #[derive(Default)]
     struct Rig {
         links: std::collections::HashMap<String, Vec<String>>,
-        full: Vec<String>,
+        unsaved: Vec<String>,
         asked: Vec<(String, String, bool, String)>,
     }
 
     struct Rx<'a> {
         links: &'a mut Vec<String>,
-        full: bool,
+        unsaved: bool,
         source: String,
     }
 
@@ -214,7 +237,9 @@ mod tests {
         fn switch(&mut self, on: bool) -> Result<Switched, String> {
             let has = self.links.contains(&self.source);
             let outcome = match (on, has) {
-                (true, false) if self.full => Outcome::TooMany,
+                // dstack checks the room before it saves.
+                (false, true) if self.unsaved => Outcome::NotSaved,
+                (true, false) if self.links.len() >= 8 => Outcome::TooMany,
                 (true, false) => {
                     self.links.push(self.source.clone());
                     Outcome::Done
@@ -247,10 +272,10 @@ mod tests {
         ) -> (bool, String) {
             self.asked
                 .push((receiver.into(), source.into(), on, because.into()));
-            let full = self.full.iter().any(|f| f == receiver);
+            let unsaved = self.unsaved.iter().any(|f| f == receiver);
             let mut rx = Rx {
                 links: self.links.entry(receiver.to_owned()).or_default(),
-                full,
+                unsaved,
                 source: source.to_ascii_lowercase(),
             };
             let done = switch_with(&mut rx, source, on);
@@ -267,15 +292,36 @@ mod tests {
         assert_eq!(due(&ran), Some(&["obs".to_owned()][..]));
         assert_eq!(due(&Ok(super::super::Outcome::default())), None);
         assert_eq!(due(&Err("the receivers changed".into())), None);
+        // The far bridge's path: the move on a thread of its own, only then.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let send =
+            |tx: std::sync::mpsc::Sender<Vec<String>>| move |m: Vec<String>| tx.send(m).unwrap();
+        assert!(spawn_if_due(&ran, send(tx.clone())));
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            ["obs"]
+        );
+        assert!(!spawn_if_due(&Err("refused".into()), send(tx.clone())));
+        assert!(!spawn_if_due(
+            &Ok(super::super::Outcome::default()),
+            send(tx)
+        ));
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err()
+        );
     }
 
     #[test]
     fn each_link_is_switched_off_for_the_old_name_then_on_for_the_new_one_and_said() {
         let mut rig = Rig::default();
         rig.links.insert("obs".into(), vec!["nb-bridge".into()]);
-        rig.links
-            .insert("mics".into(), vec!["nb-bridge".into(), "a".into()]);
-        rig.full.push("mics".into());
+        // mics holds 8 links, the old name's among them, and cannot save a
+        // change: its off is refused, so the new name finds no room.
+        let mut eight: Vec<String> = (1..8).map(|k| format!("s{k}")).collect();
+        eight.push("nb-bridge".into());
+        rig.links.insert("mics".into(), eight.clone());
+        rig.unsaved.push("mics".into());
         let moves = move_with(
             &mut rig,
             &["obs".into(), "mics".into()],
@@ -297,10 +343,16 @@ mod tests {
         assert_eq!(moves[0].off, (true, "switched off".to_owned()));
         assert_eq!(moves[0].on, (true, "switched on".to_owned()));
         assert_eq!(rig.links["obs"], ["nb-studio"]);
-        // mics has no room for the new one: its old link went, the new one
-        // was refused, said with the device's words.
+        // mics: its off refused (nothing saved), its on finds 8 links on;
+        // both said with the device's words, its links as they were.
+        assert!(!moves[1].off.0);
+        assert!(
+            moves[1].off.1.starts_with("refused: not_saved"),
+            "{}",
+            moves[1].off.1
+        );
         assert!(!moves[1].on.0);
-        assert_eq!(rig.links["mics"], ["a"]);
+        assert_eq!(rig.links["mics"], eight);
         assert_eq!(
             summary(&moves, "nb-studio").as_deref(),
             Some(

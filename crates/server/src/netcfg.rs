@@ -24,7 +24,7 @@
 
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
@@ -325,39 +325,49 @@ pub fn is_back(list: &[NetInterface], mac: [u8; 6], todo: &[(usize, Addressing)]
 
 /// Reads the device behind `dev` until it is back with `todo` applied
 /// ([`is_back`]); `again` waits before each next read and says whether
-/// there is time for one (the follower's deadline).
+/// there is time for one (the follower's deadline). Not back in time, it
+/// says what it saw: gone and not answering again, back but not running
+/// the configuration, or never gone (it answered only as before).
 pub fn back_with(
     dev: &mut impl NetDevice,
     mac: [u8; 6],
     todo: &[(usize, Addressing)],
     mut again: impl FnMut() -> bool,
 ) -> Done {
+    // The last read since the device was seen gone (a read that failed).
     let mut last: Option<Vec<NetInterface>> = None;
-    let mut first = true;
+    let (mut gone, mut first) = (false, true);
     loop {
         if !first && !again() {
             break;
         }
         first = false;
-        if let Ok(list) = dev.read() {
-            let back = is_back(&list, mac, todo);
+        let Ok(list) = dev.read() else {
+            gone = true;
+            continue;
+        };
+        let back = is_back(&list, mac, todo);
+        if gone || back {
             last = Some(list);
-            if back {
-                let after = last.as_deref().map(words);
-                return Done {
-                    ok: true,
-                    message: "back after the reboot, running what was configured".to_owned(),
-                    before: None,
-                    asked: None,
-                    after,
-                    read: last,
-                };
-            }
+        }
+        if back {
+            let after = last.as_deref().map(words);
+            return Done {
+                ok: true,
+                message: "back after the reboot, running what was configured".to_owned(),
+                before: None,
+                asked: None,
+                after,
+                read: last,
+            };
         }
     }
-    let message = match &last {
-        None => "not back after the reboot: the device does not answer".to_owned(),
-        Some(_) => "back after the reboot, but not running what was configured".to_owned(),
+    let message = match (gone, &last) {
+        (false, _) => {
+            "not back after the reboot: it answered only as before it, no reboot seen".to_owned()
+        }
+        (true, None) => "not back after the reboot: the device does not answer".to_owned(),
+        (true, Some(_)) => "back after the reboot, but not running what was configured".to_owned(),
     };
     Done {
         ok: false,
@@ -418,6 +428,35 @@ pub struct NetCfg {
     following: Mutex<HashSet<String>>,
 }
 
+/// A device's return being followed: in [`NetCfg`]'s set while this
+/// lives, out of it when it goes (the follower ends, panics, or never
+/// started).
+pub struct Following {
+    cfg: Arc<NetCfg>,
+    key: String,
+}
+
+impl Following {
+    pub fn new(cfg: Arc<NetCfg>, device: &str) -> Following {
+        let key = device.to_ascii_lowercase();
+        cfg.following
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone());
+        Following { cfg, key }
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.cfg
+            .following
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
 /// The device as discovery names it, or `name`.
 fn listed_name(dante: &dante::Shared, name: &str) -> String {
     dante::State::target(&dante.read().unwrap_or_else(|e| e.into_inner()), name)
@@ -463,6 +502,14 @@ impl NetCfg {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&device.to_ascii_lowercase())
+    }
+
+    /// Why `device` takes no reboot now: its last one's return is still
+    /// followed.
+    pub fn reboot_refusal(&self, device: &str) -> Option<String> {
+        self.rebooting(device).then(|| {
+            format!("refused: {device} is rebooting (its return is followed): no reboot sent")
+        })
     }
 
     /// One confirmed set by `user`, logged; the device is read again soon
@@ -517,9 +564,7 @@ impl NetCfg {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let device = listed_name(&s.dante, req.device.trim());
         info!(%user, %device, "addressing: reboot asked");
-        let (done, todo) = if self.rebooting(&device) {
-            let why =
-                format!("refused: {device} is rebooting (its return is followed): no reboot sent");
+        let (done, todo) = if let Some(why) = self.reboot_refusal(&device) {
             (Done::refused(why, None), Vec::new())
         } else {
             reboot_with(&mut Live {
@@ -535,28 +580,18 @@ impl NetCfg {
         log(&s.changes, user, "reboot", &device, "", &done);
         let mac = done.read.as_ref().and_then(|l| l.first()).map(|p| p.mac);
         if let (true, Some(mac)) = (done.ok, mac) {
-            let key = device.to_ascii_lowercase();
-            self.following
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key.clone());
+            // Held by the follower; dropped with it (or with the closure
+            // when no thread starts).
+            let held = Following::new(s.netcfg.clone(), &device);
             let (s, user, name) = (s.clone(), user.to_owned(), device.clone());
             let spawned = std::thread::Builder::new()
                 .name("addressing-back".into())
                 .spawn(move || {
+                    let _held = held;
                     follow(&s, &user, &name, mac, &todo);
-                    s.netcfg
-                        .following
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&key);
                 });
             if let Err(e) = spawned {
                 warn!(%device, error = %e, "addressing: the return cannot be followed");
-                self.following
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&device.to_ascii_lowercase());
             }
         }
         reply(done)
