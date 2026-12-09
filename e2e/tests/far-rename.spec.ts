@@ -197,6 +197,9 @@ test("a bridge renamed outside dcontroller is shown, and its receivers move only
     // write, every 30 s); the scene waits for the confirmed re-route.
     await expect.poll(async () => (await a.places())[OUTSIDE], { timeout: 45_000 }).toBe(PLACE);
     expect((await a.places())[FAR.device]).toBeUndefined();
+    // Logged as what the device did (no user confirmed it).
+    expect((await a.changes()).find((e: any) => e.kind === "rename" && e.what === "follow" && e.rx_device === OUTSIDE))
+      .toMatchObject({ ok: true, user: "device status", name_before: FAR.device });
     expect(await a.sceneSource()).toBe(FAR.device);
 
     await page.getByTestId("renamed-alarm-open").click();

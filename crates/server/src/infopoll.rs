@@ -1,9 +1,10 @@
-//! One reader on the info port (UDP 8700) of every listed device, shared
-//! by the clock reader (#124) and the resend reader (#219): a socket on
-//! the Dante address (made again when that address changes), a schedule
-//! per device ([`Peer`] at a [`Cadence`]: an answering device every few
-//! seconds, a quiet one rarely), and what each ask came to ([`Heard`]),
-//! handed to the reader, which keeps and logs what it read.
+//! The code a reader on the info port (UDP 8700) of every listed device
+//! runs, the clock reader's (#124) and the resend reader's (#219), each
+//! with a [`Poll`] of its own: a socket on the Dante address (made again
+//! when that address changes), a schedule per device ([`Peer`] at a
+//! [`Cadence`]: an answering device every few seconds, a quiet one rarely,
+//! one known quiet a round, [`Turns`]), and what each ask came to
+//! ([`Heard`]), handed to the reader, which keeps and logs what it read.
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, UdpSocket};
@@ -271,15 +272,18 @@ mod tests {
     fn one_device_known_quiet_is_asked_a_round_and_none_is_left_out() {
         use std::cell::Cell;
         use std::collections::BTreeMap;
-        // A device the ask cannot reach (no id), one asked once and then
-        // no longer reachable (its record changed), two that never answer,
-        // one that answers until told otherwise.
+        // One that answers until told otherwise (first: it must not take
+        // the quiet ones' turn), a device the ask cannot reach (no id), one
+        // asked once and then no longer reachable (its record changed), two
+        // that never answer, and between them one reachable only after the
+        // first round (never asked when the others are known quiet).
         let devices: Vec<Device> = vec![
+            dev("d-answers", Some([4; 8])),
             dev("a-no-id", None),
             dev("a-gone", Some([1; 8])),
             dev("b-quiet", Some([2; 8])),
+            dev("bb-late", Some([5; 8])),
             dev("c-quiet", Some([3; 8])),
-            dev("d-answers", Some([4; 8])),
         ];
         let devices: Vec<&Device> = devices.iter().collect();
         let answers = Cell::new(true);
@@ -306,6 +310,7 @@ mod tests {
                     d.device_id?;
                     match d.name.as_str() {
                         "a-gone" if at.get() != t0 => None,
+                        "bb-late" if at.get() == t0 => None,
                         "d-answers" if answers.get() => {
                             asked.push(d.name.clone());
                             Some(Ok(()))
@@ -337,17 +342,20 @@ mod tests {
         // Never asked: every device it reaches is asked in the first round.
         assert_eq!(
             round(&mut schedule, &mut heard),
-            ["a-gone", "b-quiet", "c-quiet", "d-answers"]
+            ["d-answers", "a-gone", "b-quiet", "c-quiet"]
         );
         assert_eq!(heard["b-quiet"], "quiet");
         assert_eq!(heard["d-answers"], "first");
         // Known quiet, due again after the long wait: one of them a round
         // (one the ask cannot reach takes no turn, even known quiet), the
-        // answering one every round.
+        // answering one every round, one never asked at once.
         at.set(t0 + C.retry_quiet);
-        assert_eq!(round(&mut schedule, &mut heard), ["b-quiet", "d-answers"]);
+        assert_eq!(
+            round(&mut schedule, &mut heard),
+            ["d-answers", "b-quiet", "bb-late"]
+        );
         at.set(t0 + C.retry_quiet + C.every);
-        assert_eq!(round(&mut schedule, &mut heard), ["c-quiet", "d-answers"]);
+        assert_eq!(round(&mut schedule, &mut heard), ["d-answers", "c-quiet"]);
         at.set(t0 + C.retry_quiet + 2 * C.every);
         assert_eq!(round(&mut schedule, &mut heard), ["d-answers"]);
         assert_eq!(heard["d-answers"], "reply");

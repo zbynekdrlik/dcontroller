@@ -1114,6 +1114,12 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("rename", "device") => format!("rename device {}", e.rx_device),
         ("rename", "carry") => format!("rename device {}, carried along", e.rx_device),
         ("rename", "restore") => format!("put back device {}", e.rx_device),
+        // A rename seen (#217): the place and the history followed it.
+        ("rename", "follow") => format!(
+            "place and history of {} follow its new name {}",
+            e.name_before.as_deref().unwrap_or("?"),
+            e.rx_device
+        ),
         // A renamed device's receivers re-routed to its new name (#217).
         ("rename", "reroute") => format!(
             "re-route the receivers of {} to device {}",

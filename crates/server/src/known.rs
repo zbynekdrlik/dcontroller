@@ -12,14 +12,17 @@ use tracing::{info, warn};
 use crate::dante;
 use crate::history::{Store, unix_now};
 
+pub mod follow;
+
 /// How often the listed devices are written down.
-const EVERY: Duration = Duration::from_secs(30);
+pub const EVERY: Duration = Duration::from_secs(30);
 
 /// Writes down every listed device every [`EVERY`], until `stop`.
 pub fn start(
     dante: dante::Shared,
     store: Arc<Store>,
     carry: Arc<crate::carry::Carry>,
+    changes: Arc<crate::change::Changes>,
     stop: Arc<AtomicBool>,
 ) {
     std::thread::Builder::new()
@@ -29,12 +32,12 @@ pub fn start(
                 every_s = EVERY.as_secs(),
                 "known devices: remembering what is listed"
             );
-            let mut followed = Followed::default();
+            let mut follower = follow::Follower::default();
             while !stop.load(Ordering::Relaxed) {
                 let listed = dante::snapshot(&dante).devices;
                 // Before the new name's record is written: the old one
                 // still names the box (#217).
-                follow(&store, &listed, &mut followed, carry.busy());
+                follower.pass(&store, &changes, &listed, unix_now(), carry.busy());
                 if let Err(e) = store.remember(unix_now(), &listed) {
                     warn!(error = %e, devices = listed.len(), "known devices: not written");
                 }
@@ -69,7 +72,7 @@ fn mac(d: &api::Device) -> Option<&str> {
 /// (a Dante clock id is the device's MAC), else (#217: a device whose
 /// clock does not answer, as dstack's own in a test) their primary MACs
 /// at one ARC address: several addresses of one interface share its MAC.
-fn same_box(a: &api::Device, b: &api::Device) -> bool {
+pub(crate) fn same_box(a: &api::Device, b: &api::Device) -> bool {
     match (clock_id(a), clock_id(b)) {
         (Some(x), Some(y)) => x == y,
         _ => {
@@ -80,7 +83,7 @@ fn same_box(a: &api::Device, b: &api::Device) -> bool {
 }
 
 /// The port of an ARC address `ip:port`.
-fn port(address: &str) -> Option<&str> {
+pub(crate) fn port(address: &str) -> Option<&str> {
     address
         .rsplit_once(':')
         .map(|(_, p)| p)
@@ -92,7 +95,7 @@ fn port(address: &str) -> Option<&str> {
 /// host). A rename keeps both, even with a new address (6.12: strih-obs on
 /// .103 became strih-pp-obs on .202); another device on the same host has
 /// another port, and another box that took the address another clock id.
-fn renamed_to<'a>(
+pub(crate) fn renamed_to<'a>(
     gone: &api::Device,
     mut listed: impl Iterator<Item = &'a api::Device>,
 ) -> Option<&'a api::Device> {
@@ -124,78 +127,6 @@ pub fn renames(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<api:
         .collect();
     out.sort_by(|a, b| a.old.cmp(&b.old));
     out
-}
-
-/// Every remembered device that `listed` holds under a new name (#217:
-/// [`renamed_to`], the identity the absent list and [`renames`] key on),
-/// with receivers left on the old name or none, as `(old, new)`: its Map
-/// place and its history follow the new name at once
-/// (`Store::follow_name`); its routing never does by itself.
-pub fn follows(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = known
-        .iter()
-        .filter(|(d, _)| !listed.iter().any(|l| l.name.eq_ignore_ascii_case(&d.name)))
-        .filter_map(|(d, _)| renamed_to(d, listed.iter()).map(|l| (d.name.clone(), l.name.clone())))
-        .collect();
-    out.sort();
-    out
-}
-
-/// The renames already followed while they hold (#217): each is followed
-/// once, again only after it stopped (renamed back) and came again.
-#[derive(Debug, Default)]
-pub struct Followed(Vec<(String, String)>);
-
-impl Followed {
-    /// The renames of this pass (`now`, from [`follows`]) not followed yet.
-    pub fn due(&mut self, now: Vec<(String, String)>) -> Vec<(String, String)> {
-        // A rename no longer seen (renamed back, forgotten) is due again
-        // when it comes again.
-        self.0.retain(|p| now.contains(p));
-        now.into_iter().filter(|p| !self.0.contains(p)).collect()
-    }
-
-    /// `old` to `new` is followed: not due again while it holds.
-    pub fn done(&mut self, old: &str, new: &str) {
-        let p = (old.to_owned(), new.to_owned());
-        if !self.0.contains(&p) {
-            self.0.push(p);
-        }
-    }
-}
-
-/// One pass of [`follows`] (#217): each rename not followed yet moves the
-/// place and the history to the new name (`Store::follow_name`), unless
-/// dcontroller's own carried rename runs now (`carrying`: it moves the
-/// stored names itself and says what it moved).
-fn follow(store: &Store, listed: &[api::Device], followed: &mut Followed, carrying: bool) {
-    let known = match store.known() {
-        Ok(k) => k,
-        Err(e) => {
-            warn!(error = %e, "known devices: not read, no rename followed");
-            return;
-        }
-    };
-    let due = followed.due(follows(&known, listed));
-    if carrying {
-        if !due.is_empty() {
-            info!(renames = ?due, "known devices: a carried rename runs, renames followed on the next pass");
-        }
-        return;
-    }
-    for (old, new) in due {
-        match store.follow_name(&old, &new) {
-            Ok(m) => {
-                followed.done(&old, &new);
-                if m != crate::carry::store::Moved::default() {
-                    info!(%old, %new, moved = %m.text(), "known devices: a rename seen, the place and the history follow the new name");
-                }
-            }
-            Err(e) => {
-                warn!(%old, %new, error = %e, "known devices: the place and the history did not follow the rename (tried again on the next pass)")
-            }
-        }
-    }
 }
 
 /// [`renames`] of the remembered devices in `store`.
@@ -407,55 +338,6 @@ mod tests {
             )),
         ];
         assert!(renames(&known, &listed).is_empty());
-    }
-
-    #[test]
-    fn a_device_seen_under_a_new_name_is_followed_with_or_without_receivers() {
-        let known = vec![
-            (dev("nb-bridge", "192.0.2.13:4442", MAC, &[]), 100),
-            (dev("pc-bridge", "192.0.2.13:4441", MAC, &[]), 100),
-        ];
-        // Renamed, and nobody subscribes to either name (no alarm, still
-        // followed: the place and the history are dcontroller's own).
-        let listed = [
-            dev("nb-studio", "192.0.2.13:4442", MAC, &[]),
-            dev("pc-bridge", "192.0.2.13:4441", MAC, &[]),
-        ];
-        assert!(renames(&known, &listed).is_empty());
-        assert_eq!(
-            follows(&known, &listed),
-            [("nb-bridge".to_owned(), "nb-studio".to_owned())]
-        );
-        // Still listed under its name, or another box on its port: none.
-        let same = [dev("nb-bridge", "192.0.2.13:4442", MAC, &[])];
-        assert!(follows(&known, &same).is_empty());
-        let other = [dev(
-            "nb-studio",
-            "192.0.2.13:4442",
-            "aa:bb:cc:dd:ee:ff",
-            &[],
-        )];
-        assert!(follows(&known, &other).is_empty());
-        // A case-only rename is the same name.
-        let case = [dev("NB-Bridge", "192.0.2.13:4442", MAC, &[])];
-        assert!(follows(&known, &case).is_empty());
-    }
-
-    #[test]
-    fn a_rename_is_followed_once_while_it_holds_and_again_after_a_rename_back() {
-        let pair = |a: &str, b: &str| vec![(a.to_owned(), b.to_owned())];
-        let mut f = Followed::default();
-        assert_eq!(f.due(pair("a", "b")), pair("a", "b"));
-        // Not done (the store failed): due again on the next pass.
-        assert_eq!(f.due(pair("a", "b")), pair("a", "b"));
-        f.done("a", "b");
-        assert!(f.due(pair("a", "b")).is_empty());
-        // Renamed back: b to a is due, and a to b again once it comes again.
-        assert_eq!(f.due(pair("b", "a")), pair("b", "a"));
-        f.done("b", "a");
-        assert_eq!(f.due(pair("a", "b")), pair("a", "b"));
-        // Nothing renamed on a pass: nothing due.
-        assert!(f.due(Vec::new()).is_empty());
     }
 
     #[test]

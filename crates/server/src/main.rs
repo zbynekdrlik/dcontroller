@@ -121,6 +121,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&dante),
         Arc::clone(&history),
         Arc::clone(&carry),
+        Arc::clone(&changes),
         Arc::clone(&stop),
     );
     let clocks = dcontroller::clocks::Latest::default();
