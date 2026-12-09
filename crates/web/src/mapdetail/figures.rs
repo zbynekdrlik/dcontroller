@@ -202,9 +202,12 @@ fn link(d: Detail, from: &str, to: &str) -> AnyView {
         }
         Some(Ok(hd)) => {
             let one = hist::only_source(&hd, from);
+            // No latency recorded yet (a new receiver's flows are read
+            // within a minute): the resend counts the server has still show.
             let Some(s) = hist::by_source(&one).into_iter().next() else {
                 return view! {
                     <p class="status" data-testid="map-nothing">{format!("Nothing recorded for {from} → {to} in this range.")}</p>
+                    {resend(d, &hd, from, to)}
                 }
                 .into_any();
             };
