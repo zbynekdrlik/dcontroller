@@ -301,6 +301,29 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         _ => None,
     });
     let changes = format!("#changes/{}", map::encode(name));
+    // Its resend links on from a source it has no line from now (#219):
+    // switched off here, the only place left for them.
+    let orphans: Vec<String> = d.m.links.with(|l| {
+        let l = l.as_ref().and_then(|r| r.as_ref().ok());
+        if crate::resend::device_of(l, name).is_none() {
+            return Vec::new();
+        }
+        l.map(|l| {
+            l.resend
+                .iter()
+                .filter(|x| x.on && x.to.eq_ignore_ascii_case(name))
+                .filter(|x| {
+                    let line = map::Sel::Link {
+                        from: x.from.clone(),
+                        to: name.to_owned(),
+                    };
+                    d.all.with(|g| map::edge_of(g, &line).is_none())
+                })
+                .map(|x| x.from.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+    });
     let body = match (found, absent) {
         (Some(dev), _) => view! {
             <div class="device map-device" data-testid="map-device-body"><DeviceBody dev=dev/></div>
@@ -327,6 +350,7 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {renamed.map(|r| view! { <crate::renamed::Card r=r/> })}
         {crate::renamed::note(&name)}
         {(!video_box).then(|| view! { <a class="act" href=changes data-testid="map-changes">{format!("Changes of {name}")}</a> })}
+        {orphans.into_iter().map(|from| view! { <crate::resend::Switch from=from to=name.clone() named=true/> }).collect_view()}
         {place}
         {body}
     }

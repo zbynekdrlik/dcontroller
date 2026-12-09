@@ -372,6 +372,13 @@ fn the_scenes_move_only_after_a_re_route_that_ran() {
     let refused: Result<Outcome, String> = Err("the receivers changed".into());
     assert_eq!(scenes_after(&st, "nb-bridge", "nb-studio", &refused), None);
     assert_eq!(source(&st), "nb-bridge");
+    // Every receiver failed: nothing moved to the new name.
+    let failed = Ok(Outcome {
+        failed: vec![("stage-rx 1 · In 1".into(), "refused".into())],
+        ..Outcome::default()
+    });
+    assert_eq!(scenes_after(&st, "nb-bridge", "nb-studio", &failed), None);
+    assert_eq!(source(&st), "nb-bridge");
     // A case-only rename is the same name: nothing to move.
     assert_eq!(
         scenes_after(&st, "nb-bridge", "NB-Bridge", &Ok(Outcome::default())),

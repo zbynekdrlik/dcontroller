@@ -10,6 +10,7 @@ pub mod dsync;
 pub mod far;
 pub mod flows;
 pub mod history;
+pub mod infopoll;
 pub mod known;
 pub mod latency;
 pub mod mdns;
@@ -764,7 +765,11 @@ async fn links(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Li
             .into_iter()
             .map(|d| d.name)
             .collect();
-        (l.resend, l.resend_devices) = resend::links_part(&s.resend, &s.history, &listed, now)?;
+        // Its error never takes the Map's other figures with it.
+        match resend::links_part(&s.resend, &s.history, &listed, now) {
+            Ok(part) => (l.resend, l.resend_devices) = part,
+            Err(e) => tracing::error!(error = %e, "links: the resend part not read"),
+        }
         Ok::<_, String>(l)
     })
     .await
@@ -797,8 +802,11 @@ async fn history_report(
     let from = r.from.unwrap_or(to.saturating_sub(3600));
     tokio::task::spawn_blocking(move || {
         let mut h = s.history.history(&device, from, to, now)?;
-        // The resend counts on the same buckets (#219).
-        s.history.resend_series(&mut h)?;
+        // The resend counts on the same buckets (#219); their error never
+        // takes the latency history with it.
+        if let Err(e) = s.history.resend_series(&mut h) {
+            tracing::error!(%device, error = %e, "history: the resend counts not read");
+        }
         Ok::<_, String>(h)
     })
     .await

@@ -11,25 +11,24 @@
 //! that does not answer (no dstack device, or one older than v0.6.267:
 //! a timeout) is said once in the log and asked again only every 5
 //! minutes; its lines have no switch. What each read added on each line
-//! ([`deltas`]) goes to the history DB (`store.rs`, schema step 16), the
+//! ([`step`]) goes to the history DB (`store.rs`, schema step 16), the
 //! newest read per device stays in [`Latest`] for `/api/links`.
 //! `switch.rs` switches one link (`d5 b9`), confirmed and logged.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use dcontroller_api::resend as api;
-use dstack::info::client::{self, InfoError};
+use dstack::info::client;
 use dstack::info::resend_links::{Ability, ResendState, SlotState};
 use dstack::resend::asking::AskCounts;
 use tracing::{info, warn};
 
-use crate::clocks::{Cadence, Peer};
 use crate::dante;
 use crate::history::{Store, unix_now};
+use crate::infopoll::{Cadence, Heard, Poll};
 
 pub mod store;
 mod switch;
@@ -69,31 +68,16 @@ pub struct Counts {
     pub asked: u64,
     pub lost: u64,
     pub recovered: u64,
-    /// Lost and not recovered in this read: `lost - recovered`, never
-    /// below 0, kept per read so every sum of it agrees (bars, tiles,
-    /// the line's label).
+    /// Lost and not recovered in time, counted once a hole is settled: a
+    /// hole still open at two reads in a row ([`step`]). dstack counts a
+    /// loss at its first ask and its recovery when the resent packet
+    /// comes, so a hole open at one read may be recovered right after it.
     pub missing: u64,
     pub duplicated: u64,
     pub too_late: u64,
 }
 
 impl Counts {
-    /// How much `now` grew since `before`; a counter that fell started
-    /// again from zero (counts its new value).
-    fn grown(now: &AskCounts, before: &AskCounts) -> Counts {
-        let g = |n: u64, b: u64| if n >= b { n - b } else { n };
-        let lost = g(now.lost, before.lost);
-        let recovered = g(now.recovered, before.recovered);
-        Counts {
-            asked: g(now.asked, before.asked),
-            lost,
-            recovered,
-            missing: lost.saturating_sub(recovered),
-            duplicated: g(now.duplicated, before.duplicated),
-            too_late: g(now.too_late, before.too_late),
-        }
-    }
-
     fn add(&mut self, o: &Counts) {
         self.asked += o.asked;
         self.lost += o.lost;
@@ -109,64 +93,99 @@ impl Counts {
     }
 }
 
-/// A device's counts per slot at its last read, which the next read is
-/// diffed against.
+/// The holes a slot's counts leave open: lost and not (yet) recovered.
+fn open(c: &AskCounts) -> u64 {
+    c.lost.saturating_sub(c.recovered)
+}
+
+/// One slot as the last read left it: its counts, and how many of its
+/// holes are counted as missing already (settled).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Slot {
+    slot: u8,
+    source: String,
+    counts: AskCounts,
+    settled: u64,
+}
+
+/// A device's slots at its last read, which the next read is diffed
+/// against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Baseline {
     started_unix_ms: u64,
-    slots: Vec<(u8, String, AskCounts)>,
+    slots: Vec<Slot>,
 }
 
-impl Baseline {
-    pub fn of(s: &ResendState) -> Baseline {
-        Baseline {
-            started_unix_ms: s.started_unix_ms,
-            slots: s
-                .slots
-                .iter()
-                .map(|e| (e.slot, e.source.as_str().to_owned(), e.counts))
-                .collect(),
-        }
-    }
+/// What a slot of the read `now` starts from, before its counts are diffed.
+enum From {
+    /// Its counts and settled holes at the last read.
+    Last(AskCounts, u64),
+    /// Nothing: counted from zero (another start of the device, a counter
+    /// that fell, a slot not listed before: it had no counts).
+    Zero,
+    /// A new baseline: the slot was listed with another source (its counts
+    /// cannot be split), or this is the device's first read (their time is
+    /// not known).
+    Base,
 }
 
-/// What `now` added since `prev` per source device (case aside, its
-/// first spelling), only sources that counted anything. No baseline (the
-/// first read): nothing, the counts' time is not known. Another start of
-/// the device (`started_unix_ms`): its counts started again from zero,
-/// all of them are new. A slot listed before under another source: its
-/// counts cannot be split, it is a new baseline. A slot not listed before
-/// had no counts (a slot is listed once it has some), all of them are new.
-/// A slot with no flow (no source) belongs to no line.
-pub fn deltas(prev: Option<&Baseline>, now: &ResendState) -> Vec<(String, Counts)> {
-    let Some(prev) = prev else {
-        return Vec::new();
-    };
-    let restarted = prev.started_unix_ms != now.started_unix_ms;
+/// The read `now` against the last one (`prev`): what it added per source
+/// device (case aside, its first spelling; only sources that counted
+/// anything) and the baseline for the next read. Every counter grows by
+/// its difference; one that fell started again from zero. A hole is
+/// missing once it is open at two reads in a row (`min` of the two reads'
+/// open holes), counted once (`Slot::settled`): a hole whose resend comes
+/// right after a read is never missing. A slot with no flow (no source)
+/// belongs to no line.
+pub fn step(prev: Option<&Baseline>, now: &ResendState) -> (Vec<(String, Counts)>, Baseline) {
+    let restarted = prev.is_some_and(|p| p.started_unix_ms != now.started_unix_ms);
     let mut out: Vec<(String, Counts)> = Vec::new();
+    let mut next = Baseline {
+        started_unix_ms: now.started_unix_ms,
+        slots: Vec::new(),
+    };
     for e in &now.slots {
         let src = e.source.as_str();
-        if src.is_empty() {
-            continue;
-        }
-        let before = if restarted {
-            Some(AskCounts::default())
-        } else {
-            match prev
+        let from = match prev {
+            None => From::Base,
+            Some(_) if restarted => From::Zero,
+            Some(p) => match p
                 .slots
                 .iter()
-                .find(|(s, n, _)| *s == e.slot && n.eq_ignore_ascii_case(src))
+                .find(|x| x.slot == e.slot && x.source.eq_ignore_ascii_case(src))
             {
-                Some((.., c)) => Some(*c),
-                None if prev.slots.iter().any(|(s, ..)| *s == e.slot) => None,
-                None => Some(AskCounts::default()),
-            }
+                Some(x)
+                    if e.counts.lost < x.counts.lost || e.counts.recovered < x.counts.recovered =>
+                {
+                    From::Zero
+                }
+                Some(x) => From::Last(x.counts, x.settled),
+                None if p.slots.iter().any(|x| x.slot == e.slot) => From::Base,
+                None => From::Zero,
+            },
         };
-        let Some(before) = before else {
-            continue;
+        let (before, settled) = match from {
+            From::Last(c, s) => (c, s),
+            From::Zero => (AskCounts::default(), 0),
+            From::Base => (e.counts, open(&e.counts)),
         };
-        let d = Counts::grown(&e.counts, &before);
-        if !d.any() {
+        let g = |n: u64, b: u64| if n >= b { n - b } else { n };
+        let held = open(&before).min(open(&e.counts));
+        let d = Counts {
+            asked: g(e.counts.asked, before.asked),
+            lost: g(e.counts.lost, before.lost),
+            recovered: g(e.counts.recovered, before.recovered),
+            missing: held.saturating_sub(settled),
+            duplicated: g(e.counts.duplicated, before.duplicated),
+            too_late: g(e.counts.too_late, before.too_late),
+        };
+        next.slots.push(Slot {
+            slot: e.slot,
+            source: src.to_owned(),
+            counts: e.counts,
+            settled: settled.max(held),
+        });
+        if src.is_empty() || !d.any() {
             continue;
         }
         match out.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(src)) {
@@ -174,7 +193,7 @@ pub fn deltas(prev: Option<&Baseline>, now: &ResendState) -> Vec<(String, Counts
             None => out.push((src.to_owned(), d)),
         }
     }
-    out
+    (out, next)
 }
 
 /// A slot state's key (dstack#524 issuecomment-7520586532's table).
@@ -344,140 +363,118 @@ pub fn name_in(listed: &[String], name: &str) -> String {
 pub fn start(dante: dante::Shared, store: Arc<Store>, latest: Latest, stop: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("resend".into())
-        .spawn(move || Reader::default().run(&dante, &store, &latest, &stop))
+        .spawn(move || run(&dante, &store, &latest, &stop))
         .expect("spawn the resend reader");
 }
 
-/// The reader's own state across its rounds.
-#[derive(Default)]
-struct Reader {
-    peers: HashMap<String, Peer>,
-    base: HashMap<String, Baseline>,
-    /// Devices whose first silence was said in the log.
-    told: HashSet<String>,
-    sock: Option<(Ipv4Addr, UdpSocket)>,
-}
-
-impl Reader {
-    fn run(mut self, dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool) {
-        info!(
-            every_s = CADENCE.every.as_secs(),
-            "resend: reading the devices' resend links"
-        );
-        if let Err(e) = store.catch_up_resend(unix_now()) {
-            warn!(error = %e, "resend: the rollup after the start failed");
-        }
-        let mut rolled = Instant::now();
-        while !stop.load(Ordering::Relaxed) {
-            self.round(dante, store, latest, stop);
-            if rolled.elapsed() >= ROLL_EVERY {
-                if let Err(e) = store.roll_resend(unix_now(), 600) {
-                    warn!(error = %e, "resend: rollup failed");
-                }
-                rolled = Instant::now();
-            }
-            let until = Instant::now() + Duration::from_secs(1);
-            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
+fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool) {
+    info!(
+        every_s = CADENCE.every.as_secs(),
+        "resend: reading the devices' resend links"
+    );
+    if let Err(e) = store.catch_up_resend(unix_now()) {
+        warn!(error = %e, "resend: the rollup after the start failed");
     }
-
-    fn round(&mut self, dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool) {
-        let (ip, devices) = {
-            let st = dante.read().unwrap_or_else(|e| e.into_inner());
-            (st.our_ip(), st.with_latency())
-        };
-        let names: Vec<String> = devices.iter().map(|(d, _)| d.name.clone()).collect();
-        let keys: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
-        self.peers.retain(|k, _| keys.contains(k));
-        self.base.retain(|k, _| keys.contains(k));
-        latest
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|k, _| keys.contains(k));
-        if self.sock.as_ref().map(|(a, _)| Some(*a)) != Some(ip) {
-            self.sock = ip.and_then(|ip| match client::unicast_socket(ip) {
-                Ok(s) => {
-                    info!(%ip, "resend: asking from the Dante address");
-                    Some((ip, s))
-                }
-                Err(e) => {
-                    warn!(%ip, error = %e, "resend: no socket");
-                    None
-                }
-            });
-        }
-        let Some((_, sock)) = &self.sock else {
-            return;
-        };
-        for (d, _) in &devices {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            let key = d.name.to_ascii_lowercase();
-            let peer = self.peers.entry(key.clone()).or_default();
-            if peer.next.is_some_and(|n| n > Instant::now()) {
-                continue;
-            }
+    let mut poll = Poll::new("resend", CADENCE);
+    let mut base: HashMap<String, Baseline> = HashMap::new();
+    // Devices whose first silence was said in the log.
+    let mut told: HashSet<String> = HashSet::new();
+    let mut rolled = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        let names: Vec<String> = dante::snapshot(dante)
+            .devices
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        let keys = poll.round(
+            dante,
+            stop,
             // Several devices can share an address: never asked without
             // its own id.
-            let Some(id) = d.device_id else {
-                continue;
-            };
-            match client::resend_state(sock, *d.arc.ip(), id, WAIT) {
-                Ok(s) => {
-                    let now = Instant::now();
-                    if !peer.answers {
-                        info!(device = %d.name, ability = ability(s.ability), serves = s.serves,
-                            links_on = s.links_total, "resend: device answers its resend state");
+            |s, d| {
+                d.device_id
+                    .map(|id| client::resend_state(s, *d.arc.ip(), id, WAIT))
+            },
+            |d, heard| {
+                let key = d.name.to_ascii_lowercase();
+                match heard {
+                    Heard::Reply {
+                        value: s,
+                        first,
+                        asked,
+                    } => {
+                        if first {
+                            info!(device = %d.name, ability = ability(s.ability), serves = s.serves,
+                                links_on = s.links_total, "resend: device answers its resend state");
+                        }
+                        let (rows, next) = step(base.get(&key), &s);
+                        base.insert(key.clone(), next);
+                        let rows: Vec<(String, Counts)> = rows
+                            .into_iter()
+                            .map(|(n, c)| (name_in(&names, &n), c))
+                            .collect();
+                        if !rows.is_empty()
+                            && let Err(e) = store.add_resend(unix_now(), &d.name, &rows)
+                        {
+                            warn!(device = %d.name, error = %e, "resend: counts not stored");
+                        }
+                        keep(latest, &d.name, s, asked);
                     }
-                    peer.answered_at(now, CADENCE);
-                    let rows: Vec<(String, Counts)> = deltas(self.base.get(&key), &s)
-                        .into_iter()
-                        .map(|(n, c)| (name_in(&names, &n), c))
-                        .collect();
-                    if !rows.is_empty()
-                        && let Err(e) = store.add_resend(unix_now(), &d.name, &rows)
-                    {
-                        warn!(device = %d.name, error = %e, "resend: counts not stored");
-                    }
-                    self.base.insert(key.clone(), Baseline::of(&s));
-                    let mut map = latest.write().unwrap_or_else(|e| e.into_inner());
-                    if let Some(before) = map.get(&key) {
-                        changed(&d.name, &before.state, &s);
-                    }
-                    map.insert(
-                        key,
-                        Read {
-                            device: d.name.clone(),
-                            state: s,
-                            at: now,
-                        },
-                    );
-                }
-                Err(InfoError::Timeout { .. }) => {
-                    let was = peer.answers;
-                    peer.quiet_at(Instant::now(), CADENCE);
-                    if was && !peer.answers {
+                    Heard::Stopped => {
                         warn!(device = %d.name, misses = CADENCE.misses,
                             "resend: device stopped answering its resend state");
                         latest
                             .write()
                             .unwrap_or_else(|e| e.into_inner())
                             .remove(&key);
-                    } else if !was && self.told.insert(key) {
-                        info!(device = %d.name,
-                            "resend: device does not answer the resend state (no dstack device, or one older than v0.6.267): its lines get no switch");
+                    }
+                    Heard::Quiet => {
+                        if told.insert(key) {
+                            info!(device = %d.name,
+                                "resend: device does not answer the resend state (no dstack device, or one older than v0.6.267): its lines get no switch");
+                        }
+                    }
+                    Heard::Failed(e) => {
+                        warn!(device = %d.name, error = %e, "resend: state not read")
                     }
                 }
-                Err(e) => {
-                    warn!(device = %d.name, error = %e, "resend: state not read");
-                    peer.quiet_at(Instant::now(), CADENCE);
-                }
+            },
+        );
+        base.retain(|k, _| keys.contains(k));
+        latest
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| keys.contains(k));
+        if rolled.elapsed() >= ROLL_EVERY {
+            if let Err(e) = store.roll_resend(unix_now(), 600) {
+                warn!(error = %e, "resend: rollup failed");
             }
+            rolled = Instant::now();
         }
+        crate::infopoll::pause(stop);
     }
+}
+
+/// Keeps `device`'s read `s`, asked at `asked`, as its newest, unless a
+/// newer one is kept already (a switch's read made meanwhile: it must not
+/// be put back by an older one); logs each line whose state changed.
+pub fn keep(latest: &Latest, device: &str, s: ResendState, asked: Instant) {
+    let mut map = latest.write().unwrap_or_else(|e| e.into_inner());
+    let key = device.to_ascii_lowercase();
+    if let Some(before) = map.get(&key) {
+        if before.at > asked {
+            return;
+        }
+        changed(device, &before.state, &s);
+    }
+    map.insert(
+        key,
+        Read {
+            device: device.to_owned(),
+            state: s,
+            at: Instant::now(),
+        },
+    );
 }
 
 /// Logs each line of `device` whose state changed between two reads (a

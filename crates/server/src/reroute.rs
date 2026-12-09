@@ -330,8 +330,8 @@ impl Reroute {
 
 /// After a confirmed re-route that ran (#217, decided 9.12.2026: a scene
 /// is routing), the saved scenes' rows naming `old` move to `new`; the
-/// scenes moved, `None` when nothing moves (refused, or a case-only
-/// rename). The place and the history moved already when the rename was
+/// scenes moved, `None` when nothing moves (refused, every receiver
+/// failed, or a case-only rename). The place and the history moved already when the rename was
 /// seen (`known::follows`).
 pub fn scenes_after(
     store: &crate::history::Store,
@@ -339,7 +339,13 @@ pub fn scenes_after(
     new: &str,
     r: &Result<Outcome, String>,
 ) -> Option<Vec<String>> {
-    if r.is_err() || old.eq_ignore_ascii_case(new) {
+    // A run that ran: not refused, and not one where every receiver
+    // failed (nothing moved to the new name; a run with none to move,
+    // dtray's "Rename and re-route" of a bridge nobody listens to, did).
+    let ran = r
+        .as_ref()
+        .is_ok_and(|o| o.failed.is_empty() || !o.rerouted.is_empty());
+    if !ran || old.eq_ignore_ascii_case(new) {
         return None;
     }
     match store.move_scene_names(old, new) {

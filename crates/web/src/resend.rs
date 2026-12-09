@@ -107,6 +107,78 @@ pub fn on_line(l: Option<&ResendLine>, span: map::Span) -> Option<OnLine> {
     })
 }
 
+/// A Dante line's label, what is wrong on it, whether it is in trouble
+/// and its state's words, with its resend part (`rs`) in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dressed {
+    pub label: String,
+    pub lost: Option<String>,
+    pub trouble: bool,
+    /// `None`: the line's kind says its state (no resend part, or a
+    /// channel no flow carries, which says it on the line).
+    pub words: Option<String>,
+}
+
+/// The line's text from its `latency` label, its `late` packets in the
+/// window (`measured`: it has figures), its `uncarried` channels (#163,
+/// which win: the line says "N not carried") and its resend part.
+pub fn dress(
+    rs: Option<&OnLine>,
+    latency: String,
+    late: u64,
+    measured: bool,
+    uncarried: usize,
+    span: map::Span,
+) -> Dressed {
+    let label = [Some(latency), rs.and_then(|r| r.label.clone())]
+        .into_iter()
+        .flatten()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if uncarried > 0 {
+        return Dressed {
+            label,
+            lost: Some(format!("{uncarried} not carried")),
+            trouble: true,
+            words: None,
+        };
+    }
+    let lost = [
+        (late > 0).then(|| format!("{} late", map::num(late))),
+        rs.and_then(|r| r.missing.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let words = rs.map(|r| {
+        let first = if late > 0 {
+            format!("late packets in the last {}", span.words())
+        } else if measured {
+            "no late packets".to_owned()
+        } else {
+            "not measured".to_owned()
+        };
+        std::iter::once(first)
+            .chain(r.words.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    });
+    Dressed {
+        label,
+        lost: (!lost.is_empty()).then(|| lost.join(" · ")),
+        trouble: rs.is_some_and(|r| r.trouble),
+        words,
+    }
+}
+
+/// A switch's answer at the button: its first words (a refusal's key) as
+/// text, all of it in the hover (#192).
+pub fn note_parts(message: &str) -> (String, String) {
+    let short = message.split(" (").next().unwrap_or(message).to_owned();
+    (short, message.to_owned())
+}
+
 /// The series of `from` in a receiver's history.
 pub fn series_of<'a>(h: &'a History, from: &str) -> Option<&'a ResendSeries> {
     h.resend
@@ -189,9 +261,11 @@ async fn send(req: &ResendSwitch) -> Result<bool, String> {
 /// The line's one action (#219): "Resend: on/off", on a line whose
 /// receiver answers its resend state. Confirmed, posted, then the links
 /// are read again before the button shows the new state; the answer (a
-/// refusal's reason) stays at the button.
+/// refusal's reason) stays at the button. `named`: on the receiver's own
+/// panel, for a link on from a source it has no line from now (the
+/// button names the source).
 #[component]
-pub fn Switch(from: String, to: String) -> impl IntoView {
+pub fn Switch(from: String, to: String, #[prop(optional)] named: bool) -> impl IntoView {
     let m = expect_context::<MapCtl>();
     let Last { note, busy } = expect_context::<Last>();
     let hash = map::Sel::Link {
@@ -247,14 +321,24 @@ pub fn Switch(from: String, to: String) -> impl IntoView {
         note.get()
             .filter(|(of, ..)| *of == hash)
             .map(|(_, text, ok)| {
-                view! { <span class=if ok { "muted small" } else { "bad small" } data-testid="map-resend-note">{text}</span> }
+                let (short, all) = note_parts(&text);
+                view! { <span class=if ok { "muted small" } else { "bad small" } data-testid="map-resend-note" title=all>{short}</span> }
             })
+    };
+    let words = move |on: bool| {
+        let (from, ..) = ends.get_value();
+        match (named, on) {
+            (true, true) => format!("Resend from {from}: on"),
+            (true, false) => format!("Resend from {from}: off"),
+            (false, true) => "Resend: on".to_owned(),
+            (false, false) => "Resend: off".to_owned(),
+        }
     };
     view! {
         <button class="act" data-testid="map-resend" title=hover
             aria-pressed=move || if on() { "true" } else { "false" }
             prop:disabled=move || busy.get() on:click=go>
-            {move || if on() { "Resend: on" } else { "Resend: off" }}
+            {move || words(on())}
         </button>
         {shown}
     }
@@ -326,6 +410,47 @@ mod tests {
         // Off and nothing in the window: nothing on the line.
         assert_eq!(on_line(Some(&off), map::Span::M5), None);
         assert_eq!(on_line(None, map::Span::H1), None);
+    }
+
+    #[test]
+    fn a_lines_text_takes_its_resend_part_and_a_channel_not_carried_wins() {
+        let on = on_line(
+            Some(&line(true, "granted", [0, 1280, 1280, 1280], [0, 4, 4, 4])),
+            map::Span::H1,
+        );
+        let d = dress(on.as_ref(), "13 ms".into(), 2, true, 0, map::Span::H1);
+        assert_eq!(d.label, "13 ms · \u{21bb} 1 280");
+        assert_eq!(d.lost.as_deref(), Some("2 late · 4 missing"));
+        assert!(d.trouble);
+        assert_eq!(
+            d.words.as_deref(),
+            Some("late packets in the last hour · 4 still missing in the last hour · resend on")
+        );
+        // No latency known: only the resend part.
+        let d = dress(on.as_ref(), String::new(), 0, false, 0, map::Span::H1);
+        assert_eq!(d.label, "\u{21bb} 1 280");
+        assert!(d.words.unwrap().starts_with("not measured · "));
+        // No resend part: the line as before.
+        let d = dress(None, "13 ms".into(), 0, true, 0, map::Span::H1);
+        assert_eq!(
+            (d.label.as_str(), d.lost, d.trouble, d.words),
+            ("13 ms", None, false, None)
+        );
+        // A channel no flow carries says so; its kind's words stay.
+        let d = dress(on.as_ref(), "13 ms".into(), 0, true, 1, map::Span::H1);
+        assert_eq!(
+            (d.lost.as_deref(), d.trouble, d.words),
+            (Some("1 not carried"), true, None)
+        );
+    }
+
+    #[test]
+    fn a_refusal_shows_its_key_and_its_words_in_the_hover() {
+        let (short, all) =
+            note_parts("refused: low_latency (a low-latency device never asks again)");
+        assert_eq!(short, "refused: low_latency");
+        assert!(all.ends_with("never asks again)"));
+        assert_eq!(note_parts("Resend on").0, "Resend on");
     }
 
     #[test]

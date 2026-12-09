@@ -27,8 +27,9 @@ pub struct ResendDevice {
     pub links_on: u16,
 }
 
-/// One line receiver ← source device with its link on now, or with
-/// counts in the last 6 hours.
+/// One line receiver ← source device: its link on now, a slot the
+/// receiver lists for it (a slot keeps its counts since the device's
+/// start, even with the link off), or counts stored in the last 6 hours.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ResendLine {
@@ -47,7 +48,7 @@ pub struct ResendLine {
     /// window ([`WINDOWS`]).
     pub recovered: [u64; 4],
     /// Packets lost and not recovered in time (gaps the audio had), per
-    /// window.
+    /// window; a hole counts once it is open at two reads in a row.
     pub missing: [u64; 4],
 }
 

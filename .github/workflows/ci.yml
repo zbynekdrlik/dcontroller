@@ -100,6 +100,10 @@ jobs:
       # allows unprivileged user namespaces once AppArmor's restriction is off.
       - name: Allow user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The resend spec (#219) drops packets with netem inside its
+      # namespace, which cannot load the module itself.
+      - name: Load the netem qdisc
+        run: sudo modprobe sch_netem
       - name: E2E
         working-directory: e2e
         run: ./isolated.sh npx playwright test

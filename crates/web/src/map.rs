@@ -933,41 +933,16 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 crate::resend::line_of(links, &source, &dev.name).filter(|_| !off),
                 span,
             );
-            let lost = [
-                (late > 0).then(|| format!("{} late", num(late))),
-                rs.as_ref().and_then(|r| r.missing.clone()),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-            let label = [Some(label), rs.as_ref().and_then(|r| r.label.clone())]
-                .into_iter()
-                .flatten()
-                .filter(|t| !t.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
             if let Some(r) = &rs {
                 title.push_str(&r.title);
             }
-            let state = if !bad.is_empty() || rs.as_ref().is_some_and(|r| r.trouble) {
+            let text =
+                crate::resend::dress(rs.as_ref(), label, late, sum.is_some(), bad.len(), span);
+            let state = if text.trouble {
                 State::Bad
             } else {
                 sum.map_or(State::Unknown, |s| link_state(s, span))
             };
-            // The state's words: late packets or none, then the resend's.
-            let words = rs.as_ref().filter(|_| bad.is_empty()).map(|r| {
-                let first = if late > 0 {
-                    format!("late packets in the last {}", span.words())
-                } else if sum.is_some() {
-                    "no late packets".to_owned()
-                } else {
-                    "not measured".to_owned()
-                };
-                std::iter::once(first)
-                    .chain(r.words.iter().cloned())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            });
             g.edges.push(Edge {
                 sel: Sel::Link {
                     from: g.nodes[from].name.clone(),
@@ -976,17 +951,13 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 from,
                 to,
                 state,
-                label,
-                lost: if bad.is_empty() {
-                    (!lost.is_empty()).then(|| lost.join(" · "))
-                } else {
-                    Some(format!("{} not carried", bad.len()))
-                },
+                label: text.label,
+                lost: text.lost,
                 title,
                 weight: sum.map_or((0, 0), |s| (s.late_1h, per_mille(s))),
                 uncarried: bad.len(),
                 leg: None,
-                words,
+                words: text.words,
             });
         }
     }

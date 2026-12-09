@@ -219,16 +219,11 @@ pub(crate) fn tile(
     sub: String,
     bad: bool,
 ) -> impl IntoView {
-    view! {
-        <div class=if bad { "fig bad" } else { "fig" } data-testid=id>
-            <div class="k">{key}</div>
-            <div class="v">{value}</div>
-            <div class="s">{sub}</div>
-        </div>
-    }
+    tile_titled(id, key, value, sub, bad, String::new())
 }
 
-/// A figure with its explanation in its hover (#192: never standing text).
+/// A figure with its explanation in its hover (#192: never standing
+/// text); an empty `title` is none.
 pub(crate) fn tile_titled(
     id: &'static str,
     key: String,
@@ -238,7 +233,8 @@ pub(crate) fn tile_titled(
     title: String,
 ) -> impl IntoView {
     view! {
-        <div class=if bad { "fig bad" } else { "fig" } data-testid=id title=title>
+        <div class=if bad { "fig bad" } else { "fig" } data-testid=id
+            title=(!title.is_empty()).then_some(title)>
             <div class="k">{key}</div>
             <div class="v">{value}</div>
             <div class="s">{sub}</div>

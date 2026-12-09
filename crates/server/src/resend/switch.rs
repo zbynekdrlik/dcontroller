@@ -20,7 +20,7 @@ use dstack::info::client;
 use dstack::info::resend_links::{Outcome, ResendState, Switched};
 use tracing::{info, warn};
 
-use super::{Latest, Read, WAIT, line_state};
+use super::{Latest, WAIT, line_state};
 use crate::change::Changes;
 use crate::dante;
 use crate::history::unix_now;
@@ -178,7 +178,9 @@ impl Switcher {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let (receiver, source) = (req.receiver.trim(), req.source.trim());
         info!(%user, %receiver, %source, on = req.on, "resend: switch asked");
-        let done = self.run(dante, receiver, source, req.on);
+        // The receiver as discovery names it (the log, the kept read).
+        let (done, receiver) = self.run(dante, receiver, source, req.on);
+        let receiver = receiver.as_str();
         let named = |b: Option<bool>| b.map(|on| if on { "on" } else { "off" }.to_owned());
         if done.ok {
             info!(%user, %receiver, %source, on = req.on, message = %done.message, "resend: switched");
@@ -200,14 +202,8 @@ impl Switcher {
             ..dapi::ChangeEntry::default()
         });
         if let Some(s) = done.read {
-            latest.write().unwrap_or_else(|e| e.into_inner()).insert(
-                receiver.to_ascii_lowercase(),
-                Read {
-                    device: receiver.to_owned(),
-                    state: s,
-                    at: Instant::now(),
-                },
-            );
+            // The newest read: shown at once (and its change logged).
+            super::keep(latest, receiver, s, Instant::now());
         }
         if done.ok {
             dapi::SceneReply {
@@ -220,13 +216,18 @@ impl Switcher {
         }
     }
 
-    fn run(&self, dante: &dante::Shared, receiver: &str, source: &str, on: bool) -> Done {
-        let refused = |message: String| Done {
-            before: None,
-            after: None,
-            ok: false,
-            message,
-            read: None,
+    fn run(&self, dante: &dante::Shared, receiver: &str, source: &str, on: bool) -> (Done, String) {
+        let refused = |message: String| {
+            (
+                Done {
+                    before: None,
+                    after: None,
+                    ok: false,
+                    message,
+                    read: None,
+                },
+                receiver.to_owned(),
+            )
         };
         for name in [receiver, source] {
             if !valid_device_name(name) {
@@ -254,7 +255,7 @@ impl Switcher {
             receiver: &dev.name,
             source,
         };
-        switch_with(&mut live, source, on)
+        (switch_with(&mut live, source, on), dev.name.clone())
     }
 }
 

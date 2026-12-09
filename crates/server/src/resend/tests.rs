@@ -1,4 +1,5 @@
 use super::*;
+use crate::infopoll::Peer;
 use dstack::info::resend_links::{Name, Outcome, SlotEntry, Switched};
 use std::collections::VecDeque;
 
@@ -43,6 +44,12 @@ fn c(lost: u64, recovered: u64) -> Counts {
     }
 }
 
+/// `c` with the still missing given (settled holes, [`step`]).
+fn m(mut c: Counts, missing: u64) -> Counts {
+    c.missing = missing;
+    c
+}
+
 #[test]
 fn two_reads_give_what_the_second_added_per_source() {
     let first = read(
@@ -54,9 +61,9 @@ fn two_reads_give_what_the_second_added_per_source() {
             slot(3, "dsg", SlotState::Off, counts(5, 0)),
         ],
     );
-    // No baseline yet: the counts' time is not known.
-    assert!(deltas(None, &first).is_empty());
-    let base = Baseline::of(&first);
+    // The first read is a baseline: the counts' time is not known.
+    let (rows, base) = step(None, &first);
+    assert!(rows.is_empty());
     let second = read(
         1000,
         &["mbc-snv"],
@@ -67,43 +74,79 @@ fn two_reads_give_what_the_second_added_per_source() {
         ],
     );
     // Both flows of one source add up (case aside); a slot that counted
-    // nothing is no row; still missing is what was lost and not recovered.
-    let d = deltas(Some(&base), &second);
-    assert_eq!(d, [("MBC-SNV".to_owned(), c(32, 27))]);
-    assert_eq!(d[0].1.missing, 5);
+    // nothing is no row. Its 5 new open holes are not missing yet.
+    let (rows, base) = step(Some(&base), &second);
+    assert_eq!(rows, [("MBC-SNV".to_owned(), m(c(32, 27), 0))]);
+    // Still open at the next read: missing now, counted once.
+    let (rows, base) = step(Some(&base), &second);
+    assert_eq!(rows, [("MBC-SNV".to_owned(), m(Counts::default(), 5))]);
+    let (rows, _) = step(Some(&base), &second);
+    assert!(rows.is_empty());
+}
+
+#[test]
+fn a_hole_open_at_one_read_and_recovered_by_the_next_is_never_missing() {
+    let r = |lost: u64, recovered: u64| {
+        read(
+            1000,
+            &["a"],
+            vec![slot(1, "a", SlotState::Granted, counts(lost, recovered))],
+        )
+    };
+    let (_, base) = step(None, &r(10, 10));
+    // Two lost, one still waiting for its resend at this read.
+    let (rows, base) = step(Some(&base), &r(12, 11));
+    assert_eq!(rows, [("a".to_owned(), m(c(2, 1), 0))]);
+    // Its resend came right after: recovered, never missing.
+    let (rows, base) = step(Some(&base), &r(12, 12));
+    assert_eq!(rows, [("a".to_owned(), m(c(0, 1), 0))]);
+    // A hole that stays open across two reads is missing, once.
+    let (rows, base) = step(Some(&base), &r(13, 12));
+    assert_eq!(rows[0].1.missing, 0);
+    let (rows, base) = step(Some(&base), &r(15, 14));
+    assert_eq!(rows, [("a".to_owned(), m(c(2, 2), 1))]);
+    let (rows, _) = step(Some(&base), &r(15, 14));
+    assert!(rows.is_empty());
 }
 
 #[test]
 fn a_restart_counts_from_zero_and_a_counter_that_fell_too() {
-    let base = Baseline::of(&read(
-        1000,
-        &["a"],
-        vec![slot(1, "a", SlotState::Granted, counts(500, 480))],
-    ));
+    let (_, base) = step(
+        None,
+        &read(
+            1000,
+            &["a"],
+            vec![slot(1, "a", SlotState::Granted, counts(500, 480))],
+        ),
+    );
     // Another start: everything it counted since is new.
     let again = read(
         2000,
         &["a"],
         vec![slot(1, "a", SlotState::Granted, counts(4, 3))],
     );
-    assert_eq!(deltas(Some(&base), &again), [("a".to_owned(), c(4, 3))]);
+    let (rows, after) = step(Some(&base), &again);
+    assert_eq!(rows, [("a".to_owned(), m(c(4, 3), 0))]);
+    // Its hole, still open at the next read, is missing.
+    let (rows, _) = step(Some(&after), &again);
+    assert_eq!(rows, [("a".to_owned(), m(Counts::default(), 1))]);
     // The same start, a counter below its last read: counted from zero.
     let fell = read(
         1000,
         &["a"],
         vec![slot(1, "a", SlotState::Granted, counts(510, 7))],
     );
-    let d = deltas(Some(&base), &fell);
-    assert_eq!((d[0].1.lost, d[0].1.recovered, d[0].1.missing), (10, 7, 3));
+    let (rows, _) = step(Some(&base), &fell);
+    let d = rows[0].1;
+    assert_eq!((d.lost, d.recovered, d.missing), (510, 7, 0));
 }
 
 #[test]
 fn a_new_slot_counts_whole_and_a_slot_with_another_source_is_a_new_baseline() {
-    let base = Baseline::of(&read(
-        1000,
-        &[],
-        vec![slot(1, "a", SlotState::Off, counts(50, 0))],
-    ));
+    let (_, base) = step(
+        None,
+        &read(1000, &[], vec![slot(1, "a", SlotState::Off, counts(50, 0))]),
+    );
     let now = read(
         1000,
         &["b"],
@@ -116,7 +159,20 @@ fn a_new_slot_counts_whole_and_a_slot_with_another_source_is_a_new_baseline() {
             slot(3, "", SlotState::Off, counts(9, 0)),
         ],
     );
-    assert_eq!(deltas(Some(&base), &now), [("c".to_owned(), c(3, 3))]);
+    let (rows, base) = step(Some(&base), &now);
+    assert_eq!(rows, [("c".to_owned(), m(c(3, 3), 0))]);
+    // From the new baseline on, slot 1 counts for b.
+    let later = read(
+        1000,
+        &["b"],
+        vec![
+            slot(1, "b", SlotState::Asking, counts(64, 0)),
+            slot(2, "c", SlotState::Granted, counts(3, 3)),
+            slot(3, "", SlotState::Off, counts(9, 0)),
+        ],
+    );
+    let (rows, _) = step(Some(&base), &later);
+    assert_eq!(rows, [("b".to_owned(), m(c(4, 0), 0))]);
 }
 
 #[test]
@@ -469,4 +525,24 @@ fn reads_left_unrolled_before_a_restart_are_rolled_up_at_the_start() {
         )
         .unwrap();
     assert_eq!(hours, 2);
+}
+
+#[test]
+fn a_read_asked_before_a_newer_kept_one_does_not_replace_it() {
+    let latest = Latest::default();
+    let on = read(1, &["mbc-snv"], Vec::new());
+    let off = read(1, &[], Vec::new());
+    // The reader asks; meanwhile a switch keeps its fresh read (link on).
+    let asked = Instant::now();
+    std::thread::sleep(Duration::from_millis(5));
+    keep(&latest, "stream-obs", on.clone(), Instant::now());
+    // The reader's older read (link still off) comes back: not kept.
+    keep(&latest, "stream-obs", off.clone(), asked);
+    let kept = |l: &Latest| l.read().unwrap()["stream-obs"].state.links_total;
+    assert_eq!(kept(&latest), 1);
+    // A read asked after it is kept.
+    std::thread::sleep(Duration::from_millis(5));
+    keep(&latest, "Stream-OBS", off, Instant::now());
+    assert_eq!(kept(&latest), 0);
+    assert_eq!(latest.read().unwrap()["stream-obs"].device, "Stream-OBS");
 }
