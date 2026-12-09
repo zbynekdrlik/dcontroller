@@ -265,6 +265,10 @@ pub(crate) struct Chart<'a> {
     /// The y axis reaches at least the (smallest) latency.
     pub(crate) floor: f64,
     pub(crate) height: u32,
+    /// One connection's resend bars (#219): recovered and still missing
+    /// per bucket, in a band of their own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) resend: Option<&'a dcontroller_api::resend::ResendSeries>,
 }
 
 /// The chart's data for `dcChart.latency`, in ms: per source device its
@@ -281,6 +285,7 @@ pub fn only_source(h: &History, from: &str) -> History {
     let mut out = h.clone();
     out.flows
         .retain(|f| source_of(f).eq_ignore_ascii_case(from));
+    out.resend.retain(|r| r.source.eq_ignore_ascii_case(from));
     out
 }
 
@@ -360,6 +365,7 @@ fn chart_json_for(h: &History, height: u32, one_link: bool) -> String {
         sources,
         thresholds,
         height,
+        resend: if one_link { h.resend.first() } else { None },
     };
     serde_json::to_string(&chart).unwrap_or_else(|_| "{}".into())
 }
@@ -539,6 +545,7 @@ fn bridge_chart(b: &Bridge, height: u32, only: Option<bool>) -> String {
         },
         floor: 0.0,
         height,
+        resend: None,
     };
     serde_json::to_string(&chart).unwrap_or_else(|_| "{}".into())
 }
@@ -607,6 +614,7 @@ pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: 
         axis: "latency, ms",
         floor: 0.0,
         height,
+        resend: None,
     };
     serde_json::to_string(&chart).unwrap_or_else(|_| "{}".into())
 }
@@ -652,6 +660,7 @@ pub fn dsync_chart_json(h: &dcontroller_api::DsyncHistory, label: &str, height: 
         axis: "phase error, µs",
         floor: 0.0,
         height,
+        resend: None,
     };
     serde_json::to_string(&chart).unwrap_or_else(|_| "{}".into())
 }

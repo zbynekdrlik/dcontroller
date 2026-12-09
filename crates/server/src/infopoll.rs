@@ -99,8 +99,8 @@ impl Poll {
     }
 
     /// One round over the listed devices: each one due is asked with `ask`
-    /// (`None`: not asked now, e.g. no device id yet) and what it came to
-    /// goes to `on`. Gives the listed devices' keys (their names in lower
+    /// (`None`: not asked now, e.g. no device id yet; at most one device
+    /// that does not answer a round) and what it came to goes to `on`. Gives the listed devices' keys (their names in lower
     /// case), for the reader to drop what it keeps of the others.
     pub fn round<T>(
         &mut self,
@@ -134,6 +134,10 @@ impl Poll {
         let Some((_, sock)) = &self.sock else {
             return keys;
         };
+        // A device that does not answer costs the whole wait: one of them a
+        // round, so a rig of many other devices never holds up the reads
+        // of those that answer.
+        let mut quiet_asked = false;
         for (d, _) in &devices {
             if stop.load(Ordering::Relaxed) {
                 break;
@@ -141,6 +145,12 @@ impl Poll {
             let peer = self.peers.entry(d.name.to_ascii_lowercase()).or_default();
             if peer.next.is_some_and(|n| n > Instant::now()) {
                 continue;
+            }
+            if !peer.answers {
+                if quiet_asked {
+                    continue;
+                }
+                quiet_asked = true;
             }
             let asked = Instant::now();
             let Some(r) = ask(sock, d) else {

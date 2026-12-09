@@ -166,7 +166,13 @@ impl MapView {
 
 /// Reads the connections' summaries.
 pub fn load_links(m: MapCtl) {
-    spawn_local(async move {
+    spawn_local(fetch_links(m));
+}
+
+/// [`load_links`], awaited: a caller that must show what the server
+/// says now (#219: a switch's button) waits for it.
+pub async fn fetch_links(m: MapCtl) {
+    {
         let r = pages::get_json::<Links>("/api/links").await;
         let p = pages::get_json::<dcontroller_api::Places>("/api/places").await;
         let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
@@ -188,7 +194,7 @@ pub fn load_links(m: MapCtl) {
         if m.services.with_untracked(|old| old.as_ref() != Some(&s)) {
             m.services.set(Some(s));
         }
-    });
+    }
 }
 
 /// The rig services' state (#197), without the answers' ages: they move

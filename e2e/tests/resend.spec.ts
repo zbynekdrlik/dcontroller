@@ -11,8 +11,10 @@ import { nav, root, run } from "../env";
 // itself, so netem drops a share of the flow's packets to the receiver
 // (its RX flow ports): the receiver asks them again, the server reads what
 // it recovered, and the line, its tiles and its chart show it; dropping
-// the resends too leaves holes still missing, and the line turns red. The
-// test device (`low_latency`) refuses a switch of its own line.
+// the resends too leaves holes still missing, and the line turns red. With
+// no line from the source any more, the link still on is switched off on
+// the receiver's own panel. The test device (`low_latency`) refuses a
+// switch of its own line.
 const DEVICE = "dc-e2e-device";
 const SOURCE = "dc-e2e-resend-src";
 const RESEND = "dc-e2e-resend";
@@ -155,17 +157,25 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     tc("qdisc", "del", "dev", "lo", "root");
     shaped = false;
 
-    // Switched off again, the same way.
+    // Unsubscribed: no line from the source now. The link is still on, so
+    // the receiver's own panel offers its switch, named by its source.
+    const unsub = await page.request.post("/api/subscription", { data: { rx_device: RESEND, rx_channel: 1, source: null } });
+    expect((await unsub.json()).ok).toBe(true);
+    await expect.poll(async () => (await line())?.state, { timeout: 30_000 }).toBe("no_slot");
+    await page.goto(`/#map/device/${RESEND}`);
+    const orphan = page.getByTestId("map-resend");
+    await expect(orphan).toHaveText(`Resend from ${SOURCE}: on`, { timeout: 30_000 });
+    await expect(orphan).toHaveAttribute("aria-pressed", "true");
     page.once("dialog", (d) => {
       asked = d.message();
       d.accept();
     });
-    await button.click();
-    await expect(page.getByTestId("map-resend-note")).toHaveText("Resend off", { timeout: 15_000 });
+    await orphan.click();
+    // Off: the switch goes with the link.
+    await expect(orphan).toHaveCount(0, { timeout: 15_000 });
     expect(asked).toBe(`Switch resend off: ${RESEND} ← ${SOURCE}?\nLost packets from ${SOURCE} are no longer asked again.`);
-    await expect(button).toHaveText("Resend: off", { timeout: 15_000 });
     expect((await line())?.on ?? false).toBe(false);
-    expect((await logged())[0]).toMatchObject({ name_before: "on", name_asked: "off", name_after: "off", ok: true, message: "switched off" });
+    expect((await logged())[0]).toMatchObject({ rx_device: RESEND, rx_label: SOURCE, name_before: "on", name_asked: "off", name_after: "off", ok: true, message: "switched off" });
 
     // The test device is `low_latency`: its own line's switch is refused
     // by the device; the key stays at the button, its words in the hover.

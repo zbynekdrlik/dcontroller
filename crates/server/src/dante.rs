@@ -670,6 +670,14 @@ impl State {
         self.ip
     }
 
+    /// The listed devices' names.
+    pub fn names(&self) -> Vec<String> {
+        self.devices
+            .values()
+            .map(|e| e.device.name.clone())
+            .collect()
+    }
+
     /// The listed devices at `ip`, sorted by name (case aside).
     pub fn names_at(&self, ip: Ipv4Addr) -> Vec<String> {
         let mut out: Vec<String> = self

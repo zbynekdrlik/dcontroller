@@ -68,10 +68,13 @@ pub struct Counts {
     pub asked: u64,
     pub lost: u64,
     pub recovered: u64,
-    /// Lost and not recovered in time, counted once a hole is settled: a
-    /// hole still open at two reads in a row ([`step`]). dstack counts a
-    /// loss at its first ask and its recovery when the resent packet
-    /// comes, so a hole open at one read may be recovered right after it.
+    /// Lost and not recovered in time (`lost - recovered`, the ticket's
+    /// measure), counted once holes are settled: open at two reads in a
+    /// row ([`step`]). dstack counts a loss at its first ask and its
+    /// recovery when the resent packet comes, so a hole open at one read
+    /// may be recovered right after it. An approximation: the counts are
+    /// per slot, not per hole (two holes each open at one read count as
+    /// one), and a hole the late original filled stays in `lost`.
     pub missing: u64,
     pub duplicated: u64,
     pub too_late: u64,
@@ -381,11 +384,7 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
     let mut told: HashSet<String> = HashSet::new();
     let mut rolled = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        let names: Vec<String> = dante::snapshot(dante)
-            .devices
-            .into_iter()
-            .map(|d| d.name)
-            .collect();
+        let names = dante.read().unwrap_or_else(|e| e.into_inner()).names();
         let keys = poll.round(
             dante,
             stop,
@@ -423,6 +422,8 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
                     Heard::Stopped => {
                         warn!(device = %d.name, misses = CADENCE.misses,
                             "resend: device stopped answering its resend state");
+                        // It answered: its silence is no old dstack.
+                        told.insert(key.clone());
                         latest
                             .write()
                             .unwrap_or_else(|e| e.into_inner())

@@ -107,10 +107,7 @@ pub fn MapDetail(
         match (sel, data, bridge) {
             (Some(map::Sel::Link { from, .. }), Some(Ok(hd)), _) => {
                 // With its resend bars (#219).
-                pages::draw_chart(
-                    el.unchecked_ref(),
-                    &crate::resend::chart_json(&hd, &from, 300),
-                );
+                pages::draw_chart(el.unchecked_ref(), &hist::link_chart_json(&hd, &from, 300));
             }
             (Some(map::Sel::Bridge { to_dante, .. }), _, Some(b)) => {
                 pages::draw_chart(

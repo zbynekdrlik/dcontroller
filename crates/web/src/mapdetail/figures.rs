@@ -265,7 +265,7 @@ fn resend(
         {tile_titled("map-recovered", "Recovered".to_owned(), map::num(rec), last(wrec), false,
             format!("Lost on the wire, asked again from {from} and played in time."))}
         {tile_titled("map-missing", "Still missing".to_owned(), map::num(miss), last(wmiss), miss > 0,
-            "Lost and not recovered in time: gaps the audio had.".to_owned())}
+            "Lost and not recovered in time: gaps the audio had. About: lost minus recovered, a hole counted once it is open at two reads in a row.".to_owned())}
     })
 }
 

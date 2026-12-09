@@ -48,7 +48,8 @@ pub struct ResendLine {
     /// window ([`WINDOWS`]).
     pub recovered: [u64; 4],
     /// Packets lost and not recovered in time (gaps the audio had), per
-    /// window; a hole counts once it is open at two reads in a row.
+    /// window: about `lost - recovered`, a hole counted once it is open at
+    /// two reads in a row (the counts are per slot, not per hole).
     pub missing: [u64; 4],
 }
 

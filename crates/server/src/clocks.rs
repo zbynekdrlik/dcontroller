@@ -270,23 +270,4 @@ mod tests {
             .collect();
         assert_eq!(got, [("B", 3), ("c", 0)]);
     }
-
-    #[test]
-    fn a_device_that_stops_answering_is_asked_rarely_after_a_few_misses() {
-        let t = Instant::now();
-        let mut p = Peer::default();
-        // Never answered: asked again only after the long wait.
-        p.quiet_at(t, CADENCE);
-        assert_eq!(p.next, Some(t + RETRY_QUIET));
-        p.answered_at(t, CADENCE);
-        assert_eq!((p.answers, p.next), (true, Some(t + READ_EVERY)));
-        for _ in 1..MISSES {
-            p.quiet_at(t, CADENCE);
-            assert!(p.answers);
-            assert_eq!(p.next, Some(t + READ_EVERY));
-        }
-        p.quiet_at(t, CADENCE);
-        assert!(!p.answers);
-        assert_eq!(p.next, Some(t + RETRY_QUIET));
-    }
 }

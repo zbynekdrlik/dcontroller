@@ -760,11 +760,7 @@ async fn links(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Li
     tokio::task::spawn_blocking(move || {
         let mut l = s.history.links(now)?;
         // The resend links (#219): each line's state and windows.
-        let listed: Vec<String> = dante::snapshot(&s.dante)
-            .devices
-            .into_iter()
-            .map(|d| d.name)
-            .collect();
+        let listed = s.dante.read().unwrap_or_else(|e| e.into_inner()).names();
         // Its error never takes the Map's other figures with it.
         match resend::links_part(&s.resend, &s.history, &listed, now) {
             Ok(part) => (l.resend, l.resend_devices) = part,

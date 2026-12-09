@@ -317,6 +317,7 @@ pub fn chart_json(h: &PortHistory, height: u32) -> String {
             .collect(),
         floor: 1.0,
         height,
+        resend: None,
     };
     serde_json::to_string(&chart).unwrap_or_else(|_| "{}".into())
 }

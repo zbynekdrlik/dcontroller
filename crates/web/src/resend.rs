@@ -6,7 +6,7 @@
 //! Off by default: nothing switches on without a user's confirmed click.
 
 use super::*;
-use crate::mappage::{MapCtl, load_links};
+use crate::mappage::{MapCtl, fetch_links};
 use dcontroller_api::resend::{ResendDevice, ResendLine, ResendReply, ResendSeries, ResendSwitch};
 use dcontroller_api::{History, Links};
 
@@ -48,7 +48,6 @@ pub fn state_words(l: &ResendLine) -> Option<String> {
         "no_flow" => "not supported: the source sends no flow here",
         "too_wide" => "not supported: the flow is too wide",
         "no_slot" => "no flow from the source now",
-        "" => "its state not read now",
         other => other,
     };
     Some(format!("resend on · {why}"))
@@ -193,26 +192,6 @@ pub fn range_sums(h: &History, from: &str) -> (u64, u64) {
     })
 }
 
-/// The line's chart (`hist::link_chart_json`) with its resend bars: per
-/// bucket, recovered and still missing (`charts.js` draws them in a band
-/// of their own, with their counts under the cursor).
-pub fn chart_json(h: &History, from: &str, height: u32) -> String {
-    let json = hist::link_chart_json(h, from, height);
-    let Some(s) = series_of(h, from) else {
-        return json;
-    };
-    match serde_json::from_str::<serde_json::Value>(&json) {
-        Ok(serde_json::Value::Object(mut o)) => {
-            o.insert(
-                "resend".to_owned(),
-                serde_json::json!({ "recovered": s.recovered, "missing": s.missing }),
-            );
-            serde_json::Value::Object(o).to_string()
-        }
-        _ => json,
-    }
-}
-
 /// The confirmation question of a switch.
 pub fn question(from: &str, to: &str, on: bool) -> String {
     if on {
@@ -311,8 +290,10 @@ pub fn Switch(from: String, to: String, #[prop(optional)] named: bool) -> impl I
                 Ok(now) => (format!("Resend {}", if *now { "on" } else { "off" }), true),
                 Err(why) => (why.clone(), false),
             };
+            // The links read again before the button may be pressed again:
+            // it shows the state the server read after the switch.
+            fetch_links(m).await;
             note.set(Some((hash, text, ok)));
-            load_links(m);
             busy.set(false);
         });
     };
@@ -498,11 +479,16 @@ mod tests {
         };
         assert_eq!(range_sums(&h, "mbc-snv"), (125, 4));
         assert_eq!(range_sums(&h, "dsg"), (0, 0));
-        let v: serde_json::Value = serde_json::from_str(&chart_json(&h, "mbc-snv", 300)).unwrap();
+        // The line's chart carries its own source's bars only.
+        let v: serde_json::Value =
+            serde_json::from_str(&hist::link_chart_json(&h, "mbc-snv", 300)).unwrap();
         assert_eq!(v["resend"]["recovered"], serde_json::json!([0, 120, 5]));
         assert_eq!(v["resend"]["missing"], serde_json::json!([0, 4, 0]));
-        // Another source: no bars.
-        let v: serde_json::Value = serde_json::from_str(&chart_json(&h, "dsg", 300)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&hist::link_chart_json(&h, "dsg", 300)).unwrap();
+        assert!(v.get("resend").is_none());
+        // A device's chart (every source) draws none.
+        let v: serde_json::Value = serde_json::from_str(&hist::chart_json(&h, 300)).unwrap();
         assert!(v.get("resend").is_none());
     }
 

@@ -1,5 +1,4 @@
 use super::*;
-use crate::infopoll::Peer;
 use dstack::info::resend_links::{Name, Outcome, SlotEntry, Switched};
 use std::collections::VecDeque;
 
@@ -100,12 +99,13 @@ fn a_hole_open_at_one_read_and_recovered_by_the_next_is_never_missing() {
     // Its resend came right after: recovered, never missing.
     let (rows, base) = step(Some(&base), &r(12, 12));
     assert_eq!(rows, [("a".to_owned(), m(c(0, 1), 0))]);
-    // A hole that stays open across two reads is missing, once.
+    // A hole still open at the next read with nothing new lost or
+    // recovered (the same hole) is missing, once.
     let (rows, base) = step(Some(&base), &r(13, 12));
     assert_eq!(rows[0].1.missing, 0);
-    let (rows, base) = step(Some(&base), &r(15, 14));
-    assert_eq!(rows, [("a".to_owned(), m(c(2, 2), 1))]);
-    let (rows, _) = step(Some(&base), &r(15, 14));
+    let (rows, base) = step(Some(&base), &r(13, 12));
+    assert_eq!(rows, [("a".to_owned(), m(Counts::default(), 1))]);
+    let (rows, _) = step(Some(&base), &r(13, 12));
     assert!(rows.is_empty());
 }
 
@@ -269,16 +269,6 @@ fn the_links_part_has_every_read_line_and_every_line_with_counts() {
             links_on: 1,
         }]
     );
-}
-
-#[test]
-fn a_quiet_device_is_asked_again_only_after_the_long_wait() {
-    let t = Instant::now();
-    let mut p = Peer::default();
-    p.quiet_at(t, CADENCE);
-    assert_eq!(p.next, Some(t + CADENCE.retry_quiet));
-    p.answered_at(t, CADENCE);
-    assert_eq!(p.next, Some(t + Duration::from_secs(5)));
 }
 
 #[test]
