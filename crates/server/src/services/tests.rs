@@ -525,5 +525,9 @@ fn an_answer_is_no_settings_for_a_4xx_or_a_2xx_that_is_no_json() {
     );
     assert_eq!(absent(&a(200, r#"{"fps": 50}"#)), None);
     assert_eq!(absent(&a(503, "busy")), None);
+    // Settings there but not served now: an error, never "none".
+    for code in [401, 403, 408, 429] {
+        assert_eq!(absent(&a(code, "later")), None, "{code}");
+    }
     assert_eq!(absent(&Err("connection refused".to_owned())), None);
 }

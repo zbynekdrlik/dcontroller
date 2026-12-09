@@ -93,14 +93,7 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(top.getByTestId("tile-clock")).toContainText(`dsync not locked: ${DSYNC.down}`, { timeout: 30_000 });
   await expect(top.getByTestId("tile-clock")).toHaveClass(/\bbad\b/);
   // The bridge's underruns, the devices, subscriptions, network and mDNS:
-  // shown only in trouble. The bridge's, when shown, speaks of the Map's
-  // time choice (#200: no day figure, 1 h chosen above).
-  const bridges = top.getByTestId("tile-bridges");
-  if ((await bridges.count()) > 0) {
-    await expect(bridges).toHaveClass(/\bbad\b/);
-    await expect(bridges).toContainText("Bridge underruns · 1 h");
-    await expect(bridges).toContainText("1 bridge");
-  }
+  // shown only in trouble (each forced into it in `lean.spec.ts`).
   const okTiles = await top.locator(".tile.ok").evaluateAll((l) => l.map((t) => (t as HTMLElement).dataset.testid));
   expect(okTiles.filter((id) => id !== "tile-connections" && id !== "tile-clock")).toEqual([]);
   // None cuts its text (#213, owner 8.12.2026: the strip wraps instead,
@@ -904,7 +897,7 @@ test("a device that moved to another network the server hears is seen there, not
   }
 });
 
-test("on a phone the map opens on the connections' table and no page scrolls sideways", async ({ page }) => {
+test("on a phone the connections' table and the drawing fit, and no page scrolls sideways", async ({ page }) => {
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);

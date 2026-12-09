@@ -62,6 +62,15 @@ pub fn pick(levels: &[ChannelLevel], channel: Option<u16>) -> Option<&ChannelLev
     }
 }
 
+/// Reports keyed by device name in ASCII lower case (Dante compares names
+/// case aside): how the matrix and the Map's panel keep `/api/levels`.
+pub fn by_device(reports: Vec<MeterReport>) -> HashMap<String, MeterReport> {
+    reports
+        .into_iter()
+        .map(|m| (m.device.to_ascii_lowercase(), m))
+        .collect()
+}
+
 /// The device sends no meter frames: its watch ran and gave up waiting
 /// (`error` set, no frame), not merely just started.
 pub fn no_meters(r: Option<&MeterReport>) -> bool {

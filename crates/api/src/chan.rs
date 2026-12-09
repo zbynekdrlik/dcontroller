@@ -12,6 +12,15 @@ pub fn channel(number: u16, label: &str) -> String {
     format!("{number} \u{b7} {label}")
 }
 
+/// A channel whose number may not be known: `1 · STREAM master L`, or
+/// `? · STREAM master L` (a source not found on its device).
+pub fn maybe(number: Option<u16>, label: &str) -> String {
+    match number {
+        Some(n) => channel(n, label),
+        None => format!("? \u{b7} {label}"),
+    }
+}
+
 /// A channel of a device: `dsg 1 · STREAM master L`.
 pub fn on(device: &str, number: u16, label: &str) -> String {
     format!("{device} {}", channel(number, label))
@@ -89,10 +98,7 @@ impl Index {
     /// A source's channel without its device: `1 · STREAM master L`
     /// (`? · …` when not known).
     pub fn source_channel(&self, s: &Source) -> String {
-        match self.tx(&s.device, &s.channel) {
-            Some(n) => channel(n, &s.channel),
-            None => format!("? \u{b7} {}", s.channel),
-        }
+        maybe(self.tx(&s.device, &s.channel), &s.channel)
     }
 }
 
@@ -145,6 +151,8 @@ mod tests {
     fn a_channel_reads_number_then_name_and_a_source_its_device_first() {
         assert_eq!(channel(1, "STREAM master L"), "1 · STREAM master L");
         assert_eq!(on("dsg", 1, "STREAM master L"), "dsg 1 · STREAM master L");
+        assert_eq!(maybe(Some(1), "Mix L"), "1 · Mix L");
+        assert_eq!(maybe(None, "Mix L"), "? · Mix L");
         let ix = Index::of(&devices());
         let s = |c: &str, d: &str| Source {
             channel: c.into(),

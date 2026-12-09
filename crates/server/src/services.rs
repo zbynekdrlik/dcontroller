@@ -223,10 +223,12 @@ fn json_of(what: &str, a: Result<Answer, String>) -> Result<(Value, Option<Strin
 
 /// Why an answer is no settings at all (#202): a 4xx, or a 2xx whose body
 /// is no JSON (strih-tally's lamps' WebSocket port answers 426 and text).
-/// `None` for a JSON answer, a 5xx or no answer: those are trouble.
+/// `None` for a JSON answer, a 5xx or no answer, and for the 4xx that say
+/// the settings are there but not served now (401, 403 refused; 408, 429
+/// try later): those are trouble, shown as an error.
 pub fn absent(a: &Result<Answer, String>) -> Option<String> {
     let a = a.as_ref().ok()?;
-    if (400..500).contains(&a.code) {
+    if (400..500).contains(&a.code) && !matches!(a.code, 401 | 403 | 408 | 429) {
         return Some(refusal(a));
     }
     if (200..300).contains(&a.code) && serde_json::from_str::<Value>(&a.body).is_err() {

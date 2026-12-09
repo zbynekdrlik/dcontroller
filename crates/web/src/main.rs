@@ -159,13 +159,19 @@ fn App() -> impl IntoView {
         let on_hash = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
             record_use();
             let v = View::from_hash();
-            if view_now.get_untracked() != v {
+            let was = view_now.get_untracked();
+            if was != v {
                 view_now.set(v);
             }
             if v == View::Map {
                 let hash = window().location().hash().unwrap_or_default();
                 if let Some(t) = map::tab_of(&hash) {
                     mp.view.set(mappage::MapView::of(t));
+                } else if was != View::Map {
+                    // A choice's link from another page (a device's name,
+                    // an alarm) opens the drawing (#221: the Map is the
+                    // drawing; its tables have their own address).
+                    mp.view.set(mappage::MapView::Schema);
                 }
                 let c = map::Sel::from_hash(&hash);
                 if mp.chosen.get_untracked() != c {
@@ -366,11 +372,7 @@ fn App() -> impl IntoView {
         lv_busy.set(true);
         spawn_local(async move {
             match fetch_levels(&names).await {
-                Ok(r) => lv.0.set(
-                    r.into_iter()
-                        .map(|m| (m.device.to_ascii_lowercase(), m))
-                        .collect(),
-                ),
+                Ok(r) => lv.0.set(mtr::by_device(r)),
                 Err(e) => leptos::logging::log!("levels: {e}"),
             }
             lv_busy.set(false);

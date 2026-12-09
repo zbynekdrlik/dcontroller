@@ -91,6 +91,17 @@ test("the menu: every-day pages on top, the rest under a closed Advanced, each p
   await page.getByTestId("menu-button").click();
   await expect(advanced).not.toHaveAttribute("open");
   await page.getByTestId("menu-scrim").click();
+  // From the tables to another page, then a device's link back to the
+  // Map: the drawing, never the table left behind.
+  await nav(page, "map-tables");
+  await expect(page.getByTestId("map-links-panel")).toBeVisible();
+  await nav(page, "meters");
+  await page.locator(`[data-testid="mtr-device"][data-name="${DEVICE}"]`).click();
+  await page.getByTestId("mtr-head").getByTestId("dev-link").click();
+  await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
+  await expect(page.getByTestId("map").locator("svg.map")).toBeVisible();
+  await expect(page.getByTestId("map-view")).toHaveCount(0);
+  await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
 
   // Each use reached the record (#200), under the testid it always had.
   for (const c of moved) {
@@ -129,7 +140,79 @@ test("the strip: Connections and Clock always, any other tile only while it is i
   await page.unroute("**/api/devices");
   await page.goto("/#map");
   await expect(strip.getByTestId("tile-clock")).toBeVisible({ timeout: 30_000 });
-  await expect(strip.getByTestId("tile-devices")).toHaveCount(0);
+  await expect(strip.getByTestId("tile-devices")).toHaveCount(0, { timeout: 15_000 });
+
+  // Every other tile shows in its trouble, with its words and its link:
+  // the server's real answers passed on with one figure changed.
+  const forced: {
+    path: string;
+    change: (json: any) => void;
+    id: string;
+    cls: RegExp;
+    text: RegExp;
+    href: string;
+  }[] = [
+    {
+      path: "**/api/devices",
+      change: (j) => {
+        const d = j.devices.find((x: any) => x.name === DEVICE);
+        d.network[0].link_mbit = 100;
+      },
+      id: "tile-network",
+      cls: /\bwarn\b/,
+      text: /Network.*slow or down/s,
+      href: "#network",
+    },
+    {
+      path: "**/api/devices",
+      change: (j) => {
+        const d = j.devices.find((x: any) => x.name === DEVICE);
+        const r = d.channels.rx.find((x: any) => x.source);
+        r.state = "pending";
+      },
+      id: "tile-subs",
+      cls: /\bwarn\b/,
+      text: /Subscriptions.*not receiving/s,
+      href: "#routing",
+    },
+    {
+      path: "**/api/links",
+      change: (j) => {
+        j.bridges[0].to_asio_underruns_1h = 5;
+      },
+      id: "tile-bridges",
+      cls: /\bbad\b/,
+      text: /^Bridge underruns · 1 h/,
+      href: "#map",
+    },
+    {
+      path: "**/api/mdns",
+      change: (j) => {
+        // Before the meter's first minute is over there is none yet.
+        j.minute ??= { at: Math.floor(Date.now() / 1000), per_s: 999, top: [], over_cap: [], browsers: [] };
+        j.minute.over_cap = [{ source: "10.199.0.250", devices: [], per_s: 999 }];
+      },
+      id: "tile-mdns",
+      cls: /\bbad\b/,
+      text: /mDNS.*flood/s,
+      href: "#network",
+    },
+  ];
+  for (const f of forced) {
+    await page.route(f.path, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      f.change(json);
+      await route.fulfill({ response, json });
+    });
+    const t = strip.getByTestId(f.id);
+    await expect(t, f.id).toBeVisible({ timeout: 30_000 });
+    await expect(t, f.id).toHaveClass(f.cls);
+    await expect(t, f.id).toHaveText(f.text);
+    await expect(t, f.id).not.toContainText("24 h");
+    await expect(t, f.id).toHaveAttribute("href", f.href);
+    await page.unroute(f.path);
+  }
   expect(msgs).toEqual([]);
 });
 

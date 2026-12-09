@@ -118,10 +118,15 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(row).toContainText(`${VIDEO.cam} → ${VIDEO.obs}`);
   await expect(row).toContainText("frames lost in the last hour");
   await expect(page.locator('[data-testid="map-links"] [data-edge^="#map/link/"]')).toHaveCount(0);
-  // Back to audio: the Dante ones are back (the menu's line already let
-  // go of the video connection: its address is the tables', #221).
+  // A row chooses its connection, the table stays (#221).
+  await row.click();
+  await expect(page).toHaveURL(/#map\/video\//);
+  await expect(page.getByTestId("map-links-panel")).toBeVisible();
+  // Back to audio: the video connection shown lets go, the Dante ones are
+  // back, and the table keeps its own address (#221: `#map` is the drawing).
   await page.getByTestId("map-layer-audio").click();
   await expect(page).toHaveURL(/#map\/links$/);
+  await expect(page.getByTestId("map-links-panel")).toBeVisible();
   // A Dante line has no amber (#206): the Audio legend has no such key.
   await expect(page.locator(".legend i.warn")).toHaveCount(0);
   await expect(row).toHaveCount(0);

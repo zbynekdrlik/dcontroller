@@ -520,10 +520,22 @@ test("a service that serves no settings shows no Settings part", async ({ page }
   await expect(detail.getByTestId("svc-reload")).toHaveCount(0);
   await expect(detail.getByTestId("map-actions")).not.toContainText("Settings");
   await expect(detail).not.toContainText("WebSocket");
-  // A choice made again reads it again and still shows none.
+  // A choice made again reads it again and shows nothing meanwhile: the
+  // read held back 2 s, no Settings head or "Reading" line in that time.
+  const path = `**/api/services/${encodeURIComponent(id)}/config`;
+  await page.route(path, async (route) => {
+    await new Promise((r) => setTimeout(r, 2000));
+    await route.continue();
+  });
   await page.goto("/#map");
+  const again = page.waitForResponse((r) => r.url().includes(`/api/services/${encodeURIComponent(id)}/config`));
   await page.goto(`/#map/service/${encodeURIComponent(id)}`);
   await expect(detail.getByTestId("map-title")).toContainText(NOSETTINGS.app, { timeout: 30_000 });
+  await page.waitForTimeout(500);
+  await expect(detail.locator("h3.sub", { hasText: "Settings" })).toHaveCount(0);
+  await expect(detail.getByTestId("svc-reading")).toHaveCount(0);
+  await again;
   await expect(detail.getByTestId("svc-save")).toHaveCount(0);
+  await page.unroute(path);
   expect(msgs).toEqual([]);
 });

@@ -86,12 +86,13 @@ async function onePanel(page: Page, what: string) {
   await expect(d.getByTestId("map-title"), what).not.toHaveText("");
   const order = await d.evaluate((root) => {
     const ids = ["map-title", "map-state", "map-what", "map-tiles", "map-chart", "map-meters", "map-details", "map-actions"];
-    const els = ids.map((id) => root.querySelector(`[data-testid="${id}"]`));
+    // The parts there for this choice, each after the one before it.
+    const els = ids.map((id) => [id, root.querySelector(`[data-testid="${id}"]`)] as const).filter(([, e]) => e);
     const bad: string[] = [];
     for (let i = 1; i < els.length; i++) {
-      const a = els[i - 1];
-      const b = els[i];
-      if (a && b && !(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)) bad.push(`${ids[i - 1]} after ${ids[i]}`);
+      const [ia, a] = els[i - 1];
+      const [ib, b] = els[i];
+      if (!(a!.compareDocumentPosition(b!) & Node.DOCUMENT_POSITION_FOLLOWING)) bad.push(`${ia} after ${ib}`);
     }
     return bad;
   });

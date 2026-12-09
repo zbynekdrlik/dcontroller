@@ -30,10 +30,7 @@ pub struct Chan {
 impl Chan {
     /// As every page writes a channel (#176): `1 · Mix L`, `? · Mix L`.
     pub fn text(&self) -> String {
-        match self.number {
-            Some(n) => chan::channel(n, &self.label),
-            None => format!("? \u{b7} {}", self.label),
-        }
+        chan::maybe(self.number, &self.label)
     }
 }
 
@@ -175,7 +172,7 @@ pub fn level<'a>(
         .filter(|r| r.frames > 0)?;
     let list = if col.tx { &r.tx } else { &r.rx };
     match ch.number {
-        Some(n) => list.iter().find(|l| l.channel == n),
+        Some(n) => mtr::pick(list, Some(n)),
         None => list
             .iter()
             .find(|l| l.label.eq_ignore_ascii_case(&ch.label)),
@@ -214,11 +211,7 @@ pub fn provide(want: impl Fn() -> Vec<String> + Copy + Send + Sync + 'static) {
         p.busy.set(true);
         spawn_local(async move {
             match crate::fetch_levels(&names).await {
-                Ok(r) if want() == names => p.reports.set(
-                    r.into_iter()
-                        .map(|m| (m.device.to_ascii_lowercase(), m))
-                        .collect(),
-                ),
+                Ok(r) if want() == names => p.reports.set(mtr::by_device(r)),
                 Ok(_) => {}
                 Err(e) => leptos::logging::log!("panel levels: {e}"),
             }
