@@ -34,6 +34,8 @@ mod tests {
         ("settings.rs", include_str!("settings.rs")),
         ("svcform.rs", include_str!("svcform.rs")),
         ("svcpanel.rs", include_str!("svcpanel.rs")),
+        ("switches.rs", include_str!("switches.rs")),
+        ("swpage.rs", include_str!("swpage.rs")),
     ];
 
     /// Confirm dialogs (what will change) and warnings about a change.
