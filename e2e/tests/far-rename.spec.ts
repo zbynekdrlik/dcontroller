@@ -1,6 +1,6 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { FAR, nav, root, routed, run } from "../env";
 
@@ -211,6 +211,40 @@ test("a re-route refused by the server reads as refused, never as an unreachable
   expect(msgs).toEqual([]);
 });
 
+test("a bridge whose host cannot reach its server says the host is unreachable", async ({ page }) => {
+  test.setTimeout(180_000);
+  const msgs = watch(page);
+  const a = api(page);
+  // The bridge as systemd runs it, but its config's `bind` is a port no
+  // server listens on: the host is down (dstack v0.6.275, HostError::Down).
+  const config = resolve(run, "far-down.toml");
+  const suite = readFileSync(resolve(run, "config.toml"), "utf8");
+  expect(suite).toMatch(/^bind = "127\.0\.0\.1:\d+"$/m);
+  writeFileSync(config, suite.replace(/^bind = "127\.0\.0\.1:\d+"$/m, 'bind = "127.0.0.1:9"'));
+  await page.request.post("/api/far", { data: { sender: FAR.sender, action: "stop" } });
+  const bridge = spawn(resolve(root, "target/debug/dcontroller"), ["far-bridge", config, FAR.sender], { stdio: "ignore" });
+  try {
+    await expect
+      .poll(async () => (await a.devices()).devices.map((d: any) => d.name), { timeout: 60_000, intervals: [2_000] })
+      .toContain(FAR.device);
+    const out = await send(10, "rename", NEW, "reroute");
+    const plan = answer(out, "plan");
+    expect(plan.ok).toBe(false);
+    expect(plan.reason).toMatch(/^the host is unreachable: the dcontroller server at http:\/\/127\.0\.0\.1:9: /);
+    // No plan: no rename asked.
+    expect(out).not.toContain("renamed ");
+  } finally {
+    if (bridge.exitCode === null) {
+      const exited = new Promise((x) => bridge.once("exit", x));
+      bridge.kill("SIGTERM");
+      await exited;
+    }
+    rmSync(config, { force: true });
+    await restore(page);
+  }
+  expect(msgs).toEqual([]);
+});
+
 test("a bridge renamed outside dcontroller is shown, and its receivers move only on the confirmed re-route", async ({ page }) => {
   test.setTimeout(300_000);
   const msgs = watch(page);
@@ -247,9 +281,14 @@ test("a bridge renamed outside dcontroller is shown, and its receivers move only
     // write, every 30 s); the scene waits for the confirmed re-route.
     await expect.poll(async () => (await a.places())[OUTSIDE], { timeout: 45_000 }).toBe(PLACE);
     expect((await a.places())[FAR.device]).toBeUndefined();
-    // Logged as what the device did (no user confirmed it).
+    // Logged as what the device did (no user confirmed it), on the
+    // Changes page too.
     expect((await a.changes()).find((e: any) => e.kind === "rename" && e.what === "follow" && e.rx_device === OUTSIDE))
       .toMatchObject({ ok: true, user: "device status", name_before: FAR.device });
+    await nav(page, "changes");
+    await expect(page.getByTestId("change-row").filter({ hasText: `place and history of ${FAR.device} follow its new name ${OUTSIDE}` }).first())
+      .toBeVisible({ timeout: 15_000 });
+    await page.goto("/#map");
     expect(await a.sceneSource()).toBe(FAR.device);
 
     await page.getByTestId("renamed-alarm-open").click();

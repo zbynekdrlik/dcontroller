@@ -400,16 +400,23 @@ fn a_far_re_route_answers_a_refusal_or_the_receivers_with_why_not_all() {
         r.message,
         "re-routed 1 of 2 receiver(s) from nb-bridge to nb-studio; not: stage-rx 2 · In 2 (no reply)"
     );
-    // None of them, each tried: none moved, and why.
+    // None of them, each tried: re-routed none, refused with why (dstack's
+    // `NOT_REROUTED`: "reached and re-routed none").
     let none = Ok(Outcome {
         failed: vec![("stage-rx 2 · In 2".into(), "no reply".into())],
         ..Outcome::default()
     });
     let r = far_reply("nb-bridge", "nb-studio", none);
-    assert_eq!((r.ok, r.value), (true, Some(Vec::new())));
+    assert_eq!((r.ok, r.value), (false, None));
     assert!(
         r.message.contains("not: stage-rx 2 · In 2 (no reply)"),
         "{}",
         r.message
+    );
+    // Nobody planned: nothing to say.
+    let r = far_reply("nb-bridge", "nb-studio", Ok(Outcome::default()));
+    assert_eq!(
+        (r.ok, r.message.as_str(), r.value),
+        (true, "", Some(Vec::new()))
     );
 }

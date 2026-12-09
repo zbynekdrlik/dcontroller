@@ -95,6 +95,16 @@ pub fn follows(
     out
 }
 
+/// Whether the record `new` is the same app as the gone `old`: its maker
+/// and model and its TX and RX channel counts as `old`'s last record had
+/// them (a rename keeps them; another dstack app that took the freed slot
+/// differs); `None` while either is not read. (A stub until the next
+/// commit.)
+pub fn same_app(old: &api::Device, new: &api::Device) -> Option<bool> {
+    let _ = (old, new);
+    Some(true)
+}
+
 /// The renames already followed while they hold: each is followed once,
 /// again only after it stopped (renamed back) and came again.
 #[derive(Debug, Default)]
@@ -197,12 +207,33 @@ mod tests {
     const MAC: &str = "02:00:00:00:00:01";
 
     fn dev(name: &str, address: &str) -> api::Device {
+        app(name, address, "dsend")
+    }
+
+    /// A device of the app `model`, 2 TX and 2 RX channels read.
+    fn app(name: &str, address: &str, model: &str) -> api::Device {
+        let ch = |n: u16| api::RxChannel {
+            channel: n,
+            label: format!("{n}"),
+            ..api::RxChannel::default()
+        };
         api::Device {
             name: name.into(),
             address: address.into(),
+            manufacturer: Some("dstack".into()),
+            model: Some(model.into()),
             clock: Some(api::Clock {
                 id: MAC.into(),
                 ..api::Clock::default()
+            }),
+            channels: Some(api::Channels {
+                tx: (1..=2)
+                    .map(|n| api::TxChannel {
+                        channel: n,
+                        label: format!("{n}"),
+                    })
+                    .collect(),
+                rx: vec![ch(1), ch(2)],
             }),
             ..api::Device::default()
         }
@@ -272,7 +303,8 @@ mod tests {
         // Not seen in this run, but its last record is another port's.
         let fresh = sightings(&[(T - 30, &["pc-dsend"]), (T, &["pc-dlisten"])]);
         assert!(follows(&known, &listed, &fresh, &[], T).is_empty());
-        // A name with a place of its own is not the gone one's either.
+        // A name with a place of its own is not the gone one's either (a
+        // candidate with none still has to be the same app, `same_app`).
         let new_app = [dev("pc-intercom", "192.0.2.13:4440")];
         let seen = sightings(&[(T - 30, &["pc-dsend"]), (T, &["pc-intercom"])]);
         let known = vec![(dev("pc-dsend", "192.0.2.13:4440"), T - 30)];
@@ -349,5 +381,104 @@ mod tests {
         // The next pass moves nothing more and logs nothing more.
         f.pass(&st, &changes, &new, T + 30, false);
         assert_eq!(changes.list().unwrap().len(), entries.len());
+    }
+
+    #[test]
+    fn the_same_app_keeps_its_maker_model_and_channels() {
+        let a = app("pc-dsend", "192.0.2.13:4440", "dsend");
+        assert_eq!(
+            same_app(&a, &app("pc-studio", "192.0.2.13:4440", "dsend")),
+            Some(true)
+        );
+        // Another app in the slot: its model.
+        assert_eq!(
+            same_app(&a, &app("pc-dlisten", "192.0.2.13:4440", "dlisten")),
+            Some(false)
+        );
+        // The same model with other channels: another device.
+        let mut more = app("pc-studio", "192.0.2.13:4440", "dsend");
+        more.channels.as_mut().unwrap().rx.pop();
+        assert_eq!(same_app(&a, &more), Some(false));
+        // Not read yet: cannot tell.
+        let mut unread = app("pc-studio", "192.0.2.13:4440", "dsend");
+        unread.channels = None;
+        assert_eq!(same_app(&a, &unread), None);
+        unread.model = None;
+        assert_eq!(same_app(&unread, &a), None);
+    }
+
+    /// A store, a log and the gone device `old` listed (and remembered)
+    /// twice, at T - 60 and T - 30, its place STAGE.
+    fn listed_once(old: &api::Device) -> (Store, Changes, tempfile::NamedTempFile, Follower) {
+        let st = Store::memory().unwrap();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let changes = Changes::new(log.path().to_path_buf());
+        st.set_place(&old.name, "STAGE", None).unwrap();
+        let mut f = Follower::default();
+        for t in [T - 60, T - 30] {
+            st.remember(t, std::slice::from_ref(old)).unwrap();
+            f.pass(&st, &changes, std::slice::from_ref(old), t, false);
+        }
+        (st, changes, log, f)
+    }
+
+    fn place_of(st: &Store) -> String {
+        st.places().unwrap().places[0].device.clone()
+    }
+
+    #[test]
+    fn another_app_that_takes_the_freed_port_is_never_followed() {
+        // dsend gone from :4440, dlisten up on :4440 (its last record was
+        // that port too: the two swap the slot), or a fresh app there.
+        for (new, model) in [("pc-dlisten", "dlisten"), ("pc-fresh", "intercom")] {
+            let old = app("pc-dsend", "192.0.2.13:4440", "dsend");
+            let (st, changes, _log, mut f) = listed_once(&old);
+            if new == "pc-dlisten" {
+                st.remember(T - 3000, &[app(new, "192.0.2.13:4440", model)])
+                    .unwrap();
+            }
+            for t in [T, T + 31, T + 62] {
+                f.pass(
+                    &st,
+                    &changes,
+                    &[app(new, "192.0.2.13:4440", model)],
+                    t,
+                    false,
+                );
+            }
+            assert_eq!(place_of(&st), "pc-dsend", "{new}");
+            assert!(
+                changes.list().unwrap().iter().all(|e| e.what != "follow"),
+                "{new}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rename_waits_for_the_new_names_channels_then_follows() {
+        let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        let mut new = app("nb-studio", "192.0.2.13:4442", "dstack-far");
+        new.channels = None;
+        f.pass(&st, &changes, std::slice::from_ref(&new), T, false);
+        assert_eq!(place_of(&st), "nb-bridge");
+        // Read a pass later (past the first sighting's window): followed.
+        let new = app("nb-studio", "192.0.2.13:4442", "dstack-far");
+        f.pass(&st, &changes, &[new], T + 31, false);
+        assert_eq!(place_of(&st), "nb-studio");
+    }
+
+    #[test]
+    fn a_rename_left_while_a_carried_rename_runs_is_followed_after_it() {
+        let old = app("nb-bridge", "192.0.2.13:4442", "dstack-far");
+        let (st, changes, _log, mut f) = listed_once(&old);
+        let new = [app("nb-studio", "192.0.2.13:4442", "dstack-far")];
+        // A carry runs two passes; the rename stays due, and passes take a
+        // second more than 30 s.
+        f.pass(&st, &changes, &new, T, true);
+        f.pass(&st, &changes, &new, T + 31, true);
+        assert_eq!(place_of(&st), "nb-bridge");
+        f.pass(&st, &changes, &new, T + 62, false);
+        assert_eq!(place_of(&st), "nb-studio");
     }
 }

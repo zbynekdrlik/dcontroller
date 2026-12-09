@@ -3262,6 +3262,25 @@ mod tests {
         assert_eq!(change_target(&ix, &e), "put back device mics");
         e.what = "device".into();
         assert_eq!(change_target(&ix, &e), "rename device mics");
+        // A rename seen (#217): the place and the history followed it.
+        e.what = "follow".into();
+        e.name_before = Some("mic-rack".into());
+        assert_eq!(
+            change_target(&ix, &e),
+            "place and history of mic-rack follow its new name mics"
+        );
+        // A resend link switched (#219).
+        let r = ChangeEntry {
+            kind: "resend".into(),
+            what: "link".into(),
+            rx_device: "stream-obs".into(),
+            rx_label: "mbc-snv".into(),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&ix, &r),
+            "resend @ stream-obs \u{2190} mbc-snv"
+        );
     }
 
     #[test]

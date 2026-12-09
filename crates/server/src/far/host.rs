@@ -274,7 +274,10 @@ mod tests {
                 200,
                 r#"{"ok":false,"message":"the receivers on nb-bridge changed since the plan (0 now, 1 planned): nothing re-routed","value":null}"#,
             ),
-            (500, r#"{}"#),
+            (
+                422,
+                "Failed to deserialize the JSON body into the target type: missing field `old`",
+            ),
         ]);
         let host = ServerHost::new(bind, "nb");
         assert_eq!(
@@ -289,10 +292,11 @@ mod tests {
                 "the receivers on nb-bridge changed since the plan (0 now, 1 planned): nothing re-routed".into()
             ))
         );
-        // A server error is an answer too: reached.
+        // A server error is an answer too: reached, its words kept.
         let e = host.plan("nb-bridge", "nb-studio").unwrap_err();
         assert!(
-            matches!(&e, HostError::Refused(why) if why.contains("HTTP 500")),
+            matches!(&e, HostError::Refused(why)
+                if why.contains("HTTP 422") && why.contains("missing field `old`")),
             "{e:?}"
         );
         seen.join().unwrap();
