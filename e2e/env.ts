@@ -92,6 +92,14 @@ export const VDISPLAY = {
   at: `${routed.ip}:18792`,
 } as const;
 
+// A rig service that serves no settings (#202), as strih-tally's lamps'
+// port: its status is JSON, `/api/config` and `/api/schema` answer 426 with
+// the WebSocket server's text. Its box stands alone on the Video view.
+export const NOSETTINGS = {
+  at: `${routed.ip}:18794`,
+  app: "e2e-tally",
+} as const;
+
 // Two MikroTik switches (#215): `e2e/fake-switch.ts` stands in for them on
 // e2e1 (`isolated.sh`'s 10.198.0.11 and .12), announcing by MNDP to the
 // server's address there and answering SNMP v2c with `community` only.

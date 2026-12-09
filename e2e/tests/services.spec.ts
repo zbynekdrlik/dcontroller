@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
+import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
 
 // A rig service on the Map (#197): its box on the Video view (#213: a
 // service that is no intercom is the Video view's), under its host's box
@@ -477,5 +477,46 @@ test("vdisplay's status reads as values: objects as short lists, numbers rounded
     const [t, p] = [(await status.boundingBox())!, (await panel.boundingBox())!];
     expect(t.x + t.width, `${width} px`).toBeLessThanOrEqual(p.x + p.width + 1);
   }
+  expect(msgs).toEqual([]);
+});
+
+// A service that serves no settings (#202, strih-tally on SNV: its config
+// and schema answer 426 from its lamps' WebSocket server): its panel has no
+// Settings part, never the raw error.
+test("a service that serves no settings shows no Settings part", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const id = NOSETTINGS.at;
+  await expect
+    .poll(async () => ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === id)?.health ?? null, {
+      timeout: 30_000,
+    })
+    .toBe("ok");
+  // What the server says: no settings, not an error.
+  const form = await (await page.request.get(`/api/services/${encodeURIComponent(id)}/config`)).json();
+  expect([form.ok, form.none]).toEqual([false, true]);
+  expect(form.message).toContain("HTTP 426");
+
+  const read = page.waitForResponse((r) => r.url().includes(`/api/services/${encodeURIComponent(id)}/config`));
+  await page.goto(`/#map/service/${encodeURIComponent(id)}`);
+  const detail = page.getByTestId("map-detail");
+  await expect(detail.getByTestId("map-title")).toContainText(NOSETTINGS.app, { timeout: 30_000 });
+  await read;
+  // The panel's other parts are there; the Settings part is not.
+  await expect(detail.getByTestId("svc-status")).toBeAttached({ timeout: 15_000 });
+  await expect(detail.getByTestId("svc-reading")).toHaveCount(0, { timeout: 15_000 });
+  await expect(detail.getByTestId("svc-form-error")).toHaveCount(0);
+  await expect(detail.getByTestId("svc-save")).toHaveCount(0);
+  await expect(detail.getByTestId("svc-reload")).toHaveCount(0);
+  await expect(detail.getByTestId("map-actions")).not.toContainText("Settings");
+  await expect(detail).not.toContainText("WebSocket");
+  // A choice made again reads it again and still shows none.
+  await page.goto("/#map");
+  await page.goto(`/#map/service/${encodeURIComponent(id)}`);
+  await expect(detail.getByTestId("map-title")).toContainText(NOSETTINGS.app, { timeout: 30_000 });
+  await expect(detail.getByTestId("svc-save")).toHaveCount(0);
   expect(msgs).toEqual([]);
 });

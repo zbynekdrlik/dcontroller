@@ -398,6 +398,7 @@ impl Services {
                 schema,
                 sources,
                 sources_errors,
+                none: false,
             },
             (c, s) => {
                 let why: Vec<String> = [c.err(), s.err()].into_iter().flatten().collect();

@@ -126,7 +126,7 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
     .toBe(true);
   await expect
     .poll(async () => ((await page.request.get("/api/services").then((r) => r.json())) as any[]).filter((s) => s.health).length, { timeout: 30_000 })
-    .toBe(3);
+    .toBe(4);
   try {
     expect((await subscribe({ channel: "Mic", device: GONE })).status()).toBe(200);
     await page.goto("/#map");

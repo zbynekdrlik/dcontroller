@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, INTERCOM, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
+import { DSYNC, INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
 import { startSwitches } from "./fake-switch";
 
 // The stand-in dsync service node: its status, as dsync's contract names
@@ -179,6 +179,29 @@ function startService(at: string): Promise<Server> {
           rev += 1;
           send(200, { rev });
         } else send(404, { error: "not found" });
+      });
+    });
+    server.once("error", fail);
+    server.listen(Number(port), host, () => ok(server));
+  });
+}
+
+// A rig service that serves no settings (#202): strih-tally's lamps'
+// WebSocket port (SNV, 9.12.2026) answers its status as JSON and every
+// other path with HTTP 426 and a text body.
+function startNoSettings(at: string): Promise<Server> {
+  const [host, port] = at.split(":");
+  return new Promise((ok, fail) => {
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (`${req.method} ${req.url}` === "GET /api/status") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ app: NOSETTINGS.app, version: "sha256:e2e", run_id: "e2e-run", health: "ok", problems: [], links: [] }));
+        } else {
+          res.writeHead(426, { "content-type": "text/plain" });
+          res.end("Failed to open a WebSocket connection: missing Connection header.\n\nYou cannot access a WebSocket server directly with a browser. You need a WebSocket client.\n");
+        }
       });
     });
     server.once("error", fail);
@@ -431,10 +454,11 @@ export default async function globalSetup() {
   const service = await startService(SERVICE.at);
   const intercom = await startIntercom(INTERCOM.at);
   const vdisplay = await startVdisplay(VDISPLAY.at);
+  const nosettings = await startNoSettings(NOSETTINGS.at);
   const switches = await startSwitches();
   return async () => {
     await switches();
-    for (const s of [...dsync, ...video, service, intercom, vdisplay]) await new Promise((done) => s.close(done));
+    for (const s of [...dsync, ...video, service, intercom, vdisplay, nosettings]) await new Promise((done) => s.close(done));
     for (const [c, what] of [
       [child, "dstack-dev"],
       [bridge, "bridge_device"],
