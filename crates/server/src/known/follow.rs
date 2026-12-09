@@ -484,13 +484,12 @@ mod tests {
         st.set_place("nb-bridge", "STAGE", None).unwrap();
         let mut f = Follower::default();
         let old = [dev("nb-bridge", "192.0.2.13:4442")];
-        st.remember(T - 30, &old).unwrap();
-        f.pass(&st, &changes, &old, T - 30, false);
+        step(&st, &changes, &mut f, &old, T - 30, false);
         let new = [dev("nb-studio", "192.0.2.13:4442")];
         // While a carried rename runs: nothing moves.
-        f.pass(&st, &changes, &new, T, true);
+        step(&st, &changes, &mut f, &new, T, true);
         assert_eq!(st.places().unwrap().places[0].device, "nb-bridge");
-        f.pass(&st, &changes, &new, T, false);
+        step(&st, &changes, &mut f, &new, T, false);
         assert_eq!(st.places().unwrap().places[0].device, "nb-studio");
         let entries = changes.list().unwrap();
         let e = entries
@@ -506,7 +505,7 @@ mod tests {
             (Some("nb-bridge"), "nb-studio", crate::dante::DEVICE_STATUS)
         );
         // The next pass moves nothing more and logs nothing more.
-        f.pass(&st, &changes, &new, T + 30, false);
+        step(&st, &changes, &mut f, &new, T + 30, false);
         assert_eq!(changes.list().unwrap().len(), entries.len());
     }
 
@@ -543,10 +542,23 @@ mod tests {
         st.set_place(&old.name, "STAGE", None).unwrap();
         let mut f = Follower::default();
         for t in [T - 60, T - 30] {
-            st.remember(t, std::slice::from_ref(old)).unwrap();
-            f.pass(&st, &changes, std::slice::from_ref(old), t, false);
+            step(&st, &changes, &mut f, std::slice::from_ref(old), t, false);
         }
         (st, changes, log, f)
+    }
+
+    /// One pass as the known-devices thread runs it: the follow, then the
+    /// listing written down (`known.rs`).
+    fn step(
+        st: &Store,
+        changes: &Changes,
+        f: &mut Follower,
+        listed: &[api::Device],
+        t: i64,
+        carrying: bool,
+    ) {
+        f.pass(st, changes, listed, t, carrying);
+        st.remember(t, listed).unwrap();
     }
 
     fn place_of(st: &Store) -> String {
@@ -565,9 +577,10 @@ mod tests {
                     .unwrap();
             }
             for t in [T, T + 31, T + 62] {
-                f.pass(
+                step(
                     &st,
                     &changes,
+                    &mut f,
                     &[app(new, "192.0.2.13:4440", model)],
                     t,
                     false,
@@ -587,11 +600,11 @@ mod tests {
         let (st, changes, _log, mut f) = listed_once(&old);
         let mut new = app("nb-studio", "192.0.2.13:4442", "dstack-far");
         new.channels = None;
-        f.pass(&st, &changes, std::slice::from_ref(&new), T, false);
+        step(&st, &changes, &mut f, std::slice::from_ref(&new), T, false);
         assert_eq!(place_of(&st), "nb-bridge");
         // Read a pass later (past the first sighting's window): followed.
         let new = app("nb-studio", "192.0.2.13:4442", "dstack-far");
-        f.pass(&st, &changes, &[new], T + 31, false);
+        step(&st, &changes, &mut f, &[new], T + 31, false);
         assert_eq!(place_of(&st), "nb-studio");
     }
 
@@ -602,10 +615,10 @@ mod tests {
         let new = [app("nb-studio", "192.0.2.13:4442", "dstack-far")];
         // A carry runs two passes; the rename stays due, and passes take a
         // second more than 30 s.
-        f.pass(&st, &changes, &new, T, true);
-        f.pass(&st, &changes, &new, T + 31, true);
+        step(&st, &changes, &mut f, &new, T, true);
+        step(&st, &changes, &mut f, &new, T + 31, true);
         assert_eq!(place_of(&st), "nb-bridge");
-        f.pass(&st, &changes, &new, T + 62, false);
+        step(&st, &changes, &mut f, &new, T + 62, false);
         assert_eq!(place_of(&st), "nb-studio");
     }
 
@@ -619,9 +632,10 @@ mod tests {
         st.remember(T - 3000, &[app("pc-gtr", "192.0.2.13:4440", "dsend")])
             .unwrap();
         for t in [T, T + 31, T + 62] {
-            f.pass(
+            step(
                 &st,
                 &changes,
+                &mut f,
                 &[app("pc-gtr", "192.0.2.13:4440", "dsend")],
                 t,
                 false,
@@ -637,12 +651,20 @@ mod tests {
         let (st, changes, _log, mut f) = listed_once(&old);
         let mut unread = app("nb-studio", "192.0.2.13:4442", "dstack-far");
         unread.channels = None;
-        f.pass(&st, &changes, std::slice::from_ref(&unread), T, false);
-        // The operator places the new name meanwhile: it is its own now.
-        st.set_place("nb-studio", "FOH", None).unwrap();
-        f.pass(
+        step(
             &st,
             &changes,
+            &mut f,
+            std::slice::from_ref(&unread),
+            T,
+            false,
+        );
+        // The operator places the new name meanwhile: it is its own now.
+        st.set_place("nb-studio", "FOH", None).unwrap();
+        step(
+            &st,
+            &changes,
+            &mut f,
             &[app("nb-studio", "192.0.2.13:4442", "dstack-far")],
             T + 31,
             false,
@@ -689,18 +711,20 @@ mod tests {
         let mut unread = app("nb-studio", "192.0.2.13:4442", "dstack-far");
         unread.channels = None;
         for k in 0..25 {
-            f.pass(
+            step(
                 &st,
                 &changes,
+                &mut f,
                 std::slice::from_ref(&unread),
                 T + 31 * k,
                 false,
             );
         }
         // Read only after the last wait: no longer followed.
-        f.pass(
+        step(
             &st,
             &changes,
+            &mut f,
             &[app("nb-studio", "192.0.2.13:4442", "dstack-far")],
             T + 31 * 25,
             false,
@@ -715,12 +739,27 @@ mod tests {
         let mut unread = app("nb-studio", "192.0.2.13:4442", "dstack-far");
         unread.channels = None;
         // Seen at the window's edge (gone 75 s ago), read 2 passes later.
-        f.pass(&st, &changes, std::slice::from_ref(&unread), T + 45, false);
-        f.pass(&st, &changes, std::slice::from_ref(&unread), T + 76, false);
-        assert_eq!(place_of(&st), "nb-bridge");
-        f.pass(
+        step(
             &st,
             &changes,
+            &mut f,
+            std::slice::from_ref(&unread),
+            T + 45,
+            false,
+        );
+        step(
+            &st,
+            &changes,
+            &mut f,
+            std::slice::from_ref(&unread),
+            T + 76,
+            false,
+        );
+        assert_eq!(place_of(&st), "nb-bridge");
+        step(
+            &st,
+            &changes,
+            &mut f,
             &[app("nb-studio", "192.0.2.13:4442", "dstack-far")],
             T + 107,
             false,
@@ -735,11 +774,58 @@ mod tests {
         let (st, changes, _log, mut f) = listed_once(&old);
         let mut unread = app("nb-studio", "192.0.2.13:4442", "dstack-far");
         unread.channels = None;
-        f.pass(&st, &changes, std::slice::from_ref(&unread), T, false);
+        step(
+            &st,
+            &changes,
+            &mut f,
+            std::slice::from_ref(&unread),
+            T,
+            false,
+        );
         st.remember(T, std::slice::from_ref(&unread)).unwrap();
         let read = app("nb-studio", "192.0.2.13:4442", "dstack-far");
-        f.pass(&st, &changes, std::slice::from_ref(&read), T + 31, false);
+        step(
+            &st,
+            &changes,
+            &mut f,
+            std::slice::from_ref(&read),
+            T + 31,
+            false,
+        );
         st.remember(T + 31, &[read]).unwrap();
         assert_eq!(place_of(&st), "nb-studio");
+    }
+
+    #[test]
+    fn an_instance_that_came_back_on_the_freed_port_is_never_merged() {
+        // pc-vox on :4440 and pc-gtr (the same app) on :4441 side by side;
+        // pc-vox closes, pc-gtr restarts (a gap) and takes :4440. Its record
+        // from before it came up (on :4441) is its own, also once this
+        // run's write has moved it to :4440.
+        let st = Store::memory().unwrap();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let changes = Changes::new(log.path().to_path_buf());
+        st.set_place("pc-vox", "STAGE", None).unwrap();
+        let mut f = Follower::default();
+        let both = [
+            app("pc-vox", "192.0.2.13:4440", "dsend"),
+            app("pc-gtr", "192.0.2.13:4441", "dsend"),
+        ];
+        for t in [T - 60, T - 30] {
+            step(&st, &changes, &mut f, &both, t, false);
+        }
+        step(&st, &changes, &mut f, &[], T, false);
+        for t in [T + 31, T + 62, T + 93] {
+            step(
+                &st,
+                &changes,
+                &mut f,
+                &[app("pc-gtr", "192.0.2.13:4440", "dsend")],
+                t,
+                false,
+            );
+        }
+        assert_eq!(place_of(&st), "pc-vox");
+        assert!(changes.list().unwrap().iter().all(|e| e.what != "follow"));
     }
 }
