@@ -423,21 +423,6 @@ impl Carry {
     }
 }
 
-fn reply<T>(r: Result<T, String>) -> api::RenameReply<T> {
-    match r {
-        Ok(v) => api::RenameReply {
-            ok: true,
-            message: String::new(),
-            value: Some(v),
-        },
-        Err(message) => api::RenameReply {
-            ok: false,
-            message,
-            value: None,
-        },
-    }
-}
-
 /// `POST /api/rename/device/plan`: what the rename would change, read live.
 pub async fn plan_route(
     State(s): State<crate::Shared>,
@@ -445,7 +430,7 @@ pub async fn plan_route(
 ) -> Result<axum::Json<api::RenameReply<api::RenamePlan>>, StatusCode> {
     tokio::task::spawn_blocking(move || s.carry.plan(&s.history, &s.dante, &req))
         .await
-        .map(|r| axum::Json(reply(r)))
+        .map(|r| axum::Json(api::RenameReply::from(r)))
         .map_err(|e| {
             tracing::error!(error = %e, "carry plan: task failed");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -461,7 +446,7 @@ pub async fn run_route(
     let who = crate::user(&headers);
     tokio::task::spawn_blocking(move || s.carry.run(&s.history, &s.changes, &s.dante, &who, &req))
         .await
-        .map(|r| axum::Json(reply(r)))
+        .map(|r| axum::Json(api::RenameReply::from(r)))
         .map_err(|e| {
             tracing::error!(error = %e, "carry run: task failed");
             StatusCode::INTERNAL_SERVER_ERROR

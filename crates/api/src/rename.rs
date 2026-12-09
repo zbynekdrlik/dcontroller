@@ -108,9 +108,9 @@ pub struct RenameResult {
 }
 
 /// A device renamed outside dcontroller (Dante Controller, a far
-/// sender's dtray with "Rename only"; #217): the same device (clock id
-/// on its ARC port) listed under `new` while `receivers` still subscribe
-/// to `old`.
+/// sender's dtray with "Rename only"; #217): the same device (its clock id
+/// on its ARC port, else its MAC at its ARC address) listed under `new`
+/// while `receivers` still subscribe to `old`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Renamed {

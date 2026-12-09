@@ -313,25 +313,20 @@ async fn far_action(
 
 async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices> {
     let mut d = dante::snapshot(&s.dante);
-    // What was listed before and is not now (#122): its box stays on the Map.
+    // What was listed before and is not now (#122): its box stays on the
+    // Map. And what was renamed outside dcontroller with receivers left on
+    // the old name (#217): shown with a confirmed re-route, never moved by
+    // itself. One read of the remembered devices for both.
     let listed = d.devices.clone();
     let store = std::sync::Arc::clone(&s.history);
-    d.absent =
-        tokio::task::spawn_blocking(move || known::absent(&store, &listed, history::unix_now()))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::error!(error = %e, "known devices: task failed");
-                Vec::new()
-            });
-    // Renamed outside dcontroller with receivers left on the old name
-    // (#217): shown with a confirmed re-route, never moved by itself.
-    let (store, listed) = (std::sync::Arc::clone(&s.history), d.devices.clone());
-    d.renamed = tokio::task::spawn_blocking(move || known::renamed(&store, &listed))
-        .await
-        .unwrap_or_else(|e| {
-            tracing::error!(error = %e, "renamed devices: task failed");
-            Vec::new()
-        });
+    (d.absent, d.renamed) = tokio::task::spawn_blocking(move || {
+        known::absent_and_renamed(&store, &listed, history::unix_now())
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::error!(error = %e, "known devices: task failed");
+        (Vec::new(), Vec::new())
+    });
     // Heard on another network instead (#188).
     othernet::mark(
         &mut d.absent,

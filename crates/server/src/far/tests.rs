@@ -320,28 +320,28 @@ fn renamed_state(dir: &Path, b: &BridgeConfig, name: &str) {
 #[test]
 fn the_bridge_keeps_a_rename_and_starts_with_it() {
     let dir = tempfile::tempdir().unwrap();
-    let b = bridge("zbynek-nb");
+    let b = bridge("nb");
     // Never renamed: no state file, the config's name.
-    assert_eq!(kept_name(dir.path(), &b), "zbynek-nb-bridge");
+    assert_eq!(kept_name(dir.path(), &b), "nb-bridge");
     assert_eq!(
         state_path(dir.path(), &b),
-        dir.path().join("zbynek-nb-bridge.state.toml")
+        dir.path().join("nb-bridge.state.toml")
     );
-    renamed_state(dir.path(), &b, "zbynek-studio");
-    assert_eq!(kept_name(dir.path(), &b), "zbynek-studio");
+    renamed_state(dir.path(), &b, "nb-studio");
+    assert_eq!(kept_name(dir.path(), &b), "nb-studio");
     // A state made under another config name: the config's name wins
     // (dstack's rule), as the bridge starts.
     let text = std::fs::read_to_string(state_path(dir.path(), &b)).unwrap();
     let other = text.replace(
-        "config_name = \"zbynek-nb-bridge\"",
+        "config_name = \"nb-bridge\"",
         "config_name = \"someone-bridge\"",
     );
     assert_ne!(other, text);
     std::fs::write(state_path(dir.path(), &b), other).unwrap();
-    assert_eq!(kept_name(dir.path(), &b), "zbynek-nb-bridge");
+    assert_eq!(kept_name(dir.path(), &b), "nb-bridge");
     // A file that does not parse: the config's name.
     std::fs::write(state_path(dir.path(), &b), "name = ").unwrap();
-    assert_eq!(kept_name(dir.path(), &b), "zbynek-nb-bridge");
+    assert_eq!(kept_name(dir.path(), &b), "nb-bridge");
 }
 
 #[test]
@@ -377,10 +377,10 @@ fn a_start_checks_the_name_the_bridge_keeps() {
         sender: "nb".into(),
         action: "start".into(),
     };
-    let leg = Some("10.77.7.113".parse().unwrap());
+    let leg = Some("192.0.2.13".parse().unwrap());
     let at = |name: &str| api::Device {
         name: name.into(),
-        address: "10.77.7.50:4440".into(),
+        address: "192.0.2.50:4440".into(),
         ..api::Device::default()
     };
     // Its config name taken elsewhere is no clash now; its kept name is.
@@ -390,6 +390,6 @@ fn a_start_checks_the_name_the_bridge_keeps() {
     );
     assert_eq!(
         refusal(&b, dir.path(), &start, &[at("NB-studio")], leg).as_deref(),
-        Some("nb-studio is already the name of a device at 10.77.7.50")
+        Some("nb-studio is already the name of a device at 192.0.2.50")
     );
 }

@@ -426,7 +426,7 @@ fn App() -> impl IntoView {
         RwSignal::new(false),
     );
     provide_context(far_now);
-    provide_context(renamed::Last(RwSignal::new(None)));
+    provide_context(renamed::Last::new());
     let load_far = move || {
         spawn_local(async move {
             match fetch_far().await {

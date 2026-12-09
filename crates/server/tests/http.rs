@@ -488,13 +488,61 @@ async fn a_far_bridges_host_asks_only_from_the_box_and_for_a_configured_sender()
 #[tokio::test]
 async fn a_reroute_of_a_rename_the_server_does_not_see_is_refused_and_logged() {
     let dir = web();
-    let body = r#"{"old":"nb-bridge","new":"nb-studio","receivers":["iem-mixer 1 · In 1"]}"#;
-    let (status, text) = post(dir.path(), "/api/reroute", "application/json", body).await;
-    assert_eq!(status, StatusCode::OK);
-    let r: dcontroller_api::RenameReply<Vec<String>> = serde_json::from_str(&text).unwrap();
+    let shared = off();
+    let body = r#"{"old":"nb-bridge","new":"nb-studio","receivers":["mixer 1 · In 1"]}"#;
+    let res = app(dir.path(), shared.clone())
+        .oneshot(
+            Request::post("/api/reroute")
+                .header("content-type", "application/json")
+                .header("cf-access-authenticated-user-email", "op@example.com")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let r: dcontroller_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
     assert!(!r.ok);
     assert_eq!(
         r.message,
         "nb-bridge is not seen renamed to nb-studio now: nothing re-routed"
     );
+    // The refusal is in the changes log, by the operator.
+    let res = app(dir.path(), shared)
+        .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let e = log
+        .iter()
+        .find(|e| e.kind == "rename" && e.what == "reroute")
+        .expect("the refused re-route is logged");
+    assert_eq!(
+        (e.user.as_str(), e.ok, e.rx_device.as_str()),
+        ("op@example.com", false, "nb-studio")
+    );
+    assert_eq!(e.name_before.as_deref(), Some("nb-bridge"));
+    assert!(e.message.starts_with("refused: "), "{}", e.message);
+}
+
+#[tokio::test]
+async fn a_far_request_cloudflared_forwarded_is_refused_even_without_a_user() {
+    let dir = web();
+    let res = app(dir.path(), off())
+        .oneshot(
+            Request::post("/api/far/plan")
+                .header("content-type", "application/json")
+                .header("cf-ray", "8f00000000000000-VIE")
+                .body(Body::from(
+                    r#"{"sender":"nb","old":"nb-bridge","new":"nb-studio"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let r: dcontroller_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
+    assert_eq!(r.message, "only a far bridge on this box asks this");
 }

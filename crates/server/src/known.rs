@@ -131,13 +131,37 @@ pub fn renamed(store: &Store, listed: &[api::Device]) -> Vec<api::Renamed> {
 /// The devices remembered that `listed` does not hold (case aside, and not
 /// renamed), the most recently seen first.
 pub fn absent(store: &Store, listed: &[api::Device], now: i64) -> Vec<api::Absent> {
-    let known = match store.known() {
-        Ok(k) => k,
+    match store.known() {
+        Ok(k) => absent_in(&k, listed, now),
         Err(e) => {
             warn!(error = %e, "known devices: not read");
-            return Vec::new();
+            Vec::new()
         }
-    };
+    }
+}
+
+/// The absent and the renamed devices (#217) from one read of the
+/// remembered ones (`/api/devices`, polled by every page).
+pub fn absent_and_renamed(
+    store: &Store,
+    listed: &[api::Device],
+    now: i64,
+) -> (Vec<api::Absent>, Vec<api::Renamed>) {
+    match store.known() {
+        Ok(k) => (absent_in(&k, listed, now), renames(&k, listed)),
+        Err(e) => {
+            warn!(error = %e, "known devices: not read");
+            (Vec::new(), Vec::new())
+        }
+    }
+}
+
+/// [`absent`] of the remembered devices `known`.
+pub fn absent_in(
+    known: &[(api::Device, i64)],
+    listed: &[api::Device],
+    now: i64,
+) -> Vec<api::Absent> {
     // A box remembered under an older name too: the name it was last seen
     // with is the one (seen later under the other name = renamed).
     let renamed_later = |d: &api::Device, seen: i64| {
@@ -216,42 +240,38 @@ mod tests {
         }
     }
 
-    const MAC: &str = "68:1d:ef:57:b0:2f";
+    const MAC: &str = "02:00:00:00:00:01";
 
     #[test]
     fn a_rename_outside_shows_with_the_receivers_left_on_the_old_name() {
         // Remembered: both bridges of one box (one clock id, a port each).
         let known = vec![
-            (dev("zbynek-nb-bridge", "10.77.7.113:4442", MAC, &[]), 100),
-            (dev("marek-nb-bridge", "10.77.7.113:4441", MAC, &[]), 100),
+            (dev("nb-bridge", "192.0.2.13:4442", MAC, &[]), 100),
+            (dev("pc-bridge", "192.0.2.13:4441", MAC, &[]), 100),
         ];
         let listed = [
-            // zbynek-nb-bridge renamed (same clock id, same port).
-            dev("zbynek-studio", "10.77.7.113:4442", MAC, &[]),
-            dev("marek-nb-bridge", "10.77.7.113:4441", MAC, &[]),
+            // nb-bridge renamed (same clock id, same port).
+            dev("nb-studio", "192.0.2.13:4442", MAC, &[]),
+            dev("pc-bridge", "192.0.2.13:4441", MAC, &[]),
             dev(
-                "repraciky-zbor",
-                "10.77.7.200:4440",
-                "00:1d:c1:2e:ba:07",
-                &[
-                    ("zbynek-nb-bridge", "L"),
-                    ("zbynek-nb-bridge", "R"),
-                    ("marek-nb-bridge", "L"),
-                ],
+                "stage-rx",
+                "192.0.2.20:4440",
+                "02:00:00:00:00:02",
+                &[("nb-bridge", "L"), ("nb-bridge", "R"), ("pc-bridge", "L")],
             ),
         ];
         let r = renames(&known, &listed);
         assert_eq!(r.len(), 1);
         assert_eq!(
             (r[0].old.as_str(), r[0].new.as_str()),
-            ("zbynek-nb-bridge", "zbynek-studio")
+            ("nb-bridge", "nb-studio")
         );
         let rx: Vec<String> = r[0]
             .receivers
             .iter()
             .map(crate::reroute::receiver)
             .collect();
-        assert_eq!(rx, ["repraciky-zbor 1 · RX 1", "repraciky-zbor 2 · RX 2"]);
+        assert_eq!(rx, ["stage-rx 1 · RX 1", "stage-rx 2 · RX 2"]);
     }
 
     #[test]
@@ -310,57 +330,32 @@ mod tests {
 
     #[test]
     fn a_rename_with_no_receiver_left_or_another_device_is_none() {
-        let known = vec![(dev("zbynek-nb-bridge", "10.77.7.113:4442", MAC, &[]), 100)];
+        let known = vec![(dev("nb-bridge", "192.0.2.13:4442", MAC, &[]), 100)];
         // Re-routed already: nobody on the old name.
         let rerouted = [
-            dev("zbynek-studio", "10.77.7.113:4442", MAC, &[]),
-            dev(
-                "iem-mixer",
-                "10.77.7.111:4440",
-                "e0",
-                &[("zbynek-studio", "L")],
-            ),
+            dev("nb-studio", "192.0.2.13:4442", MAC, &[]),
+            dev("mixer", "192.0.2.11:4440", "e0", &[("nb-studio", "L")]),
         ];
         assert!(renames(&known, &rerouted).is_empty());
         // Gone, and another device (another port of the box) holds
         // receivers of nobody: no rename, the old name is just gone.
         let gone = [
-            dev("presenter-listen-snv", "10.77.7.113:4440", MAC, &[]),
-            dev(
-                "iem-mixer",
-                "10.77.7.111:4440",
-                "e0",
-                &[("zbynek-nb-bridge", "L")],
-            ),
+            dev("listen", "192.0.2.13:4440", MAC, &[]),
+            dev("mixer", "192.0.2.11:4440", "e0", &[("nb-bridge", "L")]),
         ];
         assert!(renames(&known, &gone).is_empty());
         // Another box (another clock id) that took the port, whatever its MAC.
-        let mut other = dev(
-            "zbynek-studio",
-            "10.77.7.113:4442",
-            "aa:bb:cc:dd:ee:ff",
-            &[],
-        );
+        let mut other = dev("nb-studio", "192.0.2.13:4442", "aa:bb:cc:dd:ee:ff", &[]);
         other.network = Some(vec![api::NetPort {
             mac: MAC.into(),
             ..api::NetPort::default()
         }]);
-        let iem = dev(
-            "iem-mixer",
-            "10.77.7.111:4440",
-            "e0",
-            &[("zbynek-nb-bridge", "L")],
-        );
+        let iem = dev("mixer", "192.0.2.11:4440", "e0", &[("nb-bridge", "L")]);
         assert!(renames(&known, &[other, iem]).is_empty());
         // Still listed under its name: no rename.
         let same = [
-            dev("zbynek-nb-bridge", "10.77.7.113:4442", MAC, &[]),
-            dev(
-                "iem-mixer",
-                "10.77.7.111:4440",
-                "e0",
-                &[("zbynek-nb-bridge", "L")],
-            ),
+            dev("nb-bridge", "192.0.2.13:4442", MAC, &[]),
+            dev("mixer", "192.0.2.11:4440", "e0", &[("nb-bridge", "L")]),
         ];
         assert!(renames(&known, &same).is_empty());
     }

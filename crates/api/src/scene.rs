@@ -189,6 +189,35 @@ pub struct SceneReply<T> {
     pub value: Option<T>,
 }
 
+impl<T> From<Result<T, String>> for SceneReply<T> {
+    /// `Ok`: the value; `Err`: the refusal's words.
+    fn from(r: Result<T, String>) -> Self {
+        match r {
+            Ok(v) => SceneReply {
+                ok: true,
+                message: String::new(),
+                value: Some(v),
+            },
+            Err(message) => SceneReply {
+                ok: false,
+                message,
+                value: None,
+            },
+        }
+    }
+}
+
+impl<T: Default> SceneReply<T> {
+    /// The value (its default when none came), or the refusal's words.
+    pub fn into_result(self) -> Result<T, String> {
+        if self.ok {
+            Ok(self.value.unwrap_or_default())
+        } else {
+            Err(self.message)
+        }
+    }
+}
+
 /// `GET /api/scenes/last`: the last scene switched to (`null` before the
 /// first switch), and every row where the live state now differs from it
 /// (an app restart can bring back an old subscription from its config).
@@ -206,4 +235,26 @@ pub struct LastSwitch {
     pub differs: Vec<PreviewRow>,
     /// The preview's warnings (receivers missing, offline, not answering).
     pub warnings: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_carries_the_value_or_the_refusals_words() {
+        let ok: SceneReply<Vec<String>> = Ok(vec!["a".to_owned()]).into();
+        assert!(ok.ok && ok.message.is_empty());
+        assert_eq!(ok.into_result().unwrap(), ["a"]);
+        let no: SceneReply<Vec<String>> = Err("changed since".to_owned()).into();
+        assert!(!no.ok && no.value.is_none());
+        assert_eq!(no.into_result().unwrap_err(), "changed since");
+        // An ok with no value is the default.
+        let empty = SceneReply::<Vec<String>> {
+            ok: true,
+            message: String::new(),
+            value: None,
+        };
+        assert!(empty.into_result().unwrap().is_empty());
+    }
 }

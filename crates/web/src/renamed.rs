@@ -8,12 +8,25 @@
 use super::*;
 use dcontroller_api::{Carried, RenameReply, Renamed, Reroute};
 
-/// The last re-route's words, kept past the card (it goes once the
-/// receivers are re-routed): the new name and the note.
+/// The re-route's state, kept past the card (the card is built again on
+/// every device poll, and goes once the receivers are re-routed): the
+/// last run's new name and note, and whether one runs (one at a time).
 #[derive(Clone, Copy)]
-pub struct Last(pub RwSignal<Option<(String, String)>>);
+pub struct Last {
+    pub note: RwSignal<Option<(String, String)>>,
+    pub busy: RwSignal<bool>,
+}
 
-/// A receiver as the server names it (`repraciky-zbor 1 · RX 1`).
+impl Last {
+    pub fn new() -> Last {
+        Last {
+            note: RwSignal::new(None),
+            busy: RwSignal::new(false),
+        }
+    }
+}
+
+/// A receiver as the server names it (`stage-rx 1 · In 1`).
 pub fn receiver(c: &Carried) -> String {
     chan::on(&c.rx_device, c.rx_channel, &c.rx_label)
 }
@@ -53,7 +66,7 @@ pub fn of<'a>(d: &'a Devices, name: &str) -> Option<&'a Renamed> {
 }
 
 /// Each receiver and the source it gets, numbered as every page numbers
-/// a source (`zbynek-studio 1 · L`, #176): the confirm's list and the
+/// a source (`nb-studio 1 · L`, #176): the confirm's list and the
 /// line's hover.
 pub fn moves(r: &Renamed, ix: &chan::Index) -> Vec<String> {
     r.receivers
@@ -114,11 +127,7 @@ async fn send(req: &Reroute) -> Result<Vec<String>, String> {
         return Err(format!("server answered {}", res.status()));
     }
     let reply: RenameReply<Vec<String>> = res.json().await.map_err(|e| e.to_string())?;
-    if reply.ok {
-        Ok(reply.value.unwrap_or_default())
-    } else {
-        Err(reply.message)
-    }
+    reply.into_result()
 }
 
 /// The rename on a device's card: the line (its receivers in the hover)
@@ -126,8 +135,7 @@ async fn send(req: &Reroute) -> Result<Vec<String>, String> {
 #[component]
 pub fn Card(r: Renamed) -> impl IntoView {
     let ctl = expect_context::<Ctl>();
-    let Last(last) = expect_context::<Last>();
-    let busy = RwSignal::new(false);
+    let Last { note, busy } = expect_context::<Last>();
     let ix = ctl.devices.with_untracked(|d| match d {
         Some(Ok(d)) => chan::Index::of(d),
         _ => chan::Index::default(),
@@ -138,6 +146,9 @@ pub fn Card(r: Renamed) -> impl IntoView {
     let ask = StoredValue::new((r, ix));
     let go = move |_| {
         let (r, ix) = ask.get_value();
+        if busy.get_untracked() {
+            return;
+        }
         if !window()
             .confirm_with_message(&question(&r, &ix))
             .unwrap_or(false)
@@ -152,7 +163,7 @@ pub fn Card(r: Renamed) -> impl IntoView {
                 receivers: r.receivers.iter().map(receiver).collect(),
             };
             let res = send(&req).await;
-            last.set(Some((r.new.clone(), result_text(&r, &res))));
+            note.set(Some((r.new.clone(), result_text(&r, &res))));
             busy.set(false);
         });
     };
@@ -166,10 +177,10 @@ pub fn Card(r: Renamed) -> impl IntoView {
 
 /// The last re-route's note on the card of `name` (its new name).
 pub fn note(name: &str) -> impl IntoView + use<> {
-    let Last(last) = expect_context::<Last>();
+    let Last { note, .. } = expect_context::<Last>();
     let name = name.to_owned();
     move || {
-        last.get()
+        note.get()
             .filter(|(of, _)| hist::same_name(of, &name))
             .map(|(_, text)| view! { <p class="muted small" data-testid="renamed-note">{text}</p> })
     }
@@ -181,11 +192,11 @@ mod tests {
 
     fn renamed(n: usize) -> Renamed {
         Renamed {
-            old: "zbynek-nb-bridge".into(),
-            new: "zbynek-studio".into(),
+            old: "nb-bridge".into(),
+            new: "nb-studio".into(),
             receivers: (1..=n)
                 .map(|i| Carried {
-                    rx_device: "repraciky-zbor".into(),
+                    rx_device: "stage-rx".into(),
                     rx_channel: u16::try_from(i).unwrap(),
                     rx_label: format!("RX {i}"),
                     channel: if i == 1 { "L" } else { "R" }.into(),
@@ -199,11 +210,11 @@ mod tests {
     fn the_line_says_who_lost_their_source() {
         assert_eq!(
             line(&renamed(2)),
-            "zbynek-nb-bridge renamed to zbynek-studio: 2 receivers lost their source"
+            "nb-bridge renamed to nb-studio: 2 receivers lost their source"
         );
         assert_eq!(
             line(&renamed(1)),
-            "zbynek-nb-bridge renamed to zbynek-studio: 1 receiver lost its source"
+            "nb-bridge renamed to nb-studio: 1 receiver lost its source"
         );
     }
 
@@ -214,22 +225,22 @@ mod tests {
         d.renamed = vec![renamed(2)];
         let (text, href) = alarm(&d).unwrap();
         assert!(text.ends_with("lost their source"), "{text}");
-        assert_eq!(href, "#map/device/zbynek-studio");
+        assert_eq!(href, "#map/device/nb-studio");
         let mut other = renamed(1);
         other.old = "dsg-old".into();
         other.new = "dsg".into();
         d.renamed.push(other);
         assert!(alarm(&d).unwrap().0.ends_with(" (and 1 more)"));
         // The card of either name shows it.
-        assert_eq!(of(&d, "ZBYNEK-studio").unwrap().old, "zbynek-nb-bridge");
-        assert_eq!(of(&d, "zbynek-nb-bridge").unwrap().new, "zbynek-studio");
-        assert!(of(&d, "iem-mixer").is_none());
+        assert_eq!(of(&d, "NB-studio").unwrap().old, "nb-bridge");
+        assert_eq!(of(&d, "nb-bridge").unwrap().new, "nb-studio");
+        assert!(of(&d, "mixer").is_none());
     }
 
     #[test]
     fn the_confirm_lists_each_receiver_and_its_numbered_new_source() {
         let studio = Device {
-            name: "zbynek-studio".into(),
+            name: "nb-studio".into(),
             channels: Some(dcontroller_api::Channels {
                 tx: vec![
                     dcontroller_api::TxChannel {
@@ -251,15 +262,12 @@ mod tests {
         });
         assert_eq!(
             question(&renamed(2), &ix),
-            "Re-route 2 receivers from zbynek-nb-bridge to zbynek-studio?\n\
-             repraciky-zbor 1 · RX 1 \u{2190} zbynek-studio 1 · L\n\
-             repraciky-zbor 2 · RX 2 \u{2190} zbynek-studio 2 · R"
+            "Re-route 2 receivers from nb-bridge to nb-studio?\n\
+             stage-rx 1 · RX 1 \u{2190} nb-studio 1 · L\n\
+             stage-rx 2 · RX 2 \u{2190} nb-studio 2 · R"
         );
         // The server names the receivers the same way.
-        assert_eq!(
-            receiver(&renamed(1).receivers[0]),
-            "repraciky-zbor 1 · RX 1"
-        );
+        assert_eq!(receiver(&renamed(1).receivers[0]), "stage-rx 1 · RX 1");
     }
 
     #[test]
@@ -267,11 +275,11 @@ mod tests {
         let r = renamed(2);
         assert_eq!(
             result_text(&r, &Ok(vec!["a".into(), "b".into()])),
-            "Re-routed 2 receivers to zbynek-studio"
+            "Re-routed 2 receivers to nb-studio"
         );
         assert_eq!(
             result_text(&r, &Ok(vec!["a".into()])),
-            "Re-routed 1 of 2 to zbynek-studio: see Changes"
+            "Re-routed 1 of 2 to nb-studio: see Changes"
         );
         assert_eq!(
             result_text(&r, &Err("the receivers changed".into())),

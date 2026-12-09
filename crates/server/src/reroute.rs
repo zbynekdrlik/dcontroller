@@ -11,23 +11,26 @@
 //!   `dcontroller far-bridge` process ([`crate::far::host`]), which asks
 //!   this server: `POST /api/far/plan` lists the receivers on the old
 //!   name (dtray shows them), `POST /api/far/reroute` re-routes them after
-//!   the user's "Rename and re-route", logged as `far:<sender>`.
+//!   the user's "Rename and re-route", logged as `far:<sender>`, within
+//!   [`FAR_RUN_LIMIT`] (the bridge waits no longer).
 //! - **A rename made outside** (Dante Controller, dtray's "Rename only"):
 //!   `/api/devices` lists it as [`api::Renamed`] (the same device seen
-//!   under a new name, `known::renamed`) and the page offers the re-route;
+//!   under a new name, `known::renames`) and the page offers the re-route;
 //!   `POST /api/reroute` runs it on the operator's confirm.
 //!
 //! Each plan and run reads the receivers live ([`crate::carry::live_receivers`]).
 //! A run re-routes exactly the receivers confirmed: when the receivers on
 //! the old name are not that list now, it is refused and nothing moves
 //! ([`changed_since`]). Each re-subscription goes through the change
-//! log's one path ([`Changes::apply`]: read back, logged with the user),
+//! log's one path ([`Changes::apply_expecting`]: sent only while the
+//! channel still names the old device, read back, logged with the user),
 //! and the run is logged too.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use dcontroller_api as api;
 use dstack::device::valid_device_name;
 use tracing::{info, warn};
@@ -38,6 +41,11 @@ use crate::history::unix_now;
 
 #[cfg(test)]
 mod tests;
+
+/// How long a far bridge's re-route may run on the server: under the
+/// host's own wait for the answer (`far::host::ASK_WAIT`), so nothing is
+/// re-routed after the bridge told its sender it got no answer.
+pub const FAR_RUN_LIMIT: Duration = Duration::from_secs(12);
 
 /// The RX channels of `listed` subscribed to `old` (case aside), each with
 /// its TX channel (it stays) and its state.
@@ -62,7 +70,7 @@ pub fn subscribed_to(listed: &[api::Device], old: &str) -> Vec<api::Carried> {
 }
 
 /// A receiver as a plan names it (dtray shows it; the run is given it
-/// back): its RX channel, `repraciky-zbor 1 · RX 1`.
+/// back): its RX channel, `stage-rx 1 · In 1`.
 pub fn receiver(c: &api::Carried) -> String {
     api::chan::on(&c.rx_device, c.rx_channel, &c.rx_label)
 }
@@ -88,8 +96,13 @@ pub trait Net {
     /// Every listed device, its receivers read just now; an error when one
     /// did not answer (who is on the old name cannot be told).
     fn read(&mut self) -> Result<Vec<api::Device>, String>;
-    /// Sets one subscription (read back, logged).
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult;
+    /// Sets one subscription, sent only while the channel's source is still
+    /// `expect` (read back, logged).
+    fn subscribe(
+        &mut self,
+        change: &api::SubscriptionChange,
+        expect: &api::Source,
+    ) -> api::ChangeResult;
 }
 
 /// What a run did.
@@ -99,17 +112,18 @@ pub struct Outcome {
     pub rerouted: Vec<String>,
     /// The receivers that were not, and why.
     pub failed: Vec<(String, String)>,
+    /// The receiving devices a subscription was sent to (read again).
+    pub touched: Vec<String>,
 }
 
-/// Why `old` to `new` is no rename to re-route, if it is not.
-fn refusal(old: &str, new: &str) -> Option<String> {
+/// What `old` to `new` is: no rename to re-route (`Err`), one in letter
+/// case only (`Ok(false)`: a name resolves case aside, nobody lost a
+/// source), or a rename (`Ok(true)`).
+fn renames_to(old: &str, new: &str) -> Result<bool, String> {
     if !valid_device_name(new) {
-        return Some(format!("not a Dante device name: {new:?}"));
+        return Err(format!("not a Dante device name: {new:?}"));
     }
-    if old.eq_ignore_ascii_case(new) {
-        return Some(format!("{old} and {new} are one name"));
-    }
-    None
+    Ok(!old.eq_ignore_ascii_case(new))
 }
 
 /// The receivers a rename of `old` to `new` would re-route, from `listed`
@@ -119,23 +133,26 @@ pub fn plan_of(
     old: &str,
     new: &str,
 ) -> Result<Vec<String>, String> {
-    if let Some(why) = refusal(old, new) {
-        return Err(why);
+    if !renames_to(old, new)? {
+        return Ok(Vec::new());
     }
     Ok(subscribed_to(&listed?, old).iter().map(receiver).collect())
 }
 
 /// Re-routes exactly `planned` from `old` to `new` on `net`: refused,
 /// nothing sent, when the receivers on `old` are not that list now; else
-/// each one re-subscribed to its TX channel at `new`.
+/// each one re-subscribed to its TX channel at `new`. Once `expired` says
+/// so (the far bridge's wait), the rest is not sent: named in `failed`,
+/// or the run is an error when nothing was re-routed yet.
 pub fn run_with(
     net: &mut impl Net,
     old: &str,
     new: &str,
     planned: &[String],
+    expired: impl Fn() -> bool,
 ) -> Result<Outcome, String> {
-    if let Some(why) = refusal(old, new) {
-        return Err(why);
+    if !renames_to(old, new)? {
+        return Ok(Outcome::default());
     }
     let listed = net.read()?;
     let live = subscribed_to(&listed, old);
@@ -143,7 +160,18 @@ pub fn run_with(
         return Err(why);
     }
     let mut out = Outcome::default();
-    for c in &live {
+    for (i, c) in live.iter().enumerate() {
+        if expired() {
+            let late = "not sent: the bridge's wait ran out";
+            if out.rerouted.is_empty() {
+                return Err(format!(
+                    "{late} before the first receiver; nothing re-routed (re-route them on the page)"
+                ));
+            }
+            out.failed
+                .extend(live[i..].iter().map(|c| (receiver(c), late.to_owned())));
+            break;
+        }
         let change = api::SubscriptionChange {
             rx_device: c.rx_device.clone(),
             rx_channel: c.rx_channel,
@@ -152,7 +180,14 @@ pub fn run_with(
                 device: new.to_owned(),
             }),
         };
-        let r = net.subscribe(&change);
+        let was = api::Source {
+            channel: c.channel.clone(),
+            device: old.to_owned(),
+        };
+        let r = net.subscribe(&change, &was);
+        if !out.touched.contains(&c.rx_device) {
+            out.touched.push(c.rx_device.clone());
+        }
         if r.ok {
             out.rerouted.push(receiver(c));
         } else {
@@ -189,14 +224,6 @@ pub fn summary(old: &str, new: &str, r: &Result<Outcome, String>) -> (bool, Stri
     }
 }
 
-/// The live network: the receivers read over ARC now, every write through
-/// the change log by `user`.
-struct Live<'a> {
-    dante: &'a dante::Shared,
-    changes: &'a Changes,
-    user: &'a str,
-}
-
 /// Every listed device, its receivers read over ARC now; an error when
 /// discovery is off or a receiver did not answer.
 fn read_live(dante: &dante::Shared) -> Result<Vec<api::Device>, String> {
@@ -213,13 +240,26 @@ fn read_live(dante: &dante::Shared) -> Result<Vec<api::Device>, String> {
     Ok(devices.devices)
 }
 
+/// The live network: the receivers read over ARC now, every write through
+/// the change log by `user`.
+struct Live<'a> {
+    dante: &'a dante::Shared,
+    changes: &'a Changes,
+    user: &'a str,
+}
+
 impl Net for Live<'_> {
     fn read(&mut self) -> Result<Vec<api::Device>, String> {
         read_live(self.dante)
     }
 
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
-        self.changes.apply(self.dante, self.user, change)
+    fn subscribe(
+        &mut self,
+        change: &api::SubscriptionChange,
+        expect: &api::Source,
+    ) -> api::ChangeResult {
+        self.changes
+            .apply_expecting(self.dante, self.user, change, expect)
     }
 }
 
@@ -240,14 +280,16 @@ impl Reroute {
         p
     }
 
-    /// Re-routes exactly `planned` from `old` to `new` for `user`, logged;
-    /// the receivers re-routed, or why nothing was.
+    /// Re-routes exactly `req.receivers` from `req.old` to `req.new` for
+    /// `user`, logged, sending nothing past `deadline`; the receivers
+    /// re-routed, or why nothing was.
     pub fn run(
         &self,
         dante: &dante::Shared,
         changes: &Changes,
         user: &str,
         req: &api::Reroute,
+        deadline: Option<Instant>,
     ) -> Result<Outcome, String> {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let (old, new) = (req.old.trim(), req.new.trim());
@@ -257,9 +299,10 @@ impl Reroute {
             changes,
             user,
         };
-        let r = run_with(&mut net, old, new, &req.receivers);
+        let expired = || deadline.is_some_and(|d| Instant::now() >= d);
+        let r = run_with(&mut net, old, new, &req.receivers, expired);
         let mut due: Vec<String> = match &r {
-            Ok(o) => subscribed_names(&o.rerouted),
+            Ok(o) => o.touched.clone(),
             Err(_) => Vec::new(),
         };
         due.push(new.to_owned());
@@ -270,54 +313,46 @@ impl Reroute {
         } else {
             warn!(%user, %old, %new, %message, "reroute: not done");
         }
-        changes.log_made(&api::ChangeEntry {
-            at: u64::try_from(unix_now()).unwrap_or(0),
-            user: user.to_owned(),
-            kind: "rename".to_owned(),
-            what: "reroute".to_owned(),
-            rx_device: new.to_owned(),
-            name_before: Some(old.to_owned()),
-            name_asked: Some(new.to_owned()),
-            name_after: Some(new.to_owned()),
-            ok,
-            message,
-            ..api::ChangeEntry::default()
-        });
+        log(changes, user, old, new, ok, message);
         r
     }
 }
 
-/// The receiving devices of receivers named as [`receiver`] names them
-/// (a Dante device name has no space).
-fn subscribed_names(receivers: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = receivers
-        .iter()
-        .filter_map(|r| r.split(' ').next().map(str::to_owned))
-        .collect();
-    v.sort();
-    v.dedup();
-    v
+/// The re-route's entry in the changes log.
+fn log(changes: &Changes, user: &str, old: &str, new: &str, ok: bool, message: String) {
+    changes.log_made(&api::ChangeEntry {
+        at: u64::try_from(unix_now()).unwrap_or(0),
+        user: user.to_owned(),
+        kind: "rename".to_owned(),
+        what: "reroute".to_owned(),
+        rx_device: new.to_owned(),
+        name_before: Some(old.to_owned()),
+        name_asked: Some(new.to_owned()),
+        name_after: Some(new.to_owned()),
+        ok,
+        message,
+        ..api::ChangeEntry::default()
+    });
 }
 
-fn reply<T>(r: Result<T, String>) -> api::RenameReply<T> {
-    match r {
-        Ok(v) => api::RenameReply {
-            ok: true,
-            message: String::new(),
-            value: Some(v),
-        },
-        Err(message) => api::RenameReply {
-            ok: false,
-            message,
-            value: None,
-        },
-    }
+/// Whether a request comes from this box itself: no Access user, and none
+/// of the headers cloudflared adds to whatever it forwards (a service
+/// token or a bypass policy has no user either).
+pub fn from_box(headers: &HeaderMap) -> bool {
+    [
+        "cf-access-authenticated-user-email",
+        "cf-ray",
+        "cf-connecting-ip",
+    ]
+    .iter()
+    .all(|h| !headers.contains_key(*h))
 }
 
-/// Why a far bridge host's request may not run: it comes through Access
-/// (only the bridge on this box asks it), or names no configured sender.
-fn far_refusal(s: &crate::Shared, user: &str, sender: &str) -> Option<String> {
-    if user != "local" {
+/// Why a far bridge host's request may not run: it does not come from the
+/// box (only the bridge on this box asks it), or names no configured
+/// sender.
+fn far_refusal(s: &crate::Shared, headers: &HeaderMap, sender: &str) -> Option<String> {
+    if !from_box(headers) {
         return Some("only a far bridge on this box asks this".to_owned());
     }
     (!s.far.bridges.iter().any(|b| b.sender == sender))
@@ -328,16 +363,17 @@ fn far_refusal(s: &crate::Shared, user: &str, sender: &str) -> Option<String> {
 /// rename would re-route (#217).
 pub async fn far_plan_route(
     State(s): State<crate::Shared>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
     axum::Json(req): axum::Json<api::FarPlan>,
 ) -> Result<axum::Json<api::RenameReply<Vec<String>>>, StatusCode> {
-    let who = crate::user(&headers);
     tokio::task::spawn_blocking(move || {
-        if let Some(why) = far_refusal(&s, &who, &req.sender) {
-            warn!(sender = %req.sender, %who, %why, "reroute: far plan refused");
-            return reply(Err(why));
+        if let Some(why) = far_refusal(&s, &headers, &req.sender) {
+            warn!(sender = %req.sender, %why, "reroute: far plan refused");
+            return Err(why).into();
         }
-        reply(s.reroute.plan(&s.dante, req.old.trim(), req.new.trim()))
+        s.reroute
+            .plan(&s.dante, req.old.trim(), req.new.trim())
+            .into()
     })
     .await
     .map(axum::Json)
@@ -348,17 +384,18 @@ pub async fn far_plan_route(
 }
 
 /// `POST /api/far/reroute`: a far bridge renamed itself; its host asks to
-/// re-route the receivers of its plan, logged as `far:<sender>` (#217).
+/// re-route the receivers of its plan, logged as `far:<sender>`, within
+/// [`FAR_RUN_LIMIT`] (#217).
 pub async fn far_reroute_route(
     State(s): State<crate::Shared>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
     axum::Json(req): axum::Json<api::FarReroute>,
 ) -> Result<axum::Json<api::RenameReply<Vec<String>>>, StatusCode> {
-    let who = crate::user(&headers);
+    let deadline = Instant::now() + FAR_RUN_LIMIT;
     tokio::task::spawn_blocking(move || {
-        if let Some(why) = far_refusal(&s, &who, &req.sender) {
-            warn!(sender = %req.sender, %who, %why, "reroute: far re-route refused");
-            return reply(Err(why));
+        if let Some(why) = far_refusal(&s, &headers, &req.sender) {
+            warn!(sender = %req.sender, %why, "reroute: far re-route refused");
+            return Err(why).into();
         }
         let ask = api::Reroute {
             old: req.old,
@@ -366,11 +403,10 @@ pub async fn far_reroute_route(
             receivers: req.receivers,
         };
         let user = format!("far:{}", req.sender);
-        reply(
-            s.reroute
-                .run(&s.dante, &s.changes, &user, &ask)
-                .map(|o| o.rerouted),
-        )
+        s.reroute
+            .run(&s.dante, &s.changes, &user, &ask, Some(deadline))
+            .map(|o| o.rerouted)
+            .into()
     })
     .await
     .map(axum::Json)
@@ -393,40 +429,24 @@ pub fn seen_renamed(renamed: &[api::Renamed], old: &str, new: &str) -> bool {
 /// still sees that rename.
 pub async fn reroute_route(
     State(s): State<crate::Shared>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
     axum::Json(req): axum::Json<api::Reroute>,
 ) -> Result<axum::Json<api::RenameReply<Vec<String>>>, StatusCode> {
     let who = crate::user(&headers);
     tokio::task::spawn_blocking(move || {
+        let (old, new) = (req.old.trim(), req.new.trim());
         let listed = dante::snapshot(&s.dante).devices;
         let renamed = crate::known::renamed(&s.history, &listed);
-        if !seen_renamed(&renamed, req.old.trim(), req.new.trim()) {
-            let why = format!(
-                "{} is not seen renamed to {} now: nothing re-routed",
-                req.old.trim(),
-                req.new.trim()
-            );
-            warn!(%who, old = %req.old, new = %req.new, %why, "reroute: refused");
-            s.changes.log_made(&api::ChangeEntry {
-                at: u64::try_from(unix_now()).unwrap_or(0),
-                user: who,
-                kind: "rename".to_owned(),
-                what: "reroute".to_owned(),
-                rx_device: req.new.trim().to_owned(),
-                name_before: Some(req.old.trim().to_owned()),
-                name_asked: Some(req.new.trim().to_owned()),
-                name_after: Some(req.new.trim().to_owned()),
-                ok: false,
-                message: format!("refused: {why}"),
-                ..api::ChangeEntry::default()
-            });
-            return reply(Err(why));
+        if !seen_renamed(&renamed, old, new) {
+            let why = format!("{old} is not seen renamed to {new} now: nothing re-routed");
+            warn!(%who, %old, %new, %why, "reroute: refused");
+            log(&s.changes, &who, old, new, false, format!("refused: {why}"));
+            return Err(why).into();
         }
-        reply(
-            s.reroute
-                .run(&s.dante, &s.changes, &who, &req)
-                .map(|o| o.rerouted),
-        )
+        s.reroute
+            .run(&s.dante, &s.changes, &who, &req, None)
+            .map(|o| o.rerouted)
+            .into()
     })
     .await
     .map(axum::Json)

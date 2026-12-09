@@ -28,9 +28,11 @@ use tracing::{info, warn};
 pub const CONNECT_WAIT: Duration = Duration::from_secs(2);
 /// The whole ask's wait. The sender gives a request up 20 s after its first
 /// ask (`dstack_far::rename::ASK_TIMEOUT_NS`) and the bridge's own checks
-/// and rename take ~2 s of it; a live read of every receiver and up to 16
-/// read-back re-subscriptions fit in this.
+/// and rename take ~2 s of it (the name's mDNS check waits 2 s). The
+/// server sends nothing of a re-route past its own, shorter limit
+/// (`crate::reroute::FAR_RUN_LIMIT`), so a late answer never hides a move.
 pub const ASK_WAIT: Duration = Duration::from_secs(15);
+const _: () = assert!(crate::reroute::FAR_RUN_LIMIT.as_secs() < ASK_WAIT.as_secs());
 
 /// The server's address for a request from this box: `bind`, a wildcard
 /// bind asked on loopback.
@@ -41,16 +43,6 @@ pub fn server_url(bind: SocketAddr) -> String {
         ip => ip,
     };
     format!("http://{}", SocketAddr::new(ip, bind.port()))
-}
-
-/// The server's answer as the bridge takes it: the receivers, or the
-/// server's reason.
-pub fn answer(r: api::RenameReply<Vec<String>>) -> Result<Vec<String>, String> {
-    if r.ok {
-        Ok(r.value.unwrap_or_default())
-    } else {
-        Err(r.message)
-    }
 }
 
 /// A transport error in words: the kind and its cause ("Network Error"
@@ -104,7 +96,7 @@ impl ServerHost {
             .map_err(|e| format!("the dcontroller server's answer not read: {e}"))?;
         let reply: api::RenameReply<Vec<String>> = serde_json::from_str(&text)
             .map_err(|e| format!("the dcontroller server's answer does not parse: {e}"))?;
-        answer(reply)
+        reply.into_result()
     }
 
     fn logged(
@@ -174,22 +166,6 @@ mod tests {
             server_url("100.64.0.9:8080".parse().unwrap()),
             "http://100.64.0.9:8080"
         );
-    }
-
-    #[test]
-    fn a_refusal_is_the_servers_reason() {
-        let ok = api::RenameReply {
-            ok: true,
-            message: String::new(),
-            value: Some(vec!["iem-mixer 1 · In 1".to_owned()]),
-        };
-        assert_eq!(answer(ok).unwrap(), ["iem-mixer 1 · In 1"]);
-        let no = api::RenameReply::<Vec<String>> {
-            ok: false,
-            message: "not read just now: dsg; ask again".into(),
-            value: None,
-        };
-        assert_eq!(answer(no).unwrap_err(), "not read just now: dsg; ask again");
     }
 
     #[test]
