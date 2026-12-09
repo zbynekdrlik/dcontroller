@@ -12,6 +12,7 @@ use crate::mappage::{MapCtl, load_links, send_leave_out, send_place};
 /// good (an explicit, confirmed, logged action).
 #[component]
 fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
+    let m = expect_context::<MapCtl>();
     let name = StoredValue::new(absent.device.name.clone());
     let note = RwSignal::new(String::new());
     let what = [
@@ -51,7 +52,8 @@ fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
             match res {
                 Ok(()) => {
                     note.set(format!("{device} forgotten"));
-                    let _ = window().location().set_hash("#map");
+                    // The drawing or the table it was chosen in (#221).
+                    let _ = window().location().set_hash(m.view.get_untracked().hash());
                 }
                 Err(e) => note.set(format!("Not forgotten: {e}")),
             }
@@ -92,7 +94,7 @@ fn VideoNodeCard(name: String) -> impl IntoView {
                 Ok(()) => {
                     note.set(format!("{node} left out of the Map"));
                     load_links(m);
-                    let _ = window().location().set_hash("#map");
+                    let _ = window().location().set_hash(m.view.get_untracked().hash());
                 }
                 Err(e) => note.set(format!("Not left out: {e}")),
             }

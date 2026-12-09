@@ -1,4 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
+import { nav } from "../env";
 
 // The Overview and Devices pages live on the Map (#130): the menu has
 // neither, their links land on the Map, and the Map's Links table carries
@@ -18,11 +19,13 @@ test("the old pages' links land on the Map, which holds what they showed", async
   await expect(page.locator(".page-head h1")).toHaveText("Map");
   await expect(page.getByTestId("tab-overview")).toHaveCount(0);
   await expect(page.getByTestId("tab-devices")).toHaveCount(0);
-  await expect(page.locator(".nav-item")).toHaveText(["Map", "Routing", "Meters", "Clock", "Network", "Scenes", "Changes"]);
+  // Every day, then the "Advanced" group (#221, mockup v2).
+  await expect(page.locator(".nav-item")).toHaveText(["Map", "Routing", "Meters", "Switches", "Scenes", "Map as tables", "Clock", "Network", "Changes"]);
 
   // The Links table: the device's own connection with its late seconds,
   // the figure the server counts for it.
-  await page.getByTestId("map-view-links").click();
+  await nav(page, "map-tables");
+  await expect(page.getByTestId("map-view-links")).toHaveClass(/\bon\b/);
   const row = page.locator(`[data-testid="map-links"] [data-edge="#map/link/${DEVICE}/${DEVICE}"]`);
   await expect(row).toBeVisible({ timeout: 40_000 });
   await expect(page.getByTestId("map-links").locator("thead")).toContainText("Late seconds 1 h");
@@ -57,12 +60,8 @@ test("the old pages' links land on the Map, which holds what they showed", async
   await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
   await expect(page.getByTestId("map-title")).toHaveText(DEVICE);
 
-  // The Devices tile opens the device table.
-  await page.goto("/#map");
-  await page.getByTestId("map-view-schema").click();
-  await page.getByTestId("map-tiles-top").getByTestId("tile-devices").click();
-  await expect(page).toHaveURL(/#map\/devices$/);
-  await expect(page.getByTestId("map-devices")).toBeVisible();
+  // The Devices tile (shown only while a device does not answer, #221)
+  // opens the device table: `lean.spec.ts`.
   expect(msgs).toEqual([]);
 });
 

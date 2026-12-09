@@ -179,8 +179,28 @@ pub(crate) fn tile(
     }
 }
 
+/// A tile of the Map's strip as data (#221): the strip shows it or not by
+/// its class (`mapstrip::shows`) before it draws it.
+pub(crate) struct Tile {
+    pub id: &'static str,
+    pub title: String,
+    pub value: String,
+    pub sub: String,
+    pub class: &'static str,
+    pub href: String,
+}
+
+impl Tile {
+    pub fn view(self) -> AnyView {
+        tile(
+            self.id, self.title, self.value, self.sub, self.class, self.href,
+        )
+        .into_any()
+    }
+}
+
 /// The tiles that come from the device list alone, for the map: devices, subscriptions, clock, network.
-pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>) -> [AnyView; 4] {
+pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>) -> [Tile; 4] {
     let read = d.devices.iter().filter(|x| x.channels.is_some()).count();
     let failing = d.devices.iter().filter(|x| x.error.is_some()).count();
     let subs: Vec<&RxChannel> = d
@@ -215,11 +235,11 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
     let slow = nrow.iter().filter(|r| r.warn).count();
     let nread = nrow.iter().filter(|r| r.primary.is_some()).count();
     [
-        tile(
-            "tile-devices",
-            "Devices",
-            format!("{}", d.devices.len()),
-            {
+        Tile {
+            id: "tile-devices",
+            title: "Devices".to_owned(),
+            value: format!("{}", d.devices.len()),
+            sub: {
                 // As in the mockup (#142): since when the list is as it is.
                 let since = match crate::devlist::all_since(d) {
                     crate::devlist::Joined::AtStart => {
@@ -235,52 +255,48 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
                     format!("{read} read, all answering · {since}")
                 }
             },
-            if failing > 0 { "warn" } else { "ok" },
-            "#map/devices".to_owned(),
-        )
-        .into_any(),
-        tile(
-            "tile-subs",
-            "Subscriptions",
-            format!("{}", subs.len()),
-            match (not_rx, uncarried) {
+            class: if failing > 0 { "warn" } else { "ok" },
+            href: "#map/devices".to_owned(),
+        },
+        Tile {
+            id: "tile-subs",
+            title: "Subscriptions".to_owned(),
+            value: format!("{}", subs.len()),
+            sub: match (not_rx, uncarried) {
                 (0, 0) => "all receiving".to_owned(),
                 (n, 0) => format!("{n} not receiving"),
                 (0, u) => format!("{u} not carried by any live flow"),
                 (n, u) => format!("{n} not receiving · {u} not carried by any live flow"),
             },
-            if uncarried > 0 {
+            class: if uncarried > 0 {
                 "bad"
             } else if not_rx > 0 {
                 "warn"
             } else {
                 "ok"
             },
-            "#routing".to_owned(),
-        )
-        .into_any(),
-        tile(
-            "tile-clock",
-            "Clock",
-            leader.unwrap_or_else(|| "no leader".to_owned()),
-            cline,
-            cclass,
-            "#clock".to_owned(),
-        )
-        .into_any(),
-        tile(
-            "tile-network",
-            "Network",
-            format!("{nread} links"),
-            if slow > 0 {
+            href: "#routing".to_owned(),
+        },
+        Tile {
+            id: "tile-clock",
+            title: "Clock".to_owned(),
+            value: leader.unwrap_or_else(|| "no leader".to_owned()),
+            sub: cline,
+            class: cclass,
+            href: "#clock".to_owned(),
+        },
+        Tile {
+            id: "tile-network",
+            title: "Network".to_owned(),
+            value: format!("{nread} links"),
+            sub: if slow > 0 {
                 format!("{slow} slow or down")
             } else {
                 "every link at full speed".to_owned()
             },
-            if nwarn { "warn" } else { "ok" },
-            "#network".to_owned(),
-        )
-        .into_any(),
+            class: if nwarn { "warn" } else { "ok" },
+            href: "#network".to_owned(),
+        },
     ]
 }
 

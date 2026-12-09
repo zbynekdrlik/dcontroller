@@ -8,7 +8,7 @@
 //! so an answer that comes back after the detail was drawn again still
 //! lands; the settings are read again each time the service is chosen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dcontroller_api::service::{self as svc, Changed, ServiceForm, ServiceSave, ServiceSaved};
 use leptos::prelude::*;
@@ -34,6 +34,9 @@ pub struct SvcCtl {
     pub busy: RwSignal<bool>,
     /// The last save's or check's words, and whether they are good news.
     pub note: RwSignal<Option<(bool, String)>>,
+    /// The services (ids, lower case) last read to serve no settings
+    /// (#202): their Settings part stays away while they are read again.
+    pub none: RwSignal<BTreeSet<String>>,
 }
 
 impl SvcCtl {
@@ -45,6 +48,7 @@ impl SvcCtl {
             ask: RwSignal::new(None),
             busy: RwSignal::new(false),
             note: RwSignal::new(None),
+            none: RwSignal::new(BTreeSet::new()),
         }
     }
 }
@@ -70,6 +74,17 @@ pub fn load(c: SvcCtl, id: String) {
         c.draft
             .set(r.as_ref().ok().map_or(Value::Null, |f| f.config.clone()));
         c.bad.set(BTreeMap::new());
+        let none = r.as_ref().is_ok_and(|f| f.none);
+        let key = id.to_ascii_lowercase();
+        if c.none.with_untracked(|n| n.contains(&key) != none) {
+            c.none.update(|n| {
+                if none {
+                    n.insert(key);
+                } else {
+                    n.remove(&key);
+                }
+            });
+        }
         c.form.set(Some((id, r)));
     });
 }
@@ -466,11 +481,33 @@ fn Confirm(id: String, fields: Vec<Field>) -> impl IntoView {
     }
 }
 
+/// Whether service `id`'s Settings part shows (#202): not for a service
+/// that serves no settings, as its last read said (`known_none`) or the
+/// form read for it says.
+pub fn settings_shown(
+    form: Option<&(String, Result<ServiceForm, String>)>,
+    id: &str,
+    known_none: bool,
+) -> bool {
+    let read_none =
+        form.is_some_and(|(of, r)| of.eq_ignore_ascii_case(id) && r.as_ref().is_ok_and(|f| f.none));
+    !(known_none || read_none)
+}
+
 /// The settings part: the form, Save and Read again (the actions of a
-/// service's panel on the Map, #213).
+/// service's panel on the Map, #213); nothing for a service that serves no
+/// settings (#202).
 #[component]
 pub fn Settings(id: String) -> impl IntoView {
     let c = expect_context::<SvcCtl>();
+    let shown = {
+        let id = id.clone();
+        let key = id.to_ascii_lowercase();
+        Memo::new(move |_| {
+            let known = c.none.with(|n| n.contains(&key));
+            c.form.with(|f| settings_shown(f.as_ref(), &id, known))
+        })
+    };
     let id = StoredValue::new(id);
     // Read whenever the service is chosen: the detail draws this part
     // again only when the choice changes, never on a poll.
@@ -537,18 +574,20 @@ pub fn Settings(id: String) -> impl IntoView {
             }
         })
     };
-    view! {
-        <h3 class="sub">"Settings"</h3>
-        {body}
-        <p class="actions">
-            <button class="primary" data-testid="svc-save" on:click=save
-                title="Lists the changed fields to confirm, then sends them">"Save"</button>
-            <button data-testid="svc-reload" on:click=reload
-                title="Drops the edits and reads what the service holds now">"Read again"</button>
-        </p>
-        {move || c.note.get().map(|(good, text)| view! {
-            <p class=if good { "status ok" } else { "status error" } data-testid="svc-note">{text}</p>
-        })}
+    move || {
+        shown.get().then(|| view! {
+            <h3 class="sub">"Settings"</h3>
+            {body}
+            <p class="actions">
+                <button class="primary" data-testid="svc-save" on:click=save
+                    title="Lists the changed fields to confirm, then sends them">"Save"</button>
+                <button data-testid="svc-reload" on:click=reload
+                    title="Drops the edits and reads what the service holds now">"Read again"</button>
+            </p>
+            {move || c.note.get().map(|(good, text)| view! {
+                <p class=if good { "status ok" } else { "status error" } data-testid="svc-note">{text}</p>
+            })}
+        })
     }
 }
 
@@ -579,5 +618,50 @@ pub fn LegRow(service: String, id: String) -> impl IntoView {
                     .into_any()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_that_serves_no_settings_has_no_settings_part() {
+        let form = |none: bool| ServiceForm {
+            ok: !none,
+            none,
+            ..ServiceForm::default()
+        };
+        let read = |id: &str, f: Result<ServiceForm, String>| Some((id.to_owned(), f));
+        // A form read with settings, or an error, or nothing read yet: shown.
+        assert!(settings_shown(
+            read("tally:9240", Ok(form(false))).as_ref(),
+            "tally:9240",
+            false
+        ));
+        assert!(settings_shown(
+            read("tally:9240", Err("reading".into())).as_ref(),
+            "tally:9240",
+            false
+        ));
+        assert!(settings_shown(None, "tally:9240", false));
+        // Its read says none (the id's case aside): not shown.
+        assert!(!settings_shown(
+            read("TALLY:9240", Ok(form(true))).as_ref(),
+            "tally:9240",
+            false
+        ));
+        // Known to serve none while it is read again: not shown.
+        assert!(!settings_shown(
+            read("tally:9240", Err("reading".into())).as_ref(),
+            "tally:9240",
+            true
+        ));
+        // Another service's "none" says nothing about this one.
+        assert!(settings_shown(
+            read("other:80", Ok(form(true))).as_ref(),
+            "tally:9240",
+            false
+        ));
     }
 }

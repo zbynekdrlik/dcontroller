@@ -416,3 +416,118 @@ fn every_request_to_a_service_names_dcontroller_and_its_version() {
         assert_eq!(agent, want, "{m} {p}");
     }
 }
+
+/// A service that answers each path with a fixed status and text body
+/// (an external network service: a test double is allowed).
+fn serve_fixed(answers: &'static [(&'static str, u16, &'static str)]) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if h.trim_end().is_empty() {
+                    break;
+                }
+            }
+            match answers.iter().find(|(p, _, _)| *p == path) {
+                Some((_, code, body)) => reply(&mut c, *code, None, body),
+                None => reply(&mut c, 404, None, r#"{"error": "no such path"}"#),
+            }
+        }
+    });
+    addr
+}
+
+/// strih-tally's lamps' WebSocket port (#202, SNV 9.12.2026): `/api/config`
+/// and `/api/schema` answer 426 with a text body.
+const WS: &str = "Failed to open a WebSocket connection: missing Connection header.\n\nYou cannot access a WebSocket server directly with a browser. You need a WebSocket client.\n";
+
+#[test]
+fn a_service_that_serves_no_settings_is_said_so_and_is_no_error() {
+    static TALLY: &[(&str, u16, &str)] = &[
+        ("/api/status", 200, STATUS),
+        ("/api/config", 426, WS),
+        ("/api/schema", 426, WS),
+    ];
+    let addr = serve_fixed(TALLY);
+    let s = Services::new(std::slice::from_ref(&addr));
+    let f = s.form(&addr);
+    assert!(!f.ok && f.none, "{f:?}");
+    assert!(
+        f.message.contains("HTTP 426") && f.message.contains("WebSocket"),
+        "{}",
+        f.message
+    );
+    // Said in the log once while it holds: a panel opened again says
+    // nothing new; settings found (or an error) forget it.
+    assert!(!s.says_no_settings(&addr, true));
+    assert!(!s.form(&addr).ok);
+    assert!(!s.says_no_settings(&addr, true));
+    assert!(!s.says_no_settings(&addr, false));
+    assert!(s.says_no_settings(&addr, true));
+    // A 404 or a 2xx that is no JSON is no settings too.
+    static OTHERS: &[(&str, u16, &str)] = &[
+        ("/api/status", 200, STATUS),
+        ("/api/config", 200, "<html>a web page</html>"),
+    ];
+    let addr = serve_fixed(OTHERS);
+    let f = Services::new(std::slice::from_ref(&addr)).form(&addr);
+    assert!(f.none, "{f:?}");
+    // Only one of them missing: a broken service, its error stays.
+    static HALF: &[(&str, u16, &str)] = &[
+        ("/api/status", 200, STATUS),
+        ("/api/config", 200, r#"{"fps": 50}"#),
+        ("/api/schema", 426, WS),
+    ];
+    let addr = serve_fixed(HALF);
+    let f = Services::new(std::slice::from_ref(&addr)).form(&addr);
+    assert!(
+        !f.ok && !f.none && f.message.contains("schema not read"),
+        "{f:?}"
+    );
+    // A service that does not answer, or answers 5xx: trouble, not "none".
+    static DOWN: &[(&str, u16, &str)] =
+        &[("/api/config", 503, "busy"), ("/api/schema", 503, "busy")];
+    let addr = serve_fixed(DOWN);
+    let f = Services::new(std::slice::from_ref(&addr)).form(&addr);
+    assert!(!f.none && f.message.contains("config not read"), "{f:?}");
+    let gone = Services::new(&["127.0.0.1:1".to_owned()]).form("127.0.0.1:1");
+    assert!(!gone.none, "{gone:?}");
+}
+
+#[test]
+fn an_answer_is_no_settings_for_a_4xx_or_a_2xx_that_is_no_json() {
+    let a = |code: u16, body: &str| {
+        Ok(Answer {
+            code,
+            etag: None,
+            body: body.to_owned(),
+        })
+    };
+    assert_eq!(
+        absent(&a(426, "Failed to open a WebSocket connection")),
+        Some("HTTP 426: Failed to open a WebSocket connection".to_owned())
+    );
+    assert_eq!(
+        absent(&a(404, r#"{"error": "no such path"}"#)),
+        Some("HTTP 404: no such path".to_owned())
+    );
+    assert_eq!(
+        absent(&a(200, "<html>")),
+        Some("HTTP 200: no JSON".to_owned())
+    );
+    assert_eq!(absent(&a(200, r#"{"fps": 50}"#)), None);
+    assert_eq!(absent(&a(503, "busy")), None);
+    // Settings there but not served now: an error, never "none".
+    for code in [401, 403, 408, 429] {
+        assert_eq!(absent(&a(code, "later")), None, "{code}");
+    }
+    assert_eq!(absent(&Err("connection refused".to_owned())), None);
+}

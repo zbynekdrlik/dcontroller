@@ -44,10 +44,16 @@ export const VIDEO = {
 } as const;
 
 /// Opens the menu behind the burger and goes to a page (#122: the menu is
-/// closed until asked for).
+/// closed until asked for). A page in the closed "Advanced" group (#221:
+/// map-tables, clock, network, changes) is behind its head: opened first.
 export async function nav(page: import("@playwright/test").Page, slug: string) {
   await page.getByTestId("menu-button").click();
-  await page.getByTestId(`tab-${slug}`).click();
+  const tab = page.getByTestId(`tab-${slug}`);
+  const group = page.getByTestId("menu-advanced");
+  if ((await tab.locator("xpath=ancestor::details[@data-testid='menu-advanced']").count()) > 0 && !(await group.evaluate((d) => (d as HTMLDetailsElement).open))) {
+    await page.getByTestId("menu-advanced-open").click();
+  }
+  await tab.click();
 }
 
 // A far sender's bridge (#190): the server hosts one for `sender`, a Dante
@@ -90,6 +96,14 @@ export const INTERCOM = {
 // defaults back.
 export const VDISPLAY = {
   at: `${routed.ip}:18792`,
+} as const;
+
+// A rig service that serves no settings (#202), as strih-tally's lamps'
+// port: its status is JSON, `/api/config` and `/api/schema` answer 426 with
+// the WebSocket server's text. Its box stands alone on the Video view.
+export const NOSETTINGS = {
+  at: `${routed.ip}:18794`,
+  app: "e2e-tally",
 } as const;
 
 // Two MikroTik switches (#215): `e2e/fake-switch.ts` stands in for them on

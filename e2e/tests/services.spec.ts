@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
+import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
 
 // A rig service on the Map (#197): its box on the Video view (#213: a
 // service that is no intercom is the Video view's), under its host's box
@@ -244,13 +244,13 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(title("desk")).toHaveText("dante\n48 kHz · RX 4 / TX 0");
     // The Links table (#206): a leg's row has no figure of its own (a
     // dash), its hover is the line's, the kind first.
-    await page.getByTestId("map-view-links").click();
+    await nav(page, "map-tables");
     const legRow = page.getByTestId("map-links").locator(`[data-testid="map-dev-row"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`);
     await expect(legRow).toHaveAttribute("title", "webrtc\nopus 32 kbit/s · 40 ms");
     await expect(legRow.locator("td").nth(2)).toHaveText("40.5 ms");
     const deskRow = page.getByTestId("map-links").locator(`[data-testid="map-dev-row"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/desk"]`);
     await expect(deskRow.locator("td").nth(2)).toHaveText("–");
-    await page.getByTestId("map-view-schema").click();
+    await nav(page, "map");
     await expect(edge("phone")).toBeVisible();
 
     // The hub says one leg went bad: that line turns red, the others stay.
@@ -293,7 +293,9 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(panel.getByTestId("svc-status")).toContainText("clients");
     await expect(panel.getByTestId("svc-status")).not.toContainText("links");
     await expect(detail.getByTestId("svc-form")).toBeVisible({ timeout: 15_000 });
-    // A row chooses its leg; the leg's own box chooses its leg.
+    // A row chooses its leg (its table under "Details", #221); the leg's
+    // own box chooses its leg.
+    await detail.getByTestId("map-details-open").click();
     await panel.locator('[data-testid="svc-leg"][data-leg="desk"] a').click();
     await expect(detail.locator('[data-testid="svc-leg"][data-leg="desk"]')).toHaveClass(/\bsel\b/);
     await expect(edge("desk")).toHaveClass(/\bsel\b/);
@@ -453,6 +455,11 @@ test("vdisplay's status reads as values: objects as short lists, numbers rounded
     await page.setViewportSize({ width, height: 800 });
     await page.goto(`/#map/service/${encodeURIComponent(VDISPLAY.at)}`);
     const panel = page.getByTestId("map-detail");
+    // Its status table is under "Details" (#221), opened as a user would.
+    await expect(panel.getByTestId("map-title"), `${width} px`).toContainText("vdisplay", { timeout: 30_000 });
+    if (!(await panel.getByTestId("map-details").evaluate((d) => (d as HTMLDetailsElement).open))) {
+      await panel.getByTestId("map-details-open").click();
+    }
     const status = panel.getByTestId("svc-status");
     await expect(status, `${width} px`).toBeVisible({ timeout: 30_000 });
     const row = (name: string) => status.locator("tr").filter({ has: page.getByRole("rowheader", { name, exact: true }) });
@@ -477,5 +484,58 @@ test("vdisplay's status reads as values: objects as short lists, numbers rounded
     const [t, p] = [(await status.boundingBox())!, (await panel.boundingBox())!];
     expect(t.x + t.width, `${width} px`).toBeLessThanOrEqual(p.x + p.width + 1);
   }
+  expect(msgs).toEqual([]);
+});
+
+// A service that serves no settings (#202, strih-tally on SNV: its config
+// and schema answer 426 from its lamps' WebSocket server): its panel has no
+// Settings part, never the raw error.
+test("a service that serves no settings shows no Settings part", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const id = NOSETTINGS.at;
+  await expect
+    .poll(async () => ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === id)?.health ?? null, {
+      timeout: 30_000,
+    })
+    .toBe("ok");
+  // What the server says: no settings, not an error.
+  const form = await (await page.request.get(`/api/services/${encodeURIComponent(id)}/config`)).json();
+  expect([form.ok, form.none]).toEqual([false, true]);
+  expect(form.message).toContain("HTTP 426");
+
+  const read = page.waitForResponse((r) => r.url().includes(`/api/services/${encodeURIComponent(id)}/config`));
+  await page.goto(`/#map/service/${encodeURIComponent(id)}`);
+  const detail = page.getByTestId("map-detail");
+  await expect(detail.getByTestId("map-title")).toContainText(NOSETTINGS.app, { timeout: 30_000 });
+  await read;
+  // The panel's other parts are there; the Settings part is not.
+  await expect(detail.getByTestId("svc-panel")).toBeAttached({ timeout: 15_000 });
+  await expect(detail.getByTestId("svc-reading")).toHaveCount(0, { timeout: 15_000 });
+  await expect(detail.getByTestId("svc-form-error")).toHaveCount(0);
+  await expect(detail.getByTestId("svc-save")).toHaveCount(0);
+  await expect(detail.getByTestId("svc-reload")).toHaveCount(0);
+  await expect(detail.getByTestId("map-actions")).not.toContainText("Settings");
+  await expect(detail).not.toContainText("WebSocket");
+  // A choice made again reads it again and shows nothing meanwhile: the
+  // read held back 2 s, no Settings head or "Reading" line in that time.
+  const path = `**/api/services/${encodeURIComponent(id)}/config`;
+  await page.route(path, async (route) => {
+    await new Promise((r) => setTimeout(r, 2000));
+    await route.continue();
+  });
+  await page.goto("/#map");
+  const again = page.waitForResponse((r) => r.url().includes(`/api/services/${encodeURIComponent(id)}/config`));
+  await page.goto(`/#map/service/${encodeURIComponent(id)}`);
+  await expect(detail.getByTestId("map-title")).toContainText(NOSETTINGS.app, { timeout: 30_000 });
+  await page.waitForTimeout(500);
+  await expect(detail.locator("h3.sub", { hasText: "Settings" })).toHaveCount(0);
+  await expect(detail.getByTestId("svc-reading")).toHaveCount(0);
+  await again;
+  await expect(detail.getByTestId("svc-save")).toHaveCount(0);
+  await page.unroute(path);
   expect(msgs).toEqual([]);
 });

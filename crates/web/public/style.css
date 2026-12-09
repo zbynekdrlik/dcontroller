@@ -66,6 +66,11 @@ h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   color: var(--muted); text-decoration: none; font-weight: 500; }
 .nav-item:hover { background: var(--surface-2); color: var(--text); }
 .nav-item.on { background: var(--accent-soft); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+/* The menu's "Advanced" group (#221): closed on an every-day page. */
+.nav-group { display: flex; flex-direction: column; gap: 2px; margin-top: 0.6rem; }
+.nav-head { cursor: pointer; padding: 0.4rem 0.65rem; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); border-radius: var(--radius-s); }
+.nav-head:hover { color: var(--text); }
+.nav-group[open] > .nav-head { margin-bottom: 2px; }
 .icon { width: 18px; height: 18px; flex: none; }
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 0.25rem; padding: 0 0.4rem; font-size: 0.78rem; }
 .iface { color: var(--muted); }
@@ -452,6 +457,12 @@ table.grid tr.click { cursor: pointer; }
 section[data-testid="map-detail"] { min-height: calc(100vh - 2rem); }
 .figs > .status { grid-column: 1 / -1; margin: 0; }
 .map-tables > :first-child { margin-top: 0.4rem; }
+/* The panel's live channel meters and its closed tables (#221). */
+.map-meters { margin: 0.6rem 0; }
+.map-meters .meters h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.map-details { margin: 0.6rem 0; }
+.map-details > summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+.map-details > summary:hover { color: var(--text); }
 [data-testid="map-actions"] { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.8rem; }
 [data-testid="map-actions"] > .act { margin: 0; }
 [data-testid="map-actions"] > :is(.place, .device, div, h3, p) { flex: 1 1 100%; }

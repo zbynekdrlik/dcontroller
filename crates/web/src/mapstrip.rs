@@ -1,10 +1,23 @@
 //! The Map's status strip (#122 step 3): the rig's state at a glance in
 //! the page head's row — connections, bridges, devices, subscriptions,
 //! clock, network, mDNS — each a link to where it is seen. A tile never
-//! cuts its text (#213): the strip wraps.
+//! cuts its text (#213): the strip wraps. Lean (#221, mockup v2):
+//! Connections and Clock always, every other tile only while it is not ok
+//! ([`shows`]), so a problem is never hidden and nothing else crowds it.
 
 use super::*;
 use crate::mappage::MapCtl;
+use crate::pages::Tile;
+
+/// The tiles the strip always shows (#221): the rest only in trouble.
+pub const ALWAYS: [&str; 2] = ["tile-connections", "tile-clock"];
+
+/// Whether the strip shows tile `id` of class `class` (`ok`, `warn`,
+/// `bad`): Connections and Clock always, any other only while it warns or
+/// is bad.
+pub fn shows(id: &str, class: &str) -> bool {
+    ALWAYS.contains(&id) || matches!(class, "warn" | "bad")
+}
 
 /// The strip, from the whole rig (`all`): the tiles the overview had, with
 /// the connections in place of the receivers.
@@ -106,39 +119,76 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
     let mdns = expect_context::<crate::MdnsNow>().0.with(|x| {
         x.as_ref().map(|x| {
             let (value, sub, class) = crate::mdns::tile(x);
-            pages::tile(
-                "tile-mdns",
-                "mDNS",
+            Tile {
+                id: "tile-mdns",
+                title: "mDNS".to_owned(),
                 value,
                 sub,
                 class,
-                "#network".to_owned(),
-            )
+                href: "#network".to_owned(),
+            }
         })
     });
-    let bridges = (hl.bridges > 0).then(|| {
-        pages::tile(
-            "tile-bridges",
-            format!("Bridge underruns · {}", m.span.get().label()),
-            map::num(hl.underruns),
-            match hl.bridges {
-                1 => "1 bridge".to_owned(),
-                n => format!("{n} bridges"),
-            },
-            if hl.underruns > 0 { "bad" } else { "ok" },
-            "#map".to_owned(),
-        )
+    let bridges = (hl.bridges > 0).then(|| Tile {
+        id: "tile-bridges",
+        title: format!("Bridge underruns · {}", m.span.get().label()),
+        value: map::num(hl.underruns),
+        sub: match hl.bridges {
+            1 => "1 bridge".to_owned(),
+            n => format!("{n} bridges"),
+        },
+        class: if hl.underruns > 0 { "bad" } else { "ok" },
+        href: "#map".to_owned(),
     });
+    let connections = Tile {
+        id: "tile-connections",
+        title: "Connections clean".to_owned(),
+        value,
+        sub,
+        class,
+        href: worst.unwrap_or_else(|| "#map".to_owned()),
+    };
+    let tiles = [
+        Some(connections),
+        bridges,
+        Some(devices),
+        Some(subs),
+        Some(clock),
+        Some(network),
+        mdns,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|t| shows(t.id, t.class))
+    .map(Tile::view)
+    .collect_view();
     view! {
-        <section class="tiles" data-testid="map-tiles-top">
-            {pages::tile("tile-connections", "Connections clean", value, sub, class, worst.unwrap_or_else(|| "#map".to_owned()))}
-            {bridges}
-            {devices}
-            {subs}
-            {clock}
-            {network}
-            {mdns}
-        </section>
+        <section class="tiles" data-testid="map-tiles-top">{tiles}</section>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connections_and_clock_always_show_the_rest_only_in_trouble() {
+        for id in ALWAYS {
+            for class in ["ok", "warn", "bad"] {
+                assert!(shows(id, class), "{id} {class}");
+            }
+        }
+        for id in [
+            "tile-bridges",
+            "tile-devices",
+            "tile-subs",
+            "tile-network",
+            "tile-mdns",
+        ] {
+            assert!(!shows(id, "ok"), "{id} ok is hidden");
+            assert!(shows(id, "warn"), "{id} warn shows");
+            assert!(shows(id, "bad"), "{id} bad shows");
+        }
+    }
 }

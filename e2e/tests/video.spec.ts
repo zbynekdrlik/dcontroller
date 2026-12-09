@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { VIDEO } from "../env";
+import { VIDEO, nav } from "../env";
 
 // The video network on the Map (#124 phase 1): camera-box's node list and
 // nodes, stood in by global-setup.ts after its draft contract
@@ -110,16 +110,23 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(page.getByTestId("map-title")).toHaveText(`${VIDEO.cam} → ${VIDEO.obs}`, { timeout: 30_000 });
   await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
 
-  // The Links table follows the switch: the video connections only.
-  await page.getByTestId("map-view-links").click();
+  // The Links table (the menu's "Map as tables", #221) follows the switch:
+  // the video connections only.
+  await nav(page, "map-tables");
   const row = page.locator(`[data-testid="map-links"] [data-edge^="#map/video/"]`);
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(`${VIDEO.cam} → ${VIDEO.obs}`);
   await expect(row).toContainText("frames lost in the last hour");
   await expect(page.locator('[data-testid="map-links"] [data-edge^="#map/link/"]')).toHaveCount(0);
-  // Back to audio: the video connection shown lets go, the Dante ones are back.
+  // A row chooses its connection, the table stays (#221).
+  await row.click();
+  await expect(page).toHaveURL(/#map\/video\//);
+  await expect(page.getByTestId("map-links-panel")).toBeVisible();
+  // Back to audio: the video connection shown lets go, the Dante ones are
+  // back, and the table keeps its own address (#221: `#map` is the drawing).
   await page.getByTestId("map-layer-audio").click();
-  await expect(page).toHaveURL(/#map$/);
+  await expect(page).toHaveURL(/#map\/links$/);
+  await expect(page.getByTestId("map-links-panel")).toBeVisible();
   // A Dante line has no amber (#206): the Audio legend has no such key.
   await expect(page.locator(".legend i.warn")).toHaveCount(0);
   await expect(row).toHaveCount(0);

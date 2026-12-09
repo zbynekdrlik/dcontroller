@@ -2,8 +2,10 @@
 //! choice). A Dante device, an absent device, an ASIO side, a video node,
 //! a rig service, a leg and every kind of line show the same parts in the
 //! same order: title, state, what, figures (`figures.rs`), the chart when
-//! there is one, tables (`tables.rs`), actions (`actions.rs`). It stays
-//! mounted across the polls, so its chart keeps its zoom (`Hist`).
+//! there is one, the live channel meters of a chosen Dante line or box
+//! (`panelmeters.rs`, #221), tables (`tables.rs`, under a closed "Details",
+//! #221), actions (`actions.rs`). It stays mounted across the polls, so its
+//! chart keeps its zoom (`Hist`).
 
 use super::*;
 use crate::mappage::MapCtl;
@@ -180,7 +182,13 @@ pub fn MapDetail(
             <div class="chart" node_ref=chart_ref data-testid="map-chart"
                 title="How late packets arrive (a bridge: how long it holds a sample). Red bars: audio lost. Green and red bars below: packets a resend recovered and those still missing. Drag to zoom in; double-click to zoom out."
                 style=move || if has_chart.get() { "" } else { "display:none" }></div>
-            <div class="map-tables" data-testid="map-tables">{move || tables::tables(d)}</div>
+            // The live channel meters of what was chosen (#221, mockup v2),
+            // then the tables, closed until asked for.
+            <crate::panelmeters::PanelMeters shown=shown/>
+            <details class="map-details" data-testid="map-details">
+                <summary data-testid="map-details-open">"Details"</summary>
+                <div class="map-tables" data-testid="map-tables">{move || tables::tables(d)}</div>
+            </details>
             <div class="actions" data-testid="map-actions">{move || actions::actions(d)}</div>
         </section>
     }

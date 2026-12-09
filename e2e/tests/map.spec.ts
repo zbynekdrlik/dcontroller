@@ -82,40 +82,35 @@ test("the map is the start page: every device a box, every connection a line, a 
   await range(3600).click();
   await expect(page.locator(".legend")).toContainText("in the last hour");
 
-  // The network's hour at a glance: connections, the bridge, and the
-  // tiles the overview has.
+  // The network's hour at a glance (#221, mockup v2): Connections and
+  // Clock always, every other tile only while it is not ok.
   const top = page.getByTestId("map-tiles-top");
   // The Dante device's own connection and the stand-in video one (#124).
   await expect(top.getByTestId("tile-connections").locator(".tile-value")).toHaveText(/^\d+ \/ 2$/, { timeout: 40_000 });
-  await expect(top.getByTestId("tile-bridges")).toContainText("1 bridge");
-  await expect(top.getByTestId("tile-devices").locator(".tile-value")).toHaveText(String(devices.devices.length));
-  await expect(top.getByTestId("tile-devices")).toContainText("all there since");
-  await expect(top.getByTestId("tile-subs")).toContainText("Subscriptions");
   await expect(top.getByTestId("tile-clock")).toContainText("Clock");
   // The clock tile counts the dsync clocks too (#124): the suite's second
   // dsync node has nothing behind it, so the rig's clock is in trouble.
   await expect(top.getByTestId("tile-clock")).toContainText(`dsync not locked: ${DSYNC.down}`, { timeout: 30_000 });
   await expect(top.getByTestId("tile-clock")).toHaveClass(/\bbad\b/);
-  await expect(top.getByTestId("tile-network")).toContainText("links");
-  // The bridge's tile speaks of the Map's time choice (#200: no day figure
-  // any more, 1 h chosen above), and the mDNS meter's word.
-  await expect(top.getByTestId("tile-bridges")).toContainText("Bridge underruns · 1 h");
-  await expect(top.getByTestId("tile-bridges")).not.toContainText("24 h");
-  const md = top.getByTestId("tile-mdns");
-  await expect(md.locator(".tile-value")).toHaveText(/^(counting|quiet)$/, { timeout: 30_000 });
-  await expect(md).toContainText("mDNS");
-  await expect(md).toHaveAttribute("href", "#network");
-  // Every tile, the bridge's included; none cuts its text (#213, owner
-  // 8.12.2026: the strip wraps instead, here at 1280 px).
+  // The bridge's underruns, the devices, subscriptions, network and mDNS:
+  // shown only in trouble (each forced into it in `lean.spec.ts`).
+  const okTiles = await top.locator(".tile.ok").evaluateAll((l) => l.map((t) => (t as HTMLElement).dataset.testid));
+  expect(okTiles.filter((id) => id !== "tile-connections" && id !== "tile-clock")).toEqual([]);
+  // None cuts its text (#213, owner 8.12.2026: the strip wraps instead,
+  // here at 1280 px).
   const cut = await top.locator(".tile").evaluateAll((l) =>
     l.flatMap((t) => [...t.querySelectorAll(".tile-title, .tile-value")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => (e as HTMLElement).innerText)),
   );
-  expect(await top.locator(".tile").count()).toBe(7);
   expect(cut).toEqual([]);
+  // The Map's bar has no Schema / Links / Devices switch (#221): the Map
+  // is the drawing, its tables are the menu's "Map as tables".
+  await expect(page.getByTestId("map-view")).toHaveCount(0);
+  await expect(page.getByTestId("map-view-schema")).toHaveCount(0);
 
   // Links: every connection in one table, the worst first; a row is a click
   // on its line.
-  await page.getByTestId("map-view-links").click();
+  await nav(page, "map-tables");
+  await expect(page.getByTestId("map-view-links")).toHaveClass(/\bon\b/);
   await expect(page.getByTestId("map-panel")).toBeHidden();
   const rows = page.getByTestId("map-links").getByTestId("map-dev-row");
   // The audio view's (#124): the video connection is on the Video one.
@@ -144,7 +139,8 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(page.getByTestId("map-title")).toHaveText(DEVICE);
   await expect(drow).toHaveClass(/\bsel\b/);
   await expect(page.getByTestId("map-device-body").getByTestId("rename-device")).toBeVisible();
-  await page.getByTestId("map-view-schema").click();
+  // The menu's Map is the way back to the drawing.
+  await nav(page, "map");
   await expect(page.getByTestId("map-panel")).toBeVisible();
   await expect(page.getByTestId("map-links-panel")).toBeHidden();
   await expect(page.getByTestId("map-devices-panel")).toBeHidden();
@@ -251,7 +247,9 @@ test("the map is the start page: every device a box, every connection a line, a 
   await page.getByTestId("setting-cancel").click();
   await expect(page.getByTestId("setting-dialog")).toBeHidden();
   await page.screenshot({ path: "test-results/map-device.png", fullPage: true });
-  // A row leads to that connection's chart.
+  // A row leads to that connection's chart (the tables under "Details",
+  // opened as a user would, #221; it stays open across the choices).
+  await page.getByTestId("map-details-open").click();
   await incoming.click();
   await expect(page).toHaveURL(new RegExp(`#map/link/${DEVICE}/${DEVICE}$`));
   await expect(page.getByTestId("map-chart").locator("canvas")).toBeVisible();
@@ -294,6 +292,8 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   await page.getByTestId("menu-button").click();
   await expect(menu).toBeVisible();
   await expect(page.getByTestId("iface")).toBeVisible();
+  // Clock is in the "Advanced" group (#221), behind its head.
+  await page.getByTestId("menu-advanced-open").click();
   await page.getByTestId("tab-clock").click();
   await expect(page.locator(".page-head h1")).toHaveText("Clock");
   await expect(menu).toBeHidden();
@@ -897,7 +897,7 @@ test("a device that moved to another network the server hears is seen there, not
   }
 });
 
-test("on a phone the map opens on the connections' table and no page scrolls sideways", async ({ page }) => {
+test("on a phone the connections' table and the drawing fit, and no page scrolls sideways", async ({ page }) => {
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -931,20 +931,20 @@ test("on a phone the map opens on the connections' table and no page scrolls sid
         });
     });
 
-  // One column of the schema fits a phone: the Links table shows first, the
-  // schema one tap away (#123).
-  await page.goto("/#map");
+  // The Links table fits a phone (#123); it is the menu's "Map as tables"
+  // since #221 (the Map is the drawing on every screen).
+  await page.goto("/#map/links");
   await expect(page.getByTestId("map-view-links")).toHaveClass(/\bon\b/);
   await expect(page.getByTestId("map-links").getByTestId("map-dev-row").first()).toBeVisible({ timeout: 40_000 });
   await expect(page.getByTestId("map-panel")).toBeHidden();
   // The health tiles sit two to a row: all of them within the first screen.
   const tiles = page.getByTestId("map-tiles-top");
-  // Every tile in, the mDNS one last (it waits on its own poll).
-  await expect(tiles.getByTestId("tile-mdns")).toBeVisible({ timeout: 30_000 });
+  await expect(tiles.getByTestId("tile-clock")).toBeVisible({ timeout: 30_000 });
   expect((await tiles.boundingBox())!.height).toBeLessThan(420);
   expect(await wide()).toEqual([]);
-  await page.getByTestId("map-view-schema").click();
+  await page.goto("/#map");
   await expect(page.getByTestId("map").locator("svg.map")).toBeVisible();
+  await expect(page.getByTestId("map-view")).toHaveCount(0);
   // The schema scrolls inside its box, not the page.
   expect(await wide()).toEqual([]);
 

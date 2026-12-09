@@ -85,10 +85,12 @@ pub fn moved(hash: &str) -> Option<String> {
 }
 
 /// The table of the Map a hash opens on (`#map/links`, `#map/devices`,
-/// `#map/schema`); `None` keeps the one shown.
+/// `#map/schema`; the bare `#map` is the drawing, #221: the Map is the
+/// drawing, its tables have their own addresses); `None` keeps the one
+/// shown (a choice: a line, a box).
 pub fn tab_of(hash: &str) -> Option<&'static str> {
     match hash {
-        "#map/schema" => Some("schema"),
+        "#map" | "#map/schema" => Some("schema"),
         "#map/links" => Some("links"),
         "#map/devices" => Some("devices"),
         _ => None,
@@ -2649,6 +2651,8 @@ mod tests {
         assert_eq!(tab_of("#map/devices"), Some("devices"));
         assert_eq!(tab_of("#map/links"), Some("links"));
         assert_eq!(tab_of("#map/schema"), Some("schema"));
+        // The bare Map is the drawing (#221); a choice keeps what shows.
+        assert_eq!(tab_of("#map"), Some("schema"));
         assert_eq!(tab_of("#map/device/a"), None);
         // A tab's hash chooses nothing.
         assert_eq!(Sel::from_hash("#map/devices"), None);

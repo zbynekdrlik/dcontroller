@@ -152,6 +152,8 @@ test.describe("latency history", () => {
     await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
     await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
     await expect(page.getByTestId("tab-latency")).toHaveCount(0);
+    // Its connections table is under "Details" (#221).
+    await page.getByTestId("map-details-open").click();
     await page.getByTestId("map-dev-in").getByTestId("map-dev-row").first().click({ timeout: 30_000 });
     await expect(page).toHaveURL(new RegExp(`#map/link/${DEVICE}/${DEVICE}$`));
     await expect(page.getByTestId("map-title")).toHaveText(`${DEVICE} → ${DEVICE}`);
@@ -219,6 +221,7 @@ test.describe("latency history", () => {
 
     // The choice survives a reload (kept in the URL), and the history is still there.
     await page.reload();
+    await page.getByTestId("map-details-open").click();
     await expect(page.getByTestId("map-flows").getByTestId("lat-source").first()).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId("map-chart").locator("canvas")).toBeVisible();
 

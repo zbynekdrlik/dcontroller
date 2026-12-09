@@ -1,4 +1,5 @@
-//! The Network page's switch ports (#215), as mockup v1 (owner, 9.12.2026):
+//! The switch ports (#215), as mockup v1 (owner, 9.12.2026), on their own
+//! every-day page since #221 (out of the Network page):
 //! a Switches tab (per switch a table of ports: port, speed, who is on it,
 //! in and out now, typical, load with its peak, FCS, drops; a click opens
 //! the port's chart under its row) and a Devices tab (a device by its MAC,
@@ -168,7 +169,7 @@ pub fn provide(shown: impl Fn() -> bool + Copy + Send + Sync + 'static) -> SwCtl
     c
 }
 
-/// The Switches part's state for the page's chips; `None` while the box
+/// The switch ports' state (the page's `data-state`); `None` while the box
 /// reads no switches (no `[switches]` in its config) or nothing came yet.
 pub fn part_state(c: SwCtl) -> Memo<Option<&'static str>> {
     Memo::new(move |_| {
@@ -177,6 +178,30 @@ pub fn part_state(c: SwCtl) -> Memo<Option<&'static str>> {
             _ => None,
         })
     })
+}
+
+/// The Switches page (#221, mockup v2: an every-day page of its own, out
+/// of the Network page): the part, or one line on a box that reads no
+/// switches. Mounted once, outside the device poll.
+#[component]
+pub fn SwitchesPage() -> impl IntoView {
+    let c = expect_context::<SwCtl>();
+    let state = part_state(c);
+    // A Memo: the part is laid out again only when this flips, never on a
+    // poll (an open port chart keeps its zoom).
+    let off = Memo::new(move |_| c.data.with(|d| matches!(d, Some(Ok(s)) if !s.enabled)));
+    view! {
+        <section class="sw-page" data-testid="sw-page" data-state=move || state.get().unwrap_or("none")>
+            {move || if off.get() {
+                view! {
+                    <p class="status" data-testid="sw-off"
+                        title="This box reads no switch: its config has no [switches] section">"No switches read on this box"</p>
+                }.into_any()
+            } else {
+                view! { <SwitchesPart/> }.into_any()
+            }}
+        </section>
+    }
 }
 
 /// The part: tabs, range, the line of figures, then the tab's tables.

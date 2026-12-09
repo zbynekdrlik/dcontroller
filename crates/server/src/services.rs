@@ -221,6 +221,22 @@ fn json_of(what: &str, a: Result<Answer, String>) -> Result<(Value, Option<Strin
     Ok((v, a.etag))
 }
 
+/// Why an answer is no settings at all (#202): a 4xx, or a 2xx whose body
+/// is no JSON (strih-tally's lamps' WebSocket port answers 426 and text).
+/// `None` for a JSON answer, a 5xx or no answer, and for the 4xx that say
+/// the settings are there but not served now (401, 403 refused; 408, 429
+/// try later): those are trouble, shown as an error.
+pub fn absent(a: &Result<Answer, String>) -> Option<String> {
+    let a = a.as_ref().ok()?;
+    if (400..500).contains(&a.code) && !matches!(a.code, 401 | 403 | 408 | 429) {
+        return Some(refusal(a));
+    }
+    if (200..300).contains(&a.code) && serde_json::from_str::<Value>(&a.body).is_err() {
+        return Some(format!("HTTP {}: no JSON", a.code));
+    }
+    None
+}
+
 /// One slot per configured service: its newest read, when it last
 /// answered and its failed asks in a row.
 #[derive(Debug, Clone)]
@@ -243,6 +259,9 @@ pub struct Services {
     agent: ureq::Agent,
     names: Names,
     saving: Mutex<()>,
+    /// The services said in the log to serve no settings (#202): said once
+    /// while it holds.
+    no_settings: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl std::fmt::Debug for Services {
@@ -282,6 +301,7 @@ impl Services {
                 .build(),
             names,
             saving: Mutex::new(()),
+            no_settings: Mutex::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -375,8 +395,24 @@ impl Services {
                 ..svc::ServiceForm::default()
             };
         };
-        let config = json_of("config", self.get(&id, "/api/config", CONFIG_WAIT));
-        let schema = json_of("schema", self.get(&id, "/api/schema", CONFIG_WAIT));
+        let config = self.get(&id, "/api/config", CONFIG_WAIT);
+        let schema = self.get(&id, "/api/schema", CONFIG_WAIT);
+        // Neither is there (#202): the service serves no settings, which
+        // the contract allows; said once in the log, no error on the page.
+        if let (Some(c), Some(s)) = (absent(&config), absent(&schema)) {
+            let message = format!("serves no settings: config {c}; schema {s}");
+            if self.says_no_settings(&id, true) {
+                info!(service = %id, why = %message, "service: serves no settings");
+            }
+            return svc::ServiceForm {
+                message,
+                none: true,
+                ..svc::ServiceForm::default()
+            };
+        }
+        self.says_no_settings(&id, false);
+        let config = json_of("config", config);
+        let schema = json_of("schema", schema);
         let sources = json_of("picker lists", self.get(&id, "/api/sources", SOURCES_WAIT));
         let (sources, sources_errors) = match sources {
             Ok((v, _)) => {
@@ -398,6 +434,7 @@ impl Services {
                 schema,
                 sources,
                 sources_errors,
+                none: false,
             },
             (c, s) => {
                 let why: Vec<String> = [c.err(), s.err()].into_iter().flatten().collect();
@@ -409,6 +446,19 @@ impl Services {
                     ..svc::ServiceForm::default()
                 }
             }
+        }
+    }
+
+    /// Whether `id` serving no settings (`none`) is news for the log: true
+    /// the first time it serves none; a read that finds settings (or an
+    /// error) forgets it, so a later absence is said again.
+    fn says_no_settings(&self, id: &str, none: bool) -> bool {
+        let mut said = self.no_settings.lock().unwrap_or_else(|e| e.into_inner());
+        if none {
+            said.insert(id.to_owned())
+        } else {
+            said.remove(id);
+            false
         }
     }
 

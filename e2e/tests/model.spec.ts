@@ -75,7 +75,8 @@ async function boxOf(l: Locator) {
 }
 
 // The panel under the map has the same parts, in the same order, for
-// every choice: title, state, what, figures, (chart), tables, actions.
+// every choice: title, state, what, figures, (chart), (meters, #221),
+// tables (under a closed "Details", #221), actions.
 async function onePanel(page: Page, what: string) {
   const d = page.getByTestId("map-detail");
   await expect(d, what).toBeVisible();
@@ -84,13 +85,14 @@ async function onePanel(page: Page, what: string) {
   }
   await expect(d.getByTestId("map-title"), what).not.toHaveText("");
   const order = await d.evaluate((root) => {
-    const ids = ["map-title", "map-state", "map-what", "map-tiles", "map-chart", "map-tables", "map-actions"];
-    const els = ids.map((id) => root.querySelector(`[data-testid="${id}"]`));
+    const ids = ["map-title", "map-state", "map-what", "map-tiles", "map-chart", "map-meters", "map-details", "map-actions"];
+    // The parts there for this choice, each after the one before it.
+    const els = ids.map((id) => [id, root.querySelector(`[data-testid="${id}"]`)] as const).filter(([, e]) => e);
     const bad: string[] = [];
     for (let i = 1; i < els.length; i++) {
-      const a = els[i - 1];
-      const b = els[i];
-      if (a && b && !(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)) bad.push(`${ids[i - 1]} after ${ids[i]}`);
+      const [ia, a] = els[i - 1];
+      const [ib, b] = els[i];
+      if (!(a!.compareDocumentPosition(b!) & Node.DOCUMENT_POSITION_FOLLOWING)) bad.push(`${ia} after ${ib}`);
     }
     return bad;
   });
@@ -100,6 +102,8 @@ async function onePanel(page: Page, what: string) {
   await expect(d.getByTestId("map-what"), what).not.toHaveText("");
   await expect(d.getByTestId("map-tiles").locator(".fig, [data-testid=map-wait]").first(), what).toBeAttached({ timeout: 15_000 });
   await expect(d.getByTestId("map-tables").locator("table, [data-testid=map-dev-none], [data-testid=svc-gone]").first(), what).toBeAttached({ timeout: 15_000 });
+  // The tables are there, folded (#221: "Details" closed by default).
+  await expect(d.getByTestId("map-details"), what).not.toHaveAttribute("open");
   await expect(d.getByTestId("map-actions").locator(".act, [data-testid=place-edit], [data-testid=svc-form]").first(), what).toBeAttached({ timeout: 15_000 });
 }
 
@@ -126,7 +130,7 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
     .toBe(true);
   await expect
     .poll(async () => ((await page.request.get("/api/services").then((r) => r.json())) as any[]).filter((s) => s.health).length, { timeout: 30_000 })
-    .toBe(3);
+    .toBe(4);
   try {
     expect((await subscribe({ channel: "Mic", device: GONE })).status()).toBe(200);
     await page.goto("/#map");
@@ -408,7 +412,9 @@ test("the status strip never cuts its text and pushes the page down when it wrap
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/#map");
     const strip = page.getByTestId("map-tiles-top");
-    await expect(strip.getByTestId("tile-mdns").locator(".tile-value")).toHaveText(/^(counting|quiet|\d.*)$/, { timeout: 30_000 });
+    // Connections and Clock always (#221); the clock's figures come with
+    // its own poll.
+    await expect(strip.getByTestId("tile-clock").locator(".tile-sub")).not.toBeEmpty({ timeout: 30_000 });
     await expect(strip.getByTestId("tile-connections")).toBeVisible();
     const cut = await strip.locator(".tile").evaluateAll((ts) =>
       ts.flatMap((t) =>

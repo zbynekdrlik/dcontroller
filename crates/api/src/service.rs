@@ -243,6 +243,11 @@ pub struct ServiceForm {
     /// Why the picker lists are missing or short: the sources' own
     /// `errors`, or why they were not read.
     pub sources_errors: Vec<String>,
+    /// The service serves no settings (dcontroller #202): its config and
+    /// schema both answered a 4xx other than 401/403/408/429, or a 2xx with
+    /// no JSON body (strih-tally's lamps' WebSocket port answers 426). `ok` is false, `message` the causes;
+    /// the page shows no Settings part. False in an older server's answer.
+    pub none: bool,
 }
 
 /// `PUT /api/services/{id}/config`: the whole config, and the ETag it was

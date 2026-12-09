@@ -12,6 +12,15 @@ pub fn channel(number: u16, label: &str) -> String {
     format!("{number} \u{b7} {label}")
 }
 
+/// A channel whose number may not be known: `1 · STREAM master L`, or
+/// `? · STREAM master L` (a source not found on its device).
+pub fn maybe(number: Option<u16>, label: &str) -> String {
+    match number {
+        Some(n) => channel(n, label),
+        None => format!("? \u{b7} {label}"),
+    }
+}
+
 /// A channel of a device: `dsg 1 · STREAM master L`.
 pub fn on(device: &str, number: u16, label: &str) -> String {
     format!("{device} {}", channel(number, label))
@@ -26,10 +35,18 @@ pub fn unnumbered(device: &str, label: &str) -> String {
 /// A source given its device's TX channels (`None`: the device is not
 /// listed), as [`Index::source`] writes it.
 pub fn source_in(tx: Option<&[TxChannel]>, s: &Source) -> String {
-    match tx.and_then(|tx| tx.iter().find(|t| same(&t.label, &s.channel))) {
-        Some(t) => on(&s.device, t.channel, &s.channel),
+    match tx_number(tx, &s.channel) {
+        Some(n) => on(&s.device, n, &s.channel),
         None => unnumbered(&s.device, &s.channel),
     }
+}
+
+/// The number of the TX channel named `label` (case aside, the first of
+/// two same names) among a device's TX channels (`None`: not listed).
+pub fn tx_number(tx: Option<&[TxChannel]>, label: &str) -> Option<u16> {
+    tx?.iter()
+        .find(|t| same(&t.label, label))
+        .map(|t| t.channel)
 }
 
 /// An [`Index`] key: both names in ASCII lower case.
@@ -89,10 +106,7 @@ impl Index {
     /// A source's channel without its device: `1 · STREAM master L`
     /// (`? · …` when not known).
     pub fn source_channel(&self, s: &Source) -> String {
-        match self.tx(&s.device, &s.channel) {
-            Some(n) => channel(n, &s.channel),
-            None => format!("? \u{b7} {}", s.channel),
-        }
+        maybe(self.tx(&s.device, &s.channel), &s.channel)
     }
 }
 
@@ -145,6 +159,8 @@ mod tests {
     fn a_channel_reads_number_then_name_and_a_source_its_device_first() {
         assert_eq!(channel(1, "STREAM master L"), "1 · STREAM master L");
         assert_eq!(on("dsg", 1, "STREAM master L"), "dsg 1 · STREAM master L");
+        assert_eq!(maybe(Some(1), "Mix L"), "1 · Mix L");
+        assert_eq!(maybe(None, "Mix L"), "? · Mix L");
         let ix = Index::of(&devices());
         let s = |c: &str, d: &str| Source {
             channel: c.into(),
@@ -168,6 +184,9 @@ mod tests {
         assert_eq!(source_in(tx, &s("vox 2", "dsg")), "dsg 12 · vox 2");
         assert_eq!(source_in(tx, &s("Gone", "dsg")), "dsg ? · Gone");
         assert_eq!(source_in(None, &s("Vox 2", "dsg")), "dsg ? · Vox 2");
+        assert_eq!(tx_number(tx, "VOX 2"), Some(12));
+        assert_eq!(tx_number(tx, "Gone"), None);
+        assert_eq!(tx_number(None, "Vox 2"), None);
     }
 
     #[test]

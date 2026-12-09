@@ -45,11 +45,12 @@ test("the network tab lists every device's interfaces as the server read them", 
     /^dstack network floor(ok|in trouble|no data)$/,
     // The suite's config hosts a far sender's bridge (#190).
     /^Far senders(ok|check|in trouble|no data)$/,
-    // And reads the stand-in switches (#215).
-    /^Switches(ok|check|in trouble|no data)$/,
   ]);
+  // The switch ports are their own page since #221 (mockup v2).
+  await expect(page.locator('[data-testid="part"][data-part="switches"]')).toHaveCount(0);
+  await expect(page.getByTestId("sw-page")).toHaveCount(0);
   const parts = page.getByTestId("part");
-  await expect(parts).toHaveCount(6);
+  await expect(parts).toHaveCount(5);
   await expect(page.locator('[data-testid="part"][data-part="links"] h2')).toHaveText("Interfaces");
   await expect(page.locator('[data-testid="part"][data-part="links"]').getByTestId("network-table")).toBeVisible();
   const ranks = await parts.evaluateAll((els) =>

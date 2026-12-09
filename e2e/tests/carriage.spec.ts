@@ -56,7 +56,8 @@ test("a subscription a live flow carries names its flow on the RX row, with no a
   await expect(row.getByTestId("rx-status")).toHaveClass(/ok/);
   // Nothing is flagged: no alarm, the subscriptions tile says nothing of it.
   await expect(page.getByTestId("carriage-alarm")).toHaveCount(0);
-  await expect(page.getByTestId("tile-subs")).not.toContainText("not carried");
+  // (#221: the tile shows only in trouble; none with that word.)
+  await expect(page.locator('[data-testid="tile-subs"]', { hasText: "not carried" })).toHaveCount(0);
   // Unsubscribed channels carry no check.
   await expect(
     page
