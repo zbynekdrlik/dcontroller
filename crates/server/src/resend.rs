@@ -10,12 +10,12 @@
 //! 5 pages of 1376 bytes per answering device, half of a second of its
 //! 10-a-second bound. A device whose ARC record names no such dstack (an
 //! older one, or Dante hardware, would only time out) is never asked: it
-//! is said once in the log, and its lines have no switch. One that does
-//! not answer all the same is asked again only every 5 minutes. What each
-//! read added on each line ([`step`]) goes to the history DB (`store.rs`,
-//! schema step 16), the newest read per device stays in [`Latest`] for
-//! `/api/links`.
-//! `switch.rs` switches one link (`d5 b9`), confirmed and logged.
+//! is said once in the log while it stays listed, and its lines have no
+//! switch. One that does not answer all the same is asked again only
+//! every 5 minutes. What each read added on each line ([`step`]) goes to
+//! the history DB (`store.rs`, schema step 16), the newest read per device
+//! stays in [`Latest`] for `/api/links`. `switch.rs` switches one link
+//! (`d5 b9`), confirmed and logged.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};

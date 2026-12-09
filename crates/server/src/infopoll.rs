@@ -111,9 +111,14 @@ pub enum Heard<T> {
 /// One reader's socket and schedule.
 pub struct Poll {
     name: &'static str,
+    schedule: Schedule,
+    sock: Option<(Ipv4Addr, UdpSocket)>,
+}
+
+/// Each listed device's [`Peer`], moved at one [`Cadence`].
+struct Schedule {
     cadence: Cadence,
     peers: HashMap<String, Peer>,
-    sock: Option<(Ipv4Addr, UdpSocket)>,
 }
 
 impl Poll {
@@ -121,8 +126,10 @@ impl Poll {
     pub fn new(name: &'static str, cadence: Cadence) -> Poll {
         Poll {
             name,
-            cadence,
-            peers: HashMap::new(),
+            schedule: Schedule {
+                cadence,
+                peers: HashMap::new(),
+            },
             sock: None,
         }
     }
@@ -147,7 +154,7 @@ impl Poll {
             .iter()
             .map(|(d, _)| d.name.to_ascii_lowercase())
             .collect();
-        self.peers.retain(|k, _| keys.contains(k));
+        self.schedule.peers.retain(|k, _| keys.contains(k));
         if self.sock.as_ref().map(|(a, _)| Some(*a)) != Some(ip) {
             let name = self.name;
             self.sock = ip.and_then(|ip| match client::unicast_socket(ip) {
@@ -165,75 +172,69 @@ impl Poll {
             return keys;
         };
         let devices: Vec<&Device> = devices.iter().map(|(d, _)| d).collect();
-        ask_round(
-            sock,
-            &devices,
-            &mut self.peers,
-            self.cadence,
-            stop,
-            &Instant::now,
-            &mut ask,
-            &mut on,
-        );
+        self.schedule
+            .ask_round(sock, &devices, stop, &Instant::now, &mut ask, &mut on);
         keys
     }
 }
 
-/// The asks of one round (the loop of [`Poll::round`], over any socket):
-/// each of `devices` that [`Turns`] gives a turn at `now()` is asked with
-/// `ask`; a `None` (not reachable now) takes no turn; what a reply or its
-/// absence came to moves its [`Peer`] at `cadence` and goes to `on`.
-#[allow(clippy::too_many_arguments)]
-fn ask_round<S, T>(
-    sock: &S,
-    devices: &[&Device],
-    peers: &mut HashMap<String, Peer>,
-    cadence: Cadence,
-    stop: &AtomicBool,
-    now: &dyn Fn() -> Instant,
-    ask: &mut impl FnMut(&S, &Device) -> Option<Result<T, InfoError>>,
-    on: &mut impl FnMut(&Device, Heard<T>),
-) {
-    let mut turns = Turns::default();
-    for d in devices {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-        let peer = peers.entry(d.name.to_ascii_lowercase()).or_default();
-        if !turns.take(peer, now()) {
-            continue;
-        }
-        let asked = now();
-        let Some(r) = ask(sock, d) else {
-            continue;
-        };
-        turns.asked(peer);
-        let heard = match r {
-            Ok(value) => {
-                let first = !peer.answers;
-                peer.answered_at(now(), cadence);
-                Heard::Reply {
-                    value,
-                    first,
-                    asked,
+impl Schedule {
+    /// The asks of one round (the loop of [`Poll::round`], over any
+    /// socket): each of `devices` that [`Turns`] gives a turn at `now()` is
+    /// asked with `ask`; a `None` (not reachable now) takes no turn; what a
+    /// reply or its absence came to moves its [`Peer`] and goes to `on`.
+    fn ask_round<S, T>(
+        &mut self,
+        sock: &S,
+        devices: &[&Device],
+        stop: &AtomicBool,
+        now: &dyn Fn() -> Instant,
+        ask: &mut impl FnMut(&S, &Device) -> Option<Result<T, InfoError>>,
+        on: &mut impl FnMut(&Device, Heard<T>),
+    ) {
+        let cadence = self.cadence;
+        let peers = &mut self.peers;
+        let mut turns = Turns::default();
+        for d in devices {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let peer = peers.entry(d.name.to_ascii_lowercase()).or_default();
+            if !turns.take(peer, now()) {
+                continue;
+            }
+            let asked = now();
+            let Some(r) = ask(sock, d) else {
+                continue;
+            };
+            turns.asked(peer);
+            let heard = match r {
+                Ok(value) => {
+                    let first = !peer.answers;
+                    peer.answered_at(now(), cadence);
+                    Heard::Reply {
+                        value,
+                        first,
+                        asked,
+                    }
                 }
-            }
-            Err(InfoError::Timeout { .. }) => {
-                let was = peer.answers;
-                peer.quiet_at(now(), cadence);
-                match (was, peer.answers) {
-                    (true, false) => Heard::Stopped,
-                    (false, _) => Heard::Quiet,
-                    // A miss it is still given time for.
-                    (true, true) => continue,
+                Err(InfoError::Timeout { .. }) => {
+                    let was = peer.answers;
+                    peer.quiet_at(now(), cadence);
+                    match (was, peer.answers) {
+                        (true, false) => Heard::Stopped,
+                        (false, _) => Heard::Quiet,
+                        // A miss it is still given time for.
+                        (true, true) => continue,
+                    }
                 }
-            }
-            Err(e) => {
-                peer.quiet_at(now(), cadence);
-                Heard::Failed(e)
-            }
-        };
-        on(d, heard);
+                Err(e) => {
+                    peer.quiet_at(now(), cadence);
+                    Heard::Failed(e)
+                }
+            };
+            on(d, heard);
+        }
     }
 }
 
@@ -255,13 +256,13 @@ mod tests {
         misses: 2,
     };
 
-    fn dev(name: &str) -> Device {
+    fn dev(name: &str, id: Option<[u8; 8]>) -> Device {
         Device {
             name: name.into(),
             arc: "10.0.0.1:4440".parse().unwrap(),
             dbc: None,
             cmc: None,
-            device_id: Some([0; 8]),
+            device_id: id,
             txt: Default::default(),
         }
     }
@@ -270,32 +271,41 @@ mod tests {
     fn one_device_known_quiet_is_asked_a_round_and_none_is_left_out() {
         use std::cell::Cell;
         use std::collections::BTreeMap;
-        // A device the ask cannot reach first (no id), two that never
-        // answer, one that answers until told otherwise.
-        let names = ["a-no-id", "b-quiet", "c-quiet", "d-answers"];
-        let devices: Vec<Device> = names.iter().map(|n| dev(n)).collect();
+        // A device the ask cannot reach (no id), one asked once and then
+        // no longer reachable (its record changed), two that never answer,
+        // one that answers until told otherwise.
+        let devices: Vec<Device> = vec![
+            dev("a-no-id", None),
+            dev("a-gone", Some([1; 8])),
+            dev("b-quiet", Some([2; 8])),
+            dev("c-quiet", Some([3; 8])),
+            dev("d-answers", Some([4; 8])),
+        ];
         let devices: Vec<&Device> = devices.iter().collect();
         let answers = Cell::new(true);
         let t0 = Instant::now();
         let at = Cell::new(t0);
-        let mut peers = HashMap::new();
+        let mut schedule = Schedule {
+            cadence: C,
+            peers: HashMap::new(),
+        };
         let stop = AtomicBool::new(false);
         let mut heard: BTreeMap<String, String> = BTreeMap::new();
-        let round = |peers: &mut HashMap<String, Peer>, heard: &mut BTreeMap<String, String>| {
+        let round = |schedule: &mut Schedule, heard: &mut BTreeMap<String, String>| {
             let mut asked: Vec<String> = Vec::new();
-            ask_round(
+            schedule.ask_round(
                 &(),
                 &devices,
-                peers,
-                C,
                 &stop,
                 &|| at.get(),
                 &mut |_: &(), d: &Device| -> Option<Result<(), InfoError>> {
                     let timeout = InfoError::Timeout {
                         ask: client::Ask::Clock,
                     };
+                    // Not reachable: no id, as a reader's ask says.
+                    d.device_id?;
                     match d.name.as_str() {
-                        "a-no-id" => None,
+                        "a-gone" if at.get() != t0 => None,
                         "d-answers" if answers.get() => {
                             asked.push(d.name.clone());
                             Some(Ok(()))
@@ -326,33 +336,33 @@ mod tests {
         };
         // Never asked: every device it reaches is asked in the first round.
         assert_eq!(
-            round(&mut peers, &mut heard),
-            ["b-quiet", "c-quiet", "d-answers"]
+            round(&mut schedule, &mut heard),
+            ["a-gone", "b-quiet", "c-quiet", "d-answers"]
         );
         assert_eq!(heard["b-quiet"], "quiet");
         assert_eq!(heard["d-answers"], "first");
         // Known quiet, due again after the long wait: one of them a round
-        // (the one with no id never takes that turn), the answering one
-        // every round.
+        // (one the ask cannot reach takes no turn, even known quiet), the
+        // answering one every round.
         at.set(t0 + C.retry_quiet);
-        assert_eq!(round(&mut peers, &mut heard), ["b-quiet", "d-answers"]);
+        assert_eq!(round(&mut schedule, &mut heard), ["b-quiet", "d-answers"]);
         at.set(t0 + C.retry_quiet + C.every);
-        assert_eq!(round(&mut peers, &mut heard), ["c-quiet", "d-answers"]);
+        assert_eq!(round(&mut schedule, &mut heard), ["c-quiet", "d-answers"]);
         at.set(t0 + C.retry_quiet + 2 * C.every);
-        assert_eq!(round(&mut peers, &mut heard), ["d-answers"]);
+        assert_eq!(round(&mut schedule, &mut heard), ["d-answers"]);
         assert_eq!(heard["d-answers"], "reply");
         // One that answered and then stops: asked every round until its
         // misses run out (said once, then known quiet).
         answers.set(false);
         heard.clear();
         at.set(t0 + C.retry_quiet + 3 * C.every);
-        assert_eq!(round(&mut peers, &mut heard), ["d-answers"]);
+        assert_eq!(round(&mut schedule, &mut heard), ["d-answers"]);
         assert!(heard.is_empty());
         at.set(t0 + C.retry_quiet + 4 * C.every);
-        assert_eq!(round(&mut peers, &mut heard), ["d-answers"]);
+        assert_eq!(round(&mut schedule, &mut heard), ["d-answers"]);
         assert_eq!(heard["d-answers"], "stopped");
         at.set(t0 + C.retry_quiet + 5 * C.every);
-        assert!(round(&mut peers, &mut heard).is_empty());
+        assert!(round(&mut schedule, &mut heard).is_empty());
     }
 
     #[test]
