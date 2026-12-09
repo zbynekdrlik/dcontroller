@@ -30,6 +30,7 @@ mod tests {
         ("mapdetail/tables.rs", include_str!("mapdetail/tables.rs")),
         ("mapdetail/words.rs", include_str!("mapdetail/words.rs")),
         ("mappage.rs", include_str!("mappage.rs")),
+        ("mapstrip.rs", include_str!("mapstrip.rs")),
         ("matrix.rs", include_str!("matrix.rs")),
         ("mdns.rs", include_str!("mdns.rs")),
         ("menu.rs", include_str!("menu.rs")),
@@ -76,21 +77,55 @@ mod tests {
             .collect()
     }
 
-    fn standing() -> Vec<String> {
+    /// The long sentences of one file's page code (`file` names them).
+    fn standing_in(file: &str, text: &str) -> Vec<String> {
+        let code = text.split("#[cfg(test)]").next().unwrap_or("");
         let mut out = Vec::new();
-        for (file, text) in SOURCES {
-            let code = text.split("#[cfg(test)]").next().unwrap_or("");
-            let mut next = false;
-            for line in code.lines() {
-                let t = line.trim_start();
-                // A hover's const; its text on the next line when this one
-                // does not hold it.
-                let hover = t.contains("_HOVER: &str");
-                let was = std::mem::replace(&mut next, hover && !t.contains("\";"));
-                if t.starts_with("//") || t.contains("title=") || hover || was {
-                    continue;
-                }
-                out.extend(long(line).into_iter().map(|l| format!("{file}: {l}")));
+        let mut next = false;
+        for line in code.lines() {
+            let t = line.trim_start();
+            // A hover's const; its text on the next line when this one
+            // does not hold it.
+            let hover = t.contains("_HOVER: &str");
+            let was = std::mem::replace(&mut next, hover && !t.contains("\";"));
+            if t.starts_with("//") || t.contains("title=") || hover || was {
+                continue;
+            }
+            out.extend(long(line).into_iter().map(|l| format!("{file}: {l}")));
+        }
+        out
+    }
+
+    fn standing() -> Vec<String> {
+        SOURCES
+            .iter()
+            .flat_map(|(file, text)| standing_in(file, text))
+            .collect()
+    }
+
+    /// The hover consts (`…_HOVER: &str`, the lines `standing_in` skips)
+    /// that `text` shows as standing text in a view: `{X_HOVER}`, `{
+    /// X_HOVER.to_owned() }`, `{move || X_HOVER}`.
+    fn hover_shown(text: &str) -> Vec<String> {
+        let code = text.split("#[cfg(test)]").next().unwrap_or("");
+        let names: Vec<&str> = code
+            .lines()
+            .filter(|l| l.contains("_HOVER: &str"))
+            .filter_map(|l| l.split("const ").nth(1))
+            .filter_map(|l| l.split(':').next())
+            .map(str::trim)
+            .collect();
+        let mut out = Vec::new();
+        for n in names {
+            let shown = code.match_indices('{').any(|(i, _)| {
+                let rest = code[i + 1..].trim_start();
+                let rest = rest.strip_prefix("move ||").map_or(rest, str::trim_start);
+                rest.strip_prefix(n).is_some_and(|r| {
+                    !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            });
+            if shown {
+                out.push(n.to_owned());
             }
         }
         out
@@ -99,19 +134,57 @@ mod tests {
     #[test]
     fn a_hover_const_is_never_shown_as_standing_text() {
         for (file, text) in SOURCES {
-            let code = text.split("#[cfg(test)]").next().unwrap_or("");
-            let names: Vec<&str> = code
-                .lines()
-                .filter_map(|l| l.trim_start().strip_prefix("const "))
-                .filter_map(|l| l.split(':').next())
-                .filter(|n| n.ends_with("_HOVER"))
-                .collect();
-            for n in names {
-                assert!(
-                    !code.contains(&format!("{{{n}}}")),
-                    "{file}: {n} is a hover, shown as text"
-                );
+            assert_eq!(
+                hover_shown(text),
+                Vec::<String>::new(),
+                "{file}: a hover shown as text"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hover_const_is_skipped_and_only_it() {
+        let one = "const A_HOVER: &str = \"Lost on the wire, asked again from its source and played in time.\";\n\
+                   <p>\"Every device. A click shows its detail below, with its chart and more.\"</p>";
+        // The line after a one-line hover is counted.
+        assert_eq!(standing_in("f", one).len(), 1);
+        let two = "pub(crate) const B_HOVER: &str =\n    \"Lost on the wire at first, then the late original came in time and was played.\";";
+        assert!(standing_in("f", two).is_empty());
+        // Shown as text in any of its shapes, never where it is a title.
+        for shape in [
+            "<p>{A_HOVER}</p>",
+            "<p>{ A_HOVER.to_owned() }</p>",
+            "<p>{move || A_HOVER}</p>",
+        ] {
+            assert_eq!(
+                hover_shown(&format!("{one}\n{shape}")),
+                ["A_HOVER"],
+                "{shape}"
+            );
+        }
+        assert!(hover_shown(&format!("{one}\n<b title=A_HOVER>{{A_HOVERS}}</b>")).is_empty());
+        assert_eq!(hover_shown(&format!("{two}\n{{B_HOVER}}")), ["B_HOVER"]);
+    }
+
+    #[test]
+    fn every_page_module_is_read() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_none_or(|x| x != "rs") {
+                continue;
             }
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let code = std::fs::read_to_string(&p).unwrap();
+            let page = code
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap_or("")
+                .contains("view!");
+            assert!(
+                !page || SOURCES.iter().any(|(f, _)| *f == name),
+                "{name} draws a page part: add it to SOURCES"
+            );
         }
     }
 

@@ -43,9 +43,11 @@ pub fn due(r: &Result<super::Outcome, String>) -> Option<&[String]> {
 
 /// Runs `work` with the receiving devices a run's outcome asks to move
 /// ([`due`]) on a thread of its own (a far bridge's re-route answers its
-/// sender first); whether it started.
+/// sender first); whether it started. `what` names the re-route in the
+/// log when no thread starts.
 pub fn spawn_if_due(
     r: &Result<super::Outcome, String>,
+    what: &str,
     work: impl FnOnce(Vec<String>) + Send + 'static,
 ) -> bool {
     let Some(moved) = due(r).map(<[String]>::to_vec) else {
@@ -57,7 +59,7 @@ pub fn spawn_if_due(
     {
         Ok(_) => true,
         Err(e) => {
-            warn!(error = %e, "reroute: the resend links cannot be moved");
+            warn!(reroute = %what, error = %e, "reroute: the resend links cannot be moved");
             false
         }
     }
@@ -240,6 +242,7 @@ mod tests {
                 // dstack checks the room before it saves.
                 (false, true) if self.unsaved => Outcome::NotSaved,
                 (true, false) if self.links.len() >= 8 => Outcome::TooMany,
+                (true, false) if self.unsaved => Outcome::NotSaved,
                 (true, false) => {
                     self.links.push(self.source.clone());
                     Outcome::Done
@@ -296,14 +299,19 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let send =
             |tx: std::sync::mpsc::Sender<Vec<String>>| move |m: Vec<String>| tx.send(m).unwrap();
-        assert!(spawn_if_due(&ran, send(tx.clone())));
+        assert!(spawn_if_due(&ran, "a to b", send(tx.clone())));
         assert_eq!(
             rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
             ["obs"]
         );
-        assert!(!spawn_if_due(&Err("refused".into()), send(tx.clone())));
+        assert!(!spawn_if_due(
+            &Err("refused".into()),
+            "a to b",
+            send(tx.clone())
+        ));
         assert!(!spawn_if_due(
             &Ok(super::super::Outcome::default()),
+            "a to b",
             send(tx)
         ));
         assert!(

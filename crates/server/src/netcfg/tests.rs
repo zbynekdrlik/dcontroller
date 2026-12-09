@@ -332,16 +332,35 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
     assert!(!d.ok);
     assert_eq!(
         d.message,
-        "not back after the reboot: it answered only as before it, no reboot seen"
+        "not back after the reboot: it still runs what it ran before, the configuration still waits (no reboot seen)"
     );
     assert_eq!(d.after, None);
-    // Gone, then back but not running the configuration: said with what it
-    // runs.
+    // One reply lost on the way (no reboot), then the old state again: the
+    // same words, never "after the reboot".
     let mut dev = Stand::new(vec![
         Ok(old.clone()),
         Err("no reply".into()),
         Ok(old.clone()),
     ]);
+    let mut more = 2;
+    let d = back_with(&mut dev, MAC, &todo, || {
+        more -= 1;
+        more >= 0
+    });
+    assert!(d.message.ends_with("(no reboot seen)"), "{}", d.message);
+    assert_eq!(d.after, None);
+    // A reboot so fast no read failed, back as configured: back.
+    let mut dev = Stand::new(vec![Ok(old.clone()), Ok(new.clone())]);
+    let d = back_with(&mut dev, MAC, &todo, || true);
+    assert!(d.ok);
+    assert_eq!(
+        d.after.as_deref(),
+        Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
+    );
+    // Gone, then back running something else than configured (DHCP gave it
+    // another address, nothing waits): said with what it runs.
+    let elsewhere = vec![port(MAC, "10.77.7.150", "255.255.255.0", false, None)];
+    let mut dev = Stand::new(vec![Ok(old.clone()), Err("no reply".into()), Ok(elsewhere)]);
     let mut more = 2;
     let d = back_with(&mut dev, MAC, &todo, || {
         more -= 1;

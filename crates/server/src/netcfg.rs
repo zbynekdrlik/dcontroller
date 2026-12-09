@@ -323,6 +323,17 @@ pub fn is_back(list: &[NetInterface], mac: [u8; 6], todo: &[(usize, Addressing)]
         })
 }
 
+/// Two reads of one device run the same: each interface's address, its
+/// mode and whether something waits for the reboot.
+fn runs_as(a: &[NetInterface], b: &[NetInterface]) -> bool {
+    let sig = |l: &[NetInterface]| -> Vec<(Ipv4Addr, bool, bool)> {
+        l.iter()
+            .map(|p| (p.ip, p.is_static(), p.reboot_needed()))
+            .collect()
+    };
+    sig(a) == sig(b)
+}
+
 /// Reads the device behind `dev` until it is back with `todo` applied
 /// ([`is_back`]); `again` waits before each next read and says whether
 /// there is time for one (the follower's deadline). Not back in time, it
@@ -334,6 +345,10 @@ pub fn back_with(
     todo: &[(usize, Addressing)],
     mut again: impl FnMut() -> bool,
 ) -> Done {
+    // How the device ran before it went down: its first read, while it was
+    // still up. A later read that runs the same is no sign of a reboot (a
+    // reply lost on the way is no reboot either).
+    let mut before: Option<Vec<NetInterface>> = None;
     // The last read since the device was seen gone (a read that failed).
     let mut last: Option<Vec<NetInterface>> = None;
     let (mut gone, mut first) = (false, true);
@@ -347,6 +362,9 @@ pub fn back_with(
             continue;
         };
         let back = is_back(&list, mac, todo);
+        if before.is_none() && !gone {
+            before = Some(list.clone());
+        }
         if gone || back {
             last = Some(list);
         }
@@ -362,19 +380,27 @@ pub fn back_with(
             };
         }
     }
-    let message = match (gone, &last) {
-        (false, _) => {
-            "not back after the reboot: it answered only as before it, no reboot seen".to_owned()
-        }
-        (true, None) => "not back after the reboot: the device does not answer".to_owned(),
-        (true, Some(_)) => "back after the reboot, but not running what was configured".to_owned(),
+    let as_before = |l: &[NetInterface]| before.as_deref().is_some_and(|b| runs_as(b, l));
+    let (message, after) = match (gone, &last) {
+        (true, None) => (
+            "not back after the reboot: the device does not answer".to_owned(),
+            None,
+        ),
+        (true, Some(l)) if !as_before(l) => (
+            "back after the reboot, but not running what was configured".to_owned(),
+            Some(words(l)),
+        ),
+        _ => (
+            "not back after the reboot: it still runs what it ran before, the configuration still waits (no reboot seen)".to_owned(),
+            None,
+        ),
     };
     Done {
         ok: false,
         message,
         before: None,
         asked: None,
-        after: last.as_deref().map(words),
+        after,
         read: last,
     }
 }

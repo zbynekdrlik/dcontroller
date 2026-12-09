@@ -464,7 +464,8 @@ pub async fn far_reroute_route(
             ask.old.trim().to_owned(),
             ask.new.trim().to_owned(),
         );
-        links::spawn_if_due(&r, move |moved| {
+        let what = format!("{old} to {new} by {user}");
+        links::spawn_if_due(&r, &what, move |moved| {
             links::after(&s2, &user, &old, &new, &moved);
         });
         far_reply(&ask.old, &ask.new, r)

@@ -312,7 +312,12 @@ fn bridge(d: Detail, to_dante: bool) -> AnyView {
 /// The Still missing tile's hover: the receiver's own count (dstack
 /// v0.6.278) or the estimate of an older one.
 fn missing_hover(exact: bool) -> &'static str {
-    if exact { EXACT_HOVER } else { ABOUT_HOVER }
+    // A match, not `if … { X_HOVER }`: textbudget reads `{X_HOVER}` as a
+    // hover shown as text.
+    match exact {
+        true => EXACT_HOVER,
+        false => ABOUT_HOVER,
+    }
 }
 
 const RECOVERED_HOVER: &str = "Lost on the wire, asked again from its source and played in time.";
