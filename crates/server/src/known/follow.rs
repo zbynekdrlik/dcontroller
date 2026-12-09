@@ -7,9 +7,9 @@
 //! two passes of this run and is gone, the new name came up (or back) no
 //! earlier than one pass before it went, on the same box and ARC port
 //! ([`renamed_to`]), and the new name has no records of its own: no place,
-//! and no record from before it came up, unless it is the reverse of a
-//! rename this run followed (a rename back; after a restart it is the
-//! alarm's); a row with no clock id or MAC yet (the name listed before its
+//! and no record from before it came up, unless it is this box's on this
+//! port and the reverse of a rename this run followed (a rename back;
+//! after a restart it is the alarm's); a row with no clock id or MAC yet (the name listed before its
 //! first read) is no evidence either way. It then waits, past that pass
 //! if it must, until the new name reads as the same app ([`same_app`]:
 //! maker and model from the same source, the channels' labels) and no
@@ -129,12 +129,12 @@ pub fn follows(
             // pass of slack: a pass takes its work on top of its wait).
             let slack = every_s() / 2;
             let in_place = gone >= now - 2 * every_s() - slack && came >= gone - every_s() - slack;
-            // The new name's own records now: another box's or another
-            // port's (a record from when it came up is "a rename back" only
-            // as the reverse of one followed: `Follower::pass`).
+            // The new name's own records: another box's or another port's,
+            // now or when it came up. Only a same-box, same-port record from
+            // when it came up can be "a rename back", and only as the
+            // reverse of one followed (`Follower::pass`).
             // A row with no identity (listed before its first read) is no
-            // evidence of another box; one from when the name came up is
-            // `Follower::pass`'s to judge.
+            // evidence of another box.
             let identified = |k: &api::Device| {
                 k.clock.as_ref().is_some_and(|c| !c.id.is_empty())
                     || k.network.as_ref().is_some_and(|n| !n.is_empty())
@@ -142,7 +142,8 @@ pub fn follows(
             let other = |k: &api::Device| {
                 identified(k) && (port(&k.address) != port(&d.address) || !same_box(k, d))
             };
-            let own = record(&new.name).is_some_and(|(k, _)| other(k));
+            let own = record(&new.name).is_some_and(|(k, _)| other(k))
+                || seen.prior(&new.name).is_some_and(other);
             let has_place = placed.iter().any(|p| p.eq_ignore_ascii_case(&new.name));
             (in_place && !own && !has_place).then(|| (d.name.clone(), new.name.clone()))
         })
