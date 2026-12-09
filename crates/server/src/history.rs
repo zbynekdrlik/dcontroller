@@ -317,11 +317,17 @@ impl Store {
         db.pragma_update(None, "synchronous", "NORMAL")
             .map_err(|e| format!("synchronous: {e}"))?;
         let mut st = Self::with(db)?;
-        let reader = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| format!("open {} to read: {e}", path.display()))?;
+        // A plain connection told to only read: one opened read-only
+        // cannot take its part of the WAL index while the writer writes
+        // ("disk I/O error" under the E2E's recorder).
+        let reader =
+            Connection::open(path).map_err(|e| format!("open {} to read: {e}", path.display()))?;
+        reader
+            .pragma_update(None, "query_only", true)
+            .map_err(|e| format!("query_only: {e}"))?;
+        reader
+            .busy_timeout(std::time::Duration::from_secs(2))
+            .map_err(|e| format!("busy timeout: {e}"))?;
         st.reader = Some(Mutex::new(reader));
         Ok(st)
     }
@@ -3012,6 +3018,22 @@ mod tests {
         // It cannot write.
         assert!(st.read_conn().execute("DELETE FROM second", []).is_err());
         drop(_w);
+        // Reads while the writer writes, from another thread, never fail.
+        let st = std::sync::Arc::new(st);
+        let w = std::sync::Arc::clone(&st);
+        let writer = std::thread::spawn(move || {
+            for i in 0..200 {
+                w.add("desk", &[s(1, 1_800_000_001 + i, 100, 0)]).unwrap();
+            }
+        });
+        for _ in 0..200 {
+            let n: i64 = st
+                .read_conn()
+                .query_row("SELECT COUNT(*) FROM second", [], |r| r.get(0))
+                .unwrap();
+            assert!(n >= 1);
+        }
+        writer.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
