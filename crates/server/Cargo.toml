@@ -22,7 +22,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The latency history (bundled SQLite: no system library on the box).
 rusqlite = { version = "0.41", features = ["bundled"] }
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+# The switch reader's SNMP v2c client (#215): read-only GETBULK walks of
+# the MikroTik switches' port counters and MAC tables. Chosen from the
+# sources of snmp2, async-snmp and csnmp (dcontroller #215): no unsafe,
+# late or foreign answers skipped, a walk always moves forward. CC0.
+csnmp = "0.6"
 toml = "0.9"
 # The dsync service nodes' status over the LAN: one plain HTTP GET each
 # (no TLS: the nodes serve http on the rig LAN).

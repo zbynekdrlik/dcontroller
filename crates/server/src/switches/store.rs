@@ -1,0 +1,632 @@
+//! The switch ports' history in the history DB (#215, schema step 15):
+//! every port's 10 s reads (bit rates, link speed, FCS errors, drops and
+//! receive errors) for a day, rolled up like the latency history into
+//! minutes for 30 days and hours for a year; where each device (a MAC)
+//! was plugged and when, so its history follows it from port to port; and
+//! the last name each MAC had. Ports are keyed by their switch's identity
+//! and their name, never by an address.
+
+use std::collections::BTreeMap;
+
+use dcontroller_api::switch::{NetDevice, PortHistory, PortMac, Stint};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::plugs::{Act, Open};
+use super::topo::PortKey;
+use crate::history::{KEEP_HOURS, KEEP_MINUTES, KEEP_SECONDS, Store};
+
+/// Schema step 15, applied by `history::Store` with the other steps.
+pub const SCHEMA: &str = "CREATE TABLE net_port (id INTEGER PRIMARY KEY, switch TEXT NOT NULL,
+         name TEXT NOT NULL);
+     CREATE UNIQUE INDEX net_port_name ON net_port (switch COLLATE NOCASE, name COLLATE NOCASE);
+     CREATE TABLE port_sample (port INTEGER NOT NULL, t INTEGER NOT NULL, in_bps INTEGER NOT NULL,
+         out_bps INTEGER NOT NULL, speed_mbit INTEGER NOT NULL, fcs INTEGER NOT NULL,
+         drops INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (port, t)) WITHOUT ROWID;
+     CREATE INDEX port_sample_t ON port_sample (t);
+     CREATE TABLE port_minute (port INTEGER NOT NULL, t INTEGER NOT NULL, in_max INTEGER NOT NULL,
+         out_max INTEGER NOT NULL, top_max INTEGER NOT NULL, top_sum INTEGER NOT NULL,
+         n INTEGER NOT NULL, speed_mbit INTEGER NOT NULL, fcs INTEGER NOT NULL,
+         drops INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (port, t)) WITHOUT ROWID;
+     CREATE INDEX port_minute_t ON port_minute (t);
+     CREATE TABLE port_hour (port INTEGER NOT NULL, t INTEGER NOT NULL, in_max INTEGER NOT NULL,
+         out_max INTEGER NOT NULL, top_max INTEGER NOT NULL, top_sum INTEGER NOT NULL,
+         n INTEGER NOT NULL, speed_mbit INTEGER NOT NULL, fcs INTEGER NOT NULL,
+         drops INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (port, t)) WITHOUT ROWID;
+     CREATE INDEX port_hour_t ON port_hour (t);
+     CREATE TABLE net_plug (mac TEXT NOT NULL, port INTEGER NOT NULL, first INTEGER NOT NULL,
+         last INTEGER NOT NULL, PRIMARY KEY (mac, first)) WITHOUT ROWID;
+     CREATE INDEX net_plug_last ON net_plug (last);
+     CREATE TABLE net_name (mac TEXT PRIMARY KEY, name TEXT NOT NULL, dante TEXT NOT NULL,
+         ip TEXT, vendor TEXT, at INTEGER NOT NULL) WITHOUT ROWID;";
+
+/// One port's 10 s read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sample {
+    pub switch: String,
+    pub port: String,
+    pub t: i64,
+    pub in_bps: u64,
+    pub out_bps: u64,
+    pub speed_mbit: u32,
+    pub fcs: u64,
+    pub drops: u64,
+    pub errors: u64,
+}
+
+/// A port's figures over a range.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Figures {
+    /// The busier way's mean and its busiest 10 s, bits per second.
+    pub typical_bps: Option<u64>,
+    pub peak_bps: Option<u64>,
+    pub speed_mbit: Option<u32>,
+    pub fcs: u64,
+    pub drops: u64,
+    pub errors: u64,
+}
+
+/// A stored resolution of the port history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Ten,
+    Minute,
+    Hour,
+}
+
+impl Tier {
+    pub fn unit_s(self) -> i64 {
+        match self {
+            Tier::Ten => 10,
+            Tier::Minute => 60,
+            Tier::Hour => 3600,
+        }
+    }
+
+    /// The rows of port `?1` at this resolution as `(t, in_max, out_max,
+    /// top_max, top_sum, n, speed_mbit, fcs, drops, errors)`: the tier's
+    /// own rows, then what the finer tiers hold past its last rolled-up
+    /// row, aggregated on the fly.
+    fn source(self) -> String {
+        const TEN: &str = "SELECT t, in_bps AS in_max, out_bps AS out_max,
+                 MAX(in_bps, out_bps) AS top_max, MAX(in_bps, out_bps) AS top_sum, 1 AS n,
+                 speed_mbit, fcs, drops, errors FROM port_sample WHERE port = ?1";
+        let minutes = format!(
+            "SELECT t, in_max, out_max, top_max, top_sum, n, speed_mbit, fcs, drops, errors
+             FROM port_minute WHERE port = ?1 UNION ALL
+             SELECT t - t % 60, MAX(in_max), MAX(out_max), MAX(top_max), SUM(top_sum), SUM(n),
+                 MAX(speed_mbit), SUM(fcs), SUM(drops), SUM(errors) FROM ({TEN})
+             WHERE t >= (SELECT COALESCE(MAX(t) + 60, 0) FROM port_minute WHERE port = ?1)
+             GROUP BY t - t % 60"
+        );
+        match self {
+            Tier::Ten => TEN.to_owned(),
+            Tier::Minute => minutes,
+            Tier::Hour => format!(
+                "SELECT t, in_max, out_max, top_max, top_sum, n, speed_mbit, fcs, drops, errors
+                 FROM port_hour WHERE port = ?1 UNION ALL
+                 SELECT t - t % 3600, MAX(in_max), MAX(out_max), MAX(top_max), SUM(top_sum),
+                     SUM(n), MAX(speed_mbit), SUM(fcs), SUM(drops), SUM(errors) FROM ({minutes})
+                 WHERE t >= (SELECT COALESCE(MAX(t) + 3600, 0) FROM port_hour WHERE port = ?1)
+                 GROUP BY t - t % 3600"
+            ),
+        }
+    }
+}
+
+/// The tier a chart of `span_s` reads, starting `age_s` ago, and its
+/// bucket: 10 s up to 6 h, minutes up to 7 days, hours beyond, never a
+/// tier that already dropped the start; at most
+/// [`dcontroller_api::HISTORY_POINTS`] buckets of whole units.
+pub fn plan(span_s: i64, age_s: i64) -> (Tier, i64) {
+    let span = span_s.clamp(10, KEEP_HOURS * 2);
+    let tier = if span <= 6 * 3600 && age_s <= KEEP_SECONDS {
+        Tier::Ten
+    } else if span <= 7 * 24 * 3600 && age_s <= KEEP_MINUTES {
+        Tier::Minute
+    } else {
+        Tier::Hour
+    };
+    let unit = tier.unit_s();
+    let per = (span + dcontroller_api::HISTORY_POINTS - 1) / dcontroller_api::HISTORY_POINTS;
+    (tier, ((per + unit - 1) / unit).max(1) * unit)
+}
+
+/// The tier a range's figures are summed from: as few rows as keep them
+/// exact enough (hours from two days on).
+fn figure_tier(span_s: i64, age_s: i64) -> Tier {
+    if span_s <= 6 * 3600 && age_s <= KEEP_SECONDS {
+        Tier::Ten
+    } else if span_s <= 2 * 24 * 3600 && age_s <= KEEP_MINUTES {
+        Tier::Minute
+    } else {
+        Tier::Hour
+    }
+}
+
+/// One stored row as the tiers give it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub t: i64,
+    pub in_max: u64,
+    pub out_max: u64,
+    pub speed_mbit: u32,
+    pub fcs: u64,
+    pub drops: u64,
+    pub errors: u64,
+}
+
+/// `rows` (oldest first) into buckets of `step` from `from` to `to`.
+pub fn bucket(rows: &[Row], from: i64, to: i64, step: i64) -> PortHistory {
+    let step = step.max(1);
+    let n = usize::try_from(((to - from).max(0) + step - 1) / step).unwrap_or(0);
+    let mut h = PortHistory {
+        from,
+        to,
+        step_s: step,
+        t: (0..n).map(|i| from + i as i64 * step).collect(),
+        in_bps: vec![None; n],
+        out_bps: vec![None; n],
+        speed_mbit: vec![None; n],
+        fcs: vec![0; n],
+        drops: vec![0; n],
+        errors: vec![0; n],
+        ..PortHistory::default()
+    };
+    for r in rows {
+        let Ok(i) = usize::try_from((r.t - from).div_euclid(step)) else {
+            continue;
+        };
+        if i >= n {
+            continue;
+        }
+        let up = |v: &mut Option<u64>, x: u64| *v = Some(v.map_or(x, |o| o.max(x)));
+        up(&mut h.in_bps[i], r.in_max);
+        up(&mut h.out_bps[i], r.out_max);
+        h.speed_mbit[i] = Some(h.speed_mbit[i].map_or(r.speed_mbit, |o| o.max(r.speed_mbit)));
+        h.fcs[i] += r.fcs;
+        h.drops[i] += r.drops;
+        h.errors[i] += r.errors;
+    }
+    h
+}
+
+fn u(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(0)
+}
+
+fn i(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+/// `t` rounded up to a whole `unit`.
+fn ceil(t: i64, unit: i64) -> i64 {
+    (t + unit - 1).div_euclid(unit) * unit
+}
+
+/// The id of port `name` of `switch` (case aside), made when new.
+fn port_id(db: &Connection, switch: &str, name: &str) -> rusqlite::Result<i64> {
+    db.execute(
+        "INSERT INTO net_port (switch, name) SELECT ?1, ?2
+         WHERE NOT EXISTS (SELECT 1 FROM net_port WHERE switch = ?1 COLLATE NOCASE
+             AND name = ?2 COLLATE NOCASE)",
+        params![switch, name],
+    )?;
+    db.query_row(
+        "SELECT id FROM net_port WHERE switch = ?1 COLLATE NOCASE AND name = ?2 COLLATE NOCASE",
+        params![switch, name],
+        |r| r.get(0),
+    )
+}
+
+/// The id of a port already stored.
+fn known_port(db: &Connection, switch: &str, name: &str) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT id FROM net_port WHERE switch = ?1 COLLATE NOCASE AND name = ?2 COLLATE NOCASE",
+        params![switch, name],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn sum_rows(
+    db: &Connection,
+    port: i64,
+    tier: Tier,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Figures> {
+    db.query_row(
+        &format!(
+            "SELECT MAX(top_max), SUM(top_sum), SUM(n), MAX(speed_mbit), COALESCE(SUM(fcs), 0),
+                 COALESCE(SUM(drops), 0), COALESCE(SUM(errors), 0)
+             FROM ({}) WHERE t >= ?2 AND t <= ?3",
+            tier.source()
+        ),
+        params![port, from, to],
+        |r| {
+            let n: Option<i64> = r.get(2)?;
+            let sum: Option<i64> = r.get(1)?;
+            Ok(Figures {
+                peak_bps: r.get::<_, Option<i64>>(0)?.map(u),
+                typical_bps: match (sum, n) {
+                    (Some(s), Some(n)) if n > 0 => Some(u(s / n)),
+                    _ => None,
+                },
+                speed_mbit: r
+                    .get::<_, Option<i64>>(3)?
+                    .and_then(|s| u32::try_from(s).ok()),
+                fcs: u(r.get(4)?),
+                drops: u(r.get(5)?),
+                errors: u(r.get(6)?),
+            })
+        },
+    )
+}
+
+impl Store {
+    /// Stores one round of reads, in one transaction.
+    pub fn add_port_samples(&self, samples: &[Sample]) -> Result<(), String> {
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        for s in samples {
+            let id = port_id(&tx, &s.switch, &s.port).map_err(|e| format!("port id: {e}"))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO port_sample (port, t, in_bps, out_bps, speed_mbit, fcs, drops, errors)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, s.t, i(s.in_bps), i(s.out_bps), s.speed_mbit, i(s.fcs), i(s.drops), i(s.errors)],
+            )
+            .map_err(|e| format!("port sample: {e}"))?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Rolls the ports' completed 10 s reads into minutes and minutes into
+    /// hours (the last `window` seconds again), then drops what is past
+    /// each tier's keep: as `Store::rollup` does for the latency.
+    pub fn roll_ports(&self, now: i64, window: i64) -> Result<(), String> {
+        self.roll_ports_at(now, window, now)
+    }
+
+    fn roll_ports_at(&self, at: i64, window: i64, now: i64) -> Result<(), String> {
+        let minute = at - at.rem_euclid(60);
+        let hour = at - at.rem_euclid(3600);
+        let db = self.conn();
+        db.execute(
+            "INSERT OR REPLACE INTO port_minute (port, t, in_max, out_max, top_max, top_sum, n,
+                 speed_mbit, fcs, drops, errors)
+             SELECT port, t - t % 60, MAX(in_bps), MAX(out_bps), MAX(MAX(in_bps, out_bps)),
+                 SUM(MAX(in_bps, out_bps)), COUNT(*), MAX(speed_mbit), SUM(fcs), SUM(drops),
+                 SUM(errors) FROM port_sample WHERE t >= ?1 AND t < ?2 GROUP BY port, t - t % 60",
+            // Whole minutes only: a part would replace a complete row.
+            params![
+                ((minute - window).div_euclid(60) * 60).max(ceil(now - KEEP_SECONDS, 60)),
+                minute
+            ],
+        )
+        .map_err(|e| format!("roll port reads: {e}"))?;
+        db.execute(
+            "INSERT OR REPLACE INTO port_hour (port, t, in_max, out_max, top_max, top_sum, n,
+                 speed_mbit, fcs, drops, errors)
+             SELECT port, t - t % 3600, MAX(in_max), MAX(out_max), MAX(top_max), SUM(top_sum),
+                 SUM(n), MAX(speed_mbit), SUM(fcs), SUM(drops), SUM(errors) FROM port_minute
+             WHERE t >= ?1 AND t < ?2 GROUP BY port, t - t % 3600",
+            params![
+                ((hour - 3600 - window).div_euclid(3600) * 3600)
+                    .max(ceil(now - KEEP_MINUTES, 3600)),
+                hour
+            ],
+        )
+        .map_err(|e| format!("roll port minutes: {e}"))?;
+        for (table, column, keep) in [
+            ("port_sample", "t", KEEP_SECONDS),
+            ("port_minute", "t", KEEP_MINUTES),
+            ("port_hour", "t", KEEP_HOURS),
+            ("net_plug", "last", KEEP_HOURS),
+            ("net_name", "at", KEEP_HOURS),
+        ] {
+            db.execute(
+                &format!("DELETE FROM {table} WHERE {column} < ?1"),
+                [now - keep],
+            )
+            .map_err(|e| format!("prune {table}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Rolls up whatever was left unrolled before a restart, an hour at a
+    /// time, then as [`Store::roll_ports`].
+    pub fn catch_up_ports(&self, now: i64) -> Result<(), String> {
+        let since: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT MIN(f) FROM (
+                     SELECT MAX(s.first, COALESCE(m.last + 60, s.first)) AS f
+                     FROM (SELECT port, MIN(t) AS first FROM port_sample GROUP BY port) s
+                     LEFT JOIN (SELECT port, MAX(t) AS last FROM port_minute GROUP BY port) m
+                         ON m.port = s.port
+                     UNION ALL
+                     SELECT MAX(m.first, COALESCE(h.last + 3600, m.first))
+                     FROM (SELECT port, MIN(t) AS first FROM port_minute GROUP BY port) m
+                     LEFT JOIN (SELECT port, MAX(t) AS last FROM port_hour GROUP BY port) h
+                         ON h.port = m.port)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if let Some(since) = since.map(|t| t.max(now - KEEP_MINUTES)) {
+            let mut at = since - since.rem_euclid(3600);
+            while at < now {
+                self.roll_ports_at((at + 3600).min(now), 3600 + 60, now)?;
+                at += 3600;
+            }
+        }
+        self.roll_ports(now, 600)
+    }
+
+    /// Each port's figures over `from..=now`, `None` for a port never stored.
+    pub fn port_figures(
+        &self,
+        ports: &[PortKey],
+        from: i64,
+        now: i64,
+    ) -> Result<BTreeMap<PortKey, Figures>, String> {
+        let tier = figure_tier(now - from, now - from);
+        let db = self.conn();
+        let mut out = BTreeMap::new();
+        for key in ports {
+            if let Some(id) = known_port(&db, &key.0, &key.1).map_err(|e| e.to_string())? {
+                out.insert(
+                    key.clone(),
+                    sum_rows(&db, id, tier, from, now).map_err(|e| e.to_string())?,
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// One port's history from `from` to `to`, bucketed for its chart, with
+    /// its peaks over the range and the last 7 days.
+    pub fn port_history(
+        &self,
+        switch: &str,
+        port: &str,
+        from: i64,
+        to: i64,
+        now: i64,
+    ) -> Result<PortHistory, String> {
+        let (from, to) = clamp(from, to, now);
+        let (tier, step) = plan(to - from, now - from);
+        let db = self.conn();
+        let Some(id) = known_port(&db, switch, port).map_err(|e| e.to_string())? else {
+            return Ok(PortHistory {
+                switch: switch.to_owned(),
+                port: port.to_owned(),
+                ..bucket(&[], from, to, step)
+            });
+        };
+        let mut q = db
+            .prepare(&format!(
+                "SELECT t, in_max, out_max, speed_mbit, fcs, drops, errors FROM ({})
+                 WHERE t >= ?2 AND t < ?3 ORDER BY t",
+                tier.source()
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(
+                params![id, from - from.rem_euclid(tier.unit_s()), to],
+                |r| {
+                    Ok(Row {
+                        t: r.get(0)?,
+                        in_max: u(r.get(1)?),
+                        out_max: u(r.get(2)?),
+                        speed_mbit: u32::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                        fcs: u(r.get(4)?),
+                        drops: u(r.get(5)?),
+                        errors: u(r.get(6)?),
+                    })
+                },
+            )
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<Row>>>()
+            .map_err(|e| e.to_string())?;
+        let range = sum_rows(&db, id, figure_tier(to - from, now - from), from, to)
+            .map_err(|e| e.to_string())?;
+        let week =
+            sum_rows(&db, id, Tier::Hour, now - 7 * 24 * 3600, now).map_err(|e| e.to_string())?;
+        Ok(PortHistory {
+            switch: switch.to_owned(),
+            port: port.to_owned(),
+            peak_bps: range.peak_bps,
+            peak_7d_bps: week.peak_bps,
+            ..bucket(&rows, from, to, step)
+        })
+    }
+
+    /// Every device's latest stretch, to carry on from after a restart.
+    pub fn open_plugs(&self) -> Result<BTreeMap<String, Open>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare(
+                "SELECT p.mac, n.switch, n.name, p.first, p.last FROM net_plug p
+                 JOIN net_port n ON n.id = p.port
+                 WHERE p.first = (SELECT MAX(first) FROM net_plug WHERE mac = p.mac)",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Open {
+                        at: (r.get(1)?, r.get(2)?),
+                        first: r.get(3)?,
+                        last: r.get(4)?,
+                    },
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Takes a round's stretches (from `plugs::Plugs::take`) and the names
+    /// that changed, in one transaction.
+    pub fn take_plugs(&self, now: i64, acts: &[Act], names: &[PortMac]) -> Result<(), String> {
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        for a in acts {
+            match a {
+                Act::Extend { mac, first } => {
+                    tx.execute(
+                        "UPDATE net_plug SET last = ?3 WHERE mac = ?1 AND first = ?2",
+                        params![mac, first, now],
+                    )
+                    .map_err(|e| format!("plug: {e}"))?;
+                }
+                Act::Start { mac, at } | Act::Move { mac, to: at, .. } => {
+                    let id = port_id(&tx, &at.0, &at.1).map_err(|e| format!("port id: {e}"))?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO net_plug (mac, port, first, last) VALUES (?1, ?2, ?3, ?3)",
+                        params![mac, id, now],
+                    )
+                    .map_err(|e| format!("plug: {e}"))?;
+                }
+            }
+        }
+        for n in names {
+            tx.execute(
+                "INSERT OR REPLACE INTO net_name (mac, name, dante, ip, vendor, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![n.mac, n.name, n.dante.join("\n"), n.ip, n.vendor, now],
+            )
+            .map_err(|e| format!("name: {e}"))?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Every device plugged in within `from..=now`: its stretches over the
+    /// year (the newest first, at most [`STINTS`]) each with its port's peak
+    /// and FCS while it was there, and its peak and counts over the range.
+    /// `seen` is how recent a stretch's end must be for it to count as now.
+    pub fn net_devices(&self, from: i64, now: i64, seen: i64) -> Result<Vec<NetDevice>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare(
+                "SELECT p.mac, p.port, n.switch, n.name, p.first, p.last FROM net_plug p
+                 JOIN net_port n ON n.id = p.port
+                 WHERE p.mac IN (SELECT mac FROM net_plug WHERE last >= ?1)
+                 ORDER BY p.mac, p.first DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map([from], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        let mut out: Vec<NetDevice> = Vec::new();
+        let range_tier = figure_tier(now - from, now - from);
+        for (mac, port, switch, name, first, last) in rows {
+            if out.last().is_none_or(|d| d.mac != mac) {
+                let named = named(&db, &mac).map_err(|e| e.to_string())?;
+                out.push(NetDevice {
+                    mac: mac.clone(),
+                    name: named.name,
+                    dante: named.dante,
+                    ip: named.ip,
+                    vendor: named.vendor,
+                    ..NetDevice::default()
+                });
+            }
+            let d = out.last_mut().expect("pushed above");
+            if d.stints.len() >= STINTS {
+                continue;
+            }
+            // A stretch's own figures over its whole time (the reads up to
+            // one round after its last sighting belong to it).
+            let end = (last + super::TABLES_EVERY_S).min(now);
+            let own = sum_rows(&db, port, figure_tier(end - first, now - first), first, end)
+                .map_err(|e| e.to_string())?;
+            let is_now = d.stints.is_empty() && now - last <= seen;
+            if is_now {
+                d.now = Some(dcontroller_api::switch::Plug {
+                    switch: switch.clone(),
+                    port: name.clone(),
+                    speed_mbit: own.speed_mbit.unwrap_or(0),
+                });
+            }
+            if end >= from {
+                let r = sum_rows(&db, port, range_tier, first.max(from), end)
+                    .map_err(|e| e.to_string())?;
+                if r.peak_bps > d.peak_bps {
+                    d.peak_bps = r.peak_bps;
+                    d.peak_speed_mbit = r.speed_mbit;
+                }
+                d.fcs += r.fcs;
+                d.drops += r.drops;
+            }
+            d.stints.push(Stint {
+                switch,
+                port: name,
+                from: first,
+                last,
+                now: is_now,
+                speed_mbit: own.speed_mbit,
+                peak_bps: own.peak_bps,
+                fcs: own.fcs,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// The most stretches a device lists.
+pub const STINTS: usize = 20;
+
+/// A MAC's stored name, or the MAC itself.
+fn named(db: &Connection, mac: &str) -> rusqlite::Result<PortMac> {
+    Ok(db
+        .query_row(
+            "SELECT name, dante, ip, vendor FROM net_name WHERE mac = ?1",
+            [mac],
+            |r| {
+                let dante: String = r.get(1)?;
+                Ok(PortMac {
+                    mac: mac.to_owned(),
+                    name: r.get(0)?,
+                    dante: dante
+                        .lines()
+                        .map(str::to_owned)
+                        .filter(|d| !d.is_empty())
+                        .collect(),
+                    ip: r.get(2)?,
+                    vendor: r.get(3)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_else(|| PortMac {
+            mac: mac.to_owned(),
+            name: mac.to_owned(),
+            ..PortMac::default()
+        }))
+}
+
+/// A range asked for, kept inside what is stored: at least a minute, at
+/// most the year, never past now.
+pub fn clamp(from: i64, to: i64, now: i64) -> (i64, i64) {
+    let to = to.min(now);
+    let from = from.clamp(to - KEEP_HOURS, to - 60);
+    (from, to)
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

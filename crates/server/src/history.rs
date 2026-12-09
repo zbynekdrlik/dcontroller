@@ -116,6 +116,10 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE control_use (t INTEGER NOT NULL, user TEXT NOT NULL, view TEXT NOT NULL,
          control TEXT NOT NULL, value TEXT NOT NULL, kind TEXT NOT NULL);
      CREATE INDEX control_use_t ON control_use (t);",
+    // 15: the switch ports (#215): each port's 10 s reads and their
+    // minutes and hours, where each device (a MAC) was plugged and when,
+    // and each MAC's last name (`switches/store.rs`).
+    crate::switches::store::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.

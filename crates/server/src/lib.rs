@@ -18,6 +18,7 @@ pub mod othernet;
 pub mod samename;
 pub mod scenes;
 pub mod services;
+pub mod switches;
 pub mod video;
 pub mod who;
 
@@ -92,6 +93,10 @@ pub struct Config {
     /// address = "host[:port]"`. Site facts: in the box's config.
     #[serde(default)]
     pub services: Vec<services::Entry>,
+    /// The switch ports (#215): `[switches] community = "..."` (a site
+    /// fact) turns on reading every MikroTik MNDP finds on the LAN.
+    #[serde(default)]
+    pub switches: Option<switches::Config>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -112,6 +117,9 @@ impl Config {
         let cfg: Self = toml::from_str(text)?;
         far::check(&cfg.far_bridges, &cfg.far_control).map_err(anyhow::Error::msg)?;
         services::check(&cfg.services).map_err(anyhow::Error::msg)?;
+        if let Some(sw) = &cfg.switches {
+            switches::check(sw, cfg.dante_interface.as_deref()).map_err(anyhow::Error::msg)?;
+        }
         if !cfg.bind.ip().is_loopback() && !cfg.allow_remote {
             anyhow::bail!(
                 "bind {} is not loopback; the server has no login of its own and must sit behind \
@@ -180,6 +188,8 @@ pub struct Shared {
     pub far: std::sync::Arc<FarSetup>,
     /// The rig services under the common contract (#197).
     pub services: std::sync::Arc<services::Services>,
+    /// The switch reader's state (#215).
+    pub switches: switches::Latest,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -1128,6 +1138,9 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/mdns", get(mdns_report))
         .route("/api/far", get(far_report).post(far_action))
         .route("/api/services", get(services_now))
+        .route("/api/switches", get(switches::api::report_route))
+        .route("/api/switches/port", get(switches::api::port_route))
+        .route("/api/switches/devices", get(switches::api::devices_route))
         .route(
             "/api/services/{id}/config",
             get(service_form).put(service_save),

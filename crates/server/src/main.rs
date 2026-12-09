@@ -155,7 +155,23 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
     ));
     dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    // The switch ports (#215): only with `[switches]` in the config.
+    let switches = dcontroller::switches::Latest::default();
+    dcontroller::switches::start(
+        cfg.switches.clone(),
+        cfg.dante_interface.clone(),
+        Arc::clone(&switches),
+        Arc::clone(&history),
+        Arc::clone(&changes),
+        dcontroller::switches::Sources {
+            dante: Arc::clone(&dante),
+            video: Arc::clone(&video),
+            services: Arc::clone(&services),
+        },
+        Arc::clone(&stop),
+    );
     let shared = dcontroller::Shared {
+        switches,
         services,
         far,
         elsewhere,

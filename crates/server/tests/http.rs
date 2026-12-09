@@ -25,6 +25,7 @@ fn off() -> dcontroller::Shared {
         carry: std::sync::Arc::default(),
         elsewhere: std::sync::Arc::default(),
         services: std::sync::Arc::default(),
+        switches: std::sync::Arc::default(),
     }
 }
 
@@ -371,4 +372,58 @@ fn config_takes_services_as_host_and_port_and_refuses_a_bad_one() {
         ))
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn switches_without_the_section_are_off_and_list_nothing() {
+    // #215: no `[switches]` in the config (PP today): nothing is read.
+    let d = web();
+    let (s, body, _) = get(d.path(), "/api/switches?secs=300").await;
+    assert_eq!(s, StatusCode::OK);
+    let r: dcontroller_api::switch::Switches = serde_json::from_str(&body).unwrap();
+    assert!(!r.enabled && r.switches.is_empty());
+    assert_eq!(r.secs, 300);
+    let (s, body, _) = get(d.path(), "/api/switches/devices").await;
+    assert_eq!(s, StatusCode::OK);
+    let n: dcontroller_api::switch::NetDevices = serde_json::from_str(&body).unwrap();
+    assert!(n.devices.is_empty());
+    assert_eq!(n.secs, 3600);
+    // A port never read: empty buckets, no error.
+    let (s, body, _) = get(
+        d.path(),
+        "/api/switches/port?switch=sw&port=ether1&from=1800000000&to=1800000600",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let h: dcontroller_api::switch::PortHistory = serde_json::from_str(&body).unwrap();
+    assert_eq!((h.switch.as_str(), h.port.as_str()), ("sw", "ether1"));
+    assert!(h.in_bps.iter().all(Option::is_none));
+}
+
+#[test]
+fn config_takes_a_switches_community_and_refuses_the_dante_leg() {
+    let base = "web_dir = \"/w\"\ndante_interface = \"enp2s0.70\"\n";
+    let c = Config::parse(&format!(
+        "{base}[switches]\ncommunity = \"public\"\nexclude = [\"poe-switch\"]\n"
+    ))
+    .unwrap();
+    let sw = c.switches.unwrap();
+    assert_eq!(
+        (sw.community.as_str(), sw.exclude.as_slice()),
+        ("public", ["poe-switch".to_owned()].as_slice())
+    );
+    assert!(Config::parse(&format!("{base}[switches]\ncommunity = \"\"\n")).is_err());
+    assert!(
+        Config::parse(&format!(
+            "{base}[switches]\ncommunity = \"public\"\ninterface = \"enp2s0.70\"\n"
+        ))
+        .is_err()
+    );
+    assert!(
+        Config::parse(&format!(
+            "{base}[switches]\ncommunity = \"public\"\nport = 161\n"
+        ))
+        .is_err()
+    );
+    assert!(Config::parse(base).unwrap().switches.is_none());
 }
