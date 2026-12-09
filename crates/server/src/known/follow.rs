@@ -37,31 +37,64 @@ fn every_s() -> i64 {
 
 /// When this run listed each name: since when it has been listed without
 /// a gap (a name listed again after a gap starts anew) and last (unix
-/// seconds), by its name in lower case.
+/// seconds), by its name in lower case; and the record the store held of
+/// it when it came up (before this run wrote one: evidence of a device of
+/// its own, which the store's next write overwrites).
 #[derive(Debug, Default)]
-pub struct Sightings(HashMap<String, (i64, i64)>);
+pub struct Sightings(HashMap<String, Seen>);
+
+#[derive(Debug, Clone)]
+struct Seen {
+    since: i64,
+    last: i64,
+    prior: Option<api::Device>,
+}
 
 impl Sightings {
     /// The names `listed` at `now`; a name not listed for an hour is
     /// forgotten (a rename that old is no longer seen as it happened).
     pub fn see(&mut self, listed: &[api::Device], now: i64) {
+        self.see_with(listed, now, &[]);
+    }
+
+    /// As [`Sightings::see`], with `known`, the store's records before
+    /// this pass writes the listing: a name coming up keeps its own.
+    pub fn see_with(&mut self, listed: &[api::Device], now: i64, known: &[(api::Device, i64)]) {
         let gap = every_s() * 3 / 2;
+        let prior = |name: &str| {
+            known
+                .iter()
+                .find(|(k, _)| k.name.eq_ignore_ascii_case(name))
+                .map(|(k, _)| k.clone())
+        };
         for d in listed {
+            let fresh = Seen {
+                since: now,
+                last: now,
+                prior: prior(&d.name),
+            };
             self.0
                 .entry(d.name.to_ascii_lowercase())
-                .and_modify(|(since, last)| {
-                    if now - *last > gap {
-                        *since = now;
+                .and_modify(|s| {
+                    if now - s.last > gap {
+                        *s = fresh.clone();
                     }
-                    *last = now;
+                    s.last = now;
                 })
-                .or_insert((now, now));
+                .or_insert(fresh);
         }
-        self.0.retain(|_, (_, last)| now - *last < 3600);
+        self.0.retain(|_, s| now - s.last < 3600);
     }
 
     fn of(&self, name: &str) -> Option<(i64, i64)> {
-        self.0.get(&name.to_ascii_lowercase()).copied()
+        self.0
+            .get(&name.to_ascii_lowercase())
+            .map(|s| (s.since, s.last))
+    }
+
+    /// The store's record of `name` when it came up, if it had one.
+    fn prior(&self, name: &str) -> Option<&api::Device> {
+        self.0.get(&name.to_ascii_lowercase())?.prior.as_ref()
     }
 }
 
@@ -92,10 +125,12 @@ pub fn follows(
             // pass of slack: a pass takes its work on top of its wait).
             let slack = every_s() / 2;
             let in_place = gone >= now - 2 * every_s() - slack && came >= gone - every_s() - slack;
-            // The new name's own records: none, or this box's under it
-            // before (a rename back).
-            let own = record(&new.name)
-                .is_some_and(|(k, _)| port(&k.address) != port(&d.address) || !same_box(k, d));
+            // The new name's own records: another box's or another port's,
+            // now or when it came up (a same-port record is "a rename back"
+            // only as the reverse of one followed: `Follower::pass`).
+            let other = |k: &api::Device| port(&k.address) != port(&d.address) || !same_box(k, d);
+            let own = record(&new.name).is_some_and(|(k, _)| other(k))
+                || seen.prior(&new.name).is_some_and(other);
             let has_place = placed.iter().any(|p| p.eq_ignore_ascii_case(&new.name));
             (in_place && !own && !has_place).then(|| (d.name.clone(), new.name.clone()))
         })
@@ -125,8 +160,14 @@ pub fn same_app(old: &api::Device, new: &api::Device) -> Option<bool> {
     // Maker and model with where they came from: product info, else the
     // mDNS record. Two sources say different things of one device.
     let maker = |d: &api::Device| match &d.info {
-        Some(i) => Some((true, i.manufacturer.clone()?, i.model.clone()?)),
-        None => Some((false, d.manufacturer.clone()?, d.model.clone()?)),
+        Some(api::Info {
+            manufacturer: Some(m),
+            model: Some(o),
+            ..
+        }) => Some((true, m.clone(), o.clone())),
+        // No product info, or one that answered only in part: the mDNS
+        // record's (the view takes each field from it then).
+        _ => Some((false, d.manufacturer.clone()?, d.model.clone()?)),
     };
     let (a, b) = (labels(old)?, labels(new)?);
     let ((from_a, ma, mo_a), (from_b, mb, mo_b)) = (maker(old)?, maker(new)?);
@@ -192,7 +233,6 @@ impl Follower {
         now: i64,
         carrying: bool,
     ) {
-        self.seen.see(listed, now);
         let (known, places) = match (store.known(), store.places()) {
             (Ok(k), Ok(p)) => (k, p),
             (Err(e), _) | (_, Err(e)) => {
@@ -200,6 +240,8 @@ impl Follower {
                 return;
             }
         };
+        // The store's records before this pass writes the listing down.
+        self.seen.see_with(listed, now, &known);
         let placed: Vec<String> = places.places.into_iter().map(|p| p.device).collect();
         let record = |name: &str| {
             known
@@ -220,15 +262,10 @@ impl Follower {
         // The new name's own records: a place, or a last record that is not
         // the reverse of a rename this run followed (another device that
         // ran on the slot, perhaps another instance of the same app).
-        // A record of the new name written since it came up is this run's
-        // own write, not one of its own.
+        // A record of the new name the store held when it came up (kept
+        // with its sighting: the store's own row is rewritten every pass).
         let seen = &self.seen;
-        let earlier = |name: &str| {
-            let since = seen.of(name).map_or(i64::MAX, |(since, _)| since);
-            known
-                .iter()
-                .any(|(k, at)| k.name.eq_ignore_ascii_case(name) && *at < since)
-        };
+        let earlier = |name: &str| seen.prior(name).is_some();
         let own = |(old, new): &(String, String)| {
             placed.iter().any(|p| p.eq_ignore_ascii_case(new))
                 || (earlier(new)
@@ -286,7 +323,7 @@ impl Follower {
                     self.others.push((old, new));
                 }
                 None if waits + 1 >= UNREAD_PASSES => {
-                    info!(%old, %new, "known devices: the new name's model and channels were never read, the rename is left to the alarm");
+                    info!(%old, %new, passes = UNREAD_PASSES, "known devices: the new name could not be told as the same app, the rename is left to the alarm");
                     self.others.push((old, new));
                 }
                 None => still.push(((old, new), waits + 1)),
