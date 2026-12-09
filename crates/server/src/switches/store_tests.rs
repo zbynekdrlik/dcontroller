@@ -375,3 +375,52 @@ fn a_catch_up_rolls_the_hours_left_from_before_a_long_stop() {
         .unwrap();
     assert_eq!(names, 0);
 }
+
+#[test]
+fn a_renamed_switchs_ports_keep_their_history() {
+    let s = st();
+    s.add_port_samples(&[sample("stage", "ether8", T0, 7, 7, 1)])
+        .unwrap();
+    assert!(s.rename_switch("Stage", "stage_av_switch").unwrap());
+    let f = s
+        .port_figures(&[key("stage_av_switch", "ether8")], T0 - 60, T0 + 60)
+        .unwrap();
+    assert_eq!(f[&key("stage_av_switch", "ether8")].fcs, 1);
+    // A name that has ports already: left as they are.
+    s.add_port_samples(&[sample("other", "ether1", T0, 7, 7, 0)])
+        .unwrap();
+    assert!(!s.rename_switch("other", "stage_av_switch").unwrap());
+}
+
+#[test]
+fn the_reads_go_through_the_files_read_connection() {
+    // A store on a file has a second, reading connection: every switch
+    // reading must work through it (a write there would fail).
+    let dir = std::env::temp_dir().join(format!("dc-switch-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = Store::open(&dir.join("h.db")).unwrap();
+    s.add_port_samples(&[sample("sw", "e1", T0, 10, 20, 2)])
+        .unwrap();
+    s.take_plugs(
+        T0,
+        &[Act::Start {
+            mac: "m".into(),
+            at: key("sw", "e1"),
+        }],
+        &[],
+    )
+    .unwrap();
+    let f = s
+        .port_figures(&[key("sw", "e1")], T0 - 60, T0 + 60)
+        .unwrap();
+    assert_eq!(f[&key("sw", "e1")].fcs, 2);
+    let h = s
+        .port_history("sw", "e1", T0 - 60, T0 + 60, T0 + 60)
+        .unwrap();
+    assert_eq!(h.fcs.iter().sum::<u64>(), 2);
+    let d = s
+        .net_devices(T0 - 60, T0 + 60, 90, &StintCache::default())
+        .unwrap();
+    assert_eq!(d[0].stints[0].fcs, 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -295,7 +295,8 @@ impl Tier {
     }
 }
 
-/// The store: one SQLite file, one connection, one writer at a time.
+/// The store: one SQLite file, one writing connection (one writer at a
+/// time) and, on a file, one reading connection.
 pub struct Store {
     db: Mutex<Connection>,
     /// A second, read-only connection to the same file for the readings
@@ -317,9 +318,8 @@ impl Store {
         db.pragma_update(None, "synchronous", "NORMAL")
             .map_err(|e| format!("synchronous: {e}"))?;
         let mut st = Self::with(db)?;
-        // A plain connection told to only read: one opened read-only
-        // cannot take its part of the WAL index while the writer writes
-        // ("disk I/O error" under the E2E's recorder).
+        // A plain connection told to only read (`query_only`): it shares
+        // the WAL index with the writer like any other connection.
         let reader =
             Connection::open(path).map_err(|e| format!("open {} to read: {e}", path.display()))?;
         reader

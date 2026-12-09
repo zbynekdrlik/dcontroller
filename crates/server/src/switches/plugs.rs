@@ -55,6 +55,22 @@ impl Plugs {
         }
     }
 
+    /// A switch renamed from `old` to `new`: its devices' stretches and
+    /// waiting moves follow it, so the rename is no move.
+    pub fn rename_switch(&mut self, old: &str, new: &str) {
+        let swap = |k: &mut PortKey| {
+            if k.0.eq_ignore_ascii_case(old) {
+                k.0 = new.to_owned();
+            }
+        };
+        for o in self.open.values_mut() {
+            swap(&mut o.at);
+        }
+        for (k, _) in self.pending.values_mut() {
+            swap(k);
+        }
+    }
+
     /// Takes one round's placement (device → port) at `now`.
     pub fn take(&mut self, now: i64, placed: &BTreeMap<String, PortKey>) -> Vec<Act> {
         self.pending.retain(|m, _| placed.contains_key(m));
@@ -209,6 +225,22 @@ mod tests {
         );
         // The flicker is forgotten: one more round there is again no move.
         assert!(p.take(90, &round(&[("m", at("b", "ether2"))])).is_empty());
+    }
+
+    #[test]
+    fn a_renamed_switchs_devices_have_not_moved() {
+        let mut p = Plugs::default();
+        p.take(0, &round(&[("m", at("old", "ether8"))]));
+        p.take(30, &round(&[("m", at("new", "ether8"))]));
+        p.rename_switch("OLD", "new");
+        assert_eq!(p.open["m"].at, at("new", "ether8"));
+        assert_eq!(
+            p.take(60, &round(&[("m", at("new", "ether8"))])),
+            [Act::Extend {
+                mac: "m".into(),
+                first: 0
+            }]
+        );
     }
 
     #[test]

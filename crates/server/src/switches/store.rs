@@ -438,6 +438,21 @@ impl Store {
         })
     }
 
+    /// A switch renamed: its ports' history goes on under the new name,
+    /// unless that name already has ports (then the old ones stay as they
+    /// are). `true` when moved.
+    pub fn rename_switch(&self, old: &str, new: &str) -> Result<bool, String> {
+        let db = self.conn();
+        let n = db
+            .execute(
+                "UPDATE net_port SET switch = ?2 WHERE switch = ?1 COLLATE NOCASE
+                 AND NOT EXISTS (SELECT 1 FROM net_port WHERE switch = ?2 COLLATE NOCASE)",
+                params![old, new],
+            )
+            .map_err(|e| format!("rename switch: {e}"))?;
+        Ok(n > 0)
+    }
+
     /// Every device's latest stretch, to carry on from after a restart.
     pub fn open_plugs(&self) -> Result<BTreeMap<String, Open>, String> {
         let db = self.conn();

@@ -57,6 +57,9 @@ pub(super) struct Reader {
     host: String,
     own: Vec<String>,
     started: Instant,
+    /// The MACs of second switches under an identity already read, said
+    /// once.
+    twins: std::collections::BTreeSet<String>,
 }
 
 /// The box's own MACs (`/sys/class/net/*/address`), loopback aside.
@@ -119,6 +122,7 @@ impl Reader {
                 .unwrap_or_default(),
             own: own_macs(),
             started: Instant::now(),
+            twins: std::collections::BTreeSet::new(),
         }
     }
 
@@ -207,27 +211,62 @@ impl Reader {
         let excluded = self.excluded(&a.identity);
         let key = super::key_of(&a);
         let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
-        // Left out now, read before (or back in): kept in one map only.
+        // Renamed: the same MAC under another identity. Its entry, its
+        // reads, its devices' stretches and its ports' history follow it.
+        let renamed = (!a.mac.is_empty() && !st.switches.contains_key(&key))
+            .then(|| {
+                st.switches
+                    .iter()
+                    .find(|(k, s)| **k != key && s.heard.mac == a.mac)
+                    .map(|(k, _)| k.clone())
+            })
+            .flatten();
+        if let Some(old) = renamed
+            && let Some(mut s) = st.switches.remove(&old)
+        {
+            info!(was = %s.name, now = %a.identity, mac = %a.mac, "switches: a switch was renamed");
+            self.plugs.rename_switch(&s.name, &a.identity);
+            match self.history.rename_switch(&s.name, &a.identity) {
+                Ok(true) => {
+                    info!(was = %s.name, now = %a.identity, "switches: its ports' history goes on under the new name")
+                }
+                Ok(false) => {}
+                Err(e) => warn!(error = %e, "switches: its ports' history not renamed"),
+            }
+            if let Some(k) = self.kept.remove(&old) {
+                self.kept.insert(key.clone(), k);
+            }
+            s.name = a.identity.clone();
+            st.switches.insert(key.clone(), s);
+        }
+        // Left out now, read before (or back in): kept in one map only, and
+        // read anew when back.
         let other = if excluded {
             &mut st.switches
         } else {
             &mut st.excluded
         };
-        other.remove(&key);
+        if other.remove(&key).is_some() {
+            self.kept.remove(&key);
+        }
         let map = if excluded {
             &mut st.excluded
         } else {
             &mut st.switches
         };
         match map.get_mut(&key) {
+            Some(s) if super::twin(s, &a, address) => {
+                if self.twins.insert(a.mac.clone()) {
+                    warn!(switch = %a.identity, mac = %a.mac, %address, kept = %s.heard.mac, kept_at = %s.address,
+                        "switches: a second switch announces an identity already read, not read (give it its own identity)");
+                }
+            }
             Some(s) => {
                 if s.address != address {
                     info!(switch = %s.name, was = %s.address, now = %address, "switches: a switch's address changed");
                     s.address = address;
                 }
-                if s.heard.identity != a.identity {
-                    info!(was = %s.heard.identity, now = %a.identity, mac = %a.mac, "switches: a switch was renamed");
-                }
+                s.name = a.identity.clone();
                 s.heard = a;
                 s.last_heard = now;
             }
@@ -238,13 +277,6 @@ impl Reader {
                     info!(switch = %a.identity, board = %a.board, version = %a.version, %address, mac = %a.mac, "switches: found");
                 }
                 map.insert(key, Seen::new(a, address, now));
-            }
-        }
-        let before: Vec<String> = st.switches.values().map(|s| s.name.clone()).collect();
-        super::name_all(&mut st);
-        for s in st.switches.values() {
-            if !before.contains(&s.name) && s.name != s.heard.identity {
-                warn!(switch = %s.name, "switches: two switches announce one identity, named apart by MAC");
             }
         }
     }
@@ -268,9 +300,6 @@ impl Reader {
         }
         st.excluded
             .retain(|_, s| now.saturating_duration_since(s.last_heard) < SILENT_LONG);
-        if !gone.is_empty() {
-            super::name_all(&mut st);
-        }
     }
 
     /// One round: every switch's counters (and its tables when `tables`),
@@ -318,7 +347,7 @@ impl Reader {
                                 .await
                                 {
                                     Err(_) => Err(format!(
-                                        "tables read took more than the {} s left of the budget",
+                                        "tables not read within what was left of the {} s budget",
                                         READ_BUDGET.as_secs()
                                     )),
                                     Ok(r) => r.map(|w| snmp::parse_tables(&w)),
@@ -536,34 +565,30 @@ impl Reader {
         };
         let up = topo::uplinks(&known_tables, &mikrotiks);
         let mut placed = topo::place(&fresh, &unread, &mikrotiks);
-        // A device seen behind the port that leads to the switch it was on
-        // (that switch silent now) has not moved: it is placed nowhere.
+        // A device behind its silent switch is held, then placed quietly,
+        // and comes back quietly (`switches::placing`): it did not move.
         let learned = |k: &topo::PortKey| {
             fresh
                 .iter()
-                .find(|s| s.identity == k.0)
+                .find(|s| s.identity.eq_ignore_ascii_case(&k.0))
                 .and_then(|s| s.ports.iter().find(|(p, _)| *p == k.1))
                 .map(|(_, l)| l)
         };
-        // Once that switch has been silent past a stretch's gap, the device
-        // is placed on the port leading to it, as a new stretch, never a
-        // logged move (it did not move; its switch is not read).
         let mut quiet = std::collections::BTreeSet::new();
         placed.retain(|mac, to| {
-            let Some(o) = self.plugs.open.get(mac) else {
-                return true;
-            };
-            let behind = o.at.0 != to.0
-                && learned(to).is_some_and(|l| super::behind(l, &o.at.0, &mikrotiks));
-            if !behind {
-                return true;
+            let open = self.plugs.open.get(mac);
+            let from = open.and_then(|o| learned(&o.at));
+            match super::placing(open, to, learned(to), from, &mikrotiks, now) {
+                super::Placing::Place => true,
+                super::Placing::Hold => {
+                    debug!(%mac, shows = %super::port_text(to), "switches: a device behind its silent switch, not moved");
+                    false
+                }
+                super::Placing::Quiet => {
+                    quiet.insert(mac.clone());
+                    true
+                }
             }
-            if now - o.last <= plugs::GAP_S {
-                debug!(%mac, was = %super::port_text(&o.at), shows = %super::port_text(to), "switches: a device behind its silent switch, not moved");
-                return false;
-            }
-            quiet.insert(mac.clone());
-            true
         });
         let k = self.known(&mikrotiks, &addresses);
         let acts = self.plugs.take(now, &placed);
@@ -585,7 +610,7 @@ impl Reader {
             match a {
                 plugs::Act::Move { mac, from, to } if quiet.contains(mac) => {
                     info!(device = %k.name(mac).name, %mac, was = %super::port_text(from), port = %super::port_text(to),
-                        "switches: a device behind a switch no longer read, on the port leading to it");
+                        "switches: a device seen through a silent switch's port, no move");
                 }
                 plugs::Act::Move { mac, from, to } => {
                     moves.push(super::move_entry(now, &k.name(mac), from, to));

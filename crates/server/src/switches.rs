@@ -109,8 +109,7 @@ pub struct PortNow {
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub heard: mndp::Announce,
-    /// Its name on the page and in the history: its identity, with its MAC
-    /// while another switch announces the same identity ([`name_all`]).
+    /// Its name on the page and in the history: its identity.
     pub name: String,
     pub address: Ipv4Addr,
     /// When MNDP first and last heard it.
@@ -176,8 +175,8 @@ pub struct State {
     pub enabled: bool,
     /// Why no switch can be found (no LAN, MNDP port taken).
     pub error: Option<String>,
-    /// By [`key_of`]: its MAC (its identity when it announced none), so
-    /// a renamed switch stays one and two with one identity stay two.
+    /// By [`key_of`]: its identity, case aside (a renamed switch is found
+    /// by its MAC and moves to its new key, `reader.rs`).
     pub switches: BTreeMap<String, Seen>,
     /// The ones the config leaves out, never read.
     pub excluded: BTreeMap<String, Seen>,
@@ -195,30 +194,22 @@ pub struct Sources {
     pub services: Arc<crate::services::Services>,
 }
 
-/// The key a switch is kept under: its MAC, or its identity when its
-/// announcement names no MAC.
+/// The key a switch is kept under: its identity, case aside, the name its
+/// port history is kept by (owner 8.12.2026: keyed by identity or MAC,
+/// never by its address).
 pub fn key_of(a: &mndp::Announce) -> String {
-    if a.mac.is_empty() {
-        format!("id:{}", a.identity.to_lowercase())
-    } else {
-        a.mac.clone()
-    }
+    a.identity.to_lowercase()
 }
 
-/// Names every switch: its identity, with its MAC while another switch (read
-/// or left out) announces the same identity, whatever order they came in.
-pub fn name_all(st: &mut State) {
-    let mut count: BTreeMap<String, usize> = BTreeMap::new();
-    for s in st.switches.values().chain(st.excluded.values()) {
-        *count.entry(s.heard.identity.to_lowercase()).or_default() += 1;
-    }
-    for s in st.switches.values_mut().chain(st.excluded.values_mut()) {
-        s.name = if count[&s.heard.identity.to_lowercase()] > 1 && !s.heard.mac.is_empty() {
-            format!("{} ({})", s.heard.identity, s.heard.mac)
-        } else {
-            s.heard.identity.clone()
-        };
-    }
+/// Whether an announcement under an identity already kept comes from
+/// another switch: another MAC at another address (two left at RouterOS's
+/// default "MikroTik"). That one is not read: it would mix its counters
+/// with the first one's under one name.
+pub fn twin(kept: &Seen, a: &mndp::Announce, address: Ipv4Addr) -> bool {
+    !kept.heard.mac.is_empty()
+        && !a.mac.is_empty()
+        && kept.heard.mac != a.mac
+        && kept.address != address
 }
 
 /// The address SNMP asks a switch on: the one its announcement names when
@@ -262,9 +253,8 @@ pub fn unread_of<'a>(
     out
 }
 
-/// Whether a device placed on a port that learned `learned` merely shows
-/// there because the switch it was on (`was_on`) is not read now: the port
-/// leads to that switch, so it is no move.
+/// Whether a port that learned `learned` leads to the switch `to` (it
+/// learned one of its MACs).
 pub fn behind(
     learned: &BTreeSet<String>,
     was_on: &str,
@@ -275,6 +265,52 @@ pub fn behind(
             .get(m)
             .is_some_and(|id| id.eq_ignore_ascii_case(was_on))
     })
+}
+
+/// What the MAC round does with a device the tables place on `to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placing {
+    /// On that port, as the tables say (a move when it was elsewhere).
+    Place,
+    /// Not placed this round: it shows behind the port leading to the switch
+    /// it was on, which is silent now (within a stretch's gap).
+    Hold,
+    /// On that port with no change entry: its switch has been silent past
+    /// the gap (it shows on the port leading to it), or it is back on its
+    /// switch after such a stretch. It did not move.
+    Quiet,
+}
+
+/// The [`Placing`] of a device whose last stretch is `open` (`None`: never
+/// seen), placed on `to` at `now`; `learned_to` / `learned_from` are what
+/// the new and the old port learned this round (`None`: not read now).
+pub fn placing(
+    open: Option<&plugs::Open>,
+    to: &topo::PortKey,
+    learned_to: Option<&BTreeSet<String>>,
+    learned_from: Option<&BTreeSet<String>>,
+    mikrotiks: &BTreeMap<String, String>,
+    now: i64,
+) -> Placing {
+    let Some(o) = open else {
+        return Placing::Place;
+    };
+    if o.at.0.eq_ignore_ascii_case(&to.0) {
+        return Placing::Place;
+    }
+    if learned_to.is_some_and(|l| behind(l, &o.at.0, mikrotiks)) {
+        return if now - o.last <= plugs::GAP_S {
+            Placing::Hold
+        } else {
+            Placing::Quiet
+        };
+    }
+    // Its last stretch was on a port leading to the switch it shows on
+    // now: it was only seen from there while that switch was silent.
+    if learned_from.is_some_and(|l| behind(l, &to.0, mikrotiks)) {
+        return Placing::Quiet;
+    }
+    Placing::Place
 }
 
 /// The interface of the default route (`/proc/net/route`).
@@ -553,29 +589,113 @@ mod tests {
     }
 
     #[test]
-    fn two_switches_with_one_identity_stay_two_whatever_order_they_come_in() {
+    fn a_second_switch_under_a_kept_identity_is_a_twin_the_same_one_is_not() {
         let t0 = Instant::now();
-        for order in [["aa", "bb"], ["bb", "aa"]] {
-            let mut st = State::default();
-            for mac in order {
-                let a = announce("MikroTik", mac);
-                st.switches
-                    .insert(key_of(&a), Seen::new(a, Ipv4Addr::LOCALHOST, t0));
-                name_all(&mut st);
-            }
-            let names: Vec<&str> = st.switches.values().map(|s| s.name.as_str()).collect();
-            assert_eq!(names, ["MikroTik (aa)", "MikroTik (bb)"]);
-        }
-        // One of them gone: the other is plain again.
-        let mut st = State::default();
-        let a = announce("MikroTik", "aa");
-        st.switches
-            .insert(key_of(&a), Seen::new(a, Ipv4Addr::LOCALHOST, t0));
-        name_all(&mut st);
-        assert_eq!(st.switches["aa"].name, "MikroTik");
-        // A rename keeps its key (its MAC).
-        assert_eq!(key_of(&announce("stage_av_switch", "aa")), "aa");
-        assert_eq!(key_of(&announce("Stage", "")), "id:stage");
+        let first = Seen::new(announce("MikroTik", "aa"), Ipv4Addr::new(10, 0, 0, 1), t0);
+        assert_eq!(key_of(&announce("Stage_AV", "aa")), "stage_av");
+        // Another MAC at another address: another switch.
+        assert!(twin(
+            &first,
+            &announce("MikroTik", "bb"),
+            Ipv4Addr::new(10, 0, 0, 2)
+        ));
+        // Another MAC at the same address: the same switch announcing from
+        // another interface.
+        assert!(!twin(
+            &first,
+            &announce("MikroTik", "bb"),
+            Ipv4Addr::new(10, 0, 0, 1)
+        ));
+        assert!(!twin(
+            &first,
+            &announce("MikroTik", "aa"),
+            Ipv4Addr::new(10, 0, 0, 9)
+        ));
+        assert!(!twin(
+            &first,
+            &announce("MikroTik", ""),
+            Ipv4Addr::new(10, 0, 0, 2)
+        ));
+    }
+
+    #[test]
+    fn a_device_behind_its_silent_switch_is_held_then_placed_quietly_and_back_quietly() {
+        let mikrotiks: BTreeMap<String, String> = [
+            ("st".to_owned(), "stage_av_switch".to_owned()),
+            ("r".to_owned(), "router_snv".to_owned()),
+        ]
+        .into();
+        let on_stage = plugs::Open {
+            at: ("stage_av_switch".into(), "ether8".into()),
+            first: 0,
+            last: 1000,
+        };
+        let up: topo::PortKey = ("router_snv".into(), "sfp-sfpplus2".into());
+        let towards_stage: BTreeSet<String> = ["st".to_owned(), "mics".to_owned()].into();
+        // Never seen: placed. The same switch: placed (a move or not).
+        assert_eq!(
+            placing(None, &up, None, None, &mikrotiks, 1030),
+            Placing::Place
+        );
+        let same: topo::PortKey = ("stage_av_switch".into(), "ether5".into());
+        assert_eq!(
+            placing(Some(&on_stage), &same, None, None, &mikrotiks, 1030),
+            Placing::Place
+        );
+        // Its switch silent: held within the gap, then placed quietly.
+        assert_eq!(
+            placing(
+                Some(&on_stage),
+                &up,
+                Some(&towards_stage),
+                None,
+                &mikrotiks,
+                1030
+            ),
+            Placing::Hold
+        );
+        assert_eq!(
+            placing(
+                Some(&on_stage),
+                &up,
+                Some(&towards_stage),
+                None,
+                &mikrotiks,
+                1000 + plugs::GAP_S + 1
+            ),
+            Placing::Quiet
+        );
+        // Its switch read again: back on its port, quietly.
+        let quiet_up = plugs::Open {
+            at: up.clone(),
+            first: 2000,
+            last: 9000,
+        };
+        assert_eq!(
+            placing(
+                Some(&quiet_up),
+                &("stage_av_switch".into(), "ether8".into()),
+                None,
+                Some(&towards_stage),
+                &mikrotiks,
+                9030
+            ),
+            Placing::Quiet
+        );
+        // A real move to another switch's port that leads nowhere near it.
+        let foh: topo::PortKey = ("foh1_audio_switch".into(), "ether5".into());
+        let alone: BTreeSet<String> = ["mics".to_owned()].into();
+        assert_eq!(
+            placing(
+                Some(&on_stage),
+                &foh,
+                Some(&alone),
+                Some(&alone),
+                &mikrotiks,
+                1030
+            ),
+            Placing::Place
+        );
     }
 
     #[test]
