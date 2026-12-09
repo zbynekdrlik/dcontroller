@@ -1592,6 +1592,7 @@ mod tests {
                 netmask: Ipv4Addr::new(255, 255, 255, 0),
                 gateway: Ipv4Addr::new(10, 0, 0, 1),
                 dns: Ipv4Addr::UNSPECIFIED,
+                configured: None,
             },
             NetInterface {
                 link_mbit: 0,
@@ -1601,6 +1602,7 @@ mod tests {
                 netmask: Ipv4Addr::UNSPECIFIED,
                 gateway: Ipv4Addr::UNSPECIFIED,
                 dns: Ipv4Addr::UNSPECIFIED,
+                configured: None,
             },
         ];
         let v = network_view(&ports);
