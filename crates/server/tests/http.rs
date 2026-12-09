@@ -468,7 +468,7 @@ async fn a_far_bridges_host_asks_only_from_the_box_and_for_a_configured_sender()
     shared.far = std::sync::Arc::new(dcontroller::FarSetup {
         bridges: vec![dcontroller::far::BridgeConfig {
             sender: "nb".into(),
-            sender_ip: "10.77.9.50".parse().unwrap(),
+            sender_ip: "192.0.2.50".parse().unwrap(),
             stream: "100.64.0.1:4790".parse().unwrap(),
             ports: None,
             process_id: None,

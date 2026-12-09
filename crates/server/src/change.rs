@@ -162,21 +162,24 @@ impl Changes {
     }
 
     /// As [`Changes::apply`], sent only while the channel's source read
-    /// just before it is still `expect` (device and channel, case aside):
-    /// a re-route of a renamed device's receivers (#217) never overwrites a
-    /// re-patch made since its plan. Otherwise nothing is sent (logged).
+    /// just before it is still `expect` (device and channel, case aside)
+    /// and before `deadline`: a re-route of a renamed device's receivers
+    /// (#217) never overwrites a re-patch made since its plan, nor sends
+    /// after the far bridge stopped waiting (a setting write may hold this
+    /// path's lock for seconds). Otherwise nothing is sent (logged).
     pub fn apply_expecting(
         &self,
         dante: &Shared,
         user: &str,
         req: &api::SubscriptionChange,
         expect: &api::Source,
+        deadline: Option<Instant>,
     ) -> api::ChangeResult {
         let target = dante::State::target(
             &dante.read().unwrap_or_else(|e| e.into_inner()),
             &req.rx_device,
         );
-        self.apply_checked(dante, user, req, target, Some(expect))
+        self.apply_checked(dante, user, req, target, Some((expect, deadline)))
     }
 
     /// As [`Changes::apply`], sent to the receiver's ARC at `target` (as
@@ -194,14 +197,15 @@ impl Changes {
     }
 
     /// [`Changes::apply_to`], refused before sending when `expect` is given
-    /// and the channel's source read first is another.
+    /// ([`may_send`]: the source the channel must still have, and the time
+    /// to send by).
     fn apply_checked(
         &self,
         dante: &Shared,
         user: &str,
         req: &api::SubscriptionChange,
         target: Option<(Ipv4Addr, Device)>,
-        expect: Option<&api::Source>,
+        expect: Option<(&api::Source, Option<Instant>)>,
     ) -> api::ChangeResult {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, rx_device = %req.rx_device, rx_channel = req.rx_channel,
@@ -252,24 +256,14 @@ impl Changes {
                 let ch = find(&before).ok_or_else(|| {
                     format!("{} has no RX channel {}", device.name, req.rx_channel)
                 })?;
-                if let Some(want) = expect {
-                    let now = source_of(&ch);
-                    let still = now.as_ref().is_some_and(|s| {
-                        s.device.eq_ignore_ascii_case(&want.device)
-                            && s.channel.eq_ignore_ascii_case(&want.channel)
-                    });
-                    if !still {
-                        return Err(format!(
-                            "not sent: RX {} is on {} now, not {}@{}",
-                            req.rx_channel,
-                            now.map_or_else(
-                                || "nothing".to_owned(),
-                                |s| format!("{}@{}", s.channel, s.device)
-                            ),
-                            want.channel,
-                            want.device
-                        ));
-                    }
+                if let Some((want, deadline)) = expect {
+                    may_send(
+                        req.rx_channel,
+                        source_of(&ch).as_ref(),
+                        want,
+                        deadline,
+                        Instant::now(),
+                    )?;
                 }
                 let sent = match &req.source {
                     Some(s) => control::subscribe(&mut udp, req.rx_channel, &s.channel, &s.device),
@@ -915,6 +909,39 @@ impl Changes {
         result
     }
 }
+
+/// Whether a checked change of RX `rx` may be sent (#217): the channel's
+/// source read just before (`now`) is still `want` (device and channel,
+/// case aside), and `at` is before `deadline`.
+pub fn may_send(
+    rx: u16,
+    now: Option<&api::Source>,
+    want: &api::Source,
+    deadline: Option<Instant>,
+    at: Instant,
+) -> Result<(), String> {
+    let still = now.is_some_and(|s| {
+        s.device.eq_ignore_ascii_case(&want.device) && s.channel.eq_ignore_ascii_case(&want.channel)
+    });
+    if !still {
+        return Err(format!(
+            "not sent: RX {rx} is on {} now, not {}@{}",
+            now.map_or_else(
+                || "nothing".to_owned(),
+                |s| format!("{}@{}", s.channel, s.device)
+            ),
+            want.channel,
+            want.device
+        ));
+    }
+    if deadline.is_some_and(|d| at >= d) {
+        return Err(NOT_IN_TIME.to_owned());
+    }
+    Ok(())
+}
+
+/// A checked change refused because the far bridge stopped waiting.
+pub const NOT_IN_TIME: &str = "not sent: the bridge's wait ran out";
 
 #[cfg(test)]
 mod tests;

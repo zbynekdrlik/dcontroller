@@ -227,8 +227,8 @@ mod tests {
         assert!(text.ends_with("lost their source"), "{text}");
         assert_eq!(href, "#map/device/nb-studio");
         let mut other = renamed(1);
-        other.old = "dsg-old".into();
-        other.new = "dsg".into();
+        other.old = "desk-old".into();
+        other.new = "desk".into();
         d.renamed.push(other);
         assert!(alarm(&d).unwrap().0.ends_with(" (and 1 more)"));
         // The card of either name shows it.

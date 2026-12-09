@@ -247,6 +247,20 @@ fn nothing_is_sent_past_the_bridges_wait() {
             "not sent: the bridge's wait ran out".to_owned()
         )]
     );
+    // The first refused, then out of time: no error, both named.
+    let sent = Cell::new(0);
+    let mut net = Fake::new(rig());
+    net.refuse.push(("stage-rx".into(), 1));
+    let r = run_with(&mut net, "nb-bridge", "nb-studio", &planned(), || {
+        let n = sent.get();
+        sent.set(n + 1);
+        n >= 1
+    })
+    .unwrap();
+    assert!(r.rerouted.is_empty());
+    assert_eq!(r.touched, ["stage-rx"]);
+    assert_eq!(r.failed.len(), 2);
+    assert_eq!(r.failed[1].1, crate::change::NOT_IN_TIME);
     // Out of time before the first: an error, nothing sent.
     let mut net = Fake::new(rig());
     let e = run_with(&mut net, "nb-bridge", "nb-studio", &planned(), || true).unwrap_err();

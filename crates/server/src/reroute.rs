@@ -162,8 +162,8 @@ pub fn run_with(
     let mut out = Outcome::default();
     for (i, c) in live.iter().enumerate() {
         if expired() {
-            let late = "not sent: the bridge's wait ran out";
-            if out.rerouted.is_empty() {
+            let late = crate::change::NOT_IN_TIME;
+            if out.touched.is_empty() {
                 return Err(format!(
                     "{late} before the first receiver; nothing re-routed (re-route them on the page)"
                 ));
@@ -246,6 +246,9 @@ struct Live<'a> {
     dante: &'a dante::Shared,
     changes: &'a Changes,
     user: &'a str,
+    /// Nothing is sent past it (the far bridge's wait), even after waiting
+    /// for the change path's lock.
+    deadline: Option<Instant>,
 }
 
 impl Net for Live<'_> {
@@ -259,7 +262,7 @@ impl Net for Live<'_> {
         expect: &api::Source,
     ) -> api::ChangeResult {
         self.changes
-            .apply_expecting(self.dante, self.user, change, expect)
+            .apply_expecting(self.dante, self.user, change, expect, self.deadline)
     }
 }
 
@@ -298,6 +301,7 @@ impl Reroute {
             dante,
             changes,
             user,
+            deadline,
         };
         let expired = || deadline.is_some_and(|d| Instant::now() >= d);
         let r = run_with(&mut net, old, new, &req.receivers, expired);

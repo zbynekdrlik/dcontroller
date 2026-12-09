@@ -190,7 +190,7 @@ mod tests {
         let seen = std::thread::spawn(move || {
             let mut asked = Vec::new();
             for answer in [
-                r#"{"ok":true,"message":"","value":["iem-mixer 1 · In 1"]}"#,
+                r#"{"ok":true,"message":"","value":["mixer 1 · In 1"]}"#,
                 r#"{"ok":false,"message":"the receivers on nb-bridge changed since the plan (0 now, 1 planned): nothing re-routed","value":null}"#,
             ] {
                 let (mut c, _) = server.accept().unwrap();
@@ -219,10 +219,10 @@ mod tests {
         let host = ServerHost::new(bind, "nb");
         assert_eq!(
             host.plan("nb-bridge", "nb-studio").unwrap(),
-            ["iem-mixer 1 · In 1"]
+            ["mixer 1 · In 1"]
         );
         let e = host
-            .reroute("nb-bridge", "nb-studio", &["iem-mixer 1 · In 1".to_owned()])
+            .reroute("nb-bridge", "nb-studio", &["mixer 1 · In 1".to_owned()])
             .unwrap_err();
         assert!(e.contains("changed since the plan"), "{e}");
         let asked = seen.join().unwrap();
@@ -239,7 +239,7 @@ mod tests {
         );
         assert!(
             asked[1].ends_with(
-                r#"{"sender":"nb","old":"nb-bridge","new":"nb-studio","receivers":["iem-mixer 1 · In 1"]}"#
+                r#"{"sender":"nb","old":"nb-bridge","new":"nb-studio","receivers":["mixer 1 · In 1"]}"#
             ),
             "{}",
             asked[1]

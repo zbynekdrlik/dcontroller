@@ -1373,8 +1373,8 @@ mod tests {
                 }],
             }],
             renamed: vec![Renamed {
-                old: "zbynek-nb-bridge".into(),
-                new: "zbynek-studio".into(),
+                old: "nb-bridge".into(),
+                new: "nb-studio".into(),
                 receivers: vec![Carried {
                     rx_device: "stage-box".into(),
                     rx_channel: 1,
