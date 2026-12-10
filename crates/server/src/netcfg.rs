@@ -14,7 +14,8 @@
 //! - **Reboot** (`POST /api/reboot`): only while a configuration is pending
 //!   (the fresh read says so); dstack's `reboot` sends it once and is done
 //!   only once the device goes silent within [`REBOOT_WAIT`] (v0.6.280),
-//!   else it says the device still answers or that nothing was sent
+//!   else it says the device was not seen going silent, that nothing was
+//!   sent, or that a socket error may have come after the send
 //!   ([`reboot_words`]). Logged `addressing`/`reboot`. Once it is done,
 //!   [`follow`] reads the device again at the address discovery lists,
 //!   every [`BACK_EVERY`] for up to [`BACK_WAIT`],
@@ -209,15 +210,15 @@ pub fn info_words(e: &InfoError) -> String {
 }
 
 /// What dstack's `reboot` came to when the device did not go silent: sent
-/// once while it still answered at the end of the wait (not confirmed: it
-/// may still restart later), not sent at all (its check found no answer in
+/// once but not seen going silent within the wait (not confirmed: it may
+/// still restart later), not sent at all (its check found no answer in
 /// time or none that reads, or dstack refused), or a socket error, which
 /// may come after the send.
 pub fn reboot_words(e: &InfoError) -> String {
     match e {
         InfoError::Invalid { why, .. } => format!("refused: {why}: no reboot sent"),
         InfoError::NotConfirmed { .. } => format!(
-            "sent, but the device never went silent: it still answered after {} s, not confirmed (not sent again)",
+            "sent, but the device was not seen going silent within the {} s wait: not confirmed (not sent again)",
             REBOOT_WAIT.as_secs()
         ),
         InfoError::Timeout { .. } => {
