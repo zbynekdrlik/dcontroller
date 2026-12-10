@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav, root } from "../env";
+import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav, root, scrollTo } from "../env";
 
 // A rig service on the Map (#197): its box on the Video view (#213: a
 // service that is no intercom is the Video view's), under its host's box
@@ -15,7 +15,7 @@ const ID = SERVICE.at;
 // A real click on a Map line, on the line itself (its middle): a leg has no
 // label (#206), and a curve's box has its centre off the curve.
 async function clickLine(page: Page, line: Locator) {
-  await line.scrollIntoViewIfNeeded();
+  await scrollTo(line);
   const at = await line.locator("path.hit").evaluate((p) => {
     const path = p as SVGPathElement;
     const pt = path.getPointAtLength(path.getTotalLength() / 2);

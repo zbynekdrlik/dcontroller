@@ -52,6 +52,22 @@ export async function asPerson(page: import("@playwright/test").Page) {
   });
 }
 
+// Scrolls an element of the Map into view. The Map's drawing is replaced
+// whenever its data or what the mouse points at changes (#206), so the
+// element a scroll resolved can be detached before the scroll ends ("Element
+// is not attached to the DOM", main CI run 48514672276): the scroll is tried
+// again, up to 10 times.
+export async function scrollTo(l: import("@playwright/test").Locator) {
+  for (let i = 0; ; i++) {
+    try {
+      await l.scrollIntoViewIfNeeded({ timeout: 2_000 });
+      return;
+    } catch (e) {
+      if (i >= 9) throw e;
+    }
+  }
+}
+
 // The entries a later read of `/api/changes` has that an earlier read had
 // not, newest first. The list keeps only the newest 200 changes people made
 // and the newest 200 status entries (#123): once a run fills it, the oldest
