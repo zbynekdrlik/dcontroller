@@ -24,10 +24,10 @@ test("the Map has one time choice of four ranges for its colours and its chart",
   const msgs = watchConsole(page);
   await page.goto(`/#map/device/${DEVICE}`);
   await expect(page.getByTestId("map-chart").locator("canvas")).toBeVisible({ timeout: 30_000 });
-  // One picker, exactly four ranges, the hour chosen; none under the chart.
+  // One picker, exactly four ranges, 5 min chosen (#235); none under the chart.
   await expect(page.getByTestId("map-span")).toHaveCount(1);
   await expect(page.getByTestId("map-range")).toHaveText(["5 min", "1 h", "3 h", "6 h"]);
-  await expect(range(page, 3600)).toHaveClass(/\bon\b/);
+  await expect(range(page, 300)).toHaveClass(/\bon\b/);
   await expect(page.getByTestId("map-detail").getByTestId("map-range")).toHaveCount(0);
   await expect(page.locator('[data-testid^="map-span-"]')).toHaveCount(0);
 

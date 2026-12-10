@@ -181,11 +181,13 @@ test("the strip: Connections and Clock always, any other tile only while it is i
     {
       path: "**/api/links",
       change: (j) => {
-        j.bridges[0].to_asio_underruns_1h = 5;
+        // The Map's time opens on 5 min (#235); the hour holds them too.
+        j.bridges[0].to_asio_underruns_5m = 5;
+        j.bridges[0].to_asio_underruns_1h = Math.max(j.bridges[0].to_asio_underruns_1h, 5);
       },
       id: "tile-bridges",
       cls: /\bbad\b/,
-      text: /^Bridge underruns · 1 h.*1 bridge$/s,
+      text: /^Bridge underruns · 5 min.*1 bridge$/s,
       href: "#map",
       value: "5",
     },

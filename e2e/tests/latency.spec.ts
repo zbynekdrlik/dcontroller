@@ -196,8 +196,9 @@ test.describe("latency history", () => {
     await expect(margin).toHaveAttribute("data-threshold-labels", "1");
     await expect(page.getByText("% of latency")).toHaveCount(0);
 
-    // Ranges: 5 min, 3 h (the owner's proof window, #120), 6 h.
-    for (const r of ["300", "10800", "21600", "300"]) {
+    // Ranges: 1 h, 3 h (the owner's proof window, #120), 6 h, and back to
+    // the 5 min the Map opens on (#235).
+    for (const r of ["3600", "10800", "21600", "300"]) {
       await page.locator(`[data-testid="map-range"][data-range="${r}"]`).click();
       await expect(page.locator(`[data-testid="map-range"][data-range="${r}"]`)).toHaveClass(/\bon\b/);
       await expect(margin.locator("canvas")).toBeVisible();

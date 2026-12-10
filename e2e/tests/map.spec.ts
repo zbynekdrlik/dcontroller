@@ -59,11 +59,12 @@ test("the map is the start page: every device a box, every connection a line, a 
     { timeout: 30_000 },
   );
 
-  // #142: the colours speak of a window, 1 h by default; the one time
-  // choice (#200) moves them to 3 h or 6 h, and the line's state follows
-  // /api/links for it.
+  // #142: the colours speak of a window, 5 min by default (#235: what is
+  // wrong now); the one time choice (#200) moves them to 1 h, 3 h or 6 h,
+  // and the line's state follows /api/links for it.
   const range = (s: number) => page.locator(`[data-testid="map-range"][data-range="${s}"]`);
-  await expect(range(3600)).toHaveClass(/\bon\b/);
+  await expect(range(300)).toHaveClass(/\bon\b/);
+  await expect(page.locator(".legend")).toContainText("in the last 5 minutes");
   const sum = (await page.request.get("/api/links").then((r) => r.json())).links.find(
     (l: any) => l.from === DEVICE && l.to === DEVICE,
   );
@@ -79,7 +80,9 @@ test("the map is the start page: every device a box, every connection a line, a 
   // #192: the legend is the colour key only; how to click and drag is its hover.
   await expect(page.locator(".legend")).not.toContainText("click a device");
   await expect(page.locator(".legend")).toHaveAttribute("title", /Click a box/);
+  // The hour picked: the figures below are the hour's.
   await range(3600).click();
+  await expect(range(3600)).toHaveClass(/\bon\b/);
   await expect(page.locator(".legend")).toContainText("in the last hour");
 
   // The network's hour at a glance (#221, mockup v2): Connections and
@@ -435,8 +438,7 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   // #200: one time choice, four ranges, up to 6 hours.
   await expect(page.getByTestId("map-span").locator("button")).toHaveText(["5 min", "1 h", "3 h", "6 h"]);
   const span = (s: number) => page.locator(`[data-testid="map-range"][data-range="${s}"]`);
-  await expect(span(3600)).toHaveClass(/\bon\b/);
-  await span(300).click();
+  // The Map opens on the last 5 minutes (#235).
   await expect(span(300)).toHaveClass(/\bon\b/);
   await expect(page.locator(".legend")).toContainText("in the last 5 minutes");
   await expect(node(DEVICE)).toBeVisible();

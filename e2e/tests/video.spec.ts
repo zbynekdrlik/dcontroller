@@ -94,7 +94,9 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   // A click: its detail and its chart.
   await lineLabel.click();
   await expect(page.getByTestId("map-title")).toHaveText(`${VIDEO.cam} → ${VIDEO.obs}`);
-  await expect(page.getByTestId("map-state")).toHaveText("frames lost in the last hour");
+  // The Map opens on the last 5 minutes (#235); the stand-in loses a frame
+  // on every read.
+  await expect(page.getByTestId("map-state")).toHaveText("frames lost in the last 5 minutes");
   await expect(page.getByTestId("map-what")).toContainText(`video (jxs) into JXS cam-e2e src · reported by ${VIDEO.obs}`);
   await expect(page.getByTestId("map-video-lost").locator(".v")).toHaveText(/^[1-9][\d ]*$/, { timeout: 20_000 });
   await expect(page.getByTestId("map-video-latency").locator(".v")).toHaveText(/^4[0-2]\.0 ms$/);
@@ -103,7 +105,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(chart.locator(".u-legend")).toContainText(`${VIDEO.cam} → ${VIDEO.obs}`);
   await expect(chart).toHaveAttribute("data-late-marks", /^[1-9]\d*$/);
   // The ranges read it again.
-  await page.locator('[data-testid="map-range"][data-range="300"]').click();
+  await page.locator('[data-testid="map-range"][data-range="3600"]').click();
+  await expect(page.getByTestId("map-state")).toHaveText("frames lost in the last hour");
   await expect(chart.locator("canvas")).toBeVisible();
   // The choice survives a reload, and its link opens the video network.
   await page.reload();
@@ -116,7 +119,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   const row = page.locator(`[data-testid="map-links"] [data-edge^="#map/video/"]`);
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(`${VIDEO.cam} → ${VIDEO.obs}`);
-  await expect(row).toContainText("frames lost in the last hour");
+  await expect(row).toContainText("frames lost in the last 5 minutes");
   await expect(page.locator('[data-testid="map-links"] [data-edge^="#map/link/"]')).toHaveCount(0);
   // A row chooses its connection, the table stays (#221).
   await row.click();
