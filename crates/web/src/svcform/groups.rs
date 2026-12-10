@@ -479,11 +479,13 @@ mod tests {
         let third: Vec<String> = t.rows[2].cells.iter().map(Field::key).collect();
         assert_eq!(third[7], "screens.HDMI-A-3.enabled");
         assert_eq!(third[11], "screens.HDMI-A-3.video.ndi_source");
+        // Every field is in the table but the box's CPU cores, in its own
+        // section above.
         let n: usize = t.rows.iter().map(|r| r.cells.len()).sum();
-        assert_eq!(n, fields(&schema, &config).len());
+        assert_eq!(n + 1, fields(&schema, &config).len());
         // The config's own key (`auto`) is a row too, after the listed ones.
         config["screens"]["auto"] = config["screens"]["HDMI-A-1"].clone();
-        let Body::Table(t) = &sections(&schema, &config)[0].body else {
+        let Body::Table(t) = &sections(&schema, &config)[1].body else {
             panic!()
         };
         assert_eq!(t.rows.last().unwrap().title, "auto");
@@ -492,7 +494,7 @@ mod tests {
         none["properties"]["screens"]["properties"] = json!({});
         let one = json!({"version": 2, "screens": {"auto": config["screens"]["auto"].clone()}});
         let s = sections(&none, &one);
-        let Body::Table(t) = &s[0].body else {
+        let Body::Table(t) = &s[1].body else {
             panic!("{s:?}")
         };
         assert_eq!(t.rows.len(), 1);
