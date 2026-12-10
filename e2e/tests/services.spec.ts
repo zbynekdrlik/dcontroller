@@ -424,6 +424,24 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     await field("HDMI-A-2", "output.mode").selectOption("auto");
     await field("HDMI-A-2", "enabled").check();
 
+    // A click on HDMI-A-3's half-set On makes its screen, on; "Read again"
+    // drops it and the row reads empty again (the edits above go too).
+    await field("HDMI-A-3", "enabled").click();
+    await expect(field("HDMI-A-3", "enabled")).toBeChecked();
+    await expect(field("HDMI-A-3", "enabled")).toHaveJSProperty("indeterminate", false);
+    await expect(field("HDMI-A-3", "output.card")).toHaveValue("auto");
+    await expect(table.getByRole("rowheader", { name: "HDMI-A-3", exact: true })).not.toHaveClass(/absent/);
+    await panel.getByTestId("svc-reload").click();
+    await expect(field("HDMI-A-3", "enabled")).toHaveJSProperty("indeterminate", true);
+    await expect(field("HDMI-A-3", "enabled")).not.toBeChecked();
+    await expect(field("HDMI-A-3", "output.card")).toHaveValue("");
+    await expect(table.getByRole("rowheader", { name: "HDMI-A-3", exact: true })).toHaveClass(/absent/);
+    await expect(field("HDMI-A-2", "enabled")).not.toBeChecked();
+    await expect(field("HDMI-A-1", "output.card")).toHaveValue("auto");
+    await field("HDMI-A-1", "output.card").selectOption("/dev/dri/card0");
+    await field("HDMI-A-1", "output.mode").selectOption("1920x1080@50");
+    await field("HDMI-A-2", "enabled").check();
+
     // A source for HDMI-A-3: its whole screen comes from the schema first.
     await field("HDMI-A-3", "video.ndi_source").selectOption("CAM-A (Arena - BG)");
     await expect(field("HDMI-A-3", "enabled")).toBeChecked();
