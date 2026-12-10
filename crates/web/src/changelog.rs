@@ -268,17 +268,30 @@ pub fn ChangeLog() -> impl IntoView {
     let list = RwSignal::new(None::<Result<Vec<ChangeEntry>, String>>);
     // Read on open and again, in place, whenever the device list changes
     // (a change on the network shows): the page is never built again for
-    // it, so its choices and scroll hold. An answer equal to the one shown
-    // changes nothing.
+    // it, so its choices and scroll hold. Only the newest read's answer is
+    // shown, and one equal to the one shown changes nothing.
     let devices = expect_context::<Ctl>().devices;
+    let turn = StoredValue::new(0u32);
     Effect::new(move |_| {
         devices.track();
+        turn.update_value(|n| *n = n.wrapping_add(1));
+        let mine = turn.get_value();
         spawn_local(async move {
             let new = Some(fetch_changes().await);
-            if list.with_untracked(|l| *l != new) {
+            // The page may be gone by now (another page opened): its values
+            // are disposed then, and only the `try_` reads are safe.
+            if turn.try_get_value() != Some(mine) {
+                return;
+            }
+            if list.try_with_untracked(|l| *l != new).unwrap_or(false) {
                 list.set(new);
             }
         });
+    });
+    // The device list numbers a source (#176): its index, kept while it is
+    // the same, so the rows follow a renumbering and nothing else.
+    let ix = Memo::new(move |_| {
+        devices.with(|d| chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok())))
     });
     // 0: everything, 1: changes made, 2: what devices did, 3: what is
     // opened in the app (#142).
@@ -304,9 +317,7 @@ pub fn ChangeLog() -> impl IntoView {
             Some(Ok(v)) => {
                 // The log names a source by its label: its number is today's
                 // (#176), from the device list.
-                let ix = expect_context::<Ctl>().devices.with_untracked(|d| {
-                    chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok()))
-                });
+                let ix = ix.get();
                 let mut items = changes::fold(&v, &ix);
                 if let Some(name) = &only {
                     items.retain(|i| i.concerns(name));
