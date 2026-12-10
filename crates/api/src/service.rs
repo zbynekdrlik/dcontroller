@@ -388,8 +388,9 @@ pub fn text(v: &Value) -> String {
 }
 
 /// Every leaf that differs between `before` and `after`, in `after`'s order
-/// (then the fields only `before` has). An array is compared item by item;
-/// a field that appears or goes reads `none` on the other side, and an
+/// (then the fields only `before` has); a number by its value. An array is
+/// compared item by item; a field that appears or goes reads `none` on the
+/// other side, and an
 /// object that appears or goes is its leaves (#227: a new port's screen,
 /// field by field, never one JSON value).
 pub fn diff(before: &Value, after: &Value) -> Vec<Changed> {
@@ -483,7 +484,7 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
         }
         return;
     }
-    if a != b {
+    if !same(a, b) {
         out.push(Changed {
             path: if at.is_empty() {
                 "(all)".to_owned()
@@ -495,6 +496,12 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
             after: text(b),
         });
     }
+}
+
+/// Two leaves are one value: equal, or two numbers of one value (a whole
+/// number sent as `-3` reads back from a float field as `-3.0`, #227).
+fn same(a: &Value, b: &Value) -> bool {
+    a == b || matches!((a, b), (Value::Number(x), Value::Number(y)) if x.as_f64() == y.as_f64())
 }
 
 /// [`walk`] one step down, at `key`.
