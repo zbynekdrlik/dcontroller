@@ -5,6 +5,11 @@ import { VIDEO, nav } from "../env";
 // nodes, stood in by global-setup.ts after its draft contract
 // (camera-box#1540). The OBS node's input from the cambox loses a frame per
 // read after its third: its line turns red and its chart shows the losses.
+
+// A video line's choice on the Map, as `map::Sel::hash` writes it.
+const videoEdge = (conn: string) =>
+  `#map/video/${encodeURIComponent(conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}`;
+
 test("a video connection is a line of its own on the Map, red with frames lost, its chart a click away", async ({ page }) => {
   test.setTimeout(150_000);
   const msgs: string[] = [];
@@ -74,7 +79,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   // Video's amber is its own (#206): frames duplicated or skipped.
   await expect(page.locator(".legend i.warn")).toHaveCount(1);
   await expect(page.locator(".legend")).toContainText("duplicated or skipped");
-  const line = map.locator(`[data-testid="map-edge"][data-edge="#map/video/${encodeURIComponent(VIDEO.conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}"]`);
+  const line = map.locator(`[data-testid="map-edge"][data-edge="${videoEdge(VIDEO.conn)}"]`);
   await expect(line).toHaveClass(/^edge bad$/);
   await expect(line.locator("path.line")).toHaveCSS("stroke-dasharray", "none");
   await expect(line).toHaveAttribute("data-state", "bad");
@@ -134,6 +139,67 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(page.locator(".legend i.warn")).toHaveCount(0);
   await expect(row).toHaveCount(0);
   await expect(page.locator('[data-testid="map-links"] [data-edge^="#map/link/"]').first()).toBeVisible();
+  expect(msgs).toEqual([]);
+});
+
+// #235 (owner 10.12.2026): opening dcontroller shows what is wrong now. The
+// Map's one time choice opens on 5 min, so a line whose frames were lost
+// earlier in the hour, none in the last 5 minutes, is green; 1 h picked, it
+// is red. The stand-in loses frames on every read, so the server's real
+// answer is passed on with that line's 5 minutes clean and its hour not.
+test("the Map opens on the last 5 minutes: a line that lost frames earlier in the hour is green until 1 h is picked", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+
+  // The stand-in's line is read and has a latency (else it is not measured).
+  const video = async () => (await page.request.get("/api/video")).json();
+  await expect
+    .poll(async () => (await video()).connections.find((c: any) => c.id === VIDEO.conn)?.latency_ms ?? null, { timeout: 100_000, intervals: [2_000] })
+    .not.toBeNull();
+  await page.route((u: URL) => u.pathname === "/api/video", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const c = json.connections.find((x: any) => x.id === VIDEO.conn);
+    c.lost_5m = 0;
+    c.duplicated_5m = 0;
+    c.skipped_5m = 0;
+    c.lost_1h = 7;
+    c.lost_3h = Math.max(c.lost_3h, 7);
+    c.lost_6h = Math.max(c.lost_6h, 7);
+    await route.fulfill({ response, json });
+  });
+
+  await page.goto("/#map");
+  const range = (s: number) => page.locator(`[data-testid="map-range"][data-range="${s}"]`);
+  await expect(range(300)).toHaveClass(/\bon\b/);
+  for (const s of [3600, 10800, 21600]) await expect(range(s)).not.toHaveClass(/\bon\b/);
+  await expect(page.locator(".legend")).toContainText("in the last 5 minutes");
+
+  await page.getByTestId("map-layer-video").click();
+  await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
+  const map = page.getByTestId("map");
+  const hash = videoEdge(VIDEO.conn);
+  const line = map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`);
+  const label = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
+  // Green in the 5 minutes: its label is its latency, nothing lost.
+  await expect(line).toHaveAttribute("data-state", "ok", { timeout: 40_000 });
+  await expect(label.locator("text")).toHaveText(/^4[0-2] ms$/);
+
+  // 1 h picked: the same line is red, its label says what it lost.
+  await range(3600).click();
+  await expect(range(3600)).toHaveClass(/\bon\b/);
+  await expect(line).toHaveAttribute("data-state", "bad");
+  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 7 lost$/);
+  await expect(page.locator(".legend")).toContainText("frames lost in the last hour");
+
+  // Back to 5 min: green again.
+  await range(300).click();
+  await expect(line).toHaveAttribute("data-state", "ok");
+  await expect(label.locator("text")).toHaveText(/^4[0-2] ms$/);
   expect(msgs).toEqual([]);
 });
 
