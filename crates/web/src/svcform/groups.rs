@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_group_of_items_with_the_same_fields_is_a_table_and_its_title_a_head() {
-        let s = sections(&intercom());
+        let s = sections(&intercom(), &Value::Null);
         let heads: Vec<&str> = s.iter().map(|x| x.head.as_str()).collect();
         assert_eq!(
             heads,
@@ -261,16 +261,18 @@ mod tests {
                 Body::Table(t) => t.rows.iter().map(|r| r.cells.len()).sum(),
             })
             .sum();
-        assert_eq!(n, fields(&intercom()).len());
+        assert_eq!(n, fields(&intercom(), &Value::Null).len());
+        // Items with no object inside: no head row above the columns.
+        assert!(t.heads.is_empty());
     }
 
     #[test]
     fn objects_of_leaves_are_sections_and_top_fields_one_with_no_head() {
         let v: Value = serde_json::from_str(include_str!(
-            "../../../../e2e/fixtures/vdisplay-schema.json"
+            "../../../../e2e/fixtures/vdisplay-v1-schema.json"
         ))
         .unwrap();
-        let s = sections(&v);
+        let s = sections(&v, &Value::Null);
         let heads: Vec<&str> = s.iter().map(|x| x.head.as_str()).collect();
         // The config format (`const`) is no field (#213): no headless
         // section of its own.
@@ -290,25 +292,104 @@ mod tests {
             "a": {"type": "object", "properties": {"x": {"type": "number"}}},
             "b": {"type": "object", "properties": {"y": {"type": "number"}}}
         }}}});
-        let s = sections(&differ);
+        let s = sections(&differ, &Value::Null);
         assert!(s.iter().all(|x| matches!(x.body, Body::Fields(_))), "{s:?}");
         assert_eq!(s[0].head, "G › a");
         // One item only: no table either.
         let one = json!({"type": "object", "properties": {"g": {"type": "object", "properties": {
             "a": {"type": "object", "properties": {"x": {"type": "number"}, "on": {"type": "boolean"}}}
         }}}});
-        assert!(matches!(sections(&one)[0].body, Body::Fields(_)));
+        assert!(matches!(
+            sections(&one, &Value::Null)[0].body,
+            Body::Fields(_)
+        ));
         // A shared title that is no item's name heads its column.
         let titled = json!({"type": "object", "properties": {"g": {"type": "object", "properties": {
             "a": {"title": "A", "type": "object", "properties": {"x": {"title": "Level", "type": "number"}}},
             "b": {"title": "B", "type": "object", "properties": {"x": {"title": "Level", "type": "number"}}}
         }}}});
-        let Body::Table(t) = &sections(&titled)[0].body else {
+        let Body::Table(t) = &sections(&titled, &Value::Null)[0].body else {
             panic!()
         };
         assert_eq!(t.columns, ["Level"]);
         // A schema with no object: one headless section of its one field.
         let flat = json!({"type": "integer"});
-        assert_eq!(sections(&flat).len(), 1);
+        assert_eq!(sections(&flat, &Value::Null).len(), 1);
+    }
+
+    /// vdisplay v0.1.42 (config v2, vstack#67): `screens` is a map of the
+    /// box's connectors, each a screen with objects inside.
+    fn vdisplay_v2() -> (Value, Value) {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../e2e/fixtures/vdisplay-schema.json"
+        ))
+        .unwrap();
+        let screen = schema["properties"]["screens"]["default"]["auto"].clone();
+        let config =
+            json!({"version": 2, "screens": {"HDMI-A-1": screen.clone(), "HDMI-A-2": screen}});
+        (schema, config)
+    }
+
+    #[test]
+    fn a_maps_items_with_objects_inside_are_one_table_a_row_per_key() {
+        let (schema, mut config) = vdisplay_v2();
+        let s = sections(&schema, &config);
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].head, "Screens");
+        let Body::Table(t) = &s[0].body else {
+            panic!("{:?}", s[0].body)
+        };
+        // A row per connector, by its key (every item's title is "Screen").
+        let rows: Vec<&str> = t.rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(rows, ["HDMI-A-1", "HDMI-A-2", "HDMI-A-3"]);
+        // A column per leaf, in the schema's order; each object inside the
+        // item named once above its columns.
+        assert_eq!(
+            t.columns,
+            [
+                "Dante channel",
+                "Gain",
+                "Device buffer",
+                "Limiter ceiling",
+                "Sound device",
+                "Sound source",
+                "Sound and picture",
+                "On",
+                "Graphics card",
+                "Mode",
+                "NDI stream",
+                "NDI source"
+            ]
+        );
+        assert_eq!(
+            t.heads,
+            [
+                ("Sound".to_owned(), 7),
+                (String::new(), 1),
+                ("HDMI output".to_owned(), 2),
+                ("Picture".to_owned(), 2)
+            ]
+        );
+        let third: Vec<String> = t.rows[2].cells.iter().map(Field::key).collect();
+        assert_eq!(third[7], "screens.HDMI-A-3.enabled");
+        assert_eq!(third[11], "screens.HDMI-A-3.video.ndi_source");
+        let n: usize = t.rows.iter().map(|r| r.cells.len()).sum();
+        assert_eq!(n, fields(&schema, &config).len());
+        // The config's own key (`auto`) is a row too, after the listed ones.
+        config["screens"]["auto"] = config["screens"]["HDMI-A-1"].clone();
+        let Body::Table(t) = &sections(&schema, &config)[0].body else {
+            panic!()
+        };
+        assert_eq!(t.rows.last().unwrap().title, "auto");
+        // One screen on a box that lists no connector: still its row.
+        let mut none = schema.clone();
+        none["properties"]["screens"]["properties"] = json!({});
+        let one = json!({"version": 2, "screens": {"auto": config["screens"]["auto"].clone()}});
+        let s = sections(&none, &one);
+        let Body::Table(t) = &s[0].body else {
+            panic!("{s:?}")
+        };
+        assert_eq!(t.rows.len(), 1);
+        assert_eq!(t.rows[0].title, "auto");
     }
 }

@@ -560,7 +560,8 @@ mod tests {
                 "listing busy s",
                 "window",
                 "cards",
-                "outputs",
+                "outputs 1",
+                "outputs 2",
                 "huge",
                 "level"
             ]
@@ -605,14 +606,84 @@ mod tests {
             ])
         );
         assert_eq!(row("cards"), Shown::Value("card0, card1".into()));
-        // Items that are objects: one apart from the next.
+        // A list of objects (#227): a row per item, numbered.
         assert_eq!(
-            row("outputs"),
-            Shown::Value("name HDMI-A-1, hz 50; name DP-1, hz 60".into())
+            row("outputs 1"),
+            list(&[("name", "HDMI-A-1"), ("hz", "50")])
         );
+        assert_eq!(row("outputs 2"), list(&[("name", "DP-1"), ("hz", "60")]));
         // A number past what a panel can show in figures: its power of ten.
         assert_eq!(row("huge"), Shown::Value("1e300".into()));
         assert_eq!(row("level"), Shown::Value("0".into()), "no minus zero");
+    }
+
+    /// vdisplay v0.1.42's status (config v2, vstack#67): `screens` keyed by
+    /// connector, `receivers` a list (the shape its release binary serves).
+    #[test]
+    fn a_keyed_group_is_a_row_per_item_by_its_key_as_written() {
+        let s = Service {
+            status: json!({"app": "vdisplay", "version": "0.1.42", "run_id": "r", "health": "ok",
+                "problems": [], "config": {"version": 2, "screens": {}},
+                "cpu_pct": 1.2345,
+                "screens": {
+                    "HDMI-A-1": {"health": "ok", "problems": [], "enabled": true,
+                        "output": "/dev/dri/card0 HDMI-A-1 1920x1080@50",
+                        "totals": {"video_received": 37955},
+                        "window": {"secs": 5.0000293939999665, "rates": {"cpu_pct": 1.5}}},
+                    "HDMI-A-2": {"health": "ok", "problems": [], "enabled": false, "output": null}
+                },
+                "receivers": [{"source": "CAM-A (Arena - BG)", "bandwidth": "full",
+                    "connected": null, "screens": ["HDMI-A-1", "HDMI-A-2"]}],
+                "empty": {}}),
+            ..Service::default()
+        };
+        let pairs = |items: &[(&str, &str)]| {
+            Shown::List(
+                items
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            s.own_fields(),
+            vec![
+                ("cpu pct".to_owned(), Shown::Value("1.23".into())),
+                // The connector's name as the service writes it, never split
+                // into words; each screen its own row.
+                (
+                    "screens HDMI-A-1".to_owned(),
+                    pairs(&[
+                        ("health", "ok"),
+                        ("problems", "none"),
+                        ("enabled", "true"),
+                        ("output", "/dev/dri/card0 HDMI-A-1 1920x1080@50"),
+                        ("totals video received", "37955"),
+                        ("window secs", "5"),
+                        ("window rates cpu pct", "1.5")
+                    ])
+                ),
+                (
+                    "screens HDMI-A-2".to_owned(),
+                    pairs(&[
+                        ("health", "ok"),
+                        ("problems", "none"),
+                        ("enabled", "false"),
+                        ("output", "none")
+                    ])
+                ),
+                (
+                    "receivers 1".to_owned(),
+                    pairs(&[
+                        ("source", "CAM-A (Arena - BG)"),
+                        ("bandwidth", "full"),
+                        ("connected", "none"),
+                        ("screens", "HDMI-A-1, HDMI-A-2")
+                    ])
+                ),
+                ("empty".to_owned(), Shown::Value("none".into())),
+            ]
+        );
     }
 
     #[test]
@@ -717,6 +788,22 @@ mod tests {
             vec![row("y", "2", "none")]
         );
         assert_eq!(diff(&json!(1), &json!(2))[0].path, "(all)");
+        // An object that appears or goes (#227: a new port's screen): each
+        // of its leaves, never the object as one JSON value.
+        assert_eq!(
+            rows(diff(
+                &json!({"screens": {"A": {"on": true}}}),
+                &json!({"screens": {"A": {"on": true}, "B": {"on": true, "out": {"mode": "auto"}, "src": null}}})
+            )),
+            vec![
+                row("screens.B.on", "none", "true"),
+                row("screens.B.out.mode", "none", "auto")
+            ]
+        );
+        assert_eq!(
+            rows(diff(&json!({"B": {"on": true}}), &json!({}))),
+            vec![row("B.on", "true", "none")]
+        );
         // A key with a dot in it: the keys still find it.
         let d = diff(
             &json!({"hw:0.1": {"gain": 1}}),

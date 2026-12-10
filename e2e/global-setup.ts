@@ -209,19 +209,74 @@ function startNoSettings(at: string): Promise<Server> {
   });
 }
 
-// vdisplay's test double (#197): vdisplay's own schema and sources, its
-// defaults (every output field `auto`, the NDI source null = the fleet
-// default), an ETag per revision and a PUT that takes If-Match (412 when
-// stale). It keeps each request's User-Agent for `GET /_test/agents`.
+// vdisplay's test double (#197; config v2 since vstack v0.1.42, #227):
+// vdisplay's own schema and sources, a config of two screens (HDMI-A-3 has
+// none, as a v1 file loaded as one screen), a status in v0.1.42's own shape
+// (`screens` per connector, `receivers`), an ETag per revision and a PUT
+// that takes If-Match (412 when stale). It keeps each request's User-Agent
+// for `GET /_test/agents`.
 function startVdisplay(at: string): Promise<Server> {
   const schema = JSON.parse(readFileSync(resolve(__dirname, "fixtures/vdisplay-schema.json"), "utf8"));
   const sources = JSON.parse(readFileSync(resolve(__dirname, "fixtures/vdisplay-sources.json"), "utf8"));
-  const first = () => ({
-    version: 1,
-    video: { ndi_source: null },
-    audio: { source: "ndi", dante_channel: null, pcm: "default", latency_ms: 60, gain_db: 0.0, limiter_ceiling_dbfs: -1.0 },
-    output: { card: "auto", connector: "auto", mode: "auto" },
+  // A screen as vdisplay's own `GET /api/config` writes it (its order).
+  const screen = (enabled: boolean, ndi: string | null) => ({
+    enabled,
+    video: { ndi_source: ndi, bandwidth: "full" },
+    audio: { source: "ndi", sync: "lowest_latency", dante_channel: null, pcm: "default", latency_ms: 60, gain_db: 0.0, limiter_ceiling_dbfs: -1.0 },
+    output: { card: "auto", mode: "auto" },
   });
+  const first = () => ({
+    version: 2,
+    screens: { "HDMI-A-1": screen(true, null), "HDMI-A-2": screen(false, "CAM-A (Arena - TXT)") },
+  });
+  // A screen's status in v0.1.42's shape (a live one's figures: counters,
+  // rates with long floats, a window); a disabled screen is dark and ok.
+  const rates = (on: boolean) => ({
+    video_received_fps: on ? 28.994724033030778 : 0.0,
+    video_presented_fps: on ? 28.994724033030778 : 0.0,
+    video_dropped_ps: 0.0,
+    audio_frames_ps: on ? 57.98944806606156 : 0.0,
+    audio_underruns_ps: on ? 6.998726490731567 : 0.0,
+    minor_faults_ps: 0.0,
+    cpu_pct: on ? 4.051903449555161 : 0.0,
+    draw_median_us: on ? 1305 : null,
+    draw_p99_us: on ? 2210 : null,
+  });
+  const screenStatus = (key: string, s: any) => {
+    const on = !!s.enabled;
+    return {
+      health: "ok",
+      problems: [],
+      enabled: on,
+      output: on ? `/dev/dri/card0 ${key} 1920x1080@50` : null,
+      ndi_connected: on,
+      ndi_source_name: on ? (s.video.ndi_source ?? "CAM-A (Arena - BG)") : null,
+      ndi_color: on ? "UYVY_BGRA" : null,
+      ndi_bandwidth: on ? s.video.bandwidth : null,
+      output_format: on ? "UYVY" : null,
+      totals: on
+        ? { video_received: 37955, video_presented: 37949, video_dropped: 6, video_unreadable: 0, audio_frames: 75902, audio_underruns: 7165, audio_overruns: 0, audio_reopen_drops: 0, av_corrections: 12, minor_faults: 861, cpu_us: 31912 }
+        : { video_received: 0, video_presented: 0, video_dropped: 0, video_unreadable: 0, audio_frames: 0, audio_underruns: 0, audio_overruns: 0, audio_reopen_drops: 0, av_corrections: 0, minor_faults: 0, cpu_us: 0 },
+      rates: rates(on),
+      av_offset_ms: on ? 99.189 : 0.0,
+      sound_delay_ms: on ? 112.4 : null,
+      picture_delay_ms: on ? 13.2 : null,
+      picture_hold_ms: on ? 99.2 : 0.0,
+      limiter_reduction_db: 0.0,
+      window: on ? { secs: 5.0000293939999665, rates: { ...rates(on), video_received_fps: 29.79982481279009 }, av_offset_ms: 106.748 } : null,
+    };
+  };
+  // One receiver per distinct (source, stream) of the enabled screens.
+  const receivers = (cfg: any) => {
+    const out: any[] = [];
+    for (const [key, s] of Object.entries<any>(cfg.screens ?? {})) {
+      if (!s.enabled) continue;
+      const r = out.find((x) => x.source === s.video.ndi_source && x.bandwidth === s.video.bandwidth);
+      if (r) r.screens.push(key);
+      else out.push({ source: s.video.ndi_source, bandwidth: s.video.bandwidth, connected: s.video.ndi_source ?? "CAM-A (Arena - BG)", screens: [key] });
+    }
+    return out;
+  };
   let config: any = first();
   let rev = 1;
   let agents: string[] = [];
@@ -241,24 +296,18 @@ function startVdisplay(at: string): Promise<Server> {
         if (at === "GET /api/status")
           send(200, {
             app: "vdisplay",
-            version: "0.1.33",
+            version: "0.1.42",
             run_id: "e2e-vdisplay",
             health: "ok",
             problems: [],
-            // vdisplay 0.1.34's own fields (a live one, 8.12.2026): its
-            // config again, counters, rates with long floats, a window.
             config,
             config_error: null,
-            ndi_connected: true,
-            ndi_source_name: config.video.ndi_source ?? "the fleet default",
-            totals: { video_received: 37955, video_presented: 37949, video_dropped: 6, audio_underruns: 7165 },
-            rates: { video_received_fps: 28.994724033030778, video_presented_fps: 28.994724033030778, audio_underruns_ps: 6.998726490731567 },
-            av_offset_ms: 99.189,
-            window: {
-              secs: 5.0000293939999665,
-              rates: { video_received_fps: 29.79982481279009, audio_underruns_ps: 5.599967078913574 },
-              av_offset_ms: 106.748,
-            },
+            console_error: null,
+            cpu_pct: 4.051903449555161,
+            minor_faults_ps: 0.0,
+            listing_busy_s: null,
+            screens: Object.fromEntries(Object.entries<any>(config.screens ?? {}).map(([k, s]) => [k, screenStatus(k, s)])),
+            receivers: receivers(config),
           });
         else if (at === "GET /api/config") send(200, config, true);
         else if (at === "GET /api/schema") send(200, schema);
@@ -266,8 +315,9 @@ function startVdisplay(at: string): Promise<Server> {
         else if (at === "PUT /api/config") {
           const body = JSON.parse(raw);
           if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
-          // vdisplay's schema requires its config format (`version`, const 1).
-          else if (body.version !== 1) send(400, { error: "version: must be 1" });
+          // The config format the form never shows (`version`, const 2):
+          // a save that lost it is refused.
+          else if (body.version !== 2) send(400, { error: "version: must be 2" });
           else {
             config = body;
             rev += 1;

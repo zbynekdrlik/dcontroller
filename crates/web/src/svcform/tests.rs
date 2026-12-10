@@ -31,7 +31,7 @@ fn schema() -> Value {
 
 #[test]
 fn a_schema_gives_one_field_per_leaf_in_its_order_with_its_kind() {
-    let f = fields(&schema());
+    let f = fields(&schema(), &Value::Null);
     let keys: Vec<String> = f.iter().map(Field::key).collect();
     assert_eq!(
         keys,
@@ -81,7 +81,7 @@ fn a_schema_gives_one_field_per_leaf_in_its_order_with_its_kind() {
 
 #[test]
 fn an_input_reads_back_as_its_fields_value_or_names_the_field() {
-    let f = fields(&schema());
+    let f = fields(&schema(), &Value::Null);
     let by = |k: &str| f.iter().find(|x| x.key() == k).unwrap();
     assert_eq!(parse(by("ndi.timeout_s"), " 5 "), Ok(json!(5)));
     assert!(
@@ -130,7 +130,7 @@ fn a_picker_lists_the_sources_names_and_keeps_what_is_set() {
     assert_eq!(options(&sources, "cards", None), ["/dev/dri/card0"]);
     assert!(options(&sources, "none", None).is_empty());
     assert!(options(&Value::Null, "ndi", None).is_empty());
-    let f = &fields(&schema())[0];
+    let f = &fields(&schema(), &Value::Null)[0];
     assert_eq!(
         choices(f, options(&sources, "ndi", None), "CAM 9"),
         ["", "CAM 9", "CAM 1", "CAM 2"]
@@ -141,16 +141,16 @@ fn a_picker_lists_the_sources_names_and_keeps_what_is_set() {
     );
 }
 
-/// vdisplay's own answers (vstack v0.1.33): `GET /api/schema` as its
-/// release binary serves it, and `GET /api/sources` in its shape (the
-/// NDI names neutral, the cards filled in). The e2e double serves the
-/// same files.
+/// vdisplay's own answers at config v1 (vstack v0.1.33): `GET /api/schema`
+/// as its release binary serves it, and `GET /api/sources` in its shape
+/// (the NDI names neutral, the cards filled in). A box still on a vdisplay
+/// before v0.1.42 serves this shape.
 fn vdisplay() -> (Value, Value, Value) {
     let schema = serde_json::from_str(include_str!(
-        "../../../../e2e/fixtures/vdisplay-schema.json"
+        "../../../../e2e/fixtures/vdisplay-v1-schema.json"
     ));
     let sources = serde_json::from_str(include_str!(
-        "../../../../e2e/fixtures/vdisplay-sources.json"
+        "../../../../e2e/fixtures/vdisplay-v1-sources.json"
     ));
     let config = json!({"version": 1, "video": {"ndi_source": null},
         "audio": {"source": "ndi", "dante_channel": null, "pcm": "default", "latency_ms": 60,
@@ -168,7 +168,10 @@ fn a_field_the_operator_cannot_change_is_no_input() {
     // vdisplay's config format (`version`: `const: 1`, required): the
     // config's own, never the operator's.
     let (schema, _, _) = vdisplay();
-    let keys: Vec<String> = fields(&schema).iter().map(Field::key).collect();
+    let keys: Vec<String> = fields(&schema, &Value::Null)
+        .iter()
+        .map(Field::key)
+        .collect();
     assert!(!keys.contains(&"version".to_owned()), "{keys:?}");
     assert_eq!(keys.len(), 10);
     // A `const`, a one-value `enum` and `readOnly` (a leaf, or an object
@@ -186,10 +189,10 @@ fn a_field_the_operator_cannot_change_is_no_input() {
         "edit": {"type": "boolean", "readOnly": false},
         "gain": {"type": "number"}
     }});
-    let keys: Vec<String> = fields(&s).iter().map(Field::key).collect();
+    let keys: Vec<String> = fields(&s, &Value::Null).iter().map(Field::key).collect();
     assert_eq!(keys, ["mode", "pick", "listed", "scale", "edit", "gain"]);
     // A value or none (pydantic's `Optional[Literal]`): a choice.
-    let f = fields(&s);
+    let f = fields(&s, &Value::Null);
     let pick = by(&f, "pick");
     assert_eq!(
         (&pick.kind, pick.nullable),
@@ -206,7 +209,7 @@ fn a_field_the_operator_cannot_change_is_no_input() {
 #[test]
 fn vdisplays_pickers_take_the_item_field_its_schema_names() {
     let (schema, sources, config) = vdisplay();
-    let f = fields(&schema);
+    let f = fields(&schema, &Value::Null);
     let ndi = by(&f, "video.ndi_source");
     assert_eq!(
         (&ndi.kind, ndi.option_value.as_deref(), ndi.nullable),
@@ -250,7 +253,7 @@ fn vdisplays_pickers_take_the_item_field_its_schema_names() {
 #[test]
 fn vdisplays_connector_and_mode_list_within_the_chosen_card_and_connector() {
     let (schema, sources, mut config) = vdisplay();
-    let f = fields(&schema);
+    let f = fields(&schema, &Value::Null);
     let (conn, mode) = (by(&f, "output.connector"), by(&f, "output.mode"));
     assert_eq!(
         conn.kind,
@@ -306,7 +309,7 @@ fn vdisplays_connector_and_mode_list_within_the_chosen_card_and_connector() {
 #[test]
 fn a_parent_change_keeps_a_still_valid_child_else_its_default() {
     let (schema, sources, mut config) = vdisplay();
-    let f = fields(&schema);
+    let f = fields(&schema, &Value::Null);
     config["output"] = json!({"card": "/dev/dri/card0", "connector": "HDMI-A-1",
         "mode": "1920x1080@50"});
     // card1 also has 1920x1080@50, but not HDMI-A-1: the connector goes
@@ -375,7 +378,7 @@ fn a_child_before_its_parent_in_the_schema_still_settles() {
         "card": {"type": "string", "x-options": "cards", "x-option-value": "path"}
     }}}});
     let (_, sources, _) = vdisplay();
-    let f = fields(&schema);
+    let f = fields(&schema, &Value::Null);
     let mut config = json!({"output": {"card": "/dev/dri/card1", "connector": "HDMI-A-1",
         "mode": "1280x720@50"}});
     let mut moved = settle(&f, &sources, &mut config, "output.card");
@@ -390,7 +393,7 @@ fn a_child_before_its_parent_in_the_schema_still_settles() {
 #[test]
 fn a_parent_value_no_item_has_lists_nothing_unless_it_is_the_default() {
     let (schema, sources, mut config) = vdisplay();
-    let f = fields(&schema);
+    let f = fields(&schema, &Value::Null);
     let conn = by(&f, "output.connector");
     // A card gone from the box: none of its connectors is known.
     config["output"]["card"] = json!("/dev/dri/card7");
@@ -413,7 +416,7 @@ fn a_parent_value_no_item_has_lists_nothing_unless_it_is_the_default() {
 fn a_nested_list_of_objects_takes_the_field_its_schema_names() {
     let schema = json!({"type": "object", "properties": {"card": {"type": "string",
         "x-options-in": "cards[]", "x-option-value": "path"}}});
-    let f = fields(&schema);
+    let f = fields(&schema, &Value::Null);
     let sources = json!({"cards": [{"name": "Intel", "path": "/dev/dri/card0"},
         {"name": "Intel", "path": "/dev/dri/card0"}]});
     assert_eq!(
@@ -428,5 +431,254 @@ fn a_nested_list_of_objects_takes_the_field_its_schema_names() {
             None
         ),
         ["A", "B"]
+    );
+}
+
+/// One vdisplay v0.1.42 screen as its config writes it (`ScreenConfig`).
+fn screen(enabled: bool, ndi: Value, card: &str, mode: &str) -> Value {
+    json!({"audio": {"dante_channel": null, "gain_db": 0.0, "latency_ms": 60,
+            "limiter_ceiling_dbfs": -1.0, "pcm": "default", "source": "ndi",
+            "sync": "lowest_latency"},
+        "enabled": enabled, "output": {"card": card, "mode": mode},
+        "video": {"bandwidth": "full", "ndi_source": ndi}})
+}
+
+/// vdisplay's own answers at config v2 (vstack v0.1.42, vstack#67): `GET
+/// /api/schema` as the tag's release binary serves it, with a box's three
+/// HDMI connectors listed as `config_schema(connectors)` lists them, and
+/// `GET /api/sources` in its shape (an N100's card with HDMI-A-1..3, the
+/// third with no monitor, and a second card). The config has two screens:
+/// HDMI-A-3 has none (a v1 file loads as one screen). The e2e double serves
+/// the same files.
+fn v2() -> (Value, Value, Value) {
+    let schema = serde_json::from_str(include_str!(
+        "../../../../e2e/fixtures/vdisplay-schema.json"
+    ));
+    let sources = serde_json::from_str(include_str!(
+        "../../../../e2e/fixtures/vdisplay-sources.json"
+    ));
+    let config = json!({"version": 2, "screens": {
+        "HDMI-A-1": screen(true, Value::Null, "auto", "auto"),
+        "HDMI-A-2": screen(false, json!("CAM-A (Arena - TXT)"), "auto", "auto")}});
+    (schema.unwrap(), sources.unwrap(), config)
+}
+
+/// The screens a form's fields are in, each once, in order.
+fn items(f: &[Field]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for k in f
+        .iter()
+        .filter_map(|x| x.item.as_ref())
+        .map(|i| i.path.join("."))
+    {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_maps_items_are_named_by_their_keys_and_carry_their_defaults() {
+    let (schema, _, config) = v2();
+    let f = fields(&schema, &config);
+    // Three connectors of twelve fields; the config format is no field.
+    assert_eq!(f.len(), 36);
+    assert_eq!(
+        items(&f),
+        ["screens.HDMI-A-1", "screens.HDMI-A-2", "screens.HDMI-A-3"]
+    );
+    let keys: Vec<String> = f[12..24].iter().map(Field::key).collect();
+    assert_eq!(
+        keys,
+        [
+            "screens.HDMI-A-2.audio.dante_channel",
+            "screens.HDMI-A-2.audio.gain_db",
+            "screens.HDMI-A-2.audio.latency_ms",
+            "screens.HDMI-A-2.audio.limiter_ceiling_dbfs",
+            "screens.HDMI-A-2.audio.pcm",
+            "screens.HDMI-A-2.audio.source",
+            "screens.HDMI-A-2.audio.sync",
+            "screens.HDMI-A-2.enabled",
+            "screens.HDMI-A-2.output.card",
+            "screens.HDMI-A-2.output.mode",
+            "screens.HDMI-A-2.video.bandwidth",
+            "screens.HDMI-A-2.video.ndi_source"
+        ]
+    );
+    // An item of a map is named by its key, never by the item's title
+    // ("Screen" for every port): the change list says which port.
+    let ndi = by(&f, "screens.HDMI-A-2.video.ndi_source");
+    assert_eq!(ndi.label, "Screens › HDMI-A-2 › Picture › NDI source");
+    assert_eq!(ndi.title, "NDI source");
+    assert_eq!(
+        by(&f, "screens.HDMI-A-3.enabled").label,
+        "Screens › HDMI-A-3 › On"
+    );
+    // Its item and what the schema gives a new one: vdisplay's own default
+    // screen (`Config::default()`, the schema's `screens.default.auto`).
+    let item = ndi.item.as_ref().unwrap();
+    assert_eq!(item.path, ["screens", "HDMI-A-2"]);
+    assert_eq!(
+        item.defaults,
+        schema["properties"]["screens"]["default"]["auto"]
+    );
+    assert_eq!(item.defaults, screen(true, Value::Null, "auto", "auto"));
+    // A config v1 schema has no map: no field is in an item.
+    let (v1, _, v1config) = vdisplay();
+    assert!(fields(&v1, &v1config).iter().all(|x| x.item.is_none()));
+}
+
+#[test]
+fn a_maps_other_keys_in_the_config_are_items_of_its_item_schema() {
+    let (schema, _, mut config) = v2();
+    // The default config's `auto` screen: no connector is called so, still
+    // its row, after the listed ones.
+    config["screens"]["auto"] = screen(true, Value::Null, "auto", "auto");
+    let f = fields(&schema, &config);
+    assert_eq!(f.len(), 48);
+    assert_eq!(
+        items(&f),
+        [
+            "screens.HDMI-A-1",
+            "screens.HDMI-A-2",
+            "screens.HDMI-A-3",
+            "screens.auto"
+        ]
+    );
+    assert_eq!(
+        by(&f, "screens.auto.output.mode").label,
+        "Screens › auto › HDMI output › Mode"
+    );
+    // A box that lists no connector (dev1's own answer: no DRM card): the
+    // config's screens, never `screens` as one JSON field.
+    let mut none = schema.clone();
+    none["properties"]["screens"]["properties"] = json!({});
+    let f = fields(&none, &config);
+    assert_eq!(
+        items(&f),
+        ["screens.HDMI-A-1", "screens.HDMI-A-2", "screens.auto"]
+    );
+    assert!(f.iter().all(|x| x.kind != Kind::Json), "{f:?}");
+    assert!(fields(&none, &json!({"version": 2, "screens": {}})).is_empty());
+    assert!(fields(&none, &Value::Null).is_empty());
+}
+
+#[test]
+fn a_mode_lists_within_its_own_screens_card_and_connector() {
+    let (schema, sources, mut config) = v2();
+    let f = fields(&schema, &config);
+    let mode = |k: &str| by(&f, &format!("screens.{k}.output.mode")).clone();
+    let modes = |k: &str, c: &Value| listed(&mode(k), &f, &sources, c).unwrap();
+    // An auto card: the modes of the screen's own connector, on any card.
+    assert_eq!(
+        modes("HDMI-A-1", &config),
+        ["1920x1080@60", "1920x1080@50", "1280x720@60", "1280x720@50"]
+    );
+    assert_eq!(modes("HDMI-A-2", &config), ["3840x2160@30", "1920x1080@50"]);
+    // A port with no monitor has no mode listed (auto, its default, stays).
+    assert!(modes("HDMI-A-3", &config).is_empty());
+    // The card is the screen's own: card1 has no HDMI-A-1.
+    config["screens"]["HDMI-A-1"]["output"]["card"] = json!("/dev/dri/card1");
+    assert!(modes("HDMI-A-1", &config).is_empty());
+    assert_eq!(modes("HDMI-A-2", &config), ["3840x2160@30", "1920x1080@50"]);
+    // It picks by its own screen's card; the key is no config path.
+    assert_eq!(
+        mode("HDMI-A-1").depends(),
+        [vec!["screens", "HDMI-A-1", "output", "card"]]
+    );
+    // A screen key no connector has (`auto`: the first free connected
+    // one): every connector's modes, as vdisplay's own page lists them.
+    config["screens"]["auto"] = screen(true, Value::Null, "auto", "auto");
+    let f = fields(&schema, &config);
+    assert_eq!(
+        listed(by(&f, "screens.auto.output.mode"), &f, &sources, &config).unwrap(),
+        [
+            "1920x1080@60",
+            "1920x1080@50",
+            "1280x720@60",
+            "1280x720@50",
+            "3840x2160@30",
+            "2560x1440@60"
+        ]
+    );
+}
+
+#[test]
+fn a_card_change_resets_only_its_own_screens_mode() {
+    let (schema, sources, mut config) = v2();
+    let f = fields(&schema, &config);
+    config["screens"]["HDMI-A-1"]["output"]["mode"] = json!("1920x1080@50");
+    config["screens"]["HDMI-A-2"]["output"]["mode"] = json!("1920x1080@50");
+    // card1 has no HDMI-A-1: its mode goes back to auto; HDMI-A-2 keeps its.
+    config["screens"]["HDMI-A-1"]["output"]["card"] = json!("/dev/dri/card1");
+    assert_eq!(
+        settle(&f, &sources, &mut config, "screens.HDMI-A-1.output.card"),
+        ["screens.HDMI-A-1.output.mode"]
+    );
+    assert_eq!(
+        config["screens"]["HDMI-A-1"]["output"],
+        json!({"card": "/dev/dri/card1", "mode": "auto"})
+    );
+    assert_eq!(
+        config["screens"]["HDMI-A-2"]["output"]["mode"],
+        "1920x1080@50"
+    );
+    // A card that has the connector keeps a mode it lists.
+    config["screens"]["HDMI-A-2"]["output"]["card"] = json!("/dev/dri/card0");
+    assert!(settle(&f, &sources, &mut config, "screens.HDMI-A-2.output.card").is_empty());
+    assert_eq!(
+        config["screens"]["HDMI-A-2"]["output"]["mode"],
+        "1920x1080@50"
+    );
+}
+
+#[test]
+fn a_change_in_a_screen_the_config_lacks_fills_it_from_the_schema_first() {
+    let (schema, _, mut config) = v2();
+    let f = fields(&schema, &config);
+    let ndi = by(&f, "screens.HDMI-A-3.video.ndi_source");
+    assert!(absent(ndi, &config));
+    put(ndi, &mut config, json!("CAM-A (Arena - TXT)"));
+    // The whole screen, as vdisplay makes a new one, with the change.
+    assert_eq!(
+        config["screens"]["HDMI-A-3"],
+        screen(true, json!("CAM-A (Arena - TXT)"), "auto", "auto")
+    );
+    assert!(!absent(ndi, &config));
+    // A screen it has keeps every other value; the config format stays.
+    put(
+        by(&f, "screens.HDMI-A-2.audio.gain_db"),
+        &mut config,
+        json!(-6),
+    );
+    let mut want = screen(false, json!("CAM-A (Arena - TXT)"), "auto", "auto");
+    want["audio"]["gain_db"] = json!(-6);
+    assert_eq!(config["screens"]["HDMI-A-2"], want);
+    assert_eq!(config["version"], 2);
+    // A field in no map item (v1): only the field.
+    let (v1, _, _) = vdisplay();
+    let f1 = fields(&v1, &Value::Null);
+    let mut c = json!({});
+    put(by(&f1, "output.mode"), &mut c, json!("auto"));
+    assert_eq!(c, json!({"output": {"mode": "auto"}}));
+    assert!(!absent(by(&f1, "output.mode"), &json!({})));
+}
+
+#[test]
+fn an_absent_value_is_offered_as_an_empty_choice() {
+    let (schema, sources, config) = v2();
+    let f = fields(&schema, &config);
+    let card = by(&f, "screens.HDMI-A-3.output.card");
+    let cards = listed(card, &f, &sources, &config).unwrap();
+    // Not in the config: the empty choice shows it, not the first card.
+    assert_eq!(
+        choices(card, cards.clone(), ""),
+        ["", "auto", "/dev/dri/card0", "/dev/dri/card1"]
+    );
+    // Set, a field that cannot be empty offers no empty choice.
+    assert_eq!(
+        choices(card, cards, "auto"),
+        ["auto", "/dev/dri/card0", "/dev/dri/card1"]
     );
 }
