@@ -158,3 +158,191 @@ test("a subscription changed from another controller names its address", async (
     .toMatch(/^10\.199\.0\.6:\d+$/);
   expect(msgs).toEqual([]);
 });
+
+// The page's choices hold while the device list changes (main CI run
+// 48474671180: "What is opened" was chosen, then a read after the outside
+// rename changed the list, the page was built again and its table went).
+// The page is mounted once while it shows: a changed device list reads its
+// changes again in place (no rebuild, no flash), and only coming to it from
+// another page, by the menu or an address, opens it on everything again.
+test("the Changes page keeps its filter while the device list changes", async ({ page }) => {
+  test.setTimeout(90_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await page.goto("/#changes");
+  await expect(page.getByTestId("changes-filter")).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("changes-usage").click();
+  await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
+  await expect(page.getByTestId("usage-summary").or(page.getByTestId("usage-empty"))).toBeVisible();
+  // A mark on the filter goes with any rebuild of the page.
+  await page.getByTestId("changes-filter").evaluate((e) => ((e as HTMLElement).dataset.e2eMark = "1"));
+  // Every device read from now on differs from the one before (the server's
+  // real answer, one label changed per read), as after a rename.
+  let n = 0;
+  const devices = (u: URL) => u.pathname === "/api/devices";
+  await page.route(devices, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const dev = body.devices.find((d: any) => d.name === DEVICE);
+    n += 1;
+    dev.channels.rx[0].label = `Spare 1 (${n})`;
+    await route.fulfill({ response, json: body });
+  });
+  try {
+    // A changed list reads the changes again: the page took it, and was not
+    // built anew for it (the mark stands).
+    const changesRead = (r: { url(): string }) => new URL(r.url()).pathname === "/api/changes";
+    await page.waitForResponse(changesRead, { timeout: 40_000 });
+    await page.waitForRequest(changesRead, { timeout: 40_000 });
+    expect(n).toBeGreaterThanOrEqual(2);
+    await expect(page.locator('[data-testid="changes-filter"][data-e2e-mark]')).toHaveCount(1);
+    await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
+    await expect(page.getByTestId("changes-all")).not.toHaveClass(/\bon\b/);
+    await expect(page.getByTestId("usage-summary").or(page.getByTestId("usage-empty"))).toBeVisible();
+    await expect(page.getByTestId("changes-table")).toBeHidden();
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  // Another page and back by the menu, then by an address: the page opens
+  // on everything again.
+  await nav(page, "clock");
+  await expect(page.getByTestId("changes-filter")).toHaveCount(0);
+  await nav(page, "changes");
+  await expect(page.getByTestId("changes-all")).toHaveClass(/\bon\b/, { timeout: 15_000 });
+  await page.getByTestId("changes-usage").click();
+  await page.goto("/#clock");
+  await expect(page.getByTestId("changes-filter")).toHaveCount(0);
+  await page.goto("/#changes");
+  await expect(page.getByTestId("changes-all")).toHaveClass(/\bon\b/, { timeout: 15_000 });
+  expect(msgs).toEqual([]);
+});
+
+// Leaving the Changes page while its read is still out is quiet: the
+// answer finds the page gone and changes nothing (#224 review: a read of
+// the page's disposed list after the answer panicked the app).
+test("leaving the Changes page while its read is out is quiet", async ({ page }) => {
+  test.setTimeout(60_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await page.goto("/#clock");
+  await expect(page.getByTestId("clock-table")).toBeVisible({ timeout: 30_000 });
+  // The changes' answer comes 2 s late.
+  let answered = 0;
+  const changesApi = (u: URL) => u.pathname === "/api/changes";
+  await page.route(changesApi, async (route) => {
+    const response = await route.fetch();
+    await new Promise((r) => setTimeout(r, 2_000));
+    await route.fulfill({ response });
+    answered += 1;
+  });
+  try {
+    // Open it and leave at once, its first read still out.
+    await nav(page, "changes");
+    // The Changes page's own loading line (the app's has a testid).
+    await expect(page.locator("p.status:not([data-testid])", { hasText: "Loading…" })).toBeVisible();
+    await nav(page, "clock");
+    await expect(page.getByTestId("clock-table")).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => answered, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+    // The app still runs: the Changes page opens again and reads.
+    await nav(page, "changes");
+    await expect(page.getByTestId("changes-filter")).toBeVisible({ timeout: 15_000 });
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  expect(msgs).toEqual([]);
+});
+
+// The changes' reads come one per device-list change, and their answers
+// can come late and out of order: an answer shows only when it is newer
+// than the one shown, so a slow older one never puts older rows back, and
+// answers still show while newer reads are out (on a rig the list changes
+// on every poll). A source's number follows the device list (#176).
+test("the Changes page shows the newest answer, never an older one, and follows a renumbering", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  // A log of one subscription to `Mix L` of the test device, its result
+  // the answer's own name.
+  const log = (name: string) => [
+    {
+      at: Math.floor(Date.now() / 1000),
+      user: "local",
+      kind: "subscription",
+      rx_device: DEVICE,
+      rx_channel: 2,
+      rx_label: "Stage R",
+      requested: { device: DEVICE, channel: "Mix L" },
+      after: { device: DEVICE, channel: "Mix L" },
+      ok: true,
+      message: name,
+    },
+  ];
+  // The first read answers at once; every later one is held until the
+  // test answers it.
+  const held: import("@playwright/test").Route[] = [];
+  let reads = 0;
+  await page.route((u: URL) => u.pathname === "/api/changes", async (route) => {
+    reads += 1;
+    if (reads === 1) await route.fulfill({ json: log("answer-1") });
+    else held.push(route);
+  });
+  // Every device read differs from the one before; from `renumber` on, the
+  // test device's `Mix L` is TX 9.
+  let n = 0;
+  let renumber = false;
+  let renumbered = false;
+  await page.route((u: URL) => u.pathname === "/api/devices", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const dev = body.devices.find((d: any) => d.name === DEVICE);
+    n += 1;
+    dev.channels.rx[0].label = `Spare 1 (${n})`;
+    const now = renumber;
+    if (now) dev.channels.tx.find((c: any) => c.label === "Mix L").channel = 9;
+    await route.fulfill({ response, json: body });
+    if (now) renumbered = true;
+  });
+  try {
+    await page.goto("/#changes");
+    const row = page.getByTestId("change-row").first();
+    await expect(row).toContainText("answer-1", { timeout: 30_000 });
+    await expect(row).toContainText(`${DEVICE} 1 · Mix L`);
+    // Three reads out at once (2, 3, 4): answer 3 shows, then 2 comes
+    // late and never shows, then 4 shows.
+    await expect.poll(() => held.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(3);
+    await page.evaluate(() => {
+      (window as any).e2eSeen = [];
+      new MutationObserver(() => {
+        const t = document.querySelector('[data-testid="changes-table"]')?.textContent ?? "";
+        for (const a of ["answer-2"]) if (t.includes(a)) (window as any).e2eSeen.push(a);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await held[1].fulfill({ json: log("answer-3") });
+    await expect(row).toContainText("answer-3");
+    await held[0].fulfill({ json: log("answer-2") });
+    await held[2].fulfill({ json: log("answer-4") });
+    await expect(row).toContainText("answer-4");
+    expect(await page.evaluate(() => (window as any).e2eSeen)).toEqual([]);
+    // The device list renumbers `Mix L`: the row follows (a read started
+    // after the page has the renumbered list).
+    renumber = true;
+    await expect.poll(() => renumbered, { timeout: 30_000 }).toBe(true);
+    const after = held.length;
+    await expect.poll(() => held.length, { timeout: 30_000 }).toBeGreaterThan(after);
+    await held[held.length - 1].fulfill({ json: log("answer-5") });
+    await expect(row).toContainText(`${DEVICE} 9 · Mix L`);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    for (const r of held) await r.fulfill({ json: log("late") }).catch(() => {});
+  }
+  expect(msgs).toEqual([]);
+});

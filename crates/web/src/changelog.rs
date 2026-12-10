@@ -1,0 +1,531 @@
+//! The Changes page (#123, #142): the changes log, newest first, by its
+//! filter (everything, changes made, what devices did, what is opened in
+//! the app), each row with its device a link to the Map. Mounted once while
+//! it shows (#224): a read that changes the device list reads the changes
+//! again in place, so its filter, rows shown and scroll hold.
+
+use dcontroller_api::{ChangeEntry, Source, chan};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+
+use crate::{ChangesOnly, Ctl, changes, map, pages, source_text};
+
+fn name_text(n: &Option<String>) -> String {
+    n.clone().unwrap_or_else(|| "default".to_owned())
+}
+
+/// [`change_target`] with the device's name a link to its place on the Map
+/// (#123), as on every other page.
+fn target_view(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
+    let text = change_target(ix, e);
+    match changes::device_of(e).and_then(|d| changes::around(&text, d).map(|p| (d, p))) {
+        Some((d, (before, after))) => {
+            view! { {before.to_owned()}{pages::dev_link(d)}{after.to_owned()} }.into_any()
+        }
+        None => text.into_any(),
+    }
+}
+
+/// What a logged change changed, in words; `ix` numbers a source (#176).
+fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
+    match (e.kind.as_str(), e.what.as_str()) {
+        ("rename", "device") => format!("rename device {}", e.rx_device),
+        ("rename", "carry") => format!("rename device {}, carried along", e.rx_device),
+        ("rename", "restore") => format!("put back device {}", e.rx_device),
+        // A rename seen (#217): the place and the history followed it.
+        ("rename", "follow") => format!(
+            "place and history of {} follow its new name {}",
+            e.name_before.as_deref().unwrap_or("?"),
+            e.rx_device
+        ),
+        // A renamed device's receivers re-routed to its new name (#217).
+        ("rename", "reroute") => format!(
+            "re-route the receivers of {} to device {}",
+            e.name_before.as_deref().unwrap_or("?"),
+            e.rx_device
+        ),
+        ("rename", "tx") => format!("rename TX {} @ {}", e.rx_channel, e.rx_device),
+        ("rename", _) => format!("rename RX {} @ {}", e.rx_channel, e.rx_device),
+        ("setting", w) => format!("{} @ {}", w.replace('_', " "), e.rx_device),
+        ("multicast", "delete") => format!(
+            "delete multicast flow slot {} @ {}",
+            e.rx_channel, e.rx_device
+        ),
+        ("multicast", _) => format!("new multicast flow @ {}", e.rx_device),
+        ("scene", w) => format!("scene {w}: {}", e.rx_label),
+        ("place", "order") => format!("order of the places on the Map: {}", e.rx_label),
+        ("place", _) => format!("place on the Map @ {}", e.rx_device),
+        ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
+        // A device seen on a new switch port (#215), by its name and MAC.
+        ("port", _) => format!("plugged in {} ({})", e.rx_device, e.rx_label),
+        // A resend link switched (#219): receiver ← source.
+        ("resend", _) => format!("resend @ {} \u{2190} {}", e.rx_device, e.rx_label),
+        // A device's addressing (#224): set on an interface, the reboot
+        // that applies it, its return.
+        ("addressing", "set") => format!("set IP of {} @ {}", e.rx_label, e.rx_device),
+        ("addressing", "reboot") => format!("reboot @ {}", e.rx_device),
+        ("addressing", _) => format!("back after the reboot @ {}", e.rx_device),
+        ("status", "mdns") => format!("mDNS sender {} ({})", e.rx_label, e.rx_device),
+        ("status", "mdns-browser") => {
+            format!("96 s browser {} ({})", e.rx_label, e.rx_device)
+        }
+        ("status", "network-floor") => format!("dstack {} at {}", e.rx_device, e.rx_label),
+        ("status", "same-name") => format!("same name {} ({})", e.rx_device, e.rx_label),
+        ("status", _) => format!(
+            "{} \u{2190} {}",
+            chan::on(&e.rx_device, e.rx_channel, &e.rx_label),
+            source_text(ix, &e.after)
+        ),
+        _ => chan::on(&e.rx_device, e.rx_channel, &e.rx_label),
+    }
+}
+
+/// How often each view and thing was opened (#142): what the design
+/// should serve first.
+#[component]
+fn UsageTable(usage: RwSignal<Option<Result<dcontroller_api::Usage, String>>>) -> impl IntoView {
+    move || {
+        match usage.get() {
+        None => view! { <p class="status">"Reading…"</p> }.into_any(),
+        Some(Err(e)) => view! { <p class="status error">{format!("Use not readable: {e}")}</p> }.into_any(),
+        Some(Ok(u)) if u.rows.is_empty() => {
+            view! { <p class="status" data-testid="usage-empty">"Nothing opened yet."</p> }.into_any()
+        }
+        Some(Ok(u)) => view! {
+            <p class="status" data-testid="usage-summary">{format!("Opened in the last {} days", u.days)}</p>
+            <div class="table-wrap">
+            <table class="grid" data-testid="usage-table">
+                <thead><tr><th>"Page"</th><th>"What"</th><th class="num">"Times"</th><th>"Last"</th></tr></thead>
+                <tbody>
+                    {u.rows.into_iter().map(|r| {
+                        let href = if r.target.is_empty() { format!("#{}", r.view) } else { format!("#{}/{}", r.view, r.target) };
+                        view! {
+                            <tr data-testid="usage-row">
+                                <td>{r.view.clone()}</td>
+                                <td><a href=href data-testid="usage-open">{if r.target.is_empty() { "the page".to_owned() } else { r.target.clone() }}</a></td>
+                                <td class="num">{r.count}</td>
+                                <td>{pages::time_text(r.last)}</td>
+                            </tr>
+                        }
+                    }).collect_view()}
+                </tbody>
+            </table>
+            </div>
+            // Each control used (#200): what the layout should put first.
+            <div class="table-wrap">
+            <table class="grid" data-testid="usage-controls">
+                <thead><tr><th>"Control"</th><th>"Value"</th><th class="num">"Times"</th><th class="num">"Days"</th><th>"Last"</th></tr></thead>
+                <tbody>
+                    {u.controls.into_iter().map(|c| view! {
+                        <tr data-testid="usage-control" data-control=c.control.clone() data-value=c.value.clone()>
+                            <td class="mono">{c.control.clone()}</td>
+                            <td>{c.value.clone()}</td>
+                            <td class="num">{c.count}</td>
+                            <td class="num">{c.days}</td>
+                            <td>{pages::time_text(c.last)}</td>
+                        </tr>
+                    }).collect_view()}
+                </tbody>
+            </table>
+            </div>
+        }.into_any(),
+    }
+    }
+}
+
+async fn fetch_changes() -> Result<Vec<ChangeEntry>, String> {
+    let res = gloo_net::http::Request::get("/api/changes")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !res.ok() {
+        return Err(format!("server answered {}", res.status()));
+    }
+    res.json::<Vec<ChangeEntry>>()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The changes log, newest first.
+/// One logged change or network alarm, as its own row.
+fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
+    let when = pages::time_text(e.at as i64);
+    let names = matches!(
+        e.kind.as_str(),
+        "rename"
+            | "setting"
+            | "multicast"
+            | "status"
+            | "place"
+            | "scene"
+            | "service"
+            | "port"
+            | "resend"
+            | "addressing"
+    );
+    let cell = |n: &Option<String>, s: &Option<Source>| {
+        if names {
+            name_text(n)
+        } else {
+            source_text(ix, s)
+        }
+    };
+    let class = if !e.ok {
+        "err"
+    } else if e.user == "outside dcontroller" {
+        "ext"
+    } else {
+        ""
+    };
+    let who = if e.user == "outside dcontroller"
+        || e.user == "device status"
+        || e.user == "flow check"
+        || e.user == "switch read"
+    {
+        // #175: who asked for an outside subscription change, as the
+        // device recorded it, or plainly that nobody can tell.
+        let by = (e.user == "outside dcontroller" && e.kind == "subscription").then(|| {
+            let text = e
+                .controller
+                .as_ref()
+                .map_or_else(|| "unknown controller".to_owned(), |c| format!("by {c}"));
+            view! { <div class="who-by" data-testid="change-controller">{text}</div> }
+        });
+        view! { <span class="chip info">{e.user.clone()}</span>{by} }.into_any()
+    } else {
+        e.user.clone().into_any()
+    };
+    view! {
+        <tr data-testid="change-row" data-kind=e.kind.clone() class=class>
+            <td>{when}</td>
+            <td>{who}</td>
+            <td>{target_view(ix, e)}</td>
+            <td>{cell(&e.name_before, &e.before)}</td>
+            <td>{cell(&e.name_asked, &e.requested)}</td>
+            <td>{cell(&e.name_after, &e.after)}</td>
+            <td>{e.message.clone()}</td>
+        </tr>
+    }
+    .into_any()
+}
+
+/// One connection's outage as one row (#123): from its stop to its return.
+fn outage_row(o: &changes::Outage) -> AnyView {
+    let time = |t: u64| pages::time_text(t as i64);
+    let when = time(o.start.or(o.end).unwrap_or(0));
+    let link = map::Sel::Link {
+        from: o.from.clone(),
+        to: o.to.clone(),
+    }
+    .hash();
+    let why = o.reasons.join(", ");
+    let (detail, result) = match (o.start, o.end) {
+        (Some(a), Some(b)) => (
+            // The end's date only when it is another day.
+            format!("not receiving {} – {}", time(a), {
+                let (ta, tb) = (time(a), time(b));
+                match (ta.rsplit_once(' '), tb.rsplit_once(' ')) {
+                    (Some((da, _)), Some((db, clock))) if da == db => clock.to_owned(),
+                    _ => tb,
+                }
+            }),
+            format!(
+                "received again after {} · was: {why}",
+                changes::span(o.seconds().unwrap_or(0))
+            ),
+        ),
+        (Some(a), None) => (
+            format!("not receiving since {}", time(a)),
+            format!("stopped receiving: {why}"),
+        ),
+        (None, _) => (
+            "its stop is no longer in the log".to_owned(),
+            "receiving again".to_owned(),
+        ),
+    };
+    let open = o.end.is_none();
+    view! {
+        <tr data-testid="change-row" data-kind="status" data-outage=if open { "open" } else { "over" }
+            class=if open { "err" } else { "" }>
+            <td>{when}</td>
+            <td><span class="chip info">"device status"</span></td>
+            <td>
+                <a class="strong" href=link data-testid="problem-open">{format!("{} \u{2192} {}", o.from, o.to)}</a>
+                <br/><span class="muted small">{o.channels.join(", ")}</span>
+            </td>
+            <td colspan="3">{detail}</td>
+            <td>{result}</td>
+        </tr>
+    }
+    .into_any()
+}
+
+/// The reads of the changes in turn (#224): each read takes the next
+/// number, and its answer shows only when it is newer than the one shown.
+/// A slow older answer never puts older rows back, and answers that land
+/// while newer reads are out still show (on a rig the device list, which
+/// starts a read, changes on every poll).
+#[derive(Debug, Default, Clone, Copy)]
+struct Turns {
+    started: u64,
+    shown: u64,
+}
+
+impl Turns {
+    /// A new read's number.
+    fn start(&mut self) -> u64 {
+        self.started += 1;
+        self.started
+    }
+
+    /// Whether the answer of read `mine` shows; it is then the one shown.
+    fn take(&mut self, mine: u64) -> bool {
+        let newer = mine > self.shown;
+        if newer {
+            self.shown = mine;
+        }
+        newer
+    }
+}
+
+/// How many rows the Changes page shows before "show older".
+const CHANGES_PAGE: usize = 100;
+
+#[component]
+pub fn ChangeLog() -> impl IntoView {
+    let list = RwSignal::new(None::<Result<Vec<ChangeEntry>, String>>);
+    // Read on open and again, in place, whenever the device list changes
+    // (a change on the network shows): the page is never built again for
+    // it, so its choices and scroll hold. An answer shows when it is newer
+    // than the one shown ([`Turns`]).
+    let devices = expect_context::<Ctl>().devices;
+    let turns = StoredValue::new(Turns::default());
+    Effect::new(move |_| {
+        devices.track();
+        let Some(mine) = turns.try_update_value(Turns::start) else {
+            return;
+        };
+        spawn_local(async move {
+            let new = Some(fetch_changes().await);
+            // The page may be gone by now (another page opened): its values
+            // are disposed then, and only the `try_` calls are safe.
+            if turns.try_update_value(|t| t.take(mine)) == Some(true) {
+                list.set(new);
+            }
+        });
+    });
+    // 0: everything, 1: changes made, 2: what devices did, 3: what is
+    // opened in the app (#142).
+    let filter = RwSignal::new(0u8);
+    let usage = RwSignal::new(None::<Result<dcontroller_api::Usage, String>>);
+    Effect::new(move |_| {
+        if filter.get() == 3 {
+            spawn_local(async move { usage.set(Some(pages::get_json("/api/usage").await)) });
+        }
+    });
+    let limit = RwSignal::new(CHANGES_PAGE);
+    // `#changes/<device>`: only what concerns that device (a connection's
+    // "Changes of" link on the Map, #142); the hash listener keeps it.
+    let ChangesOnly(only) = expect_context::<ChangesOnly>();
+    move || {
+        let only = only.get();
+        match list.get() {
+            None => view! { <p class="status">"Loading…"</p> }.into_any(),
+            Some(Err(e)) => {
+                view! { <p class="status error">{format!("Changes not readable: {e}")}</p> }
+                    .into_any()
+            }
+            Some(Ok(v)) => {
+                // The log names a source by its label: its number is today's
+                // (#176), from the device list.
+                // Each answer draws the rows again, so the numbers are the
+                // device list's of that moment (#176).
+                let ix = devices.with_untracked(|d| {
+                    chan::Index::of_maybe(d.as_ref().and_then(|d| d.as_ref().ok()))
+                });
+                let mut items = changes::fold(&v, &ix);
+                if let Some(name) = &only {
+                    items.retain(|i| i.concerns(name));
+                }
+                let made = items.iter().filter(|i| !i.is_status()).count();
+                let status = items.len() - made;
+                let f = filter.get();
+                let visible: Vec<&changes::Item> = items
+                    .iter()
+                    .filter(|i| match f {
+                        1 => !i.is_status(),
+                        2 => i.is_status(),
+                        _ => true,
+                    })
+                    .collect();
+                let (total, max) = (visible.len(), limit.get());
+                let rows = visible
+                    .into_iter()
+                    .take(max)
+                    .map(|i| match i {
+                        changes::Item::Change(e) | changes::Item::Alarm(e) => change_row(&ix, e),
+                        changes::Item::Outage(o) => outage_row(o),
+                    })
+                    .collect_view();
+                // The value is the filter's name: the labels carry live counts.
+                let seg = move |k: u8, label: String, id: &'static str| {
+                    view! {
+                        <button data-testid=id data-value=id.trim_start_matches("changes-") class=move || if filter.get() == k { "seg on" } else { "seg" }
+                            on:click=move |_| { limit.set(CHANGES_PAGE); filter.set(k); }>{label}</button>
+                    }
+                };
+                let older = (total > max).then(|| view! {
+                <button class="act" data-testid="changes-older" on:click=move |_| limit.update(|l| *l += CHANGES_PAGE)>
+                    {format!("Show older ({} more)", total - max)}
+                </button>
+            });
+                view! {
+                <div class="bar">
+                    <div class="seg-group" data-testid="changes-filter">
+                        {seg(0, format!("All {}", items.len()), "changes-all")}
+                        {seg(1, format!("Changes made {made}"), "changes-made")}
+                        {seg(2, format!("Device status {status}"), "changes-status")}
+                        {seg(3, "What is opened".to_owned(), "changes-usage")}
+                    </div>
+                    {only.clone().map(|name| view! {
+                        <span class="chip info" data-testid="changes-only">{format!("only {name}")}</span>
+                        <a class="act" href="#changes" data-testid="changes-every">"every device"</a>
+                    })}
+                </div>
+                {(f == 3).then(|| view! { <UsageTable usage=usage/> })}
+                <div class="table-wrap" style=if f == 3 { "display:none" } else { "" }>
+                <table class="changes" data-testid="changes-table">
+                    <thead><tr><th>"When"</th><th>"Who"</th><th>"What"</th><th>"Before"</th><th>"Asked"</th><th>"After"</th><th>"Result"</th></tr></thead>
+                    <tbody>{rows}</tbody>
+                </table>
+                </div>
+                {older}
+            }.into_any()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::site;
+
+    #[test]
+    fn an_answer_shows_only_when_it_is_newer_than_the_one_shown() {
+        let mut t = Turns::default();
+        let (one, two, three) = (t.start(), t.start(), t.start());
+        assert!(one < two && two < three);
+        // Answers that come while newer reads are out still show (a rig's
+        // device list changes on every poll: no answer would ever show).
+        assert!(t.take(one));
+        // A slow older answer after a newer one is not shown.
+        assert!(t.take(three));
+        assert!(!t.take(two));
+        assert!(!t.take(three));
+        let four = t.start();
+        assert!(t.take(four));
+    }
+
+    #[test]
+    fn an_mdns_alarm_entry_names_the_sender_and_its_devices() {
+        let e = ChangeEntry {
+            kind: "status".into(),
+            what: "mdns".into(),
+            rx_device: "mixer, this server".into(),
+            rx_label: "10.0.0.7".into(),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "mDNS sender 10.0.0.7 (mixer, this server)"
+        );
+    }
+
+    #[test]
+    fn the_browser_and_floor_alarm_entries_name_their_host() {
+        let mut e = ChangeEntry {
+            kind: "status".into(),
+            what: "mdns-browser".into(),
+            rx_device: "PC-Studio".into(),
+            rx_label: "10.0.0.7".into(),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "96 s browser 10.0.0.7 (PC-Studio)"
+        );
+        e.what = "network-floor".into();
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "dstack PC-Studio at 10.0.0.7"
+        );
+    }
+
+    #[test]
+    fn a_carried_rename_and_its_restore_read_as_such() {
+        let mut e = ChangeEntry {
+            kind: "rename".into(),
+            what: "carry".into(),
+            rx_device: "mics".into(),
+            ..ChangeEntry::default()
+        };
+        let ix = chan::Index::default();
+        assert_eq!(change_target(&ix, &e), "rename device mics, carried along");
+        e.what = "restore".into();
+        assert_eq!(change_target(&ix, &e), "put back device mics");
+        e.what = "device".into();
+        assert_eq!(change_target(&ix, &e), "rename device mics");
+        // A rename seen (#217): the place and the history followed it.
+        e.what = "follow".into();
+        e.name_before = Some("mic-rack".into());
+        assert_eq!(
+            change_target(&ix, &e),
+            "place and history of mic-rack follow its new name mics"
+        );
+        // A resend link switched (#219).
+        let r = ChangeEntry {
+            kind: "resend".into(),
+            what: "link".into(),
+            rx_device: "stream-obs".into(),
+            rx_label: "mbc-snv".into(),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&ix, &r),
+            "resend @ stream-obs \u{2190} mbc-snv"
+        );
+    }
+
+    #[test]
+    fn a_status_entry_reads_as_receiver_and_source() {
+        let e = ChangeEntry {
+            kind: "status".into(),
+            rx_device: "band".into(),
+            rx_channel: 4,
+            rx_label: "Hand1 Mic".into(),
+            after: Some(Source {
+                channel: "HAND 1 01".into(),
+                device: "wireless-mics-01".into(),
+            }),
+            ..ChangeEntry::default()
+        };
+        // Both channels carry their numbers (#176); the source's comes from
+        // the device list, `?` while it is not there.
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "band 4 · Hand1 Mic \u{2190} wireless-mics-01 ? · HAND 1 01"
+        );
+        let ix = chan::Index::of(&site());
+        assert_eq!(
+            change_target(&ix, &e),
+            "band 4 · Hand1 Mic \u{2190} wireless-mics-01 7 · HAND 1 01"
+        );
+        // A subscription change reads as its receiver's channel.
+        let sub = ChangeEntry {
+            kind: "subscription".into(),
+            ..e.clone()
+        };
+        assert_eq!(change_target(&ix, &sub), "band 4 · Hand1 Mic");
+    }
+}
