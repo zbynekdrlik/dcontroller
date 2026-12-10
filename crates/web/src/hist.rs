@@ -78,8 +78,9 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// The range a page opens with.
-pub const DEFAULT_RANGE: i64 = 3600;
+/// The range the Map opens with: the last 5 minutes, so it shows what is
+/// wrong now, not a fault that ended within the hour (#235).
+pub const DEFAULT_RANGE: i64 = 300;
 
 /// What a flow comes from: its source devices, or `?` when not known.
 fn source_of(f: &FlowHistory) -> String {

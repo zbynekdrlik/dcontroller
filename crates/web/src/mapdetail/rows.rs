@@ -26,10 +26,13 @@ pub(crate) fn kind_of(sel: &map::Sel) -> Kind {
     }
 }
 
-/// A state's chip; a Dante or video connection's in the window shown, a
-/// bridge's in the last hour (its figures cover the hour).
+/// A state's chip, in the window shown (#200, #235).
 pub(crate) fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
-    let span = expect_context::<MapCtl>().span.get_untracked();
+    chip_in(state, kind, expect_context::<MapCtl>().span.get_untracked())
+}
+
+/// [`chip`] in a given window.
+fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, String) {
     match (state, kind) {
         (map::State::Ok, Kind::Leg) => ("chip ok", "ok".to_owned()),
         (map::State::Warn, Kind::Leg) => ("chip warn", "warn".to_owned()),
@@ -42,7 +45,10 @@ pub(crate) fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
             "chip bad",
             format!("frames lost in the last {}", span.words()),
         ),
-        (map::State::Bad, Kind::Bridge) => ("chip bad", "underruns in the last hour".to_owned()),
+        (map::State::Bad, Kind::Bridge) => (
+            "chip bad",
+            format!("underruns in the last {}", span.words()),
+        ),
         (map::State::Warn, Kind::Video) => (
             "chip warn",
             format!("frames duplicated or skipped in the last {}", span.words()),
@@ -252,4 +258,29 @@ pub(crate) fn box_chip(state: map::State, word: String) -> (&'static str, String
         map::State::Unknown => "chip none",
     };
     (class, word)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chip_names_the_window_shown_for_every_kind() {
+        // #235: the Map opens on 5 min; a bridge's state follows the window
+        // (`Span::underruns`, #200), so its words do too.
+        for span in map::Span::ALL {
+            let words = span.words();
+            for (kind, said) in [
+                (Kind::Dante, "late packets"),
+                (Kind::Video, "frames lost"),
+                (Kind::Bridge, "underruns"),
+            ] {
+                assert_eq!(
+                    chip_in(map::State::Bad, kind, span),
+                    ("chip bad", format!("{said} in the last {words}")),
+                    "{kind:?} {span:?}"
+                );
+            }
+        }
+    }
 }

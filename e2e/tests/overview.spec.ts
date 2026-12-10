@@ -28,17 +28,18 @@ test("the old pages' links land on the Map, which holds what they showed", async
   await expect(page.getByTestId("map-view-links")).toHaveClass(/\bon\b/);
   const row = page.locator(`[data-testid="map-links"] [data-edge="#map/link/${DEVICE}/${DEVICE}"]`);
   await expect(row).toBeVisible({ timeout: 40_000 });
-  await expect(page.getByTestId("map-links").locator("thead")).toContainText("Late seconds 1 h");
+  // The Map's time opens on 5 min (#235): the table speaks of it.
+  await expect(page.getByTestId("map-links").locator("thead")).toContainText("Late seconds 5 min");
   // One word for one thing (#123): late packets, as on every other page.
-  await expect(page.getByTestId("map-links").locator("thead")).toContainText("Late packets 1 h");
+  await expect(page.getByTestId("map-links").locator("thead")).toContainText("Late packets 5 min");
   await expect(page.getByTestId("map-links").locator("thead")).not.toContainText("Lost");
   // The line comes from the subscriptions at once; its figures once the
-  // recorder has a few seconds of the hour.
+  // recorder has a few seconds of the window.
   const own = async () =>
     (await page.request.get("/api/links").then((r) => r.json())).links.find(
       (l: any) => l.from === DEVICE && l.to === DEVICE,
     );
-  await expect.poll(async () => typeof (await own())?.late_s_1h, { timeout: 40_000 }).toBe("number");
+  await expect.poll(async () => typeof (await own())?.late_s_5m, { timeout: 40_000 }).toBe("number");
   // The page reads the figures on its own 10 s poll.
   await expect(row.getByTestId("late-seconds")).toHaveText(/^\d[\d ]*$/, { timeout: 30_000 });
 

@@ -1,5 +1,6 @@
 //! The map (dcontroller #122): what is connected to what, and how each
-//! connection did in the last hour. The connections come from the devices'
+//! connection did in the window chosen (#200, 5 min as it opens, #235).
+//! The connections come from the devices'
 //! RX subscriptions (the network as it is now), their figures from the
 //! server's link summaries; a bridge device's two delays are two more
 //! connections, to its ASIO side. Pure, so it is tested on the host: the
@@ -285,12 +286,12 @@ pub struct Edge {
     /// On the line: the receiver's latency (a bridge: its hold time).
     /// Empty for none: a rig service's leg has no label (#206).
     pub label: String,
-    /// On the line when audio was lost in the last hour: `12 late`.
+    /// On the line when audio was lost in the window: `12 late`.
     pub lost: Option<String>,
     /// The hover text.
     pub title: String,
-    /// How bad, for the worst-first order: lost in the hour, then the
-    /// peak's share of the latency (per mille).
+    /// How bad, for the worst-first order: lost in the window, then the
+    /// window's peak's share of its latency (per mille).
     pub weight: (u64, u32),
     /// Its subscribed channels no live flow carries (#163): the line is
     /// red whatever its figures say.
@@ -383,9 +384,10 @@ pub fn num(n: u64) -> String {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Span {
     /// What is wrong now: a fault that is over stops colouring the map
-    /// after five minutes, not after an hour (#122).
-    M5,
+    /// after five minutes, not after an hour (#122). The Map opens on it
+    /// (#235).
     #[default]
+    M5,
     H1,
     H3,
     H6,
@@ -405,7 +407,7 @@ impl Span {
     }
 
     /// The window of a range, s; a range no longer offered (a stale
-    /// choice) is the hour (#200).
+    /// choice) is the one the Map opens with, 5 min (#200, #235).
     pub fn of_secs(secs: i64) -> Span {
         Span::ALL
             .into_iter()
@@ -519,11 +521,12 @@ pub fn link_state(l: &LinkSummary, span: Span) -> State {
     }
 }
 
-fn per_mille(l: &LinkSummary) -> u32 {
-    if l.latency_us == 0 {
+/// A window's peak as a share of its latency, per mille.
+fn per_mille(f: Figures) -> u32 {
+    if f.latency_us == 0 {
         return 0;
     }
-    u32::try_from(u64::from(l.peak_us) * 1000 / u64::from(l.latency_us)).unwrap_or(u32::MAX)
+    u32::try_from(u64::from(f.peak_us) * 1000 / u64::from(f.latency_us)).unwrap_or(u32::MAX)
 }
 
 /// Each device's own dsync clock as its box's second badge (#124), from
@@ -956,7 +959,10 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 label: text.label,
                 lost: text.lost,
                 title,
-                weight: sum.map_or((0, 0), |s| (s.late_1h, per_mille(s))),
+                weight: sum.map_or((0, 0), |s| {
+                    let f = span.figures(s);
+                    (f.late, per_mille(f))
+                }),
                 uncarried: bad.len(),
                 leg: None,
                 words: text.words,
@@ -1074,15 +1080,15 @@ pub fn worst_first(g: &Graph) -> Vec<&Edge> {
     all
 }
 
-/// The connections' last hour in one line (#122 step 3).
+/// The connections in the window shown, in one line (#122 step 3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Health {
     /// Dante connections, and how many of them are measured.
     pub links: usize,
     pub measured: usize,
-    /// Measured ones that lost nothing in the last hour.
+    /// Measured ones that lost nothing in the window.
     pub clean: usize,
-    /// Those that lost audio in the last hour, worst first: name and count.
+    /// Those that lost audio in the window, worst first: name and count.
     pub lost: Vec<(String, u64)>,
     /// Video connections that lost frames in the window (#124), worst
     /// first: `source → sink` and the frames.
@@ -1092,7 +1098,7 @@ pub struct Health {
     /// Video connections with frames duplicated or skipped in the window
     /// (a Dante link has no amber, #206).
     pub warn: usize,
-    /// Bridges, and their underruns in the last hour.
+    /// Bridges, and their underruns in the window.
     pub bridges: usize,
     pub underruns: u64,
 }
@@ -3254,7 +3260,7 @@ mod tests {
     }
 
     #[test]
-    fn the_map_window_is_the_charts_range_and_a_stale_one_is_the_hour() {
+    fn the_map_window_is_the_charts_range_and_opens_on_5_minutes() {
         // #200: one choice, four windows, each the length of a chart range.
         assert_eq!(Span::ALL.map(Span::label), ["5 min", "1 h", "3 h", "6 h"]);
         assert_eq!(
@@ -3268,9 +3274,11 @@ mod tests {
         for s in Span::ALL {
             assert_eq!(Span::of_secs(s.secs()), s);
         }
-        // A range no longer offered (24 h, 7 d, 30 d, 1 y) or none: the hour.
+        // The Map opens on the last 5 minutes (#235), and a range no longer
+        // offered (24 h, 7 d, 30 d, 1 y) or none is that window too.
+        assert_eq!(Span::default(), Span::M5);
         for gone in [24 * 3600, 7 * 86_400, 30 * 86_400, 365 * 86_400, 0, -5] {
-            assert_eq!(Span::of_secs(gone), Span::H1, "{gone}");
+            assert_eq!(Span::of_secs(gone), Span::M5, "{gone}");
         }
         assert_eq!(Span::default().secs(), crate::hist::DEFAULT_RANGE);
         // 6 hours count what 3 hours leave out; a server without 6 h
@@ -3375,6 +3383,41 @@ mod tests {
         assert_eq!(
             bridge(&build(&d, Some(&links()), Span::M5)),
             Some(State::Ok)
+        );
+    }
+
+    #[test]
+    fn the_strip_and_the_worst_first_count_late_packets_in_the_window() {
+        // #235: the Map opens on 5 min. The Connections tile's "losing
+        // audio" count and the worst-first order speak of the window shown,
+        // as the line's own label does, never of the hour.
+        let d = Devices {
+            devices: vec![
+                dev("desk", 1, &[Some("pc"), Some("player")]),
+                dev("pc", 1, &[]),
+                dev("player", 1, &[]),
+            ],
+            ..Devices::default()
+        };
+        let mut pc = sum("pc", "desk", 5000, 900, 500, 500);
+        pc.late_5m = 3;
+        let mut player = sum("player", "desk", 5000, 900, 9, 9);
+        player.late_5m = 7;
+        let links = Links {
+            links: vec![pc, player],
+            ..Links::default()
+        };
+        let lost = |span| health(&build(&d, Some(&links), span)).lost;
+        let named = |v: &[(&str, u64)]| -> Vec<(String, u64)> {
+            v.iter().map(|&(n, c)| (n.to_owned(), c)).collect()
+        };
+        assert_eq!(
+            lost(Span::M5),
+            named(&[("player → desk", 7), ("pc → desk", 3)])
+        );
+        assert_eq!(
+            lost(Span::H1),
+            named(&[("pc → desk", 500), ("player → desk", 9)])
         );
     }
 
