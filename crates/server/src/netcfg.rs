@@ -157,10 +157,11 @@ pub fn parse(a: &napi::Addressing) -> Result<Addressing, String> {
     })
 }
 
-/// A failed set's words for a dstack device: its address is its PC's. A
-/// dstack device takes no addressing write, and since dstack v0.6.282
-/// (dstack issue 588) a static one is refused before it is sent (its board
-/// info lacks the static addressing bit).
+/// dstack's answer to a failed set of a dstack device, in words: its
+/// address is its PC's. A dstack device takes no addressing write, and
+/// since dstack v0.6.282 (dstack issue 588) a static one is refused before
+/// it is sent (its board info lacks the static addressing bit). The
+/// server's own refusals (before dstack is asked) get no such words.
 pub fn dstack_note(message: String, dstack: bool, ok: bool) -> String {
     if dstack && !ok {
         format!("{message}; a dstack device's address is its PC's")
@@ -462,8 +463,9 @@ impl NetDevice for Live<'_> {
         let (our, d) = self
             .target()
             .map_err(|e| format!("refused: {e}: nothing sent"))?;
+        let dstack = d.txt.contains_key(dstack::announce::VERSION_KEY);
         info_client::set_addressing(our, *d.arc.ip(), mac, port, a, SET_WAIT)
-            .map_err(|e| info_words(&e))
+            .map_err(|e| dstack_note(info_words(&e), dstack, false))
     }
 
     fn reboot(&mut self, mac: [u8; 6]) -> Result<(), String> {
@@ -543,13 +545,6 @@ fn reply(d: Done) -> napi::NetReply {
     }
 }
 
-/// Whether the ARC record of the device discovery lists as `name` names
-/// a dstack.
-fn is_dstack(dante: &dante::Shared, name: &str) -> bool {
-    dante::State::target(&dante.read().unwrap_or_else(|e| e.into_inner()), name)
-        .is_some_and(|(_, d)| d.txt.contains_key(dstack::announce::VERSION_KEY))
-}
-
 impl NetCfg {
     /// Whether `device`'s return after a reboot is being followed.
     fn rebooting(&self, device: &str) -> bool {
@@ -602,7 +597,6 @@ impl NetCfg {
         // read (the log's asked is never empty).
         done.asked
             .get_or_insert_with(|| format!("{port} {}", req.addressing.words()));
-        done.message = dstack_note(done.message, is_dstack(dante, &device), done.ok);
         if done.ok {
             info!(%user, %device, port, message = %done.message, after = ?done.after, "addressing: set");
         } else {

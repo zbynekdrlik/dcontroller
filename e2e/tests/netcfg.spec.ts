@@ -76,7 +76,7 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   await page.getByTestId("netcfg-set").click();
   const note = page.getByTestId("netcfg-note");
   await expect(note).toHaveText(
-    "refused: the gateway (10.55.0.1) and the DNS server (0.0.0.0) differ: dstack has not proven their order in the write on a device yet, so set both to one address: nothing sent; a dstack device's address is its PC's",
+    "refused: the gateway (10.55.0.1) and the DNS server (0.0.0.0) differ: dstack has not proven their order in the write on a device yet, so set both to one address: nothing sent",
     { timeout: 15_000 },
   );
   await expect(note).toHaveClass(/warn/);
