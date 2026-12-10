@@ -408,13 +408,15 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     await expect(table.getByRole("rowheader", { name: "HDMI-A-3", exact: true })).not.toHaveClass(/absent/);
 
     await panel.getByTestId("svc-save").click();
+    // The double serves the schema through JSON.stringify, so its float
+    // defaults (`0.0`, `-1.0`) arrive as `0` and `-1`.
     await expect(page.getByTestId("svc-change")).toHaveText([
       "Screens › HDMI-A-1 › HDMI output › Graphics card: auto → /dev/dri/card0",
       "Screens › HDMI-A-1 › HDMI output › Mode: auto → 1920x1080@50",
       "Screens › HDMI-A-2 › On: false → true",
-      "Screens › HDMI-A-3 › Sound › Gain: none → 0.0",
+      "Screens › HDMI-A-3 › Sound › Gain: none → 0",
       "Screens › HDMI-A-3 › Sound › Device buffer: none → 60",
-      "Screens › HDMI-A-3 › Sound › Limiter ceiling: none → -1.0",
+      "Screens › HDMI-A-3 › Sound › Limiter ceiling: none → -1",
       "Screens › HDMI-A-3 › Sound › Sound device: none → default",
       "Screens › HDMI-A-3 › Sound › Sound source: none → ndi",
       "Screens › HDMI-A-3 › Sound › Sound and picture: none → lowest_latency",
