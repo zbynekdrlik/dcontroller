@@ -158,3 +158,48 @@ test("a subscription changed from another controller names its address", async (
     .toMatch(/^10\.199\.0\.6:\d+$/);
   expect(msgs).toEqual([]);
 });
+
+// The page's choices hold while the device list changes (main CI run
+// 48474671180: "What is opened" was chosen, then a read after the outside
+// rename changed the list, the page was built again and its table went):
+// the filter and "Show older" are the page's state, never reset by a poll.
+test("the Changes page keeps its filter while the device list changes", async ({ page }) => {
+  test.setTimeout(60_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await page.goto("/#changes");
+  await expect(page.getByTestId("changes-filter")).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("changes-usage").click();
+  await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
+  await expect(page.getByTestId("changes-table")).toBeHidden();
+  // Every device read from now on differs from the one before (the server's
+  // real answer, one label changed per read), as after a rename.
+  let n = 0;
+  const devices = (u: URL) => u.pathname === "/api/devices";
+  await page.route(devices, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const dev = body.devices.find((d: any) => d.name === DEVICE);
+    n += 1;
+    dev.channels.rx[0].label = `Spare 1 (${n})`;
+    await route.fulfill({ response, json: body });
+  });
+  try {
+    // Two reads the page took as changes (each sets the list).
+    await expect.poll(() => n, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
+    await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
+    await expect(page.getByTestId("changes-table")).toBeHidden();
+    await expect(page.getByTestId("changes-all")).not.toHaveClass(/\bon\b/);
+  } finally {
+    await page.unroute(devices);
+  }
+  // Another page and back: the page opens on everything again.
+  await page.goto("/#clock");
+  await expect(page.getByTestId("changes-filter")).toHaveCount(0);
+  await page.goto("/#changes");
+  await expect(page.getByTestId("changes-all")).toHaveClass(/\bon\b/, { timeout: 15_000 });
+  expect(msgs).toEqual([]);
+});
