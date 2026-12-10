@@ -2,7 +2,7 @@ import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { nav, root, routed, run } from "../env";
+import { nav, newEntries, root, routed, run } from "../env";
 
 // Resend on the Map line (#219, dstack #524, mockup v2): two dstack-dev of
 // the `normal` profile, a source that serves resends (10.199.0.4) and a
@@ -109,7 +109,7 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     // ability; the link is off by default.
     await expect.poll(answers, { timeout: 30_000 }).toEqual(expect.arrayContaining([`${RESEND} asks`, `${DEVICE} low_latency`]));
     expect((await line())?.on ?? false).toBe(false);
-    const before = (await logged()).length;
+    const before = await logged();
 
     await page.goto(`/${LINE}`);
     const button = page.getByTestId("map-resend");
@@ -122,7 +122,7 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await button.click();
     await expect(button).toBeEnabled();
     expect(posts).toEqual([]);
-    expect((await logged()).length).toBe(before);
+    expect(newEntries(before, await logged())).toEqual([]);
 
     // Switched on: the question names the line; the state read again.
     let asked = "";
@@ -215,7 +215,7 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
       // Nothing switched by itself: the link is still on the old name.
       expect((await lineFrom(from))?.on).toBe(true);
       expect((await lineFrom(to))?.on ?? false).toBe(false);
-      const seen = (await logged()).length;
+      const seen = await logged();
       page.once("dialog", (d) => d.accept());
       await card.getByTestId("renamed-reroute").click();
       // The answer says what the re-route did to the link.
@@ -226,7 +226,7 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
       expect((await lineFrom(from))?.on ?? false).toBe(false);
       const why = `with the re-route of ${from} to ${to}`;
       const [on, off] = await logged();
-      expect((await logged()).length - seen).toBe(2);
+      expect(newEntries(seen, await logged()).length).toBe(2);
       expect(off).toMatchObject({ user: "local", rx_device: RESEND, rx_label: from, name_before: "on", name_asked: "off", name_after: "off", ok: true, message: `switched off (${why})` });
       expect(on).toMatchObject({ user: "local", rx_device: RESEND, rx_label: to, name_before: "off", name_asked: "on", name_after: "on", ok: true, message: `switched on (${why})` });
     };
@@ -278,7 +278,7 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await expect(rows.first()).toContainText(`resend @ ${DEVICE} ← ${DEVICE}`, { timeout: 15_000 });
     // This run's seven (on, off and on again with each re-route, off, the
     // refusal), whatever earlier runs left.
-    expect((await logged()).length - before).toBe(7);
+    expect(newEntries(before, await logged()).length).toBe(7);
     await expect(rows.filter({ hasText: `resend @ ${RESEND} ← ${SOURCE}` }).nth(1)).toBeVisible();
   } finally {
     if (shaped) tc("qdisc", "del", "dev", "lo", "root");

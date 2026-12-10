@@ -55,6 +55,25 @@ export async function asPerson(page: import("@playwright/test").Page) {
 /// Opens the menu behind the burger and goes to a page (#122: the menu is
 /// closed until asked for). A page in the closed "Advanced" group (#221:
 /// map-tables, clock, network, changes) is behind its head: opened first.
+// The entries a later read of `/api/changes` has that an earlier read had
+// not, newest first. The list keeps only the newest 200 changes people made
+// and the newest 200 status entries (#123): once a run fills it, the oldest
+// fall off as new ones come, so a difference of lengths undercounts. New
+// entries are always at the top and never the ones trimmed.
+export function newEntries<T>(before: T[], now: T[]): T[] {
+  const left = new Map<string, number>();
+  for (const e of before) {
+    const k = JSON.stringify(e);
+    left.set(k, (left.get(k) ?? 0) + 1);
+  }
+  return now.filter((e) => {
+    const k = JSON.stringify(e);
+    const n = left.get(k) ?? 0;
+    if (n > 0) left.set(k, n - 1);
+    return n === 0;
+  });
+}
+
 export async function nav(page: import("@playwright/test").Page, slug: string) {
   await page.getByTestId("menu-button").click();
   const tab = page.getByTestId(`tab-${slug}`);
