@@ -201,28 +201,45 @@ impl Service {
     /// The status fields beyond the contract's, in the service's order, as
     /// the panel shows them (#213): each by its key's [`words`], an object
     /// as a list of its fields (an object inside said by its key's words
-    /// first: one level), every value a [`figure`]. `config` is left out:
-    /// the settings form shows it.
+    /// first: one level), every value a [`figure`]. A group of objects
+    /// (#227: vdisplay's `screens` keyed by connector, its `receivers`
+    /// list) is a row per item: an object's item by its key as the service
+    /// writes it (`screens HDMI-A-1`, never split into words), a list's by
+    /// its number from 1. `config` is left out: the settings form shows it.
     pub fn own_fields(&self) -> Vec<(String, Shown)> {
-        self.status
-            .as_object()
-            .map(|o| {
-                o.iter()
-                    .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()) && *k != "config")
-                    .map(|(k, v)| {
-                        let shown = match v {
-                            Value::Object(fields) if !fields.is_empty() => {
-                                let mut list = Vec::new();
-                                listed(fields, "", &mut list);
-                                Shown::List(list)
-                            }
-                            other => Shown::Value(figure(other)),
-                        };
-                        (words(k), shown)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        let Some(o) = self.status.as_object() else {
+            return Vec::new();
+        };
+        let list = |fields: &serde_json::Map<String, Value>| {
+            let mut list = Vec::new();
+            listed(fields, "", &mut list);
+            Shown::List(list)
+        };
+        let mut out = Vec::new();
+        for (k, v) in o
+            .iter()
+            .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()) && *k != "config")
+        {
+            match v {
+                Value::Object(items) if !items.is_empty() && items.values().all(object) => {
+                    for (key, item) in items {
+                        if let Value::Object(fields) = item {
+                            out.push((format!("{} {key}", words(k)), list(fields)));
+                        }
+                    }
+                }
+                Value::Array(items) if !items.is_empty() && items.iter().all(object) => {
+                    for (n, item) in items.iter().enumerate() {
+                        if let Value::Object(fields) = item {
+                            out.push((format!("{} {}", words(k), n + 1), list(fields)));
+                        }
+                    }
+                }
+                Value::Object(fields) if !fields.is_empty() => out.push((words(k), list(fields))),
+                other => out.push((words(k), Shown::Value(figure(other)))),
+            }
+        }
+        out
     }
 }
 
@@ -285,6 +302,11 @@ pub struct Changed {
     pub keys: Vec<String>,
     pub before: String,
     pub after: String,
+}
+
+/// An object with fields: one item of a group of objects (#227).
+fn object(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| !o.is_empty())
 }
 
 /// An object's fields into `out`, each labelled by `head` and its key's
@@ -367,7 +389,9 @@ pub fn text(v: &Value) -> String {
 
 /// Every leaf that differs between `before` and `after`, in `after`'s order
 /// (then the fields only `before` has). An array is compared item by item;
-/// a field that appears or goes reads `none` on the other side.
+/// a field that appears or goes reads `none` on the other side, and an
+/// object that appears or goes is its leaves (#227: a new port's screen,
+/// field by field, never one JSON value).
 pub fn diff(before: &Value, after: &Value) -> Vec<Changed> {
     let mut out = Vec::new();
     walk(&mut Vec::new(), before, after, &mut out);
@@ -431,15 +455,24 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
         walk(at, a, b, out);
         at.pop();
     };
-    match (a, b) {
-        (Value::Object(x), Value::Object(y)) => {
-            for (k, vb) in y {
-                down(at, k.clone(), x.get(k).unwrap_or(&Value::Null), vb);
-            }
-            for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
-                down(at, k.clone(), va, &Value::Null);
-            }
+    // An object that appears or goes is compared with no fields.
+    let none = serde_json::Map::new();
+    let objects = match (a, b) {
+        (Value::Object(x), Value::Object(y)) => Some((x, y)),
+        (Value::Null, Value::Object(y)) => Some((&none, y)),
+        (Value::Object(x), Value::Null) => Some((x, &none)),
+        _ => None,
+    };
+    if let Some((x, y)) = objects {
+        for (k, vb) in y {
+            down(at, k.clone(), x.get(k).unwrap_or(&Value::Null), vb);
         }
+        for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
+            down(at, k.clone(), va, &Value::Null);
+        }
+        return;
+    }
+    match (a, b) {
         (Value::Array(x), Value::Array(y)) => {
             for i in 0..x.len().max(y.len()) {
                 down(

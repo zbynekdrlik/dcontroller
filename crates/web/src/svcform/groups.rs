@@ -4,12 +4,17 @@
 //! object whose items are all objects with the same fields (intercom's
 //! "Hlasitosti v slúchadlách strihačov": Kamera 1 … Telefóny, each a level
 //! in dB and a mute) is a table, one row per item and a column per field.
+//! Items may hold objects (#227: vdisplay's screens, each with its Sound,
+//! HDMI output and Picture): their leaves are the columns, each object
+//! named once above its own. A map's items (vdisplay's connectors) are a
+//! table even alone, each row by its key.
 //! Pure: the panel (`svcpanel.rs`) draws what this gives, each input
 //! bound to its [`Field`] as before (`settle`, pickers, the save unchanged).
 
-use serde_json::{Map, Value};
+use dcontroller_api::service as svc;
+use serde_json::Value;
 
-use super::{Field, fields, text, unnull};
+use super::{Field, fields, members, text, unnull};
 
 /// One part of the form, in the schema's order.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +35,11 @@ pub enum Body {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
+    /// Above the columns, when the items hold objects (#227): each such
+    /// object's title once and how many columns it spans, in order; an
+    /// empty title over a field of the item itself. Empty when every field
+    /// is the item's own.
+    pub heads: Vec<(String, usize)>,
     /// Each column's head: the title every item gives the field, else its
     /// unit, else its key.
     pub columns: Vec<String>,
@@ -38,19 +48,20 @@ pub struct Table {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
-    /// The item's title (else its key).
+    /// The item's title (else its key); a map's item by its key (#227).
     pub title: String,
     /// Its fields, one per column.
     pub cells: Vec<Field>,
 }
 
-/// An object node's properties, when it has any.
-fn props<'a>(root: &'a Value, node: &'a Value) -> Option<&'a Map<String, Value>> {
-    unnull(root, node)
-        .0
-        .get("properties")
-        .and_then(Value::as_object)
-        .filter(|p| !p.is_empty())
+/// An object node's members (`super::members`) with the config there.
+fn object<'a>(
+    root: &'a Value,
+    node: &'a Value,
+    config: &Value,
+    path: &[String],
+) -> Option<(bool, Vec<(String, &'a Value)>)> {
+    members(unnull(root, node).0, svc::get(config, path))
 }
 
 /// A node's title, else `key`.
@@ -60,12 +71,12 @@ fn title_of(root: &Value, node: &Value, key: &str) -> String {
         .unwrap_or_else(|| key.to_owned())
 }
 
-/// The form of `schema` in sections, every field of [`fields`] in exactly
-/// one of them, in the schema's order.
-pub fn sections(schema: &Value) -> Vec<Section> {
-    let all = fields(schema);
+/// The form of `schema` (with `config`'s own map items, #227) in sections,
+/// every field of [`fields`] in exactly one of them, in the schema's order.
+pub fn sections(schema: &Value, config: &Value) -> Vec<Section> {
+    let all = fields(schema, config);
     let mut out = Vec::new();
-    if props(schema, schema).is_none() {
+    if object(schema, schema, config, &[]).is_none() {
         if !all.is_empty() {
             out.push(Section {
                 head: String::new(),
@@ -74,109 +85,173 @@ pub fn sections(schema: &Value) -> Vec<Section> {
         }
         return out;
     }
-    collect(schema, schema, &[], "", &all, &mut out);
+    let at = Walk {
+        root: schema,
+        config,
+        all: &all,
+    };
+    at.collect(schema, &[], "", &mut out);
     out
 }
 
-fn field<'a>(all: &'a [Field], path: &[String]) -> Option<&'a Field> {
-    all.iter().find(|f| f.path == path)
+/// What every step of the walk reads.
+struct Walk<'a> {
+    root: &'a Value,
+    config: &'a Value,
+    all: &'a [Field],
 }
 
-fn collect(
-    root: &Value,
-    node: &Value,
-    path: &[String],
-    head: &str,
-    all: &[Field],
-    out: &mut Vec<Section>,
-) {
-    let Some(map) = props(root, node) else {
-        return;
-    };
-    if !path.is_empty()
-        && let Some(t) = table(root, map, path, all)
-    {
-        out.push(Section {
-            head: head.to_owned(),
-            body: Body::Table(t),
-        });
-        return;
+impl Walk<'_> {
+    fn field(&self, path: &[String]) -> Option<&Field> {
+        self.all.iter().find(|f| f.path == path)
     }
-    let mut leaves: Vec<Field> = Vec::new();
-    let flush = |leaves: &mut Vec<Field>, out: &mut Vec<Section>| {
-        if !leaves.is_empty() {
+
+    fn collect(&self, node: &Value, path: &[String], head: &str, out: &mut Vec<Section>) {
+        let Some((map, list)) = object(self.root, node, self.config, path) else {
+            return;
+        };
+        if !path.is_empty()
+            && let Some(t) = self.table(map, &list, path)
+        {
             out.push(Section {
                 head: head.to_owned(),
-                body: Body::Fields(std::mem::take(leaves)),
+                body: Body::Table(t),
             });
+            return;
         }
-    };
-    for (key, child) in map {
-        let mut p = path.to_vec();
-        p.push(key.clone());
-        if props(root, child).is_some() {
-            flush(&mut leaves, out);
-            let title = title_of(root, child, key);
-            let sub = if head.is_empty() {
-                title
-            } else {
-                format!("{head} › {title}")
-            };
-            collect(root, child, &p, &sub, all, out);
-        } else if let Some(f) = field(all, &p) {
-            leaves.push(f.clone());
+        let mut leaves: Vec<Field> = Vec::new();
+        let flush = |leaves: &mut Vec<Field>, out: &mut Vec<Section>| {
+            if !leaves.is_empty() {
+                out.push(Section {
+                    head: head.to_owned(),
+                    body: Body::Fields(std::mem::take(leaves)),
+                });
+            }
+        };
+        for (key, child) in list {
+            let mut p = path.to_vec();
+            p.push(key.clone());
+            if object(self.root, child, self.config, &p).is_some() {
+                flush(&mut leaves, out);
+                let title = if map {
+                    key.clone()
+                } else {
+                    title_of(self.root, child, &key)
+                };
+                let sub = if head.is_empty() {
+                    title
+                } else {
+                    format!("{head} › {title}")
+                };
+                self.collect(child, &p, &sub, out);
+            } else if let Some(f) = self.field(&p) {
+                leaves.push(f.clone());
+            }
         }
+        flush(&mut leaves, out);
     }
-    flush(&mut leaves, out);
-}
 
-/// The object `map` (at `path`) as a table, when it is a group of at least
-/// two items that are all objects with the same leaf fields.
-fn table(root: &Value, map: &Map<String, Value>, path: &[String], all: &[Field]) -> Option<Table> {
-    if map.len() < 2 {
-        return None;
-    }
-    let mut keys: Option<Vec<&String>> = None;
-    let mut rows: Vec<Row> = Vec::new();
-    for (item, node) in map {
-        let leaves = props(root, node)?;
-        if leaves.values().any(|v| props(root, v).is_some()) {
+    /// The object at `path` (its members `list`) as a table: a group of at
+    /// least two items (a map's, at least one) that are all objects with
+    /// the same fields, an object inside an item flattened into its
+    /// leaves.
+    fn table(&self, map: bool, list: &[(String, &Value)], path: &[String]) -> Option<Table> {
+        if list.len() < if map { 1 } else { 2 } {
             return None;
         }
-        let these: Vec<&String> = leaves.keys().collect();
-        match &keys {
-            None => keys = Some(these.clone()),
-            Some(k) if *k != these => return None,
-            Some(_) => {}
-        }
-        let mut cells = Vec::new();
-        for leaf in these {
-            let mut p = path.to_vec();
-            p.extend([item.clone(), leaf.clone()]);
-            cells.push(field(all, &p)?.clone());
-        }
-        rows.push(Row {
-            title: title_of(root, node, item),
-            cells,
-        });
-    }
-    let keys = keys?;
-    let columns = keys
-        .iter()
-        .enumerate()
-        .map(|(j, key)| {
-            let first = &rows[0].cells[j];
-            let shared = rows
+        let mut shape: Option<Vec<Vec<String>>> = None;
+        let mut rows: Vec<Row> = Vec::new();
+        for (item, node) in list {
+            let mut at = path.to_vec();
+            at.push(item.clone());
+            object(self.root, node, self.config, &at)?;
+            let cells: Vec<Field> = self
+                .all
                 .iter()
-                .all(|r| r.cells[j].title == first.title && r.cells[j].title != r.title);
-            if shared {
-                first.title.clone()
-            } else {
-                first.unit.clone().unwrap_or_else(|| (*key).clone())
+                .filter(|f| f.path.len() > at.len() && f.path.starts_with(&at))
+                .cloned()
+                .collect();
+            let these: Vec<Vec<String>> =
+                cells.iter().map(|f| f.path[at.len()..].to_vec()).collect();
+            if these.is_empty() {
+                return None;
             }
+            match &shape {
+                None => shape = Some(these),
+                Some(s) if *s != these => return None,
+                Some(_) => {}
+            }
+            rows.push(Row {
+                title: if map {
+                    item.clone()
+                } else {
+                    title_of(self.root, node, item)
+                },
+                cells,
+            });
+        }
+        let shape = shape?;
+        let columns = shape
+            .iter()
+            .enumerate()
+            .map(|(j, rel)| {
+                let first = &rows[0].cells[j];
+                let shared = rows
+                    .iter()
+                    .all(|r| r.cells[j].title == first.title && r.cells[j].title != r.title);
+                if shared {
+                    first.title.clone()
+                } else {
+                    first
+                        .unit
+                        .clone()
+                        .unwrap_or_else(|| rel[rel.len() - 1].clone())
+                }
+            })
+            .collect();
+        Some(Table {
+            heads: self.heads(list[0].1, &path_to(path, &list[0].0), &shape),
+            columns,
+            rows,
         })
-        .collect();
-    Some(Table { columns, rows })
+    }
+
+    /// The head row over the columns `shape` (paths inside the first item,
+    /// `node` at `at`): each object inside it named once over its columns.
+    fn heads(&self, node: &Value, at: &[String], shape: &[Vec<String>]) -> Vec<(String, usize)> {
+        if shape.iter().all(|rel| rel.len() == 1) {
+            return Vec::new();
+        }
+        let inner = object(self.root, node, self.config, at)
+            .map(|(_, l)| l)
+            .unwrap_or_default();
+        let mut out: Vec<(Option<String>, String, usize)> = Vec::new();
+        for rel in shape {
+            let key = (rel.len() > 1).then(|| rel[0].clone());
+            match out.last_mut() {
+                Some((k, _, n)) if *k == key => *n += 1,
+                _ => {
+                    let title = key
+                        .as_ref()
+                        .map(|k| {
+                            inner.iter().find(|(m, _)| m == k).map_or_else(
+                                || k.clone(),
+                                |(m, child)| title_of(self.root, child, m),
+                            )
+                        })
+                        .unwrap_or_default();
+                    out.push((key, title, 1));
+                }
+            }
+        }
+        out.into_iter().map(|(_, t, n)| (t, n)).collect()
+    }
+}
+
+fn path_to(path: &[String], key: &str) -> Vec<String> {
+    let mut p = path.to_vec();
+    p.push(key.to_owned());
+    p
 }
 
 #[cfg(test)]

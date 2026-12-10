@@ -130,7 +130,8 @@ fn input(
         match svcform::parse(&f, &text) {
             Ok(v) => {
                 c.draft.update(|d| {
-                    svc::set(d, &f.path, v);
+                    // A port with no screen yet gets its whole screen (#227).
+                    svcform::put(&f, d, v);
                     all.with_value(|all| {
                         sources.with_value(|src| svcform::settle(all, src, d, &f.key()))
                     });
@@ -244,16 +245,21 @@ fn input(
     .into_any()
 }
 
+/// A map item's row that the config lacks (#227: a port with no screen).
+const ABSENT_HOVER: &str = "Not in the config: a change adds it with the service's defaults";
+
 /// The form in sections (#213): an object's title once as its head, its
 /// fields by their own titles; a group of items with the same fields as a
-/// table, a row per item and a column per field.
+/// table, a row per item and a column per field, each object inside an
+/// item named once above its columns (#227).
 fn sections(
     c: SvcCtl,
     schema: &Value,
+    config: &Value,
     all: StoredValue<Vec<Field>>,
     sources: StoredValue<Value>,
 ) -> impl IntoView + use<> {
-    svcform::groups::sections(schema)
+    svcform::groups::sections(schema, config)
         .into_iter()
         .map(|sec| {
             let head = (!sec.head.is_empty()).then(|| {
@@ -266,20 +272,40 @@ fn sections(
                     </div>
                 }
                 .into_any(),
-                svcform::groups::Body::Table(t) => view! {
-                    <div class="table-wrap">
-                    <table class="grid svc-table" data-testid="svc-table">
-                        <thead><tr><th></th>{t.columns.into_iter().map(|h| view! { <th>{h}</th> }).collect_view()}</tr></thead>
-                        <tbody>{t.rows.into_iter().map(|r| view! {
-                            <tr>
-                                <th scope="row">{r.title}</th>
-                                {r.cells.into_iter().map(|f| view! { <td>{input(c, f, all, sources, true)}</td> }).collect_view()}
-                            </tr>
-                        }).collect_view()}</tbody>
-                    </table>
-                    </div>
+                svcform::groups::Body::Table(t) => {
+                    let grouped = !t.heads.is_empty();
+                    let heads = grouped.then(|| {
+                        view! {
+                            <tr class="svc-table-groups"><th></th>{t.heads.into_iter().map(|(h, n)| {
+                                let id = (!h.is_empty()).then_some("svc-table-group");
+                                view! { <th colspan=n data-testid=id>{h}</th> }
+                            }).collect_view()}</tr>
+                        }
+                    });
+                    view! {
+                        <div class="table-wrap">
+                        <table class="grid svc-table" class:grouped=grouped data-testid="svc-table">
+                            <thead>{heads}<tr><th></th>{t.columns.into_iter().map(|h| view! { <th>{h}</th> }).collect_view()}</tr></thead>
+                            <tbody>{t.rows.into_iter().map(|r| {
+                                // The row's map item missing from the draft
+                                // reads empty, said by its head's hover.
+                                let first = r.cells.first().cloned();
+                                let absent = move || {
+                                    first.as_ref().is_some_and(|f| c.draft.with(|d| svcform::absent(f, d)))
+                                };
+                                view! {
+                                    <tr>
+                                        <th scope="row" class:absent=absent.clone()
+                                            title=move || absent().then_some(ABSENT_HOVER)>{r.title}</th>
+                                        {r.cells.into_iter().map(|f| view! { <td>{input(c, f, all, sources, true)}</td> }).collect_view()}
+                                    </tr>
+                                }
+                            }).collect_view()}</tbody>
+                        </table>
+                        </div>
+                    }
+                    .into_any()
                 }
-                .into_any(),
             };
             view! { <section class="svc-section">{head}{body}</section> }
         })
@@ -555,7 +581,7 @@ pub fn Settings(id: String) -> impl IntoView {
             }
             .into_any(),
             Some((_, Ok(form))) => {
-                let fields = svcform::fields(&form.schema);
+                let fields = svcform::fields(&form.schema, &form.config);
                 let errors = (!form.sources_errors.is_empty()).then(|| {
                     view! {
                         <p class="status warn small" data-testid="svc-sources-errors"
@@ -564,7 +590,7 @@ pub fn Settings(id: String) -> impl IntoView {
                 });
                 let all = StoredValue::new(fields.clone());
                 let sources = StoredValue::new(form.sources.clone());
-                let inputs = sections(c, &form.schema, all, sources);
+                let inputs = sections(c, &form.schema, &form.config, all, sources);
                 view! {
                     {errors}
                     <div class="svc-form" data-testid="svc-form">{inputs}</div>

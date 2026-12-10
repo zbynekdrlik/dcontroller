@@ -9,6 +9,13 @@
 //! (`cards[path = output.card].connectors[].name`: the connectors of the
 //! card `output.card` names), so a parent's change re-checks its children
 //! ([`settle`]).
+//!
+//! A map (#227, vdisplay's config v2): an object whose
+//! `additionalProperties` is a schema. Its items are its `properties` (the
+//! box's HDMI connectors) and the config's other keys there (`auto`), each
+//! named by its key; a field in one carries it ([`Item`]), its picker paths
+//! read inside it, and a change where the config lacks it fills the item
+//! from the schema first ([`put`]).
 
 use dcontroller_api::service as svc;
 use serde_json::Value;
@@ -56,6 +63,20 @@ pub struct Field {
     pub option_value: Option<String>,
     /// The schema's `default`: a picker offers it too (vdisplay's `auto`).
     pub default: Option<Value>,
+    /// The map item it is in, the innermost (#227: vdisplay's screen
+    /// `screens.HDMI-A-1`); `None` outside any map.
+    pub item: Option<Item>,
+}
+
+/// An item of a map (#227): an object whose `additionalProperties` is a
+/// schema holds items under keys of the config's own (vdisplay's screens,
+/// one per HDMI connector).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// Its keys in the config; the last is its own key.
+    pub path: Vec<String>,
+    /// What the schema gives a new one: every leaf's `default`.
+    pub defaults: Value,
 }
 
 impl Field {
@@ -63,6 +84,34 @@ impl Field {
     pub fn key(&self) -> String {
         self.path.join(".")
     }
+
+    /// The config paths a nested picker picks by, each read inside the
+    /// field's map item (#227: HDMI-A-1's mode by `screens.HDMI-A-1.output.card`);
+    /// a `<…>` key ([`placeholder`]) is no config path. None for any other
+    /// field.
+    pub fn depends(&self) -> Vec<Vec<String>> {
+        let Kind::Nested(spec) = &self.kind else {
+            return Vec::new();
+        };
+        depends_on(spec)
+            .into_iter()
+            .filter(|at| !placeholder(at))
+            .map(|at| within(self.item.as_ref(), &at))
+            .collect()
+    }
+}
+
+/// `at` as a config path inside `item` (the config's root without one).
+fn within(item: Option<&Item>, at: &[String]) -> Vec<String> {
+    let mut p = item.map(|i| i.path.clone()).unwrap_or_default();
+    p.extend(at.iter().cloned());
+    p
+}
+
+/// A `<…>` value in an `x-options-in` path (vstack's `<screen key>`): the
+/// key of the field's map item, not a config path.
+fn placeholder(at: &[String]) -> bool {
+    matches!(at, [one] if one.starts_with('<') && one.ends_with('>'))
 }
 
 /// `node` with a `$ref` (`#/$defs/X`, `#/definitions/X`) or a single
@@ -123,11 +172,82 @@ fn text(node: &Value, key: &str) -> Option<String> {
 }
 
 /// Every field of `schema` the operator can change, in the schema's
-/// order; an object's fields under its own title.
-pub fn fields(schema: &Value) -> Vec<Field> {
+/// order; an object's fields under its own title. A map's items are its
+/// listed ones and then `config`'s other keys there (#227).
+pub fn fields(schema: &Value, config: &Value) -> Vec<Field> {
     let mut out = Vec::new();
-    walk(schema, schema, &[], "", &mut out);
+    walk(schema, schema, &[], "", config, None, &mut out);
     out
+}
+
+/// An object's members in the schema's order (#227), each with its schema:
+/// its `properties`; for a map (an `additionalProperties` that is a
+/// schema) then the keys of `at` (the config there) it does not list, each
+/// by that schema. `None` for a node with no member to walk (a leaf); the
+/// flag tells a map's items, named by their keys.
+pub(crate) fn members<'a>(
+    node: &'a Value,
+    at: Option<&Value>,
+) -> Option<(bool, Vec<(String, &'a Value)>)> {
+    let mut out: Vec<(String, &Value)> = node
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|p| p.iter().map(|(k, v)| (k.clone(), v)).collect())
+        .unwrap_or_default();
+    match node.get("additionalProperties").filter(|a| a.is_object()) {
+        Some(item) => {
+            for k in at
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|o| o.keys())
+            {
+                if !out.iter().any(|(o, _)| o == k) {
+                    out.push((k.clone(), item));
+                }
+            }
+            Some((true, out))
+        }
+        None => (!out.is_empty()).then_some((false, out)),
+    }
+}
+
+/// What the schema gives a new object (#227): every leaf's `default`, an
+/// object inside built the same way; a leaf with none is left out.
+fn defaults(root: &Value, node: &Value) -> Option<Value> {
+    let (inner, _) = unnull(root, node);
+    if let Some(props) = inner
+        .get("properties")
+        .and_then(Value::as_object)
+        .filter(|p| !p.is_empty())
+    {
+        let all: serde_json::Map<String, Value> = props
+            .iter()
+            .filter_map(|(k, child)| defaults(root, child).map(|d| (k.clone(), d)))
+            .collect();
+        return (!all.is_empty()).then_some(Value::Object(all));
+    }
+    inner
+        .get("default")
+        .or_else(|| node.get("default"))
+        .cloned()
+}
+
+/// `v` into `config` at the field's path. When the config lacks the
+/// field's map item (#227: a port with no screen yet), the item's schema
+/// defaults go in first, so the save sends a whole item, as the service
+/// makes a new one.
+pub fn put(f: &Field, config: &mut Value, v: Value) {
+    if let Some(item) = f.item.as_ref().filter(|_| absent(f, config)) {
+        svc::set(config, &item.path, item.defaults.clone());
+    }
+    svc::set(config, &f.path, v);
+}
+
+/// The config lacks the field's map item (#227): its row reads empty.
+pub fn absent(f: &Field, config: &Value) -> bool {
+    f.item
+        .as_ref()
+        .is_some_and(|i| svc::get(config, &i.path).is_none_or(Value::is_null))
 }
 
 /// The one value a node allows: its `const`, or an `enum` of one value. A
@@ -145,7 +265,15 @@ fn read_only(node: &Value) -> bool {
     node.get("readOnly") == Some(&Value::Bool(true))
 }
 
-fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<Field>) {
+fn walk(
+    root: &Value,
+    node: &Value,
+    path: &[String],
+    label: &str,
+    config: &Value,
+    item: Option<&Item>,
+    out: &mut Vec<Field>,
+) {
     // The leaf's own title: the last of its label's.
     let own = label.rsplit(" › ").next().unwrap_or(label);
     // A value the operator cannot change is no field (nor is any field of
@@ -161,13 +289,18 @@ fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<
     if read_only(node) || (one.is_some() && !nullable) {
         return;
     }
-    let props = node.get("properties").and_then(Value::as_object);
-    if let Some(props) = props.filter(|p| !p.is_empty()) {
-        for (key, child) in props {
+    if let Some((map, list)) = members(node, svc::get(config, path)) {
+        for (key, child) in list {
             let child_node = unnull(root, child).0;
-            let title = text(child_node, "title")
-                .or_else(|| text(child, "title"))
-                .unwrap_or_else(|| key.clone());
+            // A map's item by its key (#227): every screen's title is
+            // "Screen", its connector is its name.
+            let title = if map {
+                key.clone()
+            } else {
+                text(child_node, "title")
+                    .or_else(|| text(child, "title"))
+                    .unwrap_or_else(|| key.clone())
+            };
             // A title its parent already says is not said twice (#213:
             // intercom's "Kamera 1 › Kamera 1 (dB)").
             let label = if label.is_empty() {
@@ -179,7 +312,12 @@ fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<
             };
             let mut p = path.to_vec();
             p.push(key.clone());
-            walk(root, child, &p, &label, out);
+            let own = map.then(|| Item {
+                defaults: defaults(root, child)
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+                path: p.clone(),
+            });
+            walk(root, child, &p, &label, config, own.as_ref().or(item), out);
         }
         return;
     }
@@ -225,6 +363,7 @@ fn walk(root: &Value, node: &Value, path: &[String], label: &str, out: &mut Vec<
         unit: text(node, "unit").or_else(|| text(node, "x-unit")),
         option_value: text(node, "x-option-value"),
         default: node.get("default").cloned(),
+        item: item.cloned(),
     });
 }
 
@@ -397,7 +536,9 @@ pub fn depends_on(spec: &str) -> Vec<Vec<String>> {
 /// service could not list it). A pick by a field left at its default or
 /// null (vdisplay's `auto` card: the service chooses) keeps every item,
 /// since any may be the one meant; a value that matches no item (a card
-/// gone) keeps none.
+/// gone) keeps none. Its paths read from the config's root (a field in no
+/// map item): the page reads through [`nested_in`].
+#[cfg(test)]
 pub fn nested(
     sources: &Value,
     spec: &str,
@@ -405,9 +546,28 @@ pub fn nested(
     fields: &[Field],
     value_field: Option<&str>,
 ) -> Option<Vec<String>> {
+    nested_in(sources, spec, config, fields, value_field, None)
+}
+
+/// [`nested`] for a field in a map item (#227): `[field = a.b]` reads
+/// `a.b` inside `item`, and `[field = <…>]` keeps the items whose field is
+/// the item's own key (vdisplay's `<screen key>`: the screen's connector;
+/// none on a card that lacks it). A key no item has anywhere in the
+/// sources (the `auto` screen, the first free connected port) keeps every
+/// item, as any may be the one the service drives.
+pub fn nested_in(
+    sources: &Value,
+    spec: &str,
+    config: &Value,
+    fields: &[Field],
+    value_field: Option<&str>,
+    item: Option<&Item>,
+) -> Option<Vec<String>> {
     let steps = steps(spec)?;
     sources.get(&steps.first()?.key)?;
     let mut at: Vec<&Value> = vec![sources];
+    // The same steps with every item kept: what the sources name anywhere.
+    let mut wide: Vec<&Value> = vec![sources];
     let mut field = value_field;
     for (n, step) in steps.iter().enumerate() {
         let last = n + 1 == steps.len();
@@ -415,32 +575,37 @@ pub fn nested(
             field = Some(step.key.as_str());
             break;
         }
-        let next: Vec<&Value> = at.iter().filter_map(|v| v.get(&step.key)).collect();
+        let everywhere = under(&wide, &step.key, step.pick.is_some());
+        let items = under(&at, &step.key, step.pick.is_some());
         at = match &step.pick {
-            None => next,
-            Some(pick) => {
-                let items: Vec<&Value> =
-                    next.iter().filter_map(|v| v.as_array()).flatten().collect();
-                match pick {
-                    Pick::All => items,
-                    Pick::Where { field, at } => {
-                        let now = svc::get(config, at);
-                        let open = now.is_none_or(Value::is_null)
-                            || fields
-                                .iter()
-                                .find(|f| f.path == *at)
-                                .is_some_and(|f| f.default.as_ref() == now);
-                        let want = shown(now);
-                        let kept: Vec<&Value> = items
-                            .iter()
-                            .copied()
-                            .filter(|i| shown(i.get(field)) == want)
-                            .collect();
-                        if kept.is_empty() && open { items } else { kept }
-                    }
+            None | Some(Pick::All) => items,
+            Some(Pick::Where { field, at }) if placeholder(at) => {
+                let key = item.and_then(|i| i.path.last());
+                let named = |i: &&Value| key.is_some_and(|k| shown(i.get(field)) == *k);
+                if everywhere.iter().any(named) {
+                    items.into_iter().filter(named).collect()
+                } else {
+                    items
                 }
             }
+            Some(Pick::Where { field, at }) => {
+                let at = within(item, at);
+                let now = svc::get(config, &at);
+                let open = now.is_none_or(Value::is_null)
+                    || fields
+                        .iter()
+                        .find(|f| f.path == at)
+                        .is_some_and(|f| f.default.as_ref() == now);
+                let want = shown(now);
+                let kept: Vec<&Value> = items
+                    .iter()
+                    .copied()
+                    .filter(|i| shown(i.get(field)) == want)
+                    .collect();
+                if kept.is_empty() && open { items } else { kept }
+            }
         };
+        wide = everywhere;
     }
     let mut out: Vec<String> = Vec::new();
     for v in at {
@@ -453,13 +618,31 @@ pub fn nested(
     Some(out)
 }
 
+/// The values under `key` of each of `v`; with `pick`, the items of the
+/// lists there.
+fn under<'a>(v: &[&'a Value], key: &str, pick: bool) -> Vec<&'a Value> {
+    let next = v.iter().filter_map(|x| x.get(key));
+    if pick {
+        next.filter_map(Value::as_array).flatten().collect()
+    } else {
+        next.collect()
+    }
+}
+
 /// What a picker or a choice lists for `config` now (before [`choices`]
 /// adds the empty, default and current ones); `None` for a nested picker
 /// whose list the sources do not carry.
 pub fn listed(f: &Field, fields: &[Field], sources: &Value, config: &Value) -> Option<Vec<String>> {
     match &f.kind {
         Kind::Picker(key) => Some(options(sources, key, f.option_value.as_deref())),
-        Kind::Nested(spec) => nested(sources, spec, config, fields, f.option_value.as_deref()),
+        Kind::Nested(spec) => nested_in(
+            sources,
+            spec,
+            config,
+            fields,
+            f.option_value.as_deref(),
+            f.item.as_ref(),
+        ),
         Kind::Choice(o) => Some(o.iter().map(|v| shown(Some(v))).collect()),
         _ => None,
     }
@@ -492,14 +675,17 @@ pub fn settle(fields: &[Field], sources: &Value, config: &mut Value, changed: &s
             let Kind::Nested(spec) = &f.kind else {
                 continue;
             };
-            if !depends_on(spec)
-                .iter()
-                .any(|at| moved.contains(&at.join(".")))
-            {
+            if !f.depends().iter().any(|at| moved.contains(&at.join("."))) {
                 continue;
             }
-            let Some(list) = nested(sources, spec, config, fields, f.option_value.as_deref())
-            else {
+            let Some(list) = nested_in(
+                sources,
+                spec,
+                config,
+                fields,
+                f.option_value.as_deref(),
+                f.item.as_ref(),
+            ) else {
                 continue;
             };
             let now = svc::get(config, &f.path).cloned();
@@ -532,13 +718,14 @@ pub fn settle(fields: &[Field], sources: &Value, config: &mut Value, changed: &s
 }
 
 /// The choices a picker or a choice offers for a value now `current`: the
-/// listed ones; before them the empty one when it may be empty, the
+/// listed ones; before them the empty one when it may be empty or is empty
+/// now (#227: a port with no screen reads none, never the first card), the
 /// schema's default when the list lacks it (vdisplay's `auto`), and the
 /// current one when the list lacks it (a source gone from the network is
 /// still what is set).
 pub fn choices(f: &Field, listed: Vec<String>, current: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if f.nullable {
+    if f.nullable || current.is_empty() {
         out.push(String::new());
     }
     let add = |x: &str, out: &mut Vec<String>| {
