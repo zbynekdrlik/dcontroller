@@ -52,10 +52,11 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     // A Dante device of its own on the network.
     await expect.poll(devices, { timeout: 60_000, intervals: [2_000] }).toContain(FAR.device);
 
-    // The sender's tone plays through the far buffer.
+    // The sender's tone plays through the far buffer: dstack's default,
+    // 1.5 s since v0.6.281 (#237: it rides a Wi-Fi stall of about a second).
     const playing = send(12);
     await expect(row.getByTestId("far-state")).toHaveText("playing", { timeout: 15_000 });
-    await expect(row.getByTestId("far-buffer")).toHaveText(/^\d+ \/ 300 ms$/);
+    await expect(row.getByTestId("far-buffer")).toHaveText(/^\d+ \/ 1500 ms$/);
     const b = await far();
     expect(b.playing).toBe(true);
     expect(b.total.received).toBeGreaterThan(0);
