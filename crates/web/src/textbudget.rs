@@ -14,6 +14,7 @@ mod tests {
     /// The page code, as compiled.
     const SOURCES: &[(&str, &str)] = &[
         ("carriage.rs", include_str!("carriage.rs")),
+        ("changelog.rs", include_str!("changelog.rs")),
         ("changes.rs", include_str!("changes.rs")),
         ("clock.rs", include_str!("clock.rs")),
         ("devlist.rs", include_str!("devlist.rs")),
