@@ -99,6 +99,21 @@ test("an automated browser's uses are marked and never kept; a person's show per
   const six = ((await (await page.request.get("/api/usage")).json()).controls as any[]).find((c) => c.control === "map-range" && c.value === "6 h");
   expect(six.first).toBeLessThanOrEqual(six.last);
   await range(person, 3600).click();
+  await expect.poll(async () => (await total("map-range"))?.count ?? 0, { timeout: 15_000 }).toBe(before + 2);
+
+  // A browser that hides webdriver (the post-deploy read-back's) marks its
+  // uses by the localStorage key `dc_no_usage`, read at the page's start.
+  await person.evaluate(() => localStorage.setItem("dc_no_usage", "1"));
+  await person.reload();
+  await expect(person.getByTestId("map-span")).toBeVisible({ timeout: 30_000 });
+  const keyed = person.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/usage/controls"));
+  const keyedAnswer = person.waitForResponse((r) => r.url().endsWith("/api/usage/controls"));
+  await range(person, 21600).click();
+  expect(controls(await keyed).automated).toBe(true);
+  expect((await keyedAnswer).status()).toBe(204);
+  expect((await total("map-range"))?.count ?? 0).toBe(before + 2);
+  await range(person, 3600).click();
+  await person.evaluate(() => localStorage.removeItem("dc_no_usage"));
   await person.close();
   expect(seen).toEqual([]);
   expect(msgs).toEqual([]);

@@ -7,9 +7,11 @@
 //! with no `data-testid`). The uses are queued and sent together every
 //! [`FLUSH`] to `POST /api/usage/controls`, so typing or dragging never
 //! floods the server; a field's text is never sent, only that it changed.
-//! An automated browser (`navigator.webdriver`, set by every Playwright run,
-//! the post-deploy checks on the boxes among them: songplayer's rule, #223)
-//! marks what it sends `automated`, and the server keeps none of it.
+//! An automated browser marks what it sends `automated`, and the server
+//! keeps none of it (#223, songplayer's two rules): one with
+//! `navigator.webdriver` (every Playwright run), or one whose localStorage
+//! holds [`NO_USAGE_KEY`] (a browser that hides webdriver, as the
+//! post-deploy read-back's Playwright MCP does: it sets the key first).
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -110,8 +112,30 @@ pub fn push(queue: &mut Vec<ControlEvent>, e: ControlEvent) {
 
 thread_local! {
     static QUEUE: RefCell<Vec<ControlEvent>> = const { RefCell::new(Vec::new()) };
-    /// `navigator.webdriver`, read once.
-    static AUTOMATED: bool = webdriver();
+    /// Automated, read once ([`excluded`]).
+    static AUTOMATED: bool = excluded(webdriver(), no_usage_key().as_deref());
+}
+
+/// The localStorage key that marks a browser's uses as automated (any
+/// value): a check run in a browser that does not say `navigator.webdriver`.
+pub const NO_USAGE_KEY: &str = "dc_no_usage";
+
+/// Whether a page's uses are automated: `navigator.webdriver`, or
+/// [`NO_USAGE_KEY`] set.
+pub fn excluded(webdriver: bool, no_usage: Option<&str>) -> bool {
+    webdriver || no_usage.is_some()
+}
+
+/// [`NO_USAGE_KEY`]'s value, if it is set (a browser without storage, or
+/// one that refuses it, has none).
+fn no_usage_key() -> Option<String> {
+    window()
+        .local_storage()
+        .ok()
+        .flatten()?
+        .get_item(NO_USAGE_KEY)
+        .ok()
+        .flatten()
 }
 
 /// `navigator.webdriver === true`: an automated browser (#223).
@@ -415,6 +439,16 @@ mod tests {
             Some("svc-input/ndi.source")
         );
         assert_eq!(control_name("", Some("x")), None);
+    }
+
+    #[test]
+    fn an_automated_browser_is_one_with_webdriver_or_the_no_usage_key() {
+        assert!(!excluded(false, None));
+        assert!(excluded(true, None));
+        // Any value of the key, also an empty one.
+        assert!(excluded(false, Some("1")));
+        assert!(excluded(false, Some("")));
+        assert_eq!(NO_USAGE_KEY, "dc_no_usage");
     }
 
     #[test]

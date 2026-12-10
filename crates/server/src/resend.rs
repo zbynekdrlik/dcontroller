@@ -466,9 +466,14 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
                         asked,
                     } => {
                         if first {
+                            let counts = if s.version >= 2 {
+                                "still missing is its own given_up count"
+                            } else {
+                                "dstack older than 0.6.278: still missing is the two-reads estimate"
+                            };
                             info!(device = %d.name, ability = ability(s.ability), serves = s.serves,
-                                links_on = s.links_total, state_version = s.version,
-                                "resend: device answers its resend state (version 2: still missing is its own count)");
+                                links_on = s.links_total, state_version = s.version, counts,
+                                "resend: device answers its resend state");
                         }
                         let (rows, next) = step(base.get(&key), &s);
                         base.insert(key.clone(), next);
