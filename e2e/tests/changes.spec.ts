@@ -231,7 +231,7 @@ test("leaving the Changes page while its read is out is quiet", async ({ page })
   });
   page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
   await page.goto("/#clock");
-  await expect(page.getByTestId("tab-clock")).toBeAttached({ timeout: 30_000 });
+  await expect(page.getByTestId("clock-table")).toBeVisible({ timeout: 30_000 });
   // The changes' answer comes 2 s late.
   let answered = 0;
   const changesApi = (u: URL) => u.pathname === "/api/changes";
@@ -244,7 +244,8 @@ test("leaving the Changes page while its read is out is quiet", async ({ page })
   try {
     // Open it and leave at once, its first read still out.
     await nav(page, "changes");
-    await expect(page.getByText("Loading…")).toBeVisible();
+    // The Changes page's own loading line (the app's has a testid).
+    await expect(page.locator("p.status:not([data-testid])", { hasText: "Loading…" })).toBeVisible();
     await nav(page, "clock");
     await expect(page.getByTestId("clock-table")).toBeVisible({ timeout: 15_000 });
     await expect.poll(() => answered, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
@@ -298,14 +299,17 @@ test("the Changes page shows the newest answer, never an older one, and follows 
   // test device's `Mix L` is TX 9.
   let n = 0;
   let renumber = false;
+  let renumbered = false;
   await page.route((u: URL) => u.pathname === "/api/devices", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     const dev = body.devices.find((d: any) => d.name === DEVICE);
     n += 1;
     dev.channels.rx[0].label = `Spare 1 (${n})`;
-    if (renumber) dev.channels.tx.find((c: any) => c.label === "Mix L").channel = 9;
+    const now = renumber;
+    if (now) dev.channels.tx.find((c: any) => c.label === "Mix L").channel = 9;
     await route.fulfill({ response, json: body });
+    if (now) renumbered = true;
   });
   try {
     await page.goto("/#changes");
@@ -328,8 +332,10 @@ test("the Changes page shows the newest answer, never an older one, and follows 
     await held[2].fulfill({ json: log("answer-4") });
     await expect(row).toContainText("answer-4");
     expect(await page.evaluate(() => (window as any).e2eSeen)).toEqual([]);
-    // The device list renumbers `Mix L`: the row follows (the next read).
+    // The device list renumbers `Mix L`: the row follows (a read started
+    // after the page has the renumbered list).
     renumber = true;
+    await expect.poll(() => renumbered, { timeout: 30_000 }).toBe(true);
     const after = held.length;
     await expect.poll(() => held.length, { timeout: 30_000 }).toBeGreaterThan(after);
     await held[held.length - 1].fulfill({ json: log("answer-5") });
