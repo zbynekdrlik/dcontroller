@@ -478,9 +478,13 @@ test("vdisplay's status reads as values: a row per screen and receiver, numbers 
   const vd = (path: string, init?: RequestInit) =>
     fetch(`http://${VDISPLAY.at}${path}`, { ...init, headers: { "user-agent": "e2e-spec" } });
   await vd("/_test/reset", { method: "POST" });
-  const state = async () =>
-    ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === VDISPLAY.at)?.status?.screens ?? null;
-  await expect.poll(state, { timeout: 30_000, intervals: [1_000] }).not.toBeNull();
+  // The reader's next status after the reset (every 2 s): the first
+  // config's two screens, HDMI-A-2 off (the spec before saved it on).
+  const state = async () => {
+    const screens = ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === VDISPLAY.at)?.status?.screens;
+    return screens ? Object.entries<any>(screens).map(([k, s]) => `${k} ${s.enabled}`) : null;
+  };
+  await expect.poll(state, { timeout: 30_000, intervals: [1_000] }).toEqual(["HDMI-A-1 true", "HDMI-A-2 false"]);
   for (const width of [1280, 420]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto(`/#map/service/${encodeURIComponent(VDISPLAY.at)}`);
