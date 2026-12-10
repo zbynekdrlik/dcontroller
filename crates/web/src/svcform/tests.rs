@@ -754,10 +754,37 @@ fn a_list_of_numbers_is_typed_as_numbers_apart_and_checked_against_its_schema() 
     assert_eq!(refused("1024"), "CPU cores: 1024 is more than 1023");
     assert_eq!(refused("-1"), "CPU cores: -1 is less than 0");
     assert_eq!(refused("0,,1"), "CPU cores: an empty item");
-    // Shown as typed, a list of plain values apart by commas.
-    assert_eq!(shown(Some(&json!([0, 1]))), "0, 1");
-    assert_eq!(shown(Some(&json!(["a", "b"]))), "a, b");
-    assert_eq!(shown(Some(&Value::Null)), "");
+    // Shown as typed: the list's numbers apart by commas; none is empty.
+    assert_eq!(shown_as(cpus, Some(&json!([0, 1]))), "0, 1");
+    assert_eq!(shown_as(cpus, Some(&Value::Null)), "");
+    assert_eq!(shown_as(cpus, None), "");
+    // Any other field as before: a list in a JSON field reads back as JSON
+    // (review of #241: `a, b` would not parse again).
+    let tags = fields(&schema_with_tags(), &Value::Null);
+    let tag = by(&tags, "tags");
+    assert_eq!(shown_as(tag, Some(&json!(["a", "b"]))), r#"["a","b"]"#);
+    assert_eq!(
+        parse(tag, &shown_as(tag, Some(&json!(["a", "b"])))),
+        Ok(json!(["a", "b"]))
+    );
+    assert_eq!(shown(Some(&json!([0, 1]))), "[0,1]");
+    // Whole numbers are read exactly, past 2^53 too.
+    let mut big = schema.clone();
+    big["properties"]["cpus"]["items"] = json!({"type": "integer"});
+    let f = fields(&big, &config);
+    assert_eq!(
+        parse(by(&f, "cpus"), "9007199254740993, 9007199254740992"),
+        Ok(json!([
+            9_007_199_254_740_993_u64,
+            9_007_199_254_740_992_u64
+        ]))
+    );
+    // A field that may be a number or a list keeps its own bounds.
+    let mut either = schema.clone();
+    either["properties"]["cpus"] = json!({"type": ["integer", "array"], "minimum": 5, "items": {"type": "integer", "minimum": 0}});
+    let f = fields(&either, &config);
+    assert_eq!(by(&f, "cpus").kind, Kind::Number { integer: true });
+    assert_eq!(by(&f, "cpus").min, Some(5.0));
     // A list that must hold one and may not be none: empty is refused.
     let mut must = schema.clone();
     must["properties"]["cpus"]["type"] = json!("array");
@@ -766,8 +793,7 @@ fn a_list_of_numbers_is_typed_as_numbers_apart_and_checked_against_its_schema() 
     assert!(!cpus.nullable);
     assert_eq!(parse(cpus, ""), Err("CPU cores: at least 1".to_owned()));
     // A list of anything else is still edited as JSON (the generic form).
-    let tags = fields(&schema_with_tags(), &Value::Null);
-    assert_eq!(by(&tags, "tags").kind, Kind::Json);
+    assert_eq!(tag.kind, Kind::Json);
 }
 
 fn schema_with_tags() -> Value {

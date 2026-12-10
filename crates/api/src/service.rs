@@ -858,6 +858,23 @@ mod tests {
             vec![row("cpus", "0, 1, 2", "0, 1")]
         );
         assert!(diff(&json!({"cpus": [0, 1]}), &json!({"cpus": [0, 1.0]})).is_empty());
+        // Only a list of numbers is one value (review of #241): texts could
+        // read alike (`["a, b"]`, `["a", "b"]`), so they stay item by item.
+        assert_eq!(
+            rows(diff(&json!({"t": ["a, b"]}), &json!({"t": ["a", "b"]}))),
+            vec![row("t.0", "a, b", "a"), row("t.1", "none", "b")]
+        );
+        assert_eq!(text(&json!(["a", "b"])), r#"["a","b"]"#);
+        // A whole number past 2^53 and a float are the same only when the
+        // float holds it exactly.
+        assert_eq!(
+            rows(diff(
+                &json!({"id": 9_007_199_254_740_993_u64}),
+                &json!({"id": 9_007_199_254_740_992.0})
+            )),
+            vec![row("id", "9007199254740993", "9007199254740992.0")]
+        );
+        assert!(diff(&json!({"id": 4096}), &json!({"id": 4096.0})).is_empty());
         // A list of objects is still its leaves.
         assert_eq!(
             rows(diff(&json!({"l": [{"a": 1}]}), &json!({"l": [{"a": 2}]}))),

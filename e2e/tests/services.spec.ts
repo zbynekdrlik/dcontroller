@@ -566,8 +566,9 @@ test("vdisplay's CPU cores are typed as numbers apart, refused by name, saved as
     };
     await saved("0 1", "CPU cores: none → 0, 1");
     expect((await (await vd("/api/config")).json()).cpus).toEqual([0, 1]);
-    const logged = ((await (await page.request.get("/api/changes")).json()) as any[]).find((e) => e.kind === "service" && e.rx_device === VDISPLAY.at);
-    expect(logged).toMatchObject({ name_before: "cpus: none", name_asked: "cpus: 0, 1", name_after: "cpus: 0, 1" });
+    // This save's row (the list is newest first): what it held, asked and holds.
+    const logged = ((await (await page.request.get("/api/changes")).json()) as any[]).filter((e) => e.kind === "service" && e.rx_device === VDISPLAY.at);
+    expect(logged[0]).toMatchObject({ name_before: "cpus: none", name_asked: "cpus: 0, 1", name_after: "cpus: 0, 1" });
     await panel.getByTestId("svc-reload").click();
     await expect(cpus).toHaveValue("0, 1");
 
