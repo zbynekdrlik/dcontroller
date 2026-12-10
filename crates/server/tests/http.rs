@@ -29,6 +29,7 @@ fn off() -> dcontroller::Shared {
         switches: std::sync::Arc::default(),
         resend: std::sync::Arc::default(),
         resend_switch: std::sync::Arc::default(),
+        netcfg: std::sync::Arc::default(),
     }
 }
 
@@ -614,4 +615,113 @@ async fn a_resend_switch_of_a_device_not_listed_is_refused_in_words_and_logged()
     let (status, text, _) = get(dir.path(), "/api/history/stream-obs").await;
     assert_eq!(status, StatusCode::OK);
     assert!(text.contains(r#""resend":[]"#), "{text}");
+}
+
+#[tokio::test]
+async fn an_automated_browsers_uses_are_not_recorded() {
+    // #223: a page in a browser with `navigator.webdriver` marks what it
+    // sends; the server keeps none of it, and answers as for any use.
+    let shared = off();
+    let dir = web();
+    let send = |uri: &str, body: String| {
+        let req = Request::post(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let svc = app(dir.path(), shared.clone());
+        async move { svc.oneshot(req).await.unwrap().status() }
+    };
+    let ev = r#"{"view":"map","control":"map-range","value":"1 h","kind":"click"}"#;
+    let used = |s: &dcontroller::Shared| {
+        s.history
+            .usage(dcontroller::history::unix_now(), None)
+            .unwrap()
+    };
+    assert_eq!(
+        send(
+            "/api/usage/controls",
+            format!(r#"{{"events":[{ev}],"automated":true}}"#)
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(
+            "/api/usage",
+            r#"{"view":"devices","automated":true}"#.into()
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let u = used(&shared);
+    assert!(u.controls.is_empty() && u.per_control.is_empty() && u.rows.is_empty());
+    // The same use from a person's browser is kept.
+    assert_eq!(
+        send("/api/usage/controls", format!(r#"{{"events":[{ev}]}}"#)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send("/api/usage", r#"{"view":"devices"}"#.into()).await,
+        StatusCode::NO_CONTENT
+    );
+    let u = used(&shared);
+    assert_eq!(u.per_control.len(), 1);
+    assert_eq!(u.per_control[0].control, "map-range");
+    assert_eq!(u.rows.len(), 1);
+}
+
+#[tokio::test]
+async fn an_addressing_set_or_a_reboot_of_a_device_not_listed_is_refused_in_words_and_logged() {
+    // #224: a 200 with ok false (the browser logs nothing), nothing sent.
+    let shared = off();
+    let set = post_local(
+        shared.clone(),
+        "/api/addressing",
+        r#"{"device":"amp","port":0,"addressing":{"mode":"static","ip":"10.77.7.10","netmask":"255.255.255.0","gateway":"10.77.7.1","dns":"10.77.7.1"}}"#,
+    )
+    .await;
+    let set: dcontroller_api::netcfg::NetReply = serde_json::from_str(&set).unwrap();
+    assert!(!set.ok);
+    assert!(
+        set.message
+            .starts_with("refused: the device does not answer its network info"),
+        "{}",
+        set.message
+    );
+    assert!(set.message.ends_with("nothing sent"), "{}", set.message);
+    let bad = post_local(
+        shared.clone(),
+        "/api/addressing",
+        r#"{"device":"amp","port":0,"addressing":{"mode":"static","ip":"10.77.7","netmask":"255.255.255.0"}}"#,
+    )
+    .await;
+    assert!(bad.contains("the address is not an IPv4 address"), "{bad}");
+    let reboot = post_local(shared.clone(), "/api/reboot", r#"{"device":"amp"}"#).await;
+    let reboot: dcontroller_api::netcfg::NetReply = serde_json::from_str(&reboot).unwrap();
+    assert!(!reboot.ok);
+    assert!(
+        reboot.message.ends_with("no reboot sent"),
+        "{}",
+        reboot.message
+    );
+    // Each is in Changes, as asked.
+    let log = shared.changes.list().unwrap();
+    let kinds: Vec<(&str, &str, bool)> = log
+        .iter()
+        .map(|e| (e.kind.as_str(), e.what.as_str(), e.ok))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("addressing", "reboot", false),
+            ("addressing", "set", false),
+            ("addressing", "set", false)
+        ]
+    );
+    // What was asked, also when refused before the device was read.
+    assert_eq!(log[2].rx_label, "primary");
+    assert_eq!(
+        log[2].name_asked.as_deref(),
+        Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
+    );
 }

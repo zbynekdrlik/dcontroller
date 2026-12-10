@@ -1,7 +1,7 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { root, routed, nav } from "../env";
+import { asPerson, root, routed, nav } from "../env";
 
 // A change made outside dcontroller (here a rename straight over ARC by the
 // `arc_rename` helper, through dstack, as Dante Controller or a mixer would)
@@ -21,6 +21,8 @@ test.use({ timezoneId: "America/New_York" });
 
 test("a channel renamed outside dcontroller shows in Changes", async ({ page }) => {
   test.setTimeout(120_000);
+  // Its record of use is checked (#142): a person's browser (#223).
+  await asPerson(page);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);

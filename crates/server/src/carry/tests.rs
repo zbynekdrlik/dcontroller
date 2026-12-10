@@ -1034,6 +1034,7 @@ fn the_stored_names_move_in_one_go_and_the_latency_history_stays_whole() {
             &api::UseEvent {
                 view: "map".into(),
                 target: target.into(),
+                ..api::UseEvent::default()
             },
         )
         .unwrap();
@@ -1199,6 +1200,7 @@ fn a_rename_seen_moves_the_place_and_the_history_and_leaves_the_scenes_and_the_l
         &api::UseEvent {
             view: "map".into(),
             target: "device/mics".into(),
+            ..api::UseEvent::default()
         },
     )
     .unwrap();

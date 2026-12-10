@@ -875,6 +875,9 @@ pub fn network_view(ports: &[NetInterface]) -> Vec<api::NetPort> {
             netmask: p.netmask.to_string(),
             gateway: p.gateway.to_string(),
             dns: p.dns.to_string(),
+            static_ip: p.is_static(),
+            configured: p.configured.map(crate::netcfg::view),
+            reboot_needed: p.reboot_needed(),
         })
         .collect()
 }
@@ -1592,6 +1595,7 @@ mod tests {
                 netmask: Ipv4Addr::new(255, 255, 255, 0),
                 gateway: Ipv4Addr::new(10, 0, 0, 1),
                 dns: Ipv4Addr::UNSPECIFIED,
+                configured: None,
             },
             NetInterface {
                 link_mbit: 0,
@@ -1601,6 +1605,7 @@ mod tests {
                 netmask: Ipv4Addr::UNSPECIFIED,
                 gateway: Ipv4Addr::UNSPECIFIED,
                 dns: Ipv4Addr::UNSPECIFIED,
+                configured: None,
             },
         ];
         let v = network_view(&ports);

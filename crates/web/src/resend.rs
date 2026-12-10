@@ -29,8 +29,13 @@ pub fn device_of<'a>(links: Option<&'a Links>, to: &str) -> Option<&'a ResendDev
 
 /// Recovered and still missing in the Map's window `span`.
 pub fn in_window(l: &ResendLine, span: map::Span) -> (u64, u64) {
-    let k = map::Span::ALL.iter().position(|s| *s == span).unwrap_or(1);
+    let k = window_of(span);
     (l.recovered[k], l.missing[k])
+}
+
+/// The place of the Map's window `span` in a line's counts.
+pub fn window_of(span: map::Span) -> usize {
+    map::Span::ALL.iter().position(|s| *s == span).unwrap_or(1)
 }
 
 /// What the link does, after the line's state (dstack#524's slot table):
@@ -192,6 +197,15 @@ pub fn range_sums(h: &History, from: &str) -> (u64, u64) {
     })
 }
 
+/// What the late originals filled over the whole range of `h`, from
+/// `from` (dstack v0.6.278: lost - recovered - given_up; its buckets are
+/// signed, the range's sum is clamped at 0).
+pub fn range_filled(h: &History, from: &str) -> u64 {
+    series_of(h, from).map_or(0, |s| {
+        u64::try_from(s.filled_late.iter().sum::<i64>()).unwrap_or(0)
+    })
+}
+
 /// The confirmation question of a switch.
 pub fn question(from: &str, to: &str, on: bool) -> String {
     if on {
@@ -337,6 +351,7 @@ mod tests {
             state: state.into(),
             recovered,
             missing,
+            ..ResendLine::default()
         }
     }
 
@@ -474,11 +489,13 @@ mod tests {
                 source: "MBC-SNV".into(),
                 recovered: vec![0, 120, 5],
                 missing: vec![0, 4, 0],
+                ..ResendSeries::default()
             }],
             ..History::default()
         };
         assert_eq!(range_sums(&h, "mbc-snv"), (125, 4));
         assert_eq!(range_sums(&h, "dsg"), (0, 0));
+        assert_eq!(range_filled(&h, "mbc-snv"), 0);
         // The line's chart carries its own source's bars only.
         let v: serde_json::Value =
             serde_json::from_str(&hist::link_chart_json(&h, "mbc-snv", 300)).unwrap();
@@ -490,6 +507,24 @@ mod tests {
         // A device's chart (every source) draws none.
         let v: serde_json::Value = serde_json::from_str(&hist::chart_json(&h, 300)).unwrap();
         assert!(v.get("resend").is_none());
+    }
+
+    #[test]
+    fn what_the_late_originals_filled_is_the_ranges_signed_sum_clamped() {
+        let h = |filled: Vec<i64>| History {
+            t: vec![0, 60, 120],
+            resend: vec![ResendSeries {
+                source: "a".into(),
+                recovered: vec![0; 3],
+                missing: vec![0, 1, 0],
+                filled_late: filled,
+            }],
+            ..History::default()
+        };
+        // Lost in one bucket, given up in the next: +1 then -1.
+        assert_eq!(range_filled(&h(vec![3, -1, 0]), "a"), 2);
+        assert_eq!(range_filled(&h(vec![0, -2, 1]), "a"), 0);
+        assert_eq!(range_filled(&h(vec![]), "b"), 0);
     }
 
     #[test]

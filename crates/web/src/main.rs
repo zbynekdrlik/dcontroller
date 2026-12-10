@@ -33,6 +33,7 @@ mod mdns;
 mod menu;
 mod mtr;
 mod net;
+mod netcfg;
 mod pages;
 mod panelmeters;
 mod parts;
@@ -436,6 +437,7 @@ fn App() -> impl IntoView {
     provide_context(far_now);
     provide_context(renamed::Last::new());
     provide_context(resend::Last::new());
+    provide_context(netcfg::NetCtl::new());
     let load_far = move || {
         spawn_local(async move {
             match fetch_far().await {
@@ -591,6 +593,7 @@ fn App() -> impl IntoView {
         </div>
         <ConfirmDialog/>
         <RenameDialog/>
+        <netcfg::Dialog/>
         <SettingDialog/>
         <MulticastDialog/>
         <MulticastDeleteDialog/>
@@ -1129,6 +1132,11 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("port", _) => format!("plugged in {} ({})", e.rx_device, e.rx_label),
         // A resend link switched (#219): receiver ← source.
         ("resend", _) => format!("resend @ {} \u{2190} {}", e.rx_device, e.rx_label),
+        // A device's addressing (#224): set on an interface, the reboot
+        // that applies it, its return.
+        ("addressing", "set") => format!("set IP of {} @ {}", e.rx_label, e.rx_device),
+        ("addressing", "reboot") => format!("reboot @ {}", e.rx_device),
+        ("addressing", _) => format!("back after the reboot @ {}", e.rx_device),
         ("status", "mdns") => format!("mDNS sender {} ({})", e.rx_label, e.rx_device),
         ("status", "mdns-browser") => {
             format!("96 s browser {} ({})", e.rx_label, e.rx_device)
@@ -1642,7 +1650,11 @@ fn use_of(hash: &str) -> dcontroller_api::UseEvent {
         .ok()
         .map(String::from)
         .unwrap_or(target);
-    dcontroller_api::UseEvent { view, target }
+    dcontroller_api::UseEvent {
+        view,
+        target,
+        automated: usage::automated(),
+    }
 }
 
 /// Tells the server what was just opened; a failure costs nothing but
@@ -1743,6 +1755,7 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
             | "service"
             | "port"
             | "resend"
+            | "addressing"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {

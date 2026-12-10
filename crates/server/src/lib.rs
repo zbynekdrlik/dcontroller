@@ -15,6 +15,7 @@ pub mod known;
 pub mod latency;
 pub mod mdns;
 pub mod meters;
+pub mod netcfg;
 pub mod othernet;
 pub mod reroute;
 pub mod resend;
@@ -200,6 +201,8 @@ pub struct Shared {
     pub resend: resend::Latest,
     /// Resend link switches, one at a time (#219).
     pub resend_switch: std::sync::Arc<resend::Switcher>,
+    /// Devices' addressing sets and reboots, one at a time (#224).
+    pub netcfg: std::sync::Arc<netcfg::NetCfg>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -680,6 +683,11 @@ async fn record_use(
     axum::Json(e): axum::Json<dcontroller_api::UseEvent>,
 ) -> StatusCode {
     let who = user(&headers);
+    if e.automated {
+        // #223: a Playwright run or a post-deploy check is no use.
+        tracing::debug!(user = %who, view = %e.view, "usage: an automated browser's open not recorded");
+        return StatusCode::NO_CONTENT;
+    }
     let now = history::unix_now();
     tracing::info!(user = %who, view = %e.view, target = %e.target, "opened");
     match tokio::task::spawn_blocking(move || s.history.record_use(now, &who, &e)).await {
@@ -703,8 +711,13 @@ async fn record_controls(
     axum::Json(b): axum::Json<dcontroller_api::ControlEvents>,
 ) -> StatusCode {
     let who = user(&headers);
-    let now = history::unix_now();
     let sent = b.events.len();
+    if b.automated {
+        // #223: a Playwright run or a post-deploy check is no use.
+        tracing::debug!(user = %who, sent, "usage: an automated browser's controls not recorded");
+        return StatusCode::NO_CONTENT;
+    }
+    let now = history::unix_now();
     match tokio::task::spawn_blocking(move || s.history.record_controls(now, &who, &b.events)).await
     {
         Ok(Ok(n)) => {
@@ -1146,6 +1159,8 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/far/plan", post(reroute::far_plan_route))
         .route("/api/far/reroute", post(reroute::far_reroute_route))
         .route("/api/resend", post(resend::switch_route))
+        .route("/api/addressing", post(netcfg::set_route))
+        .route("/api/reboot", post(netcfg::reboot_route))
         .route("/api/setting", axum::routing::post(setting))
         .route("/api/changes", get(changes))
         .route("/api/multicast", axum::routing::post(multicast))

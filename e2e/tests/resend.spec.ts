@@ -2,7 +2,7 @@ import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { nav, root, run } from "../env";
+import { nav, root, routed, run } from "../env";
 
 // Resend on the Map line (#219, dstack #524, mockup v2): two dstack-dev of
 // the `normal` profile, a source that serves resends (10.199.0.4) and a
@@ -14,7 +14,10 @@ import { nav, root, run } from "../env";
 // the resends too leaves holes still missing, and the line turns red. With
 // no line from the source any more, the link still on is switched off on
 // the receiver's own panel. The test device (`low_latency`) refuses a
-// switch of its own line.
+// switch of its own line. dstack v0.6.278's receiver counts what it gave
+// up itself (#219: "still missing" is exact). The source renamed outside
+// dcontroller (#217): its receiver's link moves to the new name only with
+// the confirmed re-route, and back.
 const DEVICE = "dc-e2e-device";
 const SOURCE = "dc-e2e-resend-src";
 const RESEND = "dc-e2e-resend";
@@ -24,6 +27,8 @@ const SELF = `#map/link/${DEVICE}/${DEVICE}`;
 // and its resend port (31848), on its address.
 const RX_PORTS = ["29800", "0xfff8"];
 const RESEND_PORT = ["31848", "0xffff"];
+const ARC = resolve(root, "target/debug/examples/arc_rename");
+const RENAMED = "dc-e2e-resend-new";
 
 function watch(page: Page): string[] {
   const msgs: string[] = [];
@@ -70,11 +75,12 @@ async function stop(child: ChildProcess) {
   }
 }
 
-test("a resend link is switched on only on a confirmed click, recovers what the network lost, shows what stays missing, and a refusal shows at the button", async ({ page }) => {
-  test.setTimeout(420_000);
+test("a resend link is switched on only on a confirmed click, recovers what the network lost, shows what stays missing, follows a confirmed re-route, and a refusal shows at the button", async ({ page }) => {
+  test.setTimeout(720_000);
   const msgs = watch(page);
   const json = async (path: string) => (await page.request.get(path)).json();
-  const line = async () => ((await json("/api/links")).resend as any[]).find((l) => l.from === SOURCE && l.to === RESEND) ?? null;
+  const lineFrom = async (from: string) => ((await json("/api/links")).resend as any[]).find((l) => l.from === from && l.to === RESEND) ?? null;
+  const line = () => lineFrom(SOURCE);
   const answers = async () => ((await json("/api/links")).resend_devices as any[]).map((d) => `${d.device} ${d.ability}`);
   // The resend entries, the newest first (as the log lists them).
   const logged = async () => ((await json("/api/changes")) as any[]).filter((e) => e.kind === "resend");
@@ -89,6 +95,8 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
   const failed = Promise.race(children.map((c) => new Promise<never>((_, fail) => c.once("error", fail))));
   failed.catch(() => {});
   let shaped = false;
+  // The source's name while the spec renamed it (#217).
+  let renamed = "";
   try {
     await Promise.race([Promise.all(children.map((c) => new Promise((ok) => c.once("spawn", ok)))), failed]);
     await expect.poll(async () => ((await json("/api/devices")).devices as any[]).find((d) => d.name === RESEND)?.channels?.rx?.length ?? 0, { timeout: 60_000 }).toBe(2);
@@ -181,8 +189,55 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await expect(page.getByTestId("map-state")).toHaveClass(/bad/);
     await expect(page.getByTestId("map-missing")).toHaveClass(/bad/, { timeout: 30_000 });
     await expect(label).toContainText(/ missing/, { timeout: 30_000 });
+    // dstack v0.6.278 (#219): the receiver's own count of what it gave up,
+    // said in the tile's hover.
+    expect((await line()).exact).toBe(true);
+    await expect(page.getByTestId("map-missing")).toHaveAttribute("title", /own count of packets given up/);
     tc("qdisc", "del", "dev", "lo", "root");
     shaped = false;
+
+    // #217: the source renamed over its ARC (as Dante Controller does). The
+    // server knows it across the rename by its MAC on its ARC port, its
+    // known devices written every 30 s: the MAC read, then one write.
+    const arc = ((await json("/api/devices")).devices as any[]).find((d) => d.name === SOURCE).address as string;
+    const known = async (name: string) => {
+      await expect
+        .poll(async () => ((await json("/api/devices")).devices as any[]).find((d) => d.name === name)?.network?.[0]?.mac ?? "", { timeout: 60_000 })
+        .not.toBe("");
+      await page.waitForTimeout(31_000);
+    };
+    const follows = async (from: string, to: string) => {
+      expect(execFileSync(ARC, [routed.ip, arc, "device", "0", to]).toString().trim()).toBe(to);
+      renamed = to === SOURCE ? "" : to;
+      await page.goto(`/#map/device/${to}`);
+      const card = page.getByTestId("map-dev-renamed");
+      await expect(card).toBeVisible({ timeout: 120_000 });
+      // Nothing switched by itself: the link is still on the old name.
+      expect((await lineFrom(from))?.on).toBe(true);
+      expect((await lineFrom(to))?.on ?? false).toBe(false);
+      const seen = (await logged()).length;
+      page.once("dialog", (d) => d.accept());
+      await card.getByTestId("renamed-reroute").click();
+      // The answer says what the re-route did to the link.
+      await expect(page.getByTestId("renamed-note")).toHaveText(`Re-routed 1 receiver to ${to} · resend links moved to ${to}: ${RESEND}`, { timeout: 30_000 });
+      // Its resend link moved with the confirmed re-route: off for the old
+      // name, on for the new one, read back, each in Changes.
+      await expect.poll(async () => (await lineFrom(to))?.on ?? false, { timeout: 30_000 }).toBe(true);
+      expect((await lineFrom(from))?.on ?? false).toBe(false);
+      const why = `with the re-route of ${from} to ${to}`;
+      const [on, off] = await logged();
+      expect((await logged()).length - seen).toBe(2);
+      expect(off).toMatchObject({ user: "local", rx_device: RESEND, rx_label: from, name_before: "on", name_asked: "off", name_after: "off", ok: true, message: `switched off (${why})` });
+      expect(on).toMatchObject({ user: "local", rx_device: RESEND, rx_label: to, name_before: "off", name_asked: "on", name_after: "on", ok: true, message: `switched on (${why})` });
+    };
+    await known(SOURCE);
+    await follows(SOURCE, RENAMED);
+    // The re-routed line offers its link on.
+    await page.goto(`/#map/link/${RENAMED}/${RESEND}`);
+    await expect(page.getByTestId("map-resend")).toHaveText("Resend: on", { timeout: 30_000 });
+    // Renamed back: the link follows back on the confirmed re-route.
+    await known(RENAMED);
+    await follows(RENAMED, SOURCE);
 
     // Unsubscribed: no line from the source now. The link is still on, so
     // the receiver's own panel offers its switch, named by its source.
@@ -221,11 +276,19 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await nav(page, "changes");
     const rows = page.locator('[data-testid="change-row"][data-kind="resend"]');
     await expect(rows.first()).toContainText(`resend @ ${DEVICE} ← ${DEVICE}`, { timeout: 15_000 });
-    // This run's three (on, off, the refusal), whatever earlier runs left.
-    expect((await logged()).length - before).toBe(3);
+    // This run's seven (on, off and on again with each re-route, off, the
+    // refusal), whatever earlier runs left.
+    expect((await logged()).length - before).toBe(7);
     await expect(rows.filter({ hasText: `resend @ ${RESEND} ← ${SOURCE}` }).nth(1)).toBeVisible();
   } finally {
     if (shaped) tc("qdisc", "del", "dev", "lo", "root");
+    if (renamed) {
+      try {
+        const arc = ((await json("/api/devices")).devices as any[]).find((d) => d.name === renamed)?.address;
+        if (arc) execFileSync(ARC, [routed.ip, arc, "device", "0", SOURCE]);
+      } catch {}
+      await page.request.post("/api/resend", { data: { receiver: RESEND, source: renamed, on: false } }).catch(() => {});
+    }
     // Off whatever happened above, then the devices go.
     await page.request.post("/api/resend", { data: { receiver: RESEND, source: SOURCE, on: false } }).catch(() => {});
     await page.request.post("/api/subscription", { data: { rx_device: RESEND, rx_channel: 1, source: null } }).catch(() => {});
@@ -233,7 +296,7 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await expect
       .poll(async () => (await listed()).filter((n) => n === RESEND || n === SOURCE).length, { timeout: 90_000, intervals: [2_000] })
       .toBe(0);
-    for (const name of [RESEND, SOURCE]) await page.request.post("/api/forget", { data: { device: name } });
+    for (const name of [RESEND, SOURCE, RENAMED]) await page.request.post("/api/forget", { data: { device: name } });
   }
   expect(msgs).toEqual([]);
 });

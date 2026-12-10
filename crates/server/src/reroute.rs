@@ -39,6 +39,7 @@ use crate::change::Changes;
 use crate::dante;
 use crate::history::unix_now;
 
+pub mod links;
 #[cfg(test)]
 mod tests;
 
@@ -115,6 +116,9 @@ pub struct Outcome {
     /// The receiving devices a subscription was asked of, sent or refused
     /// before sending (read again).
     pub touched: Vec<String>,
+    /// The receiving devices with a channel re-routed (their resend links
+    /// follow, [`links`]).
+    pub moved: Vec<String>,
 }
 
 /// What `old` to `new` is: no rename to re-route (`Err`), one in letter
@@ -191,6 +195,9 @@ pub fn run_with(
         }
         if r.ok {
             out.rerouted.push(receiver(c));
+            if !out.moved.contains(&c.rx_device) {
+                out.moved.push(c.rx_device.clone());
+            }
         } else {
             out.failed.push((receiver(c), r.message));
         }
@@ -450,6 +457,17 @@ pub async fn far_reroute_route(
             &ask,
             Some(deadline),
         );
+        // The receivers' resend links follow (#217), after the answer: the
+        // bridge waits only for the re-route.
+        let (s2, old, new) = (
+            s.clone(),
+            ask.old.trim().to_owned(),
+            ask.new.trim().to_owned(),
+        );
+        let what = format!("{old} to {new} by {user}");
+        links::spawn_if_due(&r, &what, move |moved| {
+            links::after(&s2, &user, &old, &new, &moved);
+        });
         far_reply(&ask.old, &ask.new, r)
     })
     .await
@@ -518,10 +536,23 @@ pub async fn reroute_route(
             log(&s.changes, &who, old, new, false, format!("refused: {why}"));
             return Err(why).into();
         }
-        s.reroute
-            .run(&s.dante, &s.history, &s.changes, &who, &req, None)
-            .map(|o| o.rerouted)
-            .into()
+        let r = s
+            .reroute
+            .run(&s.dante, &s.history, &s.changes, &who, &req, None);
+        // The receivers' resend links follow (#217) before the answer, so
+        // the page's next read shows them on the new name; the answer says
+        // what they came to.
+        let moves = links::due(&r)
+            .map(|m| links::after(&s, &who, old, new, m))
+            .unwrap_or_default();
+        match r {
+            Ok(o) => api::RenameReply {
+                ok: true,
+                message: links::summary(&moves, new).unwrap_or_default(),
+                value: Some(o.rerouted),
+            },
+            Err(why) => Err(why).into(),
+        }
     })
     .await
     .map(axum::Json)

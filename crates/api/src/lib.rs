@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod chan;
+pub mod netcfg;
 mod rename;
 pub mod resend;
 pub use rename::*;
@@ -304,6 +305,15 @@ pub struct NetPort {
     pub netmask: String,
     pub gateway: String,
     pub dns: String,
+    /// It runs a fixed address, not DHCP (#224, dstack v0.6.276).
+    #[serde(default)]
+    pub static_ip: bool,
+    /// What its next reboot takes, when the device says (#224).
+    #[serde(default)]
+    pub configured: Option<netcfg::Addressing>,
+    /// The configuration differs from what runs: a reboot applies it.
+    #[serde(default)]
+    pub reboot_needed: bool,
 }
 
 /// A device's channels, read over ARC.
@@ -1095,16 +1105,24 @@ pub struct UseEvent {
     pub view: String,
     #[serde(default)]
     pub target: String,
+    /// Sent by an automated browser (`navigator.webdriver`: a Playwright
+    /// run, a post-deploy check): not recorded (#223).
+    #[serde(default)]
+    pub automated: bool,
 }
 
 /// How often each view and thing was opened over the last [`Usage::days`],
-/// and each control used (#200).
+/// and each control used (#200): per control and value, and per control
+/// (#223, airuleset#1450: its uses, the days it was used on, its first and
+/// last use). dcontroller has no live window, so there is no use in one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub days: u32,
     pub rows: Vec<UseCount>,
     #[serde(default)]
     pub controls: Vec<ControlCount>,
+    #[serde(default)]
+    pub per_control: Vec<ControlTotal>,
 }
 
 /// One use of a control (#200): the view it was on, the control (its
@@ -1123,6 +1141,10 @@ pub struct ControlEvent {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlEvents {
     pub events: Vec<ControlEvent>,
+    /// Sent by an automated browser (`navigator.webdriver`): not recorded
+    /// (#223).
+    #[serde(default)]
+    pub automated: bool,
 }
 
 /// How often a control (and value) was used over the last [`Usage::days`].
@@ -1133,7 +1155,21 @@ pub struct ControlCount {
     pub count: u64,
     /// Distinct days it was used on.
     pub days: u32,
-    /// Unix seconds of the last time.
+    /// Unix seconds of the first and the last time (in [`Usage::days`]).
+    #[serde(default)]
+    pub first: i64,
+    pub last: i64,
+}
+
+/// How often a control was used, all its values together (#223).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlTotal {
+    pub control: String,
+    pub count: u64,
+    /// Distinct days it was used on.
+    pub days: u32,
+    /// Unix seconds of the first and the last time.
+    pub first: i64,
     pub last: i64,
 }
 

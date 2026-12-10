@@ -326,6 +326,17 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         })
         .unwrap_or_default()
     });
+    // Its addressing (#224): set, and the reboot that applies it.
+    let net = found
+        .as_ref()
+        .and_then(|v| v.network.clone().filter(|n| !n.is_empty()).map(|n| (v.name.clone(), n)))
+        .map(|(device, ports)| {
+            let pending = ports.iter().any(|p| p.reboot_needed);
+            view! {
+                <crate::netcfg::SetIp device=device.clone() ports=ports.clone()/>
+                {pending.then(|| view! { <crate::netcfg::RebootButton device=device ports=ports/> })}
+            }
+        });
     let body = match (found, absent) {
         (Some(dev), _) => view! {
             <div class="device map-device" data-testid="map-device-body"><DeviceBody dev=dev/></div>
@@ -352,6 +363,7 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {renamed.map(|r| view! { <crate::renamed::Card r=r/> })}
         {crate::renamed::note(&name)}
         {(!video_box).then(|| view! { <a class="act" href=changes data-testid="map-changes">{format!("Changes of {name}")}</a> })}
+        {net}
         {orphans.into_iter().map(|from| view! { <crate::resend::Switch from=from to=name.clone() named=true/> }).collect_view()}
         {place}
         {body}

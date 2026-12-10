@@ -42,6 +42,15 @@ export const VIDEO = {
   obs: "obs-e2e",
   conn: "jxs:cam-e2e->obs-e2e:JXS cam-e2e src",
 } as const;
+// The E2E browser is automated (`navigator.webdriver`), so the page marks
+// its record of use and the server keeps none of it (#223, songplayer's
+// rule). A spec that checks a use is recorded opens its page as a person's
+// browser: `navigator.webdriver` false from the page's first script.
+export async function asPerson(page: import("@playwright/test").Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false, configurable: true });
+  });
+}
 
 /// Opens the menu behind the burger and goes to a page (#122: the menu is
 /// closed until asked for). A page in the closed "Advanced" group (#221:

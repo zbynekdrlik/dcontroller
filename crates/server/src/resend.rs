@@ -73,16 +73,25 @@ pub struct Counts {
     pub asked: u64,
     pub lost: u64,
     pub recovered: u64,
-    /// Lost and not recovered in time (`lost - recovered`, the ticket's
-    /// measure), counted once holes are settled: open at two reads in a
-    /// row ([`step`]). dstack counts a loss at its first ask and its
-    /// recovery when the resent packet comes, so a hole open at one read
-    /// may be recovered right after it. An approximation: the counts are
-    /// per slot, not per hole (two holes each open at one read count as
-    /// one), and a hole the late original filled stays in `lost`.
+    /// Lost and not recovered in time: gaps the audio had. A version-2
+    /// read (dstack v0.6.278) gives it exactly, the growth of the slot's
+    /// `given_up` (holes still open at the playout point). A version-1
+    /// read has no such counter: `lost - recovered`, counted once holes
+    /// are settled, open at two reads in a row ([`step`]); dstack counts a
+    /// loss at its first ask and its recovery when the resent packet
+    /// comes, so a hole open at one read may be recovered right after it.
+    /// That estimate is per slot, not per hole (two holes each open at one
+    /// read count as one), and a hole the late original filled stays in
+    /// `lost`.
     pub missing: u64,
     pub duplicated: u64,
     pub too_late: u64,
+    /// What the late originals filled (dstack#583): `lost - recovered -
+    /// given_up` of this read's growth, version 2 only (0 for version 1).
+    /// Signed: a hole lost at one read and given up at the next counts +1
+    /// then -1, so any range's sum is that range's figure (shown clamped
+    /// at 0).
+    pub filled: i64,
 }
 
 impl Counts {
@@ -93,6 +102,7 @@ impl Counts {
         self.missing += o.missing;
         self.duplicated += o.duplicated;
         self.too_late += o.too_late;
+        self.filled += o.filled;
     }
 
     /// It counted anything.
@@ -140,13 +150,17 @@ enum From {
 /// The read `now` against the last one (`prev`): what it added per source
 /// device (case aside, its first spelling; only sources that counted
 /// anything) and the baseline for the next read. Every counter grows by
-/// its difference; one that fell started again from zero. A hole is
-/// missing once it is open at two reads in a row (`min` of the two reads'
-/// open holes), counted once (`Slot::settled`): a hole whose resend comes
-/// right after a read is never missing. A slot with no flow (no source)
-/// belongs to no line.
+/// its difference; one that fell started again from zero. Still missing:
+/// a version-2 read's `given_up` growth (exact), and what the late
+/// originals filled beside it ([`Counts::filled`]); a version-1 read's
+/// hole is missing once it is open at two reads in a row (`min` of the two
+/// reads' open holes), counted once (`Slot::settled`): a hole whose resend
+/// comes right after a read is never missing. A slot with no flow (no
+/// source) belongs to no line.
 pub fn step(prev: Option<&Baseline>, now: &ResendState) -> (Vec<(String, Counts)>, Baseline) {
     let restarted = prev.is_some_and(|p| p.started_unix_ms != now.started_unix_ms);
+    // dstack v0.6.278's state body: each slot's packets given up.
+    let exact = now.version >= 2;
     let mut out: Vec<(String, Counts)> = Vec::new();
     let mut next = Baseline {
         started_unix_ms: now.started_unix_ms,
@@ -163,7 +177,9 @@ pub fn step(prev: Option<&Baseline>, now: &ResendState) -> (Vec<(String, Counts)
                 .find(|x| x.slot == e.slot && x.source.eq_ignore_ascii_case(src))
             {
                 Some(x)
-                    if e.counts.lost < x.counts.lost || e.counts.recovered < x.counts.recovered =>
+                    if e.counts.lost < x.counts.lost
+                        || e.counts.recovered < x.counts.recovered
+                        || e.counts.given_up < x.counts.given_up =>
                 {
                     From::Zero
                 }
@@ -179,13 +195,25 @@ pub fn step(prev: Option<&Baseline>, now: &ResendState) -> (Vec<(String, Counts)
         };
         let g = |n: u64, b: u64| if n >= b { n - b } else { n };
         let held = open(&before).min(open(&e.counts));
+        let (lost, recovered) = (
+            g(e.counts.lost, before.lost),
+            g(e.counts.recovered, before.recovered),
+        );
+        let (missing, filled) = if exact {
+            let given_up = g(e.counts.given_up, before.given_up);
+            let s = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+            (given_up, s(lost) - s(recovered) - s(given_up))
+        } else {
+            (held.saturating_sub(settled), 0)
+        };
         let d = Counts {
             asked: g(e.counts.asked, before.asked),
-            lost: g(e.counts.lost, before.lost),
-            recovered: g(e.counts.recovered, before.recovered),
-            missing: held.saturating_sub(settled),
+            lost,
+            recovered,
+            missing,
             duplicated: g(e.counts.duplicated, before.duplicated),
             too_late: g(e.counts.too_late, before.too_late),
+            filled,
         };
         next.slots.push(Slot {
             slot: e.slot,
@@ -303,27 +331,32 @@ pub fn lines(
                 to: device.clone(),
                 on,
                 state: state.to_owned(),
+                exact: s.version >= 2,
                 ..api::ResendLine::default()
             });
         }
     }
-    for (rx, tx, recovered, missing) in windows {
-        let same =
-            |l: &api::ResendLine| l.to.eq_ignore_ascii_case(rx) && l.from.eq_ignore_ascii_case(tx);
+    for w in windows {
+        let same = |l: &api::ResendLine| {
+            l.to.eq_ignore_ascii_case(&w.rx) && l.from.eq_ignore_ascii_case(&w.tx)
+        };
         match out.iter_mut().find(|l| same(l)) {
             Some(l) => {
-                l.recovered = *recovered;
-                l.missing = *missing;
+                l.recovered = w.recovered;
+                l.missing = w.missing;
+                l.filled_late = w.filled;
             }
             None => {
-                let answers = reads.iter().any(|(d, _)| d.eq_ignore_ascii_case(rx));
+                let read = reads.iter().find(|(d, _)| d.eq_ignore_ascii_case(&w.rx));
                 out.push(api::ResendLine {
-                    from: tx.clone(),
-                    to: rx.clone(),
+                    from: w.tx.clone(),
+                    to: w.rx.clone(),
                     on: false,
-                    state: if answers { "off" } else { "" }.to_owned(),
-                    recovered: *recovered,
-                    missing: *missing,
+                    state: if read.is_some() { "off" } else { "" }.to_owned(),
+                    recovered: w.recovered,
+                    missing: w.missing,
+                    filled_late: w.filled,
+                    exact: read.is_some_and(|(_, s)| s.version >= 2),
                 });
             }
         }
@@ -434,7 +467,8 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
                     } => {
                         if first {
                             info!(device = %d.name, ability = ability(s.ability), serves = s.serves,
-                                links_on = s.links_total, "resend: device answers its resend state");
+                                links_on = s.links_total, state_version = s.version,
+                                "resend: device answers its resend state (version 2: still missing is its own count)");
                         }
                         let (rows, next) = step(base.get(&key), &s);
                         base.insert(key.clone(), next);

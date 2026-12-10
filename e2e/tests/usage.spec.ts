@@ -1,9 +1,12 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
-import { nav } from "../env";
+import { asPerson, nav } from "../env";
 
 // #200: one time choice on the Map (5 min, 1 h, 3 h, 6 h) sets both the
 // colours' window and the chart's range; every control's use is recorded
-// and /api/usage reports it per control.
+// and /api/usage reports it per control and value, and per control with
+// its days, first and last use (#223). The E2E browser is automated
+// (`navigator.webdriver`): what it sends is marked and never kept, so a
+// spec that counts a use opens its page as a person's browser (`asPerson`).
 const DEVICE = "dc-e2e-device";
 
 function watchConsole(page: Page): string[] {
@@ -51,9 +54,61 @@ test("the Map has one time choice of four ranges for its colours and its chart",
   expect(msgs).toEqual([]);
 });
 
+test("an automated browser's uses are marked and never kept; a person's show per control with its days, first and last use", async ({ page, context }) => {
+  test.setTimeout(90_000);
+  const msgs = watchConsole(page);
+  type Total = { control: string; count: number; days: number; first: number; last: number };
+  const total = async (control: string): Promise<Total | undefined> =>
+    ((await (await page.request.get("/api/usage")).json()).per_control as Total[]).find((c) => c.control === control);
+  const controls = (r: { postData(): string | null }) => JSON.parse(r.postData() ?? "{}");
+  // The E2E browser itself: its open and its control uses go out marked.
+  const opened = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/usage");
+  await page.goto("/#map");
+  await expect(page.getByTestId("map-span")).toBeVisible({ timeout: 30_000 });
+  expect(await page.evaluate(() => navigator.webdriver)).toBe(true);
+  expect(controls(await opened)).toMatchObject({ view: "map", automated: true });
+  const before = (await total("map-range"))?.count ?? 0;
+  const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/usage/controls"));
+  const answered = page.waitForResponse((r) => r.url().endsWith("/api/usage/controls"));
+  await range(page, 21600).click();
+  const batch = controls(await sent);
+  expect(batch.automated).toBe(true);
+  expect(batch.events).toContainEqual(expect.objectContaining({ control: "map-range", value: "6 h", kind: "click" }));
+  expect((await answered).status()).toBe(204);
+  // Taken and not kept.
+  expect((await total("map-range"))?.count ?? 0).toBe(before);
+  await range(page, 3600).click();
+
+  // A person's browser: the same click is kept, per control.
+  const person = await context.newPage();
+  const seen = watchConsole(person);
+  await asPerson(person);
+  await person.goto("/#map");
+  await expect(person.getByTestId("map-span")).toBeVisible({ timeout: 30_000 });
+  expect(await person.evaluate(() => navigator.webdriver)).toBe(false);
+  const mine = person.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/usage/controls"));
+  await range(person, 21600).click();
+  expect(controls(await mine).automated).toBe(false);
+  await expect.poll(async () => (await total("map-range"))?.count ?? 0, { timeout: 15_000 }).toBe(before + 1);
+  const t = (await total("map-range"))!;
+  const now = Date.now() / 1000;
+  expect(t.days).toBeGreaterThanOrEqual(1);
+  expect(t.first).toBeLessThanOrEqual(t.last);
+  expect(Math.abs(t.last - now)).toBeLessThan(120);
+  // The per-value rows say their first use too.
+  const six = ((await (await page.request.get("/api/usage")).json()).controls as any[]).find((c) => c.control === "map-range" && c.value === "6 h");
+  expect(six.first).toBeLessThanOrEqual(six.last);
+  await range(person, 3600).click();
+  await person.close();
+  expect(seen).toEqual([]);
+  expect(msgs).toEqual([]);
+});
+
 test("each control used shows in /api/usage per control and value", async ({ page }) => {
   test.setTimeout(120_000);
   const msgs = watchConsole(page);
+  // Its uses are counted: a person's browser (#223).
+  await asPerson(page);
   type Row = { control: string; value: string; count: number; days: number; last: number };
   const controls = async (): Promise<Row[]> =>
     (await page.evaluate(() => fetch("/api/usage").then((r) => r.json()))).controls;

@@ -142,24 +142,37 @@ pub(super) fn what(d: Detail) -> Option<String> {
                     .join(" · ")
             })
         }
-        map::Sel::Device { name } => d.all.with(|g| {
-            map::node_of(g, &name)
-                .or_else(|| map::video_node_of(g, &name))
-                .map_or_else(String::new, |n| {
-                    let node = &g.nodes[n];
-                    let words: Vec<&str> = [
-                        Some(node.lines[0].as_str()),
-                        Some(node.lines[1].as_str()),
-                        node.badge.as_ref().map(|b| b.0.as_str()),
-                        node.dsync.as_ref().map(|b| b.0.as_str()),
-                        node.capture.as_ref().map(|b| b.0.as_str()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .filter(|t| !t.is_empty())
-                    .collect();
-                    words.join(" · ")
-                })
-        }),
+        map::Sel::Device { name } => {
+            // Its addressing per interface (#224).
+            let addressing = d.ctl.devices.with(|x| match x {
+                Some(Ok(x)) => x
+                    .devices
+                    .iter()
+                    .find(|v| hist::same_name(&v.name, &name))
+                    .and_then(|v| v.network.as_deref())
+                    .and_then(crate::netcfg::what),
+                _ => None,
+            });
+            d.all.with(|g| {
+                map::node_of(g, &name)
+                    .or_else(|| map::video_node_of(g, &name))
+                    .map_or_else(String::new, |n| {
+                        let node = &g.nodes[n];
+                        let words: Vec<&str> = [
+                            Some(node.lines[0].as_str()),
+                            Some(node.lines[1].as_str()),
+                            node.badge.as_ref().map(|b| b.0.as_str()),
+                            node.dsync.as_ref().map(|b| b.0.as_str()),
+                            node.capture.as_ref().map(|b| b.0.as_str()),
+                            addressing.as_deref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                        words.join(" · ")
+                    })
+            })
+        }
     })
 }
