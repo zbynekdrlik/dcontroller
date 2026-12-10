@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, SERVICE, VDISPLAY, VIDEO } from "../env";
+import { INTERCOM, SERVICE, VDISPLAY, VIDEO, scrollTo } from "../env";
 
 // The Map's one interaction model (#213, owner 8.12.2026): every kind of
 // box (Dante device, absent device, ASIO side, video node, rig service,
@@ -159,7 +159,7 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
       await expect(box, b.kind).toHaveCount(1, { timeout: 30_000 });
       // Nothing chosen: nothing drawn as chosen.
       await expect.poll(() => chosenDrawn(page), { message: `${b.kind}: before` }).toEqual([]);
-      await box.scrollIntoViewIfNeeded();
+      await scrollTo(box);
       const before = await scrollY(page);
       const at = await middleOf(box);
       await page.mouse.click(at.x, at.y);
@@ -334,7 +334,7 @@ test("every kind of line is chosen and let go the same way, carries its latency 
     await view(page, l.view);
     const line = map.locator(`[data-testid="map-edge"][data-edge="${l.hash}"]`);
     await expect(line, l.kind).toHaveCount(1, { timeout: 40_000 });
-    await line.scrollIntoViewIfNeeded();
+    await scrollTo(line);
     const before = await scrollY(page);
     const at = await lineMiddle(line);
     await page.mouse.click(at.x, at.y);

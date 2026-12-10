@@ -1,4 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
+import { scrollTo } from "../env";
 
 // #206 (owner, 7.12.2026): a Map line keeps its label (its latency) only
 // where it fits, off every box and every other label. The lines in trouble
@@ -177,7 +178,7 @@ test("a label lies over every line and under every box; a click on it chooses it
   expect(Math.max(...order.labels)).toBeLessThan(Math.min(...order.boxes));
   // Nothing covers a label: at its centre the label itself is on top
   // (every label on the screen; the dense rig's lines cross many).
-  await svg.scrollIntoViewIfNeeded();
+  await scrollTo(svg);
   const covered = await svg.evaluate((s) => {
     const out: string[] = [];
     let seen = 0;
