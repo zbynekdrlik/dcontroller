@@ -26,8 +26,7 @@ pub(crate) fn kind_of(sel: &map::Sel) -> Kind {
     }
 }
 
-/// A state's chip; a Dante or video connection's in the window shown, a
-/// bridge's in the last hour (its figures cover the hour).
+/// A state's chip, in the window shown (#200, #235).
 pub(crate) fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
     chip_in(state, kind, expect_context::<MapCtl>().span.get_untracked())
 }
@@ -46,7 +45,10 @@ fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, Str
             "chip bad",
             format!("frames lost in the last {}", span.words()),
         ),
-        (map::State::Bad, Kind::Bridge) => ("chip bad", "underruns in the last hour".to_owned()),
+        (map::State::Bad, Kind::Bridge) => (
+            "chip bad",
+            format!("underruns in the last {}", span.words()),
+        ),
         (map::State::Warn, Kind::Video) => (
             "chip warn",
             format!("frames duplicated or skipped in the last {}", span.words()),

@@ -1,5 +1,6 @@
 //! The map (dcontroller #122): what is connected to what, and how each
-//! connection did in the last hour. The connections come from the devices'
+//! connection did in the window chosen (#200, 5 min as it opens, #235).
+//! The connections come from the devices'
 //! RX subscriptions (the network as it is now), their figures from the
 //! server's link summaries; a bridge device's two delays are two more
 //! connections, to its ASIO side. Pure, so it is tested on the host: the
@@ -285,12 +286,12 @@ pub struct Edge {
     /// On the line: the receiver's latency (a bridge: its hold time).
     /// Empty for none: a rig service's leg has no label (#206).
     pub label: String,
-    /// On the line when audio was lost in the last hour: `12 late`.
+    /// On the line when audio was lost in the window: `12 late`.
     pub lost: Option<String>,
     /// The hover text.
     pub title: String,
-    /// How bad, for the worst-first order: lost in the hour, then the
-    /// peak's share of the latency (per mille).
+    /// How bad, for the worst-first order: lost in the window, then the
+    /// window's peak's share of its latency (per mille).
     pub weight: (u64, u32),
     /// Its subscribed channels no live flow carries (#163): the line is
     /// red whatever its figures say.
@@ -520,11 +521,12 @@ pub fn link_state(l: &LinkSummary, span: Span) -> State {
     }
 }
 
-fn per_mille(l: &LinkSummary) -> u32 {
-    if l.latency_us == 0 {
+/// A window's peak as a share of its latency, per mille.
+fn per_mille(f: Figures) -> u32 {
+    if f.latency_us == 0 {
         return 0;
     }
-    u32::try_from(u64::from(l.peak_us) * 1000 / u64::from(l.latency_us)).unwrap_or(u32::MAX)
+    u32::try_from(u64::from(f.peak_us) * 1000 / u64::from(f.latency_us)).unwrap_or(u32::MAX)
 }
 
 /// Each device's own dsync clock as its box's second badge (#124), from
@@ -957,7 +959,10 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 label: text.label,
                 lost: text.lost,
                 title,
-                weight: sum.map_or((0, 0), |s| (s.late_1h, per_mille(s))),
+                weight: sum.map_or((0, 0), |s| {
+                    let f = span.figures(s);
+                    (f.late, per_mille(f))
+                }),
                 uncarried: bad.len(),
                 leg: None,
                 words: text.words,
@@ -1075,15 +1080,15 @@ pub fn worst_first(g: &Graph) -> Vec<&Edge> {
     all
 }
 
-/// The connections' last hour in one line (#122 step 3).
+/// The connections in the window shown, in one line (#122 step 3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Health {
     /// Dante connections, and how many of them are measured.
     pub links: usize,
     pub measured: usize,
-    /// Measured ones that lost nothing in the last hour.
+    /// Measured ones that lost nothing in the window.
     pub clean: usize,
-    /// Those that lost audio in the last hour, worst first: name and count.
+    /// Those that lost audio in the window, worst first: name and count.
     pub lost: Vec<(String, u64)>,
     /// Video connections that lost frames in the window (#124), worst
     /// first: `source → sink` and the frames.
@@ -1093,7 +1098,7 @@ pub struct Health {
     /// Video connections with frames duplicated or skipped in the window
     /// (a Dante link has no amber, #206).
     pub warn: usize,
-    /// Bridges, and their underruns in the last hour.
+    /// Bridges, and their underruns in the window.
     pub bridges: usize,
     pub underruns: u64,
 }
