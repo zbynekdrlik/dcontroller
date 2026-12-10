@@ -352,7 +352,7 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     await page.goto("/#map");
     await page.getByTestId("map-layer-video").click();
     const node = page.locator(`svg.map g.node.service[data-service="${VDISPLAY.at}"]`);
-    await expect(node).toContainText("vdisplay 0.1.42", { timeout: 30_000 });
+    await expect(node).toContainText("vdisplay 0.1.43", { timeout: 30_000 });
     await node.click();
     await expect(page.getByTestId("svc-panel")).toHaveAttribute("data-service", VDISPLAY.at);
     const panel = page.getByTestId("map-detail");
@@ -496,6 +496,97 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     const agents = await asked();
     expect(agents.some((a) => a.startsWith("PUT /api/config "))).toBe(true);
     for (const a of agents) expect(a).toMatch(/ dcontroller\/\d+\.\d+\.\d+$/);
+  } finally {
+    await vd("/_test/reset", { method: "POST" });
+  }
+  expect(msgs).toEqual([]);
+});
+
+// vdisplay v0.1.43's CPU cores (#241, vstack#51): a box-wide list of core
+// numbers or none, from its schema (`["array", "null"]` of integers 0-1023,
+// at least one, unique). Typed and shown as `0, 1`, never as JSON; what its
+// schema refuses is refused by name before the save; the confirm and the
+// log say it as numbers. The double runs on four cores: a core outside them
+// is saved but not applied, and its status says so (health warn).
+test("vdisplay's CPU cores are typed as numbers apart, refused by name, saved as a list and read in its status", async ({ page }) => {
+  test.setTimeout(150_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const vd = (path: string, init?: RequestInit) =>
+    fetch(`http://${VDISPLAY.at}${path}`, { ...init, headers: { "user-agent": "e2e-spec" } });
+  await vd("/_test/reset", { method: "POST" });
+  try {
+    const service = async () => ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === VDISPLAY.at);
+    await expect.poll(async () => (await service())?.status?.cpus_error ?? "unread", { timeout: 30_000, intervals: [1_000] }).toBeNull();
+    await page.goto(`/#map/service/${encodeURIComponent(VDISPLAY.at)}`);
+    const panel = page.getByTestId("map-detail");
+    const form = panel.getByTestId("svc-form");
+    const cpus = panel.locator('[data-testid="svc-input"][data-path="cpus"]');
+    const error = panel.getByTestId("svc-field-error");
+    // The box's own field, by its title, before the screens' table; none
+    // set (every core).
+    await expect(cpus).toHaveValue("", { timeout: 30_000 });
+    await expect(form.getByText("CPU cores", { exact: true })).toBeVisible();
+    await expect(form.getByTestId("svc-section-head")).toHaveText(["Screens"]);
+    expect(await cpus.evaluate((c) => (c.compareDocumentPosition(document.querySelector('[data-testid="svc-table"]')!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)).toBe(true);
+    const typed = async (text: string) => {
+      await cpus.fill(text);
+      await cpus.press("Enter");
+    };
+
+    // What vdisplay refuses is refused by name; no save is asked.
+    for (const [text, why] of [
+      ["0, 0", "CPU cores: 0 given twice"],
+      ["0, x", "CPU cores: x is not a number"],
+      ["1024", "CPU cores: 1024 is more than 1023"],
+    ]) {
+      await typed(text);
+      await expect(error).toHaveText(why);
+      await panel.getByTestId("svc-save").click();
+      await expect(panel.getByTestId("svc-note")).toHaveText(why);
+      await expect(page.getByTestId("svc-change")).toHaveCount(0);
+    }
+
+    // Two cores, spaces or commas: the confirm says them as numbers, the
+    // service gets a list, the log says it so.
+    const saved = async (text: string, change: string) => {
+      await typed(text);
+      await expect(error).toHaveCount(0);
+      await panel.getByTestId("svc-save").click();
+      await expect(page.getByTestId("svc-change")).toHaveText([change]);
+      await page.getByTestId("svc-confirm-save").click();
+      await expect(panel.getByTestId("svc-note")).toHaveText("saved and read back: 1 field changed");
+    };
+    await saved("0 1", "CPU cores: none → 0, 1");
+    expect((await (await vd("/api/config")).json()).cpus).toEqual([0, 1]);
+    const logged = ((await (await page.request.get("/api/changes")).json()) as any[]).find((e) => e.kind === "service" && e.rx_device === VDISPLAY.at);
+    expect(logged).toMatchObject({ name_before: "cpus: none", name_asked: "cpus: 0, 1", name_after: "cpus: 0, 1" });
+    await panel.getByTestId("svc-reload").click();
+    await expect(cpus).toHaveValue("0, 1");
+
+    // Its status: the set in force and no error, as values.
+    if (!(await panel.getByTestId("map-details").evaluate((d) => (d as HTMLDetailsElement).open))) {
+      await panel.getByTestId("map-details-open").click();
+    }
+    const status = panel.getByTestId("svc-status");
+    const row = (name: string) => status.locator("tr").filter({ has: page.getByRole("rowheader", { name, exact: true }) }).locator("td");
+    await expect(row("cpus")).toHaveText("0, 1", { timeout: 15_000 });
+    await expect(row("cpus error")).toHaveText("none");
+
+    // A core the box does not have: saved, not applied; vdisplay keeps its
+    // set, says why, and its health warns.
+    await saved("7", "CPU cores: 0, 1 → 7");
+    await expect.poll(async () => (await service())?.health, { timeout: 15_000 }).toBe("warn");
+    await expect(row("cpus error")).toHaveText("core 7 is not one the unit allows (0-3): kept 0-3", { timeout: 15_000 });
+    await expect(row("cpus")).toHaveText("0, 1, 2, 3");
+
+    // Cleared: none, every core again.
+    await saved("", "CPU cores: 7 → none");
+    expect((await (await vd("/api/config")).json()).cpus).toBeNull();
+    await expect.poll(async () => (await service())?.health, { timeout: 15_000 }).toBe("ok");
   } finally {
     await vd("/_test/reset", { method: "POST" });
   }

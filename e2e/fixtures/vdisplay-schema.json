@@ -3,6 +3,22 @@
   "additionalProperties": false,
   "description": "Each HDMI output's NDI picture and its sound on an ALSA device (vstack#51, vstack#67).",
   "properties": {
+    "cpus": {
+      "default": null,
+      "description": "The core numbers the whole service runs on (every thread, the NDI decode included), applied live; null = every core the service was started with (its unit's CPUAffinity). On a camera box never the capture core or the core of the grabber's USB interrupt. Cores 0..1023.",
+      "items": {
+        "maximum": 1023,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "minItems": 1,
+      "title": "CPU cores",
+      "type": [
+        "array",
+        "null"
+      ],
+      "uniqueItems": true
+    },
     "screens": {
       "additionalProperties": {
         "additionalProperties": false,

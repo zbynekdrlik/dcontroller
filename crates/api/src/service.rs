@@ -828,12 +828,28 @@ mod tests {
             vec![
                 row("ndi.source", "CAM 1", "CAM 2"),
                 row("alsa", "hw:0", "none"),
-                row("keep.1", "2", "3"),
-                row("keep.2", "none", "4"),
+                row("keep", "1, 2", "1, 3, 4"),
                 row("new", "none", "true"),
             ]
         );
         assert!(diff(&a, &a).is_empty());
+        // A list of plain values is one value, as its field is (vdisplay
+        // v0.1.43's CPU cores, vstack#51): never item by item under a path
+        // no field has.
+        assert_eq!(
+            rows(diff(&json!({"cpus": null}), &json!({"cpus": [0, 1]}))),
+            vec![row("cpus", "none", "0, 1")]
+        );
+        assert_eq!(
+            rows(diff(&json!({"cpus": [0, 1, 2]}), &json!({"cpus": [0, 1]}))),
+            vec![row("cpus", "0, 1, 2", "0, 1")]
+        );
+        assert!(diff(&json!({"cpus": [0, 1]}), &json!({"cpus": [0, 1.0]})).is_empty());
+        // A list of objects is still its leaves.
+        assert_eq!(
+            rows(diff(&json!({"l": [{"a": 1}]}), &json!({"l": [{"a": 2}]}))),
+            vec![row("l.0.a", "1", "2")]
+        );
         assert_eq!(
             rows(diff(&json!({"x": 1, "y": 2}), &json!({"x": 1}))),
             vec![row("y", "2", "none")]

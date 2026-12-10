@@ -415,7 +415,18 @@ mod tests {
     fn a_maps_items_with_objects_inside_are_one_table_a_row_per_key() {
         let (schema, mut config) = vdisplay_v2();
         let s = sections(&schema, &config);
-        assert_eq!(s.len(), 1, "{s:?}");
+        // The box's own field first (CPU cores, v0.1.43), headless, then
+        // the screens.
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(s[0].head, "");
+        let Body::Fields(top) = &s[0].body else {
+            panic!("{:?}", s[0].body)
+        };
+        assert_eq!(
+            top.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(),
+            ["CPU cores"]
+        );
+        let s = &s[1..];
         assert_eq!(s[0].head, "Screens");
         let Body::Table(t) = &s[0].body else {
             panic!("{:?}", s[0].body)
