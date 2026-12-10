@@ -161,8 +161,10 @@ test("a subscription changed from another controller names its address", async (
 
 // The page's choices hold while the device list changes (main CI run
 // 48474671180: "What is opened" was chosen, then a read after the outside
-// rename changed the list, the page was built again and its table went):
-// the filter and "Show older" are the page's state, never reset by a poll.
+// rename changed the list, the page was built again and its table went).
+// The page is mounted once while it shows: a changed device list reads its
+// changes again in place (no rebuild, no flash), and only coming to it from
+// another page, by the menu or an address, opens it on everything again.
 test("the Changes page keeps its filter while the device list changes", async ({ page }) => {
   test.setTimeout(90_000);
   const msgs: string[] = [];
@@ -174,12 +176,11 @@ test("the Changes page keeps its filter while the device list changes", async ({
   await expect(page.getByTestId("changes-filter")).toBeVisible({ timeout: 30_000 });
   await page.getByTestId("changes-usage").click();
   await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
-  await expect(page.getByTestId("changes-table")).toBeHidden();
-  // Every device read from now on differs from the one before (the server's
-  // real answer, one label changed per read), as after a rename. The page
-  // is built inside the device poll: a mark on its filter goes with the
-  // first rebuild, so the checks below come after one.
+  await expect(page.getByTestId("usage-summary").or(page.getByTestId("usage-empty"))).toBeVisible();
+  // A mark on the filter goes with any rebuild of the page.
   await page.getByTestId("changes-filter").evaluate((e) => ((e as HTMLElement).dataset.e2eMark = "1"));
+  // Every device read from now on differs from the one before (the server's
+  // real answer, one label changed per read), as after a rename.
   let n = 0;
   const devices = (u: URL) => u.pathname === "/api/devices";
   await page.route(devices, async (route) => {
@@ -191,15 +192,25 @@ test("the Changes page keeps its filter while the device list changes", async ({
     await route.fulfill({ response, json: body });
   });
   try {
-    await expect(page.locator('[data-testid="changes-filter"][data-e2e-mark]')).toHaveCount(0, { timeout: 40_000 });
+    // A changed list reads the changes again: the page took it.
+    const reread = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/changes", { timeout: 40_000 });
+    await reread;
     expect(n).toBeGreaterThanOrEqual(1);
+    await expect(page.locator('[data-testid="changes-filter"][data-e2e-mark]')).toHaveCount(1);
     await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
-    await expect(page.getByTestId("changes-table")).toBeHidden();
     await expect(page.getByTestId("changes-all")).not.toHaveClass(/\bon\b/);
+    await expect(page.getByTestId("usage-summary").or(page.getByTestId("usage-empty"))).toBeVisible();
+    await expect(page.getByTestId("changes-table")).toBeHidden();
   } finally {
     await page.unroute(devices);
   }
-  // Another page and back: the page opens on everything again.
+  // Another page and back by the menu, then by an address: the page opens
+  // on everything again.
+  await nav(page, "clock");
+  await expect(page.getByTestId("changes-filter")).toHaveCount(0);
+  await nav(page, "changes");
+  await expect(page.getByTestId("changes-all")).toHaveClass(/\bon\b/, { timeout: 15_000 });
+  await page.getByTestId("changes-usage").click();
   await page.goto("/#clock");
   await expect(page.getByTestId("changes-filter")).toHaveCount(0);
   await page.goto("/#changes");
