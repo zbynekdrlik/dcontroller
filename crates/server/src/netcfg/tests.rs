@@ -293,14 +293,14 @@ fn a_reboot_is_done_only_once_the_device_went_silent() {
         "done, the device went silent: it restarts, its audio stops until it is back"
     );
     assert_eq!(todo, [(0, fixed("10.77.7.10"))]);
-    // Sent, but it still answers at the end of the wait: not taken, not
-    // sent again, and no return to follow.
+    // Sent, but not seen going silent within the wait: not confirmed (it
+    // may still restart), not sent again, and no return to follow.
     let still = reboot_words(&InfoError::NotConfirmed {
         ask: info_client::Ask::Reboot,
     });
     assert_eq!(
         still,
-        "sent, but the device never went silent: it still answered after 8 s, not confirmed (not sent again)"
+        "sent, but the device was not seen going silent within the 8 s wait: not confirmed (not sent again)"
     );
     let mut dev = Stand::new(vec![Ok(pending)]);
     dev.reboot = Err(still.clone());
@@ -327,7 +327,7 @@ fn a_reboot_is_done_only_once_the_device_went_silent() {
     // come after the send: it says so.
     assert_eq!(
         reboot_words(&InfoError::Malformed {
-            ask: info_client::Ask::Reboot
+            ask: info_client::Ask::Network
         }),
         "refused: the device's answer does not read: no reboot sent"
     );
