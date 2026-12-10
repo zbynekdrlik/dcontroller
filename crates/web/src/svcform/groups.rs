@@ -337,8 +337,10 @@ mod tests {
             })
             .sum();
         assert_eq!(n, fields(&intercom(), &Value::Null).len());
-        // Items with no object inside: no head row above the columns.
+        // Items with no object inside: no head row above the columns; no
+        // map, so no row is a map item.
         assert!(t.heads.is_empty());
+        assert!(t.rows.iter().all(|r| r.item.is_none()));
     }
 
     #[test]
@@ -443,6 +445,20 @@ mod tests {
                 (String::new(), 1),
                 ("HDMI output".to_owned(), 2),
                 ("Picture".to_owned(), 2)
+            ]
+        );
+        // Each row knows its screen: the page marks one the config lacks.
+        let items: Vec<Option<String>> = t
+            .rows
+            .iter()
+            .map(|r| r.item.as_ref().map(|p| p.join(".")))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                Some("screens.HDMI-A-1".to_owned()),
+                Some("screens.HDMI-A-2".to_owned()),
+                Some("screens.HDMI-A-3".to_owned())
             ]
         );
         let third: Vec<String> = t.rows[2].cells.iter().map(Field::key).collect();

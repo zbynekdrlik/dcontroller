@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav } from "../env";
+import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav, root } from "../env";
 
 // A rig service on the Map (#197): its box on the Video view (#213: a
 // service that is no intercom is the Video view's), under its host's box
@@ -366,6 +368,21 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     await expect(table.locator("tbody th[scope=row]")).toHaveText(["HDMI-A-1", "HDMI-A-2", "HDMI-A-3"]);
     await expect(table.getByTestId("svc-table-group")).toHaveText(["Sound", "HDMI output", "Picture"]);
     await expect(table.locator("thead tr").last().locator("th")).toContainText(["On", "Graphics card", "Mode", "NDI stream", "NDI source"]);
+    // Twelve columns never widen the page: the table scrolls in its own
+    // wrap, inside the panel, at a desk and on a phone.
+    for (const width of [1280, 420]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(field("HDMI-A-3", "video.ndi_source")).toBeAttached();
+      const sizes = await table.evaluate((t) => {
+        const wrap = t.closest(".table-wrap") as HTMLElement;
+        const panel = t.closest('[data-testid="map-detail"]') as HTMLElement;
+        const doc = document.scrollingElement as HTMLElement;
+        return { page: doc.scrollWidth - doc.clientWidth, wrap: wrap.getBoundingClientRect().right - panel.getBoundingClientRect().right };
+      });
+      expect(sizes.page, `${width} px`).toBeLessThanOrEqual(1);
+      expect(sizes.wrap, `${width} px`).toBeLessThanOrEqual(1);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
     // The config format (`version`, `const: 2`) is the config's own, no input.
     await expect(panel.locator('[data-testid="svc-input"][data-path="version"]')).toHaveCount(0);
     await expect(form).not.toContainText("Config format");
@@ -385,13 +402,18 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     // A screen's modes are its own connector's, on its own card.
     await expect(opts("HDMI-A-1", "output.mode")).toHaveText(["auto", "1920x1080@60", "1920x1080@50", "1280x720@60", "1280x720@50"]);
     await expect(opts("HDMI-A-2", "output.mode")).toHaveText(["auto", "3840x2160@30", "1920x1080@50"]);
+    // The operator picks auto once by hand, then a mode: its option's own
+    // pick state no longer follows its attribute.
+    await field("HDMI-A-1", "output.mode").selectOption("1280x720@60");
+    await field("HDMI-A-1", "output.mode").selectOption("auto");
     await field("HDMI-A-1", "output.mode").selectOption("1920x1080@50");
     await field("HDMI-A-2", "output.mode").selectOption("1920x1080@50");
-    // card1 has no HDMI-A-1: only its mode goes back to auto.
+    // card1's HDMI-A-1 has no 1920x1080@50: only its mode goes back to
+    // auto, and the page shows auto again among card1's modes.
     await field("HDMI-A-1", "output.card").selectOption("/dev/dri/card1");
     await expect(field("HDMI-A-1", "output.mode")).toHaveValue("auto");
     await expect(field("HDMI-A-1", "output.mode").locator("option:checked")).toHaveText("auto");
-    await expect(opts("HDMI-A-1", "output.mode")).toHaveText(["auto"]);
+    await expect(opts("HDMI-A-1", "output.mode")).toHaveText(["auto", "1920x1080@60", "1280x720@50"]);
     await expect(field("HDMI-A-2", "output.mode")).toHaveValue("1920x1080@50");
     await field("HDMI-A-1", "output.card").selectOption("/dev/dri/card0");
     await field("HDMI-A-1", "output.mode").selectOption("1920x1080@50");
@@ -408,15 +430,13 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     await expect(table.getByRole("rowheader", { name: "HDMI-A-3", exact: true })).not.toHaveClass(/absent/);
 
     await panel.getByTestId("svc-save").click();
-    // The double serves the schema through JSON.stringify, so its float
-    // defaults (`0.0`, `-1.0`) arrive as `0` and `-1`.
     await expect(page.getByTestId("svc-change")).toHaveText([
       "Screens › HDMI-A-1 › HDMI output › Graphics card: auto → /dev/dri/card0",
       "Screens › HDMI-A-1 › HDMI output › Mode: auto → 1920x1080@50",
       "Screens › HDMI-A-2 › On: false → true",
-      "Screens › HDMI-A-3 › Sound › Gain: none → 0",
+      "Screens › HDMI-A-3 › Sound › Gain: none → 0.0",
       "Screens › HDMI-A-3 › Sound › Device buffer: none → 60",
-      "Screens › HDMI-A-3 › Sound › Limiter ceiling: none → -1",
+      "Screens › HDMI-A-3 › Sound › Limiter ceiling: none → -1.0",
       "Screens › HDMI-A-3 › Sound › Sound device: none → default",
       "Screens › HDMI-A-3 › Sound › Sound source: none → ndi",
       "Screens › HDMI-A-3 › Sound › Sound and picture: none → lowest_latency",
@@ -456,6 +476,73 @@ test("vdisplay's screens are a row per connector, picked within their own card a
   } finally {
     await vd("/_test/reset", { method: "POST" });
   }
+  expect(msgs).toEqual([]);
+});
+
+// A vdisplay before v0.1.42 (#227) still serves config v1: one screen at
+// the config's root, its connector nested in its card and its mode in its
+// connector, the save with `version: 1`. The page reads it as before: the
+// server's real answer for the double, passed on with v0.1.33's own schema
+// and sources and a v1 config; the save the page sends is answered as a
+// v1 vdisplay reads it back.
+test("a vdisplay on config v1 still reads in sections and saves v1", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const fixture = (name: string) => JSON.parse(readFileSync(resolve(root, "e2e/fixtures", name), "utf8"));
+  const config = {
+    version: 1,
+    video: { ndi_source: null },
+    audio: { source: "ndi", dante_channel: null, pcm: "default", latency_ms: 60, gain_db: 0.0, limiter_ceiling_dbfs: -1.0 },
+    output: { card: "auto", connector: "auto", mode: "auto" },
+  };
+  const sent: any[] = [];
+  await page.route(`**/api/services/${encodeURIComponent(VDISPLAY.at)}/config`, async (route) => {
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON();
+      sent.push(body);
+      await route.fulfill({ json: { ok: true, sent: true, message: "saved and read back: 3 fields changed", config: body.config, etag: '"v1-2"', changed: [] } });
+      return;
+    }
+    const response = await route.fetch();
+    const json = await response.json();
+    await route.fulfill({
+      response,
+      json: { ...json, ok: true, config, etag: '"v1-1"', schema: fixture("vdisplay-v1-schema.json"), sources: fixture("vdisplay-v1-sources.json"), sources_errors: [] },
+    });
+  });
+  await page.goto(`/#map/service/${encodeURIComponent(VDISPLAY.at)}`);
+  const panel = page.getByTestId("map-detail");
+  const form = panel.getByTestId("svc-form");
+  await expect(form).toBeVisible({ timeout: 30_000 });
+  const field = (path: string) => panel.locator(`[data-testid="svc-input"][data-path="${path}"]`);
+  const opts = (path: string) => field(path).locator("option");
+  // Sections by the objects' titles, no table, no config format.
+  await expect(form.getByTestId("svc-section-head")).toHaveText(["Sound", "HDMI output", "Picture"]);
+  await expect(form.getByTestId("svc-table")).toHaveCount(0);
+  await expect(field("version")).toHaveCount(0);
+  // The card's connectors, the connector's modes.
+  await expect(opts("output.connector")).toHaveText(["auto", "HDMI-A-1", "DP-1", "HDMI-A-2"]);
+  await field("output.card").selectOption("/dev/dri/card1");
+  await expect(opts("output.connector")).toHaveText(["auto", "HDMI-A-2"]);
+  await field("output.connector").selectOption("HDMI-A-2");
+  await expect(opts("output.mode")).toHaveText(["auto", "3840x2160@30", "1920x1080@50"]);
+  await field("output.mode").selectOption("1920x1080@50");
+  await panel.getByTestId("svc-save").click();
+  await expect(page.getByTestId("svc-change")).toHaveText([
+    "HDMI output › Graphics card: auto → /dev/dri/card1",
+    "HDMI output › Output: auto → HDMI-A-2",
+    "HDMI output › Mode: auto → 1920x1080@50",
+  ]);
+  await page.getByTestId("svc-confirm-save").click();
+  await expect(panel.getByTestId("svc-note")).toHaveText("saved and read back: 3 fields changed");
+  // The whole v1 config, its format kept, with the If-Match it was read with.
+  expect(sent).toHaveLength(1);
+  expect(sent[0].etag).toBe('"v1-1"');
+  expect(sent[0].config).toEqual({ ...config, output: { card: "/dev/dri/card1", connector: "HDMI-A-2", mode: "1920x1080@50" } });
   expect(msgs).toEqual([]);
 });
 

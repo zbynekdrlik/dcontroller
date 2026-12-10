@@ -837,6 +837,15 @@ mod tests {
             rows(diff(&json!({"B": {"on": true}}), &json!({}))),
             vec![row("B.on", "true", "none")]
         );
+        // One with no leaf that differs is still a change, as one value.
+        assert_eq!(
+            rows(diff(&json!({}), &json!({"x": {}}))),
+            vec![row("x", "none", "{}")]
+        );
+        assert_eq!(
+            rows(diff(&json!({"x": {"a": null}}), &json!({}))),
+            vec![row("x", "{\"a\":null}", "none")]
+        );
         // A key with a dot in it: the keys still find it.
         let d = diff(
             &json!({"hw:0.1": {"gain": 1}}),

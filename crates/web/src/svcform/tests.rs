@@ -578,10 +578,13 @@ fn a_mode_lists_within_its_own_screens_card_and_connector() {
     assert_eq!(modes("HDMI-A-2", &config), ["3840x2160@30", "1920x1080@50"]);
     // A port with no monitor has no mode listed (auto, its default, stays).
     assert!(modes("HDMI-A-3", &config).is_empty());
-    // The card is the screen's own: card1 has no HDMI-A-1.
+    // The card is the screen's own: card1's HDMI-A-1 has its own modes,
+    // and card1 has no HDMI-A-2.
     config["screens"]["HDMI-A-1"]["output"]["card"] = json!("/dev/dri/card1");
-    assert!(modes("HDMI-A-1", &config).is_empty());
+    assert_eq!(modes("HDMI-A-1", &config), ["1920x1080@60", "1280x720@50"]);
     assert_eq!(modes("HDMI-A-2", &config), ["3840x2160@30", "1920x1080@50"]);
+    config["screens"]["HDMI-A-2"]["output"]["card"] = json!("/dev/dri/card1");
+    assert!(modes("HDMI-A-2", &config).is_empty());
     // It picks by its own screen's card; the key is no config path.
     assert_eq!(
         mode("HDMI-A-1").depends(),
@@ -610,7 +613,8 @@ fn a_card_change_resets_only_its_own_screens_mode() {
     let f = fields(&schema, &config);
     config["screens"]["HDMI-A-1"]["output"]["mode"] = json!("1920x1080@50");
     config["screens"]["HDMI-A-2"]["output"]["mode"] = json!("1920x1080@50");
-    // card1 has no HDMI-A-1: its mode goes back to auto; HDMI-A-2 keeps its.
+    // card1's HDMI-A-1 has no 1920x1080@50: its mode goes back to auto;
+    // HDMI-A-2 keeps its.
     config["screens"]["HDMI-A-1"]["output"]["card"] = json!("/dev/dri/card1");
     assert_eq!(
         settle(&f, &sources, &mut config, "screens.HDMI-A-1.output.card"),
@@ -663,6 +667,31 @@ fn a_change_in_a_screen_the_config_lacks_fills_it_from_the_schema_first() {
     put(by(&f1, "output.mode"), &mut c, json!("auto"));
     assert_eq!(c, json!({"output": {"mode": "auto"}}));
     assert!(!absent(by(&f1, "output.mode"), &json!({})));
+}
+
+#[test]
+fn a_new_items_defaults_take_a_const_and_the_objects_own_default() {
+    // A map whose item has a fixed leaf (`const`), a leaf with its own
+    // default and one whose default only the object names.
+    let schema = json!({"type": "object", "properties": {"ports": {"type": "object",
+        "additionalProperties": {"type": "object", "default": {"gain": -3, "on": false},
+            "properties": {
+                "kind": {"type": "string", "const": "hdmi"},
+                "on": {"type": "boolean", "default": true},
+                "gain": {"type": "number"}}},
+        "properties": {"A": {"$ref": "#/properties/ports/additionalProperties"}}}}});
+    let f = fields(&schema, &Value::Null);
+    let on = by(&f, "ports.A.on");
+    assert_eq!(
+        on.item.as_ref().unwrap().defaults,
+        json!({"gain": -3, "on": true, "kind": "hdmi"})
+    );
+    let mut config = json!({});
+    put(on, &mut config, json!(false));
+    assert_eq!(
+        config,
+        json!({"ports": {"A": {"gain": -3, "on": false, "kind": "hdmi"}}})
+    );
 }
 
 #[test]

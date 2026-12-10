@@ -216,7 +216,9 @@ function startNoSettings(at: string): Promise<Server> {
 // that takes If-Match (412 when stale). It keeps each request's User-Agent
 // for `GET /_test/agents`.
 function startVdisplay(at: string): Promise<Server> {
-  const schema = JSON.parse(readFileSync(resolve(__dirname, "fixtures/vdisplay-schema.json"), "utf8"));
+  // The schema as its file is, never through JSON.stringify: its float
+  // defaults (`0.0`, `-1.0`) reach the page as vdisplay writes them.
+  const schema = readFileSync(resolve(__dirname, "fixtures/vdisplay-schema.json"), "utf8");
   const sources = JSON.parse(readFileSync(resolve(__dirname, "fixtures/vdisplay-sources.json"), "utf8"));
   // A screen as vdisplay's own `GET /api/config` writes it (its order).
   const screen = (enabled: boolean, ndi: string | null) => ({
@@ -310,8 +312,10 @@ function startVdisplay(at: string): Promise<Server> {
             receivers: receivers(config),
           });
         else if (at === "GET /api/config") send(200, config, true);
-        else if (at === "GET /api/schema") send(200, schema);
-        else if (at === "GET /api/sources") send(200, sources);
+        else if (at === "GET /api/schema") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(schema);
+        } else if (at === "GET /api/sources") send(200, sources);
         else if (at === "PUT /api/config") {
           const body = JSON.parse(raw);
           if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
