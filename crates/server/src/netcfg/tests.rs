@@ -275,9 +275,10 @@ fn a_reboot_is_sent_only_while_a_configuration_is_pending() {
 #[test]
 fn a_reboot_is_done_only_once_the_device_went_silent() {
     // dstack v0.6.280 (dstack issue 588): `reboot` sends it once and
-    // returns Ok only when the device stops answering, within its wait,
-    // which needs a few seconds (its CHANGELOG: 5 s or more).
-    assert!(REBOOT_WAIT >= Duration::from_secs(5), "{REBOOT_WAIT:?}");
+    // returns Ok only when the device stops answering, within its wait.
+    // A Yamaha card goes down ~10 s after the request (v0.6.284, its
+    // CHANGELOG: a wait of 20 s or more).
+    assert!(REBOOT_WAIT >= Duration::from_secs(20), "{REBOOT_WAIT:?}");
     let pending = vec![port(
         MAC,
         "10.77.7.104",
@@ -300,7 +301,7 @@ fn a_reboot_is_done_only_once_the_device_went_silent() {
     });
     assert_eq!(
         still,
-        "sent, but the device was not seen going silent within the 8 s wait: not confirmed (not sent again)"
+        "sent, but the device was not seen going silent within the 25 s wait: not confirmed (not sent again)"
     );
     let mut dev = Stand::new(vec![Ok(pending)]);
     dev.reboot = Err(still.clone());

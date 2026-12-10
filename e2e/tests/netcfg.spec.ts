@@ -161,7 +161,7 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   // device goes silent): Reboot stays off until the answer.
   const outcomes: [boolean, string][] = [
     [true, "done, the device went silent: it restarts, its audio stops until it is back"],
-    [false, "sent, but the device was not seen going silent within the 8 s wait: not confirmed (not sent again)"],
+    [false, "sent, but the device was not seen going silent within the 25 s wait: not confirmed (not sent again)"],
   ];
   for (const [ok, message] of outcomes) {
     const rebootApi = (u: URL) => u.pathname === "/api/reboot";
