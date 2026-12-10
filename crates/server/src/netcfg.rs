@@ -8,8 +8,9 @@
 //!
 //! - **Set** (`POST /api/addressing`): one at a time; the device's network
 //!   info read fresh (the log's before, its primary MAC), then dstack's
-//!   `set_addressing`, which refuses what cannot hold or would cut the
-//!   device off (`InfoError::Invalid { why }`: nothing sent) and reads the
+//!   `set_addressing`, which refuses what cannot hold, a static address
+//!   to a device that takes none (its board info, v0.6.282) or what would
+//!   cut the device off (`InfoError::Invalid { why }`: nothing sent) and reads the
 //!   interface back until it shows the write. Logged `addressing`/`set`.
 //! - **Reboot** (`POST /api/reboot`): only while a configuration is pending
 //!   (the fresh read says so); dstack's `reboot` sends it once and is done
@@ -156,11 +157,13 @@ pub fn parse(a: &napi::Addressing) -> Result<Addressing, String> {
     })
 }
 
-/// A set's words for a dstack device the write was not confirmed on: its
-/// address is its PC's (dstack takes no addressing write).
+/// A failed set's words for a dstack device: its address is its PC's. A
+/// dstack device takes no addressing write, and since dstack v0.6.282
+/// (dstack issue 588) a static one is refused before it is sent (its board
+/// info lacks the static addressing bit).
 pub fn dstack_note(message: String, dstack: bool, ok: bool) -> String {
-    if dstack && !ok && message.starts_with("sent, but") {
-        format!("{message}: a dstack device takes no addressing write, its address is its PC's")
+    if dstack && !ok {
+        format!("{message}; a dstack device's address is its PC's")
     } else {
         message
     }
@@ -196,15 +199,22 @@ pub fn words(list: &[NetInterface]) -> String {
         .join("; ")
 }
 
-/// Why a write or a reboot came back as it did: dstack's refusal (nothing
-/// sent), a write the device did not show, or the socket's words.
+/// Why a write came back as it did: dstack's refusal, or its checks
+/// before the send unanswered or unread (nothing sent: since v0.6.282 a
+/// static write first reads the device's board info, then the device
+/// itself), a write the device did not show, or the socket's words.
 pub fn info_words(e: &InfoError) -> String {
     match e {
         InfoError::Invalid { why, .. } => format!("refused: {why}: nothing sent"),
         InfoError::NotConfirmed { .. } => {
             "sent, but the device does not show it (not confirmed)".to_owned()
         }
-        InfoError::Timeout { .. } => "the device did not answer in time".to_owned(),
+        InfoError::Timeout { .. } => {
+            "refused: the device did not answer in time: nothing sent".to_owned()
+        }
+        InfoError::Malformed { .. } => {
+            "refused: the device's answer does not read: nothing sent".to_owned()
+        }
         other => other.to_string(),
     }
 }
