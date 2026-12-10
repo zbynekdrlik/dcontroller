@@ -3382,6 +3382,41 @@ mod tests {
     }
 
     #[test]
+    fn the_strip_and_the_worst_first_count_late_packets_in_the_window() {
+        // #235: the Map opens on 5 min. The Connections tile's "losing
+        // audio" count and the worst-first order speak of the window shown,
+        // as the line's own label does, never of the hour.
+        let d = Devices {
+            devices: vec![
+                dev("desk", 1, &[Some("pc"), Some("player")]),
+                dev("pc", 1, &[]),
+                dev("player", 1, &[]),
+            ],
+            ..Devices::default()
+        };
+        let mut pc = sum("pc", "desk", 5000, 900, 500, 500);
+        pc.late_5m = 3;
+        let mut player = sum("player", "desk", 5000, 900, 9, 9);
+        player.late_5m = 7;
+        let links = Links {
+            links: vec![pc, player],
+            ..Links::default()
+        };
+        let lost = |span| health(&build(&d, Some(&links), span)).lost;
+        let named = |v: &[(&str, u64)]| -> Vec<(String, u64)> {
+            v.iter().map(|&(n, c)| (n.to_owned(), c)).collect()
+        };
+        assert_eq!(
+            lost(Span::M5),
+            named(&[("player → desk", 7), ("pc → desk", 3)])
+        );
+        assert_eq!(
+            lost(Span::H1),
+            named(&[("pc → desk", 500), ("player → desk", 9)])
+        );
+    }
+
+    #[test]
     fn a_line_carries_its_latency_without_trailing_zeros() {
         assert_eq!(ms_short(5000), "5 ms");
         assert_eq!(ms_short(250), "0.25 ms");
