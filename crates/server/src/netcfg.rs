@@ -12,9 +12,13 @@
 //!   device off (`InfoError::Invalid { why }`: nothing sent) and reads the
 //!   interface back until it shows the write. Logged `addressing`/`set`.
 //! - **Reboot** (`POST /api/reboot`): only while a configuration is pending
-//!   (the fresh read says so); dstack's `reboot` sends it once. Logged
-//!   `addressing`/`reboot`. Then [`follow`] reads the device again at the
-//!   address discovery lists, every [`BACK_EVERY`] for up to [`BACK_WAIT`],
+//!   (the fresh read says so); dstack's `reboot` sends it once and is done
+//!   only once the device goes silent within [`REBOOT_WAIT`] (v0.6.280),
+//!   else it says the device was not seen going silent, that nothing was
+//!   sent, or that a socket error may have come after the send
+//!   ([`reboot_words`]). Logged `addressing`/`reboot`. Once it is done,
+//!   [`follow`] reads the device again at the address discovery lists,
+//!   every [`BACK_EVERY`] for up to [`BACK_WAIT`],
 //!   until its interfaces run what was configured, and logs
 //!   `addressing`/`back` with what they run (or that it did not come back).
 //!
@@ -43,8 +47,12 @@ mod tests;
 
 /// How long a set waits for the device to show its write.
 pub const SET_WAIT: Duration = Duration::from_secs(5);
-/// How long one read of the network info or a reboot's check waits.
+/// How long one read of the network info waits.
 pub const READ_WAIT: Duration = Duration::from_millis(1500);
+/// How long dstack's `reboot` may take: its check of the device, the
+/// reboot, then reads until the device stops answering (dstack v0.6.280,
+/// dstack issue 588; its CHANGELOG asks dcontroller for 5 s or more).
+pub const REBOOT_WAIT: Duration = Duration::from_secs(8);
 /// How often, and how long, the device's return after a reboot is read.
 pub const BACK_EVERY: Duration = Duration::from_secs(3);
 pub const BACK_WAIT: Duration = Duration::from_secs(180);
@@ -56,7 +64,8 @@ pub trait NetDevice {
     /// dstack's `set_addressing` to it: the interface read back, or what
     /// came back instead in words ([`info_words`]).
     fn set(&mut self, mac: [u8; 6], port: NetPort, a: Addressing) -> Result<NetInterface, String>;
-    /// dstack's `reboot` of it, sent; or why not, in words.
+    /// dstack's `reboot` of it: `Ok` once the device went silent; else
+    /// what came of it in words ([`reboot_words`]).
     fn reboot(&mut self, mac: [u8; 6]) -> Result<(), String>;
 }
 
@@ -200,6 +209,30 @@ pub fn info_words(e: &InfoError) -> String {
     }
 }
 
+/// What dstack's `reboot` came to when the device did not go silent: sent
+/// once but not seen going silent within the wait (not confirmed: it may
+/// still restart later), not sent at all (its check found no answer in
+/// time or none that reads, or dstack refused), or a socket error, which
+/// may come after the send.
+pub fn reboot_words(e: &InfoError) -> String {
+    match e {
+        InfoError::Invalid { why, .. } => format!("refused: {why}: no reboot sent"),
+        InfoError::NotConfirmed { .. } => format!(
+            "sent, but the device was not seen going silent within the {} s wait: not confirmed (not sent again)",
+            REBOOT_WAIT.as_secs()
+        ),
+        InfoError::Timeout { .. } => {
+            "refused: the device did not answer in time: no reboot sent".to_owned()
+        }
+        InfoError::Malformed { .. } => {
+            "refused: the device's answer does not read: no reboot sent".to_owned()
+        }
+        InfoError::Io { kind, .. } => {
+            format!("socket error ({kind}): the reboot may have been sent, not confirmed")
+        }
+    }
+}
+
 /// Sets `a` on interface `port` of the device behind `dev`: read, set,
 /// and the interfaces read back.
 pub fn set_with(dev: &mut impl NetDevice, port: u8, a: Addressing) -> Done {
@@ -297,7 +330,8 @@ pub fn reboot_with(dev: &mut impl NetDevice) -> (Done, Vec<(usize, Addressing)>)
     let (ok, message) = match dev.reboot(mac) {
         Ok(()) => (
             true,
-            "reboot sent: the device restarts, its audio stops until it is back".to_owned(),
+            "done, the device went silent: it restarts, its audio stops until it is back"
+                .to_owned(),
         ),
         Err(e) => (false, e),
     };
@@ -426,7 +460,7 @@ impl NetDevice for Live<'_> {
         let (our, d) = self
             .target()
             .map_err(|e| format!("refused: {e}: no reboot sent"))?;
-        info_client::reboot(our, *d.arc.ip(), mac, READ_WAIT).map_err(|e| info_words(&e))
+        info_client::reboot(our, *d.arc.ip(), mac, REBOOT_WAIT).map_err(|e| reboot_words(&e))
     }
 }
 
@@ -584,9 +618,9 @@ impl NetCfg {
             })
         };
         if done.ok {
-            info!(%user, %device, asked = ?done.asked, "addressing: reboot sent");
+            info!(%user, %device, asked = ?done.asked, "addressing: reboot done, the device went silent");
         } else {
-            warn!(%user, %device, message = %done.message, "addressing: reboot not sent");
+            warn!(%user, %device, message = %done.message, "addressing: reboot not done");
         }
         log(&s.changes, user, "reboot", &device, "", &done);
         let mac = done.read.as_ref().and_then(|l| l.first()).map(|p| p.mac);

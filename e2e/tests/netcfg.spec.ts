@@ -162,6 +162,34 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   expect(question).toBe(`Reboot ${DEVICE}?\nIt applies: primary static 10.199.0.77/24 · gw 10.199.0.254 · DNS 10.199.0.254.\nIts audio stops until it is back.`);
   expect(posts.filter((p) => p.startsWith("/api/reboot"))).toEqual([`/api/reboot {"device":"${DEVICE}"}`]);
   expect((await logged())[0]).toMatchObject({ user: "local", what: "reboot", rx_device: DEVICE, ok: false });
+
+  // dstack v0.6.280's outcomes (dstack issue 588), which the test device
+  // never gives (it has nothing pending, and takes no reboot): the server's
+  // real answer (its refusal, nothing sent) passed on with the outcome a
+  // real device gives. The reboot takes seconds now (it waits until the
+  // device goes silent): Reboot stays off until the answer.
+  const outcomes: [boolean, string][] = [
+    [true, "done, the device went silent: it restarts, its audio stops until it is back"],
+    [false, "sent, but the device was not seen going silent within the 8 s wait: not confirmed (not sent again)"],
+  ];
+  for (const [ok, message] of outcomes) {
+    const rebootApi = (u: URL) => u.pathname === "/api/reboot";
+    await page.route(rebootApi, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      expect(body.ok).toBe(false);
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.fulfill({ response, json: { ...body, ok, message } });
+    });
+    page.once("dialog", (d) => d.accept());
+    await reboot.click();
+    await expect(reboot).toBeDisabled();
+    const note = page.getByTestId("map-reboot-note");
+    await expect(note).toHaveText(message, { timeout: 15_000 });
+    await expect(note).toHaveClass(ok ? /muted/ : /bad/);
+    await expect(reboot).toBeEnabled();
+    await page.unroute(rebootApi);
+  }
   await page.unroute(devices);
 
   // Changes names each.
