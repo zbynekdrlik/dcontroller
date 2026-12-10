@@ -844,6 +844,14 @@ mod tests {
             rows(diff(&json!({"B": {"on": true}}), &json!({}))),
             vec![row("B.on", "true", "none")]
         );
+        // A number is its value: a whole number the page sends (`-3`) reads
+        // back from a service's float field as `-3.0`, and is no change
+        // (#227: vdisplay's gain and limiter ceiling).
+        assert!(diff(&json!({"g": -3, "z": 0.0}), &json!({"g": -3.0, "z": 0})).is_empty());
+        assert_eq!(
+            rows(diff(&json!({"g": -3}), &json!({"g": -3.5}))),
+            vec![row("g", "-3", "-3.5")]
+        );
         // One with no leaf that differs is still a change, as one value.
         assert_eq!(
             rows(diff(&json!({}), &json!({"x": {}}))),
