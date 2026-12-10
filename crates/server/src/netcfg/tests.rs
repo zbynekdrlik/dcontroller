@@ -300,7 +300,7 @@ fn a_reboot_is_done_only_once_the_device_went_silent() {
     });
     assert_eq!(
         still,
-        "sent, but the device never went silent: it still answers, the reboot was not taken (not sent again)"
+        "sent, but the device never went silent: it still answered after 8 s, not confirmed (not sent again)"
     );
     let mut dev = Stand::new(vec![Ok(pending)]);
     dev.reboot = Err(still.clone());
@@ -322,6 +322,21 @@ fn a_reboot_is_done_only_once_the_device_went_silent() {
             why: "the asking interface's MAC is not known",
         }),
         "refused: the asking interface's MAC is not known: no reboot sent"
+    );
+    // A check whose answer does not read: nothing sent. A socket error may
+    // come after the send: it says so.
+    assert_eq!(
+        reboot_words(&InfoError::Malformed {
+            ask: info_client::Ask::Reboot
+        }),
+        "refused: the device's answer does not read: no reboot sent"
+    );
+    assert_eq!(
+        reboot_words(&InfoError::Io {
+            ask: info_client::Ask::Network,
+            kind: std::io::ErrorKind::ConnectionRefused,
+        }),
+        "socket error (connection refused): the reboot may have been sent, not confirmed"
     );
 }
 
