@@ -272,6 +272,59 @@ fn a_reboot_is_sent_only_while_a_configuration_is_pending() {
     assert!(!reboot_with(&mut dev).0.ok);
 }
 
+#[test]
+fn a_reboot_is_done_only_once_the_device_went_silent() {
+    // dstack v0.6.280 (dstack issue 588): `reboot` sends it once and
+    // returns Ok only when the device stops answering, within its wait,
+    // which needs a few seconds (its CHANGELOG: 5 s or more).
+    assert!(REBOOT_WAIT >= Duration::from_secs(5), "{REBOOT_WAIT:?}");
+    let pending = vec![port(
+        MAC,
+        "10.77.7.104",
+        "255.255.255.0",
+        false,
+        Some(fixed("10.77.7.10")),
+    )];
+    let mut dev = Stand::new(vec![Ok(pending.clone())]);
+    let (d, todo) = reboot_with(&mut dev);
+    assert!(d.ok);
+    assert_eq!(
+        d.message,
+        "done, the device went silent: it restarts, its audio stops until it is back"
+    );
+    assert_eq!(todo, [(0, fixed("10.77.7.10"))]);
+    // Sent, but it still answers at the end of the wait: not taken, not
+    // sent again, and no return to follow.
+    let still = reboot_words(&InfoError::NotConfirmed {
+        ask: info_client::Ask::Reboot,
+    });
+    assert_eq!(
+        still,
+        "sent, but the device never went silent: it still answers, the reboot was not taken (not sent again)"
+    );
+    let mut dev = Stand::new(vec![Ok(pending)]);
+    dev.reboot = Err(still.clone());
+    let (d, todo) = reboot_with(&mut dev);
+    assert_eq!(dev.reboots, [MAC]);
+    assert!(!d.ok && todo.is_empty());
+    assert_eq!(d.message, still);
+    // dstack sent nothing: its check found no answer in time, or it
+    // refused (the asking interface's MAC not known).
+    assert_eq!(
+        reboot_words(&InfoError::Timeout {
+            ask: info_client::Ask::Network
+        }),
+        "refused: the device did not answer in time: no reboot sent"
+    );
+    assert_eq!(
+        reboot_words(&InfoError::Invalid {
+            ask: info_client::Ask::Reboot,
+            why: "the asking interface's MAC is not known",
+        }),
+        "refused: the asking interface's MAC is not known: no reboot sent"
+    );
+}
+
 /// `again` for `back_with`: `n` more reads after the first.
 fn reads(n: usize) -> impl FnMut() -> bool {
     let mut left = n;
