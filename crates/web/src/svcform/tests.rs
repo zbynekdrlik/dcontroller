@@ -357,7 +357,7 @@ fn a_path_that_does_not_read_lists_nothing() {
         "cards[x=y][]",
     ] {
         assert_eq!(
-            nested(&json!({"cards": []}), bad, &json!({}), &[], None),
+            nested_in(&json!({"cards": []}), bad, &json!({}), &[], None, None),
             None,
             "{bad}"
         );
@@ -448,8 +448,8 @@ fn screen(enabled: bool, ndi: Value, card: &str, mode: &str) -> Value {
 /// HDMI connectors listed as `config_schema(connectors)` lists them, and
 /// `GET /api/sources` in its shape (an N100's card with HDMI-A-1..3, the
 /// third with no monitor, and a second card). The config has two screens:
-/// HDMI-A-3 has none (a v1 file loads as one screen). The e2e double serves
-/// the same files.
+/// HDMI-A-3 has none yet (a port never set). The e2e double serves the
+/// same files.
 fn v2() -> (Value, Value, Value) {
     let schema = serde_json::from_str(include_str!(
         "../../../../e2e/fixtures/vdisplay-schema.json"

@@ -211,7 +211,7 @@ function startNoSettings(at: string): Promise<Server> {
 
 // vdisplay's test double (#197; config v2 since vstack v0.1.42, #227):
 // vdisplay's own schema and sources, a config of two screens (HDMI-A-3 has
-// none, as a v1 file loaded as one screen), a status in v0.1.42's own shape
+// none yet: a port never set), a status in v0.1.42's own shape
 // (`screens` per connector, `receivers`), an ETag per revision and a PUT
 // that takes If-Match (412 when stale). It keeps each request's User-Agent
 // for `GET /_test/agents`.

@@ -549,25 +549,15 @@ pub fn depends_on(spec: &str) -> Vec<Vec<String>> {
 /// service could not list it). A pick by a field left at its default or
 /// null (vdisplay's `auto` card: the service chooses) keeps every item,
 /// since any may be the one meant; a value that matches no item (a card
-/// gone) keeps none. Its paths read from the config's root (a field in no
-/// map item): the page reads through [`nested_in`].
-#[cfg(test)]
-pub fn nested(
-    sources: &Value,
-    spec: &str,
-    config: &Value,
-    fields: &[Field],
-    value_field: Option<&str>,
-) -> Option<Vec<String>> {
-    nested_in(sources, spec, config, fields, value_field, None)
-}
-
-/// The nested list for a field in a map item (#227): `[field = a.b]` reads
-/// `a.b` inside `item`, and `[field = <…>]` keeps the items whose field is
-/// the item's own key (vdisplay's `<screen key>`: the screen's connector;
-/// none on a card that lacks it). A key no item has anywhere in the
-/// sources (the `auto` screen, the first free connected port) keeps every
-/// item, as any may be the one the service drives.
+/// gone) keeps none. With no `item` (a field in no map item) its paths
+/// read from the config's root.
+///
+/// In a map item (#227): `[field = a.b]` reads `a.b` inside `item`, and
+/// `[field = <…>]` keeps the items whose field is the item's own key
+/// (vdisplay's `<screen key>`: the screen's connector; none on a card that
+/// lacks it). A key no item has anywhere in the sources (the `auto`
+/// screen, the first free connected port) keeps every item, as any may be
+/// the one the service drives.
 pub fn nested_in(
     sources: &Value,
     spec: &str,
