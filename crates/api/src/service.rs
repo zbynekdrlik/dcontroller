@@ -383,14 +383,23 @@ pub fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => "none".to_owned(),
+        Value::Array(a) if !a.is_empty() && a.iter().all(plain) => {
+            a.iter().map(text).collect::<Vec<_>>().join(", ")
+        }
         other => other.to_string(),
     }
 }
 
+/// A value with nothing inside: a list of such is one value, as its field
+/// is (vdisplay v0.1.43's CPU cores, dcontroller #241).
+pub fn plain(v: &Value) -> bool {
+    !matches!(v, Value::Array(_) | Value::Object(_))
+}
+
 /// Every leaf that differs between `before` and `after`, in `after`'s order
-/// (then the fields only `before` has); a number by its value. An array is
-/// compared item by item; a field that appears or goes reads `none` on the
-/// other side, and an
+/// (then the fields only `before` has); a number by its value. A list of
+/// plain values is one leaf (`0, 1`); any other array is compared item by
+/// item; a field that appears or goes reads `none` on the other side, and an
 /// object that appears or goes is its leaves (#227: a new port's screen,
 /// field by field, never one JSON value).
 pub fn diff(before: &Value, after: &Value) -> Vec<Changed> {
@@ -472,7 +481,9 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
         if out.len() > before || (a.is_object() && b.is_object()) {
             return;
         }
-    } else if let (Value::Array(x), Value::Array(y)) = (a, b) {
+    } else if let (Value::Array(x), Value::Array(y)) = (a, b)
+        && !(x.iter().all(plain) && y.iter().all(plain))
+    {
         for i in 0..x.len().max(y.len()) {
             down(
                 at,
@@ -506,6 +517,8 @@ fn same(a: &Value, b: &Value) -> bool {
     a == b
         || matches!((a, b), (Value::Number(x), Value::Number(y))
             if (x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
+        || matches!((a, b), (Value::Array(x), Value::Array(y))
+            if x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q)))
 }
 
 /// [`walk`] one step down, at `key`.

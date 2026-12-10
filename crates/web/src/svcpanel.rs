@@ -206,7 +206,7 @@ fn input(
             }
             .into_any()
         }
-        Kind::Text | Kind::Json => view! {
+        Kind::Text | Kind::Numbers { .. } | Kind::Json => view! {
             <input type="text" data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                 prop:value=now on:change=move |ev| set(event_target_value(&ev))/>
         }
