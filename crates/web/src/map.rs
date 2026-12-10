@@ -3254,7 +3254,7 @@ mod tests {
     }
 
     #[test]
-    fn the_map_window_is_the_charts_range_and_a_stale_one_is_the_hour() {
+    fn the_map_window_is_the_charts_range_and_opens_on_5_minutes() {
         // #200: one choice, four windows, each the length of a chart range.
         assert_eq!(Span::ALL.map(Span::label), ["5 min", "1 h", "3 h", "6 h"]);
         assert_eq!(
@@ -3268,9 +3268,11 @@ mod tests {
         for s in Span::ALL {
             assert_eq!(Span::of_secs(s.secs()), s);
         }
-        // A range no longer offered (24 h, 7 d, 30 d, 1 y) or none: the hour.
+        // The Map opens on the last 5 minutes (#235), and a range no longer
+        // offered (24 h, 7 d, 30 d, 1 y) or none is that window too.
+        assert_eq!(Span::default(), Span::M5);
         for gone in [24 * 3600, 7 * 86_400, 30 * 86_400, 365 * 86_400, 0, -5] {
-            assert_eq!(Span::of_secs(gone), Span::H1, "{gone}");
+            assert_eq!(Span::of_secs(gone), Span::M5, "{gone}");
         }
         assert_eq!(Span::default().secs(), crate::hist::DEFAULT_RANGE);
         // 6 hours count what 3 hours leave out; a server without 6 h
