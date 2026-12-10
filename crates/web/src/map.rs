@@ -383,9 +383,10 @@ pub fn num(n: u64) -> String {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Span {
     /// What is wrong now: a fault that is over stops colouring the map
-    /// after five minutes, not after an hour (#122).
-    M5,
+    /// after five minutes, not after an hour (#122). The Map opens on it
+    /// (#235).
     #[default]
+    M5,
     H1,
     H3,
     H6,
@@ -405,7 +406,7 @@ impl Span {
     }
 
     /// The window of a range, s; a range no longer offered (a stale
-    /// choice) is the hour (#200).
+    /// choice) is the one the Map opens with, 5 min (#200, #235).
     pub fn of_secs(secs: i64) -> Span {
         Span::ALL
             .into_iter()
