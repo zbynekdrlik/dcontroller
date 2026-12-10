@@ -6,11 +6,11 @@ import { nav } from "../env";
 // Set sends exactly what it names, dstack's own refusal shows there; while
 // a configuration waits for the next reboot, "Reboot" (confirmed) applies
 // it. Every set and reboot is in Changes. The test device is dstack's real
-// device: it answers its network info (DHCP, nothing configured) and takes
-// no addressing write (its address is its host's), so a write in the
-// server's subnet is sent and not confirmed; a pending configuration, which
-// it never has, is the server's real /api/devices answer passed on with
-// one. A confirmed write and the reboot's return are unit-tested with a
+// device: it answers its network info (DHCP, nothing configured), and its
+// board info says it takes no static address (as a Sennheiser EW-DX EM 2's
+// does), so dstack refuses a static write before anything is sent (v0.6.282,
+// dstack issue 588); a pending configuration, which it never has, is the
+// server's real /api/devices answer passed on with one. A confirmed write and the reboot's return are unit-tested with a
 // stand-in device (`crates/server/src/netcfg/tests.rs`).
 const DEVICE = "dc-e2e-device";
 
@@ -76,7 +76,7 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   await page.getByTestId("netcfg-set").click();
   const note = page.getByTestId("netcfg-note");
   await expect(note).toHaveText(
-    "refused: the gateway (10.55.0.1) and the DNS server (0.0.0.0) differ: dstack has not proven their order in the write on a device yet, so set both to one address: nothing sent",
+    "refused: the gateway (10.55.0.1) and the DNS server (0.0.0.0) differ: dstack has not proven their order in the write on a device yet, so set both to one address: nothing sent; a dstack device's address is its PC's",
     { timeout: 15_000 },
   );
   await expect(note).toHaveClass(/warn/);
@@ -84,38 +84,29 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   await expect(page.getByTestId("netcfg-cancel")).toHaveText("Close");
   expect((await logged())[0]).toMatchObject({ user: "local", what: "set", rx_device: DEVICE, rx_label: "primary", ok: false, name_asked: "primary static 10.55.0.10/24 · gw 10.55.0.1" });
 
-  // One address for both, outside the server's subnet: dstack refuses
-  // before anything is sent (the server would not reach the device after
-  // its reboot), at the dialog.
-  await page.getByTestId("netcfg-dns").fill("10.55.0.1");
-  await expect(page.getByTestId("netcfg-sends")).toHaveText("primary → static 10.55.0.10/24 · gw 10.55.0.1 · DNS 10.55.0.1");
-  await page.getByTestId("netcfg-set").click();
-  await expect(note).toHaveText(
-    "refused: the asking PC is outside the new subnet: it would not reach the device after the reboot: nothing sent",
-    { timeout: 15_000 },
-  );
-  const asked = (gw: string) => ({ mode: "static", ip: "10.55.0.10", netmask: "255.255.255.0", gateway: "10.55.0.1", dns: gw });
-  expect(posts.map((p) => JSON.parse(p.split(" ").slice(1).join(" ")))).toEqual([
-    { device: DEVICE, port: 0, addressing: asked("") },
-    { device: DEVICE, port: 0, addressing: asked("10.55.0.1") },
-  ]);
-  const refused = (await logged())[0];
-  expect(refused).toMatchObject({ what: "set", ok: false, name_asked: "primary static 10.55.0.10/24 · gw 10.55.0.1 · DNS 10.55.0.1" });
-  expect(refused.name_before).toContain(`primary DHCP ${port.ip}`);
-
-  // In the server's subnet: sent; the test device takes no write, so it is
-  // not confirmed, said at the dialog and in Changes with what it runs.
+  // One address for both, in the server's subnet: dstack reads the test
+  // device's board info, which says it takes no static address, and refuses
+  // before anything is sent; said at the dialog and in Changes, where the
+  // device still runs what it ran.
   await page.getByTestId("netcfg-ip").fill("10.199.0.77");
   await page.getByTestId("netcfg-gateway").fill("10.199.0.254");
-  await expect(page.getByTestId("netcfg-dns")).toHaveValue("10.199.0.254");
+  await page.getByTestId("netcfg-dns").fill("10.199.0.254");
+  await expect(page.getByTestId("netcfg-sends")).toHaveText("primary → static 10.199.0.77/24 · gw 10.199.0.254 · DNS 10.199.0.254");
   await page.getByTestId("netcfg-set").click();
   await expect(note).toHaveText(
-    "sent, but the device does not show it (not confirmed): a dstack device takes no addressing write, its address is its PC's",
-    { timeout: 20_000 },
+    /^refused: this device does not support static addressing .*: nothing sent; a dstack device's address is its PC's$/,
+    { timeout: 15_000 },
   );
-  const unconfirmed = (await logged())[0];
-  expect(unconfirmed).toMatchObject({ what: "set", ok: false, name_asked: "primary static 10.199.0.77/24 · gw 10.199.0.254 · DNS 10.199.0.254" });
-  expect(unconfirmed.name_after).toContain(`primary DHCP ${port.ip}`);
+  await expect(note).toHaveClass(/warn/);
+  const asked = (ip: string, gateway: string, dns: string) => ({ mode: "static", ip, netmask: "255.255.255.0", gateway, dns });
+  expect(posts.map((p) => JSON.parse(p.split(" ").slice(1).join(" ")))).toEqual([
+    { device: DEVICE, port: 0, addressing: asked("10.55.0.10", "10.55.0.1", "") },
+    { device: DEVICE, port: 0, addressing: asked("10.199.0.77", "10.199.0.254", "10.199.0.254") },
+  ]);
+  const refused = (await logged())[0];
+  expect(refused).toMatchObject({ what: "set", ok: false, name_asked: "primary static 10.199.0.77/24 · gw 10.199.0.254 · DNS 10.199.0.254" });
+  expect(refused.name_before).toContain(`primary DHCP ${port.ip}`);
+  expect(refused.name_after).toBe(refused.name_before);
 
   // DHCP, which it runs: taken.
   await page.locator('[data-testid="netcfg-mode"][data-value="dhcp"]').click();
@@ -126,7 +117,7 @@ test("a device's addressing shows in its panel; Set IP… sends only what its di
   expect((await logged())[0]).toMatchObject({ what: "set", ok: true, name_asked: "primary DHCP" });
   await page.getByTestId("netcfg-cancel").click();
   await expect(dialog).toHaveCount(0);
-  expect(posts.length).toBe(4);
+  expect(posts.length).toBe(3);
 
   // A configuration waiting for the next reboot (the server's real answer
   // passed on with one): the line says so and Reboot is offered.

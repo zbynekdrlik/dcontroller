@@ -439,18 +439,40 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
 }
 
 #[test]
-fn a_write_a_dstack_device_did_not_show_says_its_address_is_its_pcs() {
-    let sent = "sent, but the device does not show it (not confirmed)".to_owned();
-    assert_eq!(
-        dstack_note(sent.clone(), true, false),
-        "sent, but the device does not show it (not confirmed): a dstack device takes no addressing write, its address is its PC's"
-    );
-    // Hardware, a refusal, a taken set: as they are.
-    assert_eq!(dstack_note(sent.clone(), false, false), sent);
-    let refused = "refused: the asking PC is outside the new subnet: nothing sent".to_owned();
-    assert_eq!(dstack_note(refused.clone(), true, false), refused);
+fn a_failed_set_of_a_dstack_device_says_its_address_is_its_pcs() {
+    // Refused by dstack (v0.6.282 on: a dstack device's board info lacks
+    // the static addressing bit) or not shown after the send.
+    for failed in [
+        "refused: this device does not support static addressing: nothing sent",
+        "sent, but the device does not show it (not confirmed)",
+    ] {
+        assert_eq!(
+            dstack_note(failed.to_owned(), true, false),
+            format!("{failed}; a dstack device's address is its PC's")
+        );
+        // Hardware: as it is.
+        assert_eq!(dstack_note(failed.to_owned(), false, false), failed);
+    }
+    // A taken set: as it is.
     let set = "set: primary DHCP; the device runs it already".to_owned();
     assert_eq!(dstack_note(set.clone(), true, true), set);
+}
+
+#[test]
+fn a_set_whose_check_got_no_answer_or_none_that_reads_says_nothing_was_sent() {
+    // dstack returns both only before the write goes out: the board info
+    // (does the device take a static address, v0.6.282) and the device
+    // check come first.
+    for ask in [info_client::Ask::Board, info_client::Ask::Network] {
+        assert_eq!(
+            info_words(&InfoError::Timeout { ask }),
+            "refused: the device did not answer in time: nothing sent"
+        );
+        assert_eq!(
+            info_words(&InfoError::Malformed { ask }),
+            "refused: the device's answer does not read: nothing sent"
+        );
+    }
 }
 
 #[test]
