@@ -138,6 +138,21 @@ jobs:
           fi
           echo "$TRUNK_SHA256  trunk.tgz" | sha256sum -c -
           tar xzf trunk.tgz -C /usr/local/bin trunk
+      # A build of main is a release (its version label has no -dev, checked
+      # below): the tag is set here, in this checkout only; release-tag
+      # pushes it once every job is green.
+      - name: Tag the release in this checkout (push to main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          pkg=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="v$pkg"
+          if at=$(git rev-parse -q --verify "refs/tags/$tag^{commit}"); then
+            # A re-run of the same commit is fine; a tag elsewhere means no version bump.
+            [ "$at" = "$GITHUB_SHA" ] || { echo "$tag already tags $at, not $GITHUB_SHA: bump the version"; exit 1; }
+          else
+            git tag "$tag" "$GITHUB_SHA"
+          fi
       - name: Build release bundle
         id: bundle
         run: |
