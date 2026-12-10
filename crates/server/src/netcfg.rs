@@ -209,19 +209,26 @@ pub fn info_words(e: &InfoError) -> String {
 }
 
 /// What dstack's `reboot` came to when the device did not go silent: sent
-/// once while it still answers at the end of the wait (not taken), or not
-/// sent at all (its check found no answer in time, or dstack refused).
+/// once while it still answered at the end of the wait (not confirmed: it
+/// may still restart later), not sent at all (its check found no answer in
+/// time or none that reads, or dstack refused), or a socket error, which
+/// may come after the send.
 pub fn reboot_words(e: &InfoError) -> String {
     match e {
         InfoError::Invalid { why, .. } => format!("refused: {why}: no reboot sent"),
-        InfoError::NotConfirmed { .. } => {
-            "sent, but the device never went silent: it still answers, the reboot was not taken (not sent again)"
-                .to_owned()
-        }
+        InfoError::NotConfirmed { .. } => format!(
+            "sent, but the device never went silent: it still answered after {} s, not confirmed (not sent again)",
+            REBOOT_WAIT.as_secs()
+        ),
         InfoError::Timeout { .. } => {
             "refused: the device did not answer in time: no reboot sent".to_owned()
         }
-        other => other.to_string(),
+        InfoError::Malformed { .. } => {
+            "refused: the device's answer does not read: no reboot sent".to_owned()
+        }
+        InfoError::Io { kind, .. } => {
+            format!("socket error ({kind}): the reboot may have been sent, not confirmed")
+        }
     }
 }
 
