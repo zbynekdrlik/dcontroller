@@ -859,6 +859,23 @@ mod tests {
             rows(diff(&json!({"g": -3}), &json!({"g": -3.5}))),
             vec![row("g", "-3", "-3.5")]
         );
+        // Two whole numbers are compared as whole numbers: past 2^53 two
+        // that differ are one f64, still a change.
+        assert_eq!(
+            rows(diff(
+                &json!({"id": 9_007_199_254_740_993_u64}),
+                &json!({"id": 9_007_199_254_740_992_u64})
+            )),
+            vec![row("id", "9007199254740993", "9007199254740992")]
+        );
+        assert_eq!(
+            diff(
+                &json!({"id": -9_007_199_254_740_993_i64}),
+                &json!({"id": -9_007_199_254_740_992_i64})
+            )
+            .len(),
+            1
+        );
         // One with no leaf that differs is still a change, as one value.
         assert_eq!(
             rows(diff(&json!({}), &json!({"x": {}}))),

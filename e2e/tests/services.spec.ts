@@ -395,7 +395,11 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     await expect(field("HDMI-A-2", "video.ndi_source")).toHaveValue("CAM-A (Arena - TXT)");
     // HDMI-A-3 has no screen: its row reads empty, never a card or mode it lacks.
     await expect(table.getByRole("rowheader", { name: "HDMI-A-3", exact: true })).toHaveClass(/absent/);
+    // Its On reads neither on nor off: no screen says either (an `auto`
+    // screen may drive that port).
     await expect(field("HDMI-A-3", "enabled")).not.toBeChecked();
+    await expect(field("HDMI-A-3", "enabled")).toHaveJSProperty("indeterminate", true);
+    await expect(field("HDMI-A-2", "enabled")).toHaveJSProperty("indeterminate", false);
     await expect(field("HDMI-A-3", "output.card")).toHaveValue("");
     await expect(opts("HDMI-A-3", "output.card")).toHaveText(["none", "auto", "/dev/dri/card0", "/dev/dri/card1"]);
 
@@ -423,6 +427,7 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     // A source for HDMI-A-3: its whole screen comes from the schema first.
     await field("HDMI-A-3", "video.ndi_source").selectOption("CAM-A (Arena - BG)");
     await expect(field("HDMI-A-3", "enabled")).toBeChecked();
+    await expect(field("HDMI-A-3", "enabled")).toHaveJSProperty("indeterminate", false);
     await expect(field("HDMI-A-3", "output.card")).toHaveValue("auto");
     await expect(field("HDMI-A-3", "output.mode")).toHaveValue("auto");
     await expect(field("HDMI-A-3", "audio.pcm")).toHaveValue("default");
