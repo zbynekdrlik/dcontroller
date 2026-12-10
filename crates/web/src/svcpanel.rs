@@ -157,6 +157,8 @@ fn input(
         Kind::Bool => view! {
             <input type="checkbox" data-testid="svc-input" data-path=key.clone() aria-label=name.clone()
                 prop:checked=move || now() == "true"
+                // A row the config lacks says neither on nor off (#227).
+                prop:indeterminate=move || c.draft.with(|d| field.with_value(|f| svcform::absent(f, d)))
                 on:change=move |ev| set(event_target_checked(&ev).to_string())/>
         }
         .into_any(),

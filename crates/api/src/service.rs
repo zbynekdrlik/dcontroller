@@ -498,10 +498,14 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
     }
 }
 
-/// Two leaves are one value: equal, or two numbers of one value (a whole
-/// number sent as `-3` reads back from a float field as `-3.0`, #227).
+/// Two leaves are one value: equal, or a whole number and a float of one
+/// value (a whole number sent as `-3` reads back from a float field as
+/// `-3.0`, #227). Two whole numbers are only equal as whole numbers: past
+/// 2^53 two that differ are one f64.
 fn same(a: &Value, b: &Value) -> bool {
-    a == b || matches!((a, b), (Value::Number(x), Value::Number(y)) if x.as_f64() == y.as_f64())
+    a == b
+        || matches!((a, b), (Value::Number(x), Value::Number(y))
+            if (x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
 }
 
 /// [`walk`] one step down, at `key`.
