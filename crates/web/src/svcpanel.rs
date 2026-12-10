@@ -123,8 +123,11 @@ fn input(
 ) -> impl IntoView {
     let key = f.key();
     let path = f.path.clone();
-    let now = move || c.draft.with(|d| svcform::shown(svc::get(d, &path)));
     let field = StoredValue::new(f.clone());
+    let now = move || {
+        c.draft
+            .with(|d| field.with_value(|f| svcform::shown_as(f, svc::get(d, &path))))
+    };
     let set = move |text: String| {
         let f = field.get_value();
         match svcform::parse(&f, &text) {

@@ -345,6 +345,8 @@ fn walk(
         return;
     }
     let t = types(node);
+    // The node's own bounds, or a number list's items' (below).
+    let mut bounds = node;
     // A list's items, when they are numbers: their bounds are the field's.
     let numbers = t
         .contains(&"array")
@@ -352,7 +354,6 @@ fn walk(
         .flatten()
         .map(|i| unnull(root, i).0)
         .filter(|i| types(i).iter().any(|w| *w == "integer" || *w == "number"));
-    let bounds = numbers.unwrap_or(node);
     let kind = if let Some(key) = text(node, "x-options") {
         Kind::Picker(key)
     } else if let Some(path) = text(node, "x-options-in") {
@@ -370,6 +371,7 @@ fn walk(
     } else if t.contains(&"string") {
         Kind::Text
     } else if let Some(items) = numbers {
+        bounds = items;
         Kind::Numbers {
             integer: !types(items).contains(&"number"),
             min_items: node
@@ -408,18 +410,26 @@ fn walk(
     });
 }
 
-/// A value as its input shows it: empty for none, a list of plain values
-/// apart by commas (`0, 1`, #241).
+/// A value as its input shows it: empty for none.
 pub fn shown(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(a)) if !a.is_empty() && a.iter().all(svc::plain) => a
+        Some(other) => other.to_string(),
+    }
+}
+
+/// `f`'s value as its input shows it: a list of numbers apart by commas
+/// (`0, 1`, #241), anything else as [`shown`] (a JSON field's list as JSON,
+/// which its parse takes back).
+pub fn shown_as(f: &Field, v: Option<&Value>) -> String {
+    match (&f.kind, v) {
+        (Kind::Numbers { .. }, Some(Value::Array(a))) => a
             .iter()
             .map(|x| shown(Some(x)))
             .collect::<Vec<_>>()
             .join(", "),
-        Some(other) => other.to_string(),
+        _ => shown(v),
     }
 }
 
@@ -443,7 +453,7 @@ fn numbers(
     unique: bool,
 ) -> Result<Value, String> {
     let name = &f.label;
-    let mut out: Vec<f64> = Vec::new();
+    let mut out: Vec<Value> = Vec::new();
     for part in t.split(',') {
         let words: Vec<&str> = part.split_whitespace().collect();
         if words.is_empty() && t.contains(',') {
@@ -464,19 +474,24 @@ fn numbers(
             if let Some(max) = f.max.filter(|m| n > *m) {
                 return Err(format!("{name}: {w} is more than {max}"));
             }
-            if unique && out.contains(&n) {
+            // A whole number as typed, exactly (past 2^53 an f64 is not).
+            let v = match w.parse::<i64>() {
+                Ok(i) if integer => Value::from(i),
+                _ => match w.parse::<u64>() {
+                    Ok(u) if integer => Value::from(u),
+                    _ => number(n).ok_or_else(|| format!("{name}: {w} is not a number"))?,
+                },
+            };
+            if unique && out.contains(&v) {
                 return Err(format!("{name}: {w} given twice"));
             }
-            out.push(n);
+            out.push(v);
         }
     }
     if out.len() < min_items {
         return Err(format!("{name}: at least {min_items}"));
     }
-    out.into_iter()
-        .map(|n| number(n).ok_or_else(|| format!("{name}: not a number")))
-        .collect::<Result<Vec<_>, _>>()
-        .map(Value::Array)
+    Ok(Value::Array(out))
 }
 
 /// What a field's input says, as the value to store; `Err` names the field.

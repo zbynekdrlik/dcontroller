@@ -383,22 +383,21 @@ pub fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => "none".to_owned(),
-        Value::Array(a) if !a.is_empty() && a.iter().all(plain) => {
-            a.iter().map(text).collect::<Vec<_>>().join(", ")
-        }
+        Value::Array(a) if numbers(a) => a.iter().map(text).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }
 }
 
-/// A value with nothing inside: a list of such is one value, as its field
-/// is (vdisplay v0.1.43's CPU cores, dcontroller #241).
-pub fn plain(v: &Value) -> bool {
-    !matches!(v, Value::Array(_) | Value::Object(_))
+/// A list of numbers: one value, as its field is (vdisplay v0.1.43's CPU
+/// cores, dcontroller #241), worded `0, 1`. Texts stay item by item: two
+/// lists of them could word alike.
+fn numbers(a: &[Value]) -> bool {
+    !a.is_empty() && a.iter().all(Value::is_number)
 }
 
 /// Every leaf that differs between `before` and `after`, in `after`'s order
 /// (then the fields only `before` has); a number by its value. A list of
-/// plain values is one leaf (`0, 1`); any other array is compared item by
+/// numbers is one leaf (`0, 1`); any other array is compared item by
 /// item; a field that appears or goes reads `none` on the other side, and an
 /// object that appears or goes is its leaves (#227: a new port's screen,
 /// field by field, never one JSON value).
@@ -482,7 +481,7 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
             return;
         }
     } else if let (Value::Array(x), Value::Array(y)) = (a, b)
-        && !(x.iter().all(plain) && y.iter().all(plain))
+        && !((x.is_empty() || numbers(x)) && (y.is_empty() || numbers(y)))
     {
         for i in 0..x.len().max(y.len()) {
             down(
@@ -514,9 +513,17 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
 /// `-3.0`, #227). Two whole numbers are only equal as whole numbers: past
 /// 2^53 two that differ are one f64.
 fn same(a: &Value, b: &Value) -> bool {
+    // A whole number is the same as a float only when the float holds it
+    // exactly (past 2^53 one f64 stands for two whole numbers).
+    let exact = |n: &serde_json::Number| {
+        n.is_f64()
+            || n.as_i64()
+                .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+                .is_some_and(|i| i.unsigned_abs() <= 1 << 53)
+    };
     a == b
         || matches!((a, b), (Value::Number(x), Value::Number(y))
-            if (x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
+            if (x.is_f64() || y.is_f64()) && exact(x) && exact(y) && x.as_f64() == y.as_f64())
         || matches!((a, b), (Value::Array(x), Value::Array(y))
             if x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q)))
 }
