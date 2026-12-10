@@ -118,7 +118,9 @@ test("the switches tab lists each switch's ports, who is on them, the load and t
   await expect(d2.locator('[data-testid="sw-tile"][data-tile="fcs"] b')).toHaveClass(/bad-text/, { timeout: 20_000 });
   await expect.poll(() => d2.getByTestId("sw-chart").getAttribute("data-late-marks"), { timeout: 20_000 }).not.toBe("0");
 
-  // The range is one choice for the whole part; its figures follow it.
+  // The range is one choice for the whole part; its figures follow it. It
+  // opens on the hour, its own choice (the Map's opens on 5 min, #235).
+  await expect(part.locator('[data-testid="sw-range"][data-range="3600"]')).toHaveClass(/\bon\b/);
   const asked = page.waitForRequest((r) => r.url().includes("/api/switches?secs=300"));
   await part.locator('[data-testid="sw-range"][data-range="300"]').click();
   await asked;

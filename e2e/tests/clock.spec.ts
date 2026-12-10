@@ -155,6 +155,8 @@ test("the clock tab lists every device's clock status as the server read it", as
   await expect(up).toHaveClass(/\bsel\b/);
   // #200: the longest range offered is 6 h.
   await expect(page.getByTestId("dsync-range")).toHaveText(["5 min", "1 h", "3 h", "6 h"]);
+  // Its own choice, opening on the hour; the Map's opens on 5 min (#235).
+  await expect(page.locator('[data-testid="dsync-range"][data-range="3600"]')).toHaveClass(/\bon\b/);
   await page.locator('[data-testid="dsync-range"][data-range="21600"]').click();
   await expect(page.locator('[data-testid="dsync-range"][data-range="21600"]')).toHaveClass(/\bon\b/);
   await expect(page.getByTestId("dsync-chart").locator("canvas")).toBeVisible();

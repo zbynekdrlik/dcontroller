@@ -32,6 +32,7 @@ test("the Map has one time choice of four ranges for its colours and its chart",
   await expect(page.locator('[data-testid^="map-span-"]')).toHaveCount(0);
 
   for (const [secs, words] of [
+    [3600, "in the last hour"],
     [10800, "in the last 3 hours"],
     [21600, "in the last 6 hours"],
     [300, "in the last 5 minutes"],
