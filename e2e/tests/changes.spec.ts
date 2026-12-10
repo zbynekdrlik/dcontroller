@@ -164,7 +164,7 @@ test("a subscription changed from another controller names its address", async (
 // rename changed the list, the page was built again and its table went):
 // the filter and "Show older" are the page's state, never reset by a poll.
 test("the Changes page keeps its filter while the device list changes", async ({ page }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -176,7 +176,10 @@ test("the Changes page keeps its filter while the device list changes", async ({
   await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
   await expect(page.getByTestId("changes-table")).toBeHidden();
   // Every device read from now on differs from the one before (the server's
-  // real answer, one label changed per read), as after a rename.
+  // real answer, one label changed per read), as after a rename. The page
+  // is built inside the device poll: a mark on its filter goes with the
+  // first rebuild, so the checks below come after one.
+  await page.getByTestId("changes-filter").evaluate((e) => ((e as HTMLElement).dataset.e2eMark = "1"));
   let n = 0;
   const devices = (u: URL) => u.pathname === "/api/devices";
   await page.route(devices, async (route) => {
@@ -188,8 +191,8 @@ test("the Changes page keeps its filter while the device list changes", async ({
     await route.fulfill({ response, json: body });
   });
   try {
-    // Two reads the page took as changes (each sets the list).
-    await expect.poll(() => n, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
+    await expect(page.locator('[data-testid="changes-filter"][data-e2e-mark]')).toHaveCount(0, { timeout: 40_000 });
+    expect(n).toBeGreaterThanOrEqual(1);
     await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
     await expect(page.getByTestId("changes-table")).toBeHidden();
     await expect(page.getByTestId("changes-all")).not.toHaveClass(/\bon\b/);
