@@ -76,6 +76,8 @@ fn App() -> impl IntoView {
     provide_context(NewestFirst(RwSignal::new(false)));
     let changes_only = RwSignal::new(hash_device("#changes/"));
     provide_context(ChangesOnly(changes_only));
+    let changes_view = ChangesView::new();
+    provide_context(changes_view);
     provide_context(Expanded {
         tx: RwSignal::new(BTreeSet::new()),
         rx: RwSignal::new(BTreeSet::new()),
@@ -200,6 +202,10 @@ fn App() -> impl IntoView {
                     mtr.report.set(None);
                     mtr.device.set(d);
                 }
+            }
+            if v == View::Changes && was != View::Changes {
+                // Another page and back: everything, the first page of it.
+                changes_view.reset();
             }
             if v == View::Changes {
                 let d = hash_device("#changes/");
@@ -725,6 +731,31 @@ const DSYNC_POLL: Duration = Duration::from_secs(10);
 /// The device the Changes page is narrowed to (`#changes/<device>`).
 #[derive(Clone, Copy)]
 struct ChangesOnly(RwSignal<Option<String>>);
+
+/// The Changes page's choices: its filter (0: everything, 1: changes made,
+/// 2: what devices did, 3: what is opened, #142) and how many rows it
+/// shows. The page is built again whenever the device list changes, so
+/// they live here, never in it (CI run 48474671180: a read after a rename
+/// put "What is opened" back on everything).
+#[derive(Clone, Copy)]
+struct ChangesView {
+    filter: RwSignal<u8>,
+    limit: RwSignal<usize>,
+}
+
+impl ChangesView {
+    fn new() -> Self {
+        Self {
+            filter: RwSignal::new(0),
+            limit: RwSignal::new(CHANGES_PAGE),
+        }
+    }
+
+    fn reset(&self) {
+        self.filter.set(0);
+        self.limit.set(CHANGES_PAGE);
+    }
+}
 
 /// Every connection's state, for the routing matrix.
 #[derive(Clone, Copy)]
@@ -1861,16 +1892,14 @@ const CHANGES_PAGE: usize = 100;
 fn ChangeLog() -> impl IntoView {
     let list = RwSignal::new(None::<Result<Vec<ChangeEntry>, String>>);
     spawn_local(async move { list.set(Some(fetch_changes().await)) });
-    // 0: everything, 1: changes made, 2: what devices did, 3: what is
-    // opened in the app (#142).
-    let filter = RwSignal::new(0u8);
+    // Its choices outlive its rebuilds ([`ChangesView`]).
+    let ChangesView { filter, limit } = expect_context::<ChangesView>();
     let usage = RwSignal::new(None::<Result<dcontroller_api::Usage, String>>);
     Effect::new(move |_| {
         if filter.get() == 3 {
             spawn_local(async move { usage.set(Some(pages::get_json("/api/usage").await)) });
         }
     });
-    let limit = RwSignal::new(CHANGES_PAGE);
     // `#changes/<device>`: only what concerns that device (a connection's
     // "Changes of" link on the Map, #142); the hash listener keeps it.
     let ChangesOnly(only) = expect_context::<ChangesOnly>();
