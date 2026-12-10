@@ -192,10 +192,14 @@ test("the Changes page keeps its filter while the device list changes", async ({
     await route.fulfill({ response, json: body });
   });
   try {
-    // A changed list reads the changes again: the page took it.
-    const reread = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/changes", { timeout: 40_000 });
-    await reread;
-    expect(n).toBeGreaterThanOrEqual(1);
+    // A changed list reads the changes again: the page took it. The log
+    // itself did not change, so an equal answer changes nothing on the page:
+    // after a second read (the first one's answer handled by then), the
+    // mark still stands.
+    const changesRead = (r: { url(): string }) => new URL(r.url()).pathname === "/api/changes";
+    await page.waitForRequest(changesRead, { timeout: 40_000 });
+    await page.waitForRequest(changesRead, { timeout: 40_000 });
+    expect(n).toBeGreaterThanOrEqual(2);
     await expect(page.locator('[data-testid="changes-filter"][data-e2e-mark]')).toHaveCount(1);
     await expect(page.getByTestId("changes-usage")).toHaveClass(/\bon\b/);
     await expect(page.getByTestId("changes-all")).not.toHaveClass(/\bon\b/);
@@ -215,5 +219,41 @@ test("the Changes page keeps its filter while the device list changes", async ({
   await expect(page.getByTestId("changes-filter")).toHaveCount(0);
   await page.goto("/#changes");
   await expect(page.getByTestId("changes-all")).toHaveClass(/\bon\b/, { timeout: 15_000 });
+  expect(msgs).toEqual([]);
+});
+
+// Leaving the Changes page while its read is still out is quiet: the
+// answer finds the page gone and changes nothing (#224 review: a read of
+// the page's disposed list after the answer panicked the app).
+test("leaving the Changes page while its read is out is quiet", async ({ page }) => {
+  test.setTimeout(60_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await page.goto("/#clock");
+  await expect(page.getByTestId("tab-clock")).toBeAttached({ timeout: 30_000 });
+  // The changes' answer comes 2 s late.
+  let answered = 0;
+  const changesApi = (u: URL) => u.pathname === "/api/changes";
+  await page.route(changesApi, async (route) => {
+    const response = await route.fetch();
+    await new Promise((r) => setTimeout(r, 2_000));
+    await route.fulfill({ response });
+    answered += 1;
+  });
+  try {
+    // Open it and leave at once, its first read still out.
+    await nav(page, "changes");
+    await nav(page, "clock");
+    await expect(page.getByTestId("changes-filter")).toHaveCount(0);
+    await expect.poll(() => answered, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+    // The app still runs: a page opens and its version shows.
+    await nav(page, "changes");
+    await expect(page.getByTestId("changes-filter")).toBeVisible({ timeout: 15_000 });
+  } finally {
+    await page.unroute(changesApi);
+  }
   expect(msgs).toEqual([]);
 });
