@@ -525,13 +525,13 @@ dl.svc-kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular
 table.svc-table { width: auto; }
 /* The form never widens the panel (#227: a screen's 12 columns): it is a
    flex item of the actions, so it may shrink, and its table scrolls in its
-   own wrap; cells and heads stay compact, a long head wraps. */
+   own wrap. */
 .svc-form { min-width: 0; max-width: 100%; }
-table.svc-table th, table.svc-table td { padding: 0.35rem 0.4rem; }
-table.svc-table thead th { white-space: normal; vertical-align: bottom; }
-/* A wide table (items with objects inside, #227) keeps its row's name in
-   view while it scrolls, and its inputs narrow. */
-table.svc-table tbody th[scope="row"] { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+/* A wide table (items with objects inside, #227): compact cells, heads that
+   wrap, its row's name in view while it scrolls, narrower inputs. */
+table.svc-table.grouped th, table.svc-table.grouped td { padding: 0.35rem 0.4rem; }
+table.svc-table.grouped thead th { white-space: normal; vertical-align: bottom; }
+table.svc-table.grouped tbody th[scope="row"] { position: sticky; left: 0; z-index: 1; background: var(--surface); }
 table.svc-table.grouped .svc-cell input[type="number"] { width: 4.5rem; }
 table.svc-table.grouped .svc-cell input[type="text"] { width: 6rem; }
 table.svc-table.grouped .svc-cell select { max-width: 11rem; }

@@ -50,6 +50,9 @@ pub struct Table {
 pub struct Row {
     /// The item's title (else its key); a map's item by its key (#227).
     pub title: String,
+    /// A map's item: its path in the config (#227), so the page marks a row
+    /// the config lacks; `None` for an item of any other group.
+    pub item: Option<Vec<String>>,
     /// Its fields, one per column.
     pub cells: Vec<Field>,
 }
@@ -187,6 +190,7 @@ impl Walk<'_> {
                 } else {
                     title_of(self.root, node, item)
                 },
+                item: map.then(|| at.clone()),
                 cells,
             });
         }

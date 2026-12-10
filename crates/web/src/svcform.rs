@@ -211,25 +211,27 @@ pub(crate) fn members<'a>(
     }
 }
 
-/// What the schema gives a new object (#227): every leaf's `default`, an
-/// object inside built the same way; a leaf with none is left out.
+/// What the schema gives a new object (#227): the object's own `default`
+/// with every leaf's `default` (else its one fixed value, a `const`) over
+/// it, an object inside built the same way; a leaf with neither is left
+/// out.
 fn defaults(root: &Value, node: &Value) -> Option<Value> {
     let (inner, _) = unnull(root, node);
+    let own = inner.get("default").or_else(|| node.get("default"));
     if let Some(props) = inner
         .get("properties")
         .and_then(Value::as_object)
         .filter(|p| !p.is_empty())
     {
-        let all: serde_json::Map<String, Value> = props
-            .iter()
-            .filter_map(|(k, child)| defaults(root, child).map(|d| (k.clone(), d)))
-            .collect();
+        let mut all = own.and_then(Value::as_object).cloned().unwrap_or_default();
+        for (k, child) in props {
+            if let Some(d) = defaults(root, child) {
+                all.insert(k.clone(), d);
+            }
+        }
         return (!all.is_empty()).then_some(Value::Object(all));
     }
-    inner
-        .get("default")
-        .or_else(|| node.get("default"))
-        .cloned()
+    own.or_else(|| one_value(inner)).cloned()
 }
 
 /// `v` into `config` at the field's path. When the config lacks the
@@ -245,9 +247,12 @@ pub fn put(f: &Field, config: &mut Value, v: Value) {
 
 /// The config lacks the field's map item (#227): its row reads empty.
 pub fn absent(f: &Field, config: &Value) -> bool {
-    f.item
-        .as_ref()
-        .is_some_and(|i| svc::get(config, &i.path).is_none_or(Value::is_null))
+    f.item.as_ref().is_some_and(|i| missing(config, &i.path))
+}
+
+/// The config holds nothing at `path` (none, or null).
+pub fn missing(config: &Value, path: &[String]) -> bool {
+    svc::get(config, path).is_none_or(Value::is_null)
 }
 
 /// The one value a node allows: its `const`, or an `enum` of one value. A
@@ -312,12 +317,20 @@ fn walk(
             };
             let mut p = path.to_vec();
             p.push(key.clone());
-            let own = map.then(|| Item {
+            let this_item = map.then(|| Item {
                 defaults: defaults(root, child)
                     .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
                 path: p.clone(),
             });
-            walk(root, child, &p, &label, config, own.as_ref().or(item), out);
+            walk(
+                root,
+                child,
+                &p,
+                &label,
+                config,
+                this_item.as_ref().or(item),
+                out,
+            );
         }
         return;
     }
@@ -549,7 +562,7 @@ pub fn nested(
     nested_in(sources, spec, config, fields, value_field, None)
 }
 
-/// [`nested`] for a field in a map item (#227): `[field = a.b]` reads
+/// The nested list for a field in a map item (#227): `[field = a.b]` reads
 /// `a.b` inside `item`, and `[field = <…>]` keeps the items whose field is
 /// the item's own key (vdisplay's `<screen key>`: the screen's connector;
 /// none on a card that lacks it). A key no item has anywhere in the

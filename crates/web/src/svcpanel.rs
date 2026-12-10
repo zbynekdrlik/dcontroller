@@ -289,9 +289,9 @@ fn sections(
                             <tbody>{t.rows.into_iter().map(|r| {
                                 // The row's map item missing from the draft
                                 // reads empty, said by its head's hover.
-                                let first = r.cells.first().cloned();
+                                let item = r.item.clone();
                                 let absent = move || {
-                                    first.as_ref().is_some_and(|f| c.draft.with(|d| svcform::absent(f, d)))
+                                    item.as_ref().is_some_and(|p| c.draft.with(|d| svcform::missing(d, p)))
                                 };
                                 view! {
                                     <tr>

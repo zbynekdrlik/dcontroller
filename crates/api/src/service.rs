@@ -450,11 +450,6 @@ pub fn set(v: &mut Value, path: &[String], new: Value) -> bool {
 }
 
 fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
-    let mut down = |at: &mut Vec<String>, key: String, a: &Value, b: &Value| {
-        at.push(key);
-        walk(at, a, b, out);
-        at.pop();
-    };
     // An object that appears or goes is compared with no fields.
     let none = serde_json::Map::new();
     let objects = match (a, b) {
@@ -464,26 +459,32 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
         _ => None,
     };
     if let Some((x, y)) = objects {
+        let before = out.len();
         for (k, vb) in y {
-            down(at, k.clone(), x.get(k).unwrap_or(&Value::Null), vb);
+            down(at, k, x.get(k).unwrap_or(&Value::Null), vb, out);
         }
         for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
-            down(at, k.clone(), va, &Value::Null);
+            down(at, k, va, &Value::Null, out);
+        }
+        // One that appears or goes with no leaf to tell (`{}`, all null)
+        // is still a change: one row for it, below.
+        if out.len() > before || (a.is_object() && b.is_object()) {
+            return;
+        }
+    } else if let (Value::Array(x), Value::Array(y)) = (a, b) {
+        for i in 0..x.len().max(y.len()) {
+            down(
+                at,
+                &i.to_string(),
+                x.get(i).unwrap_or(&Value::Null),
+                y.get(i).unwrap_or(&Value::Null),
+                out,
+            );
         }
         return;
     }
-    match (a, b) {
-        (Value::Array(x), Value::Array(y)) => {
-            for i in 0..x.len().max(y.len()) {
-                down(
-                    at,
-                    i.to_string(),
-                    x.get(i).unwrap_or(&Value::Null),
-                    y.get(i).unwrap_or(&Value::Null),
-                );
-            }
-        }
-        _ if a != b => out.push(Changed {
+    if a != b {
+        out.push(Changed {
             path: if at.is_empty() {
                 "(all)".to_owned()
             } else {
@@ -492,9 +493,15 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
             keys: at.clone(),
             before: text(a),
             after: text(b),
-        }),
-        _ => {}
+        });
     }
+}
+
+/// [`walk`] one step down, at `key`.
+fn down(at: &mut Vec<String>, key: &str, a: &Value, b: &Value, out: &mut Vec<Changed>) {
+    at.push(key.to_owned());
+    walk(at, a, b, out);
+    at.pop();
 }
 
 #[cfg(test)]
