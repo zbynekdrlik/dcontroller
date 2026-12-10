@@ -52,8 +52,10 @@ pub const SET_WAIT: Duration = Duration::from_secs(5);
 pub const READ_WAIT: Duration = Duration::from_millis(1500);
 /// How long dstack's `reboot` may take: its check of the device, the
 /// reboot, then reads until the device stops answering (dstack v0.6.280,
-/// dstack issue 588; its CHANGELOG asks dcontroller for 5 s or more).
-pub const REBOOT_WAIT: Duration = Duration::from_secs(8);
+/// dstack issue 588). A Yamaha card goes down ~10 s after the request
+/// (v0.6.284 sends Dante Controller's frame, which the cards take; its
+/// CHANGELOG asks for 20 s or more): 25 s leaves room for a slower one.
+pub const REBOOT_WAIT: Duration = Duration::from_secs(25);
 /// How often, and how long, the device's return after a reboot is read.
 pub const BACK_EVERY: Duration = Duration::from_secs(3);
 pub const BACK_WAIT: Duration = Duration::from_secs(180);
