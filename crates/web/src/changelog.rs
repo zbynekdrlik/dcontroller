@@ -387,6 +387,22 @@ mod tests {
     use crate::tests::site;
 
     #[test]
+    fn an_answer_shows_only_when_it_is_newer_than_the_one_shown() {
+        let mut t = Turns::default();
+        let (one, two, three) = (t.start(), t.start(), t.start());
+        assert!(one < two && two < three);
+        // Answers that come while newer reads are out still show (a rig's
+        // device list changes on every poll: no answer would ever show).
+        assert!(t.take(one));
+        // A slow older answer after a newer one is not shown.
+        assert!(t.take(three));
+        assert!(!t.take(two));
+        assert!(!t.take(three));
+        let four = t.start();
+        assert!(t.take(four));
+    }
+
+    #[test]
     fn an_mdns_alarm_entry_names_the_sender_and_its_devices() {
         let e = ChangeEntry {
             kind: "status".into(),

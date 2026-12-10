@@ -192,12 +192,10 @@ test("the Changes page keeps its filter while the device list changes", async ({
     await route.fulfill({ response, json: body });
   });
   try {
-    // A changed list reads the changes again: the page took it. The log
-    // itself did not change, so an equal answer changes nothing on the page:
-    // after a second read (the first one's answer handled by then), the
-    // mark still stands.
+    // A changed list reads the changes again: the page took it, and was not
+    // built anew for it (the mark stands).
     const changesRead = (r: { url(): string }) => new URL(r.url()).pathname === "/api/changes";
-    await page.waitForRequest(changesRead, { timeout: 40_000 });
+    await page.waitForResponse(changesRead, { timeout: 40_000 });
     await page.waitForRequest(changesRead, { timeout: 40_000 });
     expect(n).toBeGreaterThanOrEqual(2);
     await expect(page.locator('[data-testid="changes-filter"][data-e2e-mark]')).toHaveCount(1);
@@ -206,7 +204,7 @@ test("the Changes page keeps its filter while the device list changes", async ({
     await expect(page.getByTestId("usage-summary").or(page.getByTestId("usage-empty"))).toBeVisible();
     await expect(page.getByTestId("changes-table")).toBeHidden();
   } finally {
-    await page.unroute(devices);
+    await page.unrouteAll({ behavior: "wait" });
   }
   // Another page and back by the menu, then by an address: the page opens
   // on everything again.
@@ -246,14 +244,99 @@ test("leaving the Changes page while its read is out is quiet", async ({ page })
   try {
     // Open it and leave at once, its first read still out.
     await nav(page, "changes");
+    await expect(page.getByText("Loading…")).toBeVisible();
     await nav(page, "clock");
-    await expect(page.getByTestId("changes-filter")).toHaveCount(0);
+    await expect(page.getByTestId("clock-table")).toBeVisible({ timeout: 15_000 });
     await expect.poll(() => answered, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-    // The app still runs: a page opens and its version shows.
+    // The app still runs: the Changes page opens again and reads.
     await nav(page, "changes");
     await expect(page.getByTestId("changes-filter")).toBeVisible({ timeout: 15_000 });
   } finally {
-    await page.unroute(changesApi);
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  expect(msgs).toEqual([]);
+});
+
+// The changes' reads come one per device-list change, and their answers
+// can come late and out of order: an answer shows only when it is newer
+// than the one shown, so a slow older one never puts older rows back, and
+// answers still show while newer reads are out (on a rig the list changes
+// on every poll). A source's number follows the device list (#176).
+test("the Changes page shows the newest answer, never an older one, and follows a renumbering", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  // A log of one subscription to `Mix L` of the test device, its result
+  // the answer's own name.
+  const log = (name: string) => [
+    {
+      at: Math.floor(Date.now() / 1000),
+      user: "local",
+      kind: "subscription",
+      rx_device: DEVICE,
+      rx_channel: 2,
+      rx_label: "Stage R",
+      requested: { device: DEVICE, channel: "Mix L" },
+      after: { device: DEVICE, channel: "Mix L" },
+      ok: true,
+      message: name,
+    },
+  ];
+  // The first read answers at once; every later one is held until the
+  // test answers it.
+  const held: import("@playwright/test").Route[] = [];
+  let reads = 0;
+  await page.route((u: URL) => u.pathname === "/api/changes", async (route) => {
+    reads += 1;
+    if (reads === 1) await route.fulfill({ json: log("answer-1") });
+    else held.push(route);
+  });
+  // Every device read differs from the one before; from `renumber` on, the
+  // test device's `Mix L` is TX 9.
+  let n = 0;
+  let renumber = false;
+  await page.route((u: URL) => u.pathname === "/api/devices", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const dev = body.devices.find((d: any) => d.name === DEVICE);
+    n += 1;
+    dev.channels.rx[0].label = `Spare 1 (${n})`;
+    if (renumber) dev.channels.tx.find((c: any) => c.label === "Mix L").channel = 9;
+    await route.fulfill({ response, json: body });
+  });
+  try {
+    await page.goto("/#changes");
+    const row = page.getByTestId("change-row").first();
+    await expect(row).toContainText("answer-1", { timeout: 30_000 });
+    await expect(row).toContainText(`${DEVICE} 1 · Mix L`);
+    // Three reads out at once (2, 3, 4): answer 3 shows, then 2 comes
+    // late and never shows, then 4 shows.
+    await expect.poll(() => held.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(3);
+    await page.evaluate(() => {
+      (window as any).e2eSeen = [];
+      new MutationObserver(() => {
+        const t = document.querySelector('[data-testid="changes-table"]')?.textContent ?? "";
+        for (const a of ["answer-2"]) if (t.includes(a)) (window as any).e2eSeen.push(a);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await held[1].fulfill({ json: log("answer-3") });
+    await expect(row).toContainText("answer-3");
+    await held[0].fulfill({ json: log("answer-2") });
+    await held[2].fulfill({ json: log("answer-4") });
+    await expect(row).toContainText("answer-4");
+    expect(await page.evaluate(() => (window as any).e2eSeen)).toEqual([]);
+    // The device list renumbers `Mix L`: the row follows (the next read).
+    renumber = true;
+    const after = held.length;
+    await expect.poll(() => held.length, { timeout: 30_000 }).toBeGreaterThan(after);
+    await held[held.length - 1].fulfill({ json: log("answer-5") });
+    await expect(row).toContainText(`${DEVICE} 9 · Mix L`);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    for (const r of held) await r.fulfill({ json: log("late") }).catch(() => {});
   }
   expect(msgs).toEqual([]);
 });
