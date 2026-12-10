@@ -201,28 +201,45 @@ impl Service {
     /// The status fields beyond the contract's, in the service's order, as
     /// the panel shows them (#213): each by its key's [`words`], an object
     /// as a list of its fields (an object inside said by its key's words
-    /// first: one level), every value a [`figure`]. `config` is left out:
-    /// the settings form shows it.
+    /// first: one level), every value a [`figure`]. A group of objects
+    /// (#227: vdisplay's `screens` keyed by connector, its `receivers`
+    /// list) is a row per item: an object's item by its key as the service
+    /// writes it (`screens HDMI-A-1`, never split into words), a list's by
+    /// its number from 1. `config` is left out: the settings form shows it.
     pub fn own_fields(&self) -> Vec<(String, Shown)> {
-        self.status
-            .as_object()
-            .map(|o| {
-                o.iter()
-                    .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()) && *k != "config")
-                    .map(|(k, v)| {
-                        let shown = match v {
-                            Value::Object(fields) if !fields.is_empty() => {
-                                let mut list = Vec::new();
-                                listed(fields, "", &mut list);
-                                Shown::List(list)
-                            }
-                            other => Shown::Value(figure(other)),
-                        };
-                        (words(k), shown)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        let Some(o) = self.status.as_object() else {
+            return Vec::new();
+        };
+        let list = |fields: &serde_json::Map<String, Value>| {
+            let mut list = Vec::new();
+            listed(fields, "", &mut list);
+            Shown::List(list)
+        };
+        let mut out = Vec::new();
+        for (k, v) in o
+            .iter()
+            .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()) && *k != "config")
+        {
+            match v {
+                Value::Object(items) if !items.is_empty() && items.values().all(object) => {
+                    for (key, item) in items {
+                        if let Value::Object(fields) = item {
+                            out.push((format!("{} {key}", words(k)), list(fields)));
+                        }
+                    }
+                }
+                Value::Array(items) if !items.is_empty() && items.iter().all(object) => {
+                    for (n, item) in items.iter().enumerate() {
+                        if let Value::Object(fields) = item {
+                            out.push((format!("{} {}", words(k), n + 1), list(fields)));
+                        }
+                    }
+                }
+                Value::Object(fields) if !fields.is_empty() => out.push((words(k), list(fields))),
+                other => out.push((words(k), Shown::Value(figure(other)))),
+            }
+        }
+        out
     }
 }
 
@@ -285,6 +302,11 @@ pub struct Changed {
     pub keys: Vec<String>,
     pub before: String,
     pub after: String,
+}
+
+/// An object with fields: one item of a group of objects (#227).
+fn object(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| !o.is_empty())
 }
 
 /// An object's fields into `out`, each labelled by `head` and its key's
@@ -366,8 +388,11 @@ pub fn text(v: &Value) -> String {
 }
 
 /// Every leaf that differs between `before` and `after`, in `after`'s order
-/// (then the fields only `before` has). An array is compared item by item;
-/// a field that appears or goes reads `none` on the other side.
+/// (then the fields only `before` has); a number by its value. An array is
+/// compared item by item; a field that appears or goes reads `none` on the
+/// other side, and an
+/// object that appears or goes is its leaves (#227: a new port's screen,
+/// field by field, never one JSON value).
 pub fn diff(before: &Value, after: &Value) -> Vec<Changed> {
     let mut out = Vec::new();
     walk(&mut Vec::new(), before, after, &mut out);
@@ -426,31 +451,41 @@ pub fn set(v: &mut Value, path: &[String], new: Value) -> bool {
 }
 
 fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
-    let mut down = |at: &mut Vec<String>, key: String, a: &Value, b: &Value| {
-        at.push(key);
-        walk(at, a, b, out);
-        at.pop();
+    // An object that appears or goes is compared with no fields.
+    let none = serde_json::Map::new();
+    let objects = match (a, b) {
+        (Value::Object(x), Value::Object(y)) => Some((x, y)),
+        (Value::Null, Value::Object(y)) => Some((&none, y)),
+        (Value::Object(x), Value::Null) => Some((x, &none)),
+        _ => None,
     };
-    match (a, b) {
-        (Value::Object(x), Value::Object(y)) => {
-            for (k, vb) in y {
-                down(at, k.clone(), x.get(k).unwrap_or(&Value::Null), vb);
-            }
-            for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
-                down(at, k.clone(), va, &Value::Null);
-            }
+    if let Some((x, y)) = objects {
+        let before = out.len();
+        for (k, vb) in y {
+            down(at, k, x.get(k).unwrap_or(&Value::Null), vb, out);
         }
-        (Value::Array(x), Value::Array(y)) => {
-            for i in 0..x.len().max(y.len()) {
-                down(
-                    at,
-                    i.to_string(),
-                    x.get(i).unwrap_or(&Value::Null),
-                    y.get(i).unwrap_or(&Value::Null),
-                );
-            }
+        for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
+            down(at, k, va, &Value::Null, out);
         }
-        _ if a != b => out.push(Changed {
+        // One that appears or goes with no leaf to tell (`{}`, all null)
+        // is still a change: one row for it, below.
+        if out.len() > before || (a.is_object() && b.is_object()) {
+            return;
+        }
+    } else if let (Value::Array(x), Value::Array(y)) = (a, b) {
+        for i in 0..x.len().max(y.len()) {
+            down(
+                at,
+                &i.to_string(),
+                x.get(i).unwrap_or(&Value::Null),
+                y.get(i).unwrap_or(&Value::Null),
+                out,
+            );
+        }
+        return;
+    }
+    if !same(a, b) {
+        out.push(Changed {
             path: if at.is_empty() {
                 "(all)".to_owned()
             } else {
@@ -459,9 +494,25 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
             keys: at.clone(),
             before: text(a),
             after: text(b),
-        }),
-        _ => {}
+        });
     }
+}
+
+/// Two leaves are one value: equal, or a whole number and a float of one
+/// value (a whole number sent as `-3` reads back from a float field as
+/// `-3.0`, #227). Two whole numbers are only equal as whole numbers: past
+/// 2^53 two that differ are one f64.
+fn same(a: &Value, b: &Value) -> bool {
+    a == b
+        || matches!((a, b), (Value::Number(x), Value::Number(y))
+            if (x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
+}
+
+/// [`walk`] one step down, at `key`.
+fn down(at: &mut Vec<String>, key: &str, a: &Value, b: &Value, out: &mut Vec<Changed>) {
+    at.push(key.to_owned());
+    walk(at, a, b, out);
+    at.pop();
 }
 
 #[cfg(test)]
@@ -560,7 +611,8 @@ mod tests {
                 "listing busy s",
                 "window",
                 "cards",
-                "outputs",
+                "outputs 1",
+                "outputs 2",
                 "huge",
                 "level"
             ]
@@ -605,14 +657,84 @@ mod tests {
             ])
         );
         assert_eq!(row("cards"), Shown::Value("card0, card1".into()));
-        // Items that are objects: one apart from the next.
+        // A list of objects (#227): a row per item, numbered.
         assert_eq!(
-            row("outputs"),
-            Shown::Value("name HDMI-A-1, hz 50; name DP-1, hz 60".into())
+            row("outputs 1"),
+            list(&[("name", "HDMI-A-1"), ("hz", "50")])
         );
+        assert_eq!(row("outputs 2"), list(&[("name", "DP-1"), ("hz", "60")]));
         // A number past what a panel can show in figures: its power of ten.
         assert_eq!(row("huge"), Shown::Value("1e300".into()));
         assert_eq!(row("level"), Shown::Value("0".into()), "no minus zero");
+    }
+
+    /// vdisplay v0.1.42's status (config v2, vstack#67): `screens` keyed by
+    /// connector, `receivers` a list (the shape its release binary serves).
+    #[test]
+    fn a_keyed_group_is_a_row_per_item_by_its_key_as_written() {
+        let s = Service {
+            status: json!({"app": "vdisplay", "version": "0.1.42", "run_id": "r", "health": "ok",
+                "problems": [], "config": {"version": 2, "screens": {}},
+                "cpu_pct": 1.2345,
+                "screens": {
+                    "HDMI-A-1": {"health": "ok", "problems": [], "enabled": true,
+                        "output": "/dev/dri/card0 HDMI-A-1 1920x1080@50",
+                        "totals": {"video_received": 37955},
+                        "window": {"secs": 5.0000293939999665, "rates": {"cpu_pct": 1.5}}},
+                    "HDMI-A-2": {"health": "ok", "problems": [], "enabled": false, "output": null}
+                },
+                "receivers": [{"source": "CAM-A (Arena - BG)", "bandwidth": "full",
+                    "connected": null, "screens": ["HDMI-A-1", "HDMI-A-2"]}],
+                "empty": {}}),
+            ..Service::default()
+        };
+        let pairs = |items: &[(&str, &str)]| {
+            Shown::List(
+                items
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            s.own_fields(),
+            vec![
+                ("cpu pct".to_owned(), Shown::Value("1.23".into())),
+                // The connector's name as the service writes it, never split
+                // into words; each screen its own row.
+                (
+                    "screens HDMI-A-1".to_owned(),
+                    pairs(&[
+                        ("health", "ok"),
+                        ("problems", "none"),
+                        ("enabled", "true"),
+                        ("output", "/dev/dri/card0 HDMI-A-1 1920x1080@50"),
+                        ("totals video received", "37955"),
+                        ("window secs", "5"),
+                        ("window rates cpu pct", "1.5")
+                    ])
+                ),
+                (
+                    "screens HDMI-A-2".to_owned(),
+                    pairs(&[
+                        ("health", "ok"),
+                        ("problems", "none"),
+                        ("enabled", "false"),
+                        ("output", "none")
+                    ])
+                ),
+                (
+                    "receivers 1".to_owned(),
+                    pairs(&[
+                        ("source", "CAM-A (Arena - BG)"),
+                        ("bandwidth", "full"),
+                        ("connected", "none"),
+                        ("screens", "HDMI-A-1, HDMI-A-2")
+                    ])
+                ),
+                ("empty".to_owned(), Shown::Value("none".into())),
+            ]
+        );
     }
 
     #[test]
@@ -717,6 +839,56 @@ mod tests {
             vec![row("y", "2", "none")]
         );
         assert_eq!(diff(&json!(1), &json!(2))[0].path, "(all)");
+        // An object that appears or goes (#227: a new port's screen): each
+        // of its leaves, never the object as one JSON value.
+        assert_eq!(
+            rows(diff(
+                &json!({"screens": {"A": {"on": true}}}),
+                &json!({"screens": {"A": {"on": true}, "B": {"on": true, "out": {"mode": "auto"}, "src": null}}})
+            )),
+            vec![
+                row("screens.B.on", "none", "true"),
+                row("screens.B.out.mode", "none", "auto")
+            ]
+        );
+        assert_eq!(
+            rows(diff(&json!({"B": {"on": true}}), &json!({}))),
+            vec![row("B.on", "true", "none")]
+        );
+        // A number is its value: a whole number the page sends (`-3`) reads
+        // back from a service's float field as `-3.0`, and is no change
+        // (#227: vdisplay's gain and limiter ceiling).
+        assert!(diff(&json!({"g": -3, "z": 0.0}), &json!({"g": -3.0, "z": 0})).is_empty());
+        assert_eq!(
+            rows(diff(&json!({"g": -3}), &json!({"g": -3.5}))),
+            vec![row("g", "-3", "-3.5")]
+        );
+        // Two whole numbers are compared as whole numbers: past 2^53 two
+        // that differ are one f64, still a change.
+        assert_eq!(
+            rows(diff(
+                &json!({"id": 9_007_199_254_740_993_u64}),
+                &json!({"id": 9_007_199_254_740_992_u64})
+            )),
+            vec![row("id", "9007199254740993", "9007199254740992")]
+        );
+        assert_eq!(
+            diff(
+                &json!({"id": -9_007_199_254_740_993_i64}),
+                &json!({"id": -9_007_199_254_740_992_i64})
+            )
+            .len(),
+            1
+        );
+        // One with no leaf that differs is still a change, as one value.
+        assert_eq!(
+            rows(diff(&json!({}), &json!({"x": {}}))),
+            vec![row("x", "none", "{}")]
+        );
+        assert_eq!(
+            rows(diff(&json!({"x": {"a": null}}), &json!({}))),
+            vec![row("x", "{\"a\":null}", "none")]
+        );
         // A key with a dot in it: the keys still find it.
         let d = diff(
             &json!({"hw:0.1": {"gain": 1}}),

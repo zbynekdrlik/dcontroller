@@ -36,7 +36,15 @@
           ]
         },
         {
-          "name": "DP-1",
+          "name": "HDMI-A-2",
+          "connected": true,
+          "modes": [
+            "3840x2160@30",
+            "1920x1080@50"
+          ]
+        },
+        {
+          "name": "HDMI-A-3",
           "connected": false,
           "modes": []
         }
@@ -46,11 +54,19 @@
       "path": "/dev/dri/card1",
       "connectors": [
         {
-          "name": "HDMI-A-2",
+          "name": "DP-1",
           "connected": true,
           "modes": [
-            "3840x2160@30",
-            "1920x1080@50"
+            "2560x1440@60",
+            "1920x1080@60"
+          ]
+        },
+        {
+          "name": "HDMI-A-1",
+          "connected": true,
+          "modes": [
+            "1920x1080@60",
+            "1280x720@50"
           ]
         }
       ]

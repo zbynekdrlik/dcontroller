@@ -509,7 +509,9 @@ table.svc-status { table-layout: fixed; }
 table.svc-status th { text-align: left; font-weight: 600; color: var(--muted); width: 14rem;
   white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 table.svc-status td { overflow-wrap: anywhere; vertical-align: top; }
-dl.svc-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.15rem 0.9rem; margin: 0; }
+/* A label column at most half the list: a screen's long labels (#227,
+   "window rates video received fps") wrap and leave its values room. */
+dl.svc-kv { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 0.15rem 0.9rem; margin: 0; }
 dl.svc-kv dt { color: var(--muted); overflow-wrap: anywhere; }
 dl.svc-kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 @media (max-width: 44rem) { table.svc-status th { width: 40%; } }
@@ -521,11 +523,31 @@ dl.svc-kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular
 .svc-section-head { font-size: 0.9rem; font-weight: 650; margin: 0 0 0.45rem; }
 .svc-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 0.7rem 1rem; }
 table.svc-table { width: auto; }
+/* The form never widens the panel (#227: a screen's 12 columns): it is a
+   flex item of the actions, so it may shrink, and its table scrolls in its
+   own wrap. */
+.svc-form { min-width: 0; max-width: 100%; }
+/* A wide table (items with objects inside, #227): compact cells, heads that
+   wrap, its row's name in view while it scrolls, narrower inputs. */
+table.svc-table.grouped th, table.svc-table.grouped td { padding: 0.35rem 0.4rem; }
+table.svc-table.grouped thead th { white-space: normal; vertical-align: bottom; }
+table.svc-table.grouped tbody th[scope="row"] { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+table.svc-table.grouped .svc-cell input[type="number"] { width: 4.5rem; }
+table.svc-table.grouped .svc-cell input[type="text"] { width: 6rem; }
+table.svc-table.grouped .svc-cell select { max-width: 11rem; }
 table.svc-table th[scope="row"] { text-align: left; font-weight: 600; padding-right: 1.2rem; }
 .svc-cell { display: inline-flex; align-items: center; gap: 0.35rem; }
 .svc-cell input[type="number"] { font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--border);
   border-radius: var(--radius-s); padding: 0.25rem 0.45rem; width: 6.5rem; }
 .svc-cell input[type="checkbox"] { width: 1.1rem; height: 1.1rem; }
+/* A screen's pickers and text in a row (#227); its row head muted while the
+   config has no such screen, each object inside a screen named over its
+   columns. */
+.svc-cell select, .svc-cell input[type="text"] { font: inherit; color: var(--text); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: var(--radius-s); padding: 0.25rem 0.45rem; max-width: 14rem; }
+.svc-cell input[type="text"] { width: 8rem; }
+table.svc-table th[scope="row"].absent { color: var(--muted); font-weight: 400; }
+table.svc-table tr.svc-table-groups th { border-bottom: none; padding-bottom: 0; color: var(--text); }
 .svc-cell .unit { color: var(--muted); font-size: 0.82rem; }
 .svc-cell .err { color: var(--bad); font-size: 0.8rem; }
 .svc-field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--muted); }
