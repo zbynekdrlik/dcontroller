@@ -209,12 +209,13 @@ function startNoSettings(at: string): Promise<Server> {
   });
 }
 
-// vdisplay's test double (#197; config v2 since vstack v0.1.42, #227):
-// vdisplay's own schema and sources, a config of two screens (HDMI-A-3 has
-// none yet: a port never set), a status in v0.1.42's own shape
-// (`screens` per connector, `receivers`), an ETag per revision and a PUT
-// that takes If-Match (412 when stale). It keeps each request's User-Agent
-// for `GET /_test/agents`.
+// vdisplay's test double (#197; config v2 since vstack v0.1.42, #227;
+// `cpus` since v0.1.43, #241): vdisplay's own schema and sources, a config
+// of two screens (HDMI-A-3 has none yet: a port never set) and no CPU
+// cores set, a status in v0.1.43's own shape (`screens` per connector,
+// `receivers`, `cpus` in force and `cpus_error`), an ETag per revision and
+// a PUT that takes If-Match (412 when stale). It keeps each request's
+// User-Agent for `GET /_test/agents`.
 function startVdisplay(at: string): Promise<Server> {
   // The schema as its file is, never through JSON.stringify: its float
   // defaults (`0.0`, `-1.0`) reach the page as vdisplay writes them.
@@ -229,8 +230,20 @@ function startVdisplay(at: string): Promise<Server> {
   });
   const first = () => ({
     version: 2,
+    cpus: null,
     screens: { "HDMI-A-1": screen(true, null), "HDMI-A-2": screen(false, "CAM-A (Arena - TXT)") },
   });
+  // The cores its unit allows (a four-core box): `null` runs on all of
+  // them; a set inside them is in force; one with a core outside is not
+  // applied, the set in force stays and `cpus_error` says why (its health
+  // warns), as vdisplay v0.1.43 does.
+  const allowed = [0, 1, 2, 3];
+  const cores = (cfg: any): { cpus: number[]; cpus_error: string | null } => {
+    if (cfg.cpus == null) return { cpus: allowed, cpus_error: null };
+    const out = (cfg.cpus as number[]).filter((c) => !allowed.includes(c));
+    if (out.length === 0) return { cpus: cfg.cpus, cpus_error: null };
+    return { cpus: allowed, cpus_error: `core ${out.join(", ")} is not one the unit allows (0-3): kept 0-3` };
+  };
   // A screen's status in v0.1.42's shape (a live one's figures: counters,
   // rates with long floats, a window); a disabled screen is dark and ok.
   const rates = (on: boolean) => ({
@@ -295,23 +308,26 @@ function startVdisplay(at: string): Promise<Server> {
       req.on("end", () => {
         const at = `${req.method} ${req.url}`;
         if (!req.url?.startsWith("/_test/")) agents.push(`${at} ${req.headers["user-agent"] ?? ""}`);
-        if (at === "GET /api/status")
+        if (at === "GET /api/status") {
+          const { cpus, cpus_error } = cores(config);
           send(200, {
             app: "vdisplay",
-            version: "0.1.42",
+            version: "0.1.43",
             run_id: "e2e-vdisplay",
-            health: "ok",
-            problems: [],
+            health: cpus_error ? "warn" : "ok",
+            problems: cpus_error ? [`cpus: ${cpus_error}`] : [],
             config,
             config_error: null,
             console_error: null,
             cpu_pct: 4.051903449555161,
             minor_faults_ps: 0.0,
+            cpus,
+            cpus_error,
             listing_busy_s: null,
             screens: Object.fromEntries(Object.entries<any>(config.screens ?? {}).map(([k, s]) => [k, screenStatus(k, s)])),
             receivers: receivers(config),
           });
-        else if (at === "GET /api/config") send(200, config, true);
+        } else if (at === "GET /api/config") send(200, config, true);
         else if (at === "GET /api/schema") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(schema);

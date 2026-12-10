@@ -383,14 +383,22 @@ pub fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => "none".to_owned(),
+        Value::Array(a) if numbers(a) => a.iter().map(text).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }
 }
 
+/// A list of numbers: one value, as its field is (vdisplay v0.1.43's CPU
+/// cores, dcontroller #241), worded `0, 1`. Texts stay item by item: two
+/// lists of them could word alike.
+fn numbers(a: &[Value]) -> bool {
+    !a.is_empty() && a.iter().all(Value::is_number)
+}
+
 /// Every leaf that differs between `before` and `after`, in `after`'s order
-/// (then the fields only `before` has); a number by its value. An array is
-/// compared item by item; a field that appears or goes reads `none` on the
-/// other side, and an
+/// (then the fields only `before` has); a number by its value. A list of
+/// numbers is one leaf (`0, 1`); any other array is compared item by
+/// item; a field that appears or goes reads `none` on the other side, and an
 /// object that appears or goes is its leaves (#227: a new port's screen,
 /// field by field, never one JSON value).
 pub fn diff(before: &Value, after: &Value) -> Vec<Changed> {
@@ -472,7 +480,9 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
         if out.len() > before || (a.is_object() && b.is_object()) {
             return;
         }
-    } else if let (Value::Array(x), Value::Array(y)) = (a, b) {
+    } else if let (Value::Array(x), Value::Array(y)) = (a, b)
+        && !((x.is_empty() || numbers(x)) && (y.is_empty() || numbers(y)))
+    {
         for i in 0..x.len().max(y.len()) {
             down(
                 at,
@@ -503,9 +513,19 @@ fn walk(at: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<Changed>) {
 /// `-3.0`, #227). Two whole numbers are only equal as whole numbers: past
 /// 2^53 two that differ are one f64.
 fn same(a: &Value, b: &Value) -> bool {
+    // A whole number is the same as a float only when the float holds it
+    // exactly (past 2^53 one f64 stands for two whole numbers).
+    let exact = |n: &serde_json::Number| {
+        n.is_f64()
+            || n.as_i64()
+                .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+                .is_some_and(|i| i.unsigned_abs() <= 1 << 53)
+    };
     a == b
         || matches!((a, b), (Value::Number(x), Value::Number(y))
-            if (x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
+            if (x.is_f64() || y.is_f64()) && exact(x) && exact(y) && x.as_f64() == y.as_f64())
+        || matches!((a, b), (Value::Array(x), Value::Array(y))
+            if x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q)))
 }
 
 /// [`walk`] one step down, at `key`.
@@ -828,12 +848,45 @@ mod tests {
             vec![
                 row("ndi.source", "CAM 1", "CAM 2"),
                 row("alsa", "hw:0", "none"),
-                row("keep.1", "2", "3"),
-                row("keep.2", "none", "4"),
+                row("keep", "1, 2", "1, 3, 4"),
                 row("new", "none", "true"),
             ]
         );
         assert!(diff(&a, &a).is_empty());
+        // A list of plain values is one value, as its field is (vdisplay
+        // v0.1.43's CPU cores, vstack#51): never item by item under a path
+        // no field has.
+        assert_eq!(
+            rows(diff(&json!({"cpus": null}), &json!({"cpus": [0, 1]}))),
+            vec![row("cpus", "none", "0, 1")]
+        );
+        assert_eq!(
+            rows(diff(&json!({"cpus": [0, 1, 2]}), &json!({"cpus": [0, 1]}))),
+            vec![row("cpus", "0, 1, 2", "0, 1")]
+        );
+        assert!(diff(&json!({"cpus": [0, 1]}), &json!({"cpus": [0, 1.0]})).is_empty());
+        // Only a list of numbers is one value (review of #241): texts could
+        // read alike (`["a, b"]`, `["a", "b"]`), so they stay item by item.
+        assert_eq!(
+            rows(diff(&json!({"t": ["a, b"]}), &json!({"t": ["a", "b"]}))),
+            vec![row("t.0", "a, b", "a"), row("t.1", "none", "b")]
+        );
+        assert_eq!(text(&json!(["a", "b"])), r#"["a","b"]"#);
+        // A whole number past 2^53 and a float are the same only when the
+        // float holds it exactly.
+        assert_eq!(
+            rows(diff(
+                &json!({"id": 9_007_199_254_740_993_u64}),
+                &json!({"id": 9_007_199_254_740_992.0})
+            )),
+            vec![row("id", "9007199254740993", "9007199254740992.0")]
+        );
+        assert!(diff(&json!({"id": 4096}), &json!({"id": 4096.0})).is_empty());
+        // A list of objects is still its leaves.
+        assert_eq!(
+            rows(diff(&json!({"l": [{"a": 1}]}), &json!({"l": [{"a": 2}]}))),
+            vec![row("l.0.a", "1", "2")]
+        );
         assert_eq!(
             rows(diff(&json!({"x": 1, "y": 2}), &json!({"x": 1}))),
             vec![row("y", "2", "none")]

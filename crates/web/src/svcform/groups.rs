@@ -415,7 +415,18 @@ mod tests {
     fn a_maps_items_with_objects_inside_are_one_table_a_row_per_key() {
         let (schema, mut config) = vdisplay_v2();
         let s = sections(&schema, &config);
-        assert_eq!(s.len(), 1, "{s:?}");
+        // The box's own field first (CPU cores, v0.1.43), headless, then
+        // the screens.
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(s[0].head, "");
+        let Body::Fields(top) = &s[0].body else {
+            panic!("{:?}", s[0].body)
+        };
+        assert_eq!(
+            top.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(),
+            ["CPU cores"]
+        );
+        let s = &s[1..];
         assert_eq!(s[0].head, "Screens");
         let Body::Table(t) = &s[0].body else {
             panic!("{:?}", s[0].body)
@@ -468,11 +479,13 @@ mod tests {
         let third: Vec<String> = t.rows[2].cells.iter().map(Field::key).collect();
         assert_eq!(third[7], "screens.HDMI-A-3.enabled");
         assert_eq!(third[11], "screens.HDMI-A-3.video.ndi_source");
+        // Every field is in the table but the box's CPU cores, in its own
+        // section above.
         let n: usize = t.rows.iter().map(|r| r.cells.len()).sum();
-        assert_eq!(n, fields(&schema, &config).len());
+        assert_eq!(n + 1, fields(&schema, &config).len());
         // The config's own key (`auto`) is a row too, after the listed ones.
         config["screens"]["auto"] = config["screens"]["HDMI-A-1"].clone();
-        let Body::Table(t) = &sections(&schema, &config)[0].body else {
+        let Body::Table(t) = &sections(&schema, &config)[1].body else {
             panic!()
         };
         assert_eq!(t.rows.last().unwrap().title, "auto");
@@ -481,7 +494,7 @@ mod tests {
         none["properties"]["screens"]["properties"] = json!({});
         let one = json!({"version": 2, "screens": {"auto": config["screens"]["auto"].clone()}});
         let s = sections(&none, &one);
-        let Body::Table(t) = &s[0].body else {
+        let Body::Table(t) = &s[1].body else {
             panic!("{s:?}")
         };
         assert_eq!(t.rows.len(), 1);

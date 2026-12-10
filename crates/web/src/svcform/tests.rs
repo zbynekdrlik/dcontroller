@@ -482,13 +482,16 @@ fn items(f: &[Field]) -> Vec<String> {
 fn a_maps_items_are_named_by_their_keys_and_carry_their_defaults() {
     let (schema, _, config) = v2();
     let f = fields(&schema, &config);
-    // Three connectors of twelve fields; the config format is no field.
-    assert_eq!(f.len(), 36);
+    // The box's CPU cores (v0.1.43, vstack#51), then three connectors of
+    // twelve fields; the config format is no field.
+    assert_eq!(f.len(), 37);
+    assert_eq!(f[0].key(), "cpus");
+    assert!(f[0].item.is_none());
     assert_eq!(
         items(&f),
         ["screens.HDMI-A-1", "screens.HDMI-A-2", "screens.HDMI-A-3"]
     );
-    let keys: Vec<String> = f[12..24].iter().map(Field::key).collect();
+    let keys: Vec<String> = f[13..25].iter().map(Field::key).collect();
     assert_eq!(
         keys,
         [
@@ -536,7 +539,7 @@ fn a_maps_other_keys_in_the_config_are_items_of_its_item_schema() {
     // its row, after the listed ones.
     config["screens"]["auto"] = screen(true, Value::Null, "auto", "auto");
     let f = fields(&schema, &config);
-    assert_eq!(f.len(), 48);
+    assert_eq!(f.len(), 49);
     assert_eq!(
         items(&f),
         [
@@ -560,8 +563,13 @@ fn a_maps_other_keys_in_the_config_are_items_of_its_item_schema() {
         ["screens.HDMI-A-1", "screens.HDMI-A-2", "screens.auto"]
     );
     assert!(f.iter().all(|x| x.kind != Kind::Json), "{f:?}");
-    assert!(fields(&none, &json!({"version": 2, "screens": {}})).is_empty());
-    assert!(fields(&none, &Value::Null).is_empty());
+    // With no screen, only the box's own field is left.
+    let keys = |f: Vec<Field>| f.iter().map(Field::key).collect::<Vec<_>>();
+    assert_eq!(
+        keys(fields(&none, &json!({"version": 2, "screens": {}}))),
+        ["cpus"]
+    );
+    assert_eq!(keys(fields(&none, &Value::Null)), ["cpus"]);
 }
 
 #[test]
@@ -710,4 +718,85 @@ fn an_absent_value_is_offered_as_an_empty_choice() {
         choices(card, cards, "auto"),
         ["auto", "/dev/dri/card0", "/dev/dri/card1"]
     );
+}
+
+/// vdisplay v0.1.43's CPU cores (vstack#51): a list of whole numbers or
+/// none, typed and shown as `0, 1`, never as JSON; what the schema refuses
+/// is refused by name before the save.
+#[test]
+fn a_list_of_numbers_is_typed_as_numbers_apart_and_checked_against_its_schema() {
+    let (schema, _, config) = v2();
+    let f = fields(&schema, &config);
+    let cpus = by(&f, "cpus");
+    assert_eq!(cpus.label, "CPU cores");
+    assert_eq!(
+        cpus.kind,
+        Kind::Numbers {
+            integer: true,
+            min_items: 1,
+            unique: true
+        }
+    );
+    assert!(cpus.nullable);
+    assert_eq!((cpus.min, cpus.max), (Some(0.0), Some(1023.0)));
+    assert!(cpus.hint.starts_with("The core numbers"));
+    // Commas, spaces or both; empty is none (every core).
+    for typed in ["0, 1", "0 1", " 0,1 ", "0 ,  1"] {
+        assert_eq!(parse(cpus, typed), Ok(json!([0, 1])), "{typed:?}");
+    }
+    assert_eq!(parse(cpus, "3"), Ok(json!([3])));
+    assert_eq!(parse(cpus, " "), Ok(Value::Null));
+    // Refused by name: what vdisplay's validate refuses.
+    let refused = |typed: &str| parse(cpus, typed).unwrap_err();
+    assert_eq!(refused("0, 0"), "CPU cores: 0 given twice");
+    assert_eq!(refused("0, x"), "CPU cores: x is not a number");
+    assert_eq!(refused("1.5"), "CPU cores: 1.5 is not a whole number");
+    assert_eq!(refused("1024"), "CPU cores: 1024 is more than 1023");
+    assert_eq!(refused("-1"), "CPU cores: -1 is less than 0");
+    assert_eq!(refused("0,,1"), "CPU cores: an empty item");
+    // Shown as typed: the list's numbers apart by commas; none is empty.
+    assert_eq!(shown_as(cpus, Some(&json!([0, 1]))), "0, 1");
+    assert_eq!(shown_as(cpus, Some(&Value::Null)), "");
+    assert_eq!(shown_as(cpus, None), "");
+    // Any other field as before: a list in a JSON field reads back as JSON
+    // (review of #241: `a, b` would not parse again).
+    let tags = fields(&schema_with_tags(), &Value::Null);
+    let tag = by(&tags, "tags");
+    assert_eq!(shown_as(tag, Some(&json!(["a", "b"]))), r#"["a","b"]"#);
+    assert_eq!(
+        parse(tag, &shown_as(tag, Some(&json!(["a", "b"])))),
+        Ok(json!(["a", "b"]))
+    );
+    assert_eq!(shown(Some(&json!([0, 1]))), "[0,1]");
+    // Whole numbers are read exactly, past 2^53 too.
+    let mut big = schema.clone();
+    big["properties"]["cpus"]["items"] = json!({"type": "integer"});
+    let f = fields(&big, &config);
+    assert_eq!(
+        parse(by(&f, "cpus"), "9007199254740993, 9007199254740992"),
+        Ok(json!([
+            9_007_199_254_740_993_u64,
+            9_007_199_254_740_992_u64
+        ]))
+    );
+    // A field that may be a number or a list keeps its own bounds.
+    let mut either = schema.clone();
+    either["properties"]["cpus"] = json!({"type": ["integer", "array"], "minimum": 5, "items": {"type": "integer", "minimum": 0}});
+    let f = fields(&either, &config);
+    assert_eq!(by(&f, "cpus").kind, Kind::Number { integer: true });
+    assert_eq!(by(&f, "cpus").min, Some(5.0));
+    // A list that must hold one and may not be none: empty is refused.
+    let mut must = schema.clone();
+    must["properties"]["cpus"]["type"] = json!("array");
+    let f = fields(&must, &config);
+    let cpus = by(&f, "cpus");
+    assert!(!cpus.nullable);
+    assert_eq!(parse(cpus, ""), Err("CPU cores: at least 1".to_owned()));
+    // A list of anything else is still edited as JSON (the generic form).
+    assert_eq!(tag.kind, Kind::Json);
+}
+
+fn schema_with_tags() -> Value {
+    json!({"type": "object", "properties": {
+        "tags": {"type": "array", "items": {"type": "string"}}}})
 }

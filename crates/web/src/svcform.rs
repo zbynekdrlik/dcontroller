@@ -38,7 +38,17 @@ pub enum Kind {
     /// One of the names a path into the sources lists, picked by other
     /// fields' values (`x-options-in`).
     Nested(String),
-    /// Anything else (a list, an object with no properties): edited as JSON.
+    /// A list of numbers (vdisplay v0.1.43's CPU cores, #241): typed and
+    /// shown apart by commas or spaces; its items' bounds are the field's
+    /// `min` and `max`, and it holds at least `min_items`, each once when
+    /// `unique`.
+    Numbers {
+        integer: bool,
+        min_items: usize,
+        unique: bool,
+    },
+    /// Anything else (a list of other items, an object with no
+    /// properties): edited as JSON.
     Json,
 }
 
@@ -335,6 +345,15 @@ fn walk(
         return;
     }
     let t = types(node);
+    // The node's own bounds, or a number list's items' (below).
+    let mut bounds = node;
+    // A list's items, when they are numbers: their bounds are the field's.
+    let numbers = t
+        .contains(&"array")
+        .then(|| node.get("items"))
+        .flatten()
+        .map(|i| unnull(root, i).0)
+        .filter(|i| types(i).iter().any(|w| *w == "integer" || *w == "number"));
     let kind = if let Some(key) = text(node, "x-options") {
         Kind::Picker(key)
     } else if let Some(path) = text(node, "x-options-in") {
@@ -351,6 +370,17 @@ fn walk(
         Kind::Number { integer: false }
     } else if t.contains(&"string") {
         Kind::Text
+    } else if let Some(items) = numbers {
+        bounds = items;
+        Kind::Numbers {
+            integer: !types(items).contains(&"number"),
+            min_items: node
+                .get("minItems")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0),
+            unique: node.get("uniqueItems").and_then(Value::as_bool) == Some(true),
+        }
     } else {
         Kind::Json
     };
@@ -371,8 +401,8 @@ fn walk(
         hint: text(node, "description").unwrap_or_default(),
         kind,
         nullable: nullable || enum_null,
-        min: node.get("minimum").and_then(Value::as_f64),
-        max: node.get("maximum").and_then(Value::as_f64),
+        min: bounds.get("minimum").and_then(Value::as_f64),
+        max: bounds.get("maximum").and_then(Value::as_f64),
         unit: text(node, "unit").or_else(|| text(node, "x-unit")),
         option_value: text(node, "x-option-value"),
         default: node.get("default").cloned(),
@@ -387,6 +417,81 @@ pub fn shown(v: Option<&Value>) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
     }
+}
+
+/// `f`'s value as its input shows it: a list of numbers apart by commas
+/// (`0, 1`, #241), anything else as [`shown`] (a JSON field's list as JSON,
+/// which its parse takes back).
+pub fn shown_as(f: &Field, v: Option<&Value>) -> String {
+    match (&f.kind, v) {
+        (Kind::Numbers { .. }, Some(Value::Array(a))) => a
+            .iter()
+            .map(|x| shown(Some(x)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => shown(v),
+    }
+}
+
+/// A number as typed, as JSON stores it: a whole one stays whole (`-3`, not
+/// `-3.0`), so the change list and the log read as the operator typed it.
+fn number(n: f64) -> Option<Value> {
+    if n.fract() == 0.0 && n.is_finite() && n.abs() < 9.0e15 {
+        Some(Value::from(n as i64))
+    } else {
+        serde_json::Number::from_f64(n).map(Value::Number)
+    }
+}
+
+/// A list of numbers as typed (`0, 1` or `0 1`), checked as its schema
+/// says; `Err` names the field and the item.
+fn numbers(
+    f: &Field,
+    t: &str,
+    integer: bool,
+    min_items: usize,
+    unique: bool,
+) -> Result<Value, String> {
+    let name = &f.label;
+    let mut out: Vec<Value> = Vec::new();
+    for part in t.split(',') {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        if words.is_empty() && t.contains(',') {
+            return Err(format!("{name}: an empty item"));
+        }
+        for w in words {
+            let n: f64 = w
+                .parse()
+                .ok()
+                .filter(|n: &f64| n.is_finite())
+                .ok_or_else(|| format!("{name}: {w} is not a number"))?;
+            if integer && n.fract() != 0.0 {
+                return Err(format!("{name}: {w} is not a whole number"));
+            }
+            if let Some(min) = f.min.filter(|m| n < *m) {
+                return Err(format!("{name}: {w} is less than {min}"));
+            }
+            if let Some(max) = f.max.filter(|m| n > *m) {
+                return Err(format!("{name}: {w} is more than {max}"));
+            }
+            // A whole number as typed, exactly (past 2^53 an f64 is not).
+            let v = match w.parse::<i64>() {
+                Ok(i) if integer => Value::from(i),
+                _ => match w.parse::<u64>() {
+                    Ok(u) if integer => Value::from(u),
+                    _ => number(n).ok_or_else(|| format!("{name}: {w} is not a number"))?,
+                },
+            };
+            if unique && out.contains(&v) {
+                return Err(format!("{name}: {w} given twice"));
+            }
+            out.push(v);
+        }
+    }
+    if out.len() < min_items {
+        return Err(format!("{name}: at least {min_items}"));
+    }
+    Ok(Value::Array(out))
 }
 
 /// What a field's input says, as the value to store; `Err` names the field.
@@ -415,16 +520,13 @@ pub fn parse(f: &Field, input: &str) -> Result<Value, String> {
             if let Some(max) = f.max.filter(|m| n > *m) {
                 return Err(format!("{}: at most {max}", f.label));
             }
-            // A whole number stays one (`-3`, not `-3.0`): the change list
-            // and the log read as the operator typed it.
-            if n.fract() == 0.0 && n.is_finite() && n.abs() < 9.0e15 {
-                Ok(Value::from(n as i64))
-            } else {
-                serde_json::Number::from_f64(n)
-                    .map(Value::Number)
-                    .ok_or_else(|| format!("{}: not a number", f.label))
-            }
+            number(n).ok_or_else(|| format!("{}: not a number", f.label))
         }
+        Kind::Numbers {
+            integer,
+            min_items,
+            unique,
+        } => numbers(f, t, *integer, *min_items, *unique),
         Kind::Choice(options) => options
             .iter()
             .find(|o| shown(Some(o)) == input)
