@@ -520,7 +520,11 @@ test("vdisplay's CPU cores are typed as numbers apart, refused by name, saved as
   await vd("/_test/reset", { method: "POST" });
   try {
     const service = async () => ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === VDISPLAY.at);
-    await expect.poll(async () => (await service())?.status?.cpus_error ?? "unread", { timeout: 30_000, intervals: [1_000] }).toBeNull();
+    // The reader's status after the reset: v0.1.43's shape, no error.
+    await expect.poll(async () => {
+      const st = (await service())?.status;
+      return st && "cpus_error" in st ? st.cpus_error : "unread";
+    }, { timeout: 30_000, intervals: [1_000] }).toBeNull();
     await page.goto(`/#map/service/${encodeURIComponent(VDISPLAY.at)}`);
     const panel = page.getByTestId("map-detail");
     const form = panel.getByTestId("svc-form");
