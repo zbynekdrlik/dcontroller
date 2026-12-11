@@ -42,7 +42,8 @@ test.describe("subscription changes", () => {
     await expect(page.getByTestId("confirm-dialog")).toHaveCount(0);
     expect((await stageR(page)).source).toBeNull();
     const log = await page.evaluate(() => fetch("/api/changes").then((r) => r.json()));
-    expect(log).toEqual(logBefore);
+    // Status entries (a subscription stopped or receives again) arrive at any time.
+    expect(newEntries(logBefore, log).filter((e: { kind: string }) => e.kind !== "status")).toEqual([]);
     expect(console_msgs).toEqual([]);
   });
 

@@ -131,11 +131,20 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
 /// (`hash`, escaped), which a click on it takes.
 pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str) -> String {
     // What is wrong, after the latency when there is one (#213: a line
-    // whose latency is not known says only what is wrong).
-    let sep = if e.label.is_empty() { "" } else { " · " };
-    let lost = e.lost.as_ref().map_or(String::new(), |t| {
-        format!(r#"<tspan class="lost">{sep}{}</tspan>"#, esc(t))
-    });
+    // whose latency is not known says only what is wrong): what it lost in
+    // red, else a JPEG XS line's quality trouble in its state's colour
+    // (#245).
+    let shown = e.shown();
+    let sep = if shown.is_empty() { "" } else { " · " };
+    let lost = match (&e.lost, &e.trouble) {
+        (Some(t), _) => format!(r#"<tspan class="lost">{sep}{}</tspan>"#, esc(t)),
+        (None, Some(t)) => format!(
+            r#"<tspan class="trouble {}">{sep}{}</tspan>"#,
+            e.state.class(),
+            esc(t)
+        ),
+        (None, None) => String::new(),
+    };
     format!(
         r#"<g class="lbl {look}" data-testid="map-label" data-edge="{hash}" data-state="{}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
         e.state.class(),
@@ -145,7 +154,7 @@ pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str) -> String {
         l.h,
         l.x + l.w / 2.0,
         l.y + 14.0,
-        esc(&e.label),
+        esc(&shown),
     )
 }
 

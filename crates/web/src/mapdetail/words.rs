@@ -164,6 +164,7 @@ pub(super) fn what(d: Detail) -> Option<String> {
                             node.badge.as_ref().map(|b| b.0.as_str()),
                             node.dsync.as_ref().map(|b| b.0.as_str()),
                             node.capture.as_ref().map(|b| b.0.as_str()),
+                            node.out.as_ref().map(|b| b.0.as_str()),
                             addressing.as_deref(),
                         ]
                         .into_iter()

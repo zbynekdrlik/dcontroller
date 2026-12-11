@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
+import { DSYNC, INTERCOM, NOSETTINGS, QUALITY, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
 import { startSwitches } from "./fake-switch";
 
 // The stand-in dsync service node: its status, as dsync's contract names
@@ -14,7 +15,10 @@ import { startSwitches } from "./fake-switch";
 // camera-box's node list and its two nodes (#124 phase 1), as its draft
 // contract names the fields (camera-box#1540). The OBS node's input loses
 // one frame per read from its fourth read on; the cambox loses one frame
-// per read at its own capture from its fourth read on.
+// per read at its own capture from its fourth read on. The OBS node's JPEG
+// XS records carry their quality (#245, camera-box issue 1589): its input
+// `warn` (25 fps, one problem), its program output `ok`; the cambox's JPEG
+// XS output its bpp alone, as camera-box 1.8.19 serves it.
 function startVideo(): Promise<Server[]> {
   const listen = (at: string, answer: (url: string) => object | null): Promise<Server> => {
     const [host, port] = at.split(":");
@@ -63,7 +67,7 @@ function startVideo(): Promise<Server[]> {
         capture_corrupted: 0,
         connections: [
           { id: `ndi:${VIDEO.cam}->usb`, kind: "ndi", direction: "out", source: VIDEO.cam, sink: null, sink_input: null, stream_name: "usb", latency_ms: null, frames_sent: 1000, frames_skipped: 0, frames_duplicated: 0, counters_since: "2026-11-20T00:00:01Z" },
-          { id: `jxs:${VIDEO.cam}->10.199.0.9:7002`, kind: "jxs", direction: "out", source: VIDEO.cam, sink: "10.199.0.9:7002", sink_input: null, stream_name: null, latency_ms: 16, frames_sent: 1000, counters_since: "2026-11-20T00:00:01Z" },
+          { id: `jxs:${VIDEO.cam}->10.199.0.9:7002`, kind: "jxs", direction: "out", source: VIDEO.cam, sink: "10.199.0.9:7002", sink_input: null, stream_name: null, latency_ms: 16, bpp: 4, connected: true, frames_sent: 1000, counters_since: "2026-11-20T00:00:01Z" },
         ],
       };
     }
@@ -91,6 +95,35 @@ function startVideo(): Promise<Server[]> {
           relocks: 0,
           decoder_opens: 1,
           counters_since: "2026-11-20T00:00:02Z",
+          bpp: 4,
+          fps: 25.0,
+          bpp_cap: 4,
+          quality_at: new Date().toISOString(),
+          quality_detail: QUALITY.detail,
+          quality_health: "warn",
+          quality_problems: [QUALITY.problem],
+        },
+        // Its program output: the quality camera-box gives the strih's own
+        // encoder, as its bundle_state_video.py writes an `out` record (its
+        // sink the node itself, no source; no Map line, its node's badge).
+        {
+          id: VIDEO.pgm,
+          sink: VIDEO.obs,
+          sink_input: VIDEO.pgmInput,
+          kind: "jxs",
+          direction: "out",
+          counters_since: "2026-11-20T00:00:02Z",
+          jxs_frames: reads * 150,
+          jxs_dropped_busy: 0,
+          bpp: 8,
+          fps: 30.0,
+          bpp_auto: true,
+          encode_ms_avg: 28.2,
+          encode_ms_max: 33.4,
+          quality_at: new Date().toISOString(),
+          quality_detail: QUALITY.pgm,
+          quality_health: "ok",
+          quality_problems: [],
         },
         // OBS's Dante audio, as camera-box reports it: no video line (#124,
         // owner 5.12); its loss is said on the OBS box.
@@ -186,23 +219,171 @@ function startService(at: string): Promise<Server> {
   });
 }
 
-// A rig service that serves no settings (#202): strih-tally's lamps'
-// WebSocket port (SNV, 9.12.2026) answers its status as JSON and every
-// other path with HTTP 426 and a text body.
+// One WebSocket frame a client sent (RFC 6455): its text, `null` for any
+// frame that is not one whole masked text frame (FIN set, mask bit set,
+// opcode 1: a client must mask, and the command is one frame), `undefined`
+// until the whole frame is there.
+function textFrame(b: Buffer): string | null | undefined {
+  if (b.length < 2) return undefined;
+  const fin = (b[0] & 0x80) !== 0;
+  if (!fin || (b[1] & 0x80) === 0) return null;
+  const op = b[0] & 0x0f;
+  let len = b[1] & 0x7f;
+  let at = 2;
+  if (len === 126) {
+    if (b.length < 4) return undefined;
+    len = b.readUInt16BE(2);
+    at = 4;
+  } else if (len === 127) {
+    if (b.length < 10) return undefined;
+    len = Number(b.readBigUInt64BE(2));
+    at = 10;
+  }
+  const masked = (b[1] & 0x80) !== 0;
+  if (b.length < at + (masked ? 4 : 0) + len) return undefined;
+  const mask = masked ? b.subarray(at, at + 4) : null;
+  if (masked) at += 4;
+  const data = Buffer.from(b.subarray(at, at + len));
+  if (mask) for (let i = 0; i < data.length; i++) data[i] ^= mask[i % 4];
+  return op === 1 ? data.toString("utf8") : null;
+}
+
+// A rig service that serves no settings (#202) and takes tally numbers
+// (#246), as strih-tally on SNV (11.12.2026): its status is JSON with its
+// lettered lights in `links` (B on WiFi, C driven by a cambox, an old light
+// with no letter), the number wanted per letter (A has no light connected)
+// and `set_number`; every other path answers HTTP 426 and a text body (its
+// lamps' WebSocket server). A WebSocket on the same port takes the text
+// `SET-ID-OF <A-Z> <1-99>`: `wanted` at once, and the WiFi light with that
+// letter joins again a second later on `cam<n>` (its id ends with its
+// number, as strih-tally's). There is no `ws` package and node 20 has no
+// WebSocket server: the upgrade and the one masked frame are read here
+// (an upgrade only on `/`, with its own address as Host and
+// `Sec-WebSocket-Version: 13`; anything else is refused). Its status names
+// each letter's last driver in `drivers` (camera-box issue 1587: kept while
+// a light is off) until `POST /_test/drivers?on=0` takes it away (a
+// strih-tally before it: the server's own memory then stands in).
+// `GET /_test/heard` lists every message with its User-Agent; `POST
+// /_test/off?letter=C` switches a light off (its link goes, its wanted and
+// its driver stay); `POST /_test/driver?letter=B&by=cambox` changes who
+// drives it; `POST /_test/reset` puts the lights back and forgets them.
 function startNoSettings(at: string): Promise<Server> {
   const [host, port] = at.split(":");
+  const first = () => ({
+    lights: [
+      { id: "ESP-E2E0B1-5", to: "cam5", kind: "tally", direction: "down", health: "ok", problems: [] as string[], detail: "off", ip: "10.199.0.50", letter: "B", board: "esp32s3", fw: 10, driven_by: "wifi" },
+      { id: "ESP-E2E0C1-2", to: "cam2", kind: "tally", direction: "down", health: "ok", problems: [] as string[], detail: "program · Cam 2", ip: "10.199.0.51", letter: "C", board: "esp8266", fw: 9, driven_by: "cambox" },
+      { id: "ESP-E2E0D1-8", to: "cam8", kind: "tally", direction: "down", health: "ok", problems: [] as string[], detail: "off", ip: "10.199.0.52", letter: null, board: null, fw: 7, driven_by: null },
+    ] as { id: string; to: string; letter: string | null; driven_by: string | null; [k: string]: unknown }[],
+    wanted: { A: 7, B: 5, C: 2 } as Record<string, number>,
+    drivers: { B: "wifi", C: "cambox" } as Record<string, string> | null,
+  });
+  let state = first();
+  let heard: { text: string; agent: string }[] = [];
+  const status = () => ({
+    app: NOSETTINGS.app,
+    version: "sha256:e2e",
+    run_id: "e2e-run",
+    health: "ok",
+    problems: [],
+    pgm: 2,
+    pvw: 5,
+    links: state.lights,
+    wanted: state.wanted,
+    ...(state.drivers ? { drivers: state.drivers } : {}),
+    set_number: `send the text \`SET-ID-OF <A-Z> <1-99>\` over this service's WebSocket (port ${port}); the light with that letter takes the number when it is on WiFi`,
+  });
+  const take = (text: string) => {
+    const m = /^SET-ID-OF ([A-Z]) (\d{1,2})$/.exec(text.trim());
+    if (!m) return;
+    const [, letter, n] = m;
+    if (Number(n) < 1) return;
+    state.wanted[letter] = Number(n);
+    const light = state.lights.find((l) => l.letter === letter && l.driven_by === "wifi");
+    if (!light) return;
+    setTimeout(() => {
+      light.to = `cam${n}`;
+      light.id = light.id.replace(/-\d+$/, `-${n}`);
+    }, 1000);
+  };
   return new Promise((ok, fail) => {
     const server = createServer((req, res) => {
       req.resume();
       req.on("end", () => {
-        if (`${req.method} ${req.url}` === "GET /api/status") {
+        const json = (body: unknown) => {
           res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ app: NOSETTINGS.app, version: "sha256:e2e", run_id: "e2e-run", health: "ok", problems: [], links: [] }));
+          res.end(JSON.stringify(body));
+        };
+        const url = new URL(req.url ?? "/", "http://fake");
+        const asked = `${req.method} ${url.pathname}`;
+        const light = () => state.lights.find((l) => l.letter === url.searchParams.get("letter"));
+        if (asked === "GET /api/status") json(status());
+        else if (asked === "GET /_test/heard") json(heard);
+        else if (asked === "POST /_test/reset") {
+          state = first();
+          heard = [];
+          json({ reset: true });
+        } else if (asked === "POST /_test/off" && light()) {
+          // The light is switched off: its link goes, its wanted stays.
+          const off = light();
+          state.lights = state.lights.filter((l) => l !== off);
+          json({ off: off?.letter });
+        } else if (asked === "POST /_test/driver" && light()) {
+          // The light is plugged into a cambox (or back on WiFi): its link
+          // and the service's last-seen driver both say so.
+          const l = light()!;
+          l.driven_by = url.searchParams.get("by");
+          if (state.drivers && l.letter && l.driven_by) state.drivers[l.letter] = l.driven_by;
+          json({ driven_by: l.driven_by });
+        } else if (asked === "POST /_test/drivers") {
+          state.drivers = url.searchParams.get("on") === "0" ? null : (state.drivers ?? first().drivers);
+          json({ drivers: state.drivers });
         } else {
           res.writeHead(426, { "content-type": "text/plain" });
           res.end("Failed to open a WebSocket connection: missing Connection header.\n\nYou cannot access a WebSocket server directly with a browser. You need a WebSocket client.\n");
         }
       });
+    });
+    server.on("upgrade", (req, socket, head: Buffer) => {
+      const key = req.headers["sec-websocket-key"];
+      // strih-tally's lamps' server: its own path, its own address, the
+      // protocol's only version; anything else is refused.
+      const ours =
+        typeof key === "string" &&
+        (req.headers.upgrade ?? "").toLowerCase() === "websocket" &&
+        req.url === "/" &&
+        req.headers.host === NOSETTINGS.at &&
+        req.headers["sec-websocket-version"] === "13";
+      if (!ours) {
+        socket.on("error", () => socket.destroy());
+        socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
+      const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      const agent = req.headers["user-agent"] ?? "";
+      let got = Buffer.from(head);
+      const read = () => {
+        const text = textFrame(got);
+        if (text === undefined) return false;
+        if (text === null) {
+          // Not one whole masked text frame: refused, nothing taken.
+          socket.destroy();
+          return true;
+        }
+        heard.push({ text, agent });
+        take(text);
+        // A close frame, then the end: one message per connection.
+        socket.end(Buffer.from([0x88, 0x00]));
+        return true;
+      };
+      socket.on("error", () => socket.destroy());
+      if (read()) return;
+      const more = (d: Buffer) => {
+        got = Buffer.concat([got, d]);
+        if (read()) socket.off("data", more);
+      };
+      socket.on("data", more);
     });
     server.once("error", fail);
     server.listen(Number(port), host, () => ok(server));

@@ -80,6 +80,175 @@ pub struct ConnRead {
     pub slices_concealed: u64,
     #[serde(default, deserialize_with = "text")]
     pub counters_since: String,
+    /// A JPEG XS link's quality in its node's newest 5 s window (#245,
+    /// camera-box issue 1589), as the read gives it: [`Quality::of`] keeps
+    /// what fits, so a field of the wrong type never refuses the node's
+    /// read. Absent (`null`) on other links and older nodes.
+    #[serde(default)]
+    pub bpp: serde_json::Value,
+    #[serde(default)]
+    pub fps: serde_json::Value,
+    #[serde(default)]
+    pub quality_detail: serde_json::Value,
+    #[serde(default)]
+    pub quality_health: serde_json::Value,
+    #[serde(default)]
+    pub quality_problems: serde_json::Value,
+}
+
+/// A JPEG XS link's quality as read (#245): bits per pixel and frames per
+/// second (finite numbers), its node's own line, its health word and what
+/// it finds wrong (texts; an empty text and a `null` item are none).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Quality {
+    pub bpp: Option<f64>,
+    pub fps: Option<f64>,
+    pub detail: Option<String>,
+    pub health: Option<String>,
+    pub problems: Vec<String>,
+}
+
+impl Quality {
+    /// The quality a connection's read gives, and what in it does not fit
+    /// (a field of the wrong type, an item of the problems that is no
+    /// text), each said as `<field> <its JSON>`: left out, never a refused
+    /// read.
+    pub fn of(c: &ConnRead) -> (Self, Vec<String>) {
+        use serde_json::Value;
+        let mut misfits = Vec::new();
+        let mut miss = |field: &str, v: &Value| misfits.push(format!("{field} {v}"));
+        let mut number = |field: &str, v: &Value| match v {
+            Value::Null => None,
+            Value::Number(n) if n.as_f64().is_some_and(f64::is_finite) => n.as_f64(),
+            other => {
+                miss(field, other);
+                None
+            }
+        };
+        let bpp = number("bpp", &c.bpp);
+        let fps = number("fps", &c.fps);
+        let mut text = |field: &str, v: &Value| match v {
+            Value::Null => None,
+            Value::String(t) => (!t.trim().is_empty()).then(|| t.clone()),
+            other => {
+                miss(field, other);
+                None
+            }
+        };
+        let detail = text("quality_detail", &c.quality_detail);
+        let health = text("quality_health", &c.quality_health);
+        let problems = match &c.quality_problems {
+            Value::Null => Vec::new(),
+            Value::Array(items) => items
+                .iter()
+                .filter_map(|v| match v {
+                    Value::Null => None,
+                    Value::String(t) => (!t.trim().is_empty()).then(|| t.clone()),
+                    other => {
+                        miss("quality_problems item", other);
+                        None
+                    }
+                })
+                .collect(),
+            other => {
+                miss("quality_problems", other);
+                Vec::new()
+            }
+        };
+        (
+            Quality {
+                bpp,
+                fps,
+                detail,
+                health,
+                problems,
+            },
+            misfits,
+        )
+    }
+
+    /// Whether it says anything: a link with none is no JPEG XS link of a
+    /// node that judges it.
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The quality a report gives of a link its node has not reported for
+    /// `age_s` (#245): past [`MISSES`] reads, `bad`, "not read for N s",
+    /// whatever its node last said (the node is silent; its last window is
+    /// no reading of now). A link with no quality keeps none.
+    pub fn at_age(self, age_s: u64) -> Self {
+        if self.is_none() || age_s <= u64::from(MISSES) * READ_EVERY.as_secs() {
+            return self;
+        }
+        Quality {
+            health: Some(api::QualityHealth::Bad.word().to_owned()),
+            problems: vec![format!("not read for {age_s} s")],
+            ..self
+        }
+    }
+}
+
+/// What the log last said of a link's quality (#245), and a different one
+/// read once: a change is said only once two reads in a row agree, so a
+/// link flapping around 27 fps is not logged every read. The Map follows
+/// every read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QualityLog {
+    said: Option<Said>,
+    seen: Option<Said>,
+}
+
+/// A link's quality as its log says it: its health word and its problems.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Said {
+    pub health: Option<String>,
+    pub problems: Vec<String>,
+}
+
+impl QualityLog {
+    /// A read's quality; `Some((was, now))` when the log says it now. A
+    /// link that never had a quality (an NDI link) is never said.
+    pub fn read(&mut self, now: Said) -> Option<(Option<Said>, Said)> {
+        if self.said.as_ref() == Some(&now) {
+            self.seen = None;
+            return None;
+        }
+        if self.seen.as_ref() != Some(&now) {
+            self.seen = Some(now);
+            return None;
+        }
+        self.seen = None;
+        let was = self.said.replace(now.clone());
+        if was.is_none() && now == Said::default() {
+            return None;
+        }
+        Some((was, now))
+    }
+}
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let health = self.health.as_deref().unwrap_or("none");
+        if self.problems.is_empty() {
+            write!(f, "{health}")
+        } else {
+            write!(f, "{health}: {}", self.problems.join("; "))
+        }
+    }
+}
+
+/// How the log says a link's quality (#245), by the one reading of its
+/// health word ([`api::QualityHealth`]): `true` for a warning.
+pub fn quality_note(health: Option<&str>) -> (bool, &'static str) {
+    match health.map(api::QualityHealth::of) {
+        None => (false, "video: quality none"),
+        Some(Some(api::QualityHealth::Ok)) => (false, "video: quality ok"),
+        Some(Some(api::QualityHealth::Warn | api::QualityHealth::Bad)) => {
+            (true, "video: quality in trouble")
+        }
+        Some(None) => (true, "video: quality health word not known"),
+    }
 }
 
 /// A node's read.
@@ -290,6 +459,10 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
     let mut discovered: Option<Instant> = None;
     let mut counters: HashMap<String, Counters> = HashMap::new();
     let mut misses: HashMap<String, u32> = HashMap::new();
+    // Per connection: the quality fields that did not fit, as last said,
+    // and what its quality log last said (#245).
+    let mut misfit: HashMap<String, Vec<String>> = HashMap::new();
+    let mut qlog: HashMap<String, QualityLog> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         // An unread list is asked again on the next round, not a minute on.
         let unread = latest
@@ -405,6 +578,33 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         if lost > 0 {
                             warn!(conn = %c.id, lost, "video: frames lost");
                         }
+                        // A JPEG XS link's quality (#245): what does not
+                        // fit is said once per change, a change of its
+                        // health or problems once two reads agree.
+                        let (q, misfits) = Quality::of(&c);
+                        let said = misfit.entry(c.id.clone()).or_default();
+                        if *said != misfits {
+                            if !misfits.is_empty() {
+                                warn!(conn = %c.id, fields = %misfits.join(", "), "video: quality fields of the wrong type left out");
+                            }
+                            *said = misfits;
+                        }
+                        let now = Said {
+                            health: q.health.clone(),
+                            problems: q.problems.clone(),
+                        };
+                        if let Some((was, now)) = qlog.entry(c.id.clone()).or_default().read(now) {
+                            let was = was.map_or_else(|| "none".to_owned(), |w| w.to_string());
+                            let detail = q.detail.as_deref().unwrap_or("");
+                            match quality_note(now.health.as_deref()) {
+                                (true, note) => {
+                                    warn!(conn = %c.id, now = %now, was = %was, detail = %detail, "{note}")
+                                }
+                                (false, note) => {
+                                    info!(conn = %c.id, now = %now, was = %was, detail = %detail, "{note}")
+                                }
+                            }
+                        }
                         st.conns.insert(
                             c.id.clone(),
                             Seen {
@@ -469,6 +669,8 @@ pub fn report(
     let mut connections = Vec::with_capacity(seen.len());
     for s in seen {
         let w = history.video_windows(&s.conn.id, now)?;
+        // Its quality, `bad` once its node has been silent too long.
+        let q = Quality::of(&s.conn).0.at_age(s.at.elapsed().as_secs());
         connections.push(api::VideoConn {
             id: s.conn.id.clone(),
             node: s.node,
@@ -492,6 +694,11 @@ pub fn report(
             skipped_6h: w[3].2,
             spark: history.video_spark(&s.conn.id, now)?,
             age_s: Some(i64::try_from(s.at.elapsed().as_secs()).unwrap_or(i64::MAX)),
+            bpp: q.bpp,
+            fps: q.fps,
+            quality_detail: q.detail,
+            quality_health: q.health,
+            quality_problems: q.problems,
         });
     }
     connections.sort_by(|a, b| a.id.cmp(&b.id));
@@ -649,7 +856,295 @@ mod tests {
         assert_eq!(jxs.latency_ms, Some(15.969));
     }
 
+    /// An OBS box's JPEG XS records with their quality (#245, camera-box
+    /// issue 1589), as its `bundle_state_video.py` writes them: an input at
+    /// its receiver's cap, the program output (an `out`: `sink` the node
+    /// itself, no `source`) stepping its bpp itself, an input that has had
+    /// no window yet, and one whose quality fields are `null`.
+    const QUALITY: &str = r#"{"schema": 1, "node": "strih-snv", "kind": "obs", "run_id": "r1",
+        "connections": [
+          {"id": "jxs:strih-snv:JXS cam1 src", "source": "cam1", "sink": "strih-snv",
+           "sink_input": "JXS cam1 src", "kind": "jxs", "direction": "in", "latency_ms": 36,
+           "counters_since": "2026-12-11T22:00:01.000+01:00",
+           "bpp_cap": 4, "bpp": 4, "fps": 30.0, "quality_at": "2026-12-11T22:10:05.120+01:00",
+           "quality_detail": "4 bpp (cap 4) · 30.0 fps · lost 0/5 s",
+           "quality_health": "ok", "quality_problems": []},
+          {"id": "jxs:strih-snv:camera-box JPEG XS program", "sink": "strih-snv",
+           "sink_input": "camera-box JPEG XS program", "kind": "jxs", "direction": "out",
+           "counters_since": "2026-12-11T22:00:01.000+01:00", "jxs_frames": 9000,
+           "bpp": 8, "fps": 25.0, "quality_at": "2026-12-11T22:10:05.300+01:00",
+           "bpp_auto": true, "encode_ms_avg": 28.2, "encode_ms_max": 33.4,
+           "quality_detail": "8 bpp (auto) · 25.0 fps · encode 28.2/33.4 ms · dropped 0/5 s",
+           "quality_health": "warn", "quality_problems": ["25.0 fps, below 27"]},
+          {"id": "jxs:strih-snv:JXS cam4 src", "sink": "strih-snv", "sink_input": "JXS cam4 src",
+           "kind": "jxs", "direction": "in", "counters_since": null, "bpp_cap": 4,
+           "quality_detail": "no window yet (cap 4)", "quality_health": "bad",
+           "quality_problems": ["no window line yet"]},
+          {"id": "jxs:strih-snv:JXS cam3 src", "sink": "strih-snv", "kind": "jxs",
+           "direction": "in", "bpp": null, "fps": null, "bpp_cap": null,
+           "quality_detail": null, "quality_health": null, "quality_problems": null}]}"#;
+
+    fn quality(c: &ConnRead) -> Quality {
+        let (q, misfits) = Quality::of(c);
+        assert!(misfits.is_empty(), "{}: {misfits:?}", c.id);
+        q
+    }
+
     #[test]
+    fn a_jpeg_xs_links_quality_is_read_with_nulls_and_without() {
+        let n = parse_node(QUALITY).unwrap();
+        assert_eq!(
+            quality(&n.connections[0]),
+            Quality {
+                bpp: Some(4.0),
+                fps: Some(30.0),
+                detail: Some("4 bpp (cap 4) · 30.0 fps · lost 0/5 s".into()),
+                health: Some("ok".into()),
+                problems: vec![],
+            }
+        );
+        let pgm = &n.connections[1];
+        assert_eq!((pgm.direction.as_str(), pgm.source.as_str()), ("out", ""));
+        assert_eq!(pgm.sink, "strih-snv");
+        let q = quality(pgm);
+        assert_eq!(
+            (q.bpp, q.fps, q.health.as_deref()),
+            (Some(8.0), Some(25.0), Some("warn"))
+        );
+        assert_eq!(q.problems, ["25.0 fps, below 27"]);
+        // No window yet: bad, no bpp or fps, the cap in its line.
+        assert_eq!(
+            quality(&n.connections[2]),
+            Quality {
+                bpp: None,
+                fps: None,
+                detail: Some("no window yet (cap 4)".into()),
+                health: Some("bad".into()),
+                problems: vec!["no window line yet".into()],
+            }
+        );
+        assert!(quality(&n.connections[3]).is_none());
+        // An older node, or a link of another kind: none, except a
+        // camera-box 1.8.19 cambox's JPEG XS output, which names its bpp.
+        for c in parse_node(OBS).unwrap().connections {
+            assert!(quality(&c).is_none(), "{}", c.id);
+        }
+        let cam = parse_node(CAM).unwrap();
+        assert!(quality(&cam.connections[0]).is_none());
+        assert_eq!(
+            quality(&cam.connections[1]),
+            Quality {
+                bpp: Some(4.0),
+                ..Quality::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_quality_field_of_the_wrong_type_is_left_out_and_never_refuses_the_read() {
+        let n = parse_node(
+            r#"{"schema": 1, "run_id": "r1", "connections": [
+              {"id": "a", "kind": "jxs", "direction": "in", "bpp": "4", "fps": 30,
+               "quality_detail": "4 bpp · 30.0 fps", "quality_health": 1,
+               "quality_problems": "x"},
+              {"id": "b", "kind": "jxs", "direction": "in", "bpp": 4, "fps": true,
+               "quality_detail": ["no"], "quality_health": "warn",
+               "quality_problems": [null, "lost 2/5 s", 5, "", {"a": 1}]}]}"#,
+        )
+        .unwrap();
+        let (a, misfits) = Quality::of(&n.connections[0]);
+        assert_eq!(
+            a,
+            Quality {
+                fps: Some(30.0),
+                detail: Some("4 bpp · 30.0 fps".into()),
+                ..Quality::default()
+            }
+        );
+        assert_eq!(
+            misfits,
+            [r#"bpp "4""#, "quality_health 1", r#"quality_problems "x""#]
+        );
+        let (b, misfits) = Quality::of(&n.connections[1]);
+        assert_eq!(
+            b,
+            Quality {
+                bpp: Some(4.0),
+                health: Some("warn".into()),
+                problems: vec!["lost 2/5 s".into()],
+                ..Quality::default()
+            }
+        );
+        assert_eq!(
+            misfits,
+            [
+                "fps true",
+                r#"quality_detail ["no"]"#,
+                "quality_problems item 5",
+                r#"quality_problems item {"a":1}"#
+            ]
+        );
+    }
+
+    #[test]
+    fn a_silent_nodes_links_turn_bad_with_how_long_they_were_not_read() {
+        let q = quality(&parse_node(QUALITY).unwrap().connections[0]);
+        // Up to MISSES reads: as its node last said.
+        assert_eq!(q.clone().at_age(30), q);
+        let old = q.clone().at_age(45);
+        assert_eq!(
+            (old.health.as_deref(), old.problems.as_slice()),
+            (Some("bad"), ["not read for 45 s".to_owned()].as_slice())
+        );
+        assert_eq!((old.bpp, old.detail), (q.bpp, q.detail));
+        // A link with no quality keeps none.
+        assert!(Quality::default().at_age(600).is_none());
+    }
+
+    #[test]
+    fn the_report_gives_each_link_its_quality_and_a_silent_nodes_bad() {
+        let history = crate::history::Store::memory().unwrap();
+        let latest: Latest = Arc::default();
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(45)).unwrap();
+        for c in parse_node(QUALITY).unwrap().connections {
+            // The program output was last reported 45 s ago.
+            let at = if c.direction == "out" {
+                long_ago
+            } else {
+                Instant::now()
+            };
+            latest.write().unwrap().conns.insert(
+                c.id.clone(),
+                Seen {
+                    node: "strih-snv".into(),
+                    conn: c,
+                    at,
+                },
+            );
+        }
+        let r = report(&latest, &history, 1_800_000_000).unwrap();
+        let by = |id: &str| r.connections.iter().find(|c| c.id == id).unwrap();
+        let cam = by("jxs:strih-snv:JXS cam1 src");
+        assert_eq!((cam.bpp, cam.fps), (Some(4.0), Some(30.0)));
+        assert_eq!(
+            cam.quality_detail.as_deref(),
+            Some("4 bpp (cap 4) · 30.0 fps · lost 0/5 s")
+        );
+        assert_eq!(cam.quality_health.as_deref(), Some("ok"));
+        let pgm = by("jxs:strih-snv:camera-box JPEG XS program");
+        assert_eq!(pgm.quality_health.as_deref(), Some("bad"));
+        assert_eq!(pgm.quality_problems.len(), 1);
+        assert!(
+            pgm.quality_problems[0].starts_with("not read for 4"),
+            "{:?}",
+            pgm.quality_problems
+        );
+        let none_yet = by("jxs:strih-snv:JXS cam4 src");
+        assert_eq!(
+            (none_yet.bpp, none_yet.quality_health.as_deref()),
+            (None, Some("bad"))
+        );
+        assert_eq!(none_yet.quality_problems, ["no window line yet"]);
+        // Null fields are none, never an empty text.
+        let nulls = by("jxs:strih-snv:JXS cam3 src");
+        assert_eq!(
+            (nulls.bpp, &nulls.quality_detail, &nulls.quality_health),
+            (None, &None, &None)
+        );
+        assert!(nulls.quality_problems.is_empty());
+        // The API's answer reads back the same, and an older server's
+        // answer (no quality fields) reads as none.
+        let json = serde_json::to_string(cam).unwrap();
+        assert_eq!(&serde_json::from_str::<api::VideoConn>(&json).unwrap(), cam);
+        let mut old = serde_json::to_value(cam).unwrap();
+        for k in [
+            "bpp",
+            "fps",
+            "quality_detail",
+            "quality_health",
+            "quality_problems",
+        ] {
+            old.as_object_mut().unwrap().remove(k);
+        }
+        let old: api::VideoConn = serde_json::from_value(old).unwrap();
+        assert_eq!((old.bpp, old.quality_health), (None, None));
+        assert!(old.quality_problems.is_empty());
+    }
+
+    #[test]
+    fn a_quality_change_is_logged_once_two_reads_agree_and_a_flap_never() {
+        let said = |h: Option<&str>, p: &[&str]| Said {
+            health: h.map(str::to_owned),
+            problems: p.iter().map(|x| (*x).to_owned()).collect(),
+        };
+        let ok = said(Some("ok"), &[]);
+        let slow = said(Some("warn"), &["26.5 fps, below 27"]);
+        let slower = said(Some("warn"), &["25.0 fps, below 27"]);
+        let mut log = QualityLog::default();
+        // The first read waits for the second.
+        assert_eq!(log.read(ok.clone()), None);
+        assert_eq!(log.read(ok.clone()), Some((None, ok.clone())));
+        assert_eq!(log.read(ok.clone()), None);
+        // A link flapping around 27 fps: never two reads in a row.
+        for _ in 0..3 {
+            assert_eq!(log.read(slow.clone()), None);
+            assert_eq!(log.read(ok.clone()), None);
+        }
+        // Two reads agree: said, with what was said before.
+        assert_eq!(log.read(slow.clone()), None);
+        assert_eq!(
+            log.read(slow.clone()),
+            Some((Some(ok.clone()), slow.clone()))
+        );
+        // Its problems change, its health does not: said too.
+        assert_eq!(log.read(slower.clone()), None);
+        assert_eq!(
+            log.read(slower.clone()),
+            Some((Some(slow.clone()), slower.clone()))
+        );
+        // A move to none (a node that no longer judges it).
+        assert_eq!(log.read(Said::default()), None);
+        assert_eq!(
+            log.read(Said::default()),
+            Some((Some(slower.clone()), Said::default()))
+        );
+        // A link that never had a quality is never said.
+        let mut ndi = QualityLog::default();
+        assert_eq!(ndi.read(Said::default()), None);
+        assert_eq!(ndi.read(Said::default()), None);
+        assert_eq!(ndi.read(Said::default()), None);
+        assert_eq!(slower.to_string(), "warn: 25.0 fps, below 27");
+        assert_eq!(Said::default().to_string(), "none");
+    }
+
+    #[test]
+    fn the_log_says_a_quality_by_the_one_reading_of_its_health() {
+        assert_eq!(quality_note(Some("ok")), (false, "video: quality ok"));
+        assert_eq!(
+            quality_note(Some("warn")),
+            (true, "video: quality in trouble")
+        );
+        assert_eq!(
+            quality_note(Some("bad")),
+            (true, "video: quality in trouble")
+        );
+        assert_eq!(
+            quality_note(Some("great")),
+            (true, "video: quality health word not known")
+        );
+        assert_eq!(quality_note(None), (false, "video: quality none"));
+        // The same reading as the Map's colour.
+        for w in ["ok", "warn", "bad"] {
+            assert_eq!(
+                api::QualityHealth::of(w).map(api::QualityHealth::word),
+                Some(w)
+            );
+        }
+        assert_eq!(api::QualityHealth::of("OK"), None);
+    }
+
+    #[test]
+
     fn a_cambox_reads_its_capture_loss_and_an_obs_box_has_none() {
         let n = parse_node(CAM).unwrap();
         let c = capture_of(&n).unwrap();

@@ -101,6 +101,8 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
                 arrows: l.arrows(),
             }),
             words: None,
+            more: String::new(),
+            trouble: None,
         });
     }
 }
@@ -119,6 +121,7 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
         badge: None,
         dsync: None,
         capture: None,
+        out: None,
         same_name: None,
         health: None,
         app: None,
@@ -148,6 +151,7 @@ pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
             badge: None,
             dsync: None,
             capture: None,
+            out: None,
             same_name: None,
             health: Some(state_of(s)),
             app: s.app.clone(),
@@ -203,6 +207,7 @@ mod tests {
             badge: None,
             dsync: None,
             capture: None,
+            out: None,
             same_name: None,
             health: None,
             app: None,
@@ -560,6 +565,8 @@ mod tests {
             uncarried: 0,
             leg: None,
             words: None,
+            more: String::new(),
+            trouble: None,
         });
         with_services(&mut g, &[hub(links)], &d);
         assert!(

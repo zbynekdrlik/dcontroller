@@ -122,7 +122,8 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// A box's own state (#213): the colour of its frame and its panel's chip
 /// with its word. A rig service's health as it says it; a device's or a
 /// video node's own trouble (a clock that is not good, its dsync clock,
-/// its capture, two devices with its name); an absent device is not on
+/// its capture, two devices with its name: bad; its outputs' quality,
+/// #245: warn or bad as its node judges it); an absent device is not on
 /// the network (dimmed, no colour). Its lines carry their own states.
 pub fn node_state(n: &super::Node) -> (State, String) {
     if let Some(h) = n.health {
@@ -133,19 +134,28 @@ pub fn node_state(n: &super::Node) -> (State, String) {
         NodeKind::Missing => (State::Unknown, n.lines[0].clone()),
         NodeKind::Leg => (State::Unknown, "reached by a leg".to_owned()),
         _ => {
-            let mut trouble: Vec<String> = Vec::new();
+            let mut trouble: Vec<(State, String)> = Vec::new();
             if let Some(count) = n.same_name {
-                trouble.push(format!("same name: {count} devices"));
+                trouble.push((State::Bad, format!("same name: {count} devices")));
             }
             for (text, good) in [&n.badge, &n.dsync, &n.capture].into_iter().flatten() {
                 if !good {
-                    trouble.push(text.clone());
+                    trouble.push((State::Bad, text.clone()));
                 }
             }
-            if trouble.is_empty() {
-                (State::Ok, "ok".to_owned())
-            } else {
-                (State::Bad, trouble.join(" · "))
+            if let Some((text, st)) = n.out.as_ref().filter(|o| o.1 >= State::Warn) {
+                trouble.push((*st, text.clone()));
+            }
+            match trouble.iter().map(|t| t.0).max() {
+                None => (State::Ok, "ok".to_owned()),
+                Some(worst) => (
+                    worst,
+                    trouble
+                        .into_iter()
+                        .map(|t| t.1)
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
             }
         }
     }

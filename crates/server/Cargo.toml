@@ -9,11 +9,11 @@ description = "Web Dante controller server: serves the PWA and the controller AP
 [dependencies]
 anyhow = "1"
 # The Dante stack (GPL-3.0-or-later, like this crate): discovery and ARC reads.
-dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.285" }
+dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.286" }
 # The far sender's bridge (#190, dstack #543): one process per far sender.
-dstack-far = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.285" }
+dstack-far = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.286" }
 # The bridge's Dante device settings (ports, place, clock), dstack-far's own.
-dlink = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.285" }
+dlink = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.286" }
 dcontroller-api = { path = "../api" }
 # The Dante interface's IPv4 address; already in the tree through dstack.
 if-addrs = "0.15"
@@ -32,6 +32,10 @@ toml = "0.9"
 # The dsync service nodes' status over the LAN: one plain HTTP GET each
 # (no TLS: the nodes serve http on the rig LAN).
 ureq = { version = "2", default-features = false }
+# Tally lights (#246): strih-tally takes `SET-ID-OF <letter> <n>` only as a
+# WebSocket text message on its status port. A blocking client over a
+# TcpStream with timeouts; the handshake feature only (no TLS: the rig LAN).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

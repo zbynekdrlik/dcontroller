@@ -167,6 +167,49 @@ fn a_status_reads_the_contracts_fields_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_read_started_before_the_one_in_the_slot_is_dropped_whoever_read_it() {
+    // #246: the reader and a tally set's read-back both read a service;
+    // whichever lands, a read that started before the one taken is older
+    // news.
+    let id = "tally:9240".to_owned();
+    let read = |app: &str| parse(&id, &format!(r#"{{"app": "{app}", "health": "ok"}}"#)).unwrap();
+    let t0 = Instant::now();
+    let t1 = t0 + Duration::from_millis(10);
+    let t2 = t1 + Duration::from_millis(10);
+
+    // The set's read (t1) lands first, the reader's older one (t0) after.
+    let s = Services::new(std::slice::from_ref(&id));
+    let app = || s.snapshot(Instant::now())[0].app.clone();
+    s.keep(&id, t1, read("set's"));
+    assert!(!s.take_in(&id, t0, Ok(read("reader's older"))));
+    assert!(
+        !s.take_in(&id, t0, Err("refused".into())),
+        "its failure too"
+    );
+    assert_eq!(app().as_deref(), Some("set's"));
+    assert_eq!(s.snapshot(Instant::now())[0].error, None);
+    // A newer read from either is taken.
+    assert!(s.take_in(&id, t2, Ok(read("reader's newer"))));
+    assert_eq!(app().as_deref(), Some("reader's newer"));
+
+    // The reader's read (t1) lands first, the set's older one (t0) after.
+    let s = Services::new(std::slice::from_ref(&id));
+    let app = || s.snapshot(Instant::now())[0].app.clone();
+    assert!(s.take_in(&id, t1, Ok(read("reader's"))));
+    s.keep(&id, t0, read("set's older"));
+    assert_eq!(app().as_deref(), Some("reader's"));
+    s.keep(&id, t2, read("set's newer"));
+    assert_eq!(app().as_deref(), Some("set's newer"));
+
+    // Reads in their order are all taken.
+    let s = Services::new(std::slice::from_ref(&id));
+    for (t, a) in [(t0, "a"), (t1, "b"), (t2, "c")] {
+        assert!(s.take_in(&id, t, Ok(read(a))), "{a}");
+    }
+    assert_eq!(s.snapshot(Instant::now())[0].app.as_deref(), Some("c"));
+}
+
+#[test]
 fn one_unanswered_ask_does_not_make_an_answering_service_silent() {
     let now = Instant::now();
     let mut slot = parse("cam:8790", STATUS).unwrap();

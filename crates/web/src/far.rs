@@ -34,13 +34,19 @@ pub fn buffer(b: &FarBridge) -> String {
     }
 }
 
-/// The last minute's losses: recovered, too late, concealed, underruns.
+/// The last minute's losses: recovered, too late, concealed, underruns,
+/// then the holds when there were any (#249).
 pub fn minute(b: &FarBridge) -> String {
     let m = &b.minute;
-    format!(
+    let counts = format!(
         "{} / {} / {} / {}",
         m.recovered, m.too_late, m.concealed, m.underruns
-    )
+    );
+    if m.holds > 0 {
+        format!("{counts} · {} held", m.holds)
+    } else {
+        counts
+    }
 }
 
 /// The actions a row offers: Start when it does not run, else Restart and
@@ -94,6 +100,14 @@ mod tests {
             },
             ..FarBridge::default()
         }
+    }
+
+    #[test]
+    fn a_row_names_its_holds_only_when_there_were_any() {
+        let mut held = b("warn", true, true);
+        held.minute.holds = 1;
+        assert_eq!(minute(&held), "4 / 1 / 2 / 0 · 1 held");
+        assert_eq!(minute(&b("ok", true, true)), "4 / 1 / 2 / 0");
     }
 
     #[test]

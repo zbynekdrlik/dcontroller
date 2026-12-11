@@ -10,16 +10,18 @@ import { FAR, nav, root } from "../env";
 // stream warns.
 const SEND = resolve(root, "target/debug/examples/far_send");
 
-// Resolves with what the sender printed once it has ended.
-function send(seconds: number, dropEvery?: number): Promise<string> {
-  const args = [`${FAR.senderIp}:0`, FAR.stream, String(seconds), ...(dropEvery ? [String(dropEvery)] : [])];
+// Resolves with what the sender printed once it has ended: `more` is a
+// drop (`10`) or a stall (`"stall", 800`).
+function send(seconds: number, ...more: (string | number)[]): Promise<string> {
+  const args = [`${FAR.senderIp}:0`, FAR.stream, String(seconds), ...more.map(String)];
   return new Promise((ok, fail) => {
-    const c = spawn(SEND, args, { stdio: ["ignore", "pipe", "ignore"] });
-    let out = "";
+    const c = spawn(SEND, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let [out, err] = ["", ""];
     c.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    c.stderr.on("data", (d: Buffer) => (err += d.toString()));
     c.once("error", fail);
     // "close": the process ended and its output is all read.
-    c.once("close", (code) => (code === 0 ? ok(out) : fail(new Error(`far_send exited with ${code}`))));
+    c.once("close", (code) => (code === 0 ? ok(out) : fail(new Error(`far_send exited with ${code}: ${err.trim()}`))));
   });
 }
 
@@ -52,11 +54,11 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     // A Dante device of its own on the network.
     await expect.poll(devices, { timeout: 60_000, intervals: [2_000] }).toContain(FAR.device);
 
-    // The sender's tone plays through the far buffer: dstack's default,
-    // 1.5 s since v0.6.281 (#237: it rides a Wi-Fi stall of about a second).
+    // The sender's tone plays through the far buffer: variable since
+    // dstack v0.6.286 (#249), 300 ms on a calm path.
     const playing = send(12);
     await expect(row.getByTestId("far-state")).toHaveText("playing", { timeout: 15_000 });
-    await expect(row.getByTestId("far-buffer")).toHaveText(/^\d+ \/ 1500 ms$/);
+    await expect(row.getByTestId("far-buffer")).toHaveText(/^\d+ \/ 300 ms$/);
     const b = await far();
     expect(b.playing).toBe(true);
     expect(b.total.received).toBeGreaterThan(0);
@@ -75,14 +77,36 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     // buffer (dstack v0.6.285, #243), not every 15 ms (~100 asks, a resend
     // flood on the choir Wi-Fi). Measured: 17 per packet (the last
     // buffer's packets fewer), 70 on v0.6.284; a busy runner only asks
-    // later, so fewer.
+    // later, so fewer. At least 12: a pin that asks much less (e.g. no
+    // buffer / 16 cap, ~7) fails here too.
     const said = await lossy;
     const m = said.match(/^dropped: (\d+), asked: (\d+)$/m);
     expect(m, said).not.toBeNull();
     const [dropped, asked] = [Number(m![1]), Number(m![2])];
     expect(dropped).toBeGreaterThan(0);
-    expect(asked).toBeGreaterThan(dropped);
+    expect(asked / dropped).toBeGreaterThanOrEqual(12);
     expect(asked / dropped).toBeLessThanOrEqual(20);
+
+    // A stall (#249, dstack v0.6.286): the sender keeps its datagrams for
+    // 800 ms, then sends them at once, as the choir Wi-Fi does. The bridge
+    // waits (a hold) and grows its buffer; nothing is concealed. Counted
+    // while the stream plays: a stream that ends plays silence until the
+    // bridge calls it idle, and counts that as concealed. On a bridge just
+    // restarted: dstack v0.6.286 takes a sender that stops for a stall, and
+    // a stream within 10 minutes starts at the buffer that grew (1.5 s),
+    // which an 800 ms stall never reaches past (dstack issue 543).
+    await row.getByTestId("far-restart").click();
+    await expect(part.getByTestId("far-note")).toHaveText(`${FAR.device}: restarted`);
+    await expect(row.getByTestId("far-state")).toHaveText("waiting for the sender", { timeout: 15_000 });
+    const before = (await far()).total;
+    const stalled = send(12, "stall", 800);
+    await expect.poll(async () => (await far()).total.holds - before.holds, { timeout: 15_000 }).toBeGreaterThan(0);
+    const mid = await far();
+    expect(mid.playing).toBe(true);
+    expect(mid.buffer_ms).toBeGreaterThan(300);
+    expect(mid.total.concealed - before.concealed).toBe(0);
+    await expect(row.getByTestId("far-state")).toContainText("held", { timeout: 15_000 });
+    expect(await stalled).toMatch(/^held: [1-9]\d*$/m);
 
     // Stopped from the page: not running at once (its status file goes).
     await row.getByTestId("far-stop").click();

@@ -49,73 +49,8 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
         Some(Ok(v)) => map::video_trouble(v),
         _ => None,
     });
-    let (class, sub) = if let Some((name, n)) = hl.uncarried.first() {
-        let more = match hl.uncarried.len() {
-            1 => String::new(),
-            k => format!(" and {} more", k - 1),
-        };
-        let ch = if *n == 1 { "channel" } else { "channels" };
-        (
-            "bad",
-            format!("not carried: {name} ({n} {ch}, no live flow){more}"),
-        )
-    } else if let Some((name, n)) = hl.lost.first() {
-        let more = match hl.lost.len() {
-            1 => String::new(),
-            k => format!(" and {} more", k - 1),
-        };
-        (
-            "bad",
-            format!("losing audio: {name} ({} late){more}", map::num(*n)),
-        )
-    } else if let Some((name, n)) = hl.lost_video.first() {
-        let more = match hl.lost_video.len() {
-            1 => String::new(),
-            k => format!(" and {} more", k - 1),
-        };
-        (
-            "bad",
-            format!("losing video: {name} ({} frames lost){more}", map::num(*n)),
-        )
-    } else if let Some((name, n)) = capture.first() {
-        let more = match capture.len() {
-            1 => String::new(),
-            k => format!(" and {} more", k - 1),
-        };
-        (
-            "bad",
-            format!(
-                "camera losing frames: {name} ({} lost at capture){more}",
-                map::num(*n)
-            ),
-        )
-    } else if let Some(t) = &video_trouble {
-        ("warn", t.clone())
-    } else if hl.warn > 0 {
-        (
-            "warn",
-            format!(
-                "no late packets in the last {} · {} video {} with frames duplicated or skipped",
-                m.span.get().words(),
-                hl.warn,
-                if hl.warn == 1 { "line" } else { "lines" }
-            ),
-        )
-    } else if hl.measured == 0 {
-        ("ok", "nothing measured yet".to_owned())
-    } else {
-        (
-            "ok",
-            format!("no late packets in the last {}", m.span.get().words()),
-        )
-    };
-    let unmeasured = hl.links - hl.measured;
+    let (class, sub) = connections_words(&hl, &capture, video_trouble.as_deref(), m.span.get());
     let value = format!("{} / {}", hl.clean, hl.measured);
-    let sub = if unmeasured > 0 {
-        format!("{sub} · {unmeasured} not measured")
-    } else {
-        sub
-    };
     let mdns = expect_context::<crate::MdnsNow>().0.with(|x| {
         x.as_ref().map(|x| {
             let (value, sub, class) = crate::mdns::tile(x);
@@ -168,6 +103,88 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
     .into_any()
 }
 
+/// The connections tile's class and words (#122, pure): the first
+/// trouble in this order wins — channels no live flow carries, audio lost,
+/// video frames lost, a camera losing frames at its capture, a video line
+/// its quality makes bad (#245), the video network not seen, a video line
+/// its quality makes warn, video frames duplicated or skipped — else ok;
+/// the lines not measured are said after.
+pub fn connections_words(
+    hl: &map::Health,
+    capture: &[(String, u64)],
+    video_trouble: Option<&str>,
+    span: map::Span,
+) -> (&'static str, String) {
+    let more = |n: usize| match n {
+        1 => String::new(),
+        k => format!(" and {} more", k - 1),
+    };
+    let (class, sub) = if let Some((name, n)) = hl.uncarried.first() {
+        let ch = if *n == 1 { "channel" } else { "channels" };
+        (
+            "bad",
+            format!(
+                "not carried: {name} ({n} {ch}, no live flow){}",
+                more(hl.uncarried.len())
+            ),
+        )
+    } else if let Some((name, n)) = hl.lost.first() {
+        (
+            "bad",
+            format!(
+                "losing audio: {name} ({} late){}",
+                map::num(*n),
+                more(hl.lost.len())
+            ),
+        )
+    } else if let Some((name, n)) = hl.lost_video.first() {
+        (
+            "bad",
+            format!(
+                "losing video: {name} ({} frames lost){}",
+                map::num(*n),
+                more(hl.lost_video.len())
+            ),
+        )
+    } else if let Some((name, n)) = capture.first() {
+        (
+            "bad",
+            format!(
+                "camera losing frames: {name} ({} lost at capture){}",
+                map::num(*n),
+                more(capture.len())
+            ),
+        )
+    } else if let Some(t) = map::quality_words(&hl.quality, map::State::Bad) {
+        ("bad", t)
+    } else if let Some(t) = video_trouble {
+        ("warn", t.to_owned())
+    } else if let Some(t) = map::quality_words(&hl.quality, map::State::Warn) {
+        ("warn", t)
+    } else if hl.warn > 0 {
+        (
+            "warn",
+            format!(
+                "no late packets in the last {} · {} video {} with frames duplicated or skipped",
+                span.words(),
+                hl.warn,
+                if hl.warn == 1 { "line" } else { "lines" }
+            ),
+        )
+    } else if hl.measured == 0 {
+        ("ok", "nothing measured yet".to_owned())
+    } else {
+        (
+            "ok",
+            format!("no late packets in the last {}", span.words()),
+        )
+    };
+    match hl.links - hl.measured {
+        0 => (class, sub),
+        unmeasured => (class, format!("{sub} · {unmeasured} not measured")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +207,101 @@ mod tests {
             assert!(shows(id, "warn"), "{id} warn shows");
             assert!(shows(id, "bad"), "{id} bad shows");
         }
+    }
+
+    #[test]
+    fn the_connections_tile_says_the_first_trouble_in_its_order() {
+        use map::{Health, Span, State};
+        let span = Span::M5;
+        let q = |name: &str, st: State| (name.to_owned(), format!("quality now: {name}"), st);
+        // Every trouble at once: each is said only once those before it go.
+        let mut hl = Health {
+            links: 9,
+            measured: 8,
+            clean: 3,
+            uncarried: vec![("a → b".into(), 2)],
+            lost: vec![("c → d".into(), 1_200), ("e → f".into(), 3)],
+            lost_video: vec![("cam1 → strih".into(), 4)],
+            quality: vec![
+                q("cam2 → strih", State::Bad),
+                q("cam3 → strih", State::Warn),
+            ],
+            warn: 2,
+            ..Health::default()
+        };
+        let capture = vec![("cam4".to_owned(), 7)];
+        let trouble = Some("video node not answering: cam9 (timed out)");
+        let words = |hl: &Health, capture: &[(String, u64)], t: Option<&str>| {
+            connections_words(hl, capture, t, span)
+        };
+        assert_eq!(
+            words(&hl, &capture, trouble),
+            (
+                "bad",
+                "not carried: a → b (2 channels, no live flow) · 1 not measured".to_owned()
+            )
+        );
+        hl.uncarried.clear();
+        assert_eq!(
+            words(&hl, &capture, trouble),
+            (
+                "bad",
+                "losing audio: c → d (1 200 late) and 1 more · 1 not measured".to_owned()
+            )
+        );
+        hl.lost.clear();
+        assert_eq!(
+            words(&hl, &capture, trouble).1,
+            "losing video: cam1 → strih (4 frames lost) · 1 not measured"
+        );
+        hl.lost_video.clear();
+        assert_eq!(
+            words(&hl, &capture, trouble).1,
+            "camera losing frames: cam4 (7 lost at capture) · 1 not measured"
+        );
+        // A line its quality makes bad, before the network not seen; its
+        // "and N more" counts only the bad ones.
+        assert_eq!(
+            words(&hl, &[], trouble),
+            (
+                "bad",
+                "video cam2 → strih (quality now: cam2 → strih) · 1 not measured".to_owned()
+            )
+        );
+        hl.quality.remove(0);
+        assert_eq!(
+            words(&hl, &[], trouble),
+            (
+                "warn",
+                "video node not answering: cam9 (timed out) · 1 not measured".to_owned()
+            )
+        );
+        // A line its quality makes warn, before frames duplicated.
+        assert_eq!(
+            words(&hl, &[], None),
+            (
+                "warn",
+                "video cam3 → strih (quality now: cam3 → strih) · 1 not measured".to_owned()
+            )
+        );
+        hl.quality.clear();
+        assert_eq!(
+            words(&hl, &[], None),
+            (
+                "warn",
+                "no late packets in the last 5 minutes · 2 video lines with frames duplicated or skipped · 1 not measured"
+                    .to_owned()
+            )
+        );
+        hl.warn = 0;
+        hl.links = 8;
+        assert_eq!(
+            words(&hl, &[], None),
+            ("ok", "no late packets in the last 5 minutes".to_owned())
+        );
+        assert_eq!(
+            words(&Health::default(), &[], None),
+            ("ok", "nothing measured yet".to_owned())
+        );
     }
 }

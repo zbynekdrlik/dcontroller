@@ -52,6 +52,7 @@ mod tests {
         ("svcpanel.rs", include_str!("svcpanel.rs")),
         ("switches.rs", include_str!("switches.rs")),
         ("swpage.rs", include_str!("swpage.rs")),
+        ("tally.rs", include_str!("tally.rs")),
     ];
 
     /// Confirm dialogs (what will change) and warnings about a change
