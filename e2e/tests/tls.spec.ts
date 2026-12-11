@@ -10,8 +10,10 @@ import { FAR, TLS, nav, routed } from "../env";
 // routed address (a box's LAN address) and on loopback (the tunnel's
 // origin), with the certificate it got by DNS-01 from the ACME and
 // Cloudflare doubles (`acme_double`, the unit tests' doubles, started
-// before it). The browser trusts only the doubles' test CA, never any
-// certificate error.
+// before it). Node's TLS client checks each listener's chain against the
+// test CA and its name; the browser only skips the errors of a chain that
+// carries the test CA's or the served leaf's key (Chromium's SPKI allow
+// list checks neither the chain nor the name), never every error.
 
 const VERSION_RE = /^v\d+\.\d+\.\d+(-dev\.\d+)?(\s\([0-9a-f]{7}\))?$/;
 
@@ -23,6 +25,7 @@ type TlsStatus = {
   days_left: number;
   listen: Listen[];
   cert_error: string | null;
+  store_error: string | null;
   last_attempt: number | null;
   last_issued: number | null;
   error: string | null;
@@ -39,6 +42,7 @@ function overTls(
   path: string,
   method = "GET",
   body?: string,
+  headers: Record<string, string> = {},
 ): Promise<{ status: number; text: string; cert: PeerCertificate }> {
   return new Promise((done, fail) => {
     const req = httpsRequest(
@@ -49,7 +53,7 @@ function overTls(
         ca,
         path,
         method,
-        headers: body ? { "content-type": "application/json" } : {},
+        headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
         agent: false,
       },
       (res) => {
@@ -93,14 +97,13 @@ test.describe("own TLS", () => {
       { addr: `${routed.ip}:${TLS.port}`, bound: true, error: null },
       { addr: `127.0.0.1:${TLS.port}`, bound: true, error: null },
     ]);
-    expect([s.error, s.failures, s.cert_error, s.next_attempt]).toEqual([null, 0, null, null]);
+    expect([s.error, s.failures, s.cert_error, s.store_error, s.next_attempt]).toEqual([null, 0, null, null, null]);
     expect(s.last_issued).not.toBeNull();
     expect(s.last_attempt).not.toBeNull();
     expect(s.days_left).toBeGreaterThan(30);
 
-    // Stored: the chain and its owner-only key.
-    expect(statSync(resolve(TLS.store, "cert.pem")).isFile()).toBe(true);
-    expect(statSync(resolve(TLS.store, "key.pem")).mode & 0o777).toBe(0o600);
+    // Stored: the key and the chain in one owner-only file.
+    expect(statSync(resolve(TLS.store, "tls.pem")).mode & 0o777).toBe(0o600);
 
     // Both listeners serve it, checked against the test CA and the name.
     const ca = readFileSync(TLS.caPem, "utf8");
@@ -119,13 +122,24 @@ test.describe("own TLS", () => {
     const lan = await overTls(routed.ip, ca, "/api/far/plan", "POST", plan);
     expect(lan.status).toBe(200);
     expect(JSON.parse(lan.text)).toMatchObject({ ok: false, message: "only a far bridge on this box asks this" });
+    // A write from the LAN with a forged Access user is logged under the
+    // client's address (a forget of a name nobody knows: 404, logged).
+    const nobody = "e2e-tls-nobody";
+    const forget = await overTls(routed.ip, ca, "/api/forget", "POST", JSON.stringify({ device: nobody }), {
+      "cf-access-authenticated-user-email": "boss@example.org",
+    });
+    expect(forget.status).toBe(404);
+    const log = (await (await request.get("/api/changes")).json()) as { rx_device: string; user: string }[];
+    expect(log.find((e) => e.rx_device === nobody)?.user).toBe(`lan:${routed.ip}`);
 
     // A browser that trusts nothing extra refuses the certificate: the
     // listener serves the test CA's, not one any browser takes.
     await expect(page.goto(`https://${routed.ip}:${TLS.port}/healthz`)).rejects.toThrow(/ERR_CERT/);
 
-    // A browser that trusts the test CA's key (and the served leaf's) opens
-    // the page by its name on the routed address.
+    // A browser that skips the errors of a chain carrying the test CA's key
+    // (or the served leaf's) opens the page by its name on the routed
+    // address. Chromium's allow list checks neither the chain nor the name:
+    // node's check above did.
     const leaf = await overTls(routed.ip, ca, "/healthz");
     const leafPem = `-----BEGIN CERTIFICATE-----\n${leaf.cert.raw.toString("base64")}\n-----END CERTIFICATE-----\n`;
     const browser = await chromium.launch({
