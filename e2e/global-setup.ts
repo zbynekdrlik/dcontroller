@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
+import { DSYNC, INTERCOM, NOSETTINGS, QUALITY, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
 import { startSwitches } from "./fake-switch";
 
 // The stand-in dsync service node: its status, as dsync's contract names
@@ -15,7 +15,10 @@ import { startSwitches } from "./fake-switch";
 // camera-box's node list and its two nodes (#124 phase 1), as its draft
 // contract names the fields (camera-box#1540). The OBS node's input loses
 // one frame per read from its fourth read on; the cambox loses one frame
-// per read at its own capture from its fourth read on.
+// per read at its own capture from its fourth read on. The OBS node's JPEG
+// XS records carry their quality (#245, camera-box issue 1589): its input
+// `warn` (25 fps, one problem), its program output `ok`; the cambox's JPEG
+// XS output its bpp alone, as camera-box 1.8.19 serves it.
 function startVideo(): Promise<Server[]> {
   const listen = (at: string, answer: (url: string) => object | null): Promise<Server> => {
     const [host, port] = at.split(":");
@@ -64,7 +67,7 @@ function startVideo(): Promise<Server[]> {
         capture_corrupted: 0,
         connections: [
           { id: `ndi:${VIDEO.cam}->usb`, kind: "ndi", direction: "out", source: VIDEO.cam, sink: null, sink_input: null, stream_name: "usb", latency_ms: null, frames_sent: 1000, frames_skipped: 0, frames_duplicated: 0, counters_since: "2026-11-20T00:00:01Z" },
-          { id: `jxs:${VIDEO.cam}->10.199.0.9:7002`, kind: "jxs", direction: "out", source: VIDEO.cam, sink: "10.199.0.9:7002", sink_input: null, stream_name: null, latency_ms: 16, frames_sent: 1000, counters_since: "2026-11-20T00:00:01Z" },
+          { id: `jxs:${VIDEO.cam}->10.199.0.9:7002`, kind: "jxs", direction: "out", source: VIDEO.cam, sink: "10.199.0.9:7002", sink_input: null, stream_name: null, latency_ms: 16, bpp: 4, connected: true, frames_sent: 1000, counters_since: "2026-11-20T00:00:01Z" },
         ],
       };
     }
@@ -92,6 +95,36 @@ function startVideo(): Promise<Server[]> {
           relocks: 0,
           decoder_opens: 1,
           counters_since: "2026-11-20T00:00:02Z",
+          bpp: 4,
+          fps: 25.0,
+          bpp_cap: 4,
+          quality_at: new Date().toISOString(),
+          quality_detail: QUALITY.detail,
+          quality_health: "warn",
+          quality_problems: [QUALITY.problem],
+        },
+        // Its program output to the stream box: the quality camera-box
+        // gives the strih's own encoder (no Map line: an `out`).
+        {
+          id: VIDEO.pgm,
+          source: VIDEO.obs,
+          sink: "stream-e2e",
+          sink_input: null,
+          kind: "jxs",
+          direction: "out",
+          latency_ms: null,
+          frames_sent: reads * 500,
+          counters_since: "2026-11-20T00:00:02Z",
+          bpp: 8,
+          fps: 30.0,
+          bpp_cap: 0,
+          bpp_auto: true,
+          encode_ms_avg: 28.2,
+          encode_ms_max: 33.4,
+          quality_at: new Date().toISOString(),
+          quality_detail: QUALITY.pgm,
+          quality_health: "ok",
+          quality_problems: [],
         },
         // OBS's Dante audio, as camera-box reports it: no video line (#124,
         // owner 5.12); its loss is said on the OBS box.
