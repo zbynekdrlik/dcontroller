@@ -11,3 +11,4 @@
 .playwright-mcp/
 __pycache__/
 trunk.tgz
+.claude/worktrees/
