@@ -89,8 +89,12 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
                 map::num(*n)
             ),
         )
+    } else if let Some(t) = map::quality_words(&hl.quality, map::State::Bad) {
+        ("bad", t)
     } else if let Some(t) = &video_trouble {
         ("warn", t.clone())
+    } else if let Some(t) = map::quality_words(&hl.quality, map::State::Warn) {
+        ("warn", t)
     } else if hl.warn > 0 {
         (
             "warn",

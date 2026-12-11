@@ -145,7 +145,46 @@ fn leg(d: Detail, service: &str, id: &str) -> AnyView {
     .into_any()
 }
 
-/// A video line: its latency and frames lost, duplicated, skipped.
+/// A JPEG XS line's quality now (#245, camera-box issue 1589): its bpp
+/// with its node's own line, its problems; none for a link that names no
+/// quality.
+fn quality(c: &dcontroller_api::VideoConn) -> Option<AnyView> {
+    let health = c.quality_health.clone();
+    if health.is_none() && c.bpp.is_none() && c.quality_detail.is_none() {
+        return None;
+    }
+    let trouble = map::quality_state(c).is_some_and(|q| q >= map::State::Warn);
+    let bpp = map::bpp_text(c);
+    let value = if bpp.is_empty() {
+        health.clone().unwrap_or_else(|| "–".to_owned())
+    } else {
+        bpp
+    };
+    let detail = c.quality_detail.clone().unwrap_or_default();
+    let problems = health.map(|_| {
+        let p = &c.quality_problems;
+        tile(
+            "map-video-problems",
+            "Problems".to_owned(),
+            p.len().to_string(),
+            p.join("; "),
+            !p.is_empty(),
+        )
+    });
+    Some(
+        view! {
+            {tile_titled("map-video-quality", "Quality".to_owned(), value, detail, trouble, QUALITY_HOVER.to_owned())}
+            {problems}
+        }
+        .into_any(),
+    )
+}
+
+const QUALITY_HOVER: &str =
+    "Bits per pixel, frames per second and loss in the newest 5 s, as the video node judges it.";
+
+/// A video line: its latency, its quality (#245) and frames lost,
+/// duplicated, skipped.
 fn video(d: Detail, id: &str) -> AnyView {
     let c = video_of(d.m, id);
     let span = d.m.span.get();
@@ -156,11 +195,16 @@ fn video(d: Detail, id: &str) -> AnyView {
             span.words()
         )
     });
+    let quality = c.as_ref().and_then(quality);
     match d.m.video_hist.get() {
-        None => view! { <p class="status" data-testid="map-wait">"Reading the video figures…"</p> }
-            .into_any(),
+        None => view! {
+            <p class="status" data-testid="map-wait">"Reading the video figures…"</p>
+            {quality}
+        }
+        .into_any(),
         Some(Err(e)) => {
-            view! { <p class="status error">{format!("Not readable: {e}")}</p> }.into_any()
+            view! { <p class="status error">{format!("Not readable: {e}")}</p> {quality} }
+                .into_any()
         }
         Some(Ok(v)) => {
             let sum =
@@ -174,6 +218,7 @@ fn video(d: Detail, id: &str) -> AnyView {
             let fmt = |x: Option<f64>| x.map_or_else(|| "–".to_owned(), |x| format!("{x:.1} ms"));
             view! {
                 {tile("map-video-latency", "Latency now".to_owned(), fmt(c.as_ref().and_then(|c| c.latency_ms)), format!("most in this range {}", fmt(most)), false)}
+                {quality}
                 {tile("map-video-lost", "Frames lost".to_owned(), map::num(lost), format!("in this range · {last}"), lost > 0)}
                 {tile("map-video-dup", "Frames duplicated".to_owned(), map::num(dup), "in this range: a frame shown twice".to_owned(), dup > 0)}
                 {tile("map-video-skipped", "Frames skipped".to_owned(), map::num(skip), "in this range: dropped as late".to_owned(), skip > 0)}
