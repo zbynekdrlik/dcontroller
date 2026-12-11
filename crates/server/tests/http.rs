@@ -30,6 +30,7 @@ fn off() -> dcontroller::Shared {
         resend: std::sync::Arc::default(),
         resend_switch: std::sync::Arc::default(),
         netcfg: std::sync::Arc::default(),
+        tls: None,
     }
 }
 
@@ -84,9 +85,96 @@ async fn healthz_reports_ok_and_version() {
         h,
         Health {
             status: "ok".into(),
-            version: VERSION.into()
+            version: VERSION.into(),
+            tls: None,
         }
     );
+    // Without `[tls]` the body has no `tls` at all (#247).
+    assert!(!body.contains("tls"), "{body}");
+}
+
+#[tokio::test]
+async fn healthz_carries_the_certificate_state_with_tls() {
+    let d = web();
+    let c = Config::parse(
+        "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\", \"127.0.0.1:8443\"]\nname = \"dc.example.org\"\n",
+    )
+    .unwrap();
+    let state = std::sync::Arc::new(dcontroller::tls::State::new(c.tls.as_ref().unwrap()));
+    state.serving(
+        dcontroller::tls::Source::SelfSigned,
+        dcontroller::tls::cert::CertInfo {
+            names: vec!["dc.example.org".into()],
+            not_after: 4_000_000_000,
+        },
+    );
+    state.attempt(1_700_000_000);
+    state.acme_failed("no Cloudflare API token: /etc/dcontroller/acme.token is missing".into());
+    let shared = dcontroller::Shared {
+        tls: Some(state),
+        ..off()
+    };
+    let res = app(d.path(), shared)
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["version"], VERSION);
+    let t = &v["tls"];
+    assert_eq!(t["name"], "dc.example.org");
+    assert_eq!(t["source"], "self-signed");
+    assert_eq!(t["not_after"], 4_000_000_000_i64);
+    assert_eq!(t["last_attempt"], 1_700_000_000_i64);
+    assert_eq!(t["failures"], 1);
+    assert_eq!(
+        t["error"],
+        "no Cloudflare API token: /etc/dcontroller/acme.token is missing"
+    );
+    assert_eq!(t["listen"][0]["addr"], "10.0.0.5:8443");
+    assert_eq!(t["listen"][0]["bound"], false);
+    // The typed body reads back whole.
+    let h: Health = serde_json::from_slice(&body).unwrap();
+    assert_eq!(h.tls.unwrap().failures, 1);
+}
+
+#[test]
+fn a_tls_section_is_checked_with_the_config() {
+    let c = Config::parse(
+        "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ntoken_file = \"/run/t\"\nstore = \"/srv/tls\"\n",
+    )
+    .unwrap();
+    let t = c.tls.unwrap();
+    assert_eq!(t.token_file, std::path::Path::new("/run/t"));
+    assert_eq!(t.store, std::path::Path::new("/srv/tls"));
+    assert!(Config::parse("web_dir = \"d\"").unwrap().tls.is_none());
+    for (bad, why) in [
+        (
+            "web_dir = \"d\"\nbind = \"127.0.0.1:8443\"\n[tls]\nlisten = [\"127.0.0.1:8443\"]\nname = \"dc.example.org\"\n",
+            "takes the bind",
+        ),
+        (
+            "web_dir = \"d\"\n[tls]\nlisten = []\nname = \"dc.example.org\"\n",
+            "at least one",
+        ),
+        (
+            "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc\"\n",
+            "a DNS name",
+        ),
+        (
+            "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ndirectory = \"http://ca.example.org/dir\"\n",
+            "[tls] directory",
+        ),
+        (
+            "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ntoken = \"x\"\n",
+            "unknown field",
+        ),
+    ] {
+        let e = Config::parse(bad).unwrap_err().to_string();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
 }
 
 #[tokio::test]

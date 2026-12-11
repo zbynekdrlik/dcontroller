@@ -187,7 +187,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&resend),
         Arc::clone(&stop),
     );
+    // The web UI's own TLS on the rig LAN (#247): only with `[tls]`.
+    let tls_state = cfg
+        .tls
+        .as_ref()
+        .map(|t| Arc::new(dcontroller::tls::State::new(t)));
     let shared = dcontroller::Shared {
+        tls: tls_state.clone(),
         resend,
         resend_switch: Arc::default(),
         netcfg: Arc::default(),
@@ -207,12 +213,28 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         carry,
         reroute: Arc::default(),
     };
-    axum::serve(listener, app(&cfg.web_dir, shared))
+    let router = app(&cfg.web_dir, shared);
+    // The same router on the TLS listeners (each request marked by its
+    // peer: a LAN client is no Access user and not the box) and on the
+    // plain `bind`, the emergency path.
+    let tls = match (&cfg.tls, &tls_state) {
+        (Some(t), Some(state)) => {
+            info!(name = %t.name, listen = ?t.listen, store = %t.store.display(),
+                token_file = %t.token_file.display(), directory = %t.directory, "TLS");
+            Some(dcontroller::tls::start(t, state, router.clone())?)
+        }
+        _ => None,
+    };
+    let plain = router.layer(axum::middleware::from_fn(dcontroller::tls::peer::plain));
+    axum::serve(listener, plain)
         .with_graceful_shutdown(async {
             shutdown_signal().await;
             info!("shutdown");
         })
         .await?;
+    if let Some(tls) = tls {
+        tls.https.stop(std::time::Duration::from_secs(2));
+    }
     stop.store(true, Ordering::Relaxed);
     Ok(())
 }

@@ -24,6 +24,7 @@ pub mod scenes;
 pub mod services;
 pub mod switches;
 pub mod tiers;
+pub mod tls;
 pub mod video;
 pub mod who;
 
@@ -102,6 +103,11 @@ pub struct Config {
     /// fact) turns on reading every MikroTik MNDP finds on the LAN.
     #[serde(default)]
     pub switches: Option<switches::Config>,
+    /// The web UI's own TLS on the rig LAN (#247): `[tls]` names the
+    /// listen addresses (site facts) and the certificate's name; the plain
+    /// `bind` stays. Without it nothing listens with TLS.
+    #[serde(default)]
+    pub tls: Option<tls::Config>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -124,6 +130,9 @@ impl Config {
         services::check(&cfg.services).map_err(anyhow::Error::msg)?;
         if let Some(sw) = &cfg.switches {
             switches::check(sw, cfg.dante_interface.as_deref()).map_err(anyhow::Error::msg)?;
+        }
+        if let Some(t) = &cfg.tls {
+            tls::check(t, cfg.bind).map_err(anyhow::Error::msg)?;
         }
         if !cfg.bind.ip().is_loopback() && !cfg.allow_remote {
             anyhow::bail!(
@@ -159,6 +168,9 @@ impl Config {
 pub struct Health {
     pub status: String,
     pub version: String,
+    /// The certificate's state with `[tls]` (#247), absent without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<tls::Status>,
 }
 
 async fn version() -> &'static str {
@@ -203,6 +215,8 @@ pub struct Shared {
     pub resend_switch: std::sync::Arc<resend::Switcher>,
     /// Devices' addressing sets and reboots, one at a time (#224).
     pub netcfg: std::sync::Arc<netcfg::NetCfg>,
+    /// The certificate's state with `[tls]` (#247).
+    pub tls: Option<std::sync::Arc<tls::State>>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -445,9 +459,14 @@ async fn leave_out(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
-/// The user Cloudflare Access let in (its header); `local` without Access.
-/// The server binds loopback only, so only the tunnel sets this header.
+/// The user Cloudflare Access let in (its header); a LAN client on a TLS
+/// listener by its address (`lan:<ip>`, #247: `tls::peer` removed any
+/// Access header it sent); `local` otherwise. The plain `bind` is loopback
+/// only, so there only the tunnel sets the Access header.
 fn user(headers: &axum::http::HeaderMap) -> String {
+    if let Some(ip) = tls::peer::lan(headers) {
+        return format!("lan:{ip}");
+    }
     headers
         .get("cf-access-authenticated-user-email")
         .and_then(|v| v.to_str().ok())
@@ -1134,10 +1153,11 @@ async fn mdns_report(State(s): State<Shared>) -> axum::Json<dcontroller_api::Mdn
     axum::Json(s.mdns.view())
 }
 
-async fn healthz() -> axum::Json<Health> {
+async fn healthz(State(s): State<Shared>) -> axum::Json<Health> {
     axum::Json(Health {
         status: "ok".into(),
         version: VERSION.into(),
+        tls: s.tls.as_ref().map(|t| t.snapshot(tls::now_secs())),
     })
 }
 
