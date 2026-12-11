@@ -144,7 +144,11 @@ export const VDISPLAY = {
 
 // A rig service that serves no settings (#202), as strih-tally's lamps'
 // port: its status is JSON, `/api/config` and `/api/schema` answer 426 with
-// the WebSocket server's text. Its box stands alone on the Video view.
+// the WebSocket server's text. Its box stands on the Video view with its
+// lights' legs. It takes tally numbers (#246): lights B (WiFi, cam5) and C
+// (a cambox's, cam2), A wanted on cam7 with no light; `SET-ID-OF` over a
+// WebSocket on the same port. `GET /_test/heard` lists what it was sent,
+// `POST /_test/reset` puts its lights back.
 export const NOSETTINGS = {
   at: `${routed.ip}:18794`,
   app: "e2e-tally",
