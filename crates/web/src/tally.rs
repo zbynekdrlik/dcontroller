@@ -21,8 +21,37 @@ pub struct TallyCtl {
     /// The number as typed.
     pub number: RwSignal<String>,
     pub busy: RwSignal<bool>,
-    /// The last answer: its service, whether it is good news, the words.
-    pub note: RwSignal<Option<(String, bool, String)>>,
+    /// The last answer.
+    pub note: RwSignal<Option<Note>>,
+}
+
+/// A light's line as far as an answer speaks of it: letter, camera now,
+/// wanted.
+pub type Line = (String, String, String);
+
+/// The last answer, for one service, with its lights' lines as read right
+/// after it: once they change (a light joins, goes, or takes a number),
+/// the answer speaks of a past and goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub service: String,
+    pub good: bool,
+    pub text: String,
+    pub lines: Vec<Line>,
+}
+
+/// The lines an answer is kept against.
+pub fn lines_of(lights: &[TallyLight]) -> Vec<Line> {
+    lights
+        .iter()
+        .map(|l| (l.letter.clone(), camera_now(l), wanted(l)))
+        .collect()
+}
+
+/// Whether `note` is service `id`'s and its lights' lines have changed
+/// since: then it goes.
+pub fn stale(note: Option<&Note>, id: &str, now: &[Line]) -> bool {
+    note.is_some_and(|n| n.service.eq_ignore_ascii_case(id) && n.lines != now)
 }
 
 impl TallyCtl {
@@ -153,13 +182,23 @@ pub fn Lights(id: String) -> impl IntoView {
             _ => Vec::new(),
         })
     });
+    // The answer goes once this service's lines change after it.
+    Effect::new(move |_| {
+        let now = lights.with(|l| lines_of(l));
+        let gone = t
+            .note
+            .with_untracked(|n| id.with_value(|id| stale(n.as_ref(), id, &now)));
+        if gone {
+            t.note.set(None);
+        }
+    });
     let note = move || {
         t.note
             .get()
-            .filter(|(of, _, _)| id.with_value(|id| of.eq_ignore_ascii_case(id)))
-            .map(|(_, good, text)| {
+            .filter(|n| id.with_value(|id| n.service.eq_ignore_ascii_case(id)))
+            .map(|n| {
                 view! {
-                    <p class=if good { "status ok" } else { "status error" } data-testid="tally-note">{text}</p>
+                    <p class=if n.good { "status ok" } else { "status error" } data-testid="tally-note">{n.text}</p>
                 }
             })
     };
@@ -212,8 +251,23 @@ pub fn Dialog() -> impl IntoView {
                 Ok(r) => (r.ok, r.message),
                 Err(e) => (false, format!("not set: {e}")),
             };
-            t.note.set(Some((id, good, text)));
             crate::mappage::fetch_links(m).await;
+            // The lines as read right after the answer: it stays while
+            // they do.
+            let lines = m.services.with_untracked(|s| match s {
+                Some(Ok(all)) => all
+                    .iter()
+                    .find(|x| x.id.eq_ignore_ascii_case(&id))
+                    .map(|s| lines_of(&s.tally_lights()))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            });
+            t.note.set(Some(Note {
+                service: id,
+                good,
+                text,
+                lines,
+            }));
             t.busy.set(false);
             t.open.set(None);
         });
@@ -351,6 +405,54 @@ mod tests {
             ),
             ("none".to_owned(), "none".to_owned(), "fw 10".to_owned())
         );
+    }
+
+    #[test]
+    fn an_answer_goes_once_its_services_lines_change() {
+        let b = light();
+        let lines = lines_of(std::slice::from_ref(&b));
+        assert_eq!(
+            lines,
+            [("B".to_owned(), "cam5".to_owned(), "cam3".to_owned())]
+        );
+        let note = Note {
+            service: "tally:9240".into(),
+            good: true,
+            text: "set and read back: light B shows cam3".into(),
+            lines: lines.clone(),
+        };
+        // The same lines (a poll, a driver that changed): it stays.
+        let driver = TallyLight {
+            driven_by: Some("cambox".into()),
+            ..light()
+        };
+        assert!(!stale(
+            Some(&note),
+            "TALLY:9240",
+            &lines_of(std::slice::from_ref(&driver))
+        ));
+        // A camera or a wanted number moved: it goes.
+        let moved = TallyLight {
+            camera: Some("cam3".into()),
+            ..light()
+        };
+        assert!(stale(
+            Some(&note),
+            "tally:9240",
+            &lines_of(std::slice::from_ref(&moved))
+        ));
+        let off = TallyLight {
+            connected: false,
+            ..light()
+        };
+        assert!(stale(
+            Some(&note),
+            "tally:9240",
+            &lines_of(std::slice::from_ref(&off))
+        ));
+        // Another service's lines say nothing of it; no answer, nothing.
+        assert!(!stale(Some(&note), "other:80", &[]));
+        assert!(!stale(None, "tally:9240", &[]));
     }
 
     #[test]
