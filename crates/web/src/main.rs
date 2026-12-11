@@ -2325,7 +2325,7 @@ fn FarSenders() -> impl IntoView {
                 <thead><tr>
                     <th>"Bridge"</th><th>"Sender"</th><th>"State"</th>
                     <th title="Buffer fill of its size">"Buffer"</th><th>"ppm"</th>
-                    <th title="Last minute: recovered by a resend / too late / concealed (frames) / player underruns">"Last minute"</th>
+                    <th title="Last minute: recovered by a resend / too late / concealed (frames) / player underruns, then the buffer's holds (it waited and grew)">"Last minute"</th>
                     <th></th>
                 </tr></thead>
                 <tbody>

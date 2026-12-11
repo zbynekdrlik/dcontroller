@@ -1691,6 +1691,10 @@ pub struct FarCounts {
     pub concealed: u64,
     /// The Dante player's FIFO ran dry.
     pub underruns: u64,
+    /// Times the far buffer waited and grew (a stall, or a resend after
+    /// its release; dstack-far v0.6.286, #249): a gap each, nothing lost.
+    #[serde(default)]
+    pub holds: u64,
 }
 
 /// `POST /api/far`: start, stop or restart a far sender's bridge (#190).

@@ -393,3 +393,25 @@ fn a_start_checks_the_name_the_bridge_keeps() {
         Some("nb-studio is already the name of a device at 192.0.2.50")
     );
 }
+
+#[test]
+fn a_hold_in_the_last_minute_warns_as_held_and_counts_since() {
+    // dstack-far v0.6.286 (#249): the buffer waited and grew: one gap.
+    let none = api::FarCounts::default();
+    let held = api::FarCounts { holds: 2, ..none };
+    assert_eq!(
+        judge(Some(&file(1_000, true, 290.0, none)), 1_000, held),
+        ("warn", "2 held".into())
+    );
+    let a = api::FarCounts { holds: 3, ..none };
+    let b = api::FarCounts { holds: 5, ..none };
+    assert_eq!(since(a, b).holds, 2);
+    // An older bridge's status has no holds: none.
+    let older: BridgeJson =
+        serde_json::from_str(r#"{"far":{"playing":true,"concealed":1}}"#).unwrap();
+    let s = StatusFile {
+        status: older,
+        ..StatusFile::default()
+    };
+    assert_eq!(s.counts().holds, 0);
+}

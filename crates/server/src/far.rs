@@ -235,6 +235,9 @@ pub struct FarJson {
     pub too_late: u64,
     #[serde(default)]
     pub concealed: u64,
+    /// Since dstack-far v0.6.286 (#249); none before.
+    #[serde(default)]
+    pub holds: u64,
 }
 
 impl StatusFile {
@@ -248,6 +251,7 @@ impl StatusFile {
             too_late: f.too_late,
             concealed: f.concealed,
             underruns: self.status.underruns,
+            holds: f.holds,
         }
     }
 }
@@ -281,14 +285,15 @@ pub fn since(a: api::FarCounts, b: api::FarCounts) -> api::FarCounts {
         too_late: d(a.too_late, b.too_late),
         concealed: d(a.concealed, b.concealed),
         underruns: d(a.underruns, b.underruns),
+        holds: d(a.holds, b.holds),
     }
 }
 
 /// A bridge's state and note from its newest file `file` at `now_ms` and
 /// its last minute's counts: not running or ended is `bad`; no stream is
-/// `idle`; a stream with any packet too late or concealed, a dry player,
-/// or its buffer under half full is `warn` (the audio is about to drop out
-/// or did).
+/// `idle`; a stream with any packet too late or concealed, a hold (the
+/// buffer waited: a gap), a dry player, or its buffer under half full is
+/// `warn` (the audio is about to drop out or did).
 pub fn judge(
     file: Option<&StatusFile>,
     now_ms: u64,
@@ -310,6 +315,9 @@ pub fn judge(
     }
     if minute.concealed > 0 {
         wrong.push(format!("{} concealed", minute.concealed));
+    }
+    if minute.holds > 0 {
+        wrong.push(format!("{} held", minute.holds));
     }
     if minute.underruns > 0 {
         wrong.push(format!("{} underruns", minute.underruns));
