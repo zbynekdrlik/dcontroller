@@ -5,11 +5,13 @@
 //! takes it when it next joins; one a cambox drives refuses it.
 //!
 //! A set is one at a time (the services' save lock), checked against the
-//! service's status read now, sent, read back from its status until the
-//! number and the light agree (or [`READ_BACK`] passes), and logged as a
-//! `tally` change: the light's camera before, asked and after. A refusal
-//! is `ok: false` in words, never an HTTP error.
+//! service's status read now and the drivers last seen per letter (a
+//! cambox's light switched off is still a cambox's), sent, read back from
+//! its status until the number and the light agree (or [`READ_BACK`]
+//! passes), and logged as a `tally` change: the light's camera before,
+//! asked and after. A refusal is `ok: false` in words, never an HTTP error.
 
+use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -33,10 +35,15 @@ pub const NUMBERS: std::ops::RangeInclusive<i64> = 1..=99;
 /// A light's camera in the log when no light with its letter is connected.
 const NOT_CONNECTED: &str = "not connected";
 
-/// What a set asks, checked against the service's status read now: the
-/// light as read (its letter upper case) and the number; `Err` the words
-/// of a refusal.
-pub fn check(status: &Value, letter: &str, number: i64) -> Result<(svc::TallyLight, u32), String> {
+/// What a set asks, checked against the service's status read now and the
+/// drivers `seen` last per letter: the light as read (its letter upper
+/// case) and the number; `Err` the words of a refusal.
+pub fn check(
+    status: &Value,
+    seen: &BTreeMap<String, String>,
+    letter: &str,
+    number: i64,
+) -> Result<(svc::TallyLight, u32), String> {
     if !svc::takes_tally(status) {
         return Err("it takes no tally numbers (its status names no set_number)".to_owned());
     }
@@ -47,7 +54,7 @@ pub fn check(status: &Value, letter: &str, number: i64) -> Result<(svc::TallyLig
         .ok()
         .filter(|_| NUMBERS.contains(&number))
         .ok_or_else(|| format!("number {number} is outside 1-99"))?;
-    let lights = svc::tally_lights(status);
+    let lights = svc::tally_lights_with(status, seen);
     let Some(light) = lights.iter().find(|l| l.letter == letter).cloned() else {
         let listed: Vec<&str> = lights.iter().map(|l| l.letter.as_str()).collect();
         return Err(format!(
@@ -60,19 +67,53 @@ pub fn check(status: &Value, letter: &str, number: i64) -> Result<(svc::TallyLig
         ));
     };
     if !light.settable() {
+        let is = if light.remembered {
+            "was last seen driven"
+        } else {
+            "is driven"
+        };
         return Err(format!(
-            "light {letter} is driven by a cambox: it shows its cambox's camera"
+            "light {letter} {is} by a cambox: it shows its cambox's camera"
         ));
     }
     Ok((light, n))
 }
 
+/// What a status read after the command says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Judged {
+    /// The light shows the number's camera.
+    Shown(String),
+    /// No light with the letter is connected (none was when it was sent):
+    /// the number is stored as wanted; the light takes it when it joins.
+    Stored(String),
+    /// Not taken (yet): what was read.
+    Not(String),
+}
+
+impl Judged {
+    /// Whether the service took it, shown or stored.
+    pub fn taken(&self) -> bool {
+        !matches!(self, Judged::Not(_))
+    }
+
+    /// The answer's words: what it was, never "set" for a number only
+    /// stored.
+    pub fn message(&self, wait: Duration) -> String {
+        match self {
+            Judged::Shown(w) => format!("set and read back: {w}"),
+            Judged::Stored(w) => format!("stored as wanted: {w}"),
+            Judged::Not(w) => format!("sent, not read back within {} s: {w}", wait.as_secs_f32()),
+        }
+    }
+}
+
 /// Whether a status read after the command shows it taken, and in words.
-/// Taken once `wanted` holds the number and the light, when connected,
-/// shows its camera. A light that was not connected takes it when it
-/// joins, so the number is enough for it; one that was connected and is
-/// not now is joining again: not yet.
-pub fn judge(status: &Value, letter: &str, n: u32, was_connected: bool) -> (bool, String) {
+/// Shown once `wanted` holds the number and the connected light shows its
+/// camera. A light that was not connected takes it when it joins: the
+/// number in `wanted` is all there is to read (stored, never "set"); one
+/// that was connected and is not now is joining again: not yet.
+pub fn judge(status: &Value, letter: &str, n: u32, was_connected: bool) -> Judged {
     let want = svc::tally_camera(n);
     let light = svc::tally_lights(status)
         .into_iter()
@@ -80,32 +121,22 @@ pub fn judge(status: &Value, letter: &str, n: u32, was_connected: bool) -> (bool
     let wanted = light.as_ref().and_then(|l| l.wanted);
     if wanted != Some(n) {
         let reads = wanted.map_or_else(|| "none".to_owned(), svc::tally_camera);
-        return (
-            false,
-            format!("{letter} wanted reads {reads}, asked {want}"),
-        );
+        return Judged::Not(format!("{letter} wanted reads {reads}, asked {want}"));
     }
     match light {
         Some(l) if l.connected => match l.camera {
             Some(c) if c.eq_ignore_ascii_case(&want) => {
-                (true, format!("light {letter} shows {want}"))
+                Judged::Shown(format!("light {letter} shows {want}"))
             }
-            c => (
-                false,
-                format!(
-                    "light {letter} shows {}, asked {want}",
-                    c.as_deref().unwrap_or("no camera")
-                ),
-            ),
+            c => Judged::Not(format!(
+                "light {letter} shows {}, asked {want}",
+                c.as_deref().unwrap_or("no camera")
+            )),
         },
-        _ if was_connected => (
-            false,
-            format!("light {letter} has not joined again, wanted {want}"),
-        ),
-        _ => (
-            true,
-            format!("light {letter} is {NOT_CONNECTED}: it takes {want} when it joins"),
-        ),
+        _ if was_connected => Judged::Not(format!(
+            "light {letter} has not joined again, wanted {want}"
+        )),
+        _ => Judged::Stored(format!("light {letter} takes {want} when it joins")),
     }
 }
 
@@ -134,8 +165,7 @@ pub fn send_text(addrs: &[SocketAddr], id: &str, text: &str, wait: Duration) -> 
         .parse()
         .map_err(|e| format!("ws://{id}/ is no address: {e}"))?;
     let req = tungstenite::ClientRequestBuilder::new(uri).with_header("User-Agent", user_agent());
-    let (mut ws, _) =
-        tungstenite::client(req, stream).map_err(|e| format!("WebSocket not opened: {e}"))?;
+    let (mut ws, _) = tungstenite::client(req, stream).map_err(|e| handshake(&e, wait))?;
     ws.send(tungstenite::Message::text(text))
         .map_err(|e| format!("WebSocket message not sent: {e}"))?;
     if let Err(e) = ws.get_mut().set_read_timeout(Some(CLOSE_WAIT)) {
@@ -151,6 +181,36 @@ pub fn send_text(addrs: &[SocketAddr], id: &str, text: &str, wait: Duration) -> 
         Err(e) => debug!(service = %id, error = %e, "tally: close not sent (the command is out)"),
     }
     Ok(())
+}
+
+/// A failed handshake in words: a socket that timed out (tungstenite says
+/// `Interrupted` for a blocking socket's read timeout) says so with the
+/// wait, never "interrupted handshake (WouldBlock)".
+fn handshake<R: tungstenite::handshake::HandshakeRole>(
+    e: &tungstenite::HandshakeError<R>,
+    wait: Duration,
+) -> String {
+    let timed_out = |k: std::io::ErrorKind| {
+        matches!(
+            k,
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        )
+    };
+    match e {
+        tungstenite::HandshakeError::Interrupted(_) => format!(
+            "the WebSocket handshake timed out after {} s",
+            wait.as_secs_f32()
+        ),
+        tungstenite::HandshakeError::Failure(tungstenite::Error::Io(io))
+            if timed_out(io.kind()) =>
+        {
+            format!(
+                "the WebSocket handshake timed out after {} s",
+                wait.as_secs_f32()
+            )
+        }
+        tungstenite::HandshakeError::Failure(e) => format!("WebSocket not opened: {e}"),
+    }
 }
 
 impl Services {
@@ -182,7 +242,13 @@ impl Services {
             };
         };
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let started = Instant::now();
         let now = self.status_now(&id);
+        if let Ok(s) = &now {
+            // The drivers it names now join the memory before the check.
+            self.keep(&id, started, s.clone());
+        }
+        let seen = self.drivers_of(&id);
         let app = now
             .as_ref()
             .ok()
@@ -233,11 +299,11 @@ impl Services {
                 return out;
             }
         };
-        let (light, n) = match check(&status, &req.letter, req.number) {
+        let (light, n) = match check(&status, &seen, &req.letter, req.number) {
             Ok(x) => x,
             Err(why) => {
                 warn!(service = %id, letter = %letter, number = req.number, why = %why, "tally: refused");
-                let read = svc::tally_lights(&status)
+                let read = svc::tally_lights_with(&status, &seen)
                     .into_iter()
                     .find(|l| l.letter == letter);
                 let before = read.as_ref().map(|l| camera(Some(l)));
@@ -261,49 +327,52 @@ impl Services {
         info!(service = %id, command = %text, before = %before, "tally: sent");
         let until = Instant::now() + wait;
         let mut last = None;
-        let (done, words) = loop {
+        let judged = loop {
             std::thread::sleep(READ_AGAIN.min(wait));
+            let started = Instant::now();
             let judged = match self.status_now(&id) {
                 Ok(s) => {
                     let j = judge(&s.status, &light.letter, n, light.connected);
-                    last = Some(s);
+                    last = Some((started, s));
                     j
                 }
-                Err(e) => (false, format!("status not read: {e}")),
+                Err(e) => Judged::Not(format!("status not read: {e}")),
             };
-            if judged.0 || Instant::now() >= until {
+            if judged.taken() || Instant::now() >= until {
                 break judged;
             }
         };
-        let after = last.as_ref().and_then(|s| {
-            s.tally_lights()
+        if let Some((started, s)) = &last {
+            // The page reads the services again after the answer: the
+            // newest read is there already.
+            self.keep(&id, *started, s.clone());
+        }
+        let seen = self.drivers_of(&id);
+        let after = last.as_ref().and_then(|(_, s)| {
+            svc::tally_lights_with(&s.status, &seen)
                 .into_iter()
                 .find(|l| l.letter == light.letter)
         });
-        if let Some(s) = last {
-            // The page reads the services again after the answer: the
-            // newest read is there already.
-            self.keep(&id, s);
-        }
         let out = svc::TallySetReply {
-            ok: done,
+            ok: judged.taken(),
             sent: true,
-            message: if done {
-                format!("set and read back: {words}")
-            } else {
-                format!(
-                    "sent, not read back within {} s: {words}",
-                    wait.as_secs_f32()
-                )
-            },
+            message: judged.message(wait),
             light: after.clone(),
         };
-        if done {
-            info!(service = %id, command = %text, read = %words, "tally: read back");
-        } else {
-            warn!(service = %id, command = %text, read = %words, "tally: not read back");
+        match &judged {
+            Judged::Shown(w) => {
+                info!(service = %id, command = %text, read = %w, "tally: read back")
+            }
+            Judged::Stored(w) => {
+                info!(service = %id, command = %text, read = %w, "tally: stored as wanted")
+            }
+            Judged::Not(w) => {
+                warn!(service = %id, command = %text, read = %w, "tally: not read back")
+            }
         }
-        log(&out, Some(before), Some(camera(after.as_ref())));
+        // Nothing read back at all: nothing to say of after.
+        let after_words = last.as_ref().map(|_| camera(after.as_ref()));
+        log(&out, Some(before), after_words);
         out
     }
 }

@@ -20,18 +20,23 @@ fn status(b: &str, wanted_b: u32) -> Value {
         "set_number": "send the text `SET-ID-OF <A-Z> <1-99>` over this service's WebSocket"})
 }
 
+fn none_seen() -> BTreeMap<String, String> {
+    BTreeMap::new()
+}
+
 #[test]
 fn a_set_is_refused_unless_the_service_takes_it_for_that_light_and_number() {
     let st = status("cam5", 5);
-    let (l, n) = check(&st, " b ", 3).unwrap();
+    let seen = none_seen();
+    let (l, n) = check(&st, &seen, " b ", 3).unwrap();
     assert_eq!(
         (l.letter.as_str(), l.camera.as_deref(), n),
         ("B", Some("cam5"), 3)
     );
     // A light that is not connected takes it when it joins.
-    let (l, n) = check(&st, "A", 99).unwrap();
+    let (l, n) = check(&st, &seen, "A", 99).unwrap();
     assert_eq!((l.letter.as_str(), l.connected, n), ("A", false, 99));
-    let refused = |letter: &str, n: i64| check(&st, letter, n).unwrap_err();
+    let refused = |letter: &str, n: i64| check(&st, &seen, letter, n).unwrap_err();
     assert_eq!(
         refused("C", 3),
         "light C is driven by a cambox: it shows its cambox's camera"
@@ -45,89 +50,162 @@ fn a_set_is_refused_unless_the_service_takes_it_for_that_light_and_number() {
     let mut none = st.clone();
     none.as_object_mut().unwrap().remove("set_number");
     assert_eq!(
-        check(&none, "B", 3).unwrap_err(),
+        check(&none, &seen, "B", 3).unwrap_err(),
         "it takes no tally numbers (its status names no set_number)"
     );
     let empty = json!({"set_number": "x", "links": []});
     assert_eq!(
-        check(&empty, "B", 3).unwrap_err(),
+        check(&empty, &seen, "B", 3).unwrap_err(),
         "it lists no light B (its lights: none)"
     );
 }
 
 #[test]
+fn a_cambox_light_switched_off_is_still_refused_by_the_driver_last_seen() {
+    // C goes off: its link is gone, its wanted letter stays.
+    let mut off = status("cam5", 5);
+    off["links"].as_array_mut().unwrap().remove(1);
+    // Never seen: a letter of unknown driver, taken.
+    assert!(check(&off, &none_seen(), "C", 3).is_ok());
+    // Seen as a cambox's on an earlier read: refused, said so.
+    let mut seen = none_seen();
+    super::super::remember(&mut seen, &status("cam5", 5));
+    assert_eq!(
+        seen,
+        BTreeMap::from([
+            ("B".to_owned(), "wifi".to_owned()),
+            ("C".to_owned(), "cambox".to_owned())
+        ])
+    );
+    assert_eq!(
+        check(&off, &seen, "C", 3).unwrap_err(),
+        "light C was last seen driven by a cambox: it shows its cambox's camera"
+    );
+    // A light naming no driver keeps the memory; one naming another
+    // replaces it.
+    let mut quiet = status("cam5", 5);
+    quiet["links"][1]["driven_by"] = Value::Null;
+    super::super::remember(&mut seen, &quiet);
+    assert_eq!(seen["C"], "cambox");
+    let mut moved = status("cam5", 5);
+    moved["links"][1]["driven_by"] = "wifi".into();
+    super::super::remember(&mut seen, &moved);
+    assert_eq!(seen["C"], "wifi");
+    assert!(check(&off, &seen, "C", 3).is_ok());
+}
+
+#[test]
 fn a_set_is_read_back_from_the_wanted_number_and_the_lights_camera() {
-    // Taken: wanted and the light agree.
+    // Shown: wanted and the light agree.
     assert_eq!(
         judge(&status("cam3", 3), "B", 3, true),
-        (true, "light B shows cam3".to_owned())
+        Judged::Shown("light B shows cam3".to_owned())
     );
     // Wanted is the number, the light still shows the old camera.
     assert_eq!(
         judge(&status("cam5", 3), "B", 3, true),
-        (false, "light B shows cam5, asked cam3".to_owned())
+        Judged::Not("light B shows cam5, asked cam3".to_owned())
     );
     // Wanted is not the number yet.
     assert_eq!(
         judge(&status("cam5", 5), "B", 3, true),
-        (false, "B wanted reads cam5, asked cam3".to_owned())
+        Judged::Not("B wanted reads cam5, asked cam3".to_owned())
     );
     // The light is joining again (gone from links): not yet.
     let mut gone = status("cam5", 3);
     gone["links"].as_array_mut().unwrap().remove(0);
     assert_eq!(
         judge(&gone, "B", 3, true),
-        (
-            false,
-            "light B has not joined again, wanted cam3".to_owned()
-        )
+        Judged::Not("light B has not joined again, wanted cam3".to_owned())
     );
-    // A light that was not connected: the wanted number is enough.
+    // A light that was not connected: the number is stored as wanted.
     assert_eq!(
         judge(&gone, "B", 3, false),
-        (
-            true,
-            "light B is not connected: it takes cam3 when it joins".to_owned()
-        )
+        Judged::Stored("light B takes cam3 when it joins".to_owned())
     );
     assert_eq!(
         judge(&status("cam3", 3), "A", 3, false),
-        (false, "A wanted reads cam7, asked cam3".to_owned())
+        Judged::Not("A wanted reads cam7, asked cam3".to_owned())
     );
     // A status that lost the light and its wanted number.
     assert_eq!(
         judge(&json!({"set_number": "x"}), "B", 3, true),
-        (false, "B wanted reads none, asked cam3".to_owned())
+        Judged::Not("B wanted reads none, asked cam3".to_owned())
+    );
+}
+
+#[test]
+fn a_number_only_stored_is_never_said_to_be_set() {
+    let wait = Duration::from_secs(15);
+    let shown = Judged::Shown("light B shows cam3".into());
+    let stored = Judged::Stored("light A takes cam3 when it joins".into());
+    let not = Judged::Not("A wanted reads cam7, asked cam3".into());
+    assert_eq!(shown.message(wait), "set and read back: light B shows cam3");
+    assert_eq!(
+        stored.message(wait),
+        "stored as wanted: light A takes cam3 when it joins"
+    );
+    assert!(!stored.message(wait).contains("set"));
+    assert_eq!(
+        not.message(wait),
+        "sent, not read back within 15 s: A wanted reads cam7, asked cam3"
+    );
+    assert_eq!(
+        (shown.taken(), stored.taken(), not.taken()),
+        (true, true, false)
     );
 }
 
 /// A stand-in strih-tally (an external network service): its status over
 /// HTTP and, on the same port, a WebSocket that takes `SET-ID-OF <L> <n>`:
-/// `wanted` at once, the light's `to` after `join` (it joins again).
-/// `deaf` takes the message and changes nothing.
+/// `wanted` at once, B's `to` after `join` (it joins again). `deaf` takes
+/// the message and changes nothing; `mute` answers no status (503) once it
+/// heard one; `c_on` false switches the cambox's light C off.
 struct Fake {
     b: String,
-    wanted_b: u32,
+    wanted: BTreeMap<String, u32>,
+    c_on: bool,
     /// Each WebSocket message and the User-Agent it came with.
     heard: Vec<(String, String)>,
     deaf: bool,
+    mute: bool,
 }
 
-fn serve(deaf: bool, join: Duration) -> (String, Arc<Mutex<Fake>>) {
+impl Fake {
+    fn status(&self) -> Value {
+        let mut st = status(&self.b, 0);
+        st["wanted"] = json!(self.wanted);
+        if !self.c_on {
+            st["links"].as_array_mut().unwrap().remove(1);
+        }
+        st
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Mode {
+    deaf: bool,
+    mute: bool,
+    join: Duration,
+}
+
+fn serve(mode: Mode) -> (String, Arc<Mutex<Fake>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let fake = Arc::new(Mutex::new(Fake {
         b: "cam5".into(),
-        wanted_b: 5,
+        wanted: BTreeMap::from([("A".into(), 7), ("B".into(), 5), ("C".into(), 2)]),
+        c_on: true,
         heard: Vec::new(),
-        deaf,
+        deaf: mode.deaf,
+        mute: mode.mute,
     }));
     let state = Arc::clone(&fake);
     std::thread::spawn(move || {
         for c in listener.incoming() {
             let Ok(c) = c else { return };
             let state = Arc::clone(&state);
-            std::thread::spawn(move || answer(c, &state, join));
+            std::thread::spawn(move || answer(c, &state, mode.join));
         }
     });
     (addr, fake)
@@ -163,16 +241,18 @@ fn answer(c: std::net::TcpStream, state: &Arc<Mutex<Fake>>, join: Duration) {
         f.heard.push((text.clone(), agent));
         let words: Vec<&str> = text.split_whitespace().collect();
         if !f.deaf
-            && let ["SET-ID-OF", "B", n] = words.as_slice()
+            && let ["SET-ID-OF", letter, n] = words.as_slice()
         {
             let n: u32 = n.parse().unwrap();
-            f.wanted_b = n;
-            drop(f);
-            let state = Arc::clone(state);
-            std::thread::spawn(move || {
-                std::thread::sleep(join);
-                state.lock().unwrap().b = format!("cam{n}");
-            });
+            f.wanted.insert((*letter).to_owned(), n);
+            if *letter == "B" {
+                drop(f);
+                let state = Arc::clone(state);
+                std::thread::spawn(move || {
+                    std::thread::sleep(join);
+                    state.lock().unwrap().b = format!("cam{n}");
+                });
+            }
         }
         // Answers the close as a server does.
         let _ = ws.read();
@@ -184,13 +264,17 @@ fn answer(c: std::net::TcpStream, state: &Arc<Mutex<Fake>>, join: Duration) {
     while r.read_line(&mut line).is_ok_and(|n| n > 2) {
         line.clear();
     }
-    let body = {
+    let (code, body) = {
         let f = state.lock().unwrap();
-        status(&f.b, f.wanted_b).to_string()
+        if f.mute && !f.heard.is_empty() {
+            (503, r#"{"error": "busy"}"#.to_owned())
+        } else {
+            (200, f.status().to_string())
+        }
     };
     let _ = write!(
         c,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = c.read(&mut [0u8; 1]);
@@ -211,7 +295,10 @@ fn ask(letter: &str, number: i64) -> svc::TallySet {
 
 #[test]
 fn a_lights_number_is_sent_over_the_websocket_read_back_and_logged() {
-    let (addr, fake) = serve(false, Duration::from_millis(700));
+    let (addr, fake) = serve(Mode {
+        join: Duration::from_millis(700),
+        ..Mode::default()
+    });
     let s = Services::new(std::slice::from_ref(&addr));
     let (_dir, changes) = log();
     let out = s.set_tally_within(&addr, &ask("b", 3), "op@site", &changes, READ_BACK);
@@ -248,14 +335,86 @@ fn a_lights_number_is_sent_over_the_websocket_read_back_and_logged() {
         ),
         (Some("cam5"), Some("cam3"), Some("cam3"), true)
     );
-    // The read-back is the service's newest read for the page.
+    // The read-back is the service's newest read for the page, with the
+    // drivers seen.
     let now = s.snapshot(Instant::now());
     assert_eq!(now[0].tally_lights()[1].camera.as_deref(), Some("cam3"));
+    assert_eq!(now[0].tally_drivers["C"], "cambox");
+}
+
+#[test]
+fn a_letter_with_no_light_is_stored_as_wanted_never_said_set() {
+    let (addr, fake) = serve(Mode::default());
+    let s = Services::new(std::slice::from_ref(&addr));
+    let (_dir, changes) = log();
+    let out = s.set_tally_within(&addr, &ask("A", 3), "op@site", &changes, READ_BACK);
+    assert!(out.ok && out.sent, "{}", out.message);
+    assert_eq!(
+        out.message,
+        "stored as wanted: light A takes cam3 when it joins"
+    );
+    assert_eq!(fake.lock().unwrap().wanted["A"], 3);
+    let e = &changes.list().unwrap()[0];
+    assert_eq!(
+        (
+            e.what.as_str(),
+            e.name_before.as_deref(),
+            e.name_asked.as_deref(),
+            e.name_after.as_deref(),
+            e.message.as_str()
+        ),
+        (
+            "A",
+            Some("not connected"),
+            Some("cam3"),
+            Some("not connected"),
+            "stored as wanted: light A takes cam3 when it joins"
+        )
+    );
+}
+
+#[test]
+fn a_cambox_light_last_seen_and_now_off_is_refused_unsent() {
+    let (addr, fake) = serve(Mode::default());
+    let s = Services::new(std::slice::from_ref(&addr));
+    let (_dir, changes) = log();
+    // The reader sees C on its cambox; then C is switched off.
+    s.read_all();
+    fake.lock().unwrap().c_on = false;
+    let out = s.set_tally_within(&addr, &ask("C", 3), "op@site", &changes, READ_BACK);
+    assert!(!out.ok && !out.sent);
+    assert_eq!(
+        out.message,
+        "refused: light C was last seen driven by a cambox: it shows its cambox's camera"
+    );
+    let light = out.light.unwrap();
+    assert_eq!(
+        (
+            light.connected,
+            light.driven_by.as_deref(),
+            light.remembered
+        ),
+        (false, Some("cambox"), true)
+    );
+    assert!(fake.lock().unwrap().heard.is_empty(), "nothing sent");
+    // The page reads the same: C a cambox's, last seen.
+    let page = &s.snapshot(Instant::now())[0];
+    let c = page
+        .tally_lights()
+        .into_iter()
+        .find(|l| l.letter == "C")
+        .unwrap();
+    assert!(!c.settable() && c.remembered);
+    let e = &changes.list().unwrap()[0];
+    assert_eq!(
+        (e.name_before.as_deref(), e.name_after.as_deref(), e.ok),
+        (Some("not connected"), None, false)
+    );
 }
 
 #[test]
 fn a_refused_set_is_not_sent_and_is_logged_in_words() {
-    let (addr, fake) = serve(false, Duration::ZERO);
+    let (addr, fake) = serve(Mode::default());
     let s = Services::new(std::slice::from_ref(&addr));
     let (_dir, changes) = log();
     let out = s.set_tally_within(&addr, &ask("C", 3), "op@site", &changes, READ_BACK);
@@ -293,7 +452,10 @@ fn a_refused_set_is_not_sent_and_is_logged_in_words() {
 
 #[test]
 fn a_set_the_service_does_not_take_is_sent_but_not_read_back() {
-    let (addr, fake) = serve(true, Duration::ZERO);
+    let (addr, fake) = serve(Mode {
+        deaf: true,
+        ..Mode::default()
+    });
     let s = Services::new(std::slice::from_ref(&addr));
     let (_dir, changes) = log();
     let wait = Duration::from_millis(1200);
@@ -311,6 +473,35 @@ fn a_set_the_service_does_not_take_is_sent_but_not_read_back() {
     assert_eq!(
         (e.name_before.as_deref(), e.name_after.as_deref(), e.ok),
         (Some("cam5"), Some("cam5"), false)
+    );
+}
+
+#[test]
+fn a_set_with_no_status_read_back_at_all_logs_no_after() {
+    let (addr, _fake) = serve(Mode {
+        mute: true,
+        ..Mode::default()
+    });
+    let s = Services::new(std::slice::from_ref(&addr));
+    let (_dir, changes) = log();
+    let out = s.set_tally_within(
+        &addr,
+        &ask("B", 3),
+        "op@site",
+        &changes,
+        Duration::from_millis(1100),
+    );
+    assert!(!out.ok && out.sent);
+    assert_eq!(
+        out.message,
+        "sent, not read back within 1.1 s: status not read: HTTP 503: busy"
+    );
+    assert_eq!(out.light, None);
+    let e = &changes.list().unwrap()[0];
+    assert_eq!(
+        (e.name_before.as_deref(), e.name_after.as_deref(), e.ok),
+        (Some("cam5"), None, false),
+        "nothing read back: no after"
     );
 }
 
@@ -335,4 +526,27 @@ fn a_service_that_does_not_answer_is_not_sent_to() {
     let a: SocketAddr = addr.parse().unwrap();
     let e = send_text(&[a], &addr, "SET-ID-OF B 3", Duration::from_secs(1)).unwrap_err();
     assert!(e.starts_with("connect "), "{e}");
+}
+
+#[test]
+fn a_websocket_that_never_answers_its_handshake_says_it_timed_out() {
+    // A listener that takes the connection and says nothing.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    let held = std::thread::spawn(move || {
+        let (c, _) = l.accept().unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        drop(c);
+    });
+    let at = Instant::now();
+    let e = send_text(
+        &[a],
+        &a.to_string(),
+        "SET-ID-OF B 3",
+        Duration::from_millis(300),
+    )
+    .unwrap_err();
+    assert_eq!(e, "the WebSocket handshake timed out after 0.3 s");
+    assert!(at.elapsed() < Duration::from_secs(2), "bounded by the wait");
+    held.join().unwrap();
 }

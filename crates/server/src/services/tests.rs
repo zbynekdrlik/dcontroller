@@ -167,6 +167,34 @@ fn a_status_reads_the_contracts_fields_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_read_started_before_a_kept_one_is_dropped() {
+    // #246: a tally set keeps its read-back; the reader's read that
+    // started before it and lands after it is older news.
+    let id = "tally:9240".to_owned();
+    let s = Services::new(std::slice::from_ref(&id));
+    let read = |app: &str| parse(&id, &format!(r#"{{"app": "{app}", "health": "ok"}}"#)).unwrap();
+    let app = || s.snapshot(Instant::now())[0].app.clone();
+    let t0 = Instant::now();
+    let t1 = t0 + Duration::from_millis(10);
+    s.keep(&id, t1, read("kept"));
+    assert_eq!(app().as_deref(), Some("kept"));
+    assert!(!s.take_in(&id, t0, Ok(read("older")), false));
+    assert!(
+        !s.take_in(&id, t0, Err("refused".into()), false),
+        "its failure too"
+    );
+    assert_eq!(app().as_deref(), Some("kept"));
+    assert_eq!(s.snapshot(Instant::now())[0].error, None);
+    // A read started after it is taken.
+    let t2 = t1 + Duration::from_millis(1);
+    assert!(s.take_in(&id, t2, Ok(read("newer")), false));
+    assert_eq!(app().as_deref(), Some("newer"));
+    // A kept read older than the newest kept one is dropped too.
+    s.keep(&id, t0, read("stale keep"));
+    assert_eq!(app().as_deref(), Some("newer"));
+}
+
+#[test]
 fn one_unanswered_ask_does_not_make_an_answering_service_silent() {
     let now = Instant::now();
     let mut slot = parse("cam:8790", STATUS).unwrap();
