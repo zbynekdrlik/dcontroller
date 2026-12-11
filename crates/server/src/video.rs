@@ -189,14 +189,17 @@ impl Quality {
     }
 }
 
-/// What the log last said of a link's quality (#245), and a different one
-/// read once: a change is said only once two reads in a row agree, so a
-/// link flapping around 27 fps is not logged every read. The Map follows
-/// every read.
+/// What the log last said of a link's quality (#245), and a different
+/// health word read once: a change of the word is said once two reads in
+/// a row agree on it, so a link flapping around 27 fps is not logged every
+/// read. Only the word counts: camera-box's problems carry measured
+/// numbers ("25.3 fps, below 27", "7 slices lost in the last 5 s window",
+/// "no window line for 35 s") that move from read to read; the line says
+/// the newest. The Map follows every read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct QualityLog {
     said: Option<Said>,
-    seen: Option<Said>,
+    seen: Option<Option<String>>,
 }
 
 /// A link's quality as its log says it: its health word and its problems.
@@ -207,20 +210,22 @@ pub struct Said {
 }
 
 impl QualityLog {
-    /// A read's quality; `Some((was, now))` when the log says it now. A
+    /// A read's quality; `Some((was, now))` when the log says it now: `was`
+    /// the line said before, `now` this read's, its problems the newest. A
     /// link that never had a quality (an NDI link) is never said.
     pub fn read(&mut self, now: Said) -> Option<(Option<Said>, Said)> {
-        if self.said.as_ref() == Some(&now) {
+        let word = &now.health;
+        if self.said.as_ref().map(|s| &s.health) == Some(word) {
             self.seen = None;
             return None;
         }
-        if self.seen.as_ref() != Some(&now) {
-            self.seen = Some(now);
+        if self.seen.as_ref() != Some(word) {
+            self.seen = Some(word.clone());
             return None;
         }
         self.seen = None;
         let was = self.said.replace(now.clone());
-        if was.is_none() && now == Said::default() {
+        if was.is_none() && now.health.is_none() {
             return None;
         }
         Some((was, now))
