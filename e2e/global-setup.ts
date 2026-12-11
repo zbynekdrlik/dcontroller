@@ -103,21 +103,20 @@ function startVideo(): Promise<Server[]> {
           quality_health: "warn",
           quality_problems: [QUALITY.problem],
         },
-        // Its program output to the stream box: the quality camera-box
-        // gives the strih's own encoder (no Map line: an `out`).
+        // Its program output: the quality camera-box gives the strih's own
+        // encoder, as its bundle_state_video.py writes an `out` record (its
+        // sink the node itself, no source; no Map line, its node's badge).
         {
           id: VIDEO.pgm,
-          source: VIDEO.obs,
-          sink: "stream-e2e",
-          sink_input: null,
+          sink: VIDEO.obs,
+          sink_input: VIDEO.pgmInput,
           kind: "jxs",
           direction: "out",
-          latency_ms: null,
-          frames_sent: reads * 500,
           counters_since: "2026-11-20T00:00:02Z",
+          jxs_frames: reads * 150,
+          jxs_dropped_busy: 0,
           bpp: 8,
           fps: 30.0,
-          bpp_cap: 0,
           bpp_auto: true,
           encode_ms_avg: 28.2,
           encode_ms_max: 33.4,

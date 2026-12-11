@@ -878,6 +878,36 @@ pub struct VideoConn {
     pub quality_problems: Vec<String>,
 }
 
+/// A JPEG XS link's quality as its node judges its newest 5 s window
+/// (#245, camera-box issue 1589): the one reading of `quality_health`
+/// for the server's log and the Map's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QualityHealth {
+    Ok,
+    Warn,
+    Bad,
+}
+
+impl QualityHealth {
+    /// `ok`, `warn`, `bad`; `None` for a word it does not know.
+    pub fn of(word: &str) -> Option<Self> {
+        match word {
+            "ok" => Some(Self::Ok),
+            "warn" => Some(Self::Warn),
+            "bad" => Some(Self::Bad),
+            _ => None,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Bad => "bad",
+        }
+    }
+}
+
 /// A video connection's stored figures over a range, at most
 /// [`HISTORY_POINTS`], oldest first; a thinned point sums its frames.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
