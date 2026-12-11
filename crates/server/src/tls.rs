@@ -416,9 +416,19 @@ pub fn start(cfg: &Config, state: &Arc<State>, router: axum::Router) -> anyhow::
     for addr in &cfg.listen {
         listen::bind_and_serve(*addr, Arc::clone(&https), router.clone(), Arc::clone(state));
     }
-    let http = http_client::HttpClient::new()?;
-    let keeper = acme::Acme::new(cfg, http);
-    tokio::spawn(acme::keep(keeper, Arc::clone(&https), Arc::clone(state)));
+    // Without its HTTPS client the keeper cannot run; the listeners still
+    // serve what they have.
+    match http_client::HttpClient::new() {
+        Ok(http) => {
+            let keeper = acme::Acme::new(cfg, http);
+            tokio::spawn(acme::keep(keeper, Arc::clone(&https), Arc::clone(state)));
+        }
+        Err(e) => {
+            let why = format!("the ACME keeper did not start: {e:#}");
+            tracing::error!(name = %cfg.name, "TLS: {why}");
+            state.acme_failed(why);
+        }
+    }
     Ok(Running { https })
 }
 

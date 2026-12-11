@@ -1235,3 +1235,23 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         ))
         .layer(TraceLayer::new_for_http())
 }
+
+#[cfg(test)]
+mod user_tests {
+    use super::user;
+
+    #[test]
+    fn the_user_is_the_access_user_a_lan_clients_address_or_local() {
+        let mut h = axum::http::HeaderMap::new();
+        assert_eq!(user(&h), "local");
+        h.insert(
+            "cf-access-authenticated-user-email",
+            "op@example.org".parse().unwrap(),
+        );
+        assert_eq!(user(&h), "op@example.org");
+        // A LAN client on a TLS listener (#247): its forged Access header
+        // goes, its address names it.
+        crate::tls::peer::mark(&mut h, Some("10.77.9.31:50000".parse().unwrap()));
+        assert_eq!(user(&h), "lan:10.77.9.31");
+    }
+}

@@ -216,12 +216,21 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     let router = app(&cfg.web_dir, shared);
     // The same router on the TLS listeners (each request marked by its
     // peer: a LAN client is no Access user and not the box) and on the
-    // plain `bind`, the emergency path.
+    // plain `bind`, the emergency path: a TLS side that does not start
+    // never takes it down.
     let tls = match (&cfg.tls, &tls_state) {
         (Some(t), Some(state)) => {
             info!(name = %t.name, listen = ?t.listen, store = %t.store.display(),
                 token_file = %t.token_file.display(), directory = %t.directory, "TLS");
-            Some(dcontroller::tls::start(t, state, router.clone())?)
+            match dcontroller::tls::start(t, state, router.clone()) {
+                Ok(running) => Some(running),
+                Err(e) => {
+                    let why = format!("TLS did not start: {e:#}");
+                    tracing::error!(name = %t.name, "{why}");
+                    state.acme_failed(why);
+                    None
+                }
+            }
         }
         _ => None,
     };
