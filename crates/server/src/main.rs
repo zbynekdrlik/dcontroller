@@ -159,10 +159,14 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&stop),
     );
     // The rig services under the common contract (#197); the config was
-    // checked when it was read.
-    let services = Arc::new(dcontroller::services::Services::new(
-        &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
-    ));
+    // checked when it was read. The tally drivers last seen (#246) are kept
+    // beside the history DB, across restarts.
+    let services = Arc::new(
+        dcontroller::services::Services::new(
+            &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
+        )
+        .keep_drivers_in(dcontroller::services::drivers::beside(&cfg.history_db)),
+    );
     dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
     // The switch ports (#215): only with `[switches]` in the config.
     let switches = dcontroller::switches::Latest::default();
