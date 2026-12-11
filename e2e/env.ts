@@ -168,3 +168,22 @@ export const SWITCHES = {
   cam: "e0:4c:68:01:02:03",
   control: "127.0.0.1:18793",
 } as const;
+
+// The web UI's own TLS (#247): the server listens with TLS on the routed
+// address and on loopback (`[tls] listen`: a box's LAN address and the
+// tunnel's origin), for `name`. Its certificate comes by DNS-01 from the
+// ACME and Cloudflare doubles (`target/debug/examples/acme_double`, the
+// unit tests' doubles), started before the server; the double writes its
+// test CA to `caPem`, which the spec trusts. `token` is a low-entropy test
+// value, never a real one.
+export const TLS = {
+  port: 18443,
+  name: "dc-e2e.example.org",
+  zone: "example.org",
+  acme: "127.0.0.1:18720",
+  cloudflare: "127.0.0.1:18721",
+  token: "e2e_".padEnd(28, "t"),
+  tokenFile: resolve(run, "acme.token"),
+  store: resolve(run, "tls"),
+  caPem: resolve(run, "acme-ca.pem"),
+} as const;
