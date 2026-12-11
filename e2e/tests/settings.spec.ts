@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
-import { nav } from "../env";
+import { nav, newEntries } from "../env";
 
 // Setting writes go only to dstack's own device (global-setup.ts), never to
 // a site device. It takes a latency write within its config's rules (as
@@ -49,8 +49,8 @@ test.describe("settings", () => {
       timeout: 20_000,
     });
     await expect(setting("Latency, active")).toHaveText("5.00 ms");
-    const after = await changes(page);
-    expect(after.length).toBe(before.length + 1);
+    const after = newEntries(before, await changes(page));
+    expect(after.length).toBe(1);
     expect(after[0]).toMatchObject({
       kind: "setting",
       what: "latency",
@@ -109,7 +109,7 @@ test.describe("settings", () => {
     const before = await changes(page);
     await dialog.getByTestId("setting-cancel").click();
     await expect(dialog).toHaveCount(0);
-    expect((await changes(page)).length).toBe(before.length);
+    expect(newEntries(before, await changes(page))).toEqual([]);
 
     await card.getByTestId("change-encoding").click();
     await dialog.getByTestId("setting-value").selectOption("32");
@@ -118,8 +118,8 @@ test.describe("settings", () => {
       "Not changed: not confirmed: the device's channels read 24 bit after 5 s",
       { timeout: 20_000 },
     );
-    const after = await changes(page);
-    expect(after.length).toBe(before.length + 1);
+    const after = newEntries(before, await changes(page));
+    expect(after.length).toBe(1);
     expect(after[0]).toMatchObject({
       user: "local",
       kind: "setting",

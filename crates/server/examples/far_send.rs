@@ -6,7 +6,9 @@
 //!
 //! With a drop, every n-th datagram is never sent and no NACK is answered
 //! (no resend brings it): the bridge conceals it, so a test sees its
-//! warning.
+//! warning. It prints `dropped: <n>, asked: <n>` at the end: the datagrams
+//! it never sent and the bridge's asks for them (each packet of each NACK,
+//! #243), so a test sees how often the bridge asks a packet again.
 //!
 //! Without a drop it prints `dante name: <name>` at the end: the Dante name
 //! the bridge sent it (empty when none came).
@@ -27,6 +29,7 @@ use std::net::UdpSocket;
 
 use dstack_far::rename::{AskStep, Asking};
 use dstack_far::send::{FRAMES, Packets, Sender, stream_id};
+use dstack_far::wire::{self, Packet};
 
 /// A rename asked of the bridge (`rename <name> [reroute]`).
 struct Rename {
@@ -206,20 +209,48 @@ fn main() -> Result<(), String> {
                 "sending from {}, dropping every {n}th datagram",
                 socket.local_addr().map_err(|e| e.to_string())?
             );
+            socket
+                .set_nonblocking(true)
+                .map_err(|e| format!("nonblocking: {e}"))?;
             let mut packets = Packets::new(stream_id(), rate, FRAMES);
-            let mut sent = 0u64;
+            let (mut sent, mut dropped, mut asked) = (0u64, 0u64, 0u64);
+            let mut got = vec![0u8; wire::MAX_DATAGRAM];
             while start.elapsed() < until {
                 tone(&mut buf);
                 packets.push(&buf, |b| {
                     sent += 1;
-                    if !sent.is_multiple_of(n) {
-                        let _ = socket.send_to(b, bridge);
+                    // One the socket did not take (its buffer full, as it
+                    // does not block) is lost as well: the bridge asks it
+                    // as a dropped one.
+                    if sent.is_multiple_of(n) || socket.send_to(b, bridge).is_err() {
+                        dropped += 1;
                     }
                 });
+                asked += nacked(&socket, &mut got)?;
                 chunk += 1;
                 pace(chunk);
             }
+            println!("dropped: {dropped}, asked: {asked}");
         }
     }
     Ok(())
+}
+
+/// The packets the bridge's NACKs waiting on `socket` ask for, each packet
+/// of each NACK (none answered).
+fn nacked(socket: &UdpSocket, got: &mut [u8]) -> Result<u64, String> {
+    let mut asked = 0u64;
+    loop {
+        match socket.recv_from(got) {
+            Ok((len, _)) => {
+                if let Ok(Packet::Nack { ranges, .. }) = wire::parse(&got[..len]) {
+                    asked += wire::ranges(ranges)
+                        .map(|r| u64::from(r.count))
+                        .sum::<u64>();
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(asked),
+            Err(e) => return Err(format!("receive: {e}")),
+        }
+    }
 }

@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
-import { nav } from "../env";
+import { nav, newEntries } from "../env";
 
 // TX flows on dstack's own device (global-setup.ts), never a site device.
 // It lists, creates and deletes TX flows over ARC 2.8.9 like an UltimoX2
@@ -98,8 +98,8 @@ test.describe("TX flows", () => {
       timeout: 20_000,
     });
     await expect(dialog).toHaveCount(0);
-    const after = await changes(page);
-    expect(after.length).toBe(before.length + 1);
+    const after = newEntries(before, await changes(page));
+    expect(after.length).toBe(1);
     expect(after[0]).toMatchObject({ kind: "multicast", rx_device: DEVICE, name_asked: "1,2", ok: true });
 
     // Listed back as a multicast flow to its group, with a Delete button.
@@ -126,8 +126,8 @@ test.describe("TX flows", () => {
     });
     await expect(mc).toHaveCount(0, { timeout: 15_000 });
     await expect(card.getByTestId("flows-count")).toHaveText("2 of 32 TX flows");
-    const deleted = await changes(page);
-    expect(deleted.length).toBe(beforeDelete.length + 1);
+    const deleted = newEntries(beforeDelete, await changes(page));
+    expect(deleted.length).toBe(1);
     expect(deleted[0]).toMatchObject({ kind: "multicast", what: "delete", rx_device: DEVICE, rx_channel: 3, name_after: "gone", ok: true });
 
     // The Changes tab lists both.
