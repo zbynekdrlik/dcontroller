@@ -15,7 +15,9 @@
 //! `stall <ms>` (#249) keeps its datagrams for that long from the
 //! [`STALL_AT_S`]th second, then sends them all at once, as the choir Wi-Fi
 //! does: the bridge's release reaches past everything received and waits
-//! (a hold, dstack v0.6.286). It prints `held: <n>` at the end.
+//! (a hold, dstack v0.6.286). Outside the stall it answers the bridge's
+//! NACKs from what it sent, as dsend does (a burst can overflow the
+//! bridge's socket). It prints `kept: <n>, resent: <n>` at the end.
 //!
 //! Without a drop it prints `dante name: <name>` at the end: the Dante name
 //! the bridge sent it (empty when none came).
@@ -29,6 +31,7 @@
 //! plan's answer and the RENAME, as a user reading the dialog does (a test
 //! changes the receivers meanwhile).
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -115,7 +118,7 @@ fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 3 {
         return Err(
-            "usage: far_send <bind ip:port> <bridge ip:port> <seconds> [drop every n | rename <name> [reroute [after <s>]]]".into(),
+            "usage: far_send <bind ip:port> <bridge ip:port> <seconds> [drop every n | stall <ms> | rename <name> [reroute [after <s>]]]".into(),
         );
     }
     let bind: SocketAddr = args[0].parse().map_err(|e| format!("bind: {e}"))?;
@@ -195,16 +198,29 @@ fn main() -> Result<(), String> {
     };
     let until = Duration::from_secs(seconds);
     if let Some(ms) = stall_ms {
+        if STALL_AT_S * 1000 + ms >= seconds * 1000 {
+            return Err(format!(
+                "stall: {ms} ms from {STALL_AT_S} s does not end before {seconds} s"
+            ));
+        }
         let socket = UdpSocket::bind(bind).map_err(|e| format!("bind: {e}"))?;
+        // A NACK is waited for at most 1 ms after each chunk.
+        socket
+            .set_read_timeout(Some(Duration::from_millis(1)))
+            .map_err(|e| format!("read timeout: {e}"))?;
         println!(
-            "sending from {}, holding its datagrams for {ms} ms at {STALL_AT_S} s",
+            "sending from {}, keeping its datagrams for {ms} ms at {STALL_AT_S} s",
             socket.local_addr().map_err(|e| e.to_string())?
         );
         let from = Duration::from_secs(STALL_AT_S);
         let to = from + Duration::from_millis(ms);
         let mut packets = Packets::new(stream_id(), rate, FRAMES);
-        let (mut held, mut kept): (usize, Vec<Vec<u8>>) = (0, Vec::new());
-        let mut failed = 0usize;
+        // Every datagram by its sequence (`Packets` numbers from 0), for
+        // the resends.
+        let mut sent: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut kept: Vec<Vec<u8>> = Vec::new();
+        let (mut seq, mut held, mut resent, mut failed) = (0u32, 0usize, 0u64, 0usize);
+        let mut got = vec![0u8; wire::MAX_DATAGRAM];
         while start.elapsed() < until {
             tone(&mut buf);
             let now = start.elapsed();
@@ -218,19 +234,24 @@ fn main() -> Result<(), String> {
                 }
             }
             packets.push(&buf, |b| {
+                sent.insert(seq, b.to_vec());
+                seq = seq.wrapping_add(1);
                 if holding {
                     kept.push(b.to_vec());
                 } else if socket.send_to(b, bridge).is_err() {
                     failed += 1;
                 }
             });
+            if !holding {
+                resent += answer(&socket, &mut got, &sent, bridge)?;
+            }
             chunk += 1;
             pace(chunk);
         }
         if failed > 0 {
             return Err(format!("{failed} datagrams not sent"));
         }
-        println!("held: {held}");
+        println!("kept: {held}, resent: {resent}");
         return Ok(());
     }
     match drop_every.filter(|n| *n > 0) {
@@ -319,6 +340,47 @@ fn nacked(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(asked),
+            Err(e) => return Err(format!("receive: {e}")),
+        }
+    }
+}
+
+/// Answers the bridge's NACKs waiting on `socket` from `sent`, each asked
+/// datagram sent again marked as a resend; how many went.
+fn answer(
+    socket: &UdpSocket,
+    got: &mut [u8],
+    sent: &HashMap<u32, Vec<u8>>,
+    bridge: SocketAddr,
+) -> Result<u64, String> {
+    let mut resent = 0u64;
+    loop {
+        match socket.recv_from(got) {
+            Ok((len, _)) => {
+                if let Ok(Packet::Nack { ranges, .. }) = wire::parse(&got[..len]) {
+                    let asked: Vec<u32> = wire::ranges(ranges)
+                        .flat_map(|r| (0..u32::from(r.count)).map(move |k| r.first.wrapping_add(k)))
+                        .collect();
+                    for s in asked {
+                        if let Some(d) = sent.get(&s) {
+                            let mut d = d.clone();
+                            wire::mark_resend(&mut d, true);
+                            socket
+                                .send_to(&d, bridge)
+                                .map_err(|e| format!("resend: {e}"))?;
+                            resent += 1;
+                        }
+                    }
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(resent);
+            }
             Err(e) => return Err(format!("receive: {e}")),
         }
     }
