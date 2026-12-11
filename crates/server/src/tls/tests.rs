@@ -21,16 +21,27 @@ pub(crate) async fn connect(
     name: &str,
     ca_pem: &str,
 ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, String> {
+    connect_alpn(addr, name, ca_pem, Vec::new()).await
+}
+
+/// [`connect`] offering the ALPN protocols `alpn`.
+async fn connect_alpn(
+    addr: SocketAddr,
+    name: &str,
+    ca_pem: &str,
+    alpn: Vec<Vec<u8>>,
+) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, String> {
     use rustls::pki_types::pem::PemObject as _;
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(rustls::pki_types::CertificateDer::from_pem_slice(ca_pem.as_bytes()).unwrap())
         .unwrap();
-    let config = rustls::ClientConfig::builder_with_provider(provider())
+    let mut config = rustls::ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
+    config.alpn_protocols = alpn;
     let tcp = tokio::net::TcpStream::connect(addr)
         .await
         .map_err(|e| e.to_string())?;
@@ -194,27 +205,62 @@ fn the_store_saves_and_loads_a_checked_pair() {
     assert!(store.load(NAME).unwrap().is_none());
     let ca = TestCa::new();
     let (chain, key) = ca.leaf(&[NAME], now_secs() - DAY, now_secs() + 90 * DAY);
+    // The chain with the CA after the leaf, as a CA sends it.
+    let chain = format!("{chain}{}", ca.pem);
     let pem = checked(chain, key, NAME).unwrap();
     store.save(&pem).unwrap();
-    assert_eq!(store.cert_path(), dir.path().join("tls").join("cert.pem"));
-    assert_eq!(store.key_path(), dir.path().join("tls").join("key.pem"));
+    assert_eq!(store.path(), dir.path().join("tls").join("tls.pem"));
     let loaded = store.load(NAME).unwrap().unwrap().unwrap();
-    assert_eq!(loaded, pem);
-    // Saved again: replaced whole, no temporary file left.
+    assert_eq!(loaded.info, pem.info);
+    assert_eq!(loaded.chain.matches("BEGIN CERTIFICATE").count(), 2);
+    assert_eq!(loaded.key.matches("PRIVATE KEY-----").count(), 2);
+    assert!(
+        !loaded.chain.contains("PRIVATE KEY"),
+        "the key is never in the chain"
+    );
+    // Both in one file: no other file, no temporary left.
     store.save(&pem).unwrap();
     let left: Vec<_> = std::fs::read_dir(store.dir())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(left, vec!["tls.pem".to_owned()]);
     // Another configured name: the stored one is refused, not served.
     assert!(store.load("new.example.org").unwrap().unwrap().is_err());
-    // Only a chain, no key: nothing stored.
-    std::fs::remove_file(store.key_path()).unwrap();
-    assert!(store.load(NAME).unwrap().is_none());
+    // A file with a key that is not the chain's is refused (never served).
+    let (_, other_key) = ca.leaf(&[NAME], now_secs() - DAY, now_secs() + 90 * DAY);
+    std::fs::write(store.path(), format!("{other_key}{}", pem.chain)).unwrap();
+    let error = store.load(NAME).unwrap().unwrap().unwrap_err();
+    assert!(error.contains("do not go together"), "{error}");
+    // Only a chain, no key: refused too.
+    std::fs::write(store.path(), &pem.chain).unwrap();
+    assert!(store.load(NAME).unwrap().unwrap().is_err());
     // An unreadable file is an error.
-    std::fs::create_dir(store.key_path()).unwrap();
+    std::fs::remove_file(store.path()).unwrap();
+    assert!(store.load(NAME).unwrap().is_none());
+    std::fs::create_dir(store.path()).unwrap();
     assert!(store.load(NAME).is_err());
+}
+
+#[test]
+fn the_store_tells_whether_it_can_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CertStore::new(&dir.path().join("a").join("tls"));
+    assert_eq!(store.writable(), Ok(()));
+    assert!(store.dir().is_dir());
+    assert_eq!(
+        std::fs::read_dir(store.dir()).unwrap().count(),
+        0,
+        "the probe goes"
+    );
+    // A folder under a file cannot be made.
+    std::fs::write(dir.path().join("file"), b"x").unwrap();
+    let blocked = CertStore::new(&dir.path().join("file").join("tls"));
+    let error = blocked.writable().unwrap_err();
+    assert!(
+        error.starts_with("the store ") && error.contains("cannot be written"),
+        "{error}"
+    );
 }
 
 #[cfg(unix)]
@@ -227,13 +273,171 @@ fn the_stored_key_is_owner_only() {
     let store = CertStore::new(&dir.path().join("tls"));
     store.save(&checked(chain, key, NAME).unwrap()).unwrap();
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&store.key_path()), 0o600);
+    assert_eq!(mode(&store.path()), 0o600);
     assert_eq!(mode(store.dir()), 0o700);
     // A temporary file a crashed write left does not block the next one.
-    std::fs::write(store.key_path().with_extension("new"), b"stale").unwrap();
-    replace(&store.key_path(), b"x", 0o600).unwrap();
-    assert_eq!(std::fs::read(store.key_path()).unwrap(), b"x");
-    assert!(!store.key_path().with_extension("new").exists());
+    std::fs::write(store.path().with_extension("new"), b"stale").unwrap();
+    replace(&store.path(), b"x", 0o600).unwrap();
+    assert_eq!(std::fs::read(store.path()).unwrap(), b"x");
+    assert!(!store.path().with_extension("new").exists());
+}
+
+/// Listeners with short bounds on a free loopback port, a CA, and the port.
+fn bounded(limits: super::listen::Limits) -> (Arc<Https>, TestCa, SocketAddr) {
+    let ca = TestCa::new();
+    let now = now_secs();
+    let (chain, key) = ca.leaf(&[NAME], now - 3600, now + DAY);
+    let https = Arc::new(Https::with_limits(&checked(chain, key, NAME).unwrap(), limits).unwrap());
+    let router = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    https.serve(l, router).unwrap();
+    (https, ca, addr)
+}
+
+/// How long until the server closes `stream` (a read sees the end or an
+/// error), at most `bound`; `None` when it stays open.
+async fn closed_within(
+    stream: &mut tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+    bound: Duration,
+) -> Option<Duration> {
+    use tokio::io::AsyncReadExt as _;
+    let start = std::time::Instant::now();
+    let mut buf = [0u8; 256];
+    tokio::time::timeout(bound, async {
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await
+    .ok()
+    .map(|()| start.elapsed())
+}
+
+#[tokio::test]
+async fn a_client_that_dribbles_its_request_head_is_cut() {
+    use tokio::io::AsyncWriteExt as _;
+    let (https, ca, addr) = bounded(super::listen::Limits {
+        max_connections: 8,
+        header_read: Duration::from_millis(400),
+        idle: Duration::from_secs(30),
+    });
+    // A whole request is answered.
+    let page = get_over(connect(addr, NAME, &ca.pem).await.unwrap(), "/", "").await;
+    assert!(
+        page.starts_with("HTTP/1.1 200") && page.ends_with("ok"),
+        "{page}"
+    );
+    // A head sent a byte every 100 ms (each byte keeps the connection busy)
+    // is cut at the head's bound, long before it ends.
+    let stream = connect(addr, NAME, &ca.pem).await.unwrap();
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let dribble = tokio::spawn(async move {
+        let head = format!(
+            "GET / HTTP/1.1\r\nHost: {NAME}\r\nX-Slow: {}\r\n\r\n",
+            "a".repeat(60)
+        );
+        let start = std::time::Instant::now();
+        for byte in head.bytes() {
+            if writer.write_all(&[byte]).await.is_err() || writer.flush().await.is_err() {
+                return Some(start.elapsed());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        None
+    });
+    let start = std::time::Instant::now();
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut buf),
+    )
+    .await;
+    let took = start.elapsed();
+    assert!(read.is_ok(), "the connection stayed open for 5 s");
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_secs(2),
+        "{took:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&buf).contains("200 OK"),
+        "never answered: {buf:?}"
+    );
+    dribble.abort();
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn a_connection_that_moves_nothing_is_closed_at_the_idle_bound() {
+    let (https, ca, addr) = bounded(super::listen::Limits {
+        max_connections: 8,
+        header_read: Duration::from_secs(30),
+        idle: Duration::from_millis(400),
+    });
+    let mut silent = connect(addr, NAME, &ca.pem).await.unwrap();
+    let took = closed_within(&mut silent, Duration::from_secs(5)).await;
+    let took = took.expect("the idle connection stayed open");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn connections_over_the_cap_are_closed_until_one_ends() {
+    let (https, ca, addr) = bounded(super::listen::Limits {
+        max_connections: 2,
+        header_read: Duration::from_secs(30),
+        idle: Duration::from_secs(30),
+    });
+    let first = connect(addr, NAME, &ca.pem).await.unwrap();
+    let _second = connect(addr, NAME, &ca.pem).await.unwrap();
+    // The third is closed before its handshake.
+    assert!(connect(addr, NAME, &ca.pem).await.is_err());
+    // One ends: its place is free again.
+    drop(first);
+    let mut third = None;
+    for _ in 0..100 {
+        if let Ok(s) = connect(addr, NAME, &ca.pem).await {
+            third = Some(s);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let page = get_over(third.expect("a place came free"), "/", "").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn the_listeners_speak_http1_only_and_stop_when_asked() {
+    let (https, ca, addr) = bounded(super::listen::Limits::default());
+    // A client that offers HTTP/2 first gets HTTP/1.1.
+    let stream = connect_alpn(
+        addr,
+        NAME,
+        &ca.pem,
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(stream.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
+    // An HTTP/2 preface is no request.
+    let page = {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut s = stream;
+        s.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut answer)).await;
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    assert!(!page.contains("200 OK"), "{page}");
+    https.stop(Duration::from_millis(10));
+    assert!(https.stopped(Duration::from_secs(5)).await);
+    assert!(connect(addr, NAME, &ca.pem).await.is_err(), "stopped");
 }
 
 #[tokio::test]
@@ -414,14 +618,26 @@ fn tls_config_defaults_and_its_check() {
     );
     refused(&|c| c.listen = vec![bind], "takes the bind 127.0.0.1:8080");
     refused(
-        &|c| c.listen = vec!["0.0.0.0:8080".parse().unwrap()],
-        "takes the bind",
-    );
-    refused(
         &|c| c.listen.push("127.0.0.1:8443".parse().unwrap()),
         "takes 127.0.0.1:8443 again",
     );
-    refused(&|c| c.listen.push("0.0.0.0:8443".parse().unwrap()), "again");
+    // Every address of the box (the Dante leg too) is never a listen
+    // address: the LAN address is named.
+    for every in ["0.0.0.0:8443", "[::]:8443", "0.0.0.0:9443"] {
+        refused(
+            &|c| c.listen = vec![every.parse().unwrap()],
+            "name the box's LAN address",
+        );
+    }
+    // A listen address on the bind's port of an every-address bind
+    // (`allow_remote`) takes it.
+    let mut c = cfg();
+    c.listen = vec!["10.77.9.25:8080".parse().unwrap()];
+    assert!(
+        check(&c, "0.0.0.0:8080".parse().unwrap())
+            .unwrap_err()
+            .contains("takes the bind")
+    );
     refused(
         &|c| c.directory = "http://acme.example.org/directory".into(),
         "[tls] directory",
@@ -513,6 +729,16 @@ fn the_status_reports_the_certificate_and_what_happened() {
     let json = serde_json::to_value(&s).unwrap();
     assert_eq!(json["source"], "self-signed");
     assert_eq!(json["listen"][0]["addr"], "10.77.9.25:8443");
+    assert_eq!(json["store_error"], serde_json::Value::Null);
+    // A served certificate the store refused, then stored.
+    state.set_store_error(Some("storing the certificate x: denied".into()));
+    assert_eq!(
+        state.snapshot(now).store_error.as_deref(),
+        Some("storing the certificate x: denied")
+    );
+    state.set_store_error(None);
+    assert_eq!(state.snapshot(now).store_error, None);
+    assert_eq!(state.served().0, Source::SelfSigned);
     // An issued certificate clears the store's error; a success the
     // attempt's error and count.
     state.serving(

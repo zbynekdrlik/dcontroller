@@ -5,35 +5,205 @@
 //! (the LAN address not up yet, the port taken) costs only that listener:
 //! it is logged, shown in `/healthz` and tried again every
 //! [`BIND_RETRY`]; the plain loopback `bind` serves meanwhile.
+//!
+//! The listeners face the rig LAN, so a connection is bounded ([`Limits`]):
+//! at most [`MAX_CONNECTIONS`] at once on all of them (one over the cap is
+//! closed before its handshake), the TLS handshake within 10 s
+//! (axum-server's), a request head within [`HEADER_READ`] (hyper's), and a
+//! connection that moves no byte either way for [`IDLE`] is closed. HTTP/1
+//! only.
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
 use axum_server::Handle;
-use axum_server::tls_rustls::RustlsConfig;
+use axum_server::accept::Accept;
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinHandle;
 
 use super::State;
 use super::cert::{self, Pem};
 
 /// The wait before an address that did not bind is tried again.
 pub const BIND_RETRY: Duration = Duration::from_secs(30);
+/// The most TLS connections open at once, on all listeners.
+pub const MAX_CONNECTIONS: usize = 256;
+/// The bound of a request head.
+pub const HEADER_READ: Duration = Duration::from_secs(15);
+/// A connection that moves no byte either way for this long is closed (a
+/// page polls every few seconds; the longest request, a scene switch or a
+/// re-route, answers within ~20 s).
+pub const IDLE: Duration = Duration::from_secs(120);
 
-/// The listeners' shared TLS configuration and their stop.
+/// A connection's bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub max_connections: usize,
+    pub header_read: Duration,
+    pub idle: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_connections: MAX_CONNECTIONS,
+            header_read: HEADER_READ,
+            idle: IDLE,
+        }
+    }
+}
+
+/// A connection's stream with its place under the cap: the place is given
+/// back when the connection ends. A read that waits longer than the idle
+/// bound since the last byte moved either way ends the connection.
+pub struct Guarded<S> {
+    inner: S,
+    idle: Duration,
+    deadline: Pin<Box<tokio::time::Sleep>>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl<S> Guarded<S> {
+    fn new(inner: S, idle: Duration, permit: OwnedSemaphorePermit) -> Self {
+        Self {
+            inner,
+            idle,
+            deadline: Box::pin(tokio::time::sleep(idle)),
+            _permit: permit,
+        }
+    }
+
+    fn moved(&mut self) {
+        let at = tokio::time::Instant::now() + self.idle;
+        self.deadline.as_mut().reset(at);
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Ready(result) => {
+                if buf.filled().len() > before {
+                    this.moved();
+                }
+                Poll::Ready(result)
+            }
+            Poll::Pending => match this.deadline.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the connection was idle too long",
+                ))),
+                Poll::Pending => Poll::Pending,
+            },
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let written = Pin::new(&mut this.inner).poll_write(cx, data);
+        if matches!(written, Poll::Ready(Ok(n)) if n > 0) {
+            this.moved();
+        }
+        written
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// The TLS acceptor under the cap: a connection over it is closed before
+/// its handshake (logged at most once a minute).
+#[derive(Clone)]
+pub struct Capped {
+    tls: RustlsAcceptor,
+    places: Arc<Semaphore>,
+    idle: Duration,
+    last_warned: Arc<AtomicI64>,
+}
+
+impl<S: Send + 'static> Accept<TcpStream, S> for Capped {
+    type Stream = Guarded<<RustlsAcceptor as Accept<TcpStream, S>>::Stream>;
+    type Service = S;
+    type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, S)>> + Send>>;
+
+    fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
+        let place = Arc::clone(&self.places).try_acquire_owned();
+        let idle = self.idle;
+        let Ok(place) = place else {
+            let now = super::now_secs();
+            let last = self.last_warned.load(Ordering::Relaxed);
+            if now - last >= 60
+                && self
+                    .last_warned
+                    .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            {
+                tracing::warn!(peer = ?stream.peer_addr().ok(),
+                    "TLS: too many connections; closing new ones until some end");
+            }
+            return Box::pin(async { Err(io::Error::other("too many TLS connections")) });
+        };
+        let handshake = self.tls.accept(stream, service);
+        Box::pin(async move {
+            let (tls, service) = handshake.await?;
+            Ok((Guarded::new(tls, idle, place), service))
+        })
+    }
+}
+
+/// The listeners' shared TLS configuration, their bounds and their stop.
 pub struct Https {
     rustls: RustlsConfig,
     handle: Handle<SocketAddr>,
+    limits: Limits,
+    places: Arc<Semaphore>,
+    last_warned: Arc<AtomicI64>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Https {
     /// Serving `first` (the stored certificate, or a self-signed one).
     pub fn new(first: &Pem) -> Result<Self, String> {
+        Self::with_limits(first, Limits::default())
+    }
+
+    /// [`Https::new`] with its own bounds (tests).
+    pub fn with_limits(first: &Pem, limits: Limits) -> Result<Self, String> {
         let key = cert::certified_key(&first.chain, &first.key)?;
         Ok(Self {
             rustls: RustlsConfig::from_config(cert::server_config(key)?),
             handle: Handle::new(),
+            limits,
+            places: Arc::new(Semaphore::new(limits.max_connections)),
+            last_warned: Arc::default(),
+            tasks: Mutex::default(),
         })
     }
 
@@ -48,15 +218,28 @@ impl Https {
     }
 
     /// Serves `app` with TLS on the bound `listener` (a task); each request
-    /// is marked by its peer first ([`super::peer::tls`]). Inside a tokio
-    /// runtime.
+    /// is marked by its peer first ([`super::peer::by_peer`]). Inside a
+    /// tokio runtime.
     pub fn serve(&self, listener: std::net::TcpListener, app: Router) -> io::Result<()> {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        let server = axum_server::from_tcp_rustls(listener, self.rustls.clone())?
-            .handle(self.handle.clone());
-        let app = app.layer(axum::middleware::from_fn(super::peer::tls));
-        tokio::spawn(async move {
+        let acceptor = Capped {
+            tls: RustlsAcceptor::new(self.rustls.clone()),
+            places: Arc::clone(&self.places),
+            idle: self.limits.idle,
+            last_warned: Arc::clone(&self.last_warned),
+        };
+        let mut server = axum_server::from_tcp(listener)?
+            .acceptor(acceptor)
+            .handle(self.handle.clone())
+            .http1_only();
+        server
+            .http_builder()
+            .http1()
+            .timer(hyper_util::rt::TokioTimer::new())
+            .header_read_timeout(self.limits.header_read);
+        let app = app.layer(axum::middleware::from_fn(super::peer::by_peer));
+        let task = tokio::spawn(async move {
             let served = server
                 .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                 .await;
@@ -65,6 +248,7 @@ impl Https {
                 Err(e) => tracing::error!(%addr, error = %e, "TLS: listener failed"),
             }
         });
+        lock(&self.tasks).push(task);
         Ok(())
     }
 
@@ -72,6 +256,25 @@ impl Https {
     pub fn stop(&self, drain: Duration) {
         self.handle.graceful_shutdown(Some(drain));
     }
+
+    /// Waits up to `bound` for every listener to end after [`Https::stop`]:
+    /// whether they all did.
+    pub async fn stopped(&self, bound: Duration) -> bool {
+        let tasks: Vec<JoinHandle<()>> = lock(&self.tasks).drain(..).collect();
+        tokio::time::timeout(bound, async {
+            for task in tasks {
+                if let Err(e) = task.await {
+                    tracing::error!(error = %e, "TLS: a listener's task failed");
+                }
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Binds `addr` and serves `router` there, now or, while it does not bind,

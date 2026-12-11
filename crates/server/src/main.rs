@@ -238,16 +238,27 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         }
         _ => None,
     };
-    let plain = router.layer(axum::middleware::from_fn(dcontroller::tls::peer::plain));
-    axum::serve(listener, plain)
-        .with_graceful_shutdown(async {
-            shutdown_signal().await;
-            info!("shutdown");
-        })
-        .await?;
-    if let Some(tls) = tls {
-        tls.https.stop(std::time::Duration::from_secs(2));
-    }
+    // The plain `bind` marks its requests by their peer too: a `bind` that
+    // is not loopback (`allow_remote`) cannot forge the Access user or pass
+    // for the box.
+    let plain = router.layer(axum::middleware::from_fn(dcontroller::tls::peer::by_peer));
+    let https = tls.map(|t| t.https);
+    axum::serve(
+        listener,
+        plain.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        info!("shutdown");
+        // The TLS listeners stop with the plain one: open requests get 2 s.
+        if let Some(https) = https {
+            https.stop(std::time::Duration::from_secs(2));
+            if !https.stopped(std::time::Duration::from_secs(5)).await {
+                tracing::warn!("TLS: the listeners did not stop within 5 s");
+            }
+        }
+    })
+    .await?;
     stop.store(true, Ordering::Relaxed);
     Ok(())
 }

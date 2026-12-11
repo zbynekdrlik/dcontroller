@@ -34,6 +34,9 @@ pub struct Ca {
     /// When set, new orders are refused as Let's Encrypt refuses one over
     /// its rate limit (429 `rateLimited`).
     pub rate_limited: bool,
+    /// When set, a finalized order stays "processing" and its certificate
+    /// is not given (a CA that is slow to issue).
+    pub hold_certificates: bool,
     /// Account URL → its public key (x, y) and thumbprint.
     pub accounts: BTreeMap<String, (Vec<u8>, String)>,
     /// Every request: `POST /new-order` etc.
@@ -65,13 +68,15 @@ impl Ca {
 
     fn order_json(&self, id: u64) -> Value {
         let (name, status, authz, cert) = &self.orders[&id];
+        // A finalized order whose certificate is held is still processing.
+        let held = self.hold_certificates && cert.is_some();
         let mut order = json!({
-            "status": status,
+            "status": if held { "processing" } else { status },
             "identifiers": [{"type": "dns", "value": name}],
             "authorizations": [format!("{}/authz/{authz}", self.base)],
             "finalize": format!("{}/finalize/{id}", self.base),
         });
-        if cert.is_some() {
+        if cert.is_some() && !held {
             order["certificate"] = json!(format!("{}/cert/{id}", self.base));
         }
         order
@@ -396,6 +401,7 @@ pub fn serve(listener: tokio::net::TcpListener, dns: Dns) -> (String, SharedCa) 
         test_ca: TestCa::new(),
         refuse_challenges: false,
         rate_limited: false,
+        hold_certificates: false,
         accounts: BTreeMap::new(),
         requests: Vec::new(),
         new_accounts: Vec::new(),

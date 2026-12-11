@@ -140,6 +140,101 @@ async fn healthz_carries_the_certificate_state_with_tls() {
     assert_eq!(h.tls.unwrap().failures, 1);
 }
 
+/// One request to the app as a listener serves it (#247): marked by its
+/// peer `peer` (`tls::peer::by_peer`), with the headers `headers`.
+async fn as_peer(
+    dir: &std::path::Path,
+    shared: dcontroller::Shared,
+    peer: &str,
+    req: Request<Body>,
+) -> (StatusCode, String) {
+    use axum::extract::connect_info::MockConnectInfo;
+    let peer: std::net::SocketAddr = peer.parse().unwrap();
+    let res = app(dir, shared)
+        .layer(axum::middleware::from_fn(dcontroller::tls::peer::by_peer))
+        .layer(MockConnectInfo(peer))
+        .oneshot(req)
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn a_lan_peer_cannot_forge_the_access_user_or_pass_for_the_box() {
+    let d = web();
+    let shared = off();
+    let forged = |uri: &str, body: &str| {
+        Request::post(uri)
+            .header("content-type", "application/json")
+            .header("cf-access-authenticated-user-email", "boss@example.org")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+    // A write from a LAN peer (a non-loopback `bind` or a TLS listener) is
+    // logged under its address, never the Access user it sent.
+    let (s, _) = as_peer(
+        d.path(),
+        shared.clone(),
+        "10.0.0.5:40000",
+        forged("/api/forget", "{\"device\":\"e2e-nobody\"}"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (_, log) = as_peer(
+        d.path(),
+        shared.clone(),
+        "127.0.0.1:40000",
+        Request::get("/api/changes").body(Body::empty()).unwrap(),
+    )
+    .await;
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_str(&log).unwrap();
+    let entry = log
+        .iter()
+        .find(|e| e.rx_device == "e2e-nobody")
+        .expect("logged");
+    assert_eq!(entry.user, "lan:10.0.0.5");
+    // The same from loopback (cloudflared on the box) keeps its Access user.
+    as_peer(
+        d.path(),
+        shared.clone(),
+        "127.0.0.1:40000",
+        forged("/api/forget", "{\"device\":\"e2e-nobody-2\"}"),
+    )
+    .await;
+    let (_, log) = as_peer(
+        d.path(),
+        shared.clone(),
+        "127.0.0.1:40000",
+        Request::get("/api/changes").body(Body::empty()).unwrap(),
+    )
+    .await;
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_str(&log).unwrap();
+    let entry = log.iter().find(|e| e.rx_device == "e2e-nobody-2").unwrap();
+    assert_eq!(entry.user, "boss@example.org");
+    // The far bridge's host route refuses a LAN peer even without any
+    // cloudflared header; from loopback it goes on to its own checks.
+    let plan = || {
+        Request::post("/api/far/plan")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                "{\"sender\":\"nb\",\"old\":\"nb-bridge\",\"new\":\"x\"}".to_owned(),
+            ))
+            .unwrap()
+    };
+    let (_, lan) = as_peer(d.path(), shared.clone(), "10.0.0.5:40000", plan()).await;
+    assert!(
+        lan.contains("only a far bridge on this box asks this"),
+        "{lan}"
+    );
+    let (_, local) = as_peer(d.path(), shared, "127.0.0.1:40000", plan()).await;
+    assert!(
+        local.contains("nb is not a configured far sender"),
+        "{local}"
+    );
+}
+
 #[test]
 fn a_tls_section_is_checked_with_the_config() {
     let c = Config::parse(

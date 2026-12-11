@@ -14,9 +14,16 @@ use super::token::CfToken;
 pub const API: &str = "https://api.cloudflare.com/client/v4";
 /// The TTL of a challenge record (seconds; Cloudflare's minimum).
 pub const TXT_TTL: u32 = 60;
-/// The comment Cloudflare shows on a challenge record: only records with it
-/// are ever removed (another client's are left alone).
-pub const TXT_COMMENT: &str = "dcontroller ACME DNS-01 (removed after the check)";
+
+/// The comment Cloudflare shows on this box's challenge records. Both rig
+/// boxes get a certificate for the same name, so each comment carries the
+/// box's own id (`acme::box_id`): a box lists and removes only records with
+/// its own comment, never the other box's challenge in flight nor another
+/// client's record. A record is removed by its id after the check; one an
+/// interrupted attempt left is found by this comment at the next attempt.
+pub fn txt_comment(box_id: &str) -> String {
+    format!("dcontroller ACME DNS-01, box {box_id} (removed after the check)")
+}
 
 /// The zones a name may belong to, longest first, down to two labels
 /// (`a.b.example.org` → `a.b.example.org`, `b.example.org`, `example.org`).
@@ -27,17 +34,24 @@ pub fn zone_candidates(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// One API client for one token.
+/// One API client for one token and one box's record comment.
 pub struct Dns<'a> {
     http: &'a HttpClient,
     base: &'a str,
     token: &'a CfToken,
+    comment: String,
 }
 
 impl<'a> Dns<'a> {
-    /// The API at `base` (normally [`API`]) with `token`.
-    pub fn new(http: &'a HttpClient, base: &'a str, token: &'a CfToken) -> Self {
-        Self { http, base, token }
+    /// The API at `base` (normally [`API`]) with `token`, writing and
+    /// listing the records of the box `box_id` ([`txt_comment`]).
+    pub fn new(http: &'a HttpClient, base: &'a str, token: &'a CfToken, box_id: &str) -> Self {
+        Self {
+            http,
+            base,
+            token,
+            comment: txt_comment(box_id),
+        }
     }
 
     /// One call: its `result`, or an error with the HTTP status and
@@ -84,8 +98,8 @@ impl<'a> Dns<'a> {
         ))
     }
 
-    /// The ids of this server's TXT records at `fqdn` (their comment is
-    /// [`TXT_COMMENT`]; a record another client made is never touched).
+    /// The ids of this box's TXT records at `fqdn` (their comment is its
+    /// [`txt_comment`]; another box's or client's record is never touched).
     pub async fn txt_records(&self, zone: &str, fqdn: &str) -> Result<Vec<String>, String> {
         let records = self
             .call(
@@ -98,7 +112,7 @@ impl<'a> Dns<'a> {
             .as_array()
             .map(|all| {
                 all.iter()
-                    .filter(|r| r["comment"] == TXT_COMMENT)
+                    .filter(|r| r["comment"] == self.comment.as_str())
                     .filter_map(|r| r["id"].as_str().map(str::to_owned))
                     .collect()
             })
@@ -112,7 +126,7 @@ impl<'a> Dns<'a> {
             "name": fqdn,
             "content": content,
             "ttl": TXT_TTL,
-            "comment": TXT_COMMENT,
+            "comment": self.comment,
         });
         let record = self
             .call(
@@ -172,7 +186,7 @@ mod tests {
         let (base, api) = double::start(&secret, &[("example.org", "zone-1")]).await;
         let http = HttpClient::new().unwrap();
         let tok = token(&secret);
-        let dns = Dns::new(&http, &base, &tok);
+        let dns = Dns::new(&http, &base, &tok, "a1");
         assert_eq!(dns.zone_id("dc.example.org").await.unwrap(), "zone-1");
         let fqdn = "_acme-challenge.dc.example.org";
         assert!(dns.txt_records("zone-1", fqdn).await.unwrap().is_empty());
@@ -213,12 +227,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_box_lists_only_its_own_records_at_the_shared_name() {
+        let secret = "k".repeat(24);
+        let (base, api) = double::start(&secret, &[("example.org", "zone-1")]).await;
+        let http = HttpClient::new().unwrap();
+        let tok = token(&secret);
+        let snv = Dns::new(&http, &base, &tok, "1111aaaa2222bbbb");
+        let pp = Dns::new(&http, &base, &tok, "3333cccc4444dddd");
+        let fqdn = "_acme-challenge.dc.example.org";
+        let snv_record = snv.add_txt("zone-1", fqdn, "snv").await.unwrap();
+        let pp_record = pp.add_txt("zone-1", fqdn, "pp").await.unwrap();
+        assert_eq!(
+            snv.txt_records("zone-1", fqdn).await.unwrap(),
+            vec![snv_record]
+        );
+        assert_eq!(
+            pp.txt_records("zone-1", fqdn).await.unwrap(),
+            vec![pp_record]
+        );
+        let comments: Vec<String> = api
+            .lock()
+            .unwrap()
+            .records
+            .values()
+            .map(|(_, _, c)| c.clone())
+            .collect();
+        assert_eq!(
+            comments,
+            vec![
+                "dcontroller ACME DNS-01, box 1111aaaa2222bbbb (removed after the check)",
+                "dcontroller ACME DNS-01, box 3333cccc4444dddd (removed after the check)",
+            ]
+        );
+        // Cloudflare's free plan takes comments of up to 100 characters.
+        assert!(comments.iter().all(|c| c.len() <= 100));
+    }
+
+    #[tokio::test]
     async fn api_errors_name_the_call_and_cloudflares_message() {
         let secret = "k".repeat(24);
         let (base, api) = double::start(&secret, &[("example.org", "zone-1")]).await;
         let http = HttpClient::new().unwrap();
         let wrong = token(&"w".repeat(24));
-        let error = Dns::new(&http, &base, &wrong)
+        let error = Dns::new(&http, &base, &wrong, "a1")
             .zone_id("dc.example.org")
             .await
             .unwrap_err();
@@ -228,7 +279,7 @@ mod tests {
         );
         assert!(!error.contains(&"w".repeat(24)), "never the token");
         let tok = token(&secret);
-        let dns = Dns::new(&http, &base, &tok);
+        let dns = Dns::new(&http, &base, &tok, "a1");
         let error = dns.zone_id("dc.other.org").await.unwrap_err();
         assert!(
             error.starts_with("no Cloudflare zone for dc.other.org"),
@@ -242,7 +293,7 @@ mod tests {
             "Cloudflare POST /zones/zone-1/dns_records: HTTP 500: Internal error"
         );
         // Nothing answers: the call and the transport error.
-        let gone = Dns::new(&http, "http://127.0.0.1:1/client/v4", &tok);
+        let gone = Dns::new(&http, "http://127.0.0.1:1/client/v4", &tok, "a1");
         let error = gone.zone_id("dc.example.org").await.unwrap_err();
         assert!(
             error.starts_with("Cloudflare GET /zones?name=dc.example.org: http://127.0.0.1:1"),
@@ -286,7 +337,7 @@ mod tests {
         let base = format!("http://{addr}");
         let http = HttpClient::new().unwrap();
         let tok = token(&"k".repeat(24));
-        let dns = Dns::new(&http, &base, &tok);
+        let dns = Dns::new(&http, &base, &tok, "a1");
         let error = dns.call(Method::GET, "/ok-false", None).await.unwrap_err();
         assert!(
             error.starts_with("Cloudflare GET /ok-false: HTTP 200: {"),
@@ -317,7 +368,7 @@ mod tests {
         let http = HttpClient::new().unwrap();
         let tok = token(&"k".repeat(24));
         let base = format!("http://{addr}");
-        let error = Dns::new(&http, &base, &tok)
+        let error = Dns::new(&http, &base, &tok, "a1")
             .add_txt("z", "x.example.org", "v")
             .await
             .unwrap_err();

@@ -3,9 +3,10 @@
 //! listeners serve it with, the self-signed one served before the first is
 //! issued, and when one is due for renewal.
 //!
-//! `<store>/cert.pem` holds the chain (the certificate first) and
-//! `<store>/key.pem` its private key (owner-only). The ACME keeper writes
-//! both; a certificate put there by hand is served the same way.
+//! `<store>/tls.pem` holds the private key and the chain (the certificate
+//! first) in one owner-only file, replaced whole, so a crash never leaves a
+//! key and a chain that do not go together. The ACME keeper writes it; a
+//! certificate put there by hand is served the same way.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -16,10 +17,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
-/// The chain file.
-pub const CERT_FILE: &str = "cert.pem";
-/// The private key file.
-pub const KEY_FILE: &str = "key.pem";
+/// The store's file: the key, then the chain.
+pub const TLS_FILE: &str = "tls.pem";
 /// A certificate is renewed when it has less than this left: 30 days.
 pub const RENEW_BEFORE_SECS: i64 = 30 * 24 * 60 * 60;
 /// How long the self-signed certificate is valid: a year.
@@ -133,12 +132,26 @@ impl ResolvesServerCert for Always {
 /// post-quantum key exchange; its own crate-features default still picks
 /// it the same way (`#[allow(deprecated)]` inside rustls), so this does too.
 #[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// The provider every TLS configuration here is built with.
 pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(ring_provider())
+}
+
+/// Makes [`provider`] the process's default, once: the clients built
+/// without one (instant-acme's, hyper-rustls's) use it then. A second call
+/// (or another default already set) changes nothing.
+pub fn install_provider() {
+    if rustls::crypto::CryptoProvider::install_default(ring_provider()).is_err() {
+        tracing::debug!("TLS: a crypto provider was already the default");
+    }
 }
 
 /// The listeners' TLS configuration for `key`: rustls on ring, TLS 1.2 and
-/// 1.3, HTTP/1.1.
+/// 1.3, ALPN offering HTTP/1.1 only (the listeners serve HTTP/1 only).
 pub fn server_config(key: Arc<CertifiedKey>) -> Result<Arc<rustls::ServerConfig>, String> {
     let mut config = rustls::ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
@@ -184,9 +197,10 @@ pub fn self_signed(name: &str) -> Result<Pem, String> {
     checked(cert.pem(), key.serialize_pem(), name)
 }
 
-/// Writes `data` to `path` whole: a new file next to it (`mode`), then a
-/// rename, so a crash never leaves half a file. A temporary file a crashed
-/// write left is removed first.
+/// Writes `data` to `path` whole: a new file next to it (`mode`), synced,
+/// then a rename, then the folder synced, so a crash never leaves half a
+/// file or loses the rename. A temporary file a crashed write left is
+/// removed first.
 pub fn replace(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     let tmp = path.with_extension("new");
     match std::fs::remove_file(&tmp) {
@@ -206,7 +220,36 @@ pub fn replace(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     let mut file = options.open(&tmp)?;
     file.write_all(data)?;
     file.sync_all()?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// The PEM blocks of `text` whose label ends with `label`, joined, each as
+/// written (`BEGIN` to `END` line).
+fn blocks(text: &str, label: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim_end();
+        if let Some(l) = line
+            .strip_prefix("-----BEGIN ")
+            .and_then(|r| r.strip_suffix("-----"))
+        {
+            inside = l.ends_with(label);
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if line.starts_with("-----END ") {
+            inside = false;
+        }
+    }
+    out
 }
 
 /// Creates `dir` (and its parents) when missing; a new `dir` is owner-only.
@@ -224,7 +267,7 @@ pub fn make_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// The certificate store: `<store>/cert.pem` and `<store>/key.pem`.
+/// The certificate store: `<store>/tls.pem`, the key and the chain.
 #[derive(Debug, Clone)]
 pub struct CertStore {
     dir: PathBuf,
@@ -243,37 +286,48 @@ impl CertStore {
         &self.dir
     }
 
-    /// The chain file's path.
-    pub fn cert_path(&self) -> PathBuf {
-        self.dir.join(CERT_FILE)
-    }
-
-    /// The key file's path.
-    pub fn key_path(&self) -> PathBuf {
-        self.dir.join(KEY_FILE)
+    /// The file's path.
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(TLS_FILE)
     }
 
     /// The stored chain and key for `name`: `Ok(None)` when there is none,
-    /// an error when the files do not parse, do not go together or do not
-    /// cover `name` (the caller logs it and gets a new one).
+    /// an error when the file does not parse, its key and chain do not go
+    /// together or it does not cover `name` (the caller logs it and gets a
+    /// new one).
     pub fn load(&self, name: &str) -> io::Result<Option<Result<Pem, String>>> {
-        let read = |path: PathBuf| match std::fs::read_to_string(&path) {
-            Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+        let text = match std::fs::read_to_string(self.path()) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
         };
-        match (read(self.cert_path())?, read(self.key_path())?) {
-            (Some(chain), Some(key)) => Ok(Some(checked(chain, key, name))),
-            _ => Ok(None),
-        }
+        Ok(Some(checked(
+            blocks(&text, "CERTIFICATE"),
+            blocks(&text, "PRIVATE KEY"),
+            name,
+        )))
     }
 
-    /// Stores a checked chain and key: the key first (owner-only), then the
-    /// chain, each replaced whole (a crash leaves the old pair or a pair
-    /// `load` refuses, never half a file).
+    /// Stores a checked chain and key in one owner-only file, replaced whole
+    /// (a crash leaves the old pair or the new one, never a mix or half a
+    /// file).
     pub fn save(&self, pem: &Pem) -> io::Result<()> {
         make_private_dir(&self.dir)?;
-        replace(&self.key_path(), pem.key.as_bytes(), 0o600)?;
-        replace(&self.cert_path(), pem.chain.as_bytes(), 0o644)
+        let mut text = pem.key.clone();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&pem.chain);
+        replace(&self.path(), text.as_bytes(), 0o600)
+    }
+
+    /// Whether the store can be written now: its folder made, a probe file
+    /// written whole and removed. Checked before a certificate is ordered.
+    pub fn writable(&self) -> Result<(), String> {
+        let probe = self.dir.join(".probe");
+        make_private_dir(&self.dir)
+            .and_then(|()| replace(&probe, b"probe\n", 0o600))
+            .and_then(|()| std::fs::remove_file(&probe))
+            .map_err(|e| format!("the store {} cannot be written: {e}", self.dir.display()))
     }
 }

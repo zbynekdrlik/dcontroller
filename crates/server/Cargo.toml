@@ -57,6 +57,9 @@ bytes = "1"
 x509-parser = "0.18"
 # The self-signed certificate's validity (rcgen's time type).
 time = "0.3"
+# This box's random id for its ACME challenge records (#247); already in
+# the tree through rustls.
+ring = "0.17"
 
 [build-dependencies]
 buildver = { path = "../buildver" }
@@ -64,10 +67,10 @@ buildver = { path = "../buildver" }
 [dev-dependencies]
 tempfile = "3"
 # The TLS tests' doubles (#247): a test CA signs the ACME double's CSRs
-# (rcgen), ring checks the double's JWS signatures and key thumbprints,
-# base64 its fields, and a TLS client checks what the listener serves.
+# (rcgen), ring (a normal dependency) checks the double's JWS signatures
+# and key thumbprints, base64 its fields, and a TLS client checks what the
+# listener serves.
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
-ring = "0.17"
 base64 = "0.22"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 tower = { version = "0.5", features = ["util"] }

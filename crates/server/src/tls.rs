@@ -165,6 +165,13 @@ pub fn check(cfg: &Config, bind: SocketAddr) -> Result<(), String> {
         if addr.port() == 0 {
             return Err(format!("[tls] listen {addr}: port 0"));
         }
+        // The box's LAN address is a site fact: named, never every address
+        // the box has (a wildcard would also listen on the Dante leg).
+        if addr.ip().is_unspecified() {
+            return Err(format!(
+                "[tls] listen {addr}: name the box's LAN address (and 127.0.0.1), not every address"
+            ));
+        }
         if clash(*addr, bind) {
             return Err(format!("[tls] listen {addr} takes the bind {bind}"));
         }
@@ -233,6 +240,9 @@ pub struct Status {
     pub listen: Vec<ListenStatus>,
     /// Why the stored certificate is not served (it does not load).
     pub cert_error: Option<String>,
+    /// Why the served certificate is not stored yet (it is served from
+    /// memory and stored again every 5 min).
+    pub store_error: Option<String>,
     /// The ACME keeper's last attempt (Unix seconds), its last success,
     /// the last failure's reason (cleared by a success), the failures in a
     /// row and when it tries again (none while a certificate is kept).
@@ -248,6 +258,7 @@ struct Inner {
     source: Source,
     cert: CertInfo,
     cert_error: Option<String>,
+    store_error: Option<String>,
     listen: Vec<ListenStatus>,
     last_attempt: Option<i64>,
     last_issued: Option<i64>,
@@ -275,6 +286,7 @@ impl State {
                     not_after: 0,
                 },
                 cert_error: None,
+                store_error: None,
                 listen: cfg
                     .listen
                     .iter()
@@ -307,9 +319,20 @@ impl State {
         }
     }
 
+    /// What the listeners serve: where it comes from and what it covers.
+    pub fn served(&self) -> (Source, CertInfo) {
+        let inner = self.inner();
+        (inner.source, inner.cert.clone())
+    }
+
     /// The stored certificate is not served, because of `why`.
     pub fn set_cert_error(&self, why: String) {
         self.inner().cert_error = Some(why);
+    }
+
+    /// The served certificate is stored (`None`) or not (`Some(why)`).
+    pub fn set_store_error(&self, why: Option<String>) {
+        self.inner().store_error = why;
     }
 
     /// `addr` is bound (`None`) or not (`Some(why)`).
@@ -363,6 +386,7 @@ impl State {
             days_left: inner.cert.days_left(now),
             listen: inner.listen.clone(),
             cert_error: inner.cert_error.clone(),
+            store_error: inner.store_error.clone(),
             last_attempt: inner.last_attempt,
             last_issued: inner.last_issued,
             error: inner.error.clone(),
@@ -389,6 +413,7 @@ pub struct Running {
 /// tried again until it binds, and the ACME keeper runs for the server's
 /// life. Inside a tokio runtime.
 pub fn start(cfg: &Config, state: &Arc<State>, router: axum::Router) -> anyhow::Result<Running> {
+    cert::install_provider();
     let store = cert::CertStore::new(&cfg.store);
     let first = match acme::stored(&store, &cfg.name) {
         acme::Stored::Serve(pem) => {
@@ -420,7 +445,7 @@ pub fn start(cfg: &Config, state: &Arc<State>, router: axum::Router) -> anyhow::
     // serve what they have.
     match http_client::HttpClient::new() {
         Ok(http) => {
-            let keeper = acme::Acme::new(cfg, http);
+            let keeper = Arc::new(acme::Acme::new(cfg, http));
             tokio::spawn(acme::keep(keeper, Arc::clone(&https), Arc::clone(state)));
         }
         Err(e) => {

@@ -9,6 +9,7 @@ use instant_acme::RetryPolicy;
 
 use super::*;
 use crate::tls::cert::{CertInfo, CertStore};
+use crate::tls::cloudflare::txt_comment;
 use crate::tls::doubles::ca::{self as ca_double, SharedCa};
 use crate::tls::doubles::cloudflare::{self as cf, Shared as CfApi};
 use crate::tls::doubles::test_ca::TestCa;
@@ -25,7 +26,7 @@ fn cf_secret() -> String {
 /// there) pointed at the two doubles.
 fn config(dir: &std::path::Path, directory: &str, cf_base: &str) -> crate::tls::Config {
     crate::tls::Config {
-        listen: vec!["127.0.0.1:0".parse().unwrap()],
+        listen: vec!["127.0.0.1:1".parse().unwrap()],
         name: NAME.into(),
         token_file: dir.join("acme.token"),
         store: dir.join("tls"),
@@ -67,6 +68,15 @@ fn count(ca: &SharedCa, request: &str) -> usize {
         .count()
 }
 
+fn count_prefix(ca: &SharedCa, prefix: &str) -> usize {
+    ca.lock()
+        .unwrap()
+        .requests
+        .iter()
+        .filter(|r| r.starts_with(prefix))
+        .count()
+}
+
 /// The listeners on a free loopback port serving `first`.
 fn https(first: &Pem) -> (Arc<Https>, std::net::SocketAddr) {
     let https = Arc::new(Https::new(first).unwrap());
@@ -76,24 +86,31 @@ fn https(first: &Pem) -> (Arc<Https>, std::net::SocketAddr) {
     (https, addr)
 }
 
-fn state() -> State {
-    State::new(&config(
+/// A state serving a self-signed certificate (as the start does without a
+/// stored one), and the listeners serving it.
+fn self_signed_start() -> (Arc<State>, Arc<Https>, std::net::SocketAddr) {
+    let state = Arc::new(State::new(&config(
         std::path::Path::new("/x"),
         "https://ca",
         "https://cf",
-    ))
+    )));
+    let first = crate::tls::cert::self_signed(NAME).unwrap();
+    state.serving(Source::SelfSigned, first.info.clone());
+    let (https, addr) = https(&first);
+    (state, https, addr)
 }
 
 #[tokio::test]
 async fn a_certificate_comes_by_dns01_and_the_record_goes_again() {
     let dir = tempfile::tempdir().unwrap();
     let (acme, cf_api, ca) = setup(dir.path(), true).await;
-    let pem = acme.issue().await.unwrap();
+    let pem = acme.get().await.unwrap();
     assert_eq!(pem.info.names, vec![NAME.to_owned()]);
     assert!(pem.info.not_after > now_secs());
     assert!(pem.chain.contains("BEGIN CERTIFICATE"));
     assert!(pem.key.contains("PRIVATE KEY"));
-    // The challenge record was written, checked by the CA, and removed.
+    // The challenge record was written with this box's comment, checked by
+    // the CA, and removed.
     {
         let cf_state = cf_api.lock().unwrap();
         assert!(cf_state.records.is_empty(), "no record stays");
@@ -121,7 +138,7 @@ async fn a_certificate_comes_by_dns01_and_the_record_goes_again() {
     assert!(acme.account_path().is_file(), "the account is stored");
     // A second certificate reuses the stored account, and the CA reuses
     // the account's valid authorization: no new record, no challenge.
-    acme.issue().await.unwrap();
+    acme.get().await.unwrap();
     assert_eq!(count(&ca, "POST /new-account"), 1);
     assert_eq!(count(&ca, "POST /new-order"), 2);
     let posts = cf_api
@@ -132,55 +149,81 @@ async fn a_certificate_comes_by_dns01_and_the_record_goes_again() {
         .filter(|c| *c == "POST /zones/zone-1/dns_records")
         .count();
     assert_eq!(posts, 1);
-    let challenges = ca
-        .lock()
-        .unwrap()
-        .requests
-        .iter()
-        .filter(|r| r.starts_with("POST /chall/"))
-        .count();
-    assert_eq!(challenges, 1);
+    assert_eq!(count_prefix(&ca, "POST /chall/"), 1);
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn the_account_and_the_key_are_owner_only() {
+async fn the_store_and_the_account_are_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (acme, _cf, _ca) = setup(dir.path(), true).await;
-    let state = state();
-    let (https, _) = https(&crate::tls::cert::self_signed(NAME).unwrap());
-    assert_eq!(acme.renew(&https, &state).await, Ok(()));
+    let (state, https, _) = self_signed_start();
+    assert_eq!(acme.renew(&https, &state).await, Ok(None));
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&acme.account_path()), 0o600);
-    assert_eq!(mode(&acme.store.key_path()), 0o600);
-    assert_eq!(mode(&acme.store.cert_path()), 0o644);
+    assert_eq!(mode(&acme.store.path()), 0o600);
+    assert_eq!(mode(&acme.store.dir().join(BOX_ID_FILE)), 0o600);
     assert_eq!(mode(acme.store.dir()), 0o700);
     https.stop(Duration::from_millis(10));
 }
 
+#[test]
+fn each_box_keeps_its_own_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CertStore::new(&dir.path().join("snv"));
+    let id = box_id(&store).unwrap();
+    assert!(is_box_id(&id), "{id}");
+    assert_eq!(box_id(&store).unwrap(), id, "kept");
+    let other = box_id(&CertStore::new(&dir.path().join("pp"))).unwrap();
+    assert_ne!(other, id);
+    // A file that holds no id gets a new one.
+    std::fs::write(store.dir().join(BOX_ID_FILE), "not an id").unwrap();
+    let new = box_id(&store).unwrap();
+    assert!(is_box_id(&new) && new != id);
+    // One that cannot be read is an error.
+    std::fs::remove_file(store.dir().join(BOX_ID_FILE)).unwrap();
+    std::fs::create_dir(store.dir().join(BOX_ID_FILE)).unwrap();
+    assert!(box_id(&store).unwrap_err().starts_with("reading "));
+}
+
 #[tokio::test]
-async fn a_record_a_crashed_attempt_left_is_removed_first() {
+async fn a_record_this_box_left_is_removed_first_and_the_other_boxs_stays() {
     let dir = tempfile::tempdir().unwrap();
     let (acme, cf_api, _ca) = setup(dir.path(), true).await;
     let fqdn = format!("_acme-challenge.{NAME}");
-    let ours = crate::tls::cloudflare::TXT_COMMENT.to_owned();
+    let ours = txt_comment(&box_id(&acme.store).unwrap());
     cf_api
         .lock()
         .unwrap()
         .records
         .insert("stale".into(), (fqdn.clone(), "old-value".into(), ours));
-    // A record another client (another ACME client) made is left alone.
+    // The other rig box's challenge in flight, and another client's record.
+    cf_api.lock().unwrap().records.insert(
+        "other-box".into(),
+        (
+            fqdn.clone(),
+            "theirs".into(),
+            txt_comment("00000000ffffffff"),
+        ),
+    );
     cf_api.lock().unwrap().records.insert(
         "foreign".into(),
-        (fqdn.clone(), "theirs".into(), "certbot".into()),
+        (fqdn.clone(), "certbot's".into(), "certbot".into()),
     );
-    acme.issue().await.unwrap();
+    acme.get().await.unwrap();
     let records = cf_api.lock().unwrap().records.clone();
-    assert_eq!(records.keys().collect::<Vec<_>>(), vec!["foreign"]);
+    assert_eq!(
+        records.keys().collect::<Vec<_>>(),
+        vec!["foreign", "other-box"]
+    );
     let calls = cf_api.lock().unwrap().calls.clone();
     assert!(calls.contains(&"DELETE /zones/zone-1/dns_records/stale".to_owned()));
-    assert!(!calls.contains(&"DELETE /zones/zone-1/dns_records/foreign".to_owned()));
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.ends_with("/other-box") || c.ends_with("/foreign"))
+    );
 }
 
 #[tokio::test]
@@ -188,7 +231,7 @@ async fn a_refused_challenge_is_an_error_and_the_record_still_goes() {
     let dir = tempfile::tempdir().unwrap();
     let (acme, cf_api, ca) = setup(dir.path(), true).await;
     ca.lock().unwrap().refuse_challenges = true;
-    let error = acme.issue().await.unwrap_err();
+    let error = acme.get().await.unwrap_err();
     assert!(error.starts_with("ACME challenge: "), "{error}");
     assert!(
         error.contains("no TXT record with the key authorization"),
@@ -198,18 +241,46 @@ async fn a_refused_challenge_is_an_error_and_the_record_still_goes() {
         cf_api.lock().unwrap().records.is_empty(),
         "removed after the failure too"
     );
-    assert!(!acme.store.cert_path().exists());
+    assert!(!acme.store.path().exists());
+}
+
+#[tokio::test]
+async fn a_record_of_a_cut_off_attempt_is_removed_after_the_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut acme, cf_api, _ca) = setup(dir.path(), true).await;
+    // The record is written, then the propagation wait outlasts the attempt.
+    acme.propagation = Duration::from_secs(10);
+    acme.attempt_limit = Duration::from_millis(500);
+    let (state, https, _) = self_signed_start();
+    assert_eq!(acme.renew(&https, &state).await, Err(FIRST_RETRY));
+    assert_eq!(
+        state.snapshot(now_secs()).error.as_deref(),
+        Some("the attempt did not end within 500ms")
+    );
+    let cf_state = cf_api.lock().unwrap();
+    assert!(
+        cf_state
+            .calls
+            .iter()
+            .any(|c| c == "POST /zones/zone-1/dns_records"),
+        "the record was written: {:?}",
+        cf_state.calls
+    );
+    assert!(cf_state.records.is_empty(), "removed after the cut-off");
+    drop(cf_state);
+    https.stop(Duration::from_millis(10));
 }
 
 #[tokio::test]
 async fn without_a_token_nothing_is_asked_of_anyone() {
     let dir = tempfile::tempdir().unwrap();
     let (acme, cf_api, ca) = setup(dir.path(), false).await;
-    let error = acme.issue().await.unwrap_err();
+    let error = acme.get().await.unwrap_err();
     assert!(error.starts_with(NO_TOKEN), "{error}");
     assert!(error.contains("acme.token is missing"), "{error}");
     assert!(cf_api.lock().unwrap().calls.is_empty());
     assert!(ca.lock().unwrap().requests.is_empty());
+    assert!(!acme.store.dir().exists(), "nothing written");
 }
 
 #[tokio::test]
@@ -217,20 +288,20 @@ async fn cloudflare_errors_stop_the_attempt_before_the_ca() {
     let dir = tempfile::tempdir().unwrap();
     let (mut acme, cf_api, ca) = setup(dir.path(), true).await;
     acme.name = "dc.elsewhere.org".into();
-    let error = acme.issue().await.unwrap_err();
+    let error = acme.get().await.unwrap_err();
     assert!(
         error.starts_with("no Cloudflare zone for dc.elsewhere.org"),
         "{error}"
     );
     acme.name = NAME.into();
     cf_api.lock().unwrap().fail = Some((500, "Internal error".into()));
-    let error = acme.issue().await.unwrap_err();
+    let error = acme.get().await.unwrap_err();
     assert!(error.ends_with("HTTP 500: Internal error"), "{error}");
     assert!(ca.lock().unwrap().requests.is_empty());
     // A token file that is no token.
     std::fs::write(&acme.token_file, b"no").unwrap();
     assert!(
-        acme.issue()
+        acme.get()
             .await
             .unwrap_err()
             .contains("does not hold a Cloudflare API token")
@@ -242,25 +313,25 @@ async fn another_directory_or_a_corrupt_file_gets_a_new_account() {
     let dir = tempfile::tempdir().unwrap();
     let (mut acme, cf_api, ca) = setup(dir.path(), true).await;
     acme.email = None;
-    acme.issue().await.unwrap();
+    acme.get().await.unwrap();
     let accounts = ca.lock().unwrap().new_accounts.clone();
     assert_eq!(accounts[0]["contact"], serde_json::json!([]));
     // Another CA (staging → production): a new account there.
     let (other, other_ca) = ca_double::start(Arc::clone(&cf_api)).await;
     acme.directory = other;
-    acme.issue().await.unwrap();
+    acme.get().await.unwrap();
     assert_eq!(count(&other_ca, "POST /new-account"), 1);
     // Back to the first CA: the stored account is the other CA's now.
     let first = ca.lock().unwrap().base.clone();
     acme.directory = format!("{first}/directory");
     std::fs::write(acme.account_path(), b"{not json").unwrap();
-    acme.issue().await.unwrap();
+    acme.get().await.unwrap();
     assert_eq!(count(&ca, "POST /new-account"), 2);
     // An account file that cannot be read is an error, never replaced.
     std::fs::remove_file(acme.account_path()).unwrap();
     std::fs::create_dir(acme.account_path()).unwrap();
     assert!(
-        acme.issue()
+        acme.get()
             .await
             .unwrap_err()
             .starts_with("reading the ACME account")
@@ -279,8 +350,6 @@ fn an_https_directory_uses_the_verified_client() {
     );
     let acme = Acme::new(&cfg, HttpClient::new().unwrap());
     assert!(acme.builder().is_ok());
-    // The defaults: Let's Encrypt production, the real Cloudflare API, the
-    // checks' bound.
     assert_eq!(
         crate::tls::LETS_ENCRYPT,
         "https://acme-v02.api.letsencrypt.org/directory"
@@ -289,17 +358,14 @@ fn an_https_directory_uses_the_verified_client() {
 }
 
 #[tokio::test]
-async fn the_keeper_gets_stores_and_serves_a_certificate() {
+async fn the_keeper_gets_serves_and_stores_a_certificate() {
     let dir = tempfile::tempdir().unwrap();
     let (acme, _cf, ca) = setup(dir.path(), true).await;
-    let self_signed = crate::tls::cert::self_signed(NAME).unwrap();
-    let (https, addr) = https(&self_signed);
-    let state = Arc::new(state());
-    state.serving(Source::SelfSigned, self_signed.info.clone());
+    let (state, https, addr) = self_signed_start();
     let store = acme.store.clone();
-    let task = tokio::spawn(keep(acme, Arc::clone(&https), Arc::clone(&state)));
+    let task = tokio::spawn(keep(Arc::new(acme), Arc::clone(&https), Arc::clone(&state)));
     for _ in 0..500 {
-        if state.snapshot(now_secs()).source == Source::Issued {
+        if matches!(stored(&store, NAME), Stored::Serve(_)) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -310,7 +376,7 @@ async fn the_keeper_gets_stores_and_serves_a_certificate() {
     assert!(status.last_issued.is_some());
     assert!(status.last_attempt.is_some());
     assert_eq!((status.error, status.failures), (None, 0));
-    assert_eq!(status.next_attempt, None);
+    assert_eq!((status.next_attempt, status.store_error), (None, None));
     let Stored::Serve(pem) = stored(&store, NAME) else {
         panic!("nothing stored")
     };
@@ -327,7 +393,6 @@ async fn the_keeper_gets_stores_and_serves_a_certificate() {
 async fn a_failed_attempt_is_counted_and_keeps_the_served_certificate() {
     let dir = tempfile::tempdir().unwrap();
     let (acme, cf_api, ca) = setup(dir.path(), false).await;
-    let state = state();
     // The old certificate, 10 days left, is stored and served.
     let old_ca = TestCa::new();
     let now = now_secs();
@@ -335,8 +400,9 @@ async fn a_failed_attempt_is_counted_and_keeps_the_served_certificate() {
     let old = crate::tls::cert::checked(chain, key, NAME).unwrap();
     acme.store.save(&old).unwrap();
     let (https, addr) = https(&old);
+    let state = State::new(&config(dir.path(), "https://ca", "https://cf"));
     state.serving(Source::Issued, old.info.clone());
-    assert_eq!(plan(&stored(&acme.store, NAME), now), Plan::Obtain);
+    assert_eq!(plan(Source::Issued, &old.info, now), Plan::Obtain);
     // No token: retried every 5 minutes, the old certificate stays.
     assert_eq!(acme.renew(&https, &state).await, Err(NO_TOKEN_RETRY));
     assert_eq!(acme.renew(&https, &state).await, Err(NO_TOKEN_RETRY));
@@ -352,7 +418,7 @@ async fn a_failed_attempt_is_counted_and_keeps_the_served_certificate() {
     // With the token there, the next attempt succeeds, resets the count and
     // serves the CA's certificate.
     set_token(dir.path());
-    assert_eq!(acme.renew(&https, &state).await, Ok(()));
+    assert_eq!(acme.renew(&https, &state).await, Ok(None));
     let status = state.snapshot(now);
     assert_eq!((status.failures, status.error.clone()), (0, None));
     let ca_pem = ca.lock().unwrap().test_ca.pem.clone();
@@ -389,6 +455,95 @@ async fn a_failed_attempt_is_counted_and_keeps_the_served_certificate() {
 }
 
 #[tokio::test]
+async fn a_store_that_cannot_be_written_orders_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut acme, cf_api, ca) = setup(dir.path(), true).await;
+    // The store's folder would be under a file.
+    std::fs::write(dir.path().join("file"), b"x").unwrap();
+    acme.store = CertStore::new(&dir.path().join("file").join("tls"));
+    let (state, https, _) = self_signed_start();
+    assert_eq!(acme.renew(&https, &state).await, Err(FIRST_RETRY));
+    let why = state.snapshot(now_secs()).error.unwrap();
+    assert!(why.contains("cannot be written"), "{why}");
+    assert!(ca.lock().unwrap().requests.is_empty(), "nothing ordered");
+    assert!(cf_api.lock().unwrap().calls.is_empty());
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn a_certificate_the_store_refuses_is_served_kept_and_never_ordered_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (acme, _cf, ca) = setup(dir.path(), true).await;
+    // The store takes the probe, the box id and the account, but not the
+    // certificate (its file's place is a folder).
+    std::fs::create_dir_all(acme.store.path()).unwrap();
+    let acme = Arc::new(acme);
+    let (state, https, addr) = self_signed_start();
+    let mut unsaved = None;
+    // The first look orders one: served at once from memory.
+    let wait = step(&acme, &https, &state, &mut unsaved).await;
+    assert_eq!(wait, STORE_RETRY, "the store is tried again in minutes");
+    assert!(unsaved.is_some());
+    let ca_pem = ca.lock().unwrap().test_ca.pem.clone();
+    let served = handshake(addr, NAME, &ca_pem).await.unwrap();
+    let status = state.snapshot(now_secs());
+    assert_eq!(
+        (status.source, status.not_after),
+        (Source::Issued, served.not_after)
+    );
+    assert!(
+        status
+            .store_error
+            .as_deref()
+            .unwrap()
+            .starts_with("storing the certificate"),
+        "{status:?}"
+    );
+    assert_eq!((status.error, status.failures), (None, 0));
+    // The next looks plan from the served certificate: nothing ordered
+    // again while the store still refuses it (5 per name in 7 days).
+    for _ in 0..3 {
+        assert_eq!(step(&acme, &https, &state, &mut unsaved).await, STORE_RETRY);
+    }
+    assert_eq!(count(&ca, "POST /new-order"), 1);
+    assert_eq!(count_prefix(&ca, "POST /finalize/"), 1);
+    // The store takes it once it can: stored, the error gone, still one order.
+    std::fs::remove_dir(acme.store.path()).unwrap();
+    assert_eq!(step(&acme, &https, &state, &mut unsaved).await, CHECK_EVERY);
+    assert!(unsaved.is_none());
+    let Stored::Serve(pem) = stored(&acme.store, NAME) else {
+        panic!("not stored")
+    };
+    assert_eq!(pem.info, served);
+    assert_eq!(state.snapshot(now_secs()).store_error, None);
+    assert_eq!(count(&ca, "POST /new-order"), 1);
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn an_attempt_cut_off_after_its_order_was_finalized_keeps_the_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut acme, _cf, ca) = setup(dir.path(), true).await;
+    // The CA is slow to issue: the attempt is cut off while it polls.
+    ca.lock().unwrap().hold_certificates = true;
+    acme.attempt_limit = Duration::from_millis(1500);
+    let (state, https, addr) = self_signed_start();
+    assert_eq!(acme.renew(&https, &state).await, Err(FIRST_RETRY));
+    assert_eq!(count_prefix(&ca, "POST /finalize/"), 1);
+    assert_eq!(state.snapshot(now_secs()).source, Source::SelfSigned);
+    // The CA issues it now: the next attempt fetches that order's
+    // certificate, with no new order and no new finalize.
+    ca.lock().unwrap().hold_certificates = false;
+    assert_eq!(acme.renew(&https, &state).await, Ok(None));
+    assert_eq!(count(&ca, "POST /new-order"), 1);
+    assert_eq!(count_prefix(&ca, "POST /finalize/"), 1);
+    let ca_pem = ca.lock().unwrap().test_ca.pem.clone();
+    let served = handshake(addr, NAME, &ca_pem).await.unwrap();
+    assert_eq!(state.snapshot(now_secs()).not_after, served.not_after);
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
 async fn an_attempt_that_never_ends_is_cut_off_and_serves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (mut acme, _cf, _ca) = setup(dir.path(), true).await;
@@ -396,10 +551,7 @@ async fn an_attempt_that_never_ends_is_cut_off_and_serves_nothing() {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     acme.directory = format!("http://{}/directory", silent.local_addr().unwrap());
     acme.attempt_limit = Duration::from_millis(300);
-    let self_signed = crate::tls::cert::self_signed(NAME).unwrap();
-    let (https, _) = https(&self_signed);
-    let state = state();
-    state.serving(Source::SelfSigned, self_signed.info.clone());
+    let (state, https, _) = self_signed_start();
     assert_eq!(acme.renew(&https, &state).await, Err(FIRST_RETRY));
     let status = state.snapshot(now_secs());
     assert_eq!(
@@ -407,8 +559,63 @@ async fn an_attempt_that_never_ends_is_cut_off_and_serves_nothing() {
         Some("the attempt did not end within 300ms")
     );
     assert_eq!((status.failures, status.source), (1, Source::SelfSigned));
-    assert!(!acme.store.cert_path().exists());
+    assert!(!acme.store.path().exists());
     drop(silent);
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn an_attempt_that_panics_is_a_failed_attempt_with_backoff() {
+    let (state, https, _) = self_signed_start();
+    let outcome = guarded(async { panic!("a test attempt panics") }, &state, NAME).await;
+    assert_eq!(outcome, Err(FIRST_RETRY));
+    let status = state.snapshot(now_secs());
+    assert_eq!(status.failures, 1);
+    let why = status.error.unwrap();
+    assert!(
+        why.starts_with("the attempt failed: ") && why.contains("panicked"),
+        "{why}"
+    );
+    // The next one waits longer; one that works goes through.
+    let outcome = guarded(async { panic!("again") }, &state, NAME).await;
+    assert_eq!(outcome, Err(2 * FIRST_RETRY));
+    assert_eq!(guarded(async { Ok(None) }, &state, NAME).await, Ok(None));
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn a_stored_certificate_that_is_not_served_is_swapped_in_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (acme, _cf, ca) = setup(dir.path(), true).await;
+    // Put by hand (or stored by another run): 60 days left.
+    let own_ca = TestCa::new();
+    let now = now_secs();
+    let (chain, key) = own_ca.leaf(&[NAME], now - DAY, now + 60 * DAY);
+    let by_hand = crate::tls::cert::checked(chain, key, NAME).unwrap();
+    acme.store.save(&by_hand).unwrap();
+    let acme = Arc::new(acme);
+    let (state, https, addr) = self_signed_start();
+    let mut unsaved = None;
+    assert_eq!(step(&acme, &https, &state, &mut unsaved).await, CHECK_EVERY);
+    assert_eq!(
+        handshake(addr, NAME, &own_ca.pem).await.unwrap(),
+        by_hand.info
+    );
+    let status = state.snapshot(now);
+    assert_eq!(
+        (status.source, status.not_after),
+        (Source::Issued, by_hand.info.not_after)
+    );
+    assert!(ca.lock().unwrap().requests.is_empty(), "nothing ordered");
+    // Another one with another end replaces it at the next look.
+    let (chain, key) = own_ca.leaf(&[NAME], now - DAY, now + 70 * DAY);
+    let newer = crate::tls::cert::checked(chain, key, NAME).unwrap();
+    acme.store.save(&newer).unwrap();
+    step(&acme, &https, &state, &mut unsaved).await;
+    assert_eq!(
+        handshake(addr, NAME, &own_ca.pem).await.unwrap(),
+        newer.info
+    );
     https.stop(Duration::from_millis(10));
 }
 
@@ -425,6 +632,7 @@ fn failed_attempts_are_retried_after_a_minute_doubling_to_six_hours() {
     assert_eq!(FIRST_RETRY, min(1));
     assert_eq!(MAX_RETRY, min(360));
     assert_eq!(CHECK_EVERY, min(720));
+    assert_eq!(STORE_RETRY, min(5));
 }
 
 #[test]
@@ -490,23 +698,42 @@ fn a_stored_account_counts_for_its_own_directory_only() {
 }
 
 #[test]
-fn a_certificate_is_kept_until_thirty_days_are_left() {
+fn the_served_certificate_is_kept_until_thirty_days_are_left() {
     let now = 1_000_000_000;
-    let pem = |days: i64| {
-        Stored::Serve(Box::new(Pem {
-            chain: String::new(),
-            key: String::new(),
-            info: CertInfo {
-                names: vec![NAME.into()],
-                not_after: now + days * DAY,
-            },
-        }))
+    let info = |days: i64| CertInfo {
+        names: vec![NAME.into()],
+        not_after: now + days * DAY,
     };
-    assert_eq!(plan(&pem(60), now), Plan::Keep);
-    assert_eq!(plan(&pem(30), now), Plan::Keep);
-    assert_eq!(plan(&pem(29), now), Plan::Obtain);
-    assert_eq!(plan(&Stored::Missing, now), Plan::Obtain);
-    assert_eq!(plan(&Stored::Unusable("x".into()), now), Plan::Obtain);
+    assert_eq!(plan(Source::Issued, &info(60), now), Plan::Keep);
+    assert_eq!(plan(Source::Issued, &info(30), now), Plan::Keep);
+    assert_eq!(plan(Source::Issued, &info(29), now), Plan::Obtain);
+    // A self-signed one is never kept, however long it runs.
+    assert_eq!(plan(Source::SelfSigned, &info(365), now), Plan::Obtain);
+}
+
+#[test]
+fn a_stored_certificate_is_swapped_in_when_it_is_not_what_is_served() {
+    let now = 1_000_000_000;
+    let pem = |days: i64| Pem {
+        chain: String::new(),
+        key: String::new(),
+        info: CertInfo {
+            names: vec![NAME.into()],
+            not_after: now + days * DAY,
+        },
+    };
+    let served = pem(60).info;
+    assert!(swap_in(&pem(60), Source::SelfSigned, &served, now));
+    assert!(!swap_in(&pem(60), Source::Issued, &served, now), "the same");
+    assert!(swap_in(&pem(70), Source::Issued, &served, now));
+    assert!(
+        swap_in(&pem(10), Source::Issued, &served, now),
+        "another end"
+    );
+    assert!(
+        !swap_in(&pem(-1), Source::SelfSigned, &served, now),
+        "expired"
+    );
 }
 
 #[test]
@@ -518,8 +745,7 @@ fn the_store_tells_missing_from_unusable() {
     let now = now_secs();
     let (chain, key) = ca.leaf(&["other.example.org"], now - DAY, now + 90 * DAY);
     std::fs::create_dir_all(store.dir()).unwrap();
-    std::fs::write(store.cert_path(), chain).unwrap();
-    std::fs::write(store.key_path(), key).unwrap();
+    std::fs::write(store.path(), format!("{key}{chain}")).unwrap();
     let Stored::Unusable(why) = stored(&store, NAME) else {
         panic!("another name's certificate is served")
     };
