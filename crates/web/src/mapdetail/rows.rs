@@ -238,8 +238,27 @@ pub(crate) fn tile_titled(
     bad: bool,
     title: String,
 ) -> impl IntoView {
+    let state = if bad { map::State::Bad } else { map::State::Ok };
+    tile_in(id, key, value, sub, state, title)
+}
+
+/// A figure coloured by a state (#245): red for bad, amber for warn
+/// (frames duplicated or skipped, a JPEG XS link its node judges warn).
+pub(crate) fn tile_in(
+    id: &'static str,
+    key: String,
+    value: String,
+    sub: String,
+    state: map::State,
+    title: String,
+) -> impl IntoView {
+    let class = match state {
+        map::State::Bad => "fig bad",
+        map::State::Warn => "fig warn",
+        map::State::Ok | map::State::Unknown => "fig",
+    };
     view! {
-        <div class=if bad { "fig bad" } else { "fig" } data-testid=id
+        <div class=class data-testid=id
             title=(!title.is_empty()).then_some(title)>
             <div class="k">{key}</div>
             <div class="v">{value}</div>
