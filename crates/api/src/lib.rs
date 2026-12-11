@@ -858,6 +858,24 @@ pub struct VideoConn {
     pub spark: Vec<Option<f64>>,
     /// Seconds since its node last reported it.
     pub age_s: Option<i64>,
+    /// A JPEG XS link's bits per pixel in its node's newest 5 s window
+    /// (#245, camera-box issue 1589); `None` on other links and older
+    /// nodes.
+    #[serde(default)]
+    pub bpp: Option<f64>,
+    /// Its frames per second in that window.
+    #[serde(default)]
+    pub fps: Option<f64>,
+    /// camera-box's own line for that window, e.g. `4 bpp (cap 4) · 30.0
+    /// fps · lost 0/5 s`.
+    #[serde(default)]
+    pub quality_detail: Option<String>,
+    /// `ok`, `warn` or `bad`, as its node judges the window.
+    #[serde(default)]
+    pub quality_health: Option<String>,
+    /// What its node finds wrong in the window; empty when nothing.
+    #[serde(default)]
+    pub quality_problems: Vec<String>,
 }
 
 /// A video connection's stored figures over a range, at most

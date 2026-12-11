@@ -334,8 +334,14 @@ pub fn ms_short(us: u32) -> String {
 }
 
 fn trimmed(ms: f64) -> String {
-    let s = format!("{ms:.2}");
-    format!("{} ms", s.trim_end_matches('0').trim_end_matches('.'))
+    format!("{} ms", figure(ms))
+}
+
+/// A figure as the Map's lines carry it: at most two decimals, no
+/// trailing zeros (`4`, `4.5`, `8.36`).
+fn figure(x: f64) -> String {
+    let s = format!("{x:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// What the owner switched on over the schema (#122).
@@ -561,6 +567,46 @@ pub fn video_state(c: &dcontroller_api::VideoConn, span: Span) -> State {
     }
 }
 
+/// A JPEG XS link's quality as its node judges its newest 5 s (#245,
+/// camera-box issue 1589); `None` for a link that carries none.
+pub fn quality_state(c: &dcontroller_api::VideoConn) -> Option<State> {
+    match c.quality_health.as_deref()? {
+        "ok" => Some(State::Ok),
+        "warn" => Some(State::Warn),
+        "bad" => Some(State::Bad),
+        _ => None,
+    }
+}
+
+/// A video line's state (#245): the worse of its frames in the window
+/// ([`video_state`]) and its quality now ([`quality_state`]), with the
+/// quality's words when the quality is what makes it warn or bad (its
+/// problems, else its health); `None`: the frames' words.
+pub fn video_line_state(c: &dcontroller_api::VideoConn, span: Span) -> (State, Option<String>) {
+    let frames = video_state(c, span);
+    match quality_state(c) {
+        Some(q) if q > frames => {
+            let words = (q != State::Ok).then(|| {
+                if c.quality_problems.is_empty() {
+                    format!("quality {}", q.class())
+                } else {
+                    format!("quality: {}", c.quality_problems.join("; "))
+                }
+            });
+            (q, words)
+        }
+        _ => (frames, None),
+    }
+}
+
+/// A JPEG XS link's bits per pixel as its line carries it (#245): `4 bpp`;
+/// empty for a link that names none.
+pub fn bpp_text(c: &dcontroller_api::VideoConn) -> String {
+    c.bpp
+        .filter(|b| b.is_finite())
+        .map_or_else(String::new, |b| format!("{} bpp", figure(b)))
+}
+
 /// A video connection's frames lost, duplicated and skipped in a window.
 pub fn video_window(c: &dcontroller_api::VideoConn, span: Span) -> (u64, u64, u64) {
     match span {
@@ -587,6 +633,10 @@ pub fn video_from(c: &dcontroller_api::VideoConn) -> &str {
 /// connection is the same flow seen from the other end, no line of its
 /// own; an input without a named source starts at a box named after the
 /// input. OBS's Dante audio draws nothing: its loss is the box's second line.
+/// A JPEG XS line also takes its quality (#245): its state is the worse of
+/// its frames and its node's judgement ([`video_line_state`], whose words
+/// are the line's `words`), its label adds its bpp, its hover the node's
+/// own line and problems.
 pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
     // A node left out of the Map (#182) draws nothing: no box, no line it
     // sends, receives or reports, no badge.
@@ -632,15 +682,28 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
     {
         let from = node(g, video_from(c));
         let to = node(g, &c.sink);
-        let state = video_state(c, span);
+        let (state, words) = video_line_state(c, span);
         let (lost, dup, skip) = video_window(c, span);
-        // Its latency when its node gives one; none, no label (#213).
-        let label = c.latency_ms.map_or_else(String::new, trimmed);
-        let latency = if label.is_empty() {
+        // Its latency when its node gives one, then its bpp (#245); none
+        // of the two, no label (#213).
+        let ms = c.latency_ms.map_or_else(String::new, trimmed);
+        let label = [ms.clone(), bpp_text(c)]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let latency = if ms.is_empty() {
             "not measured"
         } else {
-            label.as_str()
+            ms.as_str()
         };
+        // The node's own line for its quality and what it finds wrong.
+        let quality: String = c
+            .quality_detail
+            .iter()
+            .chain(&c.quality_problems)
+            .map(|t| format!(" · {t}"))
+            .collect();
         g.edges.push(Edge {
             sel: Sel::Video { id: c.id.clone() },
             from,
@@ -650,9 +713,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             lost: (lost > 0).then(|| format!("{lost} lost")),
             uncarried: 0,
             leg: None,
-            words: None,
+            words,
             title: format!(
-                "{} → {} · {} {} · latency {latency} · frames lost {lost}, duplicated {dup}, skipped {skip} in the last {}",
+                "{} → {} · {} {} · latency {latency} · frames lost {lost}, duplicated {dup}, skipped {skip} in the last {}{quality}",
                 video_from(c),
                 c.sink,
                 c.kind,
@@ -1098,6 +1161,11 @@ pub struct Health {
     /// Video connections with frames duplicated or skipped in the window
     /// (a Dante link has no amber, #206).
     pub warn: usize,
+    /// Video lines in trouble by their quality alone (#245): nothing lost,
+    /// duplicated or skipped in the window, yet their node judges the link
+    /// warn or bad. `source → sink`, the quality's words and the state,
+    /// worst first.
+    pub quality: Vec<(String, String, State)>,
     /// Bridges, and their underruns in the window.
     pub bridges: usize,
     pub underruns: u64,
@@ -1138,14 +1206,17 @@ pub fn health(g: &Graph) -> Health {
             // clean without frames lost in the window.
             Sel::Video { .. } => {
                 h.links += 1;
-                match e.state {
-                    State::Unknown => continue,
-                    State::Bad => h.lost_video.push((
-                        format!("{} → {}", g.nodes[e.from].name, g.nodes[e.to].name),
-                        e.weight.0,
-                    )),
-                    State::Warn => h.warn += 1,
-                    State::Ok => {}
+                let name = format!("{} → {}", g.nodes[e.from].name, g.nodes[e.to].name);
+                // A video line's words are its quality's when the quality
+                // makes its state (#245, `video_line_state`).
+                match (e.state, &e.words) {
+                    (State::Unknown, _) => continue,
+                    (State::Bad | State::Warn, Some(w)) => {
+                        h.quality.push((name, w.clone(), e.state));
+                    }
+                    (State::Bad, None) => h.lost_video.push((name, e.weight.0)),
+                    (State::Warn, None) => h.warn += 1,
+                    (State::Ok, _) => {}
                 }
                 h.measured += 1;
                 if e.state != State::Bad {
@@ -1158,6 +1229,21 @@ pub fn health(g: &Graph) -> Health {
         }
     }
     h
+}
+
+/// The connections tile's words for the video lines in trouble by their
+/// quality alone (#245, [`Health::quality`]) while the worst of them is
+/// `state`: the worst with its quality's words, then how many more;
+/// `None` when none is that bad.
+pub fn quality_words(q: &[(String, String, State)], state: State) -> Option<String> {
+    let (name, words, worst) = q.first()?;
+    (*worst == state).then(|| {
+        let more = match q.len() {
+            1 => String::new(),
+            k => format!(" and {} more", k - 1),
+        };
+        format!("video {name} ({words}){more}")
+    })
 }
 
 /// The edge `sel` names, if the graph has it.
@@ -2583,6 +2669,161 @@ mod tests {
         // A video line is drawn like every line (#213): no look of its kind.
         assert!(!s.contains(r#" video" data-testid="map-edge""#));
         assert!(s.contains(r#"class="node video"#));
+    }
+
+    #[test]
+    fn a_jpeg_xs_line_takes_its_quality_the_worse_state_its_bpp_and_its_node_line() {
+        use dcontroller_api::{VideoConn, VideoReport};
+        // camera-box issue 1589's fields (#245), as strih-snv gives them.
+        let conn = |id: &str, source: &str, health: Option<&str>, problems: &[&str]| VideoConn {
+            id: id.into(),
+            node: "strih".into(),
+            source: source.into(),
+            sink: "strih".into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            latency_ms: Some(36.0),
+            bpp: Some(4.0),
+            fps: Some(30.0),
+            quality_detail: health.map(|_| "4 bpp (cap 4) · 30.0 fps · lost 0/5 s".to_owned()),
+            quality_health: health.map(str::to_owned),
+            quality_problems: problems.iter().map(|p| (*p).to_owned()).collect(),
+            ..VideoConn::default()
+        };
+        let lost = |c: VideoConn| VideoConn { lost_5m: 3, ..c };
+        let dup = |c: VideoConn| VideoConn {
+            duplicated_5m: 1,
+            ..c
+        };
+        let span = Span::M5;
+        let st = |c: &VideoConn| video_line_state(c, span);
+        // The worse of the frames and the quality; the quality's words only
+        // when it is what makes the state.
+        assert_eq!(st(&conn("a", "c", Some("ok"), &[])), (State::Ok, None));
+        assert_eq!(
+            st(&lost(conn("a", "c", Some("ok"), &[]))),
+            (State::Bad, None)
+        );
+        assert_eq!(
+            st(&conn("a", "c", Some("warn"), &["lost 2/5 s"])),
+            (State::Warn, Some("quality: lost 2/5 s".to_owned()))
+        );
+        assert_eq!(
+            st(&lost(conn("a", "c", Some("warn"), &["lost 2/5 s"]))),
+            (State::Bad, None)
+        );
+        assert_eq!(
+            st(&dup(conn(
+                "a",
+                "c",
+                Some("bad"),
+                &["0 fps", "window 31 s old"]
+            ))),
+            (
+                State::Bad,
+                Some("quality: 0 fps; window 31 s old".to_owned())
+            )
+        );
+        assert_eq!(
+            st(&dup(conn("a", "c", Some("warn"), &[]))),
+            (State::Warn, None)
+        );
+        assert_eq!(
+            st(&conn("a", "c", Some("bad"), &[])),
+            (State::Bad, Some("quality bad".to_owned()))
+        );
+        // No quality (another link, an older node, a word it does not
+        // know): the frames alone, as before.
+        assert_eq!(st(&dup(conn("a", "c", None, &[]))), (State::Warn, None));
+        assert_eq!(st(&conn("a", "c", Some("later"), &[])), (State::Ok, None));
+        // A node that judges an unmeasured line ok: measured, green.
+        let unmeasured = VideoConn {
+            latency_ms: None,
+            ..conn("a", "c", Some("ok"), &[])
+        };
+        assert_eq!(st(&unmeasured), (State::Ok, None));
+
+        let v = VideoReport {
+            connections: vec![
+                conn("ok", "cam1", Some("ok"), &[]),
+                VideoConn {
+                    bpp: Some(4.5),
+                    ..conn("warn", "cam2", Some("warn"), &["27.0 fps, under 27"])
+                },
+                lost(conn("lost", "cam3", Some("warn"), &["lost 3/5 s"])),
+                VideoConn {
+                    bpp: None,
+                    ..conn("old", "cam4", None, &[])
+                },
+                VideoConn {
+                    latency_ms: None,
+                    ..conn("nolat", "cam5", Some("bad"), &[])
+                },
+            ],
+            ..VideoReport::default()
+        };
+        let mut g = Graph::default();
+        with_video(&mut g, &v, span);
+        let e = |id: &str| {
+            g.edges
+                .iter()
+                .find(|e| e.sel == Sel::Video { id: id.into() })
+                .unwrap()
+        };
+        // The label: its latency, then its bpp as the other figures (#245).
+        let look = |id: &str| (e(id).state, e(id).label.as_str(), e(id).lost.as_deref());
+        assert_eq!(look("ok"), (State::Ok, "36 ms · 4 bpp", None));
+        assert_eq!(look("warn"), (State::Warn, "36 ms · 4.5 bpp", None));
+        assert_eq!(look("lost"), (State::Bad, "36 ms · 4 bpp", Some("3 lost")));
+        assert_eq!(look("old"), (State::Ok, "36 ms", None));
+        assert_eq!(look("nolat"), (State::Bad, "4 bpp", None));
+        assert_eq!(
+            e("warn").words.as_deref(),
+            Some("quality: 27.0 fps, under 27")
+        );
+        // Its hover carries the node's own line and its problems.
+        assert!(
+            e("warn").title.ends_with(
+                "in the last 5 minutes · 4 bpp (cap 4) · 30.0 fps · lost 0/5 s · 27.0 fps, under 27"
+            ),
+            "{}",
+            e("warn").title
+        );
+        assert!(e("old").title.ends_with("in the last 5 minutes"));
+        assert!(e("nolat").title.contains("latency not measured"));
+        // The rig's tile: a line lost frames, two are in trouble by their
+        // quality alone, the worst first.
+        let h = health(&g);
+        assert_eq!(h.lost_video, [("cam3 → strih".to_owned(), 3)]);
+        assert_eq!(
+            h.quality,
+            [
+                (
+                    "cam5 → strih".to_owned(),
+                    "quality bad".to_owned(),
+                    State::Bad
+                ),
+                (
+                    "cam2 → strih".to_owned(),
+                    "quality: 27.0 fps, under 27".to_owned(),
+                    State::Warn
+                ),
+            ]
+        );
+        assert_eq!((h.warn, h.measured, h.clean), (0, 5, 3));
+        assert_eq!(
+            quality_words(&h.quality, State::Bad).as_deref(),
+            Some("video cam5 → strih (quality bad) and 1 more")
+        );
+        assert_eq!(quality_words(&h.quality, State::Warn), None);
+        assert_eq!(
+            quality_words(&h.quality[1..], State::Warn).as_deref(),
+            Some("video cam2 → strih (quality: 27.0 fps, under 27)")
+        );
+        assert_eq!(quality_words(&[], State::Bad), None);
+        // The drawing's labels say the bpp.
+        let s = svg(&g, &layout(&g), None);
+        assert!(s.contains(">36 ms · 4.5 bpp<"), "{s}");
     }
 
     #[test]

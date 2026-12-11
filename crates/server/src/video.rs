@@ -80,6 +80,38 @@ pub struct ConnRead {
     pub slices_concealed: u64,
     #[serde(default, deserialize_with = "text")]
     pub counters_since: String,
+    /// A JPEG XS link's quality in its node's newest 5 s window (#245,
+    /// camera-box issue 1589): bits per pixel, frames per second, the
+    /// node's own line for it, its health and what it finds wrong. Absent
+    /// (or `null`) on other links and older nodes.
+    #[serde(default)]
+    pub bpp: Option<f64>,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default, deserialize_with = "text")]
+    pub quality_detail: String,
+    #[serde(default, deserialize_with = "text")]
+    pub quality_health: String,
+    #[serde(default, deserialize_with = "texts")]
+    pub quality_problems: Vec<String>,
+}
+
+/// A list of texts; `null` reads as empty, and an item that is no text as
+/// its JSON (a problem is said, never a read refused for it).
+fn texts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<serde_json::Value>>::deserialize(d)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| match v {
+            serde_json::Value::String(s) => s,
+            other => other.to_string(),
+        })
+        .collect())
+}
+
+/// A text that is empty as none.
+fn some(text: String) -> Option<String> {
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// A node's read.
@@ -405,6 +437,17 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         if lost > 0 {
                             warn!(conn = %c.id, lost, "video: frames lost");
                         }
+                        // A JPEG XS link's quality, said when its health
+                        // moves (#245): its node judges it every 5 s.
+                        let was = st.conns.get(&c.id).map(|s| s.conn.quality_health.as_str());
+                        if !c.quality_health.is_empty() && was != Some(c.quality_health.as_str()) {
+                            let problems = c.quality_problems.join("; ");
+                            if c.quality_health == "ok" {
+                                info!(conn = %c.id, detail = %c.quality_detail, "video: quality ok");
+                            } else {
+                                warn!(conn = %c.id, health = %c.quality_health, detail = %c.quality_detail, problems = %problems, "video: quality in trouble");
+                            }
+                        }
                         st.conns.insert(
                             c.id.clone(),
                             Seen {
@@ -492,6 +535,11 @@ pub fn report(
             skipped_6h: w[3].2,
             spark: history.video_spark(&s.conn.id, now)?,
             age_s: Some(i64::try_from(s.at.elapsed().as_secs()).unwrap_or(i64::MAX)),
+            bpp: s.conn.bpp,
+            fps: s.conn.fps,
+            quality_detail: some(s.conn.quality_detail),
+            quality_health: some(s.conn.quality_health),
+            quality_problems: s.conn.quality_problems,
         });
     }
     connections.sort_by(|a, b| a.id.cmp(&b.id));
@@ -647,6 +695,112 @@ mod tests {
         let jxs = &n.connections[1];
         assert_eq!(jxs.sink, "10.77.9.202:7002");
         assert_eq!(jxs.latency_ms, Some(15.969));
+    }
+
+    /// An OBS box's JPEG XS records with their quality (#245, camera-box
+    /// issue 1589, as strih-snv serves it since 11.12.2026): an input at
+    /// its receiver's cap, the program output stepping its bpp itself, and
+    /// a record whose quality fields are `null`.
+    const QUALITY: &str = r#"{"schema": 1, "node": "strih-snv", "kind": "obs", "run_id": "r1",
+        "connections": [
+          {"id": "jxs:strih-snv:JXS cam1 src", "source": "cam1", "sink": "strih-snv",
+           "sink_input": "JXS cam1 src", "kind": "jxs", "direction": "in", "latency_ms": 36,
+           "bpp": 4, "fps": 30.0, "bpp_cap": 4, "quality_at": "2026-12-11T22:10:05+01:00",
+           "quality_detail": "4 bpp (cap 4) · 30.0 fps · lost 0/5 s",
+           "quality_health": "ok", "quality_problems": []},
+          {"id": "jxs:strih-snv:program", "source": "strih-snv", "sink": "stream-snv",
+           "kind": "jxs", "direction": "out", "bpp": 8, "fps": 26.5, "bpp_auto": true,
+           "encode_ms_avg": 28.2, "encode_ms_max": 33.4,
+           "quality_detail": "8 bpp (auto) · 26.5 fps · encode 28.2/33.4 ms · dropped 0/5 s",
+           "quality_health": "warn", "quality_problems": ["26.5 fps, under 27", 5]},
+          {"id": "jxs:strih-snv:JXS cam3 src", "sink": "strih-snv", "kind": "jxs",
+           "direction": "in", "bpp": null, "fps": null, "bpp_cap": null,
+           "quality_detail": null, "quality_health": null, "quality_problems": null}]}"#;
+
+    #[test]
+    fn a_jpeg_xs_links_quality_is_read_with_nulls_and_without() {
+        let n = parse_node(QUALITY).unwrap();
+        let cam = &n.connections[0];
+        assert_eq!((cam.bpp, cam.fps), (Some(4.0), Some(30.0)));
+        assert_eq!(cam.quality_detail, "4 bpp (cap 4) · 30.0 fps · lost 0/5 s");
+        assert_eq!(cam.quality_health, "ok");
+        assert!(cam.quality_problems.is_empty());
+        let pgm = &n.connections[1];
+        assert_eq!((pgm.bpp, pgm.fps), (Some(8.0), Some(26.5)));
+        assert_eq!(pgm.quality_health, "warn");
+        // An item that is no text is said as its JSON, not a refused read.
+        assert_eq!(pgm.quality_problems, ["26.5 fps, under 27", "5"]);
+        let nulls = &n.connections[2];
+        assert_eq!((nulls.bpp, nulls.fps), (None, None));
+        assert_eq!(
+            (nulls.quality_detail.as_str(), nulls.quality_health.as_str()),
+            ("", "")
+        );
+        assert!(nulls.quality_problems.is_empty());
+        // An older node, or a link of another kind: none of them.
+        for c in parse_node(OBS)
+            .unwrap()
+            .connections
+            .iter()
+            .chain(&parse_node(CAM).unwrap().connections)
+        {
+            assert_eq!((c.fps, c.quality_health.as_str()), (None, ""), "{}", c.id);
+            assert!(c.quality_detail.is_empty() && c.quality_problems.is_empty());
+        }
+        // camera-box 1.8.19's cambox gives a JPEG XS output's bpp alone.
+        assert_eq!(parse_node(CAM).unwrap().connections[1].bpp, Some(4.0));
+    }
+
+    #[test]
+    fn the_report_gives_each_link_its_quality_and_none_without() {
+        let history = crate::history::Store::memory().unwrap();
+        let latest: Latest = Arc::default();
+        for c in parse_node(QUALITY).unwrap().connections {
+            latest.write().unwrap().conns.insert(
+                c.id.clone(),
+                Seen {
+                    node: "strih-snv".into(),
+                    conn: c,
+                    at: Instant::now(),
+                },
+            );
+        }
+        let r = report(&latest, &history, 1_800_000_000).unwrap();
+        let by = |id: &str| r.connections.iter().find(|c| c.id == id).unwrap();
+        let cam = by("jxs:strih-snv:JXS cam1 src");
+        assert_eq!((cam.bpp, cam.fps), (Some(4.0), Some(30.0)));
+        assert_eq!(
+            cam.quality_detail.as_deref(),
+            Some("4 bpp (cap 4) · 30.0 fps · lost 0/5 s")
+        );
+        assert_eq!(cam.quality_health.as_deref(), Some("ok"));
+        let pgm = by("jxs:strih-snv:program");
+        assert_eq!(pgm.quality_health.as_deref(), Some("warn"));
+        assert_eq!(pgm.quality_problems, ["26.5 fps, under 27", "5"]);
+        // Null fields are none, never an empty text.
+        let nulls = by("jxs:strih-snv:JXS cam3 src");
+        assert_eq!(
+            (nulls.bpp, &nulls.quality_detail, &nulls.quality_health),
+            (None, &None, &None)
+        );
+        assert!(nulls.quality_problems.is_empty());
+        // The API's answer reads back the same, and an older server's
+        // answer (no quality fields) reads as none.
+        let json = serde_json::to_string(cam).unwrap();
+        assert_eq!(&serde_json::from_str::<api::VideoConn>(&json).unwrap(), cam);
+        let mut old = serde_json::to_value(cam).unwrap();
+        for k in [
+            "bpp",
+            "fps",
+            "quality_detail",
+            "quality_health",
+            "quality_problems",
+        ] {
+            old.as_object_mut().unwrap().remove(k);
+        }
+        let old: api::VideoConn = serde_json::from_value(old).unwrap();
+        assert_eq!((old.bpp, old.quality_health), (None, None));
+        assert!(old.quality_problems.is_empty());
     }
 
     #[test]
