@@ -187,10 +187,14 @@ function startService(at: string): Promise<Server> {
   });
 }
 
-// One WebSocket frame a client sent (masked, RFC 6455): its text, `null`
-// for a frame that is no text, `undefined` until the whole frame is there.
+// One WebSocket frame a client sent (RFC 6455): its text, `null` for any
+// frame that is not one whole masked text frame (FIN set, mask bit set,
+// opcode 1: a client must mask, and the command is one frame), `undefined`
+// until the whole frame is there.
 function textFrame(b: Buffer): string | null | undefined {
   if (b.length < 2) return undefined;
+  const fin = (b[0] & 0x80) !== 0;
+  if (!fin || (b[1] & 0x80) === 0) return null;
   const op = b[0] & 0x0f;
   let len = b[1] & 0x7f;
   let at = 2;
@@ -221,9 +225,11 @@ function textFrame(b: Buffer): string | null | undefined {
 // `SET-ID-OF <A-Z> <1-99>`: `wanted` at once, and the WiFi light with that
 // letter joins again a second later on `cam<n>` (its id ends with its
 // number, as strih-tally's). There is no `ws` package and node 20 has no
-// WebSocket server: the upgrade and the one masked frame are read here.
-// `GET /_test/heard` lists every message with its User-Agent, `POST
-// /_test/reset` puts the lights back and forgets them.
+// WebSocket server: the upgrade and the one masked frame are read here
+// (anything else is refused). `GET /_test/heard` lists every message with
+// its User-Agent; `POST /_test/off?letter=C` switches a light off (its link
+// goes, its wanted stays); `POST /_test/driver?letter=B&by=cambox` changes
+// who drives it; `POST /_test/reset` puts the lights back and forgets them.
 function startNoSettings(at: string): Promise<Server> {
   const [host, port] = at.split(":");
   const first = () => ({
@@ -269,13 +275,24 @@ function startNoSettings(at: string): Promise<Server> {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify(body));
         };
-        const asked = `${req.method} ${req.url}`;
+        const url = new URL(req.url ?? "/", "http://fake");
+        const asked = `${req.method} ${url.pathname}`;
+        const light = () => state.lights.find((l) => l.letter === url.searchParams.get("letter"));
         if (asked === "GET /api/status") json(status());
         else if (asked === "GET /_test/heard") json(heard);
         else if (asked === "POST /_test/reset") {
           state = first();
           heard = [];
           json({ reset: true });
+        } else if (asked === "POST /_test/off" && light()) {
+          // The light is switched off: its link goes, its wanted stays.
+          const off = light();
+          state.lights = state.lights.filter((l) => l !== off);
+          json({ off: off?.letter });
+        } else if (asked === "POST /_test/driver" && light()) {
+          // The light is plugged into a cambox (or back on WiFi).
+          light()!.driven_by = url.searchParams.get("by");
+          json({ driven_by: light()!.driven_by });
         } else {
           res.writeHead(426, { "content-type": "text/plain" });
           res.end("Failed to open a WebSocket connection: missing Connection header.\n\nYou cannot access a WebSocket server directly with a browser. You need a WebSocket client.\n");
@@ -295,10 +312,13 @@ function startNoSettings(at: string): Promise<Server> {
       const read = () => {
         const text = textFrame(got);
         if (text === undefined) return false;
-        if (text !== null) {
-          heard.push({ text, agent });
-          take(text);
+        if (text === null) {
+          // Not one whole masked text frame: refused, nothing taken.
+          socket.destroy();
+          return true;
         }
+        heard.push({ text, agent });
+        take(text);
         // A close frame, then the end: one message per connection.
         socket.end(Buffer.from([0x88, 0x00]));
         return true;
