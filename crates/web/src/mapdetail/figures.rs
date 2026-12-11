@@ -32,7 +32,7 @@ fn device(d: Detail, name: &str) -> AnyView {
     });
     let encoders = sent
         .iter()
-        .filter_map(|c| quality("map-node-out", c, c.sink_input.clone()))
+        .filter_map(|c| quality("map-fig-encoder", c, c.sink_input.clone()))
         .collect_view();
     // Its lines in the view shown (#213: what is drawn there).
     d.graph.with(|g| {
@@ -175,8 +175,8 @@ fn quality(id: &'static str, c: &dcontroller_api::VideoConn, key: String) -> Opt
     let detail = c.quality_detail.clone().unwrap_or_default();
     let problems = health.map(|_| {
         let p = &c.quality_problems;
-        let id = if id == "map-node-out" {
-            "map-node-out-problems"
+        let id = if id == "map-fig-encoder" {
+            "map-fig-encoder-problems"
         } else {
             "map-video-problems"
         };
