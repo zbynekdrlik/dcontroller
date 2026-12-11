@@ -198,8 +198,9 @@ pub fn device_of(e: &ChangeEntry) -> Option<&str> {
     match (e.kind.as_str(), e.what.as_str()) {
         ("status", "mdns" | "mdns-browser" | "network-floor") => None,
         // A rig service (#197) is no Dante device, nor a device on a
-        // switch port (#215: a MAC, its name the PC's or several devices').
-        ("service" | "port", _) => None,
+        // switch port (#215: a MAC, its name the PC's or several devices'),
+        // nor a tally light's service (#246).
+        ("service" | "port" | "tally", _) => None,
         _ if e.rx_device.is_empty() => None,
         _ => Some(&e.rx_device),
     }
@@ -234,6 +235,7 @@ mod tests {
         assert_eq!(device_of(&e("status", "mdns", "amp, this server")), None);
         assert_eq!(device_of(&e("status", "network-floor", "v1")), None);
         assert_eq!(device_of(&e("port", "move", "wireless-mics")), None);
+        assert_eq!(device_of(&e("tally", "B", "10.77.9.202:9240")), None);
         assert_eq!(device_of(&e("subscribe", "", "")), None);
         assert_eq!(
             around("Stage L @ desk ← Mix L @ desk", "desk"),

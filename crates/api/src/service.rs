@@ -101,6 +101,156 @@ impl Link {
     }
 }
 
+/// The status field a service names when it takes tally numbers (#246,
+/// strih-tally): how to send one, in its own words. Its presence is the
+/// service saying it takes `SET-ID-OF <A-Z> <1-99>` over its WebSocket;
+/// no app name is looked at.
+pub const TALLY_COMMAND: &str = "set_number";
+/// The status field with the number the owner gave each letter (#246).
+pub const TALLY_WANTED: &str = "wanted";
+/// Who drives a light that refuses a number from dcontroller: a cambox
+/// sets it over USB (#246).
+pub const DRIVEN_BY_CAMBOX: &str = "cambox";
+
+/// One tally light of a service that takes tally numbers (#246), by its
+/// letter: a lettered light its status lists in `links`, or a letter of
+/// its `wanted` with no light connected now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TallyLight {
+    /// `A`..`Z`.
+    pub letter: String,
+    /// A light with this letter is connected now.
+    pub connected: bool,
+    /// The camera it shows now, its link's `to` (`cam5`); `None` when no
+    /// light is connected, or it names none.
+    pub camera: Option<String>,
+    /// The number the owner gave this letter (`wanted`), if any.
+    pub wanted: Option<u32>,
+    /// `cambox`, `wifi`, or `None` when the service does not know.
+    pub driven_by: Option<String>,
+    pub board: Option<String>,
+    pub fw: Option<String>,
+    pub health: Option<String>,
+}
+
+impl TallyLight {
+    /// Whether dcontroller may set its number: not a light a cambox drives
+    /// (it refuses one and keeps its cambox's camera).
+    pub fn settable(&self) -> bool {
+        self.driven_by.as_deref() != Some(DRIVEN_BY_CAMBOX)
+    }
+}
+
+/// The camera a tally number names, as the light's `to` reads after it
+/// takes it: `cam3`.
+pub fn tally_camera(n: u32) -> String {
+    format!("cam{n}")
+}
+
+/// A tally letter as the service writes it: one of `A`..`Z`, the case
+/// aside; `None` for anything else.
+pub fn tally_letter(text: &str) -> Option<String> {
+    let t = text.trim();
+    let mut chars = t.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() => Some(c.to_ascii_uppercase().to_string()),
+        _ => None,
+    }
+}
+
+/// Whether a status names [`TALLY_COMMAND`]: the service takes tally
+/// numbers (#246).
+pub fn takes_tally(status: &Value) -> bool {
+    status.get(TALLY_COMMAND).is_some_and(|v| !v.is_null())
+}
+
+/// The tally lights a status reports (#246), by letter from A: none unless
+/// it names [`TALLY_COMMAND`]. A link with no letter (an old light) is no
+/// light; a second link with a letter already seen is left out (one line
+/// per letter); a `wanted` letter with no light connected is listed
+/// unconnected. Fields of the wrong type read as missing.
+pub fn tally_lights(status: &Value) -> Vec<TallyLight> {
+    if !takes_tally(status) {
+        return Vec::new();
+    }
+    let word = |v: &Value, k: &str| match v.get(k) {
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    let wanted = status.get(TALLY_WANTED).and_then(Value::as_object);
+    let wanted_of = |letter: &str| {
+        wanted?
+            .iter()
+            .find(|(k, _)| tally_letter(k).as_deref() == Some(letter))
+            .and_then(|(_, v)| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let mut out: Vec<TallyLight> = Vec::new();
+    let links = status.get("links").and_then(Value::as_array);
+    for v in links.into_iter().flatten() {
+        let Some(letter) = v
+            .get("letter")
+            .and_then(Value::as_str)
+            .and_then(tally_letter)
+        else {
+            continue;
+        };
+        if out.iter().any(|l| l.letter == letter) {
+            continue;
+        }
+        out.push(TallyLight {
+            wanted: wanted_of(&letter),
+            connected: true,
+            camera: word(v, "to"),
+            driven_by: word(v, "driven_by"),
+            board: word(v, "board"),
+            fw: word(v, "fw"),
+            health: word(v, "health"),
+            letter,
+        });
+    }
+    for k in wanted.into_iter().flat_map(|w| w.keys()) {
+        let Some(letter) = tally_letter(k) else {
+            continue;
+        };
+        if out.iter().all(|l| l.letter != letter) {
+            out.push(TallyLight {
+                wanted: wanted_of(&letter),
+                letter,
+                ..TallyLight::default()
+            });
+        }
+    }
+    out.sort_by(|a, b| a.letter.cmp(&b.letter));
+    out
+}
+
+/// `POST /api/services/{id}/tally`: the number a lettered light is to
+/// show (#246). Any number is taken here; the server refuses one outside
+/// 1-99 in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TallySet {
+    pub letter: String,
+    pub number: i64,
+}
+
+/// Its answer: `ok` once the service reads back the number (and the
+/// light, when connected, its camera); `ok: false` with the words of a
+/// refusal or of what was read, never an HTTP error.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TallySetReply {
+    pub ok: bool,
+    /// The command went out to the service.
+    pub sent: bool,
+    pub message: String,
+    /// The light as last read (after the change when it was sent).
+    pub light: Option<TallyLight>,
+}
+
 /// `GET /api/services`: one configured service as last read.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -198,6 +348,12 @@ impl Service {
         out
     }
 
+    /// Its tally lights (#246): none unless its status names
+    /// [`TALLY_COMMAND`].
+    pub fn tally_lights(&self) -> Vec<TallyLight> {
+        tally_lights(&self.status)
+    }
+
     /// The status fields beyond the contract's, in the service's order, as
     /// the panel shows them (#213): each by its key's [`words`], an object
     /// as a list of its fields (an object inside said by its key's words
@@ -205,11 +361,15 @@ impl Service {
     /// (#227: vdisplay's `screens` keyed by connector, its `receivers`
     /// list) is a row per item: an object's item by its key as the service
     /// writes it (`screens HDMI-A-1`, never split into words), a list's by
-    /// its number from 1. `config` is left out: the settings form shows it.
+    /// its number from 1. `config` is left out: the settings form shows it;
+    /// so are a tally service's `wanted` and `set_number` (#246): its
+    /// lights show them.
     pub fn own_fields(&self) -> Vec<(String, Shown)> {
         let Some(o) = self.status.as_object() else {
             return Vec::new();
         };
+        let tally = takes_tally(&self.status);
+        let lights = |k: &str| tally && (k == TALLY_COMMAND || k == TALLY_WANTED);
         let list = |fields: &serde_json::Map<String, Value>| {
             let mut list = Vec::new();
             listed(fields, "", &mut list);
@@ -218,7 +378,7 @@ impl Service {
         let mut out = Vec::new();
         for (k, v) in o
             .iter()
-            .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()) && *k != "config")
+            .filter(|(k, _)| !CONTRACT_FIELDS.contains(&k.as_str()) && *k != "config" && !lights(k))
         {
             match v {
                 Value::Object(items) if !items.is_empty() && items.values().all(object) => {
@@ -833,6 +993,122 @@ mod tests {
             got,
             [Some(16_000), Some(37_250), None, None, None, None, Some(0)]
         );
+    }
+
+    /// strih-tally's status as read live on 11.12.2026 (#246), with an
+    /// old light (no letter), a cambox light and a second B added.
+    fn tally_status() -> Value {
+        json!({"app": "strih-tally", "version": "sha256:6725b900f581", "run_id": "577339-1797024792",
+            "health": "ok", "problems": [], "pgm": 3, "pvw": 6, "program_scene": "Cam 3",
+            "preview_scene": "Cam 6", "obs_connected": true,
+            "links": [
+                {"id": "ESP-4117D4-5", "to": "cam5", "kind": "tally", "direction": "down", "health": "ok",
+                    "problems": [], "detail": "off", "ip": "10.77.9.156", "letter": "D", "board": "esp32s3",
+                    "fw": 10, "driven_by": "wifi"},
+                {"id": "ESP-412110-3", "to": "cam3", "kind": "tally", "direction": "down", "health": "ok",
+                    "problems": [], "detail": "program · Cam 3", "ip": "10.77.9.163", "letter": "B",
+                    "board": "esp32s3", "fw": 10, "driven_by": "wifi"},
+                {"id": "ESP-OLD-1", "to": "cam8", "kind": "tally", "letter": null, "board": null, "fw": 7,
+                    "driven_by": null},
+                {"id": "ESP-USB-2", "to": "cam2", "kind": "tally", "letter": "c", "board": "esp8266",
+                    "fw": "9b", "driven_by": "cambox", "health": "warn"},
+                {"id": "ESP-SECOND-B", "to": "cam9", "kind": "tally", "letter": "B", "driven_by": "wifi"}
+            ],
+            "wanted": {"A": 7, "B": 3, "C": 4, "D": 5, "E": "x"},
+            "set_number": "send the text `SET-ID-OF <A-Z> <1-99>` over this service's WebSocket (port 9240)"})
+    }
+
+    #[test]
+    fn a_tally_service_lists_one_light_per_letter_with_its_camera_and_wanted_number() {
+        let s = Service {
+            status: tally_status(),
+            ..Service::default()
+        };
+        let l = s.tally_lights();
+        let letters: Vec<&str> = l.iter().map(|x| x.letter.as_str()).collect();
+        // A wanted letter with no light (A, E), the lettered lights by
+        // letter; the old light (no letter) is none, the second B left out.
+        assert_eq!(letters, ["A", "B", "C", "D", "E"]);
+        assert_eq!(
+            l[0],
+            TallyLight {
+                letter: "A".into(),
+                wanted: Some(7),
+                ..TallyLight::default()
+            },
+            "a wanted letter with no light connected: no camera"
+        );
+        assert!(
+            l[0].settable(),
+            "a light that is off takes it when it joins"
+        );
+        assert_eq!(
+            l[1],
+            TallyLight {
+                letter: "B".into(),
+                connected: true,
+                camera: Some("cam3".into()),
+                wanted: Some(3),
+                driven_by: Some("wifi".into()),
+                board: Some("esp32s3".into()),
+                fw: Some("10".into()),
+                health: Some("ok".into()),
+            }
+        );
+        // A lower-case letter is its letter; a cambox light is not settable.
+        assert_eq!(l[2].letter, "C");
+        assert_eq!(l[2].camera.as_deref(), Some("cam2"));
+        assert_eq!(l[2].wanted, Some(4));
+        assert_eq!(l[2].fw.as_deref(), Some("9b"));
+        assert!(!l[2].settable());
+        assert!(l[3].settable());
+        // A wanted that is no number is none.
+        assert_eq!((l[4].connected, l[4].wanted), (false, None));
+        // The lights show `wanted` and `set_number`: not plain fields too.
+        let keys: Vec<String> = s.own_fields().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            keys,
+            [
+                "pgm",
+                "pvw",
+                "program scene",
+                "preview scene",
+                "obs connected"
+            ]
+        );
+        assert_eq!(tally_camera(3), "cam3");
+    }
+
+    #[test]
+    fn a_status_with_no_set_number_lists_no_tally_lights() {
+        let mut st = tally_status();
+        st.as_object_mut().unwrap().remove("set_number");
+        let s = Service {
+            status: st,
+            ..Service::default()
+        };
+        assert!(s.tally_lights().is_empty());
+        // Its `wanted` is then a field of its own, as any other.
+        assert!(s.own_fields().iter().any(|(k, _)| k == "wanted"));
+        let mut st = tally_status();
+        st["set_number"] = Value::Null;
+        assert!(tally_lights(&st).is_empty(), "null names none");
+        assert!(Service::default().tally_lights().is_empty());
+        // Lettered links but no `wanted`: the lights, no number wanted.
+        let mut st = tally_status();
+        st.as_object_mut().unwrap().remove("wanted");
+        let l = tally_lights(&st);
+        assert_eq!(l.len(), 3);
+        assert!(l.iter().all(|x| x.connected && x.wanted.is_none()));
+    }
+
+    #[test]
+    fn a_tally_letter_is_one_of_a_to_z_the_case_aside() {
+        assert_eq!(tally_letter("b").as_deref(), Some("B"));
+        assert_eq!(tally_letter(" Z ").as_deref(), Some("Z"));
+        for bad in ["", "AB", "1", "Ä", "-", "b c"] {
+            assert_eq!(tally_letter(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
