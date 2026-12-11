@@ -59,9 +59,25 @@ pub fn wanted(l: &TallyLight) -> String {
         .map_or_else(|| "none".to_owned(), svc::tally_camera)
 }
 
-/// Who drives it: `wifi`, `cambox`, or `unknown`.
+/// Who drives it: `wifi`, `cambox`, or `unknown`; one the server last saw
+/// (the light is off, or names none now) says so.
 pub fn driven(l: &TallyLight) -> String {
-    l.driven_by.clone().unwrap_or_else(|| "unknown".to_owned())
+    match (&l.driven_by, l.remembered) {
+        (Some(d), true) => format!("{d} (last seen)"),
+        (Some(d), false) => d.clone(),
+        (None, _) => "unknown".to_owned(),
+    }
+}
+
+/// Service `id`'s light `letter` in the services read; `None` when it is
+/// not there.
+fn live(services: &[svc::Service], id: &str, letter: &str) -> Option<TallyLight> {
+    services
+        .iter()
+        .find(|s| s.id.eq_ignore_ascii_case(id))?
+        .tally_lights()
+        .into_iter()
+        .find(|l| l.letter == letter)
 }
 
 /// Its board and firmware: `esp32s3 · fw 10`; empty when neither is known.
@@ -100,6 +116,8 @@ fn row(t: TallyCtl, id: String, l: TallyLight) -> impl IntoView {
         view! {
             <button class="act" data-testid="tally-change" data-letter=l.letter.clone()
                 on:click=move |_| {
+                    // A new ask: the last answer goes.
+                    t.note.set(None);
                     t.number.set(start(&light));
                     t.open.set(Some((id.clone(), light.clone())));
                 }>"Change"</button>
@@ -168,13 +186,18 @@ pub fn Lights(id: String) -> impl IntoView {
 }
 
 /// The change dialog: a number 1-99, set only on "Set camN". Built again
-/// only when it opens or closes, so typing keeps the focus.
+/// only when it opens or closes (a `Memo` of its service and letter), so
+/// typing keeps the focus; the field is a text the operator types (never
+/// written back, so a half-typed entry stays), its light's line read live.
 #[component]
 pub fn Dialog() -> impl IntoView {
     let t = expect_context::<TallyCtl>();
     let m = expect_context::<MapCtl>();
     let picked = Memo::new(move |_| t.number.with(|x| number(x)));
     let set = move |_| {
+        if t.busy.get_untracked() {
+            return;
+        }
         let (Some((id, l)), Some(n)) = (t.open.get_untracked(), picked.get_untracked()) else {
             return;
         };
@@ -196,21 +219,38 @@ pub fn Dialog() -> impl IntoView {
         });
     };
     let shown = Memo::new(move |_| {
-        t.open.with(|o| {
-            o.as_ref()
-                .map(|(_, l)| (l.letter.clone(), camera_now(l), wanted(l)))
-        })
+        t.open
+            .with(|o| o.as_ref().map(|(id, l)| (id.clone(), l.letter.clone())))
     });
+    // The light as the services read says now, else as it was opened.
+    let now = move || {
+        let Some((id, letter)) = shown.get() else {
+            return String::new();
+        };
+        let l = m
+            .services
+            .with(|s| match s {
+                Some(Ok(all)) => live(all, &id, &letter),
+                _ => None,
+            })
+            .or_else(|| {
+                t.open
+                    .with_untracked(|o| o.as_ref().map(|(_, l)| l.clone()))
+            });
+        l.map_or_else(String::new, |l| {
+            format!("camera {} · wanted {}", camera_now(&l), wanted(&l))
+        })
+    };
     move || {
-        shown.get().map(|(letter, now, want)| {
+        shown.get().map(|(_, letter)| {
             view! {
                 <div class="modal-back">
                     <div class="modal" role="dialog" data-testid="tally-dialog">
                         <p data-testid="tally-title">{format!("Light {letter}")}</p>
-                        <p class="muted small" data-testid="tally-now">{format!("camera {now} · wanted {want}")}</p>
+                        <p class="muted small" data-testid="tally-now">{now}</p>
                         <label for="tally-number">"Camera number (1-99)"</label>
-                        <input id="tally-number" type="number" min="1" max="99" step="1" data-testid="tally-number"
-                            prop:value=move || t.number.get()
+                        <input id="tally-number" type="text" inputmode="numeric" data-testid="tally-number"
+                            prop:value=t.number.get_untracked()
                             on:input=move |ev| t.number.set(event_target_value(&ev))/>
                         <div class="buttons">
                             <button data-testid="tally-cancel" prop:disabled=move || t.busy.get()
@@ -243,10 +283,31 @@ mod tests {
             camera: Some("cam5".into()),
             wanted: Some(3),
             driven_by: Some("wifi".into()),
+            remembered: false,
             board: Some("esp32s3".into()),
             fw: Some("10".into()),
             health: Some("ok".into()),
         }
+    }
+
+    #[test]
+    fn a_cambox_light_last_seen_says_so_and_offers_no_change() {
+        // C switched off: the server remembers its cambox.
+        let st = serde_json::json!({"set_number": "x", "wanted": {"C": 2}, "links": []});
+        let s = svc::Service {
+            id: "tally:9240".into(),
+            status: st,
+            tally_drivers: [("C".to_owned(), "cambox".to_owned())].into(),
+            ..svc::Service::default()
+        };
+        let c = live(std::slice::from_ref(&s), "TALLY:9240", "C").unwrap();
+        assert_eq!(
+            (camera_now(&c), driven(&c)),
+            ("not connected".to_owned(), "cambox (last seen)".to_owned())
+        );
+        assert!(!c.settable(), "no Change for it");
+        assert_eq!(live(std::slice::from_ref(&s), "other:1", "C"), None);
+        assert_eq!(live(std::slice::from_ref(&s), "tally:9240", "Q"), None);
     }
 
     #[test]

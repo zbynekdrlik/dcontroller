@@ -22,7 +22,7 @@ use dcontroller_api as api;
 use dcontroller_api::service as svc;
 use serde::Deserialize;
 use serde_json::Value;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::dsync::Names;
 
@@ -121,7 +121,19 @@ pub fn parse(id: &str, body: &str) -> Result<svc::Service, String> {
         status: v.clone(),
         age_s: Some(0),
         error: None,
+        tally_drivers: std::collections::BTreeMap::new(),
     })
+}
+
+/// Remembers the driver each connected tally light of `status` names now
+/// (#246), by letter: a light switched off keeps the one last seen. A
+/// light that names none leaves its letter's memory as it is.
+pub fn remember(drivers: &mut std::collections::BTreeMap<String, String>, status: &Value) {
+    for l in svc::tally_lights(status) {
+        if let (true, Some(d)) = (l.connected, l.driven_by) {
+            drivers.insert(l.letter, d);
+        }
+    }
 }
 
 /// Takes one ask's outcome into a service's slot, as `dsync::take`: an
@@ -246,6 +258,12 @@ struct Slot {
     service: svc::Service,
     at: Option<Instant>,
     misses: u32,
+    /// When the newest read kept outside the reader (a tally set's
+    /// read-back, #246) was started: a read started before it is older
+    /// news and is dropped.
+    kept: Option<Instant>,
+    /// The driver last seen per letter of its tally lights (#246).
+    drivers: std::collections::BTreeMap<String, String>,
 }
 
 /// What every request to a service says it comes from (vdisplay logs it
@@ -294,6 +312,8 @@ impl Services {
                         },
                         at: None,
                         misses: 0,
+                        kept: None,
+                        drivers: std::collections::BTreeMap::new(),
                     })
                     .collect(),
             ),
@@ -365,13 +385,30 @@ impl Services {
             .and_then(|b| parse(id, &b))
     }
 
-    /// Takes one ask's outcome into `id`'s slot; a change of its state is
-    /// said in the log.
-    fn take_in(&self, id: &str, read: Result<svc::Service, String>) {
+    /// Takes one ask's outcome, asked at `started`, into `id`'s slot; a
+    /// change of its state is said in the log. A read started before the
+    /// newest kept one (`kept`, a tally set's read-back, #246) is older
+    /// news and is dropped (`false`). A kept read marks the slot. Each
+    /// answer's tally drivers are remembered per letter.
+    fn take_in(
+        &self,
+        id: &str,
+        started: Instant,
+        read: Result<svc::Service, String>,
+        kept: bool,
+    ) -> bool {
         let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
         let Some(s) = slots.iter_mut().find(|s| s.service.id == id) else {
-            return;
+            return false;
         };
+        if s.kept.is_some_and(|k| started < k) {
+            debug!(service = %id, "service: a read older than the one kept, dropped");
+            return false;
+        }
+        if kept {
+            s.kept = Some(started);
+        }
+        let answered = read.is_ok();
         let was = s.service.state().0;
         take(
             &mut s.service,
@@ -380,6 +417,10 @@ impl Services {
             read,
             Instant::now(),
         );
+        if answered {
+            remember(&mut s.drivers, &s.service.status);
+        }
+        s.service.tally_drivers = s.drivers.clone();
         let (now, why) = s.service.state();
         if was != now {
             if now == "ok" {
@@ -388,19 +429,33 @@ impl Services {
                 warn!(service = %id, state = now, why = %why, "service: state changed");
             }
         }
+        true
     }
 
     /// Keeps a status read outside the reader (#246: a tally set's
-    /// read-back), as the reader's own.
-    fn keep(&self, id: &str, s: svc::Service) {
-        self.take_in(id, Ok(s));
+    /// read-back), asked at `started`, as the reader's own; a reader's read
+    /// started before it is dropped when it lands later.
+    fn keep(&self, id: &str, started: Instant, s: svc::Service) {
+        self.take_in(id, started, Ok(s), true);
+    }
+
+    /// The driver last seen per letter of `id`'s tally lights (#246).
+    fn drivers_of(&self, id: &str) -> std::collections::BTreeMap<String, String> {
+        self.slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.service.id == id)
+            .map(|s| s.drivers.clone())
+            .unwrap_or_default()
     }
 
     /// Asks every service once and takes the answers in.
     fn read_all(&self) {
         for id in self.ids() {
+            let started = Instant::now();
             let read = self.status_now(&id);
-            self.take_in(&id, read);
+            self.take_in(&id, started, read, false);
         }
     }
 
