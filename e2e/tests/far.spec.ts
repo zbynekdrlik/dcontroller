@@ -14,12 +14,13 @@ const SEND = resolve(root, "target/debug/examples/far_send");
 function send(seconds: number, dropEvery?: number): Promise<string> {
   const args = [`${FAR.senderIp}:0`, FAR.stream, String(seconds), ...(dropEvery ? [String(dropEvery)] : [])];
   return new Promise((ok, fail) => {
-    const c = spawn(SEND, args, { stdio: ["ignore", "pipe", "ignore"] });
-    let out = "";
+    const c = spawn(SEND, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let [out, err] = ["", ""];
     c.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    c.stderr.on("data", (d: Buffer) => (err += d.toString()));
     c.once("error", fail);
     // "close": the process ended and its output is all read.
-    c.once("close", (code) => (code === 0 ? ok(out) : fail(new Error(`far_send exited with ${code}`))));
+    c.once("close", (code) => (code === 0 ? ok(out) : fail(new Error(`far_send exited with ${code}: ${err.trim()}`))));
   });
 }
 
@@ -75,13 +76,14 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     // buffer (dstack v0.6.285, #243), not every 15 ms (~100 asks, a resend
     // flood on the choir Wi-Fi). Measured: 17 per packet (the last
     // buffer's packets fewer), 70 on v0.6.284; a busy runner only asks
-    // later, so fewer.
+    // later, so fewer. At least 12: a pin that asks much less (e.g. no
+    // buffer / 16 cap, ~7) fails here too.
     const said = await lossy;
     const m = said.match(/^dropped: (\d+), asked: (\d+)$/m);
     expect(m, said).not.toBeNull();
     const [dropped, asked] = [Number(m![1]), Number(m![2])];
     expect(dropped).toBeGreaterThan(0);
-    expect(asked).toBeGreaterThan(dropped);
+    expect(asked / dropped).toBeGreaterThanOrEqual(12);
     expect(asked / dropped).toBeLessThanOrEqual(20);
 
     // Stopped from the page: not running at once (its status file goes).
