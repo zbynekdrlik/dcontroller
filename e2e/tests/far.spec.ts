@@ -70,7 +70,17 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     await expect(row.getByTestId("far-state")).toContainText("concealed");
     await expect(page.locator('[data-testid="part-chip"][data-part="far"]')).toHaveAttribute("data-state", "warn");
     expect((await far()).minute.concealed).toBeGreaterThan(0);
-    await lossy;
+    // The bridge asks a packet that never comes again, each time waiting
+    // twice as long, at most the buffer / 16: 18 asks over the 1.5 s
+    // buffer (dstack v0.6.285, #243), not every 15 ms (~100 asks, a resend
+    // flood on the choir Wi-Fi).
+    const said = await lossy;
+    const m = said.match(/^dropped: (\d+), asked: (\d+)$/m);
+    expect(m, said).not.toBeNull();
+    const [dropped, asked] = [Number(m![1]), Number(m![2])];
+    expect(dropped).toBeGreaterThan(0);
+    expect(asked).toBeGreaterThan(dropped);
+    expect(asked / dropped).toBeLessThanOrEqual(20);
 
     // Stopped from the page: not running at once (its status file goes).
     await row.getByTestId("far-stop").click();
