@@ -219,10 +219,11 @@ fn main() -> Result<(), String> {
                 tone(&mut buf);
                 packets.push(&buf, |b| {
                     sent += 1;
-                    if sent.is_multiple_of(n) {
+                    // One the socket did not take (its buffer full, as it
+                    // does not block) is lost as well: the bridge asks it
+                    // as a dropped one.
+                    if sent.is_multiple_of(n) || socket.send_to(b, bridge).is_err() {
                         dropped += 1;
-                    } else {
-                        let _ = socket.send_to(b, bridge);
                     }
                 });
                 asked += nacked(&socket, &mut got)?;

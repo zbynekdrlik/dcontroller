@@ -73,7 +73,9 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     // The bridge asks a packet that never comes again, each time waiting
     // twice as long, at most the buffer / 16: 18 asks over the 1.5 s
     // buffer (dstack v0.6.285, #243), not every 15 ms (~100 asks, a resend
-    // flood on the choir Wi-Fi).
+    // flood on the choir Wi-Fi). Measured: 17 per packet (the last
+    // buffer's packets fewer), 70 on v0.6.284; a busy runner only asks
+    // later, so fewer.
     const said = await lossy;
     const m = said.match(/^dropped: (\d+), asked: (\d+)$/m);
     expect(m, said).not.toBeNull();
