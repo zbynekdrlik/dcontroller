@@ -110,6 +110,10 @@ impl Link {
 pub const TALLY_COMMAND: &str = "set_number";
 /// The status field with the number the owner gave each letter (#246).
 pub const TALLY_WANTED: &str = "wanted";
+/// The status field with each letter's driver as the service last saw it,
+/// kept on its disk, also while the light is off (#246, camera-box issue
+/// 1587): `{"A": "cambox", "B": "wifi"}`.
+pub const TALLY_DRIVERS: &str = "drivers";
 /// Who drives a light that refuses a number from dcontroller: a cambox
 /// sets it over USB (#246).
 pub const DRIVEN_BY_CAMBOX: &str = "cambox";
@@ -129,12 +133,13 @@ pub struct TallyLight {
     pub camera: Option<String>,
     /// The number the owner gave this letter (`wanted`), if any.
     pub wanted: Option<u32>,
-    /// `cambox`, `wifi`, or `None` when the service does not know: as its
-    /// status says now, else as the server last saw it ([`Self::remembered`]).
+    /// `cambox`, `wifi`, or `None` when nobody knows: its connected link's
+    /// own `driven_by` first, else the status's `drivers` (the service's
+    /// last seen), else the server's memory ([`Self::remembered`]).
     pub driven_by: Option<String>,
-    /// `driven_by` is the one the server last saw, not in the status now
-    /// (a light switched off, or one that names none): a cambox's light
-    /// that is off keeps refusing a number when it joins again.
+    /// `driven_by` is a driver last seen, not the connected light's own (a
+    /// light switched off, or one that names none): a cambox's light that
+    /// is off keeps refusing a number when it joins again.
     pub remembered: bool,
     pub board: Option<String>,
     pub fw: Option<String>,
@@ -182,9 +187,13 @@ pub fn tally_lights(status: &Value) -> Vec<TallyLight> {
     tally_lights_with(status, &BTreeMap::new())
 }
 
-/// [`tally_lights`], a light whose status names no driver taking the one
-/// `seen` last for its letter (the server's memory across reads,
-/// [`Service::tally_drivers`]), marked [`TallyLight::remembered`].
+/// [`tally_lights`], each light's driver by precedence: its connected
+/// link's own `driven_by`; else the status's [`TALLY_DRIVERS`] for its
+/// letter (the service's last seen, kept on its disk); else the one `seen`
+/// last by the server ([`Service::tally_drivers`], the fallback for a
+/// status without `drivers`). A driver last seen is marked
+/// [`TallyLight::remembered`]. A letter only `drivers` names is a light
+/// too (one switched off with no number wanted).
 pub fn tally_lights_with(status: &Value, seen: &BTreeMap<String, String>) -> Vec<TallyLight> {
     if !takes_tally(status) {
         return Vec::new();
@@ -214,7 +223,20 @@ pub fn tally_lights_with(status: &Value, seen: &BTreeMap<String, String>) -> Vec
             by_letter.entry(letter).or_default().push(v);
         }
     }
-    for k in wanted.into_iter().flat_map(|w| w.keys()) {
+    let drivers = status.get(TALLY_DRIVERS).and_then(Value::as_object);
+    let driver_of = |letter: &str| {
+        drivers?
+            .iter()
+            .find(|(k, _)| tally_letter(k).as_deref() == Some(letter))
+            .and_then(|(_, v)| v.as_str())
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
+    };
+    for k in [wanted, drivers]
+        .into_iter()
+        .flatten()
+        .flat_map(|w| w.keys())
+    {
         if let Some(letter) = tally_letter(k) {
             by_letter.entry(letter).or_default();
         }
@@ -234,13 +256,14 @@ pub fn tally_lights_with(status: &Value, seen: &BTreeMap<String, String>) -> Vec
                 .find(shows_wanted)
                 .or_else(|| all.iter().find(healthy))
                 .or_else(|| all.first());
-            let said = one.and_then(|v| word(v, "driven_by"));
-            let remembered = said.is_none() && seen.contains_key(&letter);
+            let own = one.and_then(|v| word(v, "driven_by"));
+            let last = driver_of(&letter).or_else(|| seen.get(&letter).cloned());
+            let remembered = own.is_none() && last.is_some();
             TallyLight {
                 wanted: want,
                 connected: one.is_some(),
                 camera: one.and_then(|v| word(v, "to")),
-                driven_by: said.or_else(|| seen.get(&letter).cloned()),
+                driven_by: own.or(last),
                 remembered,
                 board: one.and_then(|v| word(v, "board")),
                 fw: one.and_then(|v| word(v, "fw")),
@@ -392,14 +415,15 @@ impl Service {
     /// list) is a row per item: an object's item by its key as the service
     /// writes it (`screens HDMI-A-1`, never split into words), a list's by
     /// its number from 1. `config` is left out: the settings form shows it;
-    /// so are a tally service's `wanted` and `set_number` (#246): its
-    /// lights show them.
+    /// so are a tally service's `wanted`, `drivers` and `set_number`
+    /// (#246): its lights show them.
     pub fn own_fields(&self) -> Vec<(String, Shown)> {
         let Some(o) = self.status.as_object() else {
             return Vec::new();
         };
         let tally = takes_tally(&self.status);
-        let lights = |k: &str| tally && (k == TALLY_COMMAND || k == TALLY_WANTED);
+        let lights =
+            |k: &str| tally && (k == TALLY_COMMAND || k == TALLY_WANTED || k == TALLY_DRIVERS);
         let list = |fields: &serde_json::Map<String, Value>| {
             let mut list = Vec::new();
             listed(fields, "", &mut list);
@@ -1205,6 +1229,47 @@ mod tests {
         // An empty memory is not in its JSON (other services, older pages).
         let v = serde_json::to_value(Service::default()).unwrap();
         assert!(v.get("tally_drivers").is_none());
+    }
+
+    #[test]
+    fn a_lights_driver_is_its_own_then_the_services_drivers_then_the_servers_memory() {
+        // camera-box issue 1587: strih-tally names each letter's driver as
+        // it last saw it, kept on its disk, also while the light is off.
+        let st = json!({"set_number": "x", "wanted": {"A": 1, "B": 2, "C": 3, "D": 4},
+        "drivers": {"A": "cambox", "B": "cambox", "c": "wifi", "E": "cambox", "F": 7},
+        "links": [
+            {"id": "a", "to": "cam1", "letter": "A", "driven_by": "wifi"},
+            {"id": "b", "to": "cam2", "letter": "B", "driven_by": null}
+        ]});
+        let seen: BTreeMap<String, String> = [("B", "wifi"), ("C", "cambox"), ("D", "cambox")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let l = tally_lights_with(&st, &seen);
+        let of = |x: &str| {
+            let y = l.iter().find(|y| y.letter == x).unwrap();
+            (y.driven_by.clone(), y.remembered, y.settable())
+        };
+        let d = |s: &str| Some(s.to_owned());
+        // A connected link's own driver comes first.
+        assert_eq!(of("A"), (d("wifi"), false, true));
+        // A connected link naming none: the service's drivers, over memory.
+        assert_eq!(of("B"), (d("cambox"), true, false));
+        // Off: the service's drivers (its letter's case aside) over memory.
+        assert_eq!(of("C"), (d("wifi"), true, true));
+        // The service names none for D: the server's memory.
+        assert_eq!(of("D"), (d("cambox"), true, false));
+        // A letter only `drivers` names is a light, switched off.
+        let e = l.iter().find(|y| y.letter == "E").unwrap();
+        assert_eq!((e.connected, e.wanted, e.settable()), (false, None, false));
+        // A driver that is no word is none: F listed, its driver unknown.
+        assert_eq!(of("F"), (None, false, true));
+        // `drivers` is the lights': not a plain status field.
+        let s = Service {
+            status: st,
+            ..Service::default()
+        };
+        assert!(s.own_fields().iter().all(|(k, _)| k != "drivers"));
     }
 
     #[test]

@@ -4,14 +4,16 @@
 //! number and joins again showing `cam<n>`; a light that is not connected
 //! takes it when it next joins; one a cambox drives refuses it.
 //!
-//! A set is one at a time (the services' save lock), checked against the
-//! service's status read now and the drivers last seen per letter (a
-//! cambox's light switched off is still a cambox's), sent, read back from
-//! its status until the number and the light agree (or [`READ_BACK`]
-//! passes), and logged as a `tally` change: the light's camera before,
-//! asked and after. A refusal is `ok: false` in words, never an HTTP error.
+//! A set is one at a time (the services' tally lock, never a config
+//! save's), checked against the service's status read now and the drivers
+//! last seen per letter (a cambox's light switched off is still a
+//! cambox's), sent, read back from its status until the number and the
+//! light agree (or [`READ_BACK`] passes), and logged as a `tally` change:
+//! the light's camera before, asked and after. A refusal is `ok: false` in
+//! words, never an HTTP error.
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -26,14 +28,24 @@ use super::{Services, user_agent};
 pub const READ_BACK: Duration = Duration::from_secs(15);
 /// How often the status is read meanwhile.
 const READ_AGAIN: Duration = Duration::from_millis(500);
-/// How long the WebSocket's connect, handshake and send may each take.
+/// How long the WebSocket may take in all: connect, then handshake, send
+/// and close together (one deadline, so a slow peer cannot hold a set).
 pub const WS_WAIT: Duration = Duration::from_secs(5);
-/// How long the close handshake is waited for once the command is out.
-const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The numbers a light takes.
 pub const NUMBERS: std::ops::RangeInclusive<i64> = 1..=99;
 /// A light's camera in the log when no light with its letter is connected.
 const NOT_CONNECTED: &str = "not connected";
+/// The most of a letter that is not one said anywhere (the log, the
+/// answer, the journal), as `history.rs` bounds `USAGE_TEXT`.
+pub const LETTER_TEXT: usize = 8;
+
+/// A letter as asked, safe to say: its first [`LETTER_TEXT`] characters,
+/// control characters and quotes escaped, `…` when it was longer.
+pub fn said(letter: &str) -> String {
+    let cut: String = letter.chars().take(LETTER_TEXT).collect();
+    let more = letter.chars().nth(LETTER_TEXT).is_some();
+    format!("{}{}", cut.escape_debug(), if more { "…" } else { "" })
+}
 
 /// What a set asks, checked against the service's status read now and the
 /// drivers `seen` last per letter: the light as read (its letter upper
@@ -48,7 +60,7 @@ pub fn check(
         return Err("it takes no tally numbers (its status names no set_number)".to_owned());
     }
     let Some(letter) = svc::tally_letter(letter) else {
-        return Err(format!("letter {letter:?} is not one of A-Z"));
+        return Err(format!("letter \"{}\" is not one of A-Z", said(letter)));
     };
     let n = u32::try_from(number)
         .ok()
@@ -140,10 +152,53 @@ pub fn judge(status: &Value, letter: &str, n: u32, was_connected: bool) -> Judge
     }
 }
 
+/// A stream that gives up at its deadline: each read or write waits at
+/// most the time left, so a peer that trickles a byte at a time cannot
+/// stretch the exchange past it.
+struct Deadline {
+    stream: TcpStream,
+    until: Instant,
+}
+
+impl Deadline {
+    /// The time left, or `TimedOut` once it is spent.
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left < Duration::from_millis(1) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the WebSocket's time is spent",
+            ));
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.left()?;
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Deadline {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let left = self.left()?;
+        self.stream.set_write_timeout(Some(left))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// Sends `text` as one text message on a WebSocket to `ws://{id}/` (the
-/// first of `addrs` that takes the connection), then closes it. `Ok` once
-/// the message is out: the close is a courtesy, bounded by
-/// [`CLOSE_WAIT`].
+/// first of `addrs` that takes the connection within `wait`), then sends
+/// the close frame and drops the connection without reading the answer.
+/// The handshake, the message and the close share one deadline, `wait`
+/// from the connection. `Ok` once the message is out.
 pub fn send_text(addrs: &[SocketAddr], id: &str, text: &str, wait: Duration) -> Result<(), String> {
     let mut why = format!("{id} resolves to no address");
     let mut stream = None;
@@ -156,11 +211,10 @@ pub fn send_text(addrs: &[SocketAddr], id: &str, text: &str, wait: Duration) -> 
             Err(e) => why = format!("connect {a}: {e}"),
         }
     }
-    let stream = stream.ok_or(why)?;
-    stream
-        .set_read_timeout(Some(wait))
-        .and_then(|()| stream.set_write_timeout(Some(wait)))
-        .map_err(|e| format!("socket: {e}"))?;
+    let stream = Deadline {
+        stream: stream.ok_or(why)?,
+        until: Instant::now() + wait,
+    };
     let uri: tungstenite::http::Uri = format!("ws://{id}/")
         .parse()
         .map_err(|e| format!("ws://{id}/ is no address: {e}"))?;
@@ -168,17 +222,10 @@ pub fn send_text(addrs: &[SocketAddr], id: &str, text: &str, wait: Duration) -> 
     let (mut ws, _) = tungstenite::client(req, stream).map_err(|e| handshake(&e, wait))?;
     ws.send(tungstenite::Message::text(text))
         .map_err(|e| format!("WebSocket message not sent: {e}"))?;
-    if let Err(e) = ws.get_mut().set_read_timeout(Some(CLOSE_WAIT)) {
-        debug!(service = %id, error = %e, "tally: close wait not set");
-    }
-    match ws.close(None) {
-        Ok(()) => {
-            // Read until the service answers the close (or goes, or the
-            // wait passes): never longer than CLOSE_WAIT past the last frame.
-            let until = Instant::now() + CLOSE_WAIT;
-            while Instant::now() < until && ws.read().is_ok() {}
-        }
-        Err(e) => debug!(service = %id, error = %e, "tally: close not sent (the command is out)"),
+    // The command is out: the close frame goes and the connection is
+    // dropped, never waiting on the service's answer.
+    if let Err(e) = ws.close(None) {
+        debug!(service = %id, error = %e, "tally: close not sent (the command is out)");
     }
     Ok(())
 }
@@ -241,7 +288,7 @@ impl Services {
                 ..svc::TallySetReply::default()
             };
         };
-        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.tallying.lock().unwrap_or_else(|e| e.into_inner());
         let started = Instant::now();
         let now = self.status_now(&id);
         if let Ok(s) = &now {
@@ -260,7 +307,9 @@ impl Services {
                     .map(|s| s.name())
             })
             .unwrap_or_default();
-        let letter = svc::tally_letter(&req.letter).unwrap_or_else(|| req.letter.trim().to_owned());
+        // A letter that is no letter is said cut and escaped, in the log,
+        // the answer and the journal alike.
+        let letter = svc::tally_letter(&req.letter).unwrap_or_else(|| said(req.letter.trim()));
         let asked = u32::try_from(req.number)
             .ok()
             .filter(|_| NUMBERS.contains(&req.number))

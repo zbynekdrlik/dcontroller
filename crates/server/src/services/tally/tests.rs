@@ -160,7 +160,8 @@ fn a_number_only_stored_is_never_said_to_be_set() {
 /// HTTP and, on the same port, a WebSocket that takes `SET-ID-OF <L> <n>`:
 /// `wanted` at once, B's `to` after `join` (it joins again). `deaf` takes
 /// the message and changes nothing; `mute` answers no status (503) once it
-/// heard one; `c_on` false switches the cambox's light C off.
+/// heard one; `c_on` false switches the cambox's light C off; `drivers`
+/// is the status's own `drivers` (camera-box issue 1587), none when empty.
 struct Fake {
     b: String,
     wanted: BTreeMap<String, u32>,
@@ -169,6 +170,7 @@ struct Fake {
     heard: Vec<(String, String)>,
     deaf: bool,
     mute: bool,
+    drivers: BTreeMap<String, String>,
 }
 
 impl Fake {
@@ -177,6 +179,9 @@ impl Fake {
         st["wanted"] = json!(self.wanted);
         if !self.c_on {
             st["links"].as_array_mut().unwrap().remove(1);
+        }
+        if !self.drivers.is_empty() {
+            st["drivers"] = json!(self.drivers);
         }
         st
     }
@@ -199,6 +204,7 @@ fn serve(mode: Mode) -> (String, Arc<Mutex<Fake>>) {
         heard: Vec::new(),
         deaf: mode.deaf,
         mute: mode.mute,
+        drivers: BTreeMap::new(),
     }));
     let state = Arc::clone(&fake);
     std::thread::spawn(move || {
@@ -549,4 +555,158 @@ fn a_websocket_that_never_answers_its_handshake_says_it_timed_out() {
     assert_eq!(e, "the WebSocket handshake timed out after 0.3 s");
     assert!(at.elapsed() < Duration::from_secs(2), "bounded by the wait");
     held.join().unwrap();
+}
+
+#[test]
+fn a_letter_that_is_no_letter_is_said_cut_and_escaped_everywhere() {
+    let long = "B\nSET-ID-OF Z 9 and a lot more text";
+    assert_eq!(said(long), "B\\nSET-ID…");
+    assert_eq!(said("BB"), "BB");
+    assert_eq!(said("\"x\""), "\\\"x\\\"");
+    let (addr, fake) = serve(Mode::default());
+    let s = Services::new(std::slice::from_ref(&addr));
+    let (_dir, changes) = log();
+    let out = s.set_tally_within(&addr, &ask(long, 3), "op@site", &changes, READ_BACK);
+    assert_eq!(
+        out.message,
+        "refused: letter \"B\\nSET-ID…\" is not one of A-Z"
+    );
+    assert!(!out.message.contains('\n'));
+    let e = &changes.list().unwrap()[0];
+    assert_eq!(e.what, "B\\nSET-ID…");
+    assert!(!e.what.contains('\n') && e.what.chars().count() <= LETTER_TEXT + 2);
+    assert!(fake.lock().unwrap().heard.is_empty(), "nothing sent");
+}
+
+#[test]
+fn a_cambox_light_seen_before_a_restart_is_still_refused_after_it() {
+    let (addr, fake) = serve(Mode::default());
+    let dir = tempfile::tempdir().unwrap();
+    let file = super::super::drivers::beside(&dir.path().join("history.db"));
+    // Before the restart: the reader sees C on its cambox; it is written.
+    let s = Services::new(std::slice::from_ref(&addr)).keep_drivers_in(file.clone());
+    s.read_all();
+    assert_eq!(
+        super::super::drivers::load(&file).unwrap()[&addr]["C"],
+        "cambox"
+    );
+    drop(s);
+    // C is switched off; the server starts again and is asked at once,
+    // before its reader read anything.
+    fake.lock().unwrap().c_on = false;
+    let s = Services::new(std::slice::from_ref(&addr)).keep_drivers_in(file);
+    let (_dir, changes) = log();
+    let out = s.set_tally_within(&addr, &ask("C", 3), "op@site", &changes, READ_BACK);
+    assert_eq!(
+        out.message,
+        "refused: light C was last seen driven by a cambox: it shows its cambox's camera"
+    );
+    assert!(fake.lock().unwrap().heard.is_empty(), "nothing sent");
+}
+
+#[test]
+fn the_services_own_drivers_refuse_a_cambox_light_off_with_no_memory() {
+    // camera-box issue 1587: strih-tally names each letter's last driver.
+    let (addr, fake) = serve(Mode::default());
+    {
+        let mut f = fake.lock().unwrap();
+        f.c_on = false;
+        f.drivers = BTreeMap::from([
+            ("B".to_owned(), "cambox".to_owned()),
+            ("C".to_owned(), "cambox".to_owned()),
+        ]);
+    }
+    let s = Services::new(std::slice::from_ref(&addr));
+    let (_dir, changes) = log();
+    let out = s.set_tally_within(&addr, &ask("C", 3), "op@site", &changes, READ_BACK);
+    assert_eq!(
+        out.message,
+        "refused: light C was last seen driven by a cambox: it shows its cambox's camera"
+    );
+    // B is connected and says wifi itself: its own word comes first.
+    let out = s.set_tally_within(&addr, &ask("B", 3), "op@site", &changes, READ_BACK);
+    assert!(out.ok, "{}", out.message);
+    assert_eq!(fake.lock().unwrap().heard.len(), 1);
+    // The server remembers what the status's drivers said.
+    assert_eq!(s.drivers_of(&addr)["C"], "cambox");
+}
+
+/// A listener that, after reading the request, writes `head` one byte
+/// every 50 ms (round again) until the peer goes.
+fn trickle(head: &'static [u8]) -> SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let Ok((mut c, _)) = l.accept() else { return };
+        let _ = c.read(&mut [0u8; 2048]);
+        for b in head.iter().cycle().take(400) {
+            if c.write_all(&[*b]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    a
+}
+
+#[test]
+fn a_handshake_that_trickles_is_cut_at_one_deadline() {
+    // Each byte comes well within any per-read timeout; only the whole
+    // handshake's deadline ends it.
+    let a = trickle(b"HTTP/1.1 101 Switching Protocols\r\nX-Slow: ");
+    let at = Instant::now();
+    let e = send_text(
+        &[a],
+        &a.to_string(),
+        "SET-ID-OF B 3",
+        Duration::from_millis(600),
+    )
+    .unwrap_err();
+    assert_eq!(e, "the WebSocket handshake timed out after 0.6 s");
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+}
+
+#[test]
+fn once_the_command_is_out_the_close_goes_and_nothing_is_read() {
+    // A service that takes the message, then trickles pings and never
+    // answers the close: the sender does not wait on it.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    let got = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&got);
+    std::thread::spawn(move || {
+        let Ok((c, _)) = l.accept() else { return };
+        let mut ws = tungstenite::accept(c).unwrap();
+        if let Ok(tungstenite::Message::Text(t)) = ws.read() {
+            seen.lock().unwrap().push(t.to_string());
+        }
+        // Its close frame comes; this side never answers it.
+        if let Ok(m) = ws.read() {
+            seen.lock().unwrap().push(format!("{m:?}"));
+        }
+        for _ in 0..40 {
+            let _ = ws.get_mut().write_all(&[0x89, 0x00]);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let at = Instant::now();
+    send_text(
+        &[a],
+        &a.to_string(),
+        "SET-ID-OF B 3",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(
+        at.elapsed() < Duration::from_millis(500),
+        "never read after the command: {:?}",
+        at.elapsed()
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let got = got.lock().unwrap();
+    assert_eq!(got[0], "SET-ID-OF B 3");
+    assert!(
+        got.get(1).is_some_and(|c| c.starts_with("Close")),
+        "{got:?}"
+    );
 }

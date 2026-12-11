@@ -259,10 +259,15 @@ function textFrame(b: Buffer): string | null | undefined {
 // letter joins again a second later on `cam<n>` (its id ends with its
 // number, as strih-tally's). There is no `ws` package and node 20 has no
 // WebSocket server: the upgrade and the one masked frame are read here
-// (anything else is refused). `GET /_test/heard` lists every message with
-// its User-Agent; `POST /_test/off?letter=C` switches a light off (its link
-// goes, its wanted stays); `POST /_test/driver?letter=B&by=cambox` changes
-// who drives it; `POST /_test/reset` puts the lights back and forgets them.
+// (an upgrade only on `/`, with its own address as Host and
+// `Sec-WebSocket-Version: 13`; anything else is refused). Its status names
+// each letter's last driver in `drivers` (camera-box issue 1587: kept while
+// a light is off) until `POST /_test/drivers?on=0` takes it away (a
+// strih-tally before it: the server's own memory then stands in).
+// `GET /_test/heard` lists every message with its User-Agent; `POST
+// /_test/off?letter=C` switches a light off (its link goes, its wanted and
+// its driver stay); `POST /_test/driver?letter=B&by=cambox` changes who
+// drives it; `POST /_test/reset` puts the lights back and forgets them.
 function startNoSettings(at: string): Promise<Server> {
   const [host, port] = at.split(":");
   const first = () => ({
@@ -272,6 +277,7 @@ function startNoSettings(at: string): Promise<Server> {
       { id: "ESP-E2E0D1-8", to: "cam8", kind: "tally", direction: "down", health: "ok", problems: [] as string[], detail: "off", ip: "10.199.0.52", letter: null, board: null, fw: 7, driven_by: null },
     ] as { id: string; to: string; letter: string | null; driven_by: string | null; [k: string]: unknown }[],
     wanted: { A: 7, B: 5, C: 2 } as Record<string, number>,
+    drivers: { B: "wifi", C: "cambox" } as Record<string, string> | null,
   });
   let state = first();
   let heard: { text: string; agent: string }[] = [];
@@ -285,6 +291,7 @@ function startNoSettings(at: string): Promise<Server> {
     pvw: 5,
     links: state.lights,
     wanted: state.wanted,
+    ...(state.drivers ? { drivers: state.drivers } : {}),
     set_number: `send the text \`SET-ID-OF <A-Z> <1-99>\` over this service's WebSocket (port ${port}); the light with that letter takes the number when it is on WiFi`,
   });
   const take = (text: string) => {
@@ -323,9 +330,15 @@ function startNoSettings(at: string): Promise<Server> {
           state.lights = state.lights.filter((l) => l !== off);
           json({ off: off?.letter });
         } else if (asked === "POST /_test/driver" && light()) {
-          // The light is plugged into a cambox (or back on WiFi).
-          light()!.driven_by = url.searchParams.get("by");
-          json({ driven_by: light()!.driven_by });
+          // The light is plugged into a cambox (or back on WiFi): its link
+          // and the service's last-seen driver both say so.
+          const l = light()!;
+          l.driven_by = url.searchParams.get("by");
+          if (state.drivers && l.letter && l.driven_by) state.drivers[l.letter] = l.driven_by;
+          json({ driven_by: l.driven_by });
+        } else if (asked === "POST /_test/drivers") {
+          state.drivers = url.searchParams.get("on") === "0" ? null : (state.drivers ?? first().drivers);
+          json({ drivers: state.drivers });
         } else {
           res.writeHead(426, { "content-type": "text/plain" });
           res.end("Failed to open a WebSocket connection: missing Connection header.\n\nYou cannot access a WebSocket server directly with a browser. You need a WebSocket client.\n");
@@ -334,8 +347,17 @@ function startNoSettings(at: string): Promise<Server> {
     });
     server.on("upgrade", (req, socket, head: Buffer) => {
       const key = req.headers["sec-websocket-key"];
-      if (typeof key !== "string" || (req.headers.upgrade ?? "").toLowerCase() !== "websocket") {
-        socket.destroy();
+      // strih-tally's lamps' server: its own path, its own address, the
+      // protocol's only version; anything else is refused.
+      const ours =
+        typeof key === "string" &&
+        (req.headers.upgrade ?? "").toLowerCase() === "websocket" &&
+        req.url === "/" &&
+        req.headers.host === NOSETTINGS.at &&
+        req.headers["sec-websocket-version"] === "13";
+      if (!ours) {
+        socket.on("error", () => socket.destroy());
+        socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
       const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
