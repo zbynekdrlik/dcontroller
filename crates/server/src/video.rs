@@ -1096,17 +1096,15 @@ mod tests {
             log.read(slow.clone()),
             Some((Some(ok.clone()), slow.clone()))
         );
-        // Its problems change, its health does not: said too.
+        // Its problems change, its health does not: not said (their
+        // numbers move every read; the next change of word says the newest).
         assert_eq!(log.read(slower.clone()), None);
-        assert_eq!(
-            log.read(slower.clone()),
-            Some((Some(slow.clone()), slower.clone()))
-        );
+        assert_eq!(log.read(slower.clone()), None);
         // A move to none (a node that no longer judges it).
         assert_eq!(log.read(Said::default()), None);
         assert_eq!(
             log.read(Said::default()),
-            Some((Some(slower.clone()), Said::default()))
+            Some((Some(slow.clone()), Said::default()))
         );
         // A link that never had a quality is never said.
         let mut ndi = QualityLog::default();
