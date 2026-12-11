@@ -1,4 +1,4 @@
-import { test, expect, type ConsoleMessage } from "@playwright/test";
+import { test, expect, type ConsoleMessage, type Locator } from "@playwright/test";
 import { NOSETTINGS, nav, newEntries } from "../env";
 
 // Tally lights (#246, owner 11.12.2026: on the Map, in strih-tally's box):
@@ -114,9 +114,26 @@ test("a tally light's number is set from the Map, read back and logged", async (
     await tally("/_test/off?letter=C", { method: "POST" });
     await expect.poll(async () => (await services())?.status?.links?.length, { timeout: 15_000 }).toBe(2);
     await expect(row("C").getByTestId("tally-camera")).toHaveText("not connected", { timeout: 30_000 });
+    // The lines moved after A's answer: the answer is gone.
+    await expect(note).toHaveCount(0);
+    // The service's own `drivers` (camera-box issue 1587) says C is a
+    // cambox's while it is off.
+    expect((await services())?.status?.drivers?.C).toBe("cambox");
     await expect(row("C").getByTestId("tally-driven")).toHaveText("cambox (last seen)");
     await expect(row("C").getByTestId("tally-change")).toHaveCount(0);
     r = await post("C", 4);
+    expect([r.ok, r.sent, r.message]).toEqual([false, false, "refused: light C was last seen driven by a cambox: it shows its cambox's camera"]);
+    // A strih-tally without `drivers`: the server's own memory stands in.
+    await tally("/_test/drivers?on=0", { method: "POST" });
+    await expect.poll(async () => {
+      const s = await services();
+      return [s?.status && "drivers" in s.status, s?.tally_drivers?.C];
+    }, { timeout: 15_000 }).toEqual([false, "cambox"]);
+    // The page's next read of the services, after the change.
+    await page.waitForResponse((res) => res.url().endsWith("/api/services"), { timeout: 30_000 });
+    await expect(row("C").getByTestId("tally-driven")).toHaveText("cambox (last seen)");
+    await expect(row("C").getByTestId("tally-change")).toHaveCount(0);
+    r = await post("C", 5);
     expect([r.ok, r.sent, r.message]).toEqual([false, false, "refused: light C was last seen driven by a cambox: it shows its cambox's camera"]);
 
     // A refusal through the page: B is plugged into a cambox while its
@@ -142,6 +159,7 @@ test("a tally light's number is set from the Map, read back and logged", async (
     const mine = newEntries(before, now).filter((e: any) => e.kind === "tally");
     expect(mine.map((e: any) => [e.what, e.rx_device, e.rx_label, e.name_before, e.name_asked, e.name_after, e.ok])).toEqual([
       ["B", ID, NOSETTINGS.app, "cam3", "cam6", null, false],
+      ["C", ID, NOSETTINGS.app, "not connected", "cam5", null, false],
       ["C", ID, NOSETTINGS.app, "not connected", "cam4", null, false],
       ["C", ID, NOSETTINGS.app, "cam2", "cam4", null, false],
       ["A", ID, NOSETTINGS.app, "not connected", "cam4", "not connected", true],
@@ -154,8 +172,19 @@ test("a tally light's number is set from the Map, read back and logged", async (
       .filter({ hasText: `tally light B @ ${NOSETTINGS.app} ${ID}` })
       .filter({ hasText: "set and read back: light B shows cam3" });
     await expect(logged.first()).toContainText("cam5", { timeout: 15_000 });
+    // Before, asked and after as cells: a refusal has no after (a dash,
+    // never "default"); a stored number's light is not connected either side.
+    const cells4 = async (r: Locator) => (await r.locator("td").allInnerTexts()).slice(3, 6).map((t) => t.trim());
+    expect(await cells4(logged.first())).toEqual(["cam5", "cam3", "cam3"]);
+    const refusedRow = page
+      .getByTestId("change-row")
+      .filter({ hasText: `tally light B @ ${NOSETTINGS.app} ${ID}` })
+      .filter({ hasText: "refused: light B is driven by a cambox" });
+    expect(await cells4(refusedRow.first())).toEqual(["cam3", "cam6", "—"]);
     const stored = page.getByTestId("change-row").filter({ hasText: `tally light A @ ${NOSETTINGS.app} ${ID}` });
     await expect(stored.first()).toContainText("stored as wanted: light A takes cam4 when it joins");
+    expect(await cells4(stored.first())).toEqual(["not connected", "cam4", "not connected"]);
+    await expect(page.getByTestId("change-row").filter({ hasText: `tally light ` }).filter({ hasText: "default" })).toHaveCount(0);
   } finally {
     await tally("/_test/reset", { method: "POST" });
   }

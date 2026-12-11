@@ -30,6 +30,9 @@ if (!process.env.TEST_WORKER_INDEX) {
   // No far bridge status from an earlier run (#190).
   rmSync(resolve(run, "far"), { recursive: true, force: true });
   for (const f of [history, `${history}-wal`, `${history}-shm`]) rmSync(f, { force: true });
+  // No tally drivers remembered from an earlier run (#246: kept beside the
+  // history DB).
+  rmSync(resolve(run, "tally-drivers.json"), { force: true });
 }
 writeFileSync(
   config,
