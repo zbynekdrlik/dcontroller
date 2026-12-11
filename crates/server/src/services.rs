@@ -6,7 +6,9 @@
 //! config, its schema and the picker lists are read only when the page asks
 //! (`GET /api/services/{id}/config`). A save (`PUT`) is one at a time, sent
 //! with the ETag it was read with (`If-Match`), read back and logged as a
-//! `service` change with the fields before, asked for and after.
+//! `service` change with the fields before, asked for and after. A service
+//! whose status names `set_number` (strih-tally) also takes a tally light's
+//! number over its WebSocket (`tally.rs`, #246).
 //!
 //! dcontroller judges nothing: a service's health is its own `health`.
 //! A refusal (412 stale, 400 a field) reaches the page in the service's own
@@ -350,39 +352,55 @@ impl Services {
         r
     }
 
+    /// `id`'s status, asked now.
+    fn status_now(&self, id: &str) -> Result<svc::Service, String> {
+        self.get(id, "/api/status", WAIT)
+            .and_then(|a| {
+                if (200..300).contains(&a.code) {
+                    Ok(a.body)
+                } else {
+                    Err(refusal(&a))
+                }
+            })
+            .and_then(|b| parse(id, &b))
+    }
+
+    /// Takes one ask's outcome into `id`'s slot; a change of its state is
+    /// said in the log.
+    fn take_in(&self, id: &str, read: Result<svc::Service, String>) {
+        let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
+        let Some(s) = slots.iter_mut().find(|s| s.service.id == id) else {
+            return;
+        };
+        let was = s.service.state().0;
+        take(
+            &mut s.service,
+            &mut s.at,
+            &mut s.misses,
+            read,
+            Instant::now(),
+        );
+        let (now, why) = s.service.state();
+        if was != now {
+            if now == "ok" {
+                info!(service = %id, state = now, why = %why, "service: state changed");
+            } else {
+                warn!(service = %id, state = now, why = %why, "service: state changed");
+            }
+        }
+    }
+
+    /// Keeps a status read outside the reader (#246: a tally set's
+    /// read-back), as the reader's own.
+    fn keep(&self, id: &str, s: svc::Service) {
+        self.take_in(id, Ok(s));
+    }
+
     /// Asks every service once and takes the answers in.
     fn read_all(&self) {
         for id in self.ids() {
-            let read = self
-                .get(&id, "/api/status", WAIT)
-                .and_then(|a| {
-                    if (200..300).contains(&a.code) {
-                        Ok(a.body)
-                    } else {
-                        Err(refusal(&a))
-                    }
-                })
-                .and_then(|b| parse(&id, &b));
-            let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
-            let Some(s) = slots.iter_mut().find(|s| s.service.id == id) else {
-                continue;
-            };
-            let was = s.service.state().0;
-            take(
-                &mut s.service,
-                &mut s.at,
-                &mut s.misses,
-                read,
-                Instant::now(),
-            );
-            let (now, why) = s.service.state();
-            if was != now {
-                if now == "ok" {
-                    info!(service = %id, state = now, why = %why, "service: state changed");
-                } else {
-                    warn!(service = %id, state = now, why = %why, "service: state changed");
-                }
-            }
+            let read = self.status_now(&id);
+            self.take_in(&id, read);
         }
     }
 
@@ -646,6 +664,8 @@ pub fn start(services: Arc<Services>, stop: Arc<AtomicBool>) {
         })
         .expect("spawn the services reader");
 }
+
+pub mod tally;
 
 #[cfg(test)]
 mod tests;

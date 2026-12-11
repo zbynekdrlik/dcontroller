@@ -32,6 +32,10 @@ toml = "0.9"
 # The dsync service nodes' status over the LAN: one plain HTTP GET each
 # (no TLS: the nodes serve http on the rig LAN).
 ureq = { version = "2", default-features = false }
+# Tally lights (#246): strih-tally takes `SET-ID-OF <letter> <n>` only as a
+# WebSocket text message on its status port. A blocking client over a
+# TcpStream with timeouts; the handshake feature only (no TLS: the rig LAN).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
