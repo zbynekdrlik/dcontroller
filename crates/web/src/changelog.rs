@@ -56,6 +56,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("place", "order") => format!("order of the places on the Map: {}", e.rx_label),
         ("place", _) => format!("place on the Map @ {}", e.rx_device),
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
+        // A tally light's number (#246): its letter, its service.
+        ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
         // A device seen on a new switch port (#215), by its name and MAC.
         ("port", _) => format!("plugged in {} ({})", e.rx_device, e.rx_label),
         // A resend link switched (#219): receiver ← source.
@@ -162,6 +164,7 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
             | "port"
             | "resend"
             | "addressing"
+            | "tally"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {
@@ -494,6 +497,18 @@ mod tests {
         assert_eq!(
             change_target(&ix, &r),
             "resend @ stream-obs \u{2190} mbc-snv"
+        );
+        // A tally light's number (#246).
+        let t = ChangeEntry {
+            kind: "tally".into(),
+            what: "B".into(),
+            rx_device: "10.77.9.202:9240".into(),
+            rx_label: "strih-tally".into(),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&ix, &t),
+            "tally light B @ strih-tally 10.77.9.202:9240"
         );
     }
 
