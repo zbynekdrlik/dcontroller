@@ -89,15 +89,24 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
 
     // A stall (#249, dstack v0.6.286): the sender keeps its datagrams for
     // 800 ms, then sends them at once, as the choir Wi-Fi does. The bridge
-    // waits (a hold) and grows its buffer; nothing is concealed.
+    // waits (a hold) and grows its buffer; nothing is concealed. Counted
+    // while the stream plays: a stream that ends plays silence until the
+    // bridge calls it idle, and counts that as concealed. On a bridge just
+    // restarted: dstack v0.6.286 takes a sender that stops for a stall, and
+    // a stream within 10 minutes starts at the buffer that grew (1.5 s),
+    // which an 800 ms stall never reaches past (dstack issue 543).
+    await row.getByTestId("far-restart").click();
+    await expect(part.getByTestId("far-note")).toHaveText(`${FAR.device}: restarted`);
+    await expect(row.getByTestId("far-state")).toHaveText("waiting for the sender", { timeout: 15_000 });
     const before = (await far()).total;
     const stalled = send(12, "stall", 800);
-    await expect.poll(async () => (await far()).buffer_ms, { timeout: 15_000 }).toBeGreaterThan(300);
+    await expect.poll(async () => (await far()).total.holds - before.holds, { timeout: 15_000 }).toBeGreaterThan(0);
+    const mid = await far();
+    expect(mid.playing).toBe(true);
+    expect(mid.buffer_ms).toBeGreaterThan(300);
+    expect(mid.total.concealed - before.concealed).toBe(0);
     await expect(row.getByTestId("far-state")).toContainText("held", { timeout: 15_000 });
     expect(await stalled).toMatch(/^held: [1-9]\d*$/m);
-    const after = (await far()).total;
-    expect(after.holds - before.holds).toBeGreaterThan(0);
-    expect(after.concealed - before.concealed).toBe(0);
 
     // Stopped from the page: not running at once (its status file goes).
     await row.getByTestId("far-stop").click();
