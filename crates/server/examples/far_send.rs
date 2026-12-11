@@ -2,6 +2,7 @@
 //! 1 kHz tone at -12 dBFS on both channels to a bridge, in real time.
 //!
 //! Usage: `far_send <bind ip:port> <bridge ip:port> <seconds> [drop every n-th datagram]`
+//! or `far_send <bind ip:port> <bridge ip:port> <seconds> stall <ms>`
 //! or `far_send <bind ip:port> <bridge ip:port> <seconds> rename <name> [reroute [after <s>]]`
 //!
 //! With a drop, every n-th datagram is never sent and no NACK is answered
@@ -10,6 +11,11 @@
 //! it never sent and the bridge's asks for those very datagrams (each of
 //! them in each NACK, #243; a datagram lost on the way is not counted), so
 //! a test sees how often the bridge asks a packet again.
+//!
+//! `stall <ms>` (#249) keeps its datagrams for that long from the
+//! [`STALL_AT_S`]th second, then sends them all at once, as the choir Wi-Fi
+//! does: the bridge's release reaches past everything received and waits
+//! (a hold, dstack v0.6.286). It prints `held: <n>` at the end.
 //!
 //! Without a drop it prints `dante name: <name>` at the end: the Dante name
 //! the bridge sent it (empty when none came).
@@ -31,6 +37,9 @@ use std::net::UdpSocket;
 use dstack_far::rename::{AskStep, Asking};
 use dstack_far::send::{FRAMES, Packets, Sender, stream_id};
 use dstack_far::wire::{self, Packet};
+
+/// The second of the run a `stall` starts at (#249).
+const STALL_AT_S: u64 = 4;
 
 /// A rename asked of the bridge (`rename <name> [reroute]`).
 struct Rename {
@@ -145,13 +154,24 @@ fn main() -> Result<(), String> {
         }),
         _ => None,
     };
-    let drop_every: Option<u64> = match rename {
-        Some(_) => None,
-        None => args
-            .get(3)
-            .map(|a| a.parse().map_err(|e| format!("drop every: {e}")))
-            .transpose()?,
-    };
+    let (drop_every, stall_ms): (Option<u64>, Option<u64>) =
+        match (rename.is_some(), args.get(3).map(String::as_str)) {
+            (true, _) => (None, None),
+            (false, Some("stall")) => (
+                None,
+                Some(
+                    args.get(4)
+                        .ok_or("stall needs its ms")?
+                        .parse()
+                        .map_err(|e| format!("stall: {e}"))?,
+                ),
+            ),
+            (false, a) => (
+                a.map(|a| a.parse().map_err(|e| format!("drop every: {e}")))
+                    .transpose()?,
+                None,
+            ),
+        };
     let rate = 48_000u32;
     let frames = (rate / 100) as usize;
     let amp = 10f32.powf(-12.0 / 20.0);
@@ -174,6 +194,45 @@ fn main() -> Result<(), String> {
         }
     };
     let until = Duration::from_secs(seconds);
+    if let Some(ms) = stall_ms {
+        let socket = UdpSocket::bind(bind).map_err(|e| format!("bind: {e}"))?;
+        println!(
+            "sending from {}, holding its datagrams for {ms} ms at {STALL_AT_S} s",
+            socket.local_addr().map_err(|e| e.to_string())?
+        );
+        let from = Duration::from_secs(STALL_AT_S);
+        let to = from + Duration::from_millis(ms);
+        let mut packets = Packets::new(stream_id(), rate, FRAMES);
+        let (mut held, mut kept): (usize, Vec<Vec<u8>>) = (0, Vec::new());
+        let mut failed = 0usize;
+        while start.elapsed() < until {
+            tone(&mut buf);
+            let now = start.elapsed();
+            let holding = now >= from && now < to;
+            if !holding && !kept.is_empty() {
+                held += kept.len();
+                for b in kept.drain(..) {
+                    if socket.send_to(&b, bridge).is_err() {
+                        failed += 1;
+                    }
+                }
+            }
+            packets.push(&buf, |b| {
+                if holding {
+                    kept.push(b.to_vec());
+                } else if socket.send_to(b, bridge).is_err() {
+                    failed += 1;
+                }
+            });
+            chunk += 1;
+            pace(chunk);
+        }
+        if failed > 0 {
+            return Err(format!("{failed} datagrams not sent"));
+        }
+        println!("held: {held}");
+        return Ok(());
+    }
     match drop_every.filter(|n| *n > 0) {
         None => {
             let mut sender = Sender::new(bind, bridge, rate).map_err(|e| format!("sender: {e}"))?;
