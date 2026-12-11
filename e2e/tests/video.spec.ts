@@ -123,7 +123,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   const quality = page.getByTestId("map-video-quality");
   await expect(quality.locator(".v")).toHaveText("4 bpp");
   await expect(quality.locator(".s")).toHaveText(QUALITY.detail);
-  await expect(quality).toHaveClass(/\bbad\b/);
+  await expect(quality).toHaveClass(/\bwarn\b/);
   await expect(page.getByTestId("map-video-problems").locator(".v")).toHaveText("1");
   await expect(page.getByTestId("map-video-problems").locator(".s")).toHaveText(QUALITY.problem);
   const chart = page.getByTestId("map-chart");
