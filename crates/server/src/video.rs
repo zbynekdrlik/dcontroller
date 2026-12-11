@@ -1117,6 +1117,53 @@ mod tests {
         assert_eq!(Said::default().to_string(), "none");
     }
 
+    /// camera-box's problems carry measured numbers that move from read to
+    /// read (#245 re-review): a stale link whose age grows and a lossy link
+    /// whose counts vary are said once their health word holds for two
+    /// reads, with the newest problems.
+    #[test]
+    fn a_stale_link_whose_age_grows_and_a_lossy_link_with_varying_counts_are_logged() {
+        let said = |h: &str, p: &[&str]| Said {
+            health: Some(h.to_owned()),
+            problems: p.iter().map(|x| (*x).to_owned()).collect(),
+        };
+        let ok = said("ok", &[]);
+        let stale = |age: u32| said("bad", &[&format!("no window line for {age} s")]);
+        let mut log = QualityLog::default();
+        assert_eq!(log.read(ok.clone()), None);
+        assert_eq!(log.read(ok.clone()), Some((None, ok.clone())));
+        // Its window goes stale, its age growing on every read.
+        assert_eq!(log.read(stale(25)), None);
+        assert_eq!(log.read(stale(35)), Some((Some(ok.clone()), stale(35))));
+        // Said once: the age growing says nothing more.
+        for age in [45, 55, 65] {
+            assert_eq!(log.read(stale(age)), None, "{age}");
+        }
+        // Back: said once two reads agree, with the stale line before it.
+        assert_eq!(log.read(ok.clone()), None);
+        assert_eq!(log.read(ok.clone()), Some((Some(stale(35)), ok.clone())));
+
+        let lost = |n: u32| {
+            said(
+                "warn",
+                &[&format!("{n} slices lost in the last 5 s window")],
+            )
+        };
+        let mut log = QualityLog::default();
+        assert_eq!(log.read(ok.clone()), None);
+        assert_eq!(log.read(ok.clone()), Some((None, ok.clone())));
+        assert_eq!(log.read(lost(7)), None);
+        assert_eq!(log.read(lost(3)), Some((Some(ok.clone()), lost(3))));
+        for n in [12, 1, 9] {
+            assert_eq!(log.read(lost(n)), None, "{n}");
+        }
+        // A flap between two words is still never said.
+        for n in [2, 4, 6] {
+            assert_eq!(log.read(ok.clone()), None);
+            assert_eq!(log.read(lost(n)), None);
+        }
+    }
+
     #[test]
     fn the_log_says_a_quality_by_the_one_reading_of_its_health() {
         assert_eq!(quality_note(Some("ok")), (false, "video: quality ok"));
