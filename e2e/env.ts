@@ -35,19 +35,22 @@ export const DSYNC = {
 // suite stands in for the node list and two nodes; the OBS node reports one
 // JPEG XS input from the cambox whose frames start to be lost after a few
 // reads, so its line turns red. Its JPEG XS records carry their quality
-// (#245, camera-box issue 1589): the input is `warn` with one problem
-// (`QUALITY`), its program output (`pgm`, no Map line) is `ok`.
+// (#245, camera-box issue 1589, the shapes of its bundle_state_video.py):
+// the input is `warn` with one problem (`QUALITY`), its program output
+// (`pgm`: an `out`, its sink the OBS node itself, no source, no Map line;
+// its quality is the OBS box's badge) is `ok`.
 export const VIDEO = {
   list: "127.0.0.1:18895",
   nodes: "127.0.0.1:18894",
   cam: "cam-e2e",
   obs: "obs-e2e",
   conn: "jxs:cam-e2e->obs-e2e:JXS cam-e2e src",
-  pgm: "jxs:obs-e2e:program",
+  pgm: "jxs:obs-e2e:camera-box JPEG XS program",
+  pgmInput: "camera-box JPEG XS program",
 } as const;
 export const QUALITY = {
   detail: "4 bpp (cap 4) · 25.0 fps · lost 0/5 s",
-  problem: "25.0 fps, under 27",
+  problem: "25.0 fps, below 27",
   pgm: "8 bpp (auto) · 30.0 fps · encode 28.2/33.4 ms · dropped 0/5 s",
 } as const;
 // The E2E browser is automated (`navigator.webdriver`), so the page marks

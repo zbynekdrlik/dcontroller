@@ -54,7 +54,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   // output names its bpp alone; a link of another kind has none.
   expect(c).toMatchObject({ bpp: 4, fps: 25, quality_health: "warn", quality_detail: QUALITY.detail, quality_problems: [QUALITY.problem] });
   const pgm = v.connections.find((x: any) => x.id === VIDEO.pgm);
-  expect(pgm).toMatchObject({ direction: "out", bpp: 8, fps: 30, quality_health: "ok", quality_detail: QUALITY.pgm, quality_problems: [] });
+  expect(pgm).toMatchObject({ direction: "out", sink: VIDEO.obs, source: "", sink_input: VIDEO.pgmInput, bpp: 8, fps: 30, quality_health: "ok", quality_detail: QUALITY.pgm, quality_problems: [] });
   const camJxs = v.connections.find((x: any) => x.node === VIDEO.cam && x.kind === "jxs");
   expect(camJxs).toMatchObject({ bpp: 4, fps: null, quality_health: null, quality_detail: null, quality_problems: [] });
   const camNdi = v.connections.find((x: any) => x.node === VIDEO.cam && x.kind === "ndi");
@@ -231,8 +231,10 @@ test("the Map opens on the last 5 minutes: a line that lost frames earlier in th
 // link carries, read on the Map. The stand-in's input warns (25 fps); with
 // its frames clean in the window (the server's real answer passed on with
 // that line's frames set to none), the node's judgement alone makes it
-// amber, and its panel says why.
-test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its panel says why", async ({ page }) => {
+// amber, and its label and panel say why. Then camera-box's "no window yet"
+// record for it (no latency, no bpp): red, its label says so. The OBS
+// box's program output is its badge and a figure of its panel.
+test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its label and panel say why", async ({ page }) => {
   test.setTimeout(120_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
@@ -244,6 +246,9 @@ test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its
   await expect
     .poll(async () => (await video()).connections.find((c: any) => c.id === VIDEO.conn)?.quality_health ?? null, { timeout: 100_000, intervals: [2_000] })
     .toBe("warn");
+  // The line's quality as served, or camera-box's record of an input
+  // that has had no 5 s window yet.
+  let noWindow = false;
   await page.route((u: URL) => u.pathname === "/api/video", async (route) => {
     const response = await route.fetch();
     const json = await response.json();
@@ -252,6 +257,16 @@ test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its
       c[`lost_${w}`] = 0;
       c[`duplicated_${w}`] = 0;
       c[`skipped_${w}`] = 0;
+    }
+    if (noWindow) {
+      Object.assign(c, {
+        latency_ms: null,
+        bpp: null,
+        fps: null,
+        quality_detail: "no window yet (cap 4)",
+        quality_health: "bad",
+        quality_problems: ["no window line yet"],
+      });
     }
     await route.fulfill({ response, json });
   });
@@ -263,23 +278,56 @@ test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its
   const hash = videoEdge(VIDEO.conn);
   const line = map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`);
   const label = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
-  // Amber by its quality, nothing lost; its label its latency and bpp.
+  // Amber by its quality, nothing lost; its label its latency, its bpp
+  // and why, in amber.
   await expect(line).toHaveAttribute("data-state", "warn", { timeout: 40_000 });
   await expect(label).toHaveAttribute("data-state", "warn");
-  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp$/);
+  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · 25 fps$/);
+  await expect(label.locator("tspan.trouble.warn")).toHaveText(" · 25 fps");
   await expect(line.locator("title")).toContainText(` · ${QUALITY.detail} · ${QUALITY.problem}`);
 
   // Its panel: the state's words are the node's problem, the figures its
   // quality now.
   await label.click();
   await expect(page.getByTestId("map-title")).toHaveText(`${VIDEO.cam} → ${VIDEO.obs}`);
-  await expect(page.getByTestId("map-state")).toHaveText(`quality: ${QUALITY.problem}`);
+  await expect(page.getByTestId("map-state")).toHaveText(`quality now: ${QUALITY.problem}`);
   await expect(page.getByTestId("map-state")).toHaveClass(/\bwarn\b/);
   const quality = page.getByTestId("map-video-quality");
   await expect(quality.locator(".v")).toHaveText("4 bpp");
   await expect(quality.locator(".s")).toHaveText(QUALITY.detail);
-  await expect(page.getByTestId("map-video-problems").locator(".v")).toHaveText("1");
-  await expect(page.getByTestId("map-video-problems").locator(".s")).toHaveText(QUALITY.problem);
+  await expect(quality).toHaveClass(/\bwarn\b/);
+  const problems = page.getByTestId("map-video-problems");
+  await expect(problems.locator(".v")).toHaveText("1");
+  await expect(problems.locator(".s")).toHaveText(QUALITY.problem);
+  await expect(problems).toHaveClass(/\bwarn\b/);
+
+  // No window yet (camera-box's record before an input's first 5 s
+  // window): red, no latency or bpp; its label says only why.
+  noWindow = true;
+  await expect(line).toHaveAttribute("data-state", "bad", { timeout: 30_000 });
+  await expect(label.locator("text")).toHaveText("no window line yet");
+  await expect(label.locator("tspan.trouble.bad")).toHaveText("no window line yet");
+  await expect(page.getByTestId("map-state")).toHaveText("quality now: no window line yet");
+  await expect(quality.locator(".v")).toHaveText("bad");
+  await expect(quality.locator(".s")).toHaveText("no window yet (cap 4)");
+  await expect(quality).toHaveClass(/\bbad\b/);
+
+  // The OBS box: its program output's quality is its badge, ok, and a
+  // figure of its panel.
+  const obs = map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"]`);
+  const out = obs.locator('[data-testid="map-node-out"]');
+  await expect(out).toHaveText("out 8 bpp");
+  await expect(out).toHaveAttribute("data-state", "ok");
+  await expect(out).not.toHaveClass(/\b(warn|bad)\b/);
+  await obs.locator("rect").first().click({ force: true });
+  await expect(page.getByTestId("map-title")).toHaveText(VIDEO.obs);
+  const encoder = page.getByTestId("map-fig-encoder");
+  await expect(encoder.locator(".k")).toHaveText(VIDEO.pgmInput);
+  await expect(encoder.locator(".v")).toHaveText("8 bpp");
+  await expect(encoder.locator(".s")).toHaveText(QUALITY.pgm);
+  await expect(encoder).not.toHaveClass(/\b(warn|bad)\b/);
+  await expect(page.getByTestId("map-fig-encoder-problems").locator(".v")).toHaveText("0");
+  await expect(page.getByTestId("map-what")).toContainText("out 8 bpp");
   expect(msgs).toEqual([]);
 });
 
