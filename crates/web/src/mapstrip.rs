@@ -49,7 +49,19 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
         Some(Ok(v)) => map::video_trouble(v),
         _ => None,
     });
-    let (class, sub) = connections_words(&hl, &capture, video_trouble.as_deref(), m.span.get());
+    // A node's JPEG XS outputs its node judges warn or bad (#245: the
+    // strih's program encoder): no line, so named after the capture.
+    let encoders = m.video.with(|v| match v {
+        Some(Ok(v)) => map::encoder_troubles(v),
+        _ => Vec::new(),
+    });
+    let (class, sub) = connections_words(
+        &hl,
+        &capture,
+        &encoders,
+        video_trouble.as_deref(),
+        m.span.get(),
+    );
     let value = format!("{} / {}", hl.clean, hl.measured);
     let mdns = expect_context::<crate::MdnsNow>().0.with(|x| {
         x.as_ref().map(|x| {
@@ -105,13 +117,15 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
 
 /// The connections tile's class and words (#122, pure): the first
 /// trouble in this order wins — channels no live flow carries, audio lost,
-/// video frames lost, a camera losing frames at its capture, a video line
-/// its quality makes bad (#245), the video network not seen, a video line
-/// its quality makes warn, video frames duplicated or skipped — else ok;
-/// the lines not measured are said after.
+/// video frames lost, a camera losing frames at its capture, a JPEG XS
+/// output its node judges bad (the program encoder, #245), a video line
+/// its quality makes bad, the video network not seen, an output judged
+/// warn, a video line its quality makes warn, video frames duplicated or
+/// skipped — else ok; the lines not measured are said after.
 pub fn connections_words(
     hl: &map::Health,
     capture: &[(String, u64)],
+    encoders: &[(String, String, map::State)],
     video_trouble: Option<&str>,
     span: map::Span,
 ) -> (&'static str, String) {
@@ -155,10 +169,14 @@ pub fn connections_words(
                 more(capture.len())
             ),
         )
+    } else if let Some(t) = map::encoder_words(encoders, map::State::Bad) {
+        ("bad", t)
     } else if let Some(t) = map::quality_words(&hl.quality, map::State::Bad) {
         ("bad", t)
     } else if let Some(t) = video_trouble {
         ("warn", t.to_owned())
+    } else if let Some(t) = map::encoder_words(encoders, map::State::Warn) {
+        ("warn", t)
     } else if let Some(t) = map::quality_words(&hl.quality, map::State::Warn) {
         ("warn", t)
     } else if hl.warn > 0 {
@@ -230,12 +248,19 @@ mod tests {
             ..Health::default()
         };
         let capture = vec![("cam4".to_owned(), 7)];
+        // The strih's program encoders (#245): one bad, one warn.
+        let mut encoders = vec![
+            q("strih · camera-box JPEG XS program", State::Bad),
+            q("strih · program 2", State::Warn),
+        ];
         let trouble = Some("video node not answering: cam9 (timed out)");
-        let words = |hl: &Health, capture: &[(String, u64)], t: Option<&str>| {
-            connections_words(hl, capture, t, span)
-        };
+        let words =
+            |hl: &Health,
+             capture: &[(String, u64)],
+             encoders: &[(String, String, State)],
+             t: Option<&str>| { connections_words(hl, capture, encoders, t, span) };
         assert_eq!(
-            words(&hl, &capture, trouble),
+            words(&hl, &capture, &encoders, trouble),
             (
                 "bad",
                 "not carried: a → b (2 channels, no live flow) · 1 not measured".to_owned()
@@ -243,7 +268,7 @@ mod tests {
         );
         hl.uncarried.clear();
         assert_eq!(
-            words(&hl, &capture, trouble),
+            words(&hl, &capture, &encoders, trouble),
             (
                 "bad",
                 "losing audio: c → d (1 200 late) and 1 more · 1 not measured".to_owned()
@@ -251,18 +276,28 @@ mod tests {
         );
         hl.lost.clear();
         assert_eq!(
-            words(&hl, &capture, trouble).1,
+            words(&hl, &capture, &encoders, trouble).1,
             "losing video: cam1 → strih (4 frames lost) · 1 not measured"
         );
         hl.lost_video.clear();
         assert_eq!(
-            words(&hl, &capture, trouble).1,
+            words(&hl, &capture, &encoders, trouble).1,
             "camera losing frames: cam4 (7 lost at capture) · 1 not measured"
         );
+        // After the capture: an output its node judges bad, named.
+        assert_eq!(
+            words(&hl, &[], &encoders, trouble),
+            (
+                "bad",
+                "encoder strih · camera-box JPEG XS program (quality now: strih · camera-box JPEG XS program) · 1 not measured"
+                    .to_owned()
+            )
+        );
+        encoders.remove(0);
         // A line its quality makes bad, before the network not seen; its
         // "and N more" counts only the bad ones.
         assert_eq!(
-            words(&hl, &[], trouble),
+            words(&hl, &[], &encoders, trouble),
             (
                 "bad",
                 "video cam2 → strih (quality now: cam2 → strih) · 1 not measured".to_owned()
@@ -270,15 +305,25 @@ mod tests {
         );
         hl.quality.remove(0);
         assert_eq!(
-            words(&hl, &[], trouble),
+            words(&hl, &[], &encoders, trouble),
             (
                 "warn",
                 "video node not answering: cam9 (timed out) · 1 not measured".to_owned()
             )
         );
+        // An output judged warn, before a line its quality makes warn.
+        assert_eq!(
+            words(&hl, &[], &encoders, None),
+            (
+                "warn",
+                "encoder strih · program 2 (quality now: strih · program 2) · 1 not measured"
+                    .to_owned()
+            )
+        );
+        encoders.clear();
         // A line its quality makes warn, before frames duplicated.
         assert_eq!(
-            words(&hl, &[], None),
+            words(&hl, &[], &[], None),
             (
                 "warn",
                 "video cam3 → strih (quality now: cam3 → strih) · 1 not measured".to_owned()
@@ -286,7 +331,7 @@ mod tests {
         );
         hl.quality.clear();
         assert_eq!(
-            words(&hl, &[], None),
+            words(&hl, &[], &[], None),
             (
                 "warn",
                 "no late packets in the last 5 minutes · 2 video lines with frames duplicated or skipped · 1 not measured"
@@ -296,11 +341,11 @@ mod tests {
         hl.warn = 0;
         hl.links = 8;
         assert_eq!(
-            words(&hl, &[], None),
+            words(&hl, &[], &[], None),
             ("ok", "no late packets in the last 5 minutes".to_owned())
         );
         assert_eq!(
-            words(&Health::default(), &[], None),
+            words(&Health::default(), &[], &[], None),
             ("ok", "nothing measured yet".to_owned())
         );
     }

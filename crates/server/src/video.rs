@@ -189,14 +189,17 @@ impl Quality {
     }
 }
 
-/// What the log last said of a link's quality (#245), and a different one
-/// read once: a change is said only once two reads in a row agree, so a
-/// link flapping around 27 fps is not logged every read. The Map follows
-/// every read.
+/// What the log last said of a link's quality (#245), and a different
+/// health word read once: a change of the word is said once two reads in
+/// a row agree on it, so a link flapping around 27 fps is not logged every
+/// read. Only the word counts: camera-box's problems carry measured
+/// numbers ("25.3 fps, below 27", "7 slices lost in the last 5 s window",
+/// "no window line for 35 s") that move from read to read; the line says
+/// the newest. The Map follows every read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct QualityLog {
     said: Option<Said>,
-    seen: Option<Said>,
+    seen: Option<Option<String>>,
 }
 
 /// A link's quality as its log says it: its health word and its problems.
@@ -207,20 +210,22 @@ pub struct Said {
 }
 
 impl QualityLog {
-    /// A read's quality; `Some((was, now))` when the log says it now. A
+    /// A read's quality; `Some((was, now))` when the log says it now: `was`
+    /// the line said before, `now` this read's, its problems the newest. A
     /// link that never had a quality (an NDI link) is never said.
     pub fn read(&mut self, now: Said) -> Option<(Option<Said>, Said)> {
-        if self.said.as_ref() == Some(&now) {
+        let word = &now.health;
+        if self.said.as_ref().map(|s| &s.health) == Some(word) {
             self.seen = None;
             return None;
         }
-        if self.seen.as_ref() != Some(&now) {
-            self.seen = Some(now);
+        if self.seen.as_ref() != Some(word) {
+            self.seen = Some(word.clone());
             return None;
         }
         self.seen = None;
         let was = self.said.replace(now.clone());
-        if was.is_none() && now == Said::default() {
+        if was.is_none() && now.health.is_none() {
             return None;
         }
         Some((was, now))
@@ -1096,17 +1101,15 @@ mod tests {
             log.read(slow.clone()),
             Some((Some(ok.clone()), slow.clone()))
         );
-        // Its problems change, its health does not: said too.
+        // Its problems change, its health does not: not said (their
+        // numbers move every read; the next change of word says the newest).
         assert_eq!(log.read(slower.clone()), None);
-        assert_eq!(
-            log.read(slower.clone()),
-            Some((Some(slow.clone()), slower.clone()))
-        );
+        assert_eq!(log.read(slower.clone()), None);
         // A move to none (a node that no longer judges it).
         assert_eq!(log.read(Said::default()), None);
         assert_eq!(
             log.read(Said::default()),
-            Some((Some(slower.clone()), Said::default()))
+            Some((Some(slow.clone()), Said::default()))
         );
         // A link that never had a quality is never said.
         let mut ndi = QualityLog::default();
@@ -1115,6 +1118,53 @@ mod tests {
         assert_eq!(ndi.read(Said::default()), None);
         assert_eq!(slower.to_string(), "warn: 25.0 fps, below 27");
         assert_eq!(Said::default().to_string(), "none");
+    }
+
+    /// camera-box's problems carry measured numbers that move from read to
+    /// read (#245 re-review): a stale link whose age grows and a lossy link
+    /// whose counts vary are said once their health word holds for two
+    /// reads, with the newest problems.
+    #[test]
+    fn a_stale_link_whose_age_grows_and_a_lossy_link_with_varying_counts_are_logged() {
+        let said = |h: &str, p: &[&str]| Said {
+            health: Some(h.to_owned()),
+            problems: p.iter().map(|x| (*x).to_owned()).collect(),
+        };
+        let ok = said("ok", &[]);
+        let stale = |age: u32| said("bad", &[&format!("no window line for {age} s")]);
+        let mut log = QualityLog::default();
+        assert_eq!(log.read(ok.clone()), None);
+        assert_eq!(log.read(ok.clone()), Some((None, ok.clone())));
+        // Its window goes stale, its age growing on every read.
+        assert_eq!(log.read(stale(25)), None);
+        assert_eq!(log.read(stale(35)), Some((Some(ok.clone()), stale(35))));
+        // Said once: the age growing says nothing more.
+        for age in [45, 55, 65] {
+            assert_eq!(log.read(stale(age)), None, "{age}");
+        }
+        // Back: said once two reads agree, with the stale line before it.
+        assert_eq!(log.read(ok.clone()), None);
+        assert_eq!(log.read(ok.clone()), Some((Some(stale(35)), ok.clone())));
+
+        let lost = |n: u32| {
+            said(
+                "warn",
+                &[&format!("{n} slices lost in the last 5 s window")],
+            )
+        };
+        let mut log = QualityLog::default();
+        assert_eq!(log.read(ok.clone()), None);
+        assert_eq!(log.read(ok.clone()), Some((None, ok.clone())));
+        assert_eq!(log.read(lost(7)), None);
+        assert_eq!(log.read(lost(3)), Some((Some(ok.clone()), lost(3))));
+        for n in [12, 1, 9] {
+            assert_eq!(log.read(lost(n)), None, "{n}");
+        }
+        // A flap between two words is still never said.
+        for n in [2, 4, 6] {
+            assert_eq!(log.read(ok.clone()), None);
+            assert_eq!(log.read(lost(n)), None);
+        }
     }
 
     #[test]

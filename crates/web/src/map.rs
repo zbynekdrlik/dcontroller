@@ -647,18 +647,51 @@ pub fn quality_short(c: &dcontroller_api::VideoConn) -> String {
 pub fn video_line_state(c: &dcontroller_api::VideoConn, span: Span) -> (State, Option<String>) {
     let frames = video_state(c, span);
     match quality_state(c) {
-        Some(q) if q > frames => {
-            let words = (q != State::Ok).then(|| {
-                if c.quality_problems.is_empty() {
-                    format!("quality now: {}", q.class())
-                } else {
-                    format!("quality now: {}", c.quality_problems.join("; "))
-                }
-            });
-            (q, words)
-        }
+        Some(q) if q > frames => (q, (q != State::Ok).then(|| quality_now(c, q))),
         _ => (frames, None),
     }
+}
+
+/// A link's quality in words, as now (#245): `quality now: ` and its
+/// problems, else its health.
+fn quality_now(c: &dcontroller_api::VideoConn, q: State) -> String {
+    if c.quality_problems.is_empty() {
+        format!("quality now: {}", q.class())
+    } else {
+        format!("quality now: {}", c.quality_problems.join("; "))
+    }
+}
+
+/// A JPEG XS output's name (#245): its input name as camera-box gives it
+/// (the strih's `camera-box JPEG XS program`), else its id, else
+/// `Encoder`.
+pub fn encoder_name(c: &dcontroller_api::VideoConn) -> String {
+    [&c.sink_input, &c.id]
+        .into_iter()
+        .find(|t| !t.trim().is_empty())
+        .map_or_else(|| "Encoder".to_owned(), Clone::clone)
+}
+
+/// The JPEG XS outputs whose node judges them warn or bad now (#245: the
+/// strih's program encoder), for the rig's connections tile: `node ·
+/// name`, the quality's words and the state, worst first; a node left out
+/// of the Map (#182) names none.
+pub fn encoder_troubles(v: &dcontroller_api::VideoReport) -> Vec<(String, String, State)> {
+    let mut out: Vec<(String, String, State)> = v
+        .connections
+        .iter()
+        .filter(|c| c.direction == "out" && !left_out(v, &c.node))
+        .filter_map(|c| {
+            let q = quality_state(c).filter(|q| *q >= State::Warn)?;
+            Some((
+                format!("{} · {}", c.node, encoder_name(c)),
+                quality_now(c, q),
+                q,
+            ))
+        })
+        .collect();
+    out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    out
 }
 
 /// A JPEG XS link's bits per pixel as its line and panel show it (#245):
@@ -1365,13 +1398,24 @@ pub fn health(g: &Graph) -> Health {
 /// `state`: the worst with its quality's words, then how many more of
 /// that state; `None` when none is that bad.
 pub fn quality_words(q: &[(String, String, State)], state: State) -> Option<String> {
+    trouble_words("video", q, state)
+}
+
+/// The connections tile's words for the JPEG XS outputs in trouble
+/// ([`encoder_troubles`]) while the worst of them is `state`, as
+/// [`quality_words`]: `encoder <node> · <name> (<words>)`.
+pub fn encoder_words(q: &[(String, String, State)], state: State) -> Option<String> {
+    trouble_words("encoder", q, state)
+}
+
+fn trouble_words(what: &str, q: &[(String, String, State)], state: State) -> Option<String> {
     let (name, words, worst) = q.first()?;
     (*worst == state).then(|| {
         let more = match q.iter().filter(|x| x.2 == state).count() {
             1 => String::new(),
             k => format!(" and {} more", k - 1),
         };
-        format!("video {name} ({words}){more}")
+        format!("{what} {name} ({words}){more}")
     })
 }
 
@@ -3193,8 +3237,62 @@ mod tests {
             quality_detail: None,
             ..out("x", "ok", &[])
         };
-        let (badge, state, n, _) = with(vec![bare]);
+        let (badge, state, n, _) = with(vec![bare.clone()]);
         assert_eq!((badge, state.0, n), (None, State::Ok, 0));
+
+        // The rig's connections tile names the outputs in trouble, worst
+        // first, by node and name; a node left out of the Map names none.
+        let report = |outs: Vec<VideoConn>| VideoReport {
+            connections: outs,
+            ..VideoReport::default()
+        };
+        let mut v = report(vec![
+            out("camera-box JPEG XS program", "ok", &[]),
+            out("program 2", "warn", &["25.0 fps, below 27"]),
+            out("program 3", "bad", &[]),
+            bare.clone(),
+        ]);
+        let t = encoder_troubles(&v);
+        assert_eq!(
+            t,
+            [
+                (
+                    "strih · program 3".to_owned(),
+                    "quality now: bad".to_owned(),
+                    State::Bad
+                ),
+                (
+                    "strih · program 2".to_owned(),
+                    "quality now: 25.0 fps, below 27".to_owned(),
+                    State::Warn
+                ),
+            ]
+        );
+        assert_eq!(
+            encoder_words(&t, State::Bad).as_deref(),
+            Some("encoder strih · program 3 (quality now: bad)")
+        );
+        assert_eq!(encoder_words(&t, State::Warn), None);
+        assert_eq!(
+            encoder_words(&t[1..], State::Warn).as_deref(),
+            Some("encoder strih · program 2 (quality now: 25.0 fps, below 27)")
+        );
+        v.left_out = vec!["STRIH".into()];
+        assert!(encoder_troubles(&v).is_empty());
+        // Its name: its input's, else its id, else "Encoder".
+        let named = |input: &str, id: &str| {
+            encoder_name(&VideoConn {
+                sink_input: input.into(),
+                id: id.into(),
+                ..VideoConn::default()
+            })
+        };
+        assert_eq!(
+            named("camera-box JPEG XS program", "jxs:strih:x"),
+            "camera-box JPEG XS program"
+        );
+        assert_eq!(named("", "jxs:strih:program"), "jxs:strih:program");
+        assert_eq!(named(" ", ""), "Encoder");
     }
 
     #[test]
