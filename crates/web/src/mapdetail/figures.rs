@@ -32,7 +32,7 @@ fn device(d: Detail, name: &str) -> AnyView {
     });
     let encoders = sent
         .iter()
-        .filter_map(|c| quality("map-fig-encoder", c, c.sink_input.clone()))
+        .filter_map(|c| quality("map-fig-encoder", c, map::encoder_name(c)))
         .collect_view();
     // Its lines in the view shown (#213: what is drawn there).
     d.graph.with(|g| {
