@@ -540,7 +540,105 @@ async fn an_attempt_cut_off_after_its_order_was_finalized_keeps_the_order() {
     let ca_pem = ca.lock().unwrap().test_ca.pem.clone();
     let served = handshake(addr, NAME, &ca_pem).await.unwrap();
     assert_eq!(state.snapshot(now_secs()).not_after, served.not_after);
+    assert!(!acme.order_path().exists(), "dropped once fetched");
     https.stop(Duration::from_millis(10));
+}
+
+/// A client of the same box (the same store and doubles) as `acme`, as
+/// after a restart: nothing in memory.
+fn restarted(acme: &Acme, dir: &std::path::Path) -> Acme {
+    let mut again = Acme::new(
+        &config(dir, &acme.directory, &acme.cloudflare_api),
+        HttpClient::new().unwrap(),
+    );
+    again.retry = acme.retry;
+    again
+}
+
+#[tokio::test]
+async fn a_fetch_that_fails_keeps_the_order_and_a_restart_fetches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut acme, _cf, ca) = setup(dir.path(), true).await;
+    // The CA is slow to issue, longer than the client polls: the fetch
+    // fails (no cut-off: the attempt ends by itself).
+    ca.lock().unwrap().hold_certificates = true;
+    acme.retry = RetryPolicy::new()
+        .initial_delay(Duration::from_millis(10))
+        .timeout(Duration::from_millis(300));
+    let (state, https, addr) = self_signed_start();
+    assert_eq!(acme.renew(&https, &state).await, Err(FIRST_RETRY));
+    let why = state.snapshot(now_secs()).error.unwrap();
+    assert!(why.contains("the finalized order is kept"), "{why}");
+    assert_eq!(count_prefix(&ca, "POST /finalize/"), 1);
+    // Kept in the store, owner-only, without its key in any message.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(acme.order_path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert!(!why.contains("PRIVATE KEY"));
+    // Fails again: still the same order, none new.
+    assert_eq!(acme.renew(&https, &state).await, Err(2 * FIRST_RETRY));
+    assert_eq!(count(&ca, "POST /new-order"), 1);
+    assert!(acme.order_path().is_file());
+    // After a restart (nothing in memory) the CA issues it: the order in
+    // the store is fetched, with no new order and no new finalize.
+    ca.lock().unwrap().hold_certificates = false;
+    let again = restarted(&acme, dir.path());
+    assert_eq!(again.renew(&https, &state).await, Ok(None));
+    assert_eq!(count(&ca, "POST /new-order"), 1);
+    assert_eq!(count_prefix(&ca, "POST /finalize/"), 1);
+    let ca_pem = ca.lock().unwrap().test_ca.pem.clone();
+    let served = handshake(addr, NAME, &ca_pem).await.unwrap();
+    assert_eq!(state.snapshot(now_secs()).not_after, served.not_after);
+    assert!(!again.order_path().exists(), "dropped once fetched");
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn an_order_the_ca_lost_is_dropped_and_one_ordered_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut acme, _cf, ca) = setup(dir.path(), true).await;
+    ca.lock().unwrap().hold_certificates = true;
+    acme.retry = RetryPolicy::new()
+        .initial_delay(Duration::from_millis(10))
+        .timeout(Duration::from_millis(300));
+    let (state, https, _) = self_signed_start();
+    assert_eq!(acme.renew(&https, &state).await, Err(FIRST_RETRY));
+    assert!(acme.order_path().is_file());
+    // The CA no longer knows it (a 404): dropped, and a new one ordered.
+    ca.lock().unwrap().forget_orders();
+    ca.lock().unwrap().hold_certificates = false;
+    assert_eq!(acme.renew(&https, &state).await, Ok(None));
+    assert_eq!(count(&ca, "POST /new-order"), 2);
+    assert!(!acme.order_path().exists());
+    assert_eq!(state.snapshot(now_secs()).source, Source::Issued);
+    https.stop(Duration::from_millis(10));
+}
+
+#[test]
+fn the_cas_answers_tell_a_lost_order_from_a_passing_trouble() {
+    let problem = |status: Option<u16>, kind: &str| {
+        instant_acme::Error::Api(instant_acme::Problem {
+            r#type: Some(format!("urn:ietf:params:acme:error:{kind}")),
+            detail: None,
+            status,
+            subproblems: Vec::new(),
+        })
+    };
+    assert!(gone(&problem(Some(404), "malformed")));
+    assert!(gone(&problem(Some(403), "unauthorized")));
+    assert!(gone(&problem(None, "malformed")));
+    assert!(gone(&instant_acme::Error::Str(
+        "no certificates received from ACME CA"
+    )));
+    assert!(!gone(&problem(Some(429), "rateLimited")));
+    assert!(!gone(&problem(Some(500), "serverInternal")));
+    assert!(!gone(&instant_acme::Error::Timeout(None)));
 }
 
 #[tokio::test]

@@ -16,15 +16,19 @@
 //! and kept in memory FIRST, then stored: one the store refuses is served
 //! anyway and stored again every few minutes, never ordered again (Let's
 //! Encrypt allows 5 certificates per name in 7 days, shared by both rig
-//! boxes). An attempt cut off after its order was finalized keeps the
-//! order and its key, and the next attempt fetches that certificate. A
+//! boxes). A finalized order is kept, with its key, in memory and in the
+//! store until its certificate is fetched: an attempt cut off or failed
+//! after the finalize, or a restart, fetches that certificate at the next
+//! attempt instead of ordering again; it is dropped only when the CA says
+//! the order is invalid or gone (or after the 7 days an order lives). A
 //! failed attempt is logged with its reason, shown in `/healthz` and retried
 //! after [`next_attempt`] (1 min doubling to 6 h; every 5 min while no token
 //! is there, logged once); the old certificate keeps being served meanwhile.
 //!
-//! The ACME account's key is `<store>/acme_account.json` and this box's id
-//! for its records `<store>/box_id` (both owner-only); the Cloudflare token
-//! is `[tls] token_file`, read at each attempt.
+//! The ACME account's key is `<store>/acme_account.json`, a finalized
+//! order not fetched yet `<store>/acme_order.json` and this box's id for
+//! its records `<store>/box_id` (all owner-only); the Cloudflare token is
+//! `[tls] token_file`, read at each attempt.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -217,12 +221,51 @@ struct StoredAccount {
     credentials: AccountCredentials,
 }
 
-/// A finalized order whose certificate was not fetched yet: its URL and
-/// the certificate's key.
-#[derive(Clone)]
+/// A finalized order whose certificate was not fetched yet: the directory
+/// it belongs to, its URL, the certificate's key and when it was finalized
+/// (Unix seconds). Kept in memory and in the store until its certificate
+/// is fetched or the CA says the order is invalid or gone, so a cut-off
+/// attempt, a failed fetch or a restart never costs a second order.
+#[derive(Clone, Serialize, Deserialize)]
 struct Finalized {
+    directory: String,
     url: String,
     key: String,
+    at: i64,
+}
+
+/// How long a finalized order is fetched again: Let's Encrypt's orders
+/// live 7 days.
+pub const ORDER_LIFE_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// Why a finalized order gave no certificate.
+#[derive(Debug, PartialEq, Eq)]
+enum Fetch {
+    /// The CA says the order is invalid or gone (or its certificate is not
+    /// the name's): it is dropped and a new one ordered.
+    Gone(String),
+    /// Anything else (no answer, a time-out, a CA error that may pass): the
+    /// order is kept and fetched again at the next attempt.
+    Again(String),
+}
+
+/// Whether the CA's `e` says the order is invalid or gone: a problem the
+/// CA answered with a 4xx status (but a rate limit), or an invalid order
+/// with no certificate.
+fn gone(e: &instant_acme::Error) -> bool {
+    match e {
+        instant_acme::Error::Api(problem) => {
+            problem
+                .status
+                .is_some_and(|s| (400..500).contains(&s) && s != 429)
+                || problem
+                    .r#type
+                    .as_deref()
+                    .is_some_and(|t| t.ends_with(":malformed") || t.ends_with(":orderNotReady"))
+        }
+        instant_acme::Error::Str(_) => true,
+        _ => false,
+    }
 }
 
 /// The ACME client of the `[tls]` name.
@@ -240,10 +283,14 @@ pub struct Acme {
     pub retry: RetryPolicy,
     /// Where an attempt is cut off ([`ATTEMPT_LIMIT`]; shorter in the tests).
     pub attempt_limit: Duration,
-    /// An order a cut-off attempt finalized (kept in memory only: the key
-    /// of a certificate never issued is worth nothing after a restart).
+    /// An order an attempt finalized whose certificate was not fetched
+    /// yet; also in the store ([`ORDER_FILE`]) for a restart.
     finalized: Mutex<Option<Finalized>>,
 }
+
+/// The finalized order not fetched yet, in the store (owner-only: it holds
+/// the certificate's key).
+pub const ORDER_FILE: &str = "acme_order.json";
 
 impl Acme {
     /// The client of `cfg`.
@@ -271,6 +318,63 @@ impl Acme {
         self.finalized
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn order_path(&self) -> PathBuf {
+        self.store.dir().join(ORDER_FILE)
+    }
+
+    /// The finalized order to fetch: the one in memory, else the store's
+    /// (after a restart). One of another directory, older than an order
+    /// lives, or a file that does not parse is dropped.
+    fn kept_order(&self) -> Option<Finalized> {
+        let kept = self.finalized().clone().or_else(|| {
+            let bytes = match std::fs::read(self.order_path()) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(e) => {
+                    warn!(path = %self.order_path().display(), "ACME: the kept order cannot be read: {e}");
+                    return None;
+                }
+            };
+            match serde_json::from_slice::<Finalized>(&bytes) {
+                Ok(order) => Some(order),
+                Err(e) => {
+                    warn!("ACME: the kept order does not parse ({}); dropped", parse_problem(&e));
+                    self.drop_order();
+                    None
+                }
+            }
+        })?;
+        if kept.directory != self.directory || now_secs() - kept.at > ORDER_LIFE_SECS {
+            info!(order = %kept.url, "ACME: the kept order is of another CA or too old; dropped");
+            self.drop_order();
+            return None;
+        }
+        Some(kept)
+    }
+
+    /// Keeps `order` in memory and in the store (a store that refuses it is
+    /// logged: memory still has it).
+    fn keep_order(&self, order: Finalized) {
+        let json = serde_json::to_vec(&order);
+        *self.finalized() = Some(order);
+        let stored = json
+            .map_err(std::io::Error::other)
+            .and_then(|json| super::cert::replace(&self.order_path(), &json, 0o600));
+        if let Err(e) = stored {
+            warn!(path = %self.order_path().display(), "ACME: the finalized order is kept in memory only: {e}");
+        }
+    }
+
+    /// Forgets the finalized order, in memory and in the store.
+    fn drop_order(&self) {
+        self.finalized().take();
+        match std::fs::remove_file(self.order_path()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!(path = %self.order_path().display(), "ACME: the kept order stays: {e}"),
+        }
     }
 
     /// The HTTP client for the CA: the verified HTTPS default, plain http
@@ -381,17 +485,30 @@ impl Acme {
         }
     }
 
-    /// The certificate of an order a cut-off attempt finalized.
-    async fn fetch(&self, account: &Account, finalized: Finalized) -> Result<Pem, String> {
-        let mut order = account
-            .order(finalized.url.clone())
-            .await
-            .map_err(|e| format!("ACME order {}: {e}", finalized.url))?;
-        let chain = order
-            .poll_certificate(&self.retry)
-            .await
-            .map_err(|e| format!("ACME certificate: {e}"))?;
-        super::cert::checked(chain, finalized.key, &self.name)
+    /// The certificate of the finalized `order` (its key `key`), checked.
+    async fn collect(&self, order: &mut Order, key: String) -> Result<Pem, Fetch> {
+        let chain = order.poll_certificate(&self.retry).await.map_err(|e| {
+            let why = format!("ACME certificate: {e}");
+            if gone(&e) {
+                Fetch::Gone(why)
+            } else {
+                Fetch::Again(why)
+            }
+        })?;
+        super::cert::checked(chain, key, &self.name).map_err(Fetch::Gone)
+    }
+
+    /// The certificate of an order finalized before (`kept`).
+    async fn fetch(&self, account: &Account, kept: &Finalized) -> Result<Pem, Fetch> {
+        let mut order = account.order(kept.url.clone()).await.map_err(|e| {
+            let why = format!("ACME order {}: {e}", kept.url);
+            if gone(&e) {
+                Fetch::Gone(why)
+            } else {
+                Fetch::Again(why)
+            }
+        })?;
+        self.collect(&mut order, kept.key.clone()).await
     }
 
     /// Deletes the records in `records` (`zone`); the ones whose removal
@@ -430,15 +547,26 @@ impl Acme {
             info!(record = %id, %fqdn, "ACME: removed a challenge record an earlier attempt left");
         }
         let account = self.account().await?;
-        // An order a cut-off attempt finalized: its certificate first.
-        let earlier = self.finalized().take();
-        if let Some(finalized) = earlier {
-            info!(order = %finalized.url, "ACME: fetching the certificate of an order finalized before");
-            match self.fetch(&account, finalized).await {
-                Ok(pem) => return Ok(pem),
-                Err(why) => warn!(
-                    "ACME: the order finalized before gave no certificate ({why}); ordering anew"
-                ),
+        // An order finalized before (an attempt cut off or failed after
+        // its finalize, or a restart): its certificate first. It is
+        // dropped only once fetched, or when the CA says it is invalid or
+        // gone; then a new one is ordered.
+        if let Some(kept) = self.kept_order() {
+            info!(order = %kept.url, "ACME: fetching the certificate of an order finalized before");
+            match self.fetch(&account, &kept).await {
+                Ok(pem) => {
+                    self.drop_order();
+                    return Ok(pem);
+                }
+                Err(Fetch::Again(why)) => {
+                    return Err(format!(
+                        "{why} (the finalized order is kept and fetched again)"
+                    ));
+                }
+                Err(Fetch::Gone(why)) => {
+                    warn!(order = %kept.url, "ACME: the order finalized before is gone ({why}); ordering anew");
+                    self.drop_order();
+                }
             }
         }
         let mut order = account
@@ -453,19 +581,29 @@ impl Acme {
             .finalize()
             .await
             .map_err(|e| format!("ACME finalize: {e}"))?;
-        // Kept until the certificate is fetched: a cut-off from here on
-        // costs no new order.
-        *self.finalized() = Some(Finalized {
+        // Kept (in memory and in the store) until the certificate is
+        // fetched: a cut-off, a failed fetch or a restart from here on costs
+        // no new order.
+        self.keep_order(Finalized {
+            directory: self.directory.clone(),
             url: order.url().to_owned(),
             key: key.clone(),
+            at: now_secs(),
         });
         info!(order = %order.url(), "ACME: order finalized");
-        let chain = order
-            .poll_certificate(&self.retry)
-            .await
-            .map_err(|e| format!("ACME certificate: {e}"))?;
-        self.finalized().take();
-        super::cert::checked(chain, key, &self.name)
+        match self.collect(&mut order, key).await {
+            Ok(pem) => {
+                self.drop_order();
+                Ok(pem)
+            }
+            Err(Fetch::Gone(why)) => {
+                self.drop_order();
+                Err(why)
+            }
+            Err(Fetch::Again(why)) => Err(format!(
+                "{why} (the finalized order is kept and fetched again)"
+            )),
+        }
     }
 
     /// What an attempt needs before it asks anyone: the token, a store that

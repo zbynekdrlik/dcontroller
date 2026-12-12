@@ -54,6 +54,11 @@ pub struct Ca {
 pub type SharedCa = Arc<Mutex<Ca>>;
 
 impl Ca {
+    /// Forgets every order (a CA whose orders expired): asking one is a 404.
+    pub fn forget_orders(&mut self) {
+        self.orders.clear();
+    }
+
     fn nonce(&mut self) -> String {
         self.next += 1;
         let nonce = format!("nonce-{}", self.next);
@@ -116,7 +121,8 @@ fn problem(status: StatusCode, kind: &str, detail: &str) -> Response {
     (
         status,
         [(header::CONTENT_TYPE, "application/problem+json")],
-        json!({"type": format!("urn:ietf:params:acme:error:{kind}"), "detail": detail}).to_string(),
+        json!({"type": format!("urn:ietf:params:acme:error:{kind}"), "detail": detail, "status": status.as_u16()})
+            .to_string(),
     )
         .into_response()
 }
