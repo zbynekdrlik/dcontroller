@@ -4,7 +4,7 @@
 
 use super::super::*;
 use super::Detail;
-use super::rows::{leg_of, tile, tile_titled, video_of};
+use super::rows::{leg_of, tile, tile_in, tile_titled, video_of};
 
 /// The tiles for what is shown.
 pub(super) fn figures(d: Detail) -> AnyView {
@@ -24,6 +24,16 @@ pub(super) fn figures(d: Detail) -> AnyView {
 
 /// A device, absent device or video node: its own state, its lines.
 fn device(d: Detail, name: &str) -> AnyView {
+    // The quality of the JPEG XS outputs it reports (#245: the strih's
+    // program encoder), a figure each.
+    let sent: Vec<dcontroller_api::VideoConn> = d.m.video.with(|v| match v {
+        Some(Ok(v)) => map::outs_of(v, name).into_iter().cloned().collect(),
+        _ => Vec::new(),
+    });
+    let encoders = sent
+        .iter()
+        .filter_map(|c| quality("map-fig-encoder", c, map::encoder_name(c)))
+        .collect_view();
     // Its lines in the view shown (#213: what is drawn there).
     d.graph.with(|g| {
         let Some(n) = map::node_of(g, name).or_else(|| map::video_node_of(g, name)) else {
@@ -67,10 +77,11 @@ fn device(d: Detail, name: &str) -> AnyView {
         };
         view! {
             {own}
+            {encoders}
             {tile("map-fig-in", "Receives".to_owned(), ins.len().to_string(), count(&ins), bad(&ins) > 0)}
             {tile("map-fig-out", "Sends".to_owned(), outs.len().to_string(), count(&outs), bad(&outs) > 0)}
             {(!inside.is_empty()).then(|| tile("map-fig-inside", "Inside".to_owned(), inside.len().to_string(), count(&inside), bad(&inside) > 0))}
-            {(st == map::State::Bad).then(|| tile("map-fig-trouble", "Its own trouble".to_owned(), "yes".to_owned(), word.clone(), true))}
+            {(st >= map::State::Warn).then(|| tile_in("map-fig-trouble", "Its own trouble".to_owned(), "yes".to_owned(), word.clone(), st, String::new()))}
         }
         .into_any()
     })
@@ -145,7 +156,54 @@ fn leg(d: Detail, service: &str, id: &str) -> AnyView {
     .into_any()
 }
 
-/// A video line: its latency and frames lost, duplicated, skipped.
+/// A JPEG XS line's quality now (#245, camera-box issue 1589): its bpp
+/// with its node's own line, its problems; none for a link that names no
+/// quality.
+fn quality(id: &'static str, c: &dcontroller_api::VideoConn, key: String) -> Option<AnyView> {
+    let health = c.quality_health.clone();
+    if health.is_none() && c.bpp.is_none() && c.quality_detail.is_none() {
+        return None;
+    }
+    // Amber for warn, red for bad, as its node judges it now.
+    let state = map::quality_state(c).unwrap_or(map::State::Unknown);
+    let bpp = map::bpp_text(c);
+    let value = if bpp.is_empty() {
+        health.clone().unwrap_or_else(|| "–".to_owned())
+    } else {
+        bpp
+    };
+    let detail = c.quality_detail.clone().unwrap_or_default();
+    let problems = health.map(|_| {
+        let p = &c.quality_problems;
+        let id = if id == "map-fig-encoder" {
+            "map-fig-encoder-problems"
+        } else {
+            "map-video-problems"
+        };
+        let st = if p.is_empty() { map::State::Ok } else { state };
+        tile_in(
+            id,
+            "Problems".to_owned(),
+            p.len().to_string(),
+            p.join("; "),
+            st,
+            String::new(),
+        )
+    });
+    Some(
+        view! {
+            {tile_in(id, key, value, detail, state, QUALITY_HOVER.to_owned())}
+            {problems}
+        }
+        .into_any(),
+    )
+}
+
+const QUALITY_HOVER: &str =
+    "Bits per pixel, frames per second and loss in the newest 5 s, as the video node judges it.";
+
+/// A video line: its latency, its quality (#245) and frames lost,
+/// duplicated, skipped.
 fn video(d: Detail, id: &str) -> AnyView {
     let c = video_of(d.m, id);
     let span = d.m.span.get();
@@ -156,11 +214,18 @@ fn video(d: Detail, id: &str) -> AnyView {
             span.words()
         )
     });
+    let quality = c
+        .as_ref()
+        .and_then(|c| quality("map-video-quality", c, "Quality now".to_owned()));
     match d.m.video_hist.get() {
-        None => view! { <p class="status" data-testid="map-wait">"Reading the video figures…"</p> }
-            .into_any(),
+        None => view! {
+            <p class="status" data-testid="map-wait">"Reading the video figures…"</p>
+            {quality}
+        }
+        .into_any(),
         Some(Err(e)) => {
-            view! { <p class="status error">{format!("Not readable: {e}")}</p> }.into_any()
+            view! { <p class="status error">{format!("Not readable: {e}")}</p> {quality} }
+                .into_any()
         }
         Some(Ok(v)) => {
             let sum =
@@ -174,9 +239,11 @@ fn video(d: Detail, id: &str) -> AnyView {
             let fmt = |x: Option<f64>| x.map_or_else(|| "–".to_owned(), |x| format!("{x:.1} ms"));
             view! {
                 {tile("map-video-latency", "Latency now".to_owned(), fmt(c.as_ref().and_then(|c| c.latency_ms)), format!("most in this range {}", fmt(most)), false)}
+                {quality}
                 {tile("map-video-lost", "Frames lost".to_owned(), map::num(lost), format!("in this range · {last}"), lost > 0)}
-                {tile("map-video-dup", "Frames duplicated".to_owned(), map::num(dup), "in this range: a frame shown twice".to_owned(), dup > 0)}
-                {tile("map-video-skipped", "Frames skipped".to_owned(), map::num(skip), "in this range: dropped as late".to_owned(), skip > 0)}
+                // Duplicated or skipped is amber, as its line (#245).
+                {tile_in("map-video-dup", "Frames duplicated".to_owned(), map::num(dup), "in this range: a frame shown twice".to_owned(), if dup > 0 { map::State::Warn } else { map::State::Ok }, String::new())}
+                {tile_in("map-video-skipped", "Frames skipped".to_owned(), map::num(skip), "in this range: dropped as late".to_owned(), if skip > 0 { map::State::Warn } else { map::State::Ok }, String::new())}
             }
             .into_any()
         }

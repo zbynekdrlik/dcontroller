@@ -48,6 +48,7 @@ mod svcform;
 mod svcpanel;
 mod switches;
 mod swpage;
+mod tally;
 mod testids;
 mod textbudget;
 mod usage;
@@ -139,6 +140,8 @@ fn App() -> impl IntoView {
     provide_context(mp);
     // A rig service's settings form (#197), kept across the detail's redraws.
     provide_context(svcpanel::SvcCtl::new());
+    // A tally service's change dialog and last answer (#246).
+    provide_context(tally::TallyCtl::new());
     // The routing matrix takes each connection's state from the same read.
     provide_context(LinkStates(Memo::new(move |_| {
         mp.links
@@ -604,6 +607,7 @@ fn App() -> impl IntoView {
         <ConfirmDialog/>
         <RenameDialog/>
         <netcfg::Dialog/>
+        <tally::Dialog/>
         <SettingDialog/>
         <MulticastDialog/>
         <MulticastDeleteDialog/>
@@ -2321,7 +2325,7 @@ fn FarSenders() -> impl IntoView {
                 <thead><tr>
                     <th>"Bridge"</th><th>"Sender"</th><th>"State"</th>
                     <th title="Buffer fill of its size">"Buffer"</th><th>"ppm"</th>
-                    <th title="Last minute: recovered by a resend / too late / concealed (frames) / player underruns">"Last minute"</th>
+                    <th title="Last minute: recovered by a resend / too late / concealed (frames) / player underruns, then the buffer's holds (it waited and grew)">"Last minute"</th>
                     <th></th>
                 </tr></thead>
                 <tbody>

@@ -353,6 +353,7 @@ svg.map .node text.sub { fill: var(--muted); font-size: 11px; font-weight: 400; 
 svg.map .node text.sub.bad { fill: var(--bad); font-weight: 700; }
 svg.map .node text.badge { fill: var(--muted); font-size: 10px; font-weight: 700; }
 svg.map .node text.badge.bad { fill: var(--bad); }
+svg.map .node text.badge.warn { fill: var(--warn); }
 /* A leg's own box (#198) holds one line, its name: the same frame. */
 svg.map .node.leg text.name { font-size: 12px; font-weight: 600; }
 table.svc-legs tr.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -375,6 +376,9 @@ svg.map marker.arrow.unknown path { fill: var(--muted); }
 svg.map .lbl rect { fill: var(--bg); stroke: currentColor; stroke-width: 1; }
 svg.map .lbl text { fill: var(--text); font-size: 11px; font-weight: 600; text-anchor: middle; pointer-events: none; }
 svg.map .lbl text .lost { fill: var(--bad); }
+/* A JPEG XS line's quality trouble (#245): in its line's state colour. */
+svg.map .lbl text .trouble.warn { fill: var(--warn); }
+svg.map .lbl text .trouble.bad { fill: var(--bad); }
 svg.map .edge:is(:hover, .hov) path.line, svg.map .edge.sel path.line { stroke-width: 4.5; }
 svg.map .lbl.sel rect { fill: var(--surface-3); stroke-width: 2; }
 svg.map.has-sel :is(.edge, .lbl):not(.sel) { opacity: 0.6; }
@@ -393,6 +397,7 @@ svg.map.has-sel .node.rel rect { stroke: var(--accent); }
 .fig .v { font-size: 1.45rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .fig .s { font-size: 0.78rem; color: var(--muted); }
 .fig.bad .v { color: var(--bad); }
+.fig.warn .v { color: var(--warn); }
 .act { display: inline-block; color: inherit; font-family: inherit; cursor: pointer; background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 0.3rem 0.7rem; font-size: 0.82rem; text-decoration: none; margin: 0.6rem 0.4rem 0 0; }
 .act:hover { border-color: var(--accent); }
 svg.map.dense .edge path.line { stroke-width: 1.6; }

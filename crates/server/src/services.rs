@@ -6,7 +6,9 @@
 //! config, its schema and the picker lists are read only when the page asks
 //! (`GET /api/services/{id}/config`). A save (`PUT`) is one at a time, sent
 //! with the ETag it was read with (`If-Match`), read back and logged as a
-//! `service` change with the fields before, asked for and after.
+//! `service` change with the fields before, asked for and after. A service
+//! whose status names `set_number` (strih-tally) also takes a tally light's
+//! number over its WebSocket (`tally.rs`, #246).
 //!
 //! dcontroller judges nothing: a service's health is its own `health`.
 //! A refusal (412 stale, 400 a field) reaches the page in the service's own
@@ -20,7 +22,7 @@ use dcontroller_api as api;
 use dcontroller_api::service as svc;
 use serde::Deserialize;
 use serde_json::Value;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::dsync::Names;
 
@@ -119,7 +121,26 @@ pub fn parse(id: &str, body: &str) -> Result<svc::Service, String> {
         status: v.clone(),
         age_s: Some(0),
         error: None,
+        tally_drivers: std::collections::BTreeMap::new(),
     })
+}
+
+/// Remembers the driver `status` names for each tally letter (#246): a
+/// connected light's own, else the status's `drivers` (strih-tally's last
+/// seen, camera-box issue 1587). A light switched off keeps the one last
+/// seen; a letter the status names no driver for keeps its memory. Whether
+/// the memory changed (then it is written to disk, `services/drivers.rs`).
+pub fn remember(drivers: &mut std::collections::BTreeMap<String, String>, status: &Value) -> bool {
+    let mut changed = false;
+    for l in svc::tally_lights(status) {
+        if let Some(d) = l.driven_by
+            && drivers.get(&l.letter) != Some(&d)
+        {
+            drivers.insert(l.letter, d);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Takes one ask's outcome into a service's slot, as `dsync::take`: an
@@ -244,6 +265,12 @@ struct Slot {
     service: svc::Service,
     at: Option<Instant>,
     misses: u32,
+    /// When the read in it was started (the reader's or a tally set's,
+    /// #246): a read started before it is older news and is dropped.
+    started: Option<Instant>,
+    /// The driver last seen per letter of its tally lights (#246), kept on
+    /// disk across restarts (`services/drivers.rs`).
+    drivers: std::collections::BTreeMap<String, String>,
 }
 
 /// What every request to a service says it comes from (vdisplay logs it
@@ -259,9 +286,17 @@ pub struct Services {
     agent: ureq::Agent,
     names: Names,
     saving: Mutex<()>,
+    /// Tally sets, one at a time (#246): their own lock, never a config
+    /// save's.
+    tallying: Mutex<()>,
     /// The services said in the log to serve no settings (#202): said once
     /// while it holds.
     no_settings: Mutex<std::collections::BTreeSet<String>>,
+    /// Where the tally drivers last seen are kept (#246); `None`: in memory
+    /// only (tests).
+    drivers_file: Option<std::path::PathBuf>,
+    /// One write of that file at a time.
+    writing_drivers: Mutex<()>,
 }
 
 impl std::fmt::Debug for Services {
@@ -292,6 +327,8 @@ impl Services {
                         },
                         at: None,
                         misses: 0,
+                        started: None,
+                        drivers: std::collections::BTreeMap::new(),
                     })
                     .collect(),
             ),
@@ -301,7 +338,10 @@ impl Services {
                 .build(),
             names,
             saving: Mutex::new(()),
+            tallying: Mutex::new(()),
             no_settings: Mutex::new(std::collections::BTreeSet::new()),
+            drivers_file: None,
+            writing_drivers: Mutex::new(()),
         }
     }
 
@@ -350,23 +390,36 @@ impl Services {
         r
     }
 
-    /// Asks every service once and takes the answers in.
-    fn read_all(&self) {
-        for id in self.ids() {
-            let read = self
-                .get(&id, "/api/status", WAIT)
-                .and_then(|a| {
-                    if (200..300).contains(&a.code) {
-                        Ok(a.body)
-                    } else {
-                        Err(refusal(&a))
-                    }
-                })
-                .and_then(|b| parse(&id, &b));
+    /// `id`'s status, asked now.
+    fn status_now(&self, id: &str) -> Result<svc::Service, String> {
+        self.get(id, "/api/status", WAIT)
+            .and_then(|a| {
+                if (200..300).contains(&a.code) {
+                    Ok(a.body)
+                } else {
+                    Err(refusal(&a))
+                }
+            })
+            .and_then(|b| parse(id, &b))
+    }
+
+    /// Takes one ask's outcome, asked at `started`, into `id`'s slot; a
+    /// change of its state is said in the log. Any read (the reader's or a
+    /// tally set's, #246) started before the one in the slot is older news
+    /// and is dropped (`false`). Each answer's tally drivers are remembered
+    /// per letter, and written to disk when they change.
+    fn take_in(&self, id: &str, started: Instant, read: Result<svc::Service, String>) -> bool {
+        let changed = {
             let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
             let Some(s) = slots.iter_mut().find(|s| s.service.id == id) else {
-                continue;
+                return false;
             };
+            if s.started.is_some_and(|k| started < k) {
+                debug!(service = %id, "service: a read started before the one taken, dropped");
+                return false;
+            }
+            s.started = Some(started);
+            let answered = read.is_ok();
             let was = s.service.state().0;
             take(
                 &mut s.service,
@@ -375,6 +428,8 @@ impl Services {
                 read,
                 Instant::now(),
             );
+            let changed = answered && remember(&mut s.drivers, &s.service.status);
+            s.service.tally_drivers = s.drivers.clone();
             let (now, why) = s.service.state();
             if was != now {
                 if now == "ok" {
@@ -383,6 +438,37 @@ impl Services {
                     warn!(service = %id, state = now, why = %why, "service: state changed");
                 }
             }
+            changed
+        };
+        if changed {
+            self.save_drivers();
+        }
+        true
+    }
+
+    /// Keeps a status read outside the reader (#246: a tally set's
+    /// read-back), asked at `started`, as the reader's own.
+    fn keep(&self, id: &str, started: Instant, s: svc::Service) {
+        self.take_in(id, started, Ok(s));
+    }
+
+    /// The driver last seen per letter of `id`'s tally lights (#246).
+    fn drivers_of(&self, id: &str) -> std::collections::BTreeMap<String, String> {
+        self.slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.service.id == id)
+            .map(|s| s.drivers.clone())
+            .unwrap_or_default()
+    }
+
+    /// Asks every service once and takes the answers in.
+    fn read_all(&self) {
+        for id in self.ids() {
+            let started = Instant::now();
+            let read = self.status_now(&id);
+            self.take_in(&id, started, read);
         }
     }
 
@@ -646,6 +732,9 @@ pub fn start(services: Arc<Services>, stop: Arc<AtomicBool>) {
         })
         .expect("spawn the services reader");
 }
+
+pub mod drivers;
+pub mod tally;
 
 #[cfg(test)]
 mod tests;

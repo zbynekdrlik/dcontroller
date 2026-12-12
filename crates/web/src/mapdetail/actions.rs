@@ -255,8 +255,11 @@ pub(super) fn actions(d: Detail) -> AnyView {
             {place}
         }
         .into_any(),
+        // A tally service's lights (#246) are its actions: each light's
+        // number is set here, not under the closed details.
         map::Sel::Service { id } => view! {
             {place}
+            <crate::tally::Lights id=id.clone()/>
             <crate::svcpanel::Settings id=id/>
         }
         .into_any(),

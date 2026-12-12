@@ -14,6 +14,16 @@ fn name_text(n: &Option<String>) -> String {
     n.clone().unwrap_or_else(|| "default".to_owned())
 }
 
+/// A logged value of `kind` as shown: a name, or what its absence means.
+/// A missing tally camera (#246: a refusal has no after) is `—`, never
+/// "default", which only a rename's or a setting's absence means.
+fn value_text(kind: &str, n: &Option<String>) -> String {
+    match (kind, n) {
+        ("tally", None) => "\u{2014}".to_owned(),
+        _ => name_text(n),
+    }
+}
+
 /// [`change_target`] with the device's name a link to its place on the Map
 /// (#123), as on every other page.
 fn target_view(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
@@ -56,6 +66,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("place", "order") => format!("order of the places on the Map: {}", e.rx_label),
         ("place", _) => format!("place on the Map @ {}", e.rx_device),
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
+        // A tally light's number (#246): its letter, its service.
+        ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
         // A device seen on a new switch port (#215), by its name and MAC.
         ("port", _) => format!("plugged in {} ({})", e.rx_device, e.rx_label),
         // A resend link switched (#219): receiver ← source.
@@ -162,10 +174,11 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
             | "port"
             | "resend"
             | "addressing"
+            | "tally"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {
-            name_text(n)
+            value_text(&e.kind, n)
         } else {
             source_text(ix, s)
         }
@@ -495,6 +508,23 @@ mod tests {
             change_target(&ix, &r),
             "resend @ stream-obs \u{2190} mbc-snv"
         );
+        // A tally light's number (#246).
+        let t = ChangeEntry {
+            kind: "tally".into(),
+            what: "B".into(),
+            rx_device: "10.77.9.202:9240".into(),
+            rx_label: "strih-tally".into(),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&ix, &t),
+            "tally light B @ strih-tally 10.77.9.202:9240"
+        );
+        // A tally value that is not there is a dash, never "default".
+        assert_eq!(value_text("tally", &None), "\u{2014}");
+        assert_eq!(value_text("tally", &Some("cam3".into())), "cam3");
+        assert_eq!(value_text("rename", &None), "default");
+        assert_eq!(value_text("setting", &None), "default");
     }
 
     #[test]
