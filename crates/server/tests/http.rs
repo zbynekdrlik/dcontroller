@@ -140,16 +140,23 @@ async fn healthz_carries_the_certificate_state_with_tls() {
     assert_eq!(h.tls.unwrap().failures, 1);
 }
 
+/// A `bind` on one of the box's addresses (`allow_remote`; the far
+/// bridge's host asks it there, #217).
+const BIND: &str = "100.64.0.9:8080";
+
 /// One request to the app as a listener serves it (#247): marked by its
-/// peer `peer` (`tls::peer::by_peer`), with the headers `headers`.
+/// connection's ends `(peer, local)` (`tls::peer::by_peer`).
 async fn as_peer(
     dir: &std::path::Path,
     shared: dcontroller::Shared,
-    peer: &str,
+    (remote, local): (&str, &str),
     req: Request<Body>,
 ) -> (StatusCode, String) {
     use axum::extract::connect_info::MockConnectInfo;
-    let peer: std::net::SocketAddr = peer.parse().unwrap();
+    let peer = dcontroller::tls::peer::Peer {
+        remote: remote.parse().unwrap(),
+        local: Some(local.parse().unwrap()),
+    };
     let res = app(dir, shared)
         .layer(axum::middleware::from_fn(dcontroller::tls::peer::by_peer))
         .layer(MockConnectInfo(peer))
@@ -177,7 +184,7 @@ async fn a_lan_peer_cannot_forge_the_access_user_or_pass_for_the_box() {
     let (s, _) = as_peer(
         d.path(),
         shared.clone(),
-        "10.0.0.5:40000",
+        ("10.0.0.5:40000", BIND),
         forged("/api/forget", "{\"device\":\"e2e-nobody\"}"),
     )
     .await;
@@ -185,7 +192,7 @@ async fn a_lan_peer_cannot_forge_the_access_user_or_pass_for_the_box() {
     let (_, log) = as_peer(
         d.path(),
         shared.clone(),
-        "127.0.0.1:40000",
+        ("127.0.0.1:40000", BIND),
         Request::get("/api/changes").body(Body::empty()).unwrap(),
     )
     .await;
@@ -199,14 +206,14 @@ async fn a_lan_peer_cannot_forge_the_access_user_or_pass_for_the_box() {
     as_peer(
         d.path(),
         shared.clone(),
-        "127.0.0.1:40000",
+        ("127.0.0.1:40000", BIND),
         forged("/api/forget", "{\"device\":\"e2e-nobody-2\"}"),
     )
     .await;
     let (_, log) = as_peer(
         d.path(),
         shared.clone(),
-        "127.0.0.1:40000",
+        ("127.0.0.1:40000", BIND),
         Request::get("/api/changes").body(Body::empty()).unwrap(),
     )
     .await;
@@ -223,16 +230,20 @@ async fn a_lan_peer_cannot_forge_the_access_user_or_pass_for_the_box() {
             ))
             .unwrap()
     };
-    let (_, lan) = as_peer(d.path(), shared.clone(), "10.0.0.5:40000", plan()).await;
+    let (_, lan) = as_peer(d.path(), shared.clone(), ("10.0.0.5:40000", BIND), plan()).await;
     assert!(
         lan.contains("only a far bridge on this box asks this"),
         "{lan}"
     );
-    let (_, local) = as_peer(d.path(), shared, "127.0.0.1:40000", plan()).await;
+    let (_, local) = as_peer(d.path(), shared.clone(), ("127.0.0.1:40000", BIND), plan()).await;
     assert!(
         local.contains("nb is not a configured far sender"),
         "{local}"
     );
+    // The far bridge's host on the box asks a `bind` on the box's own
+    // address from that address: it is the box, not a LAN client.
+    let (_, own) = as_peer(d.path(), shared, ("100.64.0.9:51000", BIND), plan()).await;
+    assert!(own.contains("nb is not a configured far sender"), "{own}");
 }
 
 #[test]

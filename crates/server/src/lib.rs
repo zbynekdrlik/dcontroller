@@ -1274,7 +1274,13 @@ mod user_tests {
         assert_eq!(user(&h), "op@example.org");
         // A LAN client on a TLS listener (#247): its forged Access header
         // goes, its address names it.
-        crate::tls::peer::mark(&mut h, "10.77.9.31:50000".parse().unwrap());
+        crate::tls::peer::mark(
+            &mut h,
+            crate::tls::peer::Peer {
+                remote: "10.77.9.31:50000".parse().unwrap(),
+                local: None,
+            },
+        );
         assert_eq!(user(&h), "lan:10.77.9.31");
     }
 }

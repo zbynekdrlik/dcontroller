@@ -87,6 +87,20 @@ impl<S> Guarded<S> {
         let at = tokio::time::Instant::now() + self.idle;
         self.deadline.as_mut().reset(at);
     }
+
+    /// What a wait (a read, a write, a flush or a shutdown that is pending)
+    /// becomes once no byte moved for the idle bound: the connection's end.
+    /// A client that never reads (its answers pile up) is cut the same way
+    /// as one that never sends.
+    fn waiting<T>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<T>> {
+        match self.deadline.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the connection was idle too long",
+            ))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
@@ -104,13 +118,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
                 }
                 Poll::Ready(result)
             }
-            Poll::Pending => match this.deadline.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the connection was idle too long",
-                ))),
-                Poll::Pending => Poll::Pending,
-            },
+            Poll::Pending => this.waiting(cx),
         }
     }
 }
@@ -122,19 +130,31 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let written = Pin::new(&mut this.inner).poll_write(cx, data);
-        if matches!(written, Poll::Ready(Ok(n)) if n > 0) {
-            this.moved();
+        match Pin::new(&mut this.inner).poll_write(cx, data) {
+            Poll::Ready(written) => {
+                if matches!(written, Ok(n) if n > 0) {
+                    this.moved();
+                }
+                Poll::Ready(written)
+            }
+            Poll::Pending => this.waiting(cx),
         }
-        written
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_flush(cx) {
+            Poll::Ready(flushed) => Poll::Ready(flushed),
+            Poll::Pending => this.waiting(cx),
+        }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_shutdown(cx) {
+            Poll::Ready(done) => Poll::Ready(done),
+            Poll::Pending => this.waiting(cx),
+        }
     }
 }
 
@@ -179,11 +199,12 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Capped {
 }
 
 /// The listeners' shared TLS configuration, their bounds and their stop.
+/// Each listener has its own cap: a flood on the LAN address never locks
+/// out the loopback one (the tunnel's origin).
 pub struct Https {
     rustls: RustlsConfig,
     handle: Handle<SocketAddr>,
     limits: Limits,
-    places: Arc<Semaphore>,
     last_warned: Arc<AtomicI64>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -201,7 +222,6 @@ impl Https {
             rustls: RustlsConfig::from_config(cert::server_config(key)?),
             handle: Handle::new(),
             limits,
-            places: Arc::new(Semaphore::new(limits.max_connections)),
             last_warned: Arc::default(),
             tasks: Mutex::default(),
         })
@@ -217,15 +237,16 @@ impl Https {
         Ok(())
     }
 
-    /// Serves `app` with TLS on the bound `listener` (a task); each request
-    /// is marked by its peer first ([`super::peer::by_peer`]). Inside a
-    /// tokio runtime.
+    /// Serves `app` with TLS on the bound `listener` (a task), under a cap
+    /// of its own; each request is marked by its peer first
+    /// ([`super::peer::by_peer`], the listener's address as the local one).
+    /// Inside a tokio runtime.
     pub fn serve(&self, listener: std::net::TcpListener, app: Router) -> io::Result<()> {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let acceptor = Capped {
             tls: RustlsAcceptor::new(self.rustls.clone()),
-            places: Arc::clone(&self.places),
+            places: Arc::new(Semaphore::new(self.limits.max_connections)),
             idle: self.limits.idle,
             last_warned: Arc::clone(&self.last_warned),
         };
@@ -239,10 +260,21 @@ impl Https {
             .timer(hyper_util::rt::TokioTimer::new())
             .header_read_timeout(self.limits.header_read);
         let app = app.layer(axum::middleware::from_fn(super::peer::by_peer));
+        // Each connection's service knows its peer and this listener's
+        // address (axum-server hands a make-service only the peer's).
+        let make = tower::service_fn(move |remote: SocketAddr| {
+            let peer = super::peer::Peer {
+                remote,
+                local: Some(addr),
+            };
+            let service = tower::Layer::layer(
+                &axum::Extension(axum::extract::ConnectInfo(peer)),
+                app.clone(),
+            );
+            std::future::ready(Ok::<_, std::convert::Infallible>(service))
+        });
         let task = tokio::spawn(async move {
-            let served = server
-                .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-                .await;
+            let served = server.serve(make).await;
             match served {
                 Ok(()) => tracing::info!(%addr, "TLS: listener stopped"),
                 Err(e) => tracing::error!(%addr, error = %e, "TLS: listener failed"),

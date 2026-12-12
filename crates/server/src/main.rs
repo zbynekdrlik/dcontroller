@@ -245,7 +245,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     let https = tls.map(|t| t.https);
     axum::serve(
         listener,
-        plain.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        plain.into_make_service_with_connect_info::<dcontroller::tls::peer::Peer>(),
     )
     .with_graceful_shutdown(async move {
         shutdown_signal().await;

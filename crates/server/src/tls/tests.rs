@@ -31,6 +31,34 @@ async fn connect_alpn(
     ca_pem: &str,
     alpn: Vec<Vec<u8>>,
 ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, String> {
+    let tcp = tokio::net::TcpStream::connect(addr)
+        .await
+        .map_err(|e| e.to_string())?;
+    connect_over(tcp, name, ca_pem, alpn).await
+}
+
+/// [`connect`] over a socket with a small receive buffer: a client that
+/// takes its answers slowly (or never).
+async fn connect_small(
+    addr: SocketAddr,
+    name: &str,
+    ca_pem: &str,
+) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, String> {
+    let socket = tokio::net::TcpSocket::new_v4().map_err(|e| e.to_string())?;
+    socket
+        .set_recv_buffer_size(2048)
+        .map_err(|e| e.to_string())?;
+    let tcp = socket.connect(addr).await.map_err(|e| e.to_string())?;
+    connect_over(tcp, name, ca_pem, Vec::new()).await
+}
+
+/// A TLS handshake over `tcp` for `name` that trusts only `ca_pem`.
+async fn connect_over(
+    tcp: tokio::net::TcpStream,
+    name: &str,
+    ca_pem: &str,
+    alpn: Vec<Vec<u8>>,
+) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, String> {
     use rustls::pki_types::pem::PemObject as _;
     let mut roots = rustls::RootCertStore::empty();
     roots
@@ -42,9 +70,6 @@ async fn connect_alpn(
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = alpn;
-    let tcp = tokio::net::TcpStream::connect(addr)
-        .await
-        .map_err(|e| e.to_string())?;
     let server = rustls::pki_types::ServerName::try_from(name.to_owned()).unwrap();
     tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(server, tcp)
@@ -384,6 +409,91 @@ async fn a_connection_that_moves_nothing_is_closed_at_the_idle_bound() {
     https.stop(Duration::from_millis(10));
 }
 
+/// Waits up to `bound` for a connection to `addr` to get through its
+/// handshake (a place under the cap): how long it took.
+async fn a_place_within(addr: SocketAddr, ca: &str, bound: Duration) -> Option<Duration> {
+    let start = std::time::Instant::now();
+    while start.elapsed() < bound {
+        if let Ok(Ok(_)) =
+            tokio::time::timeout(Duration::from_secs(1), connect(addr, NAME, ca)).await
+        {
+            return Some(start.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_its_answers_is_cut_at_the_idle_bound() {
+    use tokio::io::AsyncWriteExt as _;
+    let ca = TestCa::new();
+    let now = now_secs();
+    let (chain, key) = ca.leaf(&[NAME], now - 3600, now + DAY);
+    let https = Https::with_limits(
+        &checked(chain, key, NAME).unwrap(),
+        super::listen::Limits {
+            max_connections: 1,
+            header_read: Duration::from_secs(30),
+            idle: Duration::from_millis(500),
+        },
+    )
+    .unwrap();
+    let big = vec![b'a'; 8 * 1024 * 1024];
+    let router = axum::Router::new().route(
+        "/big",
+        axum::routing::get(move || {
+            let body = big.clone();
+            async move { body }
+        }),
+    );
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    https.serve(l, router).unwrap();
+    // Two pipelined requests of a large answer, and never a read: the
+    // server's writes wait for good.
+    let mut stalled = connect_small(addr, NAME, &ca.pem).await.unwrap();
+    let pipelined = format!("GET /big HTTP/1.1\r\nHost: {NAME}\r\n\r\n").repeat(2);
+    stalled.write_all(pipelined.as_bytes()).await.unwrap();
+    stalled.flush().await.unwrap();
+    // The only place comes free once nothing moved for the idle bound.
+    let freed = a_place_within(addr, &ca.pem, Duration::from_secs(10)).await;
+    let freed = freed.expect("the stalled connection kept its place");
+    assert!(freed < Duration::from_secs(5), "{freed:?}");
+    drop(stalled);
+    https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn each_listener_has_its_own_cap() {
+    let ca = TestCa::new();
+    let now = now_secs();
+    let (chain, key) = ca.leaf(&[NAME], now - 3600, now + DAY);
+    let https = Https::with_limits(
+        &checked(chain, key, NAME).unwrap(),
+        super::listen::Limits {
+            max_connections: 1,
+            header_read: Duration::from_secs(30),
+            idle: Duration::from_secs(30),
+        },
+    )
+    .unwrap();
+    let mut addrs = Vec::new();
+    for _ in 0..2 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        addrs.push(l.local_addr().unwrap());
+        https.serve(l, axum::Router::new()).unwrap();
+    }
+    let (lan, tunnel) = (addrs[0], addrs[1]);
+    // The LAN listener is full...
+    let _held = connect(lan, NAME, &ca.pem).await.unwrap();
+    assert!(connect(lan, NAME, &ca.pem).await.is_err());
+    // ...the loopback one (the tunnel's origin) still takes a connection.
+    let page = get_over(connect(tunnel, NAME, &ca.pem).await.unwrap(), "/", "").await;
+    assert!(page.starts_with("HTTP/1.1 404"), "{page}");
+    https.stop(Duration::from_millis(10));
+}
+
 #[tokio::test]
 async fn connections_over_the_cap_are_closed_until_one_ends() {
     let (https, ca, addr) = bounded(super::listen::Limits {
@@ -623,21 +733,38 @@ fn tls_config_defaults_and_its_check() {
     );
     // Every address of the box (the Dante leg too) is never a listen
     // address: the LAN address is named.
-    for every in ["0.0.0.0:8443", "[::]:8443", "0.0.0.0:9443"] {
+    for every in [
+        "0.0.0.0:8443",
+        "[::]:8443",
+        "0.0.0.0:9443",
+        "[::ffff:0.0.0.0]:8443",
+    ] {
         refused(
             &|c| c.listen = vec![every.parse().unwrap()],
             "name the box's LAN address",
         );
     }
-    // A listen address on the bind's port of an every-address bind
-    // (`allow_remote`) takes it.
-    let mut c = cfg();
-    c.listen = vec!["10.77.9.25:8080".parse().unwrap()];
-    assert!(
-        check(&c, "0.0.0.0:8080".parse().unwrap())
-            .unwrap_err()
-            .contains("takes the bind")
+    // An IPv4 address mapped into IPv6 is the IPv4 one: it clashes.
+    refused(
+        &|c| c.listen.push("[::ffff:127.0.0.1]:8443".parse().unwrap()),
+        "takes 127.0.0.1:8443 again",
     );
+    refused(
+        &|c| c.listen = vec!["[::ffff:127.0.0.1]:8080".parse().unwrap()],
+        "takes the bind 127.0.0.1:8080",
+    );
+    // A listen address on the bind's port of an every-address bind
+    // (`allow_remote`, also written mapped) takes it.
+    for every in ["0.0.0.0:8080", "[::ffff:0.0.0.0]:8080"] {
+        let mut c = cfg();
+        c.listen = vec!["10.77.9.25:8080".parse().unwrap()];
+        assert!(
+            check(&c, every.parse().unwrap())
+                .unwrap_err()
+                .contains("takes the bind"),
+            "{every}"
+        );
+    }
     refused(
         &|c| c.directory = "http://acme.example.org/directory".into(),
         "[tls] directory",

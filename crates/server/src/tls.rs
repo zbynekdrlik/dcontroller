@@ -145,9 +145,11 @@ pub fn url_allowed(url: &str) -> bool {
     }
 }
 
-/// Whether two socket addresses would take the same port.
+/// Whether two socket addresses would take the same port (an IPv4 address
+/// mapped into IPv6 counts as the IPv4 one).
 fn clash(a: SocketAddr, b: SocketAddr) -> bool {
-    a.port() == b.port() && (a.ip() == b.ip() || a.ip().is_unspecified() || b.ip().is_unspecified())
+    let (x, y) = (a.ip().to_canonical(), b.ip().to_canonical());
+    a.port() == b.port() && (x == y || x.is_unspecified() || y.is_unspecified())
 }
 
 /// Checks `[tls]` against the plain `bind`: why the server would refuse it.
@@ -167,7 +169,7 @@ pub fn check(cfg: &Config, bind: SocketAddr) -> Result<(), String> {
         }
         // The box's LAN address is a site fact: named, never every address
         // the box has (a wildcard would also listen on the Dante leg).
-        if addr.ip().is_unspecified() {
+        if addr.ip().to_canonical().is_unspecified() {
             return Err(format!(
                 "[tls] listen {addr}: name the box's LAN address (and 127.0.0.1), not every address"
             ));
