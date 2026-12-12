@@ -30,6 +30,7 @@ fn off() -> dcontroller::Shared {
         resend: std::sync::Arc::default(),
         resend_switch: std::sync::Arc::default(),
         netcfg: std::sync::Arc::default(),
+        tls: None,
     }
 }
 
@@ -84,9 +85,202 @@ async fn healthz_reports_ok_and_version() {
         h,
         Health {
             status: "ok".into(),
-            version: VERSION.into()
+            version: VERSION.into(),
+            tls: None,
         }
     );
+    // Without `[tls]` the body has no `tls` at all (#247).
+    assert!(!body.contains("tls"), "{body}");
+}
+
+#[tokio::test]
+async fn healthz_carries_the_certificate_state_with_tls() {
+    let d = web();
+    let c = Config::parse(
+        "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\", \"127.0.0.1:8443\"]\nname = \"dc.example.org\"\n",
+    )
+    .unwrap();
+    let state = std::sync::Arc::new(dcontroller::tls::State::new(c.tls.as_ref().unwrap()));
+    state.serving(
+        dcontroller::tls::Source::SelfSigned,
+        dcontroller::tls::cert::CertInfo {
+            names: vec!["dc.example.org".into()],
+            not_after: 4_000_000_000,
+        },
+    );
+    state.attempt(1_700_000_000);
+    state.acme_failed("no Cloudflare API token: /etc/dcontroller/acme.token is missing".into());
+    let shared = dcontroller::Shared {
+        tls: Some(state),
+        ..off()
+    };
+    let res = app(d.path(), shared)
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["version"], VERSION);
+    let t = &v["tls"];
+    assert_eq!(t["name"], "dc.example.org");
+    assert_eq!(t["source"], "self-signed");
+    assert_eq!(t["not_after"], 4_000_000_000_i64);
+    assert_eq!(t["last_attempt"], 1_700_000_000_i64);
+    assert_eq!(t["failures"], 1);
+    assert_eq!(
+        t["error"],
+        "no Cloudflare API token: /etc/dcontroller/acme.token is missing"
+    );
+    assert_eq!(t["listen"][0]["addr"], "10.0.0.5:8443");
+    assert_eq!(t["listen"][0]["bound"], false);
+    // The typed body reads back whole.
+    let h: Health = serde_json::from_slice(&body).unwrap();
+    assert_eq!(h.tls.unwrap().failures, 1);
+}
+
+/// A `bind` on one of the box's addresses (`allow_remote`; the far
+/// bridge's host asks it there, #217).
+const BIND: &str = "100.64.0.9:8080";
+
+/// One request to the app as a listener serves it (#247): marked by its
+/// connection's ends `(peer, local)` (`tls::peer::by_peer`).
+async fn as_peer(
+    dir: &std::path::Path,
+    shared: dcontroller::Shared,
+    (remote, local): (&str, &str),
+    req: Request<Body>,
+) -> (StatusCode, String) {
+    use axum::extract::connect_info::MockConnectInfo;
+    let peer = dcontroller::tls::peer::Peer {
+        remote: remote.parse().unwrap(),
+        local: Some(local.parse().unwrap()),
+    };
+    let res = app(dir, shared)
+        .layer(axum::middleware::from_fn(dcontroller::tls::peer::by_peer))
+        .layer(MockConnectInfo(peer))
+        .oneshot(req)
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn a_lan_peer_cannot_forge_the_access_user_or_pass_for_the_box() {
+    let d = web();
+    let shared = off();
+    let forged = |uri: &str, body: &str| {
+        Request::post(uri)
+            .header("content-type", "application/json")
+            .header("cf-access-authenticated-user-email", "boss@example.org")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+    // A write from a LAN peer (a non-loopback `bind` or a TLS listener) is
+    // logged under its address, never the Access user it sent.
+    let (s, _) = as_peer(
+        d.path(),
+        shared.clone(),
+        ("10.0.0.5:40000", BIND),
+        forged("/api/forget", "{\"device\":\"e2e-nobody\"}"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (_, log) = as_peer(
+        d.path(),
+        shared.clone(),
+        ("127.0.0.1:40000", BIND),
+        Request::get("/api/changes").body(Body::empty()).unwrap(),
+    )
+    .await;
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_str(&log).unwrap();
+    let entry = log
+        .iter()
+        .find(|e| e.rx_device == "e2e-nobody")
+        .expect("logged");
+    assert_eq!(entry.user, "lan:10.0.0.5");
+    // The same from loopback (cloudflared on the box) keeps its Access user.
+    as_peer(
+        d.path(),
+        shared.clone(),
+        ("127.0.0.1:40000", BIND),
+        forged("/api/forget", "{\"device\":\"e2e-nobody-2\"}"),
+    )
+    .await;
+    let (_, log) = as_peer(
+        d.path(),
+        shared.clone(),
+        ("127.0.0.1:40000", BIND),
+        Request::get("/api/changes").body(Body::empty()).unwrap(),
+    )
+    .await;
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_str(&log).unwrap();
+    let entry = log.iter().find(|e| e.rx_device == "e2e-nobody-2").unwrap();
+    assert_eq!(entry.user, "boss@example.org");
+    // The far bridge's host route refuses a LAN peer even without any
+    // cloudflared header; from loopback it goes on to its own checks.
+    let plan = || {
+        Request::post("/api/far/plan")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                "{\"sender\":\"nb\",\"old\":\"nb-bridge\",\"new\":\"x\"}".to_owned(),
+            ))
+            .unwrap()
+    };
+    let (_, lan) = as_peer(d.path(), shared.clone(), ("10.0.0.5:40000", BIND), plan()).await;
+    assert!(
+        lan.contains("only a far bridge on this box asks this"),
+        "{lan}"
+    );
+    let (_, local) = as_peer(d.path(), shared.clone(), ("127.0.0.1:40000", BIND), plan()).await;
+    assert!(
+        local.contains("nb is not a configured far sender"),
+        "{local}"
+    );
+    // The far bridge's host on the box asks a `bind` on the box's own
+    // address from that address: it is the box, not a LAN client.
+    let (_, own) = as_peer(d.path(), shared, ("100.64.0.9:51000", BIND), plan()).await;
+    assert!(own.contains("nb is not a configured far sender"), "{own}");
+}
+
+#[test]
+fn a_tls_section_is_checked_with_the_config() {
+    let c = Config::parse(
+        "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ntoken_file = \"/run/t\"\nstore = \"/srv/tls\"\n",
+    )
+    .unwrap();
+    let t = c.tls.unwrap();
+    assert_eq!(t.token_file, std::path::Path::new("/run/t"));
+    assert_eq!(t.store, std::path::Path::new("/srv/tls"));
+    assert!(Config::parse("web_dir = \"d\"").unwrap().tls.is_none());
+    for (bad, why) in [
+        (
+            "web_dir = \"d\"\nbind = \"127.0.0.1:8443\"\n[tls]\nlisten = [\"127.0.0.1:8443\"]\nname = \"dc.example.org\"\n",
+            "takes the bind",
+        ),
+        (
+            "web_dir = \"d\"\n[tls]\nlisten = []\nname = \"dc.example.org\"\n",
+            "at least one",
+        ),
+        (
+            "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc\"\n",
+            "a DNS name",
+        ),
+        (
+            "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ndirectory = \"http://ca.example.org/dir\"\n",
+            "[tls] directory",
+        ),
+        (
+            "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ntoken = \"x\"\n",
+            "unknown field",
+        ),
+    ] {
+        let e = Config::parse(bad).unwrap_err().to_string();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
 }
 
 #[tokio::test]
