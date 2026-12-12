@@ -201,4 +201,8 @@ export const TLS = {
   tokenFile: resolve(run, "acme.token"),
   store: resolve(run, "tls"),
   caPem: resolve(run, "acme-ca.pem"),
+  // A LAN client: a request from another of the namespace's addresses
+  // (`isolated.sh`'s fifth). One from the routed address itself is the box
+  // asking its own address, never a LAN client.
+  lanClient: "10.199.0.6",
 } as const;

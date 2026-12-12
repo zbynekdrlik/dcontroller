@@ -35,7 +35,8 @@ type TlsStatus = {
 type Health = { status: string; version: string; tls?: TlsStatus };
 
 // One request over TLS to `host`:TLS.port for TLS.name (SNI and the name
-// checked), trusting only `ca`: the answer and the certificate served.
+// checked), trusting only `ca`, from `from` when given (a LAN client's
+// address): the answer and the certificate served.
 function overTls(
   host: string,
   ca: string,
@@ -43,6 +44,7 @@ function overTls(
   method = "GET",
   body?: string,
   headers: Record<string, string> = {},
+  from?: string,
 ): Promise<{ status: number; text: string; cert: PeerCertificate }> {
   return new Promise((done, fail) => {
     const req = httpsRequest(
@@ -55,6 +57,7 @@ function overTls(
         method,
         headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
         agent: false,
+        ...(from ? { localAddress: from } : {}),
       },
       (res) => {
         const cert = (res.socket as TLSSocket).getPeerCertificate();
@@ -116,21 +119,30 @@ test.describe("own TLS", () => {
       expect(h.tls?.source, host).toBe("issued");
       expect(h.tls?.not_after, host).toBe(s.not_after);
     }
-    // A LAN client (the routed address, not loopback) is not the box: the
-    // far bridge's host route refuses it.
+    // A LAN client (another address than the listener's, not loopback) is
+    // not the box: the far bridge's host route refuses it. The box asking
+    // its own LAN address is the box: that route goes on to its own checks.
     const plan = JSON.stringify({ sender: FAR.sender, old: FAR.device, new: "e2e-tls-never" });
-    const lan = await overTls(routed.ip, ca, "/api/far/plan", "POST", plan);
+    const lan = await overTls(routed.ip, ca, "/api/far/plan", "POST", plan, {}, TLS.lanClient);
     expect(lan.status).toBe(200);
     expect(JSON.parse(lan.text)).toMatchObject({ ok: false, message: "only a far bridge on this box asks this" });
+    const own = await overTls(routed.ip, ca, "/api/far/plan", "POST", plan, {}, routed.ip);
+    expect(JSON.parse(own.text).message ?? "").not.toBe("only a far bridge on this box asks this");
     // A write from the LAN with a forged Access user is logged under the
     // client's address (a forget of a name nobody knows: 404, logged).
     const nobody = "e2e-tls-nobody";
-    const forget = await overTls(routed.ip, ca, "/api/forget", "POST", JSON.stringify({ device: nobody }), {
-      "cf-access-authenticated-user-email": "boss@example.org",
-    });
+    const forget = await overTls(
+      routed.ip,
+      ca,
+      "/api/forget",
+      "POST",
+      JSON.stringify({ device: nobody }),
+      { "cf-access-authenticated-user-email": "boss@example.org" },
+      TLS.lanClient,
+    );
     expect(forget.status).toBe(404);
     const log = (await (await request.get("/api/changes")).json()) as { rx_device: string; user: string }[];
-    expect(log.find((e) => e.rx_device === nobody)?.user).toBe(`lan:${routed.ip}`);
+    expect(log.find((e) => e.rx_device === nobody)?.user).toBe(`lan:${TLS.lanClient}`);
 
     // A browser that trusts nothing extra refuses the certificate: the
     // listener serves the test CA's, not one any browser takes.
