@@ -195,10 +195,13 @@ impl Write for Deadline {
 }
 
 /// Sends `text` as one text message on a WebSocket to `ws://{id}/` (the
-/// first of `addrs` that takes the connection within `wait`), then sends
-/// the close frame and drops the connection without reading the answer.
-/// The handshake, the message and the close share one deadline, `wait`
-/// from the connection. `Ok` once the message is out.
+/// first of `addrs` that takes the connection within `wait`), then closes
+/// it the WebSocket way: the close frame, then reading (and dropping)
+/// whatever the service sends until its close. strih-tally sends its state
+/// to a new client before it reads and closes a client its send fails on,
+/// so a sender gone at once lost its command (12.12.2026). The handshake,
+/// the message and the close share one deadline, `wait` from the
+/// connection. `Ok` once the message is out.
 pub fn send_text(addrs: &[SocketAddr], id: &str, text: &str, wait: Duration) -> Result<(), String> {
     let mut why = format!("{id} resolves to no address");
     let mut stream = None;
@@ -222,10 +225,22 @@ pub fn send_text(addrs: &[SocketAddr], id: &str, text: &str, wait: Duration) -> 
     let (mut ws, _) = tungstenite::client(req, stream).map_err(|e| handshake(&e, wait))?;
     ws.send(tungstenite::Message::text(text))
         .map_err(|e| format!("WebSocket message not sent: {e}"))?;
-    // The command is out: the close frame goes and the connection is
-    // dropped, never waiting on the service's answer.
+    // The command is out: the close frame goes, then what the service
+    // sends is read until its close (or the deadline: the command stays
+    // out either way, the status read judges it).
     if let Err(e) = ws.close(None) {
         debug!(service = %id, error = %e, "tally: close not sent (the command is out)");
+        return Ok(());
+    }
+    loop {
+        match ws.read() {
+            Ok(_) => {}
+            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => break,
+            Err(e) => {
+                debug!(service = %id, error = %e, "tally: the service's close not read (the command is out)");
+                break;
+            }
+        }
     }
     Ok(())
 }

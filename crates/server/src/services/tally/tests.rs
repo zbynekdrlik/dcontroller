@@ -667,9 +667,11 @@ fn a_handshake_that_trickles_is_cut_at_one_deadline() {
 }
 
 #[test]
-fn once_the_command_is_out_the_close_goes_and_nothing_is_read() {
+fn a_peer_that_never_answers_the_close_holds_the_sender_only_to_its_deadline() {
     // A service that takes the message, then trickles pings and never
-    // answers the close: the sender does not wait on it.
+    // answers the close: the sender waits for its close only until the
+    // deadline (strih-tally answers at once; one that does not cannot hold
+    // a set longer than `wait`).
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let a = l.local_addr().unwrap();
     let got = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -694,19 +696,55 @@ fn once_the_command_is_out_the_close_goes_and_nothing_is_read() {
         &[a],
         &a.to_string(),
         "SET-ID-OF B 3",
-        Duration::from_secs(5),
+        Duration::from_millis(800),
     )
     .unwrap();
     assert!(
-        at.elapsed() < Duration::from_millis(500),
-        "never read after the command: {:?}",
+        at.elapsed() < Duration::from_millis(1_500),
+        "held past its deadline: {:?}",
         at.elapsed()
     );
-    std::thread::sleep(Duration::from_millis(300));
     let got = got.lock().unwrap();
     assert_eq!(got[0], "SET-ID-OF B 3");
     assert!(
         got.get(1).is_some_and(|c| c.starts_with("Close")),
         "{got:?}"
     );
+}
+
+#[test]
+fn a_service_that_sends_its_state_first_still_gets_the_command() {
+    // strih-tally (camera-box scripts/strih_tally.py `handler`) sends its
+    // state to a new client before it reads, and closes a client its send
+    // fails on, without reading what it sent. A sender gone at once (its
+    // unread state answered with a reset) lost its command live, 12.12.2026.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    let got = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&got);
+    let served = std::thread::spawn(move || {
+        let Ok((c, _)) = l.accept() else { return };
+        let mut ws = tungstenite::accept(c).unwrap();
+        for state in ["TALLY-PGM 3", "TALLY-PVW 6"] {
+            std::thread::sleep(Duration::from_millis(60));
+            if ws.send(tungstenite::Message::text(state)).is_err() {
+                seen.lock().unwrap().push("dropped".into());
+                return;
+            }
+        }
+        while let Ok(m) = ws.read() {
+            if let tungstenite::Message::Text(t) = m {
+                seen.lock().unwrap().push(t.to_string());
+            }
+        }
+    });
+    send_text(
+        &[a],
+        &a.to_string(),
+        "SET-ID-OF B 3",
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    served.join().unwrap();
+    assert_eq!(*got.lock().unwrap(), vec!["SET-ID-OF B 3".to_owned()]);
 }

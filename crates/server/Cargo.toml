@@ -9,11 +9,11 @@ description = "Web Dante controller server: serves the PWA and the controller AP
 [dependencies]
 anyhow = "1"
 # The Dante stack (GPL-3.0-or-later, like this crate): discovery and ARC reads.
-dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.286" }
+dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.287" }
 # The far sender's bridge (#190, dstack #543): one process per far sender.
-dstack-far = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.286" }
+dstack-far = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.287" }
 # The bridge's Dante device settings (ports, place, clock), dstack-far's own.
-dlink = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.286" }
+dlink = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.287" }
 dcontroller-api = { path = "../api" }
 # The Dante interface's IPv4 address; already in the tree through dstack.
 if-addrs = "0.15"
@@ -37,13 +37,41 @@ ureq = { version = "2", default-features = false }
 # TcpStream with timeouts; the handshake feature only (no TLS: the rig LAN).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "set-header"] }
+# Each TLS connection's service with both its ends (#247, `tls::listen`).
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The web UI's own TLS on the rig LAN (#247, fohmixer's modules of the
+# web-UI standard): axum-server's rustls listener, rustls on ring, the
+# certificate from Let's Encrypt by DNS-01 (instant-acme; rcgen makes its
+# key and CSR, and the self-signed certificate served before the first
+# one), its names and end read back (x509-parser), and the Cloudflare DNS
+# API client on the hyper stack instant-acme already brings.
+axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring", "rcgen"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "rustls-platform-verifier", "tls12", "logging"] }
+http-body-util = "0.1"
+bytes = "1"
+x509-parser = "0.18"
+# The self-signed certificate's validity (rcgen's time type).
+time = "0.3"
+# This box's random id for its ACME challenge records (#247); already in
+# the tree through rustls.
+ring = "0.17"
 
 [build-dependencies]
 buildver = { path = "../buildver" }
 
 [dev-dependencies]
-http-body-util = "0.1"
 tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
+# The TLS tests' doubles (#247): a test CA signs the ACME double's CSRs
+# (rcgen), ring (a normal dependency) checks the double's JWS signatures
+# and key thumbprints, base64 its fields, and a TLS client checks what the
+# listener serves.
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
+base64 = "0.22"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

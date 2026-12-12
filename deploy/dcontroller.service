@@ -21,6 +21,10 @@ StateDirectory=dcontroller
 StateDirectoryMode=0750
 # Control traffic only (mDNS, ARC); no audio, no realtime priority.
 Nice=5
+# Open files: the TLS listeners on the rig LAN take up to 256 connections
+# (#247), beside the plain bind, the readers' sockets and the history DB;
+# the default soft limit of 1024 is too close.
+LimitNOFILE=8192
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

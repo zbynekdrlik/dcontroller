@@ -309,6 +309,26 @@ fn only_a_request_cloudflared_did_not_forward_is_from_the_box() {
         assert!(!from_box(&h), "{header}");
         h.clear();
     }
+    // A LAN client on a TLS listener (#247) is not the box either.
+    let mut h = HeaderMap::new();
+    crate::tls::peer::mark(
+        &mut h,
+        crate::tls::peer::Peer {
+            remote: "10.77.9.31:50000".parse().unwrap(),
+            local: None,
+        },
+    );
+    assert!(!from_box(&h));
+    // The box itself on the TLS listener's loopback address is.
+    let mut h = HeaderMap::new();
+    crate::tls::peer::mark(
+        &mut h,
+        crate::tls::peer::Peer {
+            remote: "127.0.0.1:50000".parse().unwrap(),
+            local: None,
+        },
+    );
+    assert!(from_box(&h));
 }
 
 #[test]

@@ -381,17 +381,15 @@ fn log(changes: &Changes, user: &str, old: &str, new: &str, ok: bool, message: S
     });
 }
 
-/// Whether a request comes from this box itself: no Access user, and none
-/// of the headers cloudflared adds to whatever it forwards (a service
-/// token or a bypass policy has no user either).
+/// Whether a request comes from this box itself: no Access user, none of
+/// the headers cloudflared adds to whatever it forwards (a service token or
+/// a bypass policy has no user either), and not a LAN client on a TLS
+/// listener (#247, `tls::peer`).
 pub fn from_box(headers: &HeaderMap) -> bool {
-    [
-        "cf-access-authenticated-user-email",
-        "cf-ray",
-        "cf-connecting-ip",
-    ]
-    .iter()
-    .all(|h| !headers.contains_key(*h))
+    crate::tls::peer::CLOUDFLARED
+        .iter()
+        .chain(std::iter::once(&crate::tls::peer::LAN))
+        .all(|h| !headers.contains_key(*h))
 }
 
 /// Why a far bridge host's request may not run: it does not come from the

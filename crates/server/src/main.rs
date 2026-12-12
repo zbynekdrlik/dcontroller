@@ -191,7 +191,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&resend),
         Arc::clone(&stop),
     );
+    // The web UI's own TLS on the rig LAN (#247): only with `[tls]`.
+    let tls_state = cfg
+        .tls
+        .as_ref()
+        .map(|t| Arc::new(dcontroller::tls::State::new(t)));
     let shared = dcontroller::Shared {
+        tls: tls_state.clone(),
         resend,
         resend_switch: Arc::default(),
         netcfg: Arc::default(),
@@ -211,12 +217,48 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         carry,
         reroute: Arc::default(),
     };
-    axum::serve(listener, app(&cfg.web_dir, shared))
-        .with_graceful_shutdown(async {
-            shutdown_signal().await;
-            info!("shutdown");
-        })
-        .await?;
+    let router = app(&cfg.web_dir, shared);
+    // The same router on the TLS listeners (each request marked by its
+    // peer: a LAN client is no Access user and not the box) and on the
+    // plain `bind`, the emergency path: a TLS side that does not start
+    // never takes it down.
+    let tls = match (&cfg.tls, &tls_state) {
+        (Some(t), Some(state)) => {
+            info!(name = %t.name, listen = ?t.listen, store = %t.store.display(),
+                token_file = %t.token_file.display(), directory = %t.directory, "TLS");
+            match dcontroller::tls::start(t, state, router.clone()) {
+                Ok(running) => Some(running),
+                Err(e) => {
+                    let why = format!("TLS did not start: {e:#}");
+                    tracing::error!(name = %t.name, "{why}");
+                    state.acme_failed(why);
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // The plain `bind` marks its requests by their peer too: a `bind` that
+    // is not loopback (`allow_remote`) cannot forge the Access user or pass
+    // for the box.
+    let plain = router.layer(axum::middleware::from_fn(dcontroller::tls::peer::by_peer));
+    let https = tls.map(|t| t.https);
+    axum::serve(
+        listener,
+        plain.into_make_service_with_connect_info::<dcontroller::tls::peer::Peer>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        info!("shutdown");
+        // The TLS listeners stop with the plain one: open requests get 2 s.
+        if let Some(https) = https {
+            https.stop(std::time::Duration::from_secs(2));
+            if !https.stopped(std::time::Duration::from_secs(5)).await {
+                tracing::warn!("TLS: the listeners did not stop within 5 s");
+            }
+        }
+    })
+    .await?;
     stop.store(true, Ordering::Relaxed);
     Ok(())
 }

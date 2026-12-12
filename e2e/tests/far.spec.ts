@@ -69,13 +69,10 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     // A stall (#249, dstack v0.6.286): the sender keeps its datagrams for
     // 800 ms, then sends them at once, as the choir Wi-Fi does, and answers
     // the NACKs of any the burst lost (as dsend does). The bridge waits (a
-    // hold), grows its buffer and conceals nothing. Read while the stream
-    // still plays: a stream that ends plays silence until the bridge calls
-    // it idle (counted as concealed), and v0.6.286 takes a sender that
-    // stops for a stall (a hold too, dstack issue 543). On a bridge just
-    // restarted, so this stream starts at 300 ms.
-    await row.getByTestId("far-restart").click();
-    await expect(part.getByTestId("far-note")).toHaveText(`${FAR.device}: restarted`);
+    // hold), grows its buffer and conceals nothing. Since v0.6.287 a
+    // sender that stops is an end, not a stall (dstack issue 543): the
+    // calm stream above left the buffer at 300 ms, so this one starts
+    // there. Read while the stream still plays.
     await expect(row.getByTestId("far-state")).toHaveText("waiting for the sender", { timeout: 15_000 });
     const before = (await far()).total;
     let ended = false;
