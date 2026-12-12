@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "buildver"
-version = "0.1.165"
+version = "0.1.166"
 
 [[package]]
 name = "bumpalo"
@@ -436,7 +436,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "dcontroller"
-version = "0.1.165"
+version = "0.1.166"
 dependencies = [
  "anyhow",
  "axum",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "dcontroller-api"
-version = "0.1.165"
+version = "0.1.166"
 dependencies = [
  "serde",
  "serde_json",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "dcontroller-web"
-version = "0.1.165"
+version = "0.1.166"
 dependencies = [
  "buildver",
  "console_error_panic_hook",
