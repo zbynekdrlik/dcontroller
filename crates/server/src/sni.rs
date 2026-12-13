@@ -24,8 +24,10 @@
 //! `install.sh` writes [`render`]'s text to `/etc/dcontroller/sni.cfg`
 //! (`dcontroller --sni-config`), checks it with `haproxy -c` and (re)starts
 //! the unit; without `[sni]` it touches nothing of the proxy. Every
-//! routing decision is a line in the unit's journal: the name, the backend,
-//! the client and the bytes.
+//! routing decision is a line in the unit's journal as soon as the backend
+//! answers the connection (`option logasap`): the name, the backend, the
+//! client, the address it reached and the backend's (`state=--`; a backend
+//! that does not answer is logged when the connection ends, `state=SC`).
 
 use std::net::SocketAddr;
 
@@ -88,6 +90,17 @@ pub struct Others<'a> {
     pub tls_listen: &'a [SocketAddr],
     /// `[tls] proxied` (they take only a PROXY v2 header first).
     pub tls_proxied: &'a [SocketAddr],
+}
+
+impl<'a> Others<'a> {
+    /// The plain `bind` and `[tls]`'s addresses, if any.
+    pub fn new(bind: SocketAddr, tls: Option<&'a crate::tls::Config>) -> Self {
+        Self {
+            bind,
+            tls_listen: tls.map_or(&[], |t| &t.listen),
+            tls_proxied: tls.map_or(&[], |t| &t.proxied),
+        }
+    }
 }
 
 /// Checks `[sni]` against the rest of the box config: why the server (and
@@ -237,7 +250,8 @@ pub fn render(cfg: &Config) -> String {
         "    tcp-request inspect-delay {INSPECT_DELAY}\n    \
          tcp-request content set-var(sess.sni) req.ssl_sni,lower if {{ req.ssl_hello_type 1 }}\n    \
          tcp-request content accept if {{ req.ssl_hello_type 1 }}\n    \
-         log-format \"sni=%[var(sess.sni)] backend=%b client=%ci:%cp to=%fi:%fp server=%si:%sp bytes_in=%U bytes_out=%B time_ms=%Tt state=%ts\"\n"
+         option logasap\n    \
+         log-format \"sni=%[var(sess.sni)] backend=%b client=%ci:%cp to=%fi:%fp server=%si:%sp state=%ts\"\n"
     ));
     for route in &cfg.routes {
         let name = route.name.to_ascii_lowercase();

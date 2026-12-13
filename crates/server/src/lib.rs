@@ -142,15 +142,7 @@ impl Config {
             tls::check(t, cfg.bind).map_err(anyhow::Error::msg)?;
         }
         if let Some(proxy) = &cfg.sni {
-            let (tls_listen, tls_proxied) = cfg
-                .tls
-                .as_ref()
-                .map_or((&[][..], &[][..]), |t| (&t.listen[..], &t.proxied[..]));
-            let others = sni::Others {
-                bind: cfg.bind,
-                tls_listen,
-                tls_proxied,
-            };
+            let others = sni::Others::new(cfg.bind, cfg.tls.as_ref());
             sni::check(proxy, others).map_err(anyhow::Error::msg)?;
         }
         if !cfg.bind.ip().is_loopback() && !cfg.allow_remote {

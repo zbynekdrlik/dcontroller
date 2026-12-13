@@ -8,10 +8,10 @@
 #
 # With [sni] in the config (#247), the box's SNI proxy on :443 (HAProxy, run
 # by dcontroller-sni.service, never the distro's haproxy.service): haproxy is
-# installed if missing and /etc/dcontroller/sni.cfg is written from [sni]
-# and checked (`haproxy -c`) before anything is swapped; once the new
-# dcontroller answers, the proxy is (re)started when its config or unit
-# changed, else left running. A proxy that does not start gets its previous
+# installed if missing, the distro's unit stopped and disabled, and
+# /etc/dcontroller/sni.cfg written from [sni] and checked (`haproxy -c`)
+# before anything is swapped; last, once the new dcontroller answers, the
+# proxy is (re)started when its config or unit changed, else left running. A proxy that does not start gets its previous
 # config back (a first one is stopped and disabled) and the script fails.
 # Without [sni] nothing of the proxy is installed, started or touched.
 #
@@ -132,7 +132,15 @@ if [ -n "$sni_text" ]; then
         echo "[sni]: installing haproxy"
         export DEBIAN_FRONTEND=noninteractive
         apt-get install -y --no-install-recommends haproxy \
-            || { apt-get update && apt-get install -y --no-install-recommends haproxy; }
+            || { apt-get update && apt-get install -y --no-install-recommends haproxy; } \
+            || true
+        [ -x /usr/sbin/haproxy ] || { echo "[sni]: haproxy could not be installed" >&2; false; }
+    fi
+    # The distro's own unit never runs (the package starts it on install):
+    # dcontroller-sni.service owns the proxy.
+    if systemctl is-enabled -q haproxy.service 2>/dev/null || systemctl is-active -q haproxy.service; then
+        systemctl disable --now -q haproxy.service
+        echo "[sni]: the distro's haproxy.service stopped and disabled"
     fi
     sni_new=$(mktemp "$etc/.sni.cfg.XXXXXX")
     printf '%s\n' "$sni_text" > "$sni_new"
@@ -217,17 +225,13 @@ if systemctl is-enabled -q dante-guard.service 2>/dev/null && [ -x "$src/dante-g
 fi
 
 # The SNI proxy (#247), only with [sni], last: a proxy that does not start
-# fails the install after the far bridges and the guard are done. The
-# distro's haproxy.service never runs (this unit owns the proxy). An
+# fails the install after the far bridges and the guard are done. An
 # unchanged proxy keeps running: a dcontroller deploy does not cut the other
-# apps' connections.
+# apps' connections. A `.old` copy left means an earlier switch was cut
+# short (the file on disk may not be what runs): that is no "unchanged".
 if [ -n "$sni_new" ]; then
-    if systemctl is-enabled -q haproxy.service 2>/dev/null || systemctl is-active -q haproxy.service; then
-        systemctl disable --now -q haproxy.service
-        echo "sni proxy: the distro's haproxy.service stopped and disabled"
-    fi
     if cmp -s "$sni_new" "$sni_cfg" && cmp -s "$src/dcontroller-sni.service" "$sni_unit" \
-        && systemctl is-active -q dcontroller-sni.service; then
+        && [ ! -e "$sni_cfg.old" ] && systemctl is-active -q dcontroller-sni.service; then
         echo "sni proxy: config and unit unchanged, left running"
     else
         had_sni=0

@@ -96,7 +96,8 @@ frontend sni
     tcp-request inspect-delay 5s
     tcp-request content set-var(sess.sni) req.ssl_sni,lower if { req.ssl_hello_type 1 }
     tcp-request content accept if { req.ssl_hello_type 1 }
-    log-format \"sni=%[var(sess.sni)] backend=%b client=%ci:%cp to=%fi:%fp server=%si:%sp bytes_in=%U bytes_out=%B time_ms=%Tt state=%ts\"
+    option logasap
+    log-format \"sni=%[var(sess.sni)] backend=%b client=%ci:%cp to=%fi:%fp server=%si:%sp state=%ts\"
     use_backend dcontroller.newlevel.media if { var(sess.sni) -m str dcontroller.newlevel.media }
     default_backend default
 

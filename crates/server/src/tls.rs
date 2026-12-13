@@ -517,3 +517,7 @@ pub(crate) mod doubles;
 #[cfg(test)]
 #[path = "tls/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tls/proxied_tests.rs"]
+mod proxied_tests;
