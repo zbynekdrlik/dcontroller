@@ -408,6 +408,36 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_arrival_is_tried_again_a_bounded_number_of_times() {
+        let mut f = Follow::default();
+        let rx = names(&["a", "b"]);
+        f.switched(t("s", 1), &names(&["a", "b"]));
+        f.pass(Some(t("s", 1)), &rx, |_| true, &[], true);
+        assert_eq!(
+            f.pass(Some(t("s", 1)), &rx, |_| true, &[], true),
+            ["a", "b"]
+        );
+        // b's rows are set: it no longer waits.
+        assert!(!f.arrival_done(arrival("b"), false));
+        // a's send failed: it is tried again on the next pass.
+        for _ in 1..ARRIVAL_TRIES {
+            assert!(f.arrival_done(arrival("a"), true));
+            assert_eq!(f.waiting_names(), ["a"]);
+            assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true), ["a"]);
+        }
+        // The last try failed too: given up (each try shown), until it
+        // goes off and on again.
+        assert!(!f.arrival_done(arrival("a"), true));
+        assert!(f.waiting_names().is_empty());
+        assert_eq!(f.state_of(&t("s", 1)).1.len(), 1 + ARRIVAL_TRIES as usize);
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true).is_empty());
+        f.pass(Some(t("s", 1)), &rx, |n| n != "a", &[], true);
+        f.pass(Some(t("s", 1)), &rx, |_| true, &[], true);
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true), ["a"]);
+        assert!(f.arrival_done(arrival("a"), true));
+    }
+
+    #[test]
     fn only_the_newest_arrivals_are_kept() {
         let mut f = Follow::default();
         f.switched(t("s", 1), &[]);
