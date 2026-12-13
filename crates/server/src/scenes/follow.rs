@@ -6,12 +6,16 @@
 //! [`SETTLE_PASSES`] passes in a row its rows that differ from the scene
 //! are set through the one subscription path, read back and logged. A
 //! receiver that stays on is never touched: a change made by hand while it
-//! is on stays until it goes off and on again, or the next switch.
+//! is on stays until it goes off and on again, or the next switch. The
+//! waiting receivers are stored with the last switch, so they still wait
+//! after a restart; right after a start nothing is listed yet, so an
+//! absence counts only once discovery has had [`START_GRACE`], or for a
+//! receiver seen in this run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dcontroller_api as api;
 use tracing::{info, warn};
@@ -27,6 +31,9 @@ pub const EVERY: Duration = Duration::from_secs(5);
 pub const SETTLE_PASSES: u32 = 2;
 /// The arrivals kept for the page, the newest last.
 pub const ARRIVALS_MAX: usize = 32;
+/// How long after a start discovery lists the network: before it, a
+/// receiver not listed yet is not taken as off.
+pub const START_GRACE: Duration = Duration::from_secs(60);
 
 /// The scene switched to and when (one switch, also after a restart).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,12 +51,14 @@ struct Wait {
 }
 
 /// The follow's state: the target, its waiting receivers (by lower-case
-/// name) and what was set on each arrival.
+/// name), what was set on each arrival, and the receivers listed in this
+/// run (lower-case).
 #[derive(Debug, Default)]
 pub struct Follow {
     target: Option<Target>,
     waiting: BTreeMap<String, Wait>,
     arrivals: Vec<api::SceneArrival>,
+    seen: BTreeSet<String>,
 }
 
 impl Follow {
@@ -73,29 +82,52 @@ impl Follow {
     }
 
     /// One pass over `receivers` (the target scene's, `None`: no target)
-    /// with `listed` telling which are on the network now. Gives the
-    /// receivers whose rows are due now. A target not seen before (the
-    /// server started, the scene was switched elsewhere) starts with the
-    /// receivers not listed now waiting: the ones on are left as they are.
+    /// with `listed` telling which are on the network now, `stored` the
+    /// waiting receivers stored with the switch and `settled` whether
+    /// discovery has had its [`START_GRACE`]. Gives the receivers whose
+    /// rows are due now. A target not seen before (the server started, the
+    /// scene was switched elsewhere) starts with the stored ones waiting,
+    /// and once settled the ones not listed: the ones on are left as they
+    /// are. Before that, only a receiver seen in this run that goes off
+    /// waits.
     pub fn pass(
         &mut self,
         target: Option<Target>,
         receivers: &[String],
         listed: impl Fn(&str) -> bool,
+        stored: &[String],
+        settled: bool,
     ) -> Vec<String> {
         let Some(target) = target else {
-            *self = Follow::default();
+            let seen = std::mem::take(&mut self.seen);
+            *self = Follow {
+                seen,
+                ..Follow::default()
+            };
             return Vec::new();
         };
         if self.target.as_ref() != Some(&target) {
-            let off: Vec<String> = receivers.iter().filter(|n| !listed(n)).cloned().collect();
-            info!(scene = %target.name, waiting = ?off, "scene follow: new target");
-            self.switched(target, &off);
+            let mut wait: Vec<String> = stored.to_vec();
+            if settled {
+                for n in receivers.iter().filter(|n| !listed(n)) {
+                    if !wait.iter().any(|w| w.eq_ignore_ascii_case(n)) {
+                        wait.push(n.clone());
+                    }
+                }
+            }
+            info!(scene = %target.name, waiting = ?wait, settled, "scene follow: new target");
+            self.switched(target, &wait);
         }
         let mut due = Vec::new();
         for n in receivers {
             let key = n.to_ascii_lowercase();
+            if listed(n) {
+                self.seen.insert(key.clone());
+            }
             if !listed(n) {
+                if !settled && !self.seen.contains(&key) {
+                    continue;
+                }
                 let w = self.waiting.entry(key).or_insert_with(|| {
                     info!(device = %n, "scene follow: receiver off, waits for its arrival");
                     Wait {
@@ -132,6 +164,11 @@ impl Follow {
         }
     }
 
+    /// The waiting receivers, as the scene writes them (to store).
+    pub fn waiting_names(&self) -> Vec<String> {
+        self.waiting.values().map(|w| w.name.clone()).collect()
+    }
+
     /// The receivers waiting and the arrivals of `target`, when it is the
     /// one followed.
     pub fn state_of(&self, target: &Target) -> (Vec<String>, Vec<api::SceneArrival>) {
@@ -158,10 +195,13 @@ pub fn start(
         .spawn(move || {
             info!(
                 every_s = EVERY.as_secs(),
+                grace_s = START_GRACE.as_secs(),
                 "scene follow: watching the receivers of the last switch"
             );
+            let started = Instant::now();
             while !stop.load(Ordering::Relaxed) {
-                if let Err(e) = scenes.follow_pass(&store, &changes, &dante) {
+                let settled = started.elapsed() >= START_GRACE;
+                if let Err(e) = scenes.follow_pass(&store, &changes, &dante, settled) {
                     warn!(error = %e, "scene follow: pass failed");
                 }
                 let mut slept = Duration::ZERO;

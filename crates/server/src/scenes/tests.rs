@@ -544,8 +544,7 @@ fn a_switch_leaves_waiting_only_the_receivers_off_or_not_answering() {
         ],
         ..api::Scene::default()
     };
-    let p = preview(&scene, &devices, &[]);
-    assert_eq!(not_set(&scene, &devices, &p), ["rx-off", "rx-unread"]);
+    assert_eq!(not_set(&scene, &devices), ["rx-off", "rx-unread"]);
 }
 
 #[test]

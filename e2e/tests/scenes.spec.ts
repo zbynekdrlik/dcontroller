@@ -180,7 +180,8 @@ test.describe("scenes", () => {
   // booting. A receiver off at the switch gets its rows once it comes online;
   // one that stays on keeps a change made by hand.
   test("a receiver off at the switch gets its rows when it comes online", async ({ page }) => {
-    test.setTimeout(300_000);
+    // Its waits add up to 6 min at the worst (start, off, on, the log, forget).
+    test.setTimeout(420_000);
     const LATE = "dc-e2e-late";
     const NAME = "e2e late";
     const config = resolve(run, "late-device.toml");

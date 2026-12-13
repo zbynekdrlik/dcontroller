@@ -573,18 +573,15 @@ pub struct Scenes {
     follow: Mutex<follow::Follow>,
 }
 
-/// The receivers of `scene` a switch could not set: not listed, not
-/// answering, or with a row that is not there.
-pub fn not_set(scene: &api::Scene, devices: &api::Devices, p: &api::ScenePreview) -> Vec<String> {
+/// The receivers of `scene` a switch could not set: not listed, or not
+/// answering its live read (no channels in `devices`). One that answered
+/// but lacks a channel does not wait: its other rows were set, and a change
+/// by hand on it must hold.
+pub fn not_set(scene: &api::Scene, devices: &api::Devices) -> Vec<String> {
     scene
         .devices
         .iter()
-        .filter(|d| {
-            listed(devices, d).is_none()
-                || p.rows
-                    .iter()
-                    .any(|r| r.rx_device.eq_ignore_ascii_case(d) && r.missing)
-        })
+        .filter(|d| listed(devices, d).is_none_or(|x| x.channels.is_none()))
         .cloned()
         .collect()
 }
@@ -848,7 +845,7 @@ impl Scenes {
         let at = unix_now();
         let last_note = match store.set_last_switch(&scene.name, at, user) {
             Ok(()) => {
-                let waiting = not_set(&scene, &now, &p);
+                let waiting = not_set(&scene, &now);
                 info!(name = %scene.name, waiting = ?waiting, "scene: receivers waiting for their arrival");
                 self.follow
                     .lock()
@@ -860,6 +857,9 @@ impl Scenes {
                         },
                         &waiting,
                     );
+                if let Err(e) = store.set_last_waiting(&scene.name, at, &waiting) {
+                    warn!(name = %scene.name, error = %e, "scene: waiting receivers not stored (a restart forgets them)");
+                }
                 String::new()
             }
             Err(e) => {
@@ -903,54 +903,88 @@ impl Scenes {
     /// One pass of the follow (#252): the receivers of the last switch that
     /// came online get their rows that differ from the scene, read live,
     /// sent through the one subscription path and read back, each arrival
-    /// one `scene`/`arrival` entry in Changes. Waits for a switch running.
+    /// one `scene`/`arrival` entry in Changes. `settled`: discovery has had
+    /// its start grace. Each arrival holds the switch lock (a switch waits
+    /// for it, and one made since stops the rest).
     pub fn follow_pass(
         &self,
         store: &Store,
         changes: &Changes,
         dante: &Shared,
+        settled: bool,
     ) -> Result<(), String> {
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let last = store.last_switch()?;
-        let scene = match &last {
-            Some((name, _, _)) => store.scene(name)?,
-            None => None,
+        let (scene, target, by, due) = {
+            let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let last = store.last_switch()?;
+            let scene = match &last {
+                Some((name, _, _)) => store.scene(name)?,
+                None => None,
+            };
+            let (target, by) = match (&last, &scene) {
+                (Some((name, at, user)), Some(_)) => (
+                    Some(follow::Target {
+                        name: name.clone(),
+                        at: *at,
+                    }),
+                    user.clone(),
+                ),
+                _ => (None, String::new()),
+            };
+            let stored = if target.is_some() {
+                store.last_waiting()?
+            } else {
+                Vec::new()
+            };
+            let receivers = scene
+                .as_ref()
+                .map(|s| s.devices.clone())
+                .unwrap_or_default();
+            let now = dante::snapshot(dante);
+            let (due, before, after) = {
+                let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
+                let before = f.waiting_names();
+                let due = f.pass(
+                    target.clone(),
+                    &receivers,
+                    |n| listed(&now, n).is_some(),
+                    &stored,
+                    settled,
+                );
+                (due, before, f.waiting_names())
+            };
+            if let Some(t) = &target
+                && (after != before || after != stored)
+            {
+                store.set_last_waiting(&t.name, t.at, &after)?;
+            }
+            (scene, target, by, due)
         };
-        let (target, by) = match (&last, &scene) {
-            (Some((name, at, user)), Some(_)) => (
-                Some(follow::Target {
-                    name: name.clone(),
-                    at: *at,
-                }),
-                user.clone(),
-            ),
-            _ => (None, String::new()),
-        };
-        let receivers = scene
-            .as_ref()
-            .map(|s| s.devices.clone())
-            .unwrap_or_default();
-        let now = dante::snapshot(dante);
-        let due =
-            self.follow
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pass(target, &receivers, |n| listed(&now, n).is_some());
-        let Some(scene) = scene else {
+        let (Some(scene), Some(target)) = (scene, target) else {
             return Ok(());
         };
         for device in due {
-            self.arrival(changes, dante, &scene, &device, &by);
+            let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let still = store
+                .last_switch()?
+                .is_some_and(|(n, at, _)| n == target.name && at == target.at);
+            if !still {
+                info!(name = %target.name, %device, "scene follow: switched since, the arrival is left to the new target");
+                return Ok(());
+            }
+            self.arrival(store, changes, dante, &scene, &target, &device, &by);
         }
         Ok(())
     }
 
     /// Sets the rows of `device`, which came online, as `scene` asks.
+    #[allow(clippy::too_many_arguments)]
     fn arrival(
         &self,
+        store: &Store,
         changes: &Changes,
         dante: &Shared,
         scene: &api::Scene,
+        target: &follow::Target,
         device: &str,
         by: &str,
     ) {
@@ -984,15 +1018,19 @@ impl Scenes {
             t.failed == 0 && t.not_ok == 0,
             message.clone(),
         );
-        self.follow
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .arrived(api::SceneArrival {
+        let waiting = {
+            let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
+            f.arrived(api::SceneArrival {
                 device: device.to_owned(),
                 at: u64::try_from(unix_now()).unwrap_or(0),
                 totals: t,
                 message,
             });
+            f.waiting_names()
+        };
+        if let Err(e) = store.set_last_waiting(&target.name, target.at, &waiting) {
+            warn!(name = %scene.name, %device, error = %e, "scene follow: waiting receivers not stored");
+        }
     }
 
     /// Reads every receiver of `scene` back, again while a sent row is
