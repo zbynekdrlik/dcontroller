@@ -62,6 +62,14 @@ time = "0.3"
 # This box's random id for its ACME challenge records (#247); already in
 # the tree through rustls.
 ring = "0.17"
+# The TLS listeners' handshake (#247): axum-server's own rustls acceptor
+# under one deadline that also bounds a proxied listener's PROXY header;
+# already in the tree through axum-server.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+# The PROXY protocol v2 header the box's SNI proxy sends before the TLS
+# bytes (#247, `[tls] proxied`): HAProxy's spec, one dependency
+# (thiserror); its builder writes the tests' headers.
+ppp = "2.3"
 
 [build-dependencies]
 buildver = { path = "../buildver" }
@@ -74,4 +82,3 @@ tempfile = "3"
 # listener serves.
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
 base64 = "0.22"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

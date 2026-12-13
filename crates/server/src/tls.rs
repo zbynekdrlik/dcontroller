@@ -6,14 +6,19 @@
 //!
 //! ```toml
 //! [tls]
-//! listen = ["10.77.9.25:8443", "127.0.0.1:8443"]
+//! listen = ["10.77.9.25:2053", "127.0.0.1:2053"]
+//! proxied = ["127.0.0.1:2054"]                  # behind the SNI proxy
 //! name = "dcontroller.newlevel.media"
 //! token_file = "/etc/dcontroller/acme.token"   # the default
 //! store = "/var/lib/dcontroller/tls"            # the default
 //! ```
 //!
-//! The same router serves on every `listen` address and on the plain
-//! loopback `bind` (the emergency path). At the start the listeners serve
+//! The same router serves on every `listen` and `proxied` address and on
+//! the plain loopback `bind` (the emergency path). A `proxied` address is a
+//! loopback one the box's SNI proxy on :443 (`[sni]`, `crate::sni`)
+//! connects to: it takes only loopback peers and names the client by the
+//! PROXY protocol v2 header the proxy sends first ([`proxy`],
+//! [`listen::Kind::Proxied`]). At the start the listeners serve
 //! the stored certificate, or a self-signed one for the name until the
 //! first is issued, so the port listens from the first second. The ACME
 //! keeper ([`acme::keep`]) gets the certificate from Let's Encrypt by
@@ -27,6 +32,7 @@ pub mod cloudflare;
 pub mod http_client;
 pub mod listen;
 pub mod peer;
+pub mod proxy;
 pub mod token;
 
 use std::net::SocketAddr;
@@ -51,6 +57,11 @@ pub struct Config {
     /// The addresses the HTTPS listeners bind (`ip:port`): the box's LAN
     /// address and loopback (the tunnel's origin). Site facts.
     pub listen: Vec<SocketAddr>,
+    /// The loopback addresses the box's SNI proxy connects to (`[sni]`):
+    /// each takes a PROXY protocol v2 header before the TLS bytes and a
+    /// loopback peer only.
+    #[serde(default)]
+    pub proxied: Vec<SocketAddr>,
     /// The certificate's DNS name, e.g. `dcontroller.newlevel.media`.
     pub name: String,
     /// The Cloudflare API token (Zone > DNS > Edit on the name's zone),
@@ -147,7 +158,7 @@ pub fn url_allowed(url: &str) -> bool {
 
 /// Whether two socket addresses would take the same port (an IPv4 address
 /// mapped into IPv6 counts as the IPv4 one).
-fn clash(a: SocketAddr, b: SocketAddr) -> bool {
+pub fn clash(a: SocketAddr, b: SocketAddr) -> bool {
     let (x, y) = (a.ip().to_canonical(), b.ip().to_canonical());
     a.port() == b.port() && (x == y || x.is_unspecified() || y.is_unspecified())
 }
@@ -179,6 +190,25 @@ pub fn check(cfg: &Config, bind: SocketAddr) -> Result<(), String> {
         }
         if let Some(other) = cfg.listen[..i].iter().find(|o| clash(**o, *addr)) {
             return Err(format!("[tls] listen {addr} takes {other} again"));
+        }
+    }
+    for (i, addr) in cfg.proxied.iter().enumerate() {
+        if addr.port() == 0 {
+            return Err(format!("[tls] proxied {addr}: port 0"));
+        }
+        // Only the SNI proxy on this box connects there: a LAN client must
+        // never reach a listener that believes the header it sends.
+        if !addr.ip().to_canonical().is_loopback() {
+            return Err(format!(
+                "[tls] proxied {addr}: a loopback address (the SNI proxy on this box connects to it)"
+            ));
+        }
+        if clash(*addr, bind) {
+            return Err(format!("[tls] proxied {addr} takes the bind {bind}"));
+        }
+        let mut taken = cfg.listen.iter().chain(&cfg.proxied[..i]);
+        if let Some(other) = taken.find(|o| clash(**o, *addr)) {
+            return Err(format!("[tls] proxied {addr} takes {other} again"));
         }
     }
     if !url_allowed(&cfg.directory) {
@@ -240,6 +270,8 @@ pub struct Status {
     pub not_after: i64,
     pub days_left: i64,
     pub listen: Vec<ListenStatus>,
+    /// The `proxied` addresses (behind the SNI proxy).
+    pub proxied: Vec<ListenStatus>,
     /// Why the stored certificate is not served (it does not load).
     pub cert_error: Option<String>,
     /// Why the served certificate is not stored yet (it is served from
@@ -262,6 +294,7 @@ struct Inner {
     cert_error: Option<String>,
     store_error: Option<String>,
     listen: Vec<ListenStatus>,
+    proxied: Vec<ListenStatus>,
     last_attempt: Option<i64>,
     last_issued: Option<i64>,
     error: Option<String>,
@@ -289,15 +322,8 @@ impl State {
                 },
                 cert_error: None,
                 store_error: None,
-                listen: cfg
-                    .listen
-                    .iter()
-                    .map(|a| ListenStatus {
-                        addr: a.to_string(),
-                        bound: false,
-                        error: None,
-                    })
-                    .collect(),
+                listen: unbound(&cfg.listen),
+                proxied: unbound(&cfg.proxied),
                 last_attempt: None,
                 last_issued: None,
                 error: None,
@@ -337,11 +363,15 @@ impl State {
         self.inner().store_error = why;
     }
 
-    /// `addr` is bound (`None`) or not (`Some(why)`).
+    /// `addr` (a `listen` or a `proxied` one) is bound (`None`) or not
+    /// (`Some(why)`).
     pub fn set_listen(&self, addr: SocketAddr, error: Option<String>) {
         let addr = addr.to_string();
         let mut inner = self.inner();
-        if let Some(l) = inner.listen.iter_mut().find(|l| l.addr == addr) {
+        let Inner {
+            listen, proxied, ..
+        } = &mut *inner;
+        if let Some(l) = listen.iter_mut().chain(proxied).find(|l| l.addr == addr) {
             l.bound = error.is_none();
             l.error = error;
         }
@@ -387,6 +417,7 @@ impl State {
             not_after: inner.cert.not_after,
             days_left: inner.cert.days_left(now),
             listen: inner.listen.clone(),
+            proxied: inner.proxied.clone(),
             cert_error: inner.cert_error.clone(),
             store_error: inner.store_error.clone(),
             last_attempt: inner.last_attempt,
@@ -396,6 +427,18 @@ impl State {
             next_attempt: inner.next_attempt,
         }
     }
+}
+
+/// The statuses of `addrs` before any is bound.
+fn unbound(addrs: &[SocketAddr]) -> Vec<ListenStatus> {
+    addrs
+        .iter()
+        .map(|a| ListenStatus {
+            addr: a.to_string(),
+            bound: false,
+            error: None,
+        })
+        .collect()
 }
 
 /// Unix seconds now.
@@ -440,8 +483,16 @@ pub fn start(cfg: &Config, state: &Arc<State>, router: axum::Router) -> anyhow::
         }
     };
     let https = Arc::new(listen::Https::new(&first).map_err(anyhow::Error::msg)?);
-    for addr in &cfg.listen {
-        listen::bind_and_serve(*addr, Arc::clone(&https), router.clone(), Arc::clone(state));
+    let kinds = (cfg.listen.iter().map(|a| (a, listen::Kind::Direct)))
+        .chain(cfg.proxied.iter().map(|a| (a, listen::Kind::Proxied)));
+    for (addr, kind) in kinds {
+        listen::bind_and_serve(
+            *addr,
+            kind,
+            Arc::clone(&https),
+            router.clone(),
+            Arc::clone(state),
+        );
     }
     // Without its HTTPS client the keeper cannot run; the listeners still
     // serve what they have.
