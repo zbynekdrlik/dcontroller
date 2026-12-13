@@ -203,13 +203,25 @@ mod tests {
         let rx = names(&["strih", "Yamaha"]);
         f.switched(t("snv", 10), &names(&["Yamaha"]));
         // Still off: nothing due.
-        assert!(f.pass(Some(t("snv", 10)), &rx, |n| n == "strih").is_empty());
+        assert!(
+            f.pass(Some(t("snv", 10)), &rx, |n| n == "strih", &[], true)
+                .is_empty()
+        );
         // Listed once: it may still load its own config.
-        assert!(f.pass(Some(t("snv", 10)), &rx, |_| true).is_empty());
-        assert_eq!(f.pass(Some(t("snv", 10)), &rx, |_| true), ["Yamaha"]);
+        assert!(
+            f.pass(Some(t("snv", 10)), &rx, |_| true, &[], true)
+                .is_empty()
+        );
+        assert_eq!(
+            f.pass(Some(t("snv", 10)), &rx, |_| true, &[], true),
+            ["Yamaha"]
+        );
         f.arrived(arrival("Yamaha"));
         // Set: never again while it stays on.
-        assert!(f.pass(Some(t("snv", 10)), &rx, |_| true).is_empty());
+        assert!(
+            f.pass(Some(t("snv", 10)), &rx, |_| true, &[], true)
+                .is_empty()
+        );
         assert_eq!(f.state_of(&t("snv", 10)), (vec![], vec![arrival("Yamaha")]));
     }
 
@@ -218,10 +230,13 @@ mod tests {
         let mut f = Follow::default();
         let rx = names(&["a"]);
         f.switched(t("s", 1), &names(&["a"]));
-        assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
-        assert!(f.pass(Some(t("s", 1)), &rx, |_| false).is_empty());
-        assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
-        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["a"]);
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true).is_empty());
+        assert!(
+            f.pass(Some(t("s", 1)), &rx, |_| false, &[], true)
+                .is_empty()
+        );
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true).is_empty());
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true), ["a"]);
     }
 
     #[test]
@@ -231,12 +246,61 @@ mod tests {
         f.switched(t("s", 1), &[]);
         // A change by hand while it is on is never undone by the follow.
         for _ in 0..5 {
-            assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
+            assert!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true).is_empty());
         }
-        assert!(f.pass(Some(t("s", 1)), &rx, |n| n != "b").is_empty());
+        assert!(
+            f.pass(Some(t("s", 1)), &rx, |n| n != "b", &[], true)
+                .is_empty()
+        );
         assert_eq!(f.state_of(&t("s", 1)).0, ["b"]);
-        assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
-        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["b"]);
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true).is_empty());
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true), ["b"]);
+    }
+
+    #[test]
+    fn a_server_start_takes_no_absence_as_off_until_discovery_settled() {
+        // Right after a start nothing is listed yet: no receiver waits for
+        // that, and the ones that turn up are left as they are.
+        let mut f = Follow::default();
+        let rx = names(&["a", "b"]);
+        assert!(
+            f.pass(Some(t("s", 1)), &rx, |_| false, &[], false)
+                .is_empty()
+        );
+        assert!(f.state_of(&t("s", 1)).0.is_empty());
+        assert!(
+            f.pass(Some(t("s", 1)), &rx, |_| true, &[], false)
+                .is_empty()
+        );
+        for _ in 0..3 {
+            assert!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true).is_empty());
+        }
+        assert!(f.state_of(&t("s", 1)).0.is_empty());
+        // One seen in this run that goes off waits, settled or not.
+        let mut g = Follow::default();
+        g.pass(Some(t("s", 1)), &rx, |_| true, &[], false);
+        g.pass(Some(t("s", 1)), &rx, |n| n != "b", &[], false);
+        assert_eq!(g.state_of(&t("s", 1)).0, ["b"]);
+    }
+
+    #[test]
+    fn a_receiver_waiting_before_a_restart_still_waits_after_it() {
+        // It came online while the server was down: it is set once seen.
+        let mut f = Follow::default();
+        let rx = names(&["Yamaha", "strih"]);
+        let stored = names(&["Yamaha"]);
+        assert!(
+            f.pass(Some(t("s", 1)), &rx, |_| true, &stored, true)
+                .is_empty()
+        );
+        assert_eq!(f.state_of(&t("s", 1)).0, ["Yamaha"]);
+        assert_eq!(
+            f.pass(Some(t("s", 1)), &rx, |_| true, &stored, true),
+            ["Yamaha"]
+        );
+        assert_eq!(f.waiting_names(), ["Yamaha"]);
+        f.arrived(arrival("Yamaha"));
+        assert!(f.waiting_names().is_empty());
     }
 
     #[test]
@@ -244,10 +308,13 @@ mod tests {
         // The server starts with the rig half on: the ones on keep their state.
         let mut f = Follow::default();
         let rx = names(&["on", "off"]);
-        assert!(f.pass(Some(t("s", 1)), &rx, |n| n == "on").is_empty());
+        assert!(
+            f.pass(Some(t("s", 1)), &rx, |n| n == "on", &[], true)
+                .is_empty()
+        );
         assert_eq!(f.state_of(&t("s", 1)).0, ["off"]);
-        assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
-        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["off"]);
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true).is_empty());
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true), ["off"]);
     }
 
     #[test]
@@ -257,12 +324,15 @@ mod tests {
         f.switched(t("s", 1), &names(&["a"]));
         f.arrived(arrival("a"));
         // Another switch (also one stored elsewhere, a later `at`).
-        assert!(f.pass(Some(t("s", 2)), &rx, |_| false).is_empty());
+        assert!(
+            f.pass(Some(t("s", 2)), &rx, |_| false, &[], true)
+                .is_empty()
+        );
         assert_eq!(f.state_of(&t("s", 2)), (names(&["a"]), vec![]));
         // The old target shows nothing.
         assert_eq!(f.state_of(&t("s", 1)), (vec![], vec![]));
         // No target (the scene deleted): nothing waits.
-        assert!(f.pass(None, &rx, |_| true).is_empty());
+        assert!(f.pass(None, &rx, |_| true, &[], true).is_empty());
         assert_eq!(f.state_of(&t("s", 2)), (vec![], vec![]));
     }
 
@@ -271,10 +341,10 @@ mod tests {
         let mut f = Follow::default();
         let rx = names(&["a"]);
         f.switched(t("s", 1), &names(&["a"]));
-        f.pass(Some(t("s", 1)), &rx, |_| true);
-        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["a"]);
+        f.pass(Some(t("s", 1)), &rx, |_| true, &[], true);
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true), ["a"]);
         f.not_read("A");
-        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["a"]);
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true), ["a"]);
     }
 
     #[test]
@@ -282,8 +352,17 @@ mod tests {
         let mut f = Follow::default();
         f.switched(t("s", 1), &names(&["Yamaha"]));
         let rx = names(&["Yamaha"]);
-        f.pass(Some(t("s", 1)), &rx, |n| n.eq_ignore_ascii_case("yamaha"));
-        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["Yamaha"]);
+        f.pass(
+            Some(t("s", 1)),
+            &rx,
+            |n| n.eq_ignore_ascii_case("yamaha"),
+            &[],
+            true,
+        );
+        assert_eq!(
+            f.pass(Some(t("s", 1)), &rx, |_| true, &[], true),
+            ["Yamaha"]
+        );
         f.arrived(arrival("YAMAHA"));
         assert!(f.state_of(&t("s", 1)).0.is_empty());
     }

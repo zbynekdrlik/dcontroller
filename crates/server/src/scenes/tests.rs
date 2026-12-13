@@ -517,21 +517,53 @@ fn a_switch_is_bound_to_the_rows_its_preview_showed() {
 }
 
 #[test]
-fn a_switch_leaves_waiting_the_receivers_it_could_not_set() {
-    let devices = site();
+fn a_switch_leaves_waiting_only_the_receivers_off_or_not_answering() {
+    let mut devices = site();
+    devices.devices.push(api::Device {
+        name: "rx-unread".into(),
+        address: "10.0.0.5:4440".into(),
+        channels: None,
+        ..api::Device::default()
+    });
     let scene = api::Scene {
         name: "s".into(),
-        devices: vec!["RX-A".into(), "rx-off".into(), "tx-a".into()],
+        devices: vec![
+            "RX-A".into(),
+            "rx-off".into(),
+            "tx-a".into(),
+            "rx-unread".into(),
+        ],
         rows: vec![
             row("rx-a", 1, "L", src("Out 1", "tx-a")),
             row("rx-off", 1, "L", src("Out 1", "tx-a")),
-            // A channel the device does not have: not set either.
+            // On and answering, a channel it does not have: it does not
+            // wait (its other rows were set at the switch, and a change by
+            // hand on it must hold).
             row("tx-a", 1, "In", None),
+            row("rx-unread", 1, "L", None),
         ],
         ..api::Scene::default()
     };
     let p = preview(&scene, &devices, &[]);
-    assert_eq!(not_set(&scene, &devices, &p), ["rx-off", "tx-a"]);
+    assert_eq!(not_set(&scene, &devices, &p), ["rx-off", "rx-unread"]);
+}
+
+#[test]
+fn the_waiting_receivers_are_kept_with_the_last_switch() {
+    let st = Store::memory().unwrap();
+    assert!(st.last_waiting().unwrap().is_empty());
+    st.set_last_switch("snv", 10, "a@x").unwrap();
+    assert!(st.last_waiting().unwrap().is_empty());
+    st.set_last_waiting("snv", 10, &["yamaha".to_owned(), "mbc".to_owned()])
+        .unwrap();
+    assert_eq!(st.last_waiting().unwrap(), ["yamaha", "mbc"]);
+    // Only for that switch: an older one's follow writes nothing.
+    st.set_last_waiting("snv", 9, &[]).unwrap();
+    st.set_last_waiting("mixed", 10, &[]).unwrap();
+    assert_eq!(st.last_waiting().unwrap(), ["yamaha", "mbc"]);
+    // A new switch starts with none.
+    st.set_last_switch("snv", 20, "a@x").unwrap();
+    assert!(st.last_waiting().unwrap().is_empty());
 }
 
 #[test]
