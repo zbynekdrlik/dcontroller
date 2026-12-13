@@ -95,15 +95,21 @@ impl Store {
     }
 
     /// The receivers of the switch to `name` at `at` that wait to come
-    /// online (#252). Another (older) switch's follow writes nothing.
-    pub fn set_last_waiting(&self, name: &str, at: i64, waiting: &[String]) -> Result<(), String> {
+    /// online (#252). Another (older) switch's follow writes nothing:
+    /// whether it was stored.
+    pub fn set_last_waiting(
+        &self,
+        name: &str,
+        at: i64,
+        waiting: &[String],
+    ) -> Result<bool, String> {
         let body = serde_json::to_string(waiting).map_err(|e| e.to_string())?;
         self.conn()
             .execute(
                 "UPDATE scene_last SET waiting = ?3 WHERE id = 1 AND name = ?1 AND at = ?2",
                 params![name, at, body],
             )
-            .map(|_| ())
+            .map(|n| n == 1)
             .map_err(|e| e.to_string())
     }
 

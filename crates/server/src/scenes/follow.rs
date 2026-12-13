@@ -201,6 +201,11 @@ impl Follow {
         }
     }
 
+    /// `target` is the one followed now.
+    pub fn is_target(&self, target: &Target) -> bool {
+        self.target.as_ref() == Some(target)
+    }
+
     /// The waiting receivers, as the scene writes them (to store).
     pub fn waiting_names(&self) -> Vec<String> {
         self.waiting.values().map(|w| w.name.clone()).collect()
@@ -504,6 +509,16 @@ mod tests {
         // Set, but its source is not on yet: pending, nothing to send again.
         assert!(!arrival_failed(&totals(0, 2)));
         assert!(!arrival_failed(&totals(0, 0)));
+    }
+
+    #[test]
+    fn the_target_followed_is_the_last_one_seen() {
+        let mut f = Follow::default();
+        assert!(!f.is_target(&t("s", 1)));
+        f.switched(t("s", 1), &[]);
+        assert!(f.is_target(&t("s", 1)));
+        f.pass(Some(t("s", 2)), &names(&["a"]), |_| true, &[], true);
+        assert!(!f.is_target(&t("s", 1)) && f.is_target(&t("s", 2)));
     }
 
     #[test]

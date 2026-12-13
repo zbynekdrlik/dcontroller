@@ -1044,6 +1044,13 @@ impl Scenes {
         let failed = follow::arrival_failed(&t);
         let (again, waiting) = {
             let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
+            // The switch lock is held, so no switch lands during the send;
+            // checked again so an arrival never touches another target.
+            if !f.is_target(target) {
+                warn!(name = %scene.name, %device, "scene follow: the target moved during the arrival, its result is not kept");
+                log_scene(changes, &user, "arrival", &scene.name, ok, message);
+                return;
+            }
             let again = f.arrival_done(
                 api::SceneArrival {
                     device: device.to_owned(),
@@ -1063,9 +1070,16 @@ impl Scenes {
                 "; given up until it goes off and on"
             });
         }
-        if let Err(e) = store.set_last_waiting(&target.name, target.at, &waiting) {
-            warn!(name = %scene.name, %device, error = %e, "scene follow: waiting receivers not stored");
-            message.push_str(&format!("; the waiting receivers were not stored: {e}"));
+        match store.set_last_waiting(&target.name, target.at, &waiting) {
+            Ok(true) => {}
+            Ok(false) => {
+                warn!(name = %scene.name, %device, "scene follow: waiting receivers not stored, the last switch moved");
+                message.push_str("; the waiting receivers were not stored: the last switch moved");
+            }
+            Err(e) => {
+                warn!(name = %scene.name, %device, error = %e, "scene follow: waiting receivers not stored");
+                message.push_str(&format!("; the waiting receivers were not stored: {e}"));
+            }
         }
         info!(name = %scene.name, %device, %message, again, "scene follow: arrival done");
         log_scene(changes, &user, "arrival", &scene.name, ok, message);
