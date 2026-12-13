@@ -25,6 +25,15 @@ fn main() -> anyhow::Result<()> {
         println!("{}", cfg.bind);
         return Ok(());
     }
+    // `--sni-config <path>`: the SNI proxy's HAProxy config from `[sni]`
+    // (#247), nothing without it: the installer writes `sni.cfg` from it.
+    if first.as_deref() == Some(std::ffi::OsStr::new("--sni-config")) {
+        let cfg = Config::load(&config_path(args.next())?)?;
+        if let Some(proxy) = &cfg.sni {
+            print!("{}", dcontroller::sni::render(proxy));
+        }
+        return Ok(());
+    }
     // `--far-senders <path>`: the far senders the config hosts bridges for,
     // one a line (#190): the installer enables their units.
     if first.as_deref() == Some(std::ffi::OsStr::new("--far-senders")) {
@@ -234,7 +243,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     // never takes it down.
     let tls = match (&cfg.tls, &tls_state) {
         (Some(t), Some(state)) => {
-            info!(name = %t.name, listen = ?t.listen, store = %t.store.display(),
+            info!(name = %t.name, listen = ?t.listen, proxied = ?t.proxied, store = %t.store.display(),
                 token_file = %t.token_file.display(), directory = %t.directory, "TLS");
             match dcontroller::tls::start(t, state, router.clone()) {
                 Ok(running) => Some(running),

@@ -59,8 +59,15 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   expect(camJxs).toMatchObject({ bpp: 4, fps: null, quality_health: null, quality_detail: null, quality_problems: [] });
   const camNdi = v.connections.find((x: any) => x.node === VIDEO.cam && x.kind === "ndi");
   expect(camNdi).toMatchObject({ bpp: null, quality_health: null });
+  // The chart sums the same losses. The stand-in loses a frame per read and
+  // the server keeps reading it, so a read can land between the two asks
+  // (CI, PR 254: 168 against 167): the sum lies between the count before
+  // the chart and the count after it.
   const h = await (await page.request.get(`/api/video/${encodeURIComponent(VIDEO.conn)}`)).json();
-  expect(h.points.reduce((a: number, p: any) => a + p.lost, 0)).toBe(c.lost_1h);
+  const after = obsIn(await video()).lost_1h;
+  const sum = h.points.reduce((a: number, p: any) => a + p.lost, 0);
+  expect(sum).toBeGreaterThanOrEqual(c.lost_1h);
+  expect(sum).toBeLessThanOrEqual(after);
 
   // The Map opens on the audio network: no video box, no video line.
   await page.goto("/#map");

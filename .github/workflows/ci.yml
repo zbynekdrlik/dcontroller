@@ -115,7 +115,9 @@ jobs:
         run: ./isolated.sh npx playwright test
 
   package:
-    runs-on: ubuntu-latest
+    # The rig boxes' release (Ubuntu 24.04: its glibc, its HAProxy 2.8 for
+    # the SNI proxy, #247); ubuntu-latest is 26.04 with HAProxy 3.2.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -195,7 +197,9 @@ jobs:
 
           # Rollback 1: a binary that accepts the config but cannot serve.
           bad="$dir/bad-bin" && cp -r "$rel" "$bad"
-          printf '#!/bin/sh\n[ "$1" = --check-config ] && { echo 127.0.0.1:8790; exit 0; }\nexit 3\n' > "$bad/dcontroller"
+          # It answers the installer's config questions as the real one (no
+          # [sni]: no proxy config) and serves nothing.
+          printf '#!/bin/sh\n[ "$1" = --check-config ] && { echo 127.0.0.1:8790; exit 0; }\n[ "$1" = --sni-config ] && exit 0\nexit 3\n' > "$bad/dcontroller"
           chmod +x "$bad/dcontroller"
           if sudo "$bad/install.sh"; then echo "broken binary installed"; exit 1; fi
           test "$(curl -fsS "$url/api/version")" = "$ver"
@@ -338,6 +342,8 @@ jobs:
           test "$(cat /proc/sys/net/ipv4/conf/dante1.70/arp_ignore)" = 1
           test "$(cat /proc/sys/net/ipv4/conf/dante1.70/arp_announce)" = 2
           grep -q 'iifname != "dante1.70" accept' <<<"$(sudo nft list chain inet dstack_dante_leg in)"
+      - name: SNI proxy on :443 passes TLS through by name (#247)
+        run: deploy/ci-sni-check.sh "${{ steps.bundle.outputs.path }}"
       - uses: actions/upload-artifact@v4
         with:
           name: dcontroller-bundle

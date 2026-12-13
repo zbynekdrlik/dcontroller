@@ -1,17 +1,26 @@
 //! The HTTPS listeners of the `[tls]` name (#247, fohmixer's `https.rs` on
-//! axum-server's rustls acceptor): one per `listen` address, all serving
-//! one configuration, so a renewed certificate is swapped in for every new
-//! connection at once without a restart. An address that cannot be bound
-//! (the LAN address not up yet, the port taken) costs only that listener:
-//! it is logged, shown in `/healthz` and tried again every
+//! axum-server's server): one per `listen` and `proxied` address, all
+//! serving one configuration, so a renewed certificate is swapped in for
+//! every new connection at once without a restart. An address that cannot
+//! be bound (the LAN address not up yet, the port taken) costs only that
+//! listener: it is logged, shown in `/healthz` and tried again every
 //! [`BIND_RETRY`]; the plain loopback `bind` serves meanwhile.
 //!
+//! A listener is [`Kind::Direct`] (`listen`: the TCP peer is the client) or
+//! [`Kind::Proxied`] (`proxied`: the box's SNI proxy on :443 connects on
+//! loopback and names the client in a PROXY protocol v2 header before the
+//! TLS bytes, [`super::proxy`]). Either way the acceptor hands each
+//! connection's service its peer ([`super::peer::Peer`]), and every request
+//! is marked by it ([`super::peer::by_peer`]): behind the proxy every TCP
+//! peer is loopback, so without the header a LAN client would pass for the
+//! box and could send a forged Access user.
+//!
 //! The listeners face the rig LAN, so a connection is bounded ([`Limits`]):
-//! at most [`MAX_CONNECTIONS`] at once on all of them (one over the cap is
-//! closed before its handshake), the TLS handshake within 10 s
-//! (axum-server's), a request head within [`HEADER_READ`] (hyper's), and a
-//! connection that moves no byte either way for [`IDLE`] is closed. HTTP/1
-//! only.
+//! at most [`MAX_CONNECTIONS`] at once per listener (one over the cap is
+//! closed before its handshake), the TLS handshake within [`HANDSHAKE`]
+//! (on a proxied listener the PROXY header and the handshake together), a
+//! request head within [`HEADER_READ`] (hyper's), and a connection that
+//! moves no byte either way for [`IDLE`] is closed. HTTP/1 only.
 
 use std::future::Future;
 use std::io;
@@ -23,9 +32,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::ConnectInfo;
 use axum_server::Handle;
 use axum_server::accept::Accept;
-use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
+use axum_server::tls_rustls::RustlsConfig;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -33,11 +43,15 @@ use tokio::task::JoinHandle;
 
 use super::State;
 use super::cert::{self, Pem};
+use super::peer::Peer;
 
 /// The wait before an address that did not bind is tried again.
 pub const BIND_RETRY: Duration = Duration::from_secs(30);
-/// The most TLS connections open at once, on all listeners.
+/// The most TLS connections open at once, per listener.
 pub const MAX_CONNECTIONS: usize = 256;
+/// The bound of a TLS handshake; on a proxied listener of the PROXY header
+/// and the handshake together (axum-server's own bound, 10 s).
+pub const HANDSHAKE: Duration = Duration::from_secs(10);
 /// The bound of a request head.
 pub const HEADER_READ: Duration = Duration::from_secs(15);
 /// A connection that moves no byte either way for this long is closed (a
@@ -49,6 +63,7 @@ pub const IDLE: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_connections: usize,
+    pub handshake: Duration,
     pub header_read: Duration,
     pub idle: Duration,
 }
@@ -57,8 +72,29 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_connections: MAX_CONNECTIONS,
+            handshake: HANDSHAKE,
             header_read: HEADER_READ,
             idle: IDLE,
+        }
+    }
+}
+
+/// How a listener's clients reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Straight (`[tls] listen`): the TCP peer is the client.
+    Direct,
+    /// Through the box's SNI proxy (`[tls] proxied`): only a loopback peer,
+    /// and the client is the one its PROXY protocol v2 header names.
+    Proxied,
+}
+
+impl Kind {
+    /// The kind's name in the logs.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Direct => "direct",
+            Kind::Proxied => "proxied",
         }
     }
 }
@@ -158,42 +194,100 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
     }
 }
 
-/// The TLS acceptor under the cap: a connection over it is closed before
-/// its handshake (logged at most once a minute).
-#[derive(Clone)]
-pub struct Capped {
-    tls: RustlsAcceptor,
-    places: Arc<Semaphore>,
-    idle: Duration,
-    last_warned: Arc<AtomicI64>,
+/// At most one warning a minute in `last` (Unix seconds): whether this
+/// one is it.
+fn warn_now(last: &AtomicI64) -> bool {
+    let now = super::now_secs();
+    let before = last.load(Ordering::Relaxed);
+    now - before >= 60
+        && last
+            .compare_exchange(before, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
 }
 
-impl<S: Send + 'static> Accept<TcpStream, S> for Capped {
-    type Stream = Guarded<<RustlsAcceptor as Accept<TcpStream, S>>::Stream>;
-    type Service = S;
-    type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, S)>> + Send>>;
+/// A listener's acceptor: a place under the cap (one over it is closed
+/// before its handshake, logged at most once a minute), then on a proxied
+/// listener the PROXY header, then the TLS handshake, all within the
+/// handshake bound; the connection's service gets its peer.
+#[derive(Clone)]
+pub struct Capped {
+    kind: Kind,
+    /// The listener's own address: a direct peer's local end.
+    local: SocketAddr,
+    tls: RustlsConfig,
+    places: Arc<Semaphore>,
+    handshake: Duration,
+    idle: Duration,
+    last_warned: Arc<AtomicI64>,
+    /// The last warning of a refused proxied connection (per listener).
+    last_refused: Arc<AtomicI64>,
+}
 
-    fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
+/// A connection's service: the listener's with the connection's peer.
+pub type WithPeer<S> = <axum::Extension<ConnectInfo<Peer>> as tower::Layer<S>>::Service;
+
+impl<S: Send + 'static> Accept<TcpStream, S> for Capped {
+    type Stream = Guarded<tokio_rustls::server::TlsStream<TcpStream>>;
+    type Service = WithPeer<S>;
+    type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send>>;
+
+    fn accept(&self, mut stream: TcpStream, service: S) -> Self::Future {
         let place = Arc::clone(&self.places).try_acquire_owned();
-        let idle = self.idle;
         let Ok(place) = place else {
-            let now = super::now_secs();
-            let last = self.last_warned.load(Ordering::Relaxed);
-            if now - last >= 60
-                && self
-                    .last_warned
-                    .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-                    .is_ok()
-            {
-                tracing::warn!(peer = ?stream.peer_addr().ok(),
+            if warn_now(&self.last_warned) {
+                tracing::warn!(peer = ?stream.peer_addr().ok(), listener = %self.local,
                     "TLS: too many connections; closing new ones until some end");
             }
             return Box::pin(async { Err(io::Error::other("too many TLS connections")) });
         };
-        let handshake = self.tls.accept(stream, service);
+        let deadline = tokio::time::Instant::now() + self.handshake;
+        let tls = tokio_rustls::TlsAcceptor::from(self.tls.get_inner());
+        let this = self.clone();
         Box::pin(async move {
-            let (tls, service) = handshake.await?;
-            Ok((Guarded::new(tls, idle, place), service))
+            let remote = stream.peer_addr()?;
+            let peer = match this.kind {
+                Kind::Direct => Peer {
+                    remote,
+                    local: Some(this.local),
+                },
+                Kind::Proxied => {
+                    let named = tokio::time::timeout_at(
+                        deadline,
+                        super::proxy::client(&mut stream, remote),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(format!(
+                            "no PROXY header within {} s",
+                            this.handshake.as_secs_f32()
+                        ))
+                    });
+                    match named {
+                        Ok(peer) => {
+                            tracing::debug!(listener = %this.local, %remote, client = %peer.remote,
+                                to = ?peer.local, "TLS: proxied connection");
+                            peer
+                        }
+                        Err(why) => {
+                            if warn_now(&this.last_refused) {
+                                tracing::warn!(listener = %this.local, %remote, %why,
+                                    "TLS: proxied connection closed (at most one warning a minute)");
+                            } else {
+                                tracing::debug!(listener = %this.local, %remote, %why,
+                                    "TLS: proxied connection closed");
+                            }
+                            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+                        }
+                    }
+                }
+            };
+            let tls = tokio::time::timeout_at(deadline, tls.accept(stream))
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "the TLS handshake took too long")
+                })??;
+            let service = tower::Layer::layer(&axum::Extension(ConnectInfo(peer)), service);
+            Ok((Guarded::new(tls, this.idle, place), service))
         })
     }
 }
@@ -237,18 +331,34 @@ impl Https {
         Ok(())
     }
 
+    /// Serves `app` with TLS on the bound `listener` (a task) as a direct
+    /// listener ([`Https::serve_as`]).
+    pub fn serve(&self, listener: std::net::TcpListener, app: Router) -> io::Result<()> {
+        self.serve_as(listener, app, Kind::Direct)
+    }
+
     /// Serves `app` with TLS on the bound `listener` (a task), under a cap
     /// of its own; each request is marked by its peer first
-    /// ([`super::peer::by_peer`], the listener's address as the local one).
-    /// Inside a tokio runtime.
-    pub fn serve(&self, listener: std::net::TcpListener, app: Router) -> io::Result<()> {
+    /// ([`super::peer::by_peer`]): on a direct listener the TCP peer with
+    /// the listener's address as the local end, on a proxied one the client
+    /// and the address its PROXY header names. Inside a tokio runtime.
+    pub fn serve_as(
+        &self,
+        listener: std::net::TcpListener,
+        app: Router,
+        kind: Kind,
+    ) -> io::Result<()> {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let acceptor = Capped {
-            tls: RustlsAcceptor::new(self.rustls.clone()),
+            kind,
+            local: addr,
+            tls: self.rustls.clone(),
             places: Arc::new(Semaphore::new(self.limits.max_connections)),
+            handshake: self.limits.handshake,
             idle: self.limits.idle,
             last_warned: Arc::clone(&self.last_warned),
+            last_refused: Arc::default(),
         };
         let mut server = axum_server::from_tcp(listener)?
             .acceptor(acceptor)
@@ -260,24 +370,18 @@ impl Https {
             .timer(hyper_util::rt::TokioTimer::new())
             .header_read_timeout(self.limits.header_read);
         let app = app.layer(axum::middleware::from_fn(super::peer::by_peer));
-        // Each connection's service knows its peer and this listener's
-        // address (axum-server hands a make-service only the peer's).
-        let make = tower::service_fn(move |remote: SocketAddr| {
-            let peer = super::peer::Peer {
-                remote,
-                local: Some(addr),
-            };
-            let service = tower::Layer::layer(
-                &axum::Extension(axum::extract::ConnectInfo(peer)),
-                app.clone(),
-            );
-            std::future::ready(Ok::<_, std::convert::Infallible>(service))
+        // The acceptor gives each connection's service its peer (axum-server
+        // hands a make-service only the TCP peer's address).
+        let make = tower::service_fn(move |_remote: SocketAddr| {
+            std::future::ready(Ok::<_, std::convert::Infallible>(app.clone()))
         });
         let task = tokio::spawn(async move {
             let served = server.serve(make).await;
             match served {
-                Ok(()) => tracing::info!(%addr, "TLS: listener stopped"),
-                Err(e) => tracing::error!(%addr, error = %e, "TLS: listener failed"),
+                Ok(()) => tracing::info!(%addr, kind = kind.name(), "TLS: listener stopped"),
+                Err(e) => {
+                    tracing::error!(%addr, kind = kind.name(), error = %e, "TLS: listener failed");
+                }
             }
         });
         lock(&self.tasks).push(task);
@@ -309,15 +413,23 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Binds `addr` and serves `router` there, now or, while it does not bind,
-/// every [`BIND_RETRY`] (a task). Inside a tokio runtime.
-pub fn bind_and_serve(addr: SocketAddr, https: Arc<Https>, router: Router, state: Arc<State>) {
-    bind_and_serve_every(addr, https, router, state, BIND_RETRY);
+/// Binds `addr` and serves `router` there as a `kind` listener, now or,
+/// while it does not bind, every [`BIND_RETRY`] (a task). Inside a tokio
+/// runtime.
+pub fn bind_and_serve(
+    addr: SocketAddr,
+    kind: Kind,
+    https: Arc<Https>,
+    router: Router,
+    state: Arc<State>,
+) {
+    bind_and_serve_every(addr, kind, https, router, state, BIND_RETRY);
 }
 
 /// [`bind_and_serve`] with its own retry wait (tests).
 pub fn bind_and_serve_every(
     addr: SocketAddr,
+    kind: Kind,
     https: Arc<Https>,
     router: Router,
     state: Arc<State>,
@@ -326,20 +438,20 @@ pub fn bind_and_serve_every(
     tokio::spawn(async move {
         let mut last: Option<String> = None;
         loop {
-            let bound =
-                std::net::TcpListener::bind(addr).and_then(|l| https.serve(l, router.clone()));
+            let bound = std::net::TcpListener::bind(addr)
+                .and_then(|l| https.serve_as(l, router.clone(), kind));
             match bound {
                 Ok(()) => {
                     state.set_listen(addr, None);
-                    tracing::info!(%addr, "TLS: listening");
+                    tracing::info!(%addr, kind = kind.name(), "TLS: listening");
                     return;
                 }
                 Err(e) => {
                     let why = format!("binding {addr}: {e}");
                     if last.as_ref() == Some(&why) {
-                        tracing::debug!(%addr, "TLS: still not bound: {why}");
+                        tracing::debug!(%addr, kind = kind.name(), "TLS: still not bound: {why}");
                     } else {
-                        tracing::warn!(%addr, retry_s = retry.as_secs(),
+                        tracing::warn!(%addr, kind = kind.name(), retry_s = retry.as_secs(),
                             "TLS: not listening: {why}");
                     }
                     state.set_listen(addr, Some(why.clone()));

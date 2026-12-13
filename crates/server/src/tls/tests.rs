@@ -11,8 +11,8 @@ use super::doubles::test_ca::TestCa;
 use super::listen::{Https, bind_and_serve_every};
 use super::*;
 
-const NAME: &str = "dc.example.org";
-const DAY: i64 = 24 * 60 * 60;
+pub(super) const NAME: &str = "dc.example.org";
+pub(super) const DAY: i64 = 24 * 60 * 60;
 
 /// A TLS connection to `addr` for `name` (SNI) that trusts only the CA
 /// `ca_pem`, once its handshake is done.
@@ -53,7 +53,7 @@ async fn connect_small(
 }
 
 /// A TLS handshake over `tcp` for `name` that trusts only `ca_pem`.
-async fn connect_over(
+pub(super) async fn connect_over(
     tcp: tokio::net::TcpStream,
     name: &str,
     ca_pem: &str,
@@ -95,7 +95,7 @@ pub(crate) async fn handshake(
 }
 
 /// One HTTP/1.1 GET over a TLS connection: the answer's text.
-async fn get_over(
+pub(super) async fn get_over(
     mut stream: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
     path: &str,
     headers: &str,
@@ -109,12 +109,13 @@ async fn get_over(
     String::from_utf8_lossy(&answer).into_owned()
 }
 
-fn cfg() -> Config {
+pub(super) fn cfg() -> Config {
     Config {
         listen: vec![
             "10.77.9.25:8443".parse().unwrap(),
             "127.0.0.1:8443".parse().unwrap(),
         ],
+        proxied: Vec::new(),
         name: "dcontroller.example.org".into(),
         token_file: default_token_file(),
         store: default_store(),
@@ -308,7 +309,7 @@ fn the_stored_key_is_owner_only() {
 }
 
 /// Listeners with short bounds on a free loopback port, a CA, and the port.
-fn bounded(limits: super::listen::Limits) -> (Arc<Https>, TestCa, SocketAddr) {
+pub(super) fn bounded(limits: super::listen::Limits) -> (Arc<Https>, TestCa, SocketAddr) {
     let ca = TestCa::new();
     let now = now_secs();
     let (chain, key) = ca.leaf(&[NAME], now - 3600, now + DAY);
@@ -347,6 +348,7 @@ async fn a_client_that_dribbles_its_request_head_is_cut() {
     use tokio::io::AsyncWriteExt as _;
     let (https, ca, addr) = bounded(super::listen::Limits {
         max_connections: 8,
+        handshake: super::listen::HANDSHAKE,
         header_read: Duration::from_millis(400),
         idle: Duration::from_secs(30),
     });
@@ -399,6 +401,7 @@ async fn a_client_that_dribbles_its_request_head_is_cut() {
 async fn a_connection_that_moves_nothing_is_closed_at_the_idle_bound() {
     let (https, ca, addr) = bounded(super::listen::Limits {
         max_connections: 8,
+        handshake: super::listen::HANDSHAKE,
         header_read: Duration::from_secs(30),
         idle: Duration::from_millis(400),
     });
@@ -434,6 +437,7 @@ async fn a_client_that_never_reads_its_answers_is_cut_at_the_idle_bound() {
         &checked(chain, key, NAME).unwrap(),
         super::listen::Limits {
             max_connections: 1,
+            handshake: super::listen::HANDSHAKE,
             header_read: Duration::from_secs(30),
             idle: Duration::from_millis(500),
         },
@@ -473,6 +477,7 @@ async fn each_listener_has_its_own_cap() {
         &checked(chain, key, NAME).unwrap(),
         super::listen::Limits {
             max_connections: 1,
+            handshake: super::listen::HANDSHAKE,
             header_read: Duration::from_secs(30),
             idle: Duration::from_secs(30),
         },
@@ -498,6 +503,7 @@ async fn each_listener_has_its_own_cap() {
 async fn connections_over_the_cap_are_closed_until_one_ends() {
     let (https, ca, addr) = bounded(super::listen::Limits {
         max_connections: 2,
+        handshake: super::listen::HANDSHAKE,
         header_read: Duration::from_secs(30),
         idle: Duration::from_secs(30),
     });
@@ -644,6 +650,7 @@ async fn an_address_that_does_not_bind_is_shown_and_tried_again() {
     let state = Arc::new(State::new(&config));
     bind_and_serve_every(
         addr,
+        super::listen::Kind::Direct,
         Arc::clone(&https),
         axum::Router::new(),
         Arc::clone(&state),

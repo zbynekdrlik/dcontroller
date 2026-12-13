@@ -27,6 +27,7 @@ fn cf_secret() -> String {
 fn config(dir: &std::path::Path, directory: &str, cf_base: &str) -> crate::tls::Config {
     crate::tls::Config {
         listen: vec!["127.0.0.1:1".parse().unwrap()],
+        proxied: Vec::new(),
         name: NAME.into(),
         token_file: dir.join("acme.token"),
         store: dir.join("tls"),
