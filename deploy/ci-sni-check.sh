@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 # The CI package job's check of [sni] (#247), on a runner where the bundle
 # is installed as a systemd service (root via sudo, apt, network
 # namespaces). Not for a rig box: it installs and breaks things on purpose.
@@ -10,6 +10,16 @@ set -euo pipefail
 # dcontroller that reads PROXY v2 on 127.0.0.1:4443 and serves TLS
 # for presenter.example.org. The LAN client is a network namespace
 # with its own address; both apps must name it from the header.
+# A failed check says where, with the proxy's and the server's state.
+on_error() {
+  local status=$? line=$1
+  echo "ci-sni-check: exit $status at line $line: $BASH_COMMAND" >&2
+  sudo systemctl status --no-pager dcontroller-sni.service >&2 || true
+  sudo journalctl -u dcontroller-sni.service -n 40 --no-pager >&2 || true
+  sudo journalctl -u dcontroller.service -n 20 --no-pager >&2 || true
+}
+trap 'on_error $LINENO' ERR
+
 bundle=${1:?usage: ci-sni-check.sh <dcontroller-<version>.tar.gz>}
 dir=$(mktemp -d)
 tar -xzf "$bundle" -C "$dir"

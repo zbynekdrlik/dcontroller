@@ -115,7 +115,9 @@ jobs:
         run: ./isolated.sh npx playwright test
 
   package:
-    runs-on: ubuntu-latest
+    # The rig boxes' release (Ubuntu 24.04: its glibc, its HAProxy 2.8 for
+    # the SNI proxy, #247); ubuntu-latest is 26.04 with HAProxy 3.2.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
