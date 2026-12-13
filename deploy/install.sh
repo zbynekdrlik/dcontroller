@@ -2,9 +2,18 @@
 # Install or update dcontroller on the server box. Run as root from an
 # unpacked release directory holding: dcontroller (binary), web/ (trunk dist),
 # dcontroller.service (and dante-guard.*: an enabled guard gets this
-# release's rules). Keeps /etc/dcontroller/config.toml if present (it must
-# pass `dcontroller --check-config`); otherwise writes it from DC_BIND and
-# DC_IFACE.
+# release's rules; dcontroller-sni.service: the SNI proxy with [sni]). Keeps
+# /etc/dcontroller/config.toml if present (it must pass `dcontroller
+# --check-config`); otherwise writes it from DC_BIND and DC_IFACE.
+#
+# With [sni] in the config (#247), the box's SNI proxy on :443 (HAProxy, run
+# by dcontroller-sni.service, never the distro's haproxy.service): haproxy is
+# installed if missing and /etc/dcontroller/sni.cfg is written from [sni]
+# and checked (`haproxy -c`) before anything is swapped; once the new
+# dcontroller answers, the proxy is (re)started when its config or unit
+# changed, else left running. A proxy that does not start gets its previous
+# config back (a first one is stopped and disabled) and the script fails.
+# Without [sni] nothing of the proxy is installed, started or touched.
 #
 # Once the swap starts, any failure or signal (including the new version not
 # answering /api/version) restores the previous binary, web and unit and
@@ -41,6 +50,8 @@ healthy() {   # the service answers /api/version within ~15 s
 
 had_old=0
 swapped=0
+sni_new=""   # the SNI proxy's new config, until it is in place
+trap 'if [ -n "$sni_new" ]; then rm -f "$sni_new"; fi' EXIT
 [ -x "$opt/dcontroller" ] && had_old=1
 
 step() { "$@" || echo "rollback step failed: $*" >&2; }
@@ -103,6 +114,36 @@ if ! bind=$("$src/dcontroller" --check-config "$cfg"); then
     trap - ERR INT TERM HUP
     [ "$created_cfg" = 1 ] && rm -f "$cfg"
     exit 1
+fi
+
+# The SNI proxy's config from [sni] (#247): rendered by the new version
+# (nothing without [sni]) and checked by haproxy before anything is swapped.
+sni_cfg=$etc/sni.cfg
+sni_unit=/etc/systemd/system/dcontroller-sni.service
+if ! sni_text=$("$src/dcontroller" --sni-config "$cfg"); then
+    echo "config $cfg: the new version did not render [sni]" >&2
+    trap - ERR INT TERM HUP
+    [ "$created_cfg" = 1 ] && rm -f "$cfg"
+    exit 1
+fi
+if [ -n "$sni_text" ]; then
+    test -f "$src/dcontroller-sni.service" || { echo "missing $src/dcontroller-sni.service" >&2; false; }
+    if [ ! -x /usr/sbin/haproxy ]; then
+        echo "[sni]: installing haproxy"
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get install -y --no-install-recommends haproxy \
+            || { apt-get update && apt-get install -y --no-install-recommends haproxy; }
+    fi
+    sni_new=$(mktemp "$etc/.sni.cfg.XXXXXX")
+    printf '%s\n' "$sni_text" > "$sni_new"
+    chmod 0644 "$sni_new"
+    if ! checked=$(/usr/sbin/haproxy -c -f "$sni_new" 2>&1); then
+        printf '%s\n' "$checked" >&2
+        echo "[sni]: haproxy refuses the config rendered from $cfg; nothing changed (the running proxy keeps $sni_cfg)" >&2
+        trap - ERR INT TERM HUP
+        [ "$created_cfg" = 1 ] && rm -f "$cfg"
+        exit 1
+    fi
 fi
 
 # Stage the new release next to the live one.
@@ -173,4 +214,56 @@ if systemctl is-enabled -q dante-guard.service 2>/dev/null && [ -x "$src/dante-g
     fi
     DC_IFACE="$iface" DC_GUARD_SKIP_ROUTING=1 "$src/dante-guard.sh" \
         || { echo "dante-guard rules not refreshed" >&2; exit 1; }
+fi
+
+# The SNI proxy (#247), only with [sni], last: a proxy that does not start
+# fails the install after the far bridges and the guard are done. The
+# distro's haproxy.service never runs (this unit owns the proxy). An
+# unchanged proxy keeps running: a dcontroller deploy does not cut the other
+# apps' connections.
+if [ -n "$sni_new" ]; then
+    if systemctl is-enabled -q haproxy.service 2>/dev/null || systemctl is-active -q haproxy.service; then
+        systemctl disable --now -q haproxy.service
+        echo "sni proxy: the distro's haproxy.service stopped and disabled"
+    fi
+    if cmp -s "$sni_new" "$sni_cfg" && cmp -s "$src/dcontroller-sni.service" "$sni_unit" \
+        && systemctl is-active -q dcontroller-sni.service; then
+        echo "sni proxy: config and unit unchanged, left running"
+    else
+        had_sni=0
+        rm -f "$sni_cfg.old" "$sni_unit.old"
+        if [ -f "$sni_cfg" ]; then had_sni=1; cp -p "$sni_cfg" "$sni_cfg.old"; fi
+        if [ -f "$sni_unit" ]; then cp -p "$sni_unit" "$sni_unit.old"; fi
+        mv -f "$sni_new" "$sni_cfg"
+        sni_new=""
+        install -m 0644 "$src/dcontroller-sni.service" "$sni_unit"
+        systemctl daemon-reload
+        systemctl enable -q dcontroller-sni.service
+        systemctl reset-failed dcontroller-sni.service 2>/dev/null || true
+        if systemctl restart dcontroller-sni.service && systemctl is-active -q dcontroller-sni.service; then
+            rm -f "$sni_cfg.old" "$sni_unit.old"
+            echo "sni proxy: listening ($sni_cfg)"
+        else
+            echo "sni proxy did not start; its journal:" >&2
+            journalctl -u dcontroller-sni.service -n 20 --no-pager >&2 || true
+            if [ "$had_sni" = 1 ]; then
+                mv -f "$sni_cfg.old" "$sni_cfg"
+                if [ -f "$sni_unit.old" ]; then mv -f "$sni_unit.old" "$sni_unit"; fi
+                systemctl daemon-reload
+                systemctl reset-failed dcontroller-sni.service 2>/dev/null || true
+                if systemctl restart dcontroller-sni.service; then
+                    echo "sni proxy: the previous config restored and running" >&2
+                else
+                    echo "sni proxy: the previous config restored, NOT running" >&2
+                fi
+            else
+                systemctl disable --now -q dcontroller-sni.service
+                rm -f "$sni_cfg" "$sni_unit" "$sni_unit.old"
+                systemctl daemon-reload
+                systemctl reset-failed dcontroller-sni.service 2>/dev/null || true
+                echo "sni proxy: the first one stopped, disabled and removed" >&2
+            fi
+            exit 1
+        fi
+    fi
 fi
