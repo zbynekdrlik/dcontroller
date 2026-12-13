@@ -566,6 +566,13 @@ pub fn live(dante: &Shared, names: &[String]) -> (api::Devices, Vec<String>) {
     (d, unread)
 }
 
+/// The last switch is still `target`'s (not switched since, not deleted).
+pub fn still_target(store: &Store, target: &follow::Target) -> Result<bool, String> {
+    Ok(store
+        .last_switch()?
+        .is_some_and(|(n, at, _)| n == target.name && at == target.at))
+}
+
 /// What one follow pass found: the target's scene, the target, who
 /// switched to it and the receivers due now.
 #[derive(Debug, Default)]
@@ -989,10 +996,7 @@ impl Scenes {
         };
         for device in due {
             let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            let still = store
-                .last_switch()?
-                .is_some_and(|(n, at, _)| n == target.name && at == target.at);
-            if !still {
+            if !still_target(store, &target)? {
                 info!(name = %target.name, %device, "scene follow: switched since, the arrival is left to the new target");
                 return Ok(());
             }
@@ -1034,16 +1038,10 @@ impl Scenes {
             "{device} came online: {} rows: {} changed, {} kept, {} failed; read back {} as the scene, {} not",
             t.rows, t.changed, t.kept, t.failed, t.ok, t.not_ok
         );
-        info!(name = %scene.name, %device, %message, "scene follow: arrival done");
-        log_scene(
-            changes,
-            &user,
-            "arrival",
-            &scene.name,
-            t.failed == 0 && t.not_ok == 0,
-            message.clone(),
-        );
-        let failed = t.failed > 0;
+        // Sent first, stored after: a crash or a failed write in between
+        // sets it again on the next start (at least once, never lost).
+        let ok = t.failed == 0 && t.not_ok == 0;
+        let failed = follow::arrival_failed(&t);
         let (again, waiting) = {
             let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
             let again = f.arrival_done(
@@ -1051,18 +1049,26 @@ impl Scenes {
                     device: device.to_owned(),
                     at: u64::try_from(unix_now()).unwrap_or(0),
                     totals: t,
-                    message,
+                    message: message.clone(),
                 },
                 failed,
             );
             (again, f.waiting_names())
         };
+        let mut message = message;
         if failed {
-            warn!(name = %scene.name, %device, again, "scene follow: a row of the arrival failed");
+            message.push_str(if again {
+                "; tried again on the next pass"
+            } else {
+                "; given up until it goes off and on"
+            });
         }
         if let Err(e) = store.set_last_waiting(&target.name, target.at, &waiting) {
             warn!(name = %scene.name, %device, error = %e, "scene follow: waiting receivers not stored");
+            message.push_str(&format!("; the waiting receivers were not stored: {e}"));
         }
+        info!(name = %scene.name, %device, %message, again, "scene follow: arrival done");
+        log_scene(changes, &user, "arrival", &scene.name, ok, message);
     }
 
     /// Reads every receiver of `scene` back, again while a sent row is

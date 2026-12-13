@@ -38,6 +38,12 @@ pub const ARRIVAL_TRIES: u32 = 3;
 /// receiver not listed yet is not taken as off.
 pub const START_GRACE: Duration = Duration::from_secs(60);
 
+/// An arrival to try again: a send failed. A row read back pending (its
+/// source not on yet) is set and waits for its source, not for another send.
+pub fn arrival_failed(t: &api::ApplyTotals) -> bool {
+    t.failed > 0
+}
+
 /// The scene switched to and when (one switch, also after a restart).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -141,7 +147,9 @@ impl Follow {
                         tries: 0,
                     }
                 });
+                // Off again: its next arrival is a new one, with every try.
                 w.listed = 0;
+                w.tries = 0;
             } else if let Some(w) = self.waiting.get_mut(&key) {
                 w.listed += 1;
                 if w.listed >= SETTLE_PASSES {
