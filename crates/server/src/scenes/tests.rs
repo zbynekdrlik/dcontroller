@@ -647,3 +647,24 @@ fn the_last_switch_and_its_waiting_set_are_read_together() {
         ))
     );
 }
+
+#[test]
+fn a_switch_made_since_stops_an_arrival_of_the_old_one() {
+    let st = Store::memory().unwrap();
+    let target = follow::Target {
+        name: "s".into(),
+        at: 10,
+    };
+    assert!(!still_target(&st, &target).unwrap());
+    st.set_last_switch("s", 10, "op@x").unwrap();
+    assert!(still_target(&st, &target).unwrap());
+    // The same scene again, later: another switch.
+    st.set_last_switch("s", 11, "op@x").unwrap();
+    assert!(!still_target(&st, &target).unwrap());
+    // Its follow's write for the old switch is not stored.
+    st.set_last_waiting("s", 10, &["rx-a".to_owned()]).unwrap();
+    assert!(st.last_waiting().unwrap().is_empty());
+    st.set_last_switch("s", 10, "op@x").unwrap();
+    st.delete_scene("s").unwrap();
+    assert!(!still_target(&st, &target).unwrap());
+}

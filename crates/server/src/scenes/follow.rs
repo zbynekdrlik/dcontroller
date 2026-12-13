@@ -467,6 +467,38 @@ mod tests {
     }
 
     #[test]
+    fn a_receiver_that_goes_off_mid_retry_gets_a_fresh_budget() {
+        let mut f = Follow::default();
+        let rx = names(&["a"]);
+        f.switched(t("s", 1), &names(&["a"]));
+        f.pass(Some(t("s", 1)), &rx, |_| true, &[], true);
+        f.pass(Some(t("s", 1)), &rx, |_| true, &[], true);
+        assert!(f.arrival_done(arrival("a"), true));
+        // Off and on again: a new arrival with every try.
+        f.pass(Some(t("s", 1)), &rx, |_| false, &[], true);
+        f.pass(Some(t("s", 1)), &rx, |_| true, &[], true);
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true, &[], true), ["a"]);
+        for _ in 1..ARRIVAL_TRIES {
+            assert!(f.arrival_done(arrival("a"), true));
+        }
+        assert!(!f.arrival_done(arrival("a"), true));
+    }
+
+    #[test]
+    fn only_a_failed_send_is_tried_again_not_a_source_still_off() {
+        let totals = |failed, not_ok| api::ApplyTotals {
+            rows: 2,
+            failed,
+            not_ok,
+            ..api::ApplyTotals::default()
+        };
+        assert!(arrival_failed(&totals(1, 1)));
+        // Set, but its source is not on yet: pending, nothing to send again.
+        assert!(!arrival_failed(&totals(0, 2)));
+        assert!(!arrival_failed(&totals(0, 0)));
+    }
+
+    #[test]
     fn only_the_newest_arrivals_are_kept() {
         let mut f = Follow::default();
         f.switched(t("s", 1), &[]);
