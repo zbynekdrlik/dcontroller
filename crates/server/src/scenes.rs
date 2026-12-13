@@ -566,6 +566,62 @@ pub fn live(dante: &Shared, names: &[String]) -> (api::Devices, Vec<String>) {
     (d, unread)
 }
 
+/// What one follow pass found: the target's scene, the target, who
+/// switched to it and the receivers due now.
+#[derive(Debug, Default)]
+pub struct FollowStep {
+    pub scene: Option<api::Scene>,
+    pub target: Option<follow::Target>,
+    pub by: String,
+    pub due: Vec<String>,
+}
+
+/// One pass of `follow` against the store's last switch and `devices` (the
+/// list now): the stored waiting set goes in, and the set after the pass is
+/// stored again when it changed.
+pub fn follow_step(
+    store: &Store,
+    follow: &mut follow::Follow,
+    devices: &api::Devices,
+    settled: bool,
+) -> Result<FollowStep, String> {
+    let last = store.last_switch_waiting()?;
+    let scene = match &last {
+        Some((name, ..)) => store.scene(name)?,
+        None => None,
+    };
+    let (target, by, stored) = match (last, &scene) {
+        (Some((name, at, user, waiting)), Some(_)) => {
+            (Some(follow::Target { name, at }), user, waiting)
+        }
+        _ => (None, String::new(), Vec::new()),
+    };
+    let receivers = scene
+        .as_ref()
+        .map(|s| s.devices.clone())
+        .unwrap_or_default();
+    let due = follow.pass(
+        target.clone(),
+        &receivers,
+        |n| listed(devices, n).is_some(),
+        &stored,
+        settled,
+    );
+    let after = follow.waiting_names();
+    if let Some(t) = &target
+        && after != stored
+    {
+        info!(name = %t.name, waiting = ?after, "scene follow: waiting receivers stored");
+        store.set_last_waiting(&t.name, t.at, &after)?;
+    }
+    Ok(FollowStep {
+        scene,
+        target,
+        by,
+        due,
+    })
+}
+
 /// The switches, one at a time, and the follow of the last one.
 #[derive(Debug, Default)]
 pub struct Scenes {
@@ -677,16 +733,20 @@ impl Scenes {
         store: &Store,
         dante: &Shared,
     ) -> Result<Option<api::LastSwitch>, SceneError> {
-        let Some((name, at, user)) = store.last_switch().map_err(SceneError::Store)? else {
+        let Some((name, at, user, waiting)) =
+            store.last_switch_waiting().map_err(SceneError::Store)?
+        else {
             return Ok(None);
         };
         let mut out = api::LastSwitch {
             name: name.clone(),
             at: u64::try_from(at).unwrap_or(0),
             user,
+            waiting,
             ..api::LastSwitch::default()
         };
-        (out.waiting, out.arrivals) = self
+        // The arrivals of this switch only (a newer one has none yet).
+        (_, out.arrivals) = self
             .follow
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -913,51 +973,16 @@ impl Scenes {
         dante: &Shared,
         settled: bool,
     ) -> Result<(), String> {
-        let (scene, target, by, due) = {
+        let FollowStep {
+            scene,
+            target,
+            by,
+            due,
+        } = {
             let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            let last = store.last_switch()?;
-            let scene = match &last {
-                Some((name, _, _)) => store.scene(name)?,
-                None => None,
-            };
-            let (target, by) = match (&last, &scene) {
-                (Some((name, at, user)), Some(_)) => (
-                    Some(follow::Target {
-                        name: name.clone(),
-                        at: *at,
-                    }),
-                    user.clone(),
-                ),
-                _ => (None, String::new()),
-            };
-            let stored = if target.is_some() {
-                store.last_waiting()?
-            } else {
-                Vec::new()
-            };
-            let receivers = scene
-                .as_ref()
-                .map(|s| s.devices.clone())
-                .unwrap_or_default();
             let now = dante::snapshot(dante);
-            let (due, before, after) = {
-                let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
-                let before = f.waiting_names();
-                let due = f.pass(
-                    target.clone(),
-                    &receivers,
-                    |n| listed(&now, n).is_some(),
-                    &stored,
-                    settled,
-                );
-                (due, before, f.waiting_names())
-            };
-            if let Some(t) = &target
-                && (after != before || after != stored)
-            {
-                store.set_last_waiting(&t.name, t.at, &after)?;
-            }
-            (scene, target, by, due)
+            let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
+            follow_step(store, &mut f, &now, settled)?
         };
         let (Some(scene), Some(target)) = (scene, target) else {
             return Ok(());
@@ -1018,16 +1043,23 @@ impl Scenes {
             t.failed == 0 && t.not_ok == 0,
             message.clone(),
         );
-        let waiting = {
+        let failed = t.failed > 0;
+        let (again, waiting) = {
             let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
-            f.arrived(api::SceneArrival {
-                device: device.to_owned(),
-                at: u64::try_from(unix_now()).unwrap_or(0),
-                totals: t,
-                message,
-            });
-            f.waiting_names()
+            let again = f.arrival_done(
+                api::SceneArrival {
+                    device: device.to_owned(),
+                    at: u64::try_from(unix_now()).unwrap_or(0),
+                    totals: t,
+                    message,
+                },
+                failed,
+            );
+            (again, f.waiting_names())
         };
+        if failed {
+            warn!(name = %scene.name, %device, again, "scene follow: a row of the arrival failed");
+        }
         if let Err(e) = store.set_last_waiting(&target.name, target.at, &waiting) {
             warn!(name = %scene.name, %device, error = %e, "scene follow: waiting receivers not stored");
         }

@@ -8,6 +8,10 @@ use tracing::warn;
 use super::SceneError;
 use crate::history::Store;
 
+/// The last switch's name, when (unix s), by whom, and its receivers
+/// waiting to come online (#252).
+pub type LastWaiting = (String, i64, String, Vec<String>);
+
 impl Store {
     /// Every saved scene, the newest first.
     pub fn scenes(&self) -> Result<Vec<api::Scene>, String> {
@@ -116,6 +120,26 @@ impl Store {
             None => Ok(Vec::new()),
             Some(b) => serde_json::from_str(&b).map_err(|e| format!("scene_last waiting: {e}")),
         }
+    }
+
+    /// The last switch with its waiting receivers, read in one go (a switch
+    /// in between cannot mix two).
+    pub fn last_switch_waiting(&self) -> Result<Option<LastWaiting>, String> {
+        let row: Option<(String, i64, String, String)> = self
+            .conn()
+            .query_row(
+                "SELECT name, at, user, waiting FROM scene_last WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        row.map(|(name, at, user, w)| {
+            serde_json::from_str(&w)
+                .map(|w| (name, at, user, w))
+                .map_err(|e| format!("scene_last waiting: {e}"))
+        })
+        .transpose()
     }
 
     /// The last scene switched to: its name, when and by whom.

@@ -31,6 +31,9 @@ pub const EVERY: Duration = Duration::from_secs(5);
 pub const SETTLE_PASSES: u32 = 2;
 /// The arrivals kept for the page, the newest last.
 pub const ARRIVALS_MAX: usize = 32;
+/// How many times an arrival whose send failed is tried (a pass apart)
+/// before it is given up until the receiver goes off and on again.
+pub const ARRIVAL_TRIES: u32 = 3;
 /// How long after a start discovery lists the network: before it, a
 /// receiver not listed yet is not taken as off.
 pub const START_GRACE: Duration = Duration::from_secs(60);
@@ -42,12 +45,13 @@ pub struct Target {
     pub at: i64,
 }
 
-/// One waiting receiver: its name as the scene writes it, and the passes
-/// in a row it has been listed.
+/// One waiting receiver: its name as the scene writes it, the passes in a
+/// row it has been listed, and its arrivals that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Wait {
     name: String,
     listed: u32,
+    tries: u32,
 }
 
 /// The follow's state: the target, its waiting receivers (by lower-case
@@ -75,6 +79,7 @@ impl Follow {
                     Wait {
                         name: n.clone(),
                         listed: 0,
+                        tries: 0,
                     },
                 )
             })
@@ -133,6 +138,7 @@ impl Follow {
                     Wait {
                         name: n.clone(),
                         listed: 0,
+                        tries: 0,
                     }
                 });
                 w.listed = 0;
@@ -154,6 +160,29 @@ impl Follow {
             let cut = self.arrivals.len() - ARRIVALS_MAX;
             self.arrivals.drain(..cut);
         }
+    }
+
+    /// An arrival was run: with no failed send the receiver no longer
+    /// waits; with one it is tried again on the next pass, up to
+    /// [`ARRIVAL_TRIES`] in all. Whether it is tried again.
+    pub fn arrival_done(&mut self, arrival: api::SceneArrival, failed: bool) -> bool {
+        let key = arrival.device.to_ascii_lowercase();
+        let again = failed
+            && self.waiting.get_mut(&key).is_some_and(|w| {
+                w.tries += 1;
+                w.listed = SETTLE_PASSES.saturating_sub(1);
+                w.tries < ARRIVAL_TRIES
+            });
+        if again {
+            self.arrivals.push(arrival);
+            if self.arrivals.len() > ARRIVALS_MAX {
+                let cut = self.arrivals.len() - ARRIVALS_MAX;
+                self.arrivals.drain(..cut);
+            }
+        } else {
+            self.arrived(arrival);
+        }
+        again
     }
 
     /// `device` did not answer its live read: it is tried again on the
