@@ -515,3 +515,45 @@ fn a_switch_is_bound_to_the_rows_its_preview_showed() {
         vec![k("rx-a", 1)]
     );
 }
+
+#[test]
+fn a_switch_leaves_waiting_the_receivers_it_could_not_set() {
+    let devices = site();
+    let scene = api::Scene {
+        name: "s".into(),
+        devices: vec!["RX-A".into(), "rx-off".into(), "tx-a".into()],
+        rows: vec![
+            row("rx-a", 1, "L", src("Out 1", "tx-a")),
+            row("rx-off", 1, "L", src("Out 1", "tx-a")),
+            // A channel the device does not have: not set either.
+            row("tx-a", 1, "In", None),
+        ],
+        ..api::Scene::default()
+    };
+    let p = preview(&scene, &devices, &[]);
+    assert_eq!(not_set(&scene, &devices, &p), ["rx-off", "tx-a"]);
+}
+
+#[test]
+fn an_arrival_takes_only_its_receivers_rows() {
+    let scene = api::Scene {
+        name: "snv".into(),
+        devices: vec!["a".into(), "b".into()],
+        rows: vec![
+            row("a", 1, "L", src("Out 1", "tx")),
+            row("B", 1, "L", src("Out 2", "tx")),
+            row("b", 2, "R", None),
+        ],
+        addresses: vec![api::SceneAddress {
+            device: "b".into(),
+            address: "10.0.0.9:4440".into(),
+        }],
+        ..api::Scene::default()
+    };
+    let part = part_of(&scene, "b");
+    assert_eq!(part.name, "snv");
+    assert_eq!(part.devices, ["b"]);
+    assert_eq!(part.rows, scene.rows[1..]);
+    assert_eq!(part.addresses, scene.addresses);
+    assert_eq!(arrival_user("snv", "local"), "scene snv (local)");
+}

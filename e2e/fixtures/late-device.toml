@@ -1,0 +1,11 @@
+# A Dante receiver that is off when a scene is switched and comes online
+# after (#252): the scene is set on it then. state_file is appended by the
+# spec.
+name = "dc-e2e-late"
+manufacturer = "dcontroller-e2e"
+model = "late-box"
+sample_rate = 48000
+encoding = 24
+latency_ns = 5000000
+rx = ["In L", "In R"]
+tx = ["Out L", "Out R"]

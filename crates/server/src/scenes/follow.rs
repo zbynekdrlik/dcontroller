@@ -1,0 +1,303 @@
+//! A scene follows its receivers as they come online (#252, owner
+//! 13.12.2026: "povedal ktora scena a ty aby si to spravne nastavil a
+//! odsledoval kedy sa ktore zariadenie zapne"). The last scene switched to
+//! is the box's target. A receiver of it that is not listed at the switch,
+//! or that goes off later, waits; once it is listed again in
+//! [`SETTLE_PASSES`] passes in a row its rows that differ from the scene
+//! are set through the one subscription path, read back and logged. A
+//! receiver that stays on is never touched: a change made by hand while it
+//! is on stays until it goes off and on again, or the next switch.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use dcontroller_api as api;
+use tracing::{info, warn};
+
+use crate::change::Changes;
+use crate::dante::Shared;
+use crate::history::Store;
+
+/// How often the receivers of the target are looked at.
+pub const EVERY: Duration = Duration::from_secs(5);
+/// Passes in a row a receiver must be listed before its rows are set: a
+/// device just listed may still be loading its own config.
+pub const SETTLE_PASSES: u32 = 2;
+/// The arrivals kept for the page, the newest last.
+pub const ARRIVALS_MAX: usize = 32;
+
+/// The scene switched to and when (one switch, also after a restart).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub name: String,
+    pub at: i64,
+}
+
+/// One waiting receiver: its name as the scene writes it, and the passes
+/// in a row it has been listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Wait {
+    name: String,
+    listed: u32,
+}
+
+/// The follow's state: the target, its waiting receivers (by lower-case
+/// name) and what was set on each arrival.
+#[derive(Debug, Default)]
+pub struct Follow {
+    target: Option<Target>,
+    waiting: BTreeMap<String, Wait>,
+    arrivals: Vec<api::SceneArrival>,
+}
+
+impl Follow {
+    /// A switch to `target` that could not set the receivers `missing`
+    /// (not listed or not answering): they wait for their arrival.
+    pub fn switched(&mut self, target: Target, missing: &[String]) {
+        self.target = Some(target);
+        self.arrivals.clear();
+        self.waiting = missing
+            .iter()
+            .map(|n| {
+                (
+                    n.to_ascii_lowercase(),
+                    Wait {
+                        name: n.clone(),
+                        listed: 0,
+                    },
+                )
+            })
+            .collect();
+    }
+
+    /// One pass over `receivers` (the target scene's, `None`: no target)
+    /// with `listed` telling which are on the network now. Gives the
+    /// receivers whose rows are due now. A target not seen before (the
+    /// server started, the scene was switched elsewhere) starts with the
+    /// receivers not listed now waiting: the ones on are left as they are.
+    pub fn pass(
+        &mut self,
+        target: Option<Target>,
+        receivers: &[String],
+        listed: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let Some(target) = target else {
+            *self = Follow::default();
+            return Vec::new();
+        };
+        if self.target.as_ref() != Some(&target) {
+            let off: Vec<String> = receivers.iter().filter(|n| !listed(n)).cloned().collect();
+            info!(scene = %target.name, waiting = ?off, "scene follow: new target");
+            self.switched(target, &off);
+        }
+        let mut due = Vec::new();
+        for n in receivers {
+            let key = n.to_ascii_lowercase();
+            if !listed(n) {
+                let w = self.waiting.entry(key).or_insert_with(|| {
+                    info!(device = %n, "scene follow: receiver off, waits for its arrival");
+                    Wait {
+                        name: n.clone(),
+                        listed: 0,
+                    }
+                });
+                w.listed = 0;
+            } else if let Some(w) = self.waiting.get_mut(&key) {
+                w.listed += 1;
+                if w.listed >= SETTLE_PASSES {
+                    due.push(w.name.clone());
+                }
+            }
+        }
+        due
+    }
+
+    /// The rows of `device` were set (or tried): it no longer waits.
+    pub fn arrived(&mut self, arrival: api::SceneArrival) {
+        self.waiting.remove(&arrival.device.to_ascii_lowercase());
+        self.arrivals.push(arrival);
+        if self.arrivals.len() > ARRIVALS_MAX {
+            let cut = self.arrivals.len() - ARRIVALS_MAX;
+            self.arrivals.drain(..cut);
+        }
+    }
+
+    /// `device` did not answer its live read: it is tried again on the
+    /// next pass while it stays listed.
+    pub fn not_read(&mut self, device: &str) {
+        if let Some(w) = self.waiting.get_mut(&device.to_ascii_lowercase()) {
+            w.listed = SETTLE_PASSES.saturating_sub(1);
+        }
+    }
+
+    /// The receivers waiting and the arrivals of `target`, when it is the
+    /// one followed.
+    pub fn state_of(&self, target: &Target) -> (Vec<String>, Vec<api::SceneArrival>) {
+        if self.target.as_ref() != Some(target) {
+            return (Vec::new(), Vec::new());
+        }
+        (
+            self.waiting.values().map(|w| w.name.clone()).collect(),
+            self.arrivals.clone(),
+        )
+    }
+}
+
+/// Follows the last scene switched to every [`EVERY`], until `stop`.
+pub fn start(
+    scenes: Arc<super::Scenes>,
+    store: Arc<Store>,
+    changes: Arc<Changes>,
+    dante: Shared,
+    stop: Arc<AtomicBool>,
+) {
+    std::thread::Builder::new()
+        .name("scene-follow".into())
+        .spawn(move || {
+            info!(
+                every_s = EVERY.as_secs(),
+                "scene follow: watching the receivers of the last switch"
+            );
+            while !stop.load(Ordering::Relaxed) {
+                if let Err(e) = scenes.follow_pass(&store, &changes, &dante) {
+                    warn!(error = %e, "scene follow: pass failed");
+                }
+                let mut slept = Duration::ZERO;
+                while slept < EVERY && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(500));
+                    slept += Duration::from_millis(500);
+                }
+            }
+        })
+        .expect("spawn the scene-follow thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(name: &str, at: i64) -> Target {
+        Target {
+            name: name.into(),
+            at,
+        }
+    }
+
+    fn arrival(device: &str) -> api::SceneArrival {
+        api::SceneArrival {
+            device: device.into(),
+            at: 1,
+            ..api::SceneArrival::default()
+        }
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_receiver_missing_at_the_switch_is_due_after_two_passes_listed() {
+        let mut f = Follow::default();
+        let rx = names(&["strih", "Yamaha"]);
+        f.switched(t("snv", 10), &names(&["Yamaha"]));
+        // Still off: nothing due.
+        assert!(f.pass(Some(t("snv", 10)), &rx, |n| n == "strih").is_empty());
+        // Listed once: it may still load its own config.
+        assert!(f.pass(Some(t("snv", 10)), &rx, |_| true).is_empty());
+        assert_eq!(f.pass(Some(t("snv", 10)), &rx, |_| true), ["Yamaha"]);
+        f.arrived(arrival("Yamaha"));
+        // Set: never again while it stays on.
+        assert!(f.pass(Some(t("snv", 10)), &rx, |_| true).is_empty());
+        assert_eq!(f.state_of(&t("snv", 10)), (vec![], vec![arrival("Yamaha")]));
+    }
+
+    #[test]
+    fn a_receiver_that_blinks_off_starts_its_count_again() {
+        let mut f = Follow::default();
+        let rx = names(&["a"]);
+        f.switched(t("s", 1), &names(&["a"]));
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| false).is_empty());
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["a"]);
+    }
+
+    #[test]
+    fn a_receiver_on_at_the_switch_waits_only_once_it_goes_off() {
+        let mut f = Follow::default();
+        let rx = names(&["a", "b"]);
+        f.switched(t("s", 1), &[]);
+        // A change by hand while it is on is never undone by the follow.
+        for _ in 0..5 {
+            assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
+        }
+        assert!(f.pass(Some(t("s", 1)), &rx, |n| n != "b").is_empty());
+        assert_eq!(f.state_of(&t("s", 1)).0, ["b"]);
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["b"]);
+    }
+
+    #[test]
+    fn a_target_first_seen_waits_only_for_the_receivers_off_now() {
+        // The server starts with the rig half on: the ones on keep their state.
+        let mut f = Follow::default();
+        let rx = names(&["on", "off"]);
+        assert!(f.pass(Some(t("s", 1)), &rx, |n| n == "on").is_empty());
+        assert_eq!(f.state_of(&t("s", 1)).0, ["off"]);
+        assert!(f.pass(Some(t("s", 1)), &rx, |_| true).is_empty());
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["off"]);
+    }
+
+    #[test]
+    fn a_new_switch_replaces_the_target_and_its_arrivals() {
+        let mut f = Follow::default();
+        let rx = names(&["a"]);
+        f.switched(t("s", 1), &names(&["a"]));
+        f.arrived(arrival("a"));
+        // Another switch (also one stored elsewhere, a later `at`).
+        assert!(f.pass(Some(t("s", 2)), &rx, |_| false).is_empty());
+        assert_eq!(f.state_of(&t("s", 2)), (names(&["a"]), vec![]));
+        // The old target shows nothing.
+        assert_eq!(f.state_of(&t("s", 1)), (vec![], vec![]));
+        // No target (the scene deleted): nothing waits.
+        assert!(f.pass(None, &rx, |_| true).is_empty());
+        assert_eq!(f.state_of(&t("s", 2)), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_receiver_that_did_not_answer_is_tried_on_the_next_pass() {
+        let mut f = Follow::default();
+        let rx = names(&["a"]);
+        f.switched(t("s", 1), &names(&["a"]));
+        f.pass(Some(t("s", 1)), &rx, |_| true);
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["a"]);
+        f.not_read("A");
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["a"]);
+    }
+
+    #[test]
+    fn names_are_matched_case_aside_and_the_scene_spelling_is_kept() {
+        let mut f = Follow::default();
+        f.switched(t("s", 1), &names(&["Yamaha"]));
+        let rx = names(&["Yamaha"]);
+        f.pass(Some(t("s", 1)), &rx, |n| n.eq_ignore_ascii_case("yamaha"));
+        assert_eq!(f.pass(Some(t("s", 1)), &rx, |_| true), ["Yamaha"]);
+        f.arrived(arrival("YAMAHA"));
+        assert!(f.state_of(&t("s", 1)).0.is_empty());
+    }
+
+    #[test]
+    fn only_the_newest_arrivals_are_kept() {
+        let mut f = Follow::default();
+        f.switched(t("s", 1), &[]);
+        for i in 0..ARRIVALS_MAX + 3 {
+            f.arrived(arrival(&format!("d{i}")));
+        }
+        let (_, a) = f.state_of(&t("s", 1));
+        assert_eq!(a.len(), ARRIVALS_MAX);
+        assert_eq!(a[0].device, "d3");
+        assert_eq!(a.last().unwrap().device, format!("d{}", ARRIVALS_MAX + 2));
+    }
+}
