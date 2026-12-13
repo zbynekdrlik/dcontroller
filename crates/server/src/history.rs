@@ -127,6 +127,9 @@ const MIGRATIONS: &[&str] = &[
     // 17: what the late originals filled per read (#219, dstack v0.6.278:
     // lost - recovered - given_up of a version-2 read, 0 for version 1).
     crate::resend::store::SCHEMA_FILLED,
+    // 18: the receivers of the last switch still waiting to come online
+    // (#252, a JSON list), so a restart keeps following them.
+    "ALTER TABLE scene_last ADD COLUMN waiting TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// How far back the record of use is counted unless asked otherwise.

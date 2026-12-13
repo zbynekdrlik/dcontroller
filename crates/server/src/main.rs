@@ -124,6 +124,16 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&changes),
         Arc::clone(&stop),
     );
+    // The receivers of the last scene switched to get their rows when they
+    // come online (#252).
+    let scenes = Arc::new(dcontroller::scenes::Scenes::default());
+    dcontroller::scenes::follow::start(
+        Arc::clone(&scenes),
+        Arc::clone(&history),
+        Arc::clone(&changes),
+        Arc::clone(&dante),
+        Arc::clone(&stop),
+    );
     let clocks = dcontroller::clocks::Latest::default();
     dcontroller::clocks::start(Arc::clone(&dante), Arc::clone(&clocks), Arc::clone(&stop));
     let dsync = dcontroller::dsync::Latest::default();
@@ -213,7 +223,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         history,
         meters: Arc::default(),
         mdns,
-        scenes: Arc::default(),
+        scenes,
         carry,
         reroute: Arc::default(),
     };

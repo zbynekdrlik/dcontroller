@@ -1,5 +1,8 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
-import { nav } from "../env";
+import { spawn } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { nav, root, run } from "../env";
 
 // Dante patch scenes (#168) on the test device (ours to change). RX
 // "Stage R" starts unsubscribed; the spec leaves it so.
@@ -170,6 +173,105 @@ test.describe("scenes", () => {
         await page.request.post("/api/scenes/delete", { data: { name: s.name } });
       }
       await subscribe(page, null);
+    }
+  });
+
+  // #252, owner 13.12.2026: the rig is switched while half of it is still
+  // booting. A receiver off at the switch gets its rows once it comes online;
+  // one that stays on keeps a change made by hand.
+  test("a receiver off at the switch gets its rows when it comes online", async ({ page }) => {
+    // Its waits add up to 6 min at the worst (start, off, on, the log, forget).
+    test.setTimeout(420_000);
+    const LATE = "dc-e2e-late";
+    const NAME = "e2e late";
+    const config = resolve(run, "late-device.toml");
+    const state = resolve(run, "late-state.toml");
+    rmSync(state, { force: true });
+    writeFileSync(config, readFileSync(resolve(root, "e2e/fixtures/late-device.toml"), "utf8") + `state_file = "${state}"\n`);
+    const start = () =>
+      spawn(
+        resolve(root, "target/debug/dstack-dev"),
+        ["--config", config, "--ip", "10.199.0.3", "--clock", "system", "--control", resolve(run, "late-control.sock")],
+        { stdio: "ignore" },
+      );
+    const late = async () =>
+      (await page.request.get("/api/devices").then((r) => r.json())).devices.find((d: { name: string }) => d.name === LATE);
+    const lateIn = async (ch: number) =>
+      (await late())?.channels?.rx?.find((r: { channel: number }) => r.channel === ch)?.source ?? null;
+    const sub = async (rx_device: string, rx_channel: number, source: { channel: string; device: string } | null) =>
+      (await page.request.post("/api/subscription", { data: { rx_device, rx_channel, source } })).json();
+    let child = start();
+    try {
+      await expect.poll(async () => (await late())?.channels?.rx?.length ?? 0, { timeout: 60_000 }).toBe(2);
+      // The scene: the late one's In L from Mix L, Stage R from Mix R.
+      expect((await sub(LATE, 1, { channel: "Mix L", device: DEVICE })).ok).toBe(true);
+      await subscribe(page, { channel: "Mix R", device: DEVICE });
+      const draft = await (await page.request.post("/api/scenes/draft", { data: { name: NAME, devices: [DEVICE, LATE] } })).json();
+      expect(draft.ok).toBe(true);
+      const saved = await (
+        await page.request.post("/api/scenes/save", { data: { name: NAME, devices: [DEVICE, LATE], rows: draft.value.rows } })
+      ).json();
+      expect(saved.ok).toBe(true);
+      // Both moved off the scene, and the late one switched off.
+      expect((await sub(LATE, 1, null)).ok).toBe(true);
+      await subscribe(page, null);
+      const exited = new Promise((r) => child.once("exit", r));
+      child.kill("SIGTERM");
+      await exited;
+      await expect.poll(async () => Boolean(await late()), { timeout: 90_000, intervals: [2_000] }).toBe(false);
+
+      // The switch, confirmed on the page: the late one's rows cannot be set now; it waits.
+      await page.goto("/#map");
+      await nav(page, "scenes");
+      await page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`).getByTestId("scene-preview").click();
+      await expect(page.getByTestId("scene-changes")).toHaveText("1 change(s)");
+      await page.getByTestId("scene-switch").click();
+      await confirm(page, new RegExp(`^Switch to scene “${NAME}”\\? 1 subscription\\(s\\) change`));
+      await expect(page.getByTestId("scene-totals")).toContainText("1 changed, 3 kept, 2 failed");
+      await expect(page.getByTestId("last-state")).toHaveText("waiting for 1 receiver(s)");
+      await expect(page.getByTestId("last-waiting")).toHaveText(`Set when on: ${LATE}`);
+
+      // It comes online with nothing on In L: the follow sets it, read back, logged.
+      child = start();
+      await expect.poll(() => lateIn(1), { timeout: 90_000, intervals: [2_000] }).toEqual({ channel: "Mix L", device: DEVICE });
+      await expect
+        .poll(
+          async () =>
+            (await page.request.get("/api/changes").then((r) => r.json())).find(
+              (e: { kind: string; what: string; rx_label: string }) => e.kind === "scene" && e.what === "arrival" && e.rx_label === NAME,
+            ) ?? null,
+          { timeout: 30_000 },
+        )
+        .toMatchObject({ ok: true, user: `scene ${NAME} (local)` });
+      const log = await page.request.get("/api/changes").then((r) => r.json());
+      expect(
+        log.find(
+          (e: { kind: string; rx_device: string; rx_channel: number; user: string }) =>
+            e.kind === "subscription" && e.rx_device === LATE && e.rx_channel === 1 && e.user === `scene ${NAME} (local)`,
+        ),
+      ).toMatchObject({ ok: true });
+      await page.getByTestId("last-check").click();
+      await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
+      await expect(page.getByTestId("last-waiting")).toHaveCount(0);
+      await expect(page.locator(`[data-testid="last-arrival"][data-device="${LATE}"]`)).toContainText(
+        `${LATE} came online: 1 changed, 1 kept, 0 failed · read back: 2 as the scene, 0 not`,
+      );
+
+      // A receiver that stays on keeps a change made by hand: nothing sets it back.
+      expect((await sub(LATE, 1, null)).ok).toBe(true);
+      await page.waitForTimeout(15_000);
+      expect(await lateIn(1)).toBeNull();
+      expect(console_msgs).toEqual([]);
+    } finally {
+      child.kill("SIGTERM");
+      const left = await page.request.get("/api/scenes").then((r) => r.json());
+      for (const s of left) {
+        await page.request.post("/api/scenes/delete", { data: { name: s.name } });
+      }
+      await subscribe(page, null);
+      // Forget it once it is off, so no other spec sees its box.
+      for (let i = 0; i < 45 && (await late()); i++) await page.waitForTimeout(2_000);
+      await page.request.post("/api/forget", { data: { device: LATE } });
     }
   });
 });

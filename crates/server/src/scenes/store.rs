@@ -8,6 +8,10 @@ use tracing::warn;
 use super::SceneError;
 use crate::history::Store;
 
+/// The last switch's name, when (unix s), by whom, and its receivers
+/// waiting to come online (#252).
+pub type LastWaiting = (String, i64, String, Vec<String>);
+
 impl Store {
     /// Every saved scene, the newest first.
     pub fn scenes(&self) -> Result<Vec<api::Scene>, String> {
@@ -77,17 +81,71 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    /// Remembers the last scene switched to.
+    /// Remembers the last scene switched to, with no receiver waiting yet.
     pub fn set_last_switch(&self, name: &str, at: i64, user: &str) -> Result<(), String> {
         self.conn()
             .execute(
-                "INSERT INTO scene_last (id, name, at, user) VALUES (1, ?1, ?2, ?3)
+                "INSERT INTO scene_last (id, name, at, user, waiting) VALUES (1, ?1, ?2, ?3, '[]')
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, at = excluded.at,
-                     user = excluded.user",
+                     user = excluded.user, waiting = '[]'",
                 params![name, at, user],
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    /// The receivers of the switch to `name` at `at` that wait to come
+    /// online (#252). Another (older) switch's follow writes nothing:
+    /// whether it was stored.
+    pub fn set_last_waiting(
+        &self,
+        name: &str,
+        at: i64,
+        waiting: &[String],
+    ) -> Result<bool, String> {
+        let body = serde_json::to_string(waiting).map_err(|e| e.to_string())?;
+        self.conn()
+            .execute(
+                "UPDATE scene_last SET waiting = ?3 WHERE id = 1 AND name = ?1 AND at = ?2",
+                params![name, at, body],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The receivers of the last switch that wait to come online.
+    pub fn last_waiting(&self) -> Result<Vec<String>, String> {
+        let body: Option<String> = self
+            .conn()
+            .query_row("SELECT waiting FROM scene_last WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match body {
+            None => Ok(Vec::new()),
+            Some(b) => serde_json::from_str(&b).map_err(|e| format!("scene_last waiting: {e}")),
+        }
+    }
+
+    /// The last switch with its waiting receivers, read in one go (a switch
+    /// in between cannot mix two).
+    pub fn last_switch_waiting(&self) -> Result<Option<LastWaiting>, String> {
+        let row: Option<(String, i64, String, String)> = self
+            .conn()
+            .query_row(
+                "SELECT name, at, user, waiting FROM scene_last WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        row.map(|(name, at, user, w)| {
+            serde_json::from_str(&w)
+                .map(|w| (name, at, user, w))
+                .map_err(|e| format!("scene_last waiting: {e}"))
+        })
+        .transpose()
     }
 
     /// The last scene switched to: its name, when and by whom.

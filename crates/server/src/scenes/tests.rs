@@ -515,3 +515,157 @@ fn a_switch_is_bound_to_the_rows_its_preview_showed() {
         vec![k("rx-a", 1)]
     );
 }
+
+#[test]
+fn a_switch_leaves_waiting_only_the_receivers_off_or_not_answering() {
+    let mut devices = site();
+    devices.devices.push(api::Device {
+        name: "rx-unread".into(),
+        address: "10.0.0.5:4440".into(),
+        channels: None,
+        ..api::Device::default()
+    });
+    let scene = api::Scene {
+        name: "s".into(),
+        devices: vec![
+            "RX-A".into(),
+            "rx-off".into(),
+            "tx-a".into(),
+            "rx-unread".into(),
+        ],
+        rows: vec![
+            row("rx-a", 1, "L", src("Out 1", "tx-a")),
+            row("rx-off", 1, "L", src("Out 1", "tx-a")),
+            // On and answering, a channel it does not have: it does not
+            // wait (its other rows were set at the switch, and a change by
+            // hand on it must hold).
+            row("tx-a", 1, "In", None),
+            row("rx-unread", 1, "L", None),
+        ],
+        ..api::Scene::default()
+    };
+    assert_eq!(not_set(&scene, &devices), ["rx-off", "rx-unread"]);
+}
+
+#[test]
+fn the_waiting_receivers_are_kept_with_the_last_switch() {
+    let st = Store::memory().unwrap();
+    assert!(st.last_waiting().unwrap().is_empty());
+    st.set_last_switch("snv", 10, "a@x").unwrap();
+    assert!(st.last_waiting().unwrap().is_empty());
+    st.set_last_waiting("snv", 10, &["yamaha".to_owned(), "mbc".to_owned()])
+        .unwrap();
+    assert_eq!(st.last_waiting().unwrap(), ["yamaha", "mbc"]);
+    // Only for that switch: an older one's follow writes nothing.
+    st.set_last_waiting("snv", 9, &[]).unwrap();
+    st.set_last_waiting("mixed", 10, &[]).unwrap();
+    assert_eq!(st.last_waiting().unwrap(), ["yamaha", "mbc"]);
+    // A new switch starts with none.
+    st.set_last_switch("snv", 20, "a@x").unwrap();
+    assert!(st.last_waiting().unwrap().is_empty());
+}
+
+#[test]
+fn an_arrival_takes_only_its_receivers_rows() {
+    let scene = api::Scene {
+        name: "snv".into(),
+        devices: vec!["a".into(), "b".into()],
+        rows: vec![
+            row("a", 1, "L", src("Out 1", "tx")),
+            row("B", 1, "L", src("Out 2", "tx")),
+            row("b", 2, "R", None),
+        ],
+        addresses: vec![api::SceneAddress {
+            device: "b".into(),
+            address: "10.0.0.9:4440".into(),
+        }],
+        ..api::Scene::default()
+    };
+    let part = part_of(&scene, "b");
+    assert_eq!(part.name, "snv");
+    assert_eq!(part.devices, ["b"]);
+    assert_eq!(part.rows, scene.rows[1..]);
+    assert_eq!(part.addresses, scene.addresses);
+    assert_eq!(arrival_user("snv", "local"), "scene snv (local)");
+}
+
+#[test]
+fn the_waiting_set_survives_a_restart_through_the_store() {
+    let st = Store::memory().unwrap();
+    st.add_scene(&api::Scene {
+        name: "s".into(),
+        saved_by: "local".into(),
+        devices: vec!["rx-a".into(), "rx-b".into()],
+        rows: vec![row("rx-a", 1, "L", None), row("rx-b", 1, "L", None)],
+        ..api::Scene::default()
+    })
+    .unwrap();
+    st.set_last_switch("s", 10, "op@x").unwrap();
+    // The switch could not set rx-b: it waits, stored with the switch.
+    st.set_last_waiting("s", 10, &["rx-b".to_owned()]).unwrap();
+    // The server restarts: a new follow, rx-b came online while it was down.
+    let on = net(vec![
+        dev("rx-a", "10.0.0.2:4440", vec![]),
+        dev("rx-b", "10.0.0.3:4440", vec![]),
+    ]);
+    let mut f = follow::Follow::default();
+    let s1 = follow_step(&st, &mut f, &on, false).unwrap();
+    assert_eq!(s1.target.as_ref().map(|t| t.at), Some(10));
+    assert_eq!(s1.by, "op@x");
+    assert!(s1.due.is_empty());
+    let s2 = follow_step(&st, &mut f, &on, false).unwrap();
+    assert_eq!(s2.due, ["rx-b"]);
+    assert_eq!(s2.scene.unwrap().name, "s");
+    assert_eq!(st.last_waiting().unwrap(), ["rx-b"]);
+    // rx-a, on all along, never waits; neither after the start grace.
+    let s3 = follow_step(&st, &mut f, &on, true).unwrap();
+    assert_eq!(s3.due, ["rx-b"]);
+    // An off receiver seen in this run is stored as waiting at once.
+    let off_a = net(vec![dev("rx-b", "10.0.0.3:4440", vec![])]);
+    follow_step(&st, &mut f, &off_a, false).unwrap();
+    assert_eq!(st.last_waiting().unwrap(), ["rx-a", "rx-b"]);
+    // The scene deleted: no target, nothing due.
+    st.delete_scene("s").unwrap();
+    let s4 = follow_step(&st, &mut f, &on, true).unwrap();
+    assert!(s4.target.is_none() && s4.due.is_empty());
+}
+
+#[test]
+fn the_last_switch_and_its_waiting_set_are_read_together() {
+    let st = Store::memory().unwrap();
+    assert_eq!(st.last_switch_waiting().unwrap(), None);
+    st.set_last_switch("snv", 10, "a@x").unwrap();
+    st.set_last_waiting("snv", 10, &["yamaha".to_owned()])
+        .unwrap();
+    assert_eq!(
+        st.last_switch_waiting().unwrap(),
+        Some((
+            "snv".to_owned(),
+            10,
+            "a@x".to_owned(),
+            vec!["yamaha".to_owned()]
+        ))
+    );
+}
+
+#[test]
+fn a_switch_made_since_stops_an_arrival_of_the_old_one() {
+    let st = Store::memory().unwrap();
+    let target = follow::Target {
+        name: "s".into(),
+        at: 10,
+    };
+    assert!(!still_target(&st, &target).unwrap());
+    st.set_last_switch("s", 10, "op@x").unwrap();
+    assert!(still_target(&st, &target).unwrap());
+    // The same scene again, later: another switch.
+    st.set_last_switch("s", 11, "op@x").unwrap();
+    assert!(!still_target(&st, &target).unwrap());
+    // Its follow's write for the old switch is not stored, and says so.
+    assert!(!st.set_last_waiting("s", 10, &["rx-a".to_owned()]).unwrap());
+    assert!(st.last_waiting().unwrap().is_empty());
+    assert!(st.set_last_waiting("s", 11, &[]).unwrap());
+    st.set_last_switch("s", 10, "op@x").unwrap();
+    st.delete_scene("s").unwrap();
+    assert!(!still_target(&st, &target).unwrap());
+}

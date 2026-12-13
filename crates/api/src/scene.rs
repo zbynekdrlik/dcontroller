@@ -218,10 +218,24 @@ impl<T: Default> SceneReply<T> {
     }
 }
 
+/// A receiver of the last scene that came online after the switch, and
+/// what was set on it then (#252).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneArrival {
+    pub device: String,
+    /// Unix seconds.
+    pub at: u64,
+    pub totals: ApplyTotals,
+    pub message: String,
+}
+
 /// `GET /api/scenes/last`: the last scene switched to (`null` before the
 /// first switch), and every row where the live state now differs from it
 /// (an app restart can bring back an old subscription from its config).
-/// The page offers to switch again; nothing is ever re-applied by itself.
+/// A receiver that comes online after the switch gets its rows set (#252);
+/// one that stays on is never re-set by itself: the page offers to switch
+/// again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LastSwitch {
@@ -235,6 +249,10 @@ pub struct LastSwitch {
     pub differs: Vec<PreviewRow>,
     /// The preview's warnings (receivers missing, offline, not answering).
     pub warnings: Vec<String>,
+    /// The receivers not on yet: their rows are set when they come online.
+    pub waiting: Vec<String>,
+    /// The receivers that came online since the switch, the newest last.
+    pub arrivals: Vec<SceneArrival>,
 }
 
 #[cfg(test)]

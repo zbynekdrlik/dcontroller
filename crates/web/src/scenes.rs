@@ -6,8 +6,8 @@
 //! confirmed in a dialog and logged by the server with the user.
 
 use dcontroller_api::{
-    ChannelLevel, LastSwitch, MeterReport, RowKey, Scene, SceneApply, SceneName, ScenePreview,
-    SceneReply, SceneResult, SceneSave,
+    ChannelLevel, LastSwitch, MeterReport, RowKey, Scene, SceneApply, SceneArrival, SceneName,
+    ScenePreview, SceneReply, SceneResult, SceneSave,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -72,11 +72,27 @@ pub fn reply<T>(r: SceneReply<T>) -> Result<T, String> {
 pub fn last_state(l: &LastSwitch) -> String {
     if l.gone {
         "the scene was deleted since".to_owned()
-    } else if l.differs.is_empty() {
-        "every row is as the scene".to_owned()
-    } else {
+    } else if !l.differs.is_empty() {
         format!("{} row(s) differ from the scene now", l.differs.len())
+    } else if !l.waiting.is_empty() {
+        format!("waiting for {} receiver(s)", l.waiting.len())
+    } else {
+        "every row is as the scene".to_owned()
     }
+}
+
+/// The receivers of the last switch not on yet (#252).
+pub fn waiting_text(w: &[String]) -> String {
+    format!("Set when on: {}", w.join(", "))
+}
+
+/// What was set on a receiver that came online after the switch (#252).
+pub fn arrival_text(a: &SceneArrival) -> String {
+    let t = &a.totals;
+    format!(
+        "{} came online: {} changed, {} kept, {} failed · read back: {} as the scene, {} not",
+        a.device, t.changed, t.kept, t.failed, t.ok, t.not_ok
+    )
 }
 
 /// A result's summary line.
@@ -299,7 +315,7 @@ fn LastPanel(p: Page) -> impl IntoView {
             let ix = index();
             let (name, n) = (l.name.clone(), l.differs.len());
             let keys: Vec<RowKey> = l.differs.iter().map(dcontroller_api::PreviewRow::key).collect();
-            let clean = !l.gone && l.differs.is_empty();
+            let clean = !l.gone && l.differs.is_empty() && l.waiting.is_empty();
             view! {
                 <section class="panel" data-testid="last-panel">
                     <div class="panel-head">
@@ -314,6 +330,14 @@ fn LastPanel(p: Page) -> impl IntoView {
                         })}
                     </div>
                     {l.warnings.iter().map(|w| view! { <p class="alarm" data-testid="last-warning">{w.clone()}</p> }).collect_view()}
+                    {(!l.waiting.is_empty() && !l.gone).then(|| view! {
+                        <p class="status" data-testid="last-waiting">{waiting_text(&l.waiting)}</p>
+                    })}
+                    {l.arrivals.iter().rev().map(|a| view! {
+                        <p class="status" data-testid="last-arrival" data-device=a.device.clone()>
+                            <span class="muted">{pages::time_text(a.at as i64)}</span>" "{arrival_text(a)}
+                        </p>
+                    }).collect_view()}
                     {(n > 0).then(|| view! {
                         <p class="status" title="Nothing is switched again without your click.">"An app restart can bring back an old subscription."</p>
                         <table class="grid" data-testid="last-table">
@@ -809,9 +833,36 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(last_state(&l), "every row is as the scene");
+        l.waiting = vec!["yamaha".into(), "strih".into()];
+        assert_eq!(last_state(&l), "waiting for 2 receiver(s)");
         l.differs = vec![Default::default(), Default::default()];
         assert_eq!(last_state(&l), "2 row(s) differ from the scene now");
         l.gone = true;
         assert_eq!(last_state(&l), "the scene was deleted since");
+    }
+
+    #[test]
+    fn the_follow_says_who_waits_and_what_was_set_on_arrival() {
+        assert_eq!(
+            waiting_text(&["yamaha".into(), "strih".into()]),
+            "Set when on: yamaha, strih"
+        );
+        let a = SceneArrival {
+            device: "yamaha".into(),
+            at: 1,
+            totals: ApplyTotals {
+                rows: 3,
+                changed: 2,
+                kept: 1,
+                failed: 0,
+                ok: 2,
+                not_ok: 1,
+            },
+            message: String::new(),
+        };
+        assert_eq!(
+            arrival_text(&a),
+            "yamaha came online: 2 changed, 1 kept, 0 failed · read back: 2 as the scene, 1 not"
+        );
     }
 }
