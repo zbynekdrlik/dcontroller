@@ -22,6 +22,7 @@ pub mod resend;
 pub mod samename;
 pub mod scenes;
 pub mod services;
+pub mod sni;
 pub mod switches;
 pub mod tiers;
 pub mod tls;
@@ -108,6 +109,12 @@ pub struct Config {
     /// `bind` stays. Without it nothing listens with TLS.
     #[serde(default)]
     pub tls: Option<tls::Config>,
+    /// The box's SNI proxy on :443 (#247): `[sni]` names its listen
+    /// addresses and the app of each TLS name (site facts); `install.sh`
+    /// writes HAProxy's config from it (`--sni-config`). Without it
+    /// nothing of the proxy is installed or touched.
+    #[serde(default)]
+    pub sni: Option<sni::Config>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -133,6 +140,18 @@ impl Config {
         }
         if let Some(t) = &cfg.tls {
             tls::check(t, cfg.bind).map_err(anyhow::Error::msg)?;
+        }
+        if let Some(proxy) = &cfg.sni {
+            let (tls_listen, tls_proxied) = cfg
+                .tls
+                .as_ref()
+                .map_or((&[][..], &[][..]), |t| (&t.listen[..], &t.proxied[..]));
+            let others = sni::Others {
+                bind: cfg.bind,
+                tls_listen,
+                tls_proxied,
+            };
+            sni::check(proxy, others).map_err(anyhow::Error::msg)?;
         }
         if !cfg.bind.ip().is_loopback() && !cfg.allow_remote {
             anyhow::bail!(
