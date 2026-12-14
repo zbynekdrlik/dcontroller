@@ -4,19 +4,20 @@ Imported on 14.12.2026 for dcontroller#259 step 1 (the `rig/` skeleton, proven w
 
 - Source: `zbynekdrlik/camera-box` (public), commit `50571bddc2292a9adf342e7a5919b0ec80685e88` (main, v1.8.32).
 - Read with `gh api repos/zbynekdrlik/camera-box/contents/<path>?ref=50571bddc2`; every file's git blob hash was checked against that commit's tree before the import.
-- The first commit of the import holds the files byte for byte; the commits after it change only what this file lists under "Changed".
+- The first commit of the import (`60d30af`) holds the files byte for byte; the commits after it change only what this file lists under "Changed".
+- Two commit messages of the import say more than happened (history is never rewritten, so the correction is here): `60d30af` says this file "comes with it", but it arrived in the next commit, `1535a62`; `1535a62` says it drops "43 imported test functions", but 31 were imported and dropped there, and the other 12 (the two whole test files of the gate) were never imported.
 
 ## Files
 
 | Here | camera-box path | Blob at 50571bddc2 | Changed |
 |---|---|---|---|
-| `rig/lease/rig-lease-server.py` | `scripts/rig-lease-server.py` | `18cd9de003a0` | no |
+| `rig/lease/rig-lease-server.py` | `scripts/rig-lease-server.py` | `18cd9de003a0` | its own directory goes on `sys.path` through `realpath`, not `abspath` (the unit runs it through the `current` link; a running server must keep its own release when an install moves the link) |
 | `rig/lease/rig_lease_state.py` | `scripts/rig_lease_state.py` | `6b62597d1081` | no |
-| `rig/lease/rig_lease_write.py` | `scripts/rig_lease_write.py` | `2f716cc63de6` | `LIB`: `lib/rig-lease.sh` beside it is now `../lib/rig-lease.sh` |
+| `rig/lease/rig_lease_write.py` | `scripts/rig_lease_write.py` | `2f716cc63de6` | `LIB`: `lib/rig-lease.sh` beside it is now `../lib/rig-lease.sh`, from its `realpath` (same reason as the server) |
 | `rig/lease/rig_lease_booking.py` | `scripts/rig_lease_booking.py` | `6cece2d11b5e` | no |
 | `rig/lease/rig_lease_queue.py` | `scripts/rig_lease_queue.py` | `ed3656a4cbc1` | no |
 | `rig/lease/rig_lease_refresh.py` | `scripts/rig_lease_refresh.py` | `304a45dc3147` | no |
-| `rig/lease/rig_lease_resources.py` | `scripts/rig_lease_resources.py` | `8a2204b18fb0` | no |
+| `rig/lease/rig_lease_resources.py` | `scripts/rig_lease_resources.py` | `8a2204b18fb0` | `DEFAULT_TABLE` from its `realpath` (same reason as the server) |
 | `rig/lease/rig_lease_sidecar.py` | `scripts/rig_lease_sidecar.py` | `e64412d55934` | no |
 | `rig/lease/rig_serve_files.py` | `scripts/rig_serve_files.py` | `3362ce031a83` | no (not on the step's list: `rig-lease-server.py` imports it, the server does not start without it) |
 | `rig/lease/rig-lease-resources.txt` | `scripts/rig-lease-resources.txt` | `2f5e84863032` | no |
@@ -32,7 +33,7 @@ Imported on 14.12.2026 for dcontroller#259 step 1 (the `rig/` skeleton, proven w
 | `rig/tests/test_rig_lease_same_run_reclaim_1548.py` | `tests/python/test_rig_lease_same_run_reclaim_1548.py` | `290395a7e8ef` | path constant |
 | `rig/tests/test_rig_lease_server_1277.py` | `tests/python/test_rig_lease_server_1277.py` | `d3992c7998ae` | path constant |
 | `rig/tests/test_rig_lease_state_1277.py` | `tests/python/test_rig_lease_state_1277.py` | `a531cf6093fc` | path constant; 1 test not imported; ruff F841: an unused `holder =` dropped (the call stays) |
-| `rig/tests/test_rig_lease_view_1450.py` | `tests/python/test_rig_lease_view_1450.py` | `f76738862ac8` | path constants |
+| `rig/tests/test_rig_lease_view_1450.py` | `tests/python/test_rig_lease_view_1450.py` | `f76738862ac8` | path constants; `pytest.importorskip("rig_lease_resources")` is a plain import (a skip in disguise; the module is always there) |
 | `rig/tests/test_rig_lease_write_1432.py` | `tests/python/test_rig_lease_write_1432.py` | `d8bf790bc476` | path constants |
 | `rig/tests/test_rig_serve_routes_1404.py` | `tests/python/test_rig_serve_routes_1404.py` | `e136a65b0786` | path constant |
 
@@ -40,11 +41,21 @@ No file holds a literal password, token or key (checked for password/token/secre
 
 Texts that still name camera-box (docstrings, log and error messages such as "the names are the atoms and groups of scripts/rig-lease-resources.txt", the default token file `~/.config/camera-box/rig-lease-token`, the unit's `Description`) are unchanged: one test asserts on such a message, and the paths a running server uses are step 2's change, made together with the move.
 
+## Ported from Rust
+
+camera-box tested the shell client from three Rust files that run only bash against it; their crate leaves for vstack (vstack#72), so they are ported to pytest in `rig/tests/test_rig_lease_harness_830.py`, one test per Rust test with the same assertions (11 tests):
+
+| camera-box path | Blob at 50571bddc2 | What it covers |
+|---|---|---|
+| `tests/harness_rig_lease.rs` | `8e52a5f10292` | acquire/release round trip, refusal naming a live foreign holder, stale reclaim by heartbeat or by a dead run, release never destroying another holder (#830) |
+| `tests/harness_rig_lease_release_atomicity_857.rs` | `f3230c4b848c` | the release renames the lockdir aside before deleting it, with an `rm` shim (#857) |
+| `tests/harness_rig_lease_holder_summary_atomicity_980.rs` | `e2b6d18b3b05` | the holder summary reads holder.json once, with a `python3` shim (#970/#980) |
+
 ## Not imported
 
 **`scripts/rig-busy-gate.sh`** (blob `0e581a40dcaa`) and the tests that run or read it. The gate is the rig test's entry (the OBS busy check, the YouTube leg) and sources box-side code that stays in mediabox: `scripts/lib/obs-fleet.sh` (the box addresses, one of the shared helpers of design point 5), `scripts/obs_phase2.py` (the OBS WebSocket client that ships to the boxes) and `scripts/youtube_leg_e2e.py`. Design point 5 allows them only from mediabox's pinned helper bundle, which does not exist yet (step 0), so here the gate cannot run and its tests fail on the missing `obs-fleet.sh`. Asked on #259 as a design question; until it is answered the gate moves with the rig test (step 3).
 
-Tests that test camera-box files staying there; each keeps running in camera-box at its own path:
+Tests that test camera-box files staying there. Each keeps running in camera-box at its own path only while that file is there: they come back with their code (the gate's with the rig test, step 3; the heartbeat's and the soak's with the step that moves them), and step 2 must not remove camera-box's lease copy before then without carrying them (a `- [ ]` line under steps 2 and 3 on #259):
 
 | Test (camera-box `tests/python/`) | What it needs |
 |---|---|
