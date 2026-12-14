@@ -17,4 +17,5 @@ Web Dante controller, so Dante control does not depend on a Windows PC with Dant
 - Deploy → `.claude/rules/deploy.md` (auto-loads on `deploy/**`)
 - dstack pin → `.claude/rules/dstack-pin.md` (auto-loads on `crates/server/Cargo.toml`)
 - Known devices / rename follow / far host → `.claude/rules/known.md` (auto-loads on `crates/server/src/known/**`, `far/host.rs`)
+- Scenes: read-back, arrival, switch lock → `.claude/rules/scenes.md` (auto-loads on `crates/server/src/scenes.rs`, `scenes/**`)
 - Switch ports (MNDP, SNMP, MAC table) → `.claude/rules/switches.md` (auto-loads on `crates/server/src/switches*`, the web's switch files, `e2e/fake-switch.ts`)
