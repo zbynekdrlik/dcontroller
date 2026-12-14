@@ -5,7 +5,7 @@
 
 use super::super::*;
 use super::Detail;
-use crate::mappage::{MapCtl, load_links, send_leave_out, send_place};
+use crate::mappage::{MapCtl, load_links, put_place, send_leave_out};
 
 /// A device that was on the network and is not now (#122): when it was
 /// last seen, what it was, and the way to forget it once it is gone for
@@ -118,6 +118,12 @@ fn PlaceEdit(
     /// moves that one's place (#213).
     #[prop(optional)]
     named: bool,
+    /// Where it stands while it has no place of its own (#260: a machine
+    /// takes its first part's): what the field shows then. Empty: nowhere.
+    #[prop(optional)]
+    standing: String,
+    /// The whole rig: a machine's place may be kept under a part's name.
+    all: Memo<map::Graph>,
 ) -> impl IntoView {
     let m = expect_context::<MapCtl>();
     // The field's ids: one per device, so two fields can share a page.
@@ -132,6 +138,7 @@ fn PlaceEdit(
         "Place on the Map".to_owned()
     };
     let dev = StoredValue::new(device);
+    let standing = StoredValue::new(standing);
     let text = Memo::new(move |_| {
         let d = dev.get_value();
         match m.place_draft.get() {
@@ -140,7 +147,7 @@ fn PlaceEdit(
                 p.as_ref()
                     .and_then(|p| p.places.iter().find(|x| x.device == d))
                     .map(|x| x.place.clone())
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| standing.get_value())
             }),
         }
     });
@@ -151,15 +158,16 @@ fn PlaceEdit(
             before: None,
         };
         spawn_local(async move {
-            match send_place(&req).await {
+            let said = if req.place.is_empty() {
+                format!("{}: no place", req.device)
+            } else {
+                format!("{}: in {}", req.device, req.place)
+            };
+            match put_place(all, req).await {
                 Ok(p) => {
                     m.places.set(Some(p));
                     m.place_draft.set(None);
-                    m.place_note.set(if req.place.is_empty() {
-                        format!("{}: no place", req.device)
-                    } else {
-                        format!("{}: in {}", req.device, req.place)
-                    });
+                    m.place_note.set(said);
                 }
                 Err(e) => m.place_note.set(e),
             }
@@ -190,9 +198,10 @@ fn PlaceEdit(
 }
 
 /// The name a drag of the chosen box moves, in the view shown (#213: a box
-/// standing under another moves that one), and whether it is another's.
-/// A leg that ends at a box of its own: that box's.
-fn place_of(d: Detail) -> Option<(String, bool)> {
+/// standing under another moves that one), whether it is another's, and
+/// the place that name stands in now (#260: a machine with no place of its
+/// own stands in a part's). A leg that ends at a box of its own: that box's.
+fn place_of(d: Detail) -> Option<(String, bool, String)> {
     d.graph.with(|g| {
         let sel = d.shown.get()?;
         let i = match &sel {
@@ -203,7 +212,8 @@ fn place_of(d: Detail) -> Option<(String, bool)> {
         }?;
         let owner = map::drag_owner(g, i).to_owned();
         let other = owner != g.nodes[i].name;
-        Some((owner, other))
+        let standing = map::place_of(g, i).unwrap_or_default().to_owned();
+        Some((owner, other, standing))
     })
 }
 
@@ -218,7 +228,9 @@ pub(super) fn actions(d: Detail) -> AnyView {
         }
         .hash()
     };
-    let place = place_of(d).map(|(name, other)| view! { <PlaceEdit device=name named=other/> });
+    let place = place_of(d).map(|(name, other, standing)| {
+        view! { <PlaceEdit device=name named=other standing=standing all=d.all/> }
+    });
     match sel {
         map::Sel::Link { from, to } => {
             let changes = format!("#changes/{}", map::encode(&to));
@@ -259,8 +271,16 @@ pub(super) fn actions(d: Detail) -> AnyView {
         // number is set here, not under the closed details.
         map::Sel::Service { id } => view! {
             {place}
+            <crate::machine::JoinEdit part=id.clone() all=d.all/>
             <crate::tally::Lights id=id.clone()/>
             <crate::svcpanel::Settings id=id/>
+        }
+        .into_any(),
+        // A machine (#260): its place (the name a drag of it moves) and
+        // its name.
+        map::Sel::Machine { name } => view! {
+            {place}
+            <crate::machine::NameEdit name=name all=d.all/>
         }
         .into_any(),
         map::Sel::Leg { service, .. } => view! {
@@ -369,6 +389,8 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {net}
         {orphans.into_iter().map(|from| view! { <crate::resend::Switch from=from to=name.clone() named=true/> }).collect_view()}
         {place}
+        // The machine it runs on (#260): a Dante device's, a video node's.
+        <crate::machine::JoinEdit part=name.clone() all=d.all/>
         // When its box is drawn (#255): a Dante device's, listed or not.
         {(!video_box).then(|| view! { <crate::mapshow::ShowEdit device=name.clone()/> })}
         {body}

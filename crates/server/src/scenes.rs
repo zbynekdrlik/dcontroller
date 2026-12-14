@@ -13,7 +13,7 @@
 //! takes the new names only on a confirm ([`renames`], #251). Renames,
 //! latency, clock and multicast flows are never part of a scene.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -345,9 +345,13 @@ fn settling<'a>(
 /// Reads the receivers `devices` (`read_rx`) until no row of `rows` is
 /// still being set up ([`settling`] against what `listed_now` lists), at
 /// most `reads` times with `wait` between two reads, and gives each
-/// receiver's last read by its lowercase name. `name` is the scene's, for
-/// the log. Pure over its three callbacks, so the loop is unit-tested
-/// without a network.
+/// receiver's last read by its lowercase name. A re-read that fails after
+/// a good read keeps the good one and ends that receiver's wait (#258):
+/// one lost reply is no "not read back" (a row still pending in the kept
+/// read stays not as the scene), and a receiver that died costs one
+/// failed read, not the bound. `name` is the scene's, for the log.
+/// Pure over its three callbacks, so the loop is unit-tested without a
+/// network.
 fn settle(
     name: &str,
     devices: &[String],
@@ -359,17 +363,35 @@ fn settle(
 ) -> BTreeMap<String, Result<Vec<api::RxChannel>, String>> {
     let reads = reads.max(1);
     let mut read: BTreeMap<String, Result<Vec<api::RxChannel>, String>> = BTreeMap::new();
+    // Receivers read no more: their good read stands.
+    let mut ended: BTreeSet<String> = BTreeSet::new();
     for attempt in 1..=reads {
         for d in devices {
-            let r = read_rx(d);
-            if let Err(e) = &r {
-                warn!(device = %d, attempt, error = %e, "scene: read back failed");
+            let key = d.to_ascii_lowercase();
+            if ended.contains(&key) {
+                continue;
             }
-            read.insert(d.to_ascii_lowercase(), r);
+            match read_rx(d) {
+                Err(e) if matches!(read.get(&key), Some(Ok(_))) => {
+                    warn!(device = %d, attempt, error = %e,
+                        "scene: read back failed, its earlier read stands and it is read no more");
+                    ended.insert(key);
+                }
+                r => {
+                    if let Err(e) = &r {
+                        warn!(device = %d, attempt, error = %e, "scene: read back failed");
+                    }
+                    read.insert(key, r);
+                }
+            }
         }
-        let waits = settling(rows, &listed_now(), &read);
+        let listed = listed_now();
+        let waits: Vec<_> = settling(rows, &listed, &read)
+            .into_iter()
+            .filter(|(r, _, _)| !ended.contains(&r.rx_device.to_ascii_lowercase()))
+            .collect();
         if waits.is_empty() {
-            info!(%name, attempt, "scene: read back settled");
+            info!(%name, attempt, ended = ended.len(), "scene: read back settled");
             break;
         }
         for (r, action, c) in &waits {
@@ -388,8 +410,9 @@ fn settle(
 
 /// A read-back's rows: the receivers `devices` read until none of `done`'s
 /// rows (row, action, message) is still being set up ([`settle`]), then
-/// each row's result against its receiver's last read, logged. Pure over
-/// its three callbacks like [`settle`].
+/// each row's result against its receiver's last good read (its error
+/// when it never answered), logged. Pure over its three callbacks like
+/// [`settle`].
 fn read_rows(
     name: &str,
     devices: &[String],

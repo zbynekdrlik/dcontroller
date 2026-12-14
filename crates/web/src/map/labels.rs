@@ -90,12 +90,17 @@ pub fn place<S: Borrow<Spots>>(
 }
 
 /// Each line's rank: trouble, the lines of the boxes named `hover` (their
-/// `data-node`, as the page reads it) or of the chosen box of any kind,
+/// `data-node`, as the page reads it; a machine's head with its rows,
+/// `views::pointed`) or of the chosen box of any kind,
 /// found as the drawing finds it (`chosen_box`, case aside), or the chosen
 /// line itself; the rest.
 pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> {
     let chosen_box = super::chosen_box(g, chosen);
-    let focus = |i: usize| hover == Some(g.nodes[i].name.as_str()) || chosen_box == Some(i);
+    // A machine pointed at or chosen (#260): its rows' lines too.
+    let at = hover.map_or_else(Vec::new, |h| super::pointed(g, h));
+    let picked = |i: usize| chosen_box == Some(i);
+    let focus =
+        |i: usize| at.contains(&i) || picked(i) || super::machine_of(g, i).is_some_and(picked);
     g.edges
         .iter()
         .map(|e| {

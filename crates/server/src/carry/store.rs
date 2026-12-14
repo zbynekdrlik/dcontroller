@@ -1,5 +1,6 @@
 //! What the history DB keeps under a device's name, and its move to a new
-//! name in one transaction (#164): the Map place and setting (#255), the saved scenes, the
+//! name in one transaction (#164): the Map place, setting (#255) and join to a machine
+//! (#260), the saved scenes, the
 //! latency history (`device` row, the receivers' `flow.sources`), the last
 //! record (`known`) and the record of use (`usage.target`).
 
@@ -23,13 +24,15 @@ pub struct Moved {
     pub resend: usize,
     /// Its Map setting (#255), when it had one.
     pub show: Option<api::MapShow>,
+    /// The machine it is joined to on the Map (#260), when it is.
+    pub machine: Option<String>,
 }
 
 impl Moved {
     /// One line for the log and the step.
     pub fn text(&self) -> String {
         format!(
-            "place {}; scenes {}; latency history as receiver {}; {} flow record(s); last record {}; {} view(s) in the record of use; {} resend row(s); Map setting {}",
+            "place {}; scenes {}; latency history as receiver {}; {} flow record(s); last record {}; {} view(s) in the record of use; {} resend row(s); machine {}; Map setting {}",
             self.place.as_deref().unwrap_or("none"),
             if self.scenes.is_empty() {
                 "none".to_owned()
@@ -45,6 +48,7 @@ impl Moved {
             },
             self.uses,
             self.resend,
+            self.machine.as_deref().unwrap_or("none"),
             self.show.map_or("none", api::MapShow::words),
         )
     }
@@ -197,6 +201,7 @@ impl Store {
             uses: move_uses(&tx, old, new).map_err(e)?,
             resend: crate::resend::store::move_names(&tx, old, new).map_err(e)?,
             show: crate::mapshow::move_name(&tx, old, new).map_err(e)?,
+            machine: crate::machine::move_name(&tx, old, new).map_err(e)?,
         };
         tx.commit().map_err(e)?;
         info!(%old, %new, moved = %moved.text(), "carry: the stored names moved");
@@ -205,7 +210,7 @@ impl Store {
 
     /// A device seen under a new name (#217, decided 9.12.2026): what is
     /// dcontroller's own follows it at once, all or nothing: the Map place,
-    /// the latency history (its `device` row, the receivers' `flow.sources`)
+    /// setting and join to a machine, the latency history (its `device` row, the receivers' `flow.sources`)
     /// and the record of use. Never the scenes (a scene is routing: they
     /// move with the confirmed re-route, [`Store::move_scene_names`]), and
     /// the old name's last record stays (the rename alarm and the re-route
@@ -220,6 +225,7 @@ impl Store {
             uses: move_uses(&tx, old, new).map_err(e)?,
             resend: crate::resend::store::move_names(&tx, old, new).map_err(e)?,
             show: crate::mapshow::move_name(&tx, old, new).map_err(e)?,
+            machine: crate::machine::move_name(&tx, old, new).map_err(e)?,
             ..Moved::default()
         };
         tx.commit().map_err(e)?;
@@ -275,28 +281,50 @@ fn use_rows(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<Vec<(i64, Stri
     rows.collect()
 }
 
-fn move_place(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<Option<String>> {
-    let place: Option<String> = tx
+/// Moves the place kept under `old` to `new` (a place belongs to a name:
+/// a device's, or a machine's, #260); a place left under `new` gives way.
+/// Names compare case aside and keep one row: of two spellings of `old`
+/// its exact one moves, the other goes. The place moved, if any.
+pub(crate) fn move_place(
+    tx: &Transaction<'_>,
+    old: &str,
+    new: &str,
+) -> rusqlite::Result<Option<String>> {
+    let row: Option<(String, i64)> = tx
         .query_row(
-            "SELECT place FROM place WHERE device = ?1 COLLATE NOCASE",
+            "SELECT place, ord FROM place WHERE device = ?1 COLLATE NOCASE
+             ORDER BY device = ?1 DESC LIMIT 1",
             params![old],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if place.is_some() {
-        if !new.eq_ignore_ascii_case(old) {
-            // A place left under the new name (a device gone long ago) gives way.
-            tx.execute(
-                "DELETE FROM place WHERE device = ?1 COLLATE NOCASE",
-                params![new],
-            )?;
-        }
+    let Some((place, ord)) = row else {
+        return Ok(None);
+    };
+    // Every spelling of the old name, and a place left under the new one
+    // (a device gone long ago): one row per name.
+    for name in [old, new] {
         tx.execute(
-            "UPDATE place SET device = ?2 WHERE device = ?1 COLLATE NOCASE",
-            params![old, new],
+            "DELETE FROM place WHERE device = ?1 COLLATE NOCASE",
+            params![name],
         )?;
     }
-    Ok(place)
+    tx.execute(
+        "INSERT INTO place (device, place, ord) VALUES (?1, ?2, ?3)",
+        params![new, place, ord],
+    )?;
+    Ok(Some(place))
+}
+
+/// The place kept under `name` (case aside), inside a transaction.
+pub(crate) fn place_in(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT place FROM place WHERE device = ?1 COLLATE NOCASE
+         ORDER BY device = ?1 DESC LIMIT 1",
+        params![name],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 fn move_scenes(tx: &Transaction<'_>, old: &str, new: &str) -> Result<Vec<String>, String> {

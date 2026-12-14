@@ -24,6 +24,7 @@ mod far;
 mod flows;
 mod hist;
 mod lat;
+mod machine;
 mod map;
 mod mapdetail;
 mod mappage;
@@ -138,6 +139,8 @@ fn App() -> impl IntoView {
         place_note: RwSignal::new(String::new()),
         reveal: RwSignal::new(map::show::Reveal::default()),
         show_note: RwSignal::new(None),
+        machine_draft: RwSignal::new(None),
+        machine_note: RwSignal::new(None),
         services: RwSignal::new(None),
     };
     provide_context(mp);

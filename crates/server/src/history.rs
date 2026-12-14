@@ -133,6 +133,9 @@ const MIGRATIONS: &[&str] = &[
     // 19: when each device is drawn on the Map (#255): only the devices
     // set to other than always (`mapshow.rs`).
     crate::mapshow::SCHEMA,
+    // 20: the parts the operator joined to a machine on the Map (#260,
+    // `machine.rs`).
+    crate::machine::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -554,13 +557,15 @@ impl Store {
     /// Each view and thing opened in the last [`USAGE_DAYS`], the most
     /// opened first.
     /// Every device's place, the places in the order of their first use,
-    /// and when each device is drawn (#255).
+    /// when each device is drawn (#255) and the parts joined to a machine
+    /// (#260).
     pub fn places(&self) -> Result<api::Places, String> {
         let (places, names) = self.places_only()?;
         Ok(api::Places {
             places,
             names,
             shows: self.shows()?,
+            machines: self.machines()?,
         })
     }
 
@@ -678,8 +683,8 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Forgets a device and takes its place and its Map setting (#255)
-    /// away. Whether it was known.
+    /// Forgets a device and takes its place, its Map setting (#255) and
+    /// its join to a machine (#260) away. Whether it was known.
     pub fn forget(&self, name: &str) -> Result<bool, String> {
         let db = self.conn();
         let n = db
@@ -691,6 +696,7 @@ impl Store {
         )
         .map_err(|e| e.to_string())?;
         crate::mapshow::forget(&db, name).map_err(|e| e.to_string())?;
+        crate::machine::forget(&db, name).map_err(|e| e.to_string())?;
         Ok(n > 0)
     }
 
@@ -741,17 +747,20 @@ impl Store {
     ) -> Result<Option<String>, String> {
         let mut db = self.conn();
         let tx = db.transaction().map_err(|e| e.to_string())?;
-        let before: Option<String> = tx
-            .query_row(
-                "SELECT place FROM place WHERE device = ?1",
+        // A name has one place, its case aside (Dante compares names so,
+        // and a machine's name too, #260): the name is found, and its row
+        // replaced, whatever its spelling.
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let before = crate::carry::store::place_in(&tx, device).map_err(|e| e.to_string())?;
+        let forget = |tx: &rusqlite::Transaction<'_>| {
+            tx.execute(
+                "DELETE FROM place WHERE device = ?1 COLLATE NOCASE",
                 params![device],
-                |r| r.get(0),
             )
-            .optional()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+        };
         if place.is_empty() {
-            tx.execute("DELETE FROM place WHERE device = ?1", params![device])
-                .map_err(|e| e.to_string())?;
+            forget(&tx)?;
         } else {
             tx.execute(
                 "INSERT OR IGNORE INTO place_name (name, pos)
@@ -769,16 +778,15 @@ impl Store {
                     .collect::<Result<Vec<String>, _>>()
                     .map_err(|e| e.to_string())?
             };
-            let was = order.iter().position(|d| d == device);
-            order.retain(|d| d != device);
+            let was = order.iter().position(|d| same(d, device));
+            order.retain(|d| !same(d, device));
             let at = match ahead {
-                Some(b) => order
-                    .iter()
-                    .position(|d| d.as_str() == b)
-                    .unwrap_or(order.len()),
+                Some(b) => order.iter().position(|d| same(d, b)).unwrap_or(order.len()),
                 None => was.unwrap_or(order.len()),
             };
             order.insert(at.min(order.len()), device.to_owned());
+            // Its row under any spelling, in any place, goes first.
+            forget(&tx)?;
             for (i, d) in order.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO place (device, place, ord) VALUES (?1, ?2, ?3)

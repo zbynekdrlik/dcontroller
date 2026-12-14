@@ -452,7 +452,7 @@ fn a_box_shows_its_own_trouble_by_its_frame_and_an_absent_one_is_dimmed() {
     );
     // Its state's word is its health's, as its panel's chip says it.
     assert_eq!(
-        node_state(&ic.nodes[service_node_of(&ic, "10.9.9.9:8790").unwrap()]),
+        node_state(&ic, service_node_of(&ic, "10.9.9.9:8790").unwrap()),
         (State::Warn, "warn".to_owned())
     );
     let mut g = rig();
@@ -464,4 +464,527 @@ fn a_box_shows_its_own_trouble_by_its_frame_and_an_absent_one_is_dimmed() {
         s.contains(r#"<g class="node service" data-testid="map-node" data-node="10.9.9.9:8790""#),
         "{s}"
     );
+}
+
+// ---- A machine and its rows (#260): the same rules, for the frame and for
+// every kind of part in it. ----
+
+/// A box's opening tag in a drawing, by its name and a word of its class
+/// (`machine`, `row`: a machine may carry the name of one of its rows).
+fn tag_of<'a>(tags: &[&'a str], name: &str, word: &str) -> &'a str {
+    tags.iter()
+        .copied()
+        .find(|t| {
+            t.contains(&format!(r#"data-node="{name}""#))
+                && t.split('"')
+                    .nth(1)
+                    .is_some_and(|c| c.split(' ').any(|w| w == word))
+        })
+        .unwrap_or_else(|| panic!("no {word} {name}"))
+}
+
+/// A machine's rows in a view: each part's name and whether it is dimmed.
+fn rows_in(g: &Graph, layer: Layer, machine: &str) -> Option<Vec<(String, bool)>> {
+    let v = only(g, layer);
+    machine_node_of(&v, machine).map(|m| {
+        rows_of(&v, m)
+            .into_iter()
+            .map(|r| (v.nodes[r].name.clone(), v.nodes[r].dim))
+            .collect()
+    })
+}
+
+#[test]
+fn a_machine_and_each_of_its_rows_is_dragged_and_chosen_like_every_box() {
+    let g = super::testkit::machine_rig();
+    let mut seen = Vec::new();
+    for layer in Layer::ALL {
+        let v = only(&g, layer);
+        let s = svg(&v, &layout(&v), None);
+        let tags = node_tags(&s);
+        assert_eq!(tags.len(), v.nodes.len(), "{layer:?}");
+        for (i, n) in v.nodes.iter().enumerate() {
+            // A drag moves the box it hangs from at the top: a row its
+            // machine, what hangs from a row the machine too.
+            let owner = &v.nodes[root(&v, i)].name;
+            assert_eq!(drag_owner(&v, i), owner);
+            assert!(
+                tags[i].contains(&format!(r#" data-drag="{}""#, esc(owner))),
+                "{layer:?} {} ({:?}) moves {owner}: {}",
+                n.name,
+                n.kind,
+                tags[i]
+            );
+            // A click chooses the thing itself: a machine's head the
+            // machine, a row its part, as that part's box does.
+            let sel = node_sel(&v, i).unwrap_or_else(|| panic!("{layer:?} {}", n.name));
+            assert!(
+                tags[i].contains(&format!(r#" data-sel="{}""#, esc(&sel.hash()))),
+                "{}",
+                tags[i]
+            );
+            assert_eq!(Sel::from_hash(&sel.hash()), Some(sel.clone()));
+            if n.kind != NodeKind::Leg {
+                assert_eq!(chosen_box(&v, Some(&sel)), Some(i), "{layer:?} {}", n.name);
+                // A row of another view (dimmed) stands here without
+                // being the view's: the page shows the view that has it
+                // bright.
+                assert!(has(&v, &sel), "{layer:?} {}", n.name);
+                assert_eq!(bright(&v, &sel), !n.dim, "{layer:?} {}", n.name);
+            }
+            assert_eq!(tags[i].contains(" data-top"), n.of.is_none(), "{}", tags[i]);
+            let class: Vec<&str> = tags[i].split('"').nth(1).unwrap().split(' ').collect();
+            assert_eq!(
+                class.contains(&"row"),
+                machine_of(&v, i).is_some(),
+                "{}",
+                tags[i]
+            );
+            assert_eq!(class.contains(&"dim"), n.dim, "{}", tags[i]);
+            assert_eq!(class.contains(&"machine"), n.kind == NodeKind::Machine);
+            // No look per kind beyond the frame with its rows.
+            for word in &class {
+                assert!(
+                    [
+                        "node", "machine", "row", "dim", "missing", "asio", "video", "service",
+                        "leg", "rel", "sel", "calm", "hit", "warn", "bad"
+                    ]
+                    .contains(word),
+                    "{layer:?}: {}",
+                    tags[i]
+                );
+            }
+            seen.push((n.kind, machine_of(&v, i).is_some()));
+        }
+    }
+    // The rig has a machine, every kind of part as a row, and both kinds
+    // of box that hang from a row.
+    for (kind, row) in [
+        (NodeKind::Machine, false),
+        (NodeKind::Device, true),
+        (NodeKind::Video, true),
+        (NodeKind::Service, true),
+        (NodeKind::Asio, false),
+        (NodeKind::Leg, false),
+        (NodeKind::Missing, false),
+        (NodeKind::Video, false),
+    ] {
+        assert!(seen.contains(&(kind, row)), "{kind:?} row {row}");
+    }
+    // By name: the machine by its own hash, a row by its part's.
+    let a = only(&g, Layer::Audio);
+    let s = svg(&a, &layout(&a), None);
+    let tags = node_tags(&s);
+    let head = tag_of(&tags, "strih", "machine");
+    assert!(
+        head.contains(r##" data-sel="#map/machine/strih""##),
+        "{head}"
+    );
+    assert!(head.contains(r#" data-machine="strih""#), "{head}");
+    assert!(head.contains(" data-top"), "{head}");
+    let row = tag_of(&tags, "strih", "row");
+    assert!(row.contains(r##" data-sel="#map/device/strih""##), "{row}");
+    assert!(row.contains(r#" data-drag="strih""#), "{row}");
+    assert!(!row.contains(" data-top"), "{row}");
+    let desk = tag_of(&tags, "desk", "row");
+    assert!(desk.contains(r#" data-drag="strih""#), "{desk}");
+    // What hangs from a row moves the machine as well.
+    assert!(tag_of(&tags, "SoundGrid", "asio").contains(r#" data-drag="daw""#));
+    let machine = Sel::Machine {
+        name: "strih".into(),
+    };
+    assert_eq!(machine.hash(), "#map/machine/strih");
+    assert!(machine.same(&Sel::Machine {
+        name: "STRIH".into()
+    }));
+    assert_eq!(machine.device(), None);
+    assert_eq!(Layer::of(&machine), None);
+}
+
+#[test]
+fn a_machine_stands_in_a_view_with_one_of_its_parts_and_dims_the_parts_of_other_views() {
+    let g = super::testkit::machine_rig();
+    let row = |name: &str, dim: bool| (name.to_owned(), dim);
+    // `strih`: its video node, its Dante device (the desk), its services by
+    // id; the same rows in the same order in every view, those of another
+    // view dimmed.
+    assert_eq!(
+        rows_in(&g, Layer::Audio, "strih").unwrap(),
+        [
+            row("strih", true),
+            row("desk", false),
+            row("10.0.7.21:9000", true),
+            row("10.9.9.9:8790", true)
+        ]
+    );
+    assert_eq!(
+        rows_in(&g, Layer::Video, "strih").unwrap(),
+        [
+            row("strih", false),
+            row("desk", true),
+            row("10.0.7.21:9000", false),
+            row("10.9.9.9:8790", true)
+        ]
+    );
+    // Intercom: the hub, and the ends of its legs (the desk, the vdisplay).
+    assert_eq!(
+        rows_in(&g, Layer::Intercom, "strih").unwrap(),
+        [
+            row("strih", true),
+            row("desk", false),
+            row("10.0.7.21:9000", false),
+            row("10.9.9.9:8790", false)
+        ]
+    );
+    // `daw` has Dante devices only: on the Audio view alone.
+    assert_eq!(
+        rows_in(&g, Layer::Audio, "daw").unwrap(),
+        [row("bridge", false), row("player", false)]
+    );
+    assert_eq!(rows_in(&g, Layer::Video, "daw"), None);
+    assert_eq!(rows_in(&g, Layer::Intercom, "daw"), None);
+    // What hangs from a row stands only where its row is the view's own:
+    // the ASIO side on Audio, a leg's box with its leg.
+    let there = |layer: Layer, name: &str| only(&g, layer).nodes.iter().any(|n| n.name == name);
+    for (name, layers) in [
+        ("SoundGrid", [true, false, false]),
+        ("screen-1", [false, true, false]),
+        ("phone-ana", [false, false, true]),
+    ] {
+        for (layer, want) in Layer::ALL.into_iter().zip(layers) {
+            assert_eq!(there(layer, name), want, "{layer:?} {name}");
+        }
+    }
+    // A choice goes to the view that has it bright: the hub is the
+    // Intercom view's, though its row stands (dimmed) in the other two.
+    let hub = Sel::Service {
+        id: "10.9.9.9:8790".into(),
+    };
+    assert!(has(&g, &hub) && bright(&g, &hub));
+    assert_eq!(Layer::ALL.map(|l| has(&only(&g, l), &hub)), [true; 3]);
+    assert_eq!(
+        Layer::ALL.map(|l| bright(&only(&g, l), &hub)),
+        [false, false, true]
+    );
+    // The machine itself is had wherever it stands.
+    let strih = Sel::Machine {
+        name: "strih".into(),
+    };
+    assert_eq!(Layer::ALL.map(|l| bright(&only(&g, l), &strih)), [true; 3]);
+    let daw = Sel::Machine { name: "daw".into() };
+    assert_eq!(
+        Layer::ALL.map(|l| bright(&only(&g, l), &daw)),
+        [true, false, false]
+    );
+    // A line is the view's that draws it.
+    let line = Sel::Link {
+        from: "player".into(),
+        to: "desk".into(),
+    };
+    assert_eq!(
+        Layer::ALL.map(|l| bright(&only(&g, l), &line)),
+        [true, false, false]
+    );
+}
+
+#[test]
+fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
+    // Nothing wrong: no colour word, on the frame or on a row.
+    let g = super::testkit::machine_rig();
+    let a = only(&g, Layer::Audio);
+    let s = svg(&a, &layout(&a), None);
+    let tags = node_tags(&s);
+    assert!(
+        tag_of(&tags, "strih", "machine").starts_with(r#"<g class="node machine" "#),
+        "{}",
+        tag_of(&tags, "strih", "machine")
+    );
+    let m = machine_node_of(&a, "strih").unwrap();
+    assert_eq!(node_state(&a, m), (State::Ok, "ok".to_owned()));
+    assert!(!in_trouble(&a, m));
+    // A part off the network is no trouble and no colour, yet said.
+    let mut off = super::testkit::machine_rig();
+    let desk = node_of(&off, "desk").unwrap();
+    off.nodes[desk].kind = NodeKind::Missing;
+    off.nodes[desk].lines = ["not on the network".into(), String::new()];
+    let m = machine_node_of(&off, "strih").unwrap();
+    assert_eq!(
+        node_state(&off, m),
+        (State::Ok, "ok · 1 of 4 parts offline".to_owned())
+    );
+    // Every part off: not on the network.
+    let daw = machine_node_of(&off, "daw").unwrap();
+    for r in rows_of(&off, daw) {
+        off.nodes[r].kind = NodeKind::Missing;
+        off.nodes[r].lines = ["not on the network".into(), String::new()];
+    }
+    assert_eq!(
+        node_state(&off, daw),
+        (State::Unknown, "not on the network".to_owned())
+    );
+
+    // The hub warns: its row says so and the frame is amber, on its own
+    // view and on those where its row is dimmed (a fault leads to the
+    // machine).
+    let mut g = super::testkit::machine_rig();
+    let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
+    g.nodes[hub].health = Some(State::Warn);
+    for layer in Layer::ALL {
+        let v = only(&g, layer);
+        let s = svg(&v, &layout(&v), None);
+        let tags = node_tags(&s);
+        let head = tag_of(&tags, "strih", "machine");
+        assert!(
+            head.starts_with(r#"<g class="node machine warn""#),
+            "{layer:?} {head}"
+        );
+        let row = tag_of(&tags, "10.9.9.9:8790", "row");
+        assert!(
+            row.starts_with(r#"<g class="node service row warn"#),
+            "{layer:?} {row}"
+        );
+        assert_eq!(
+            row.contains(" dim"),
+            layer != Layer::Intercom,
+            "{layer:?} {row}"
+        );
+        let m = machine_node_of(&v, "strih").unwrap();
+        assert_eq!(
+            node_state(&v, m),
+            (State::Warn, "intercom-hub 1.0: warn".to_owned())
+        );
+        assert!(in_trouble(&v, m));
+        // Its words on the row, in its colour.
+        assert!(
+            s.contains(r#"<text class="badge warn" data-testid="map-row-words""#),
+            "{layer:?}"
+        );
+    }
+    // A worse row wins; each row in trouble is named, in the rows' order.
+    let desk = node_of(&g, "desk").unwrap();
+    g.nodes[desk].badge = Some(("clock unlocked".into(), false));
+    let a = only(&g, Layer::Audio);
+    let m = machine_node_of(&a, "strih").unwrap();
+    assert_eq!(
+        node_state(&a, m),
+        (
+            State::Bad,
+            "desk: clock unlocked · intercom-hub 1.0: warn".to_owned()
+        )
+    );
+    let show = Show {
+        problems: true,
+        ..Show::default()
+    };
+    let s = svg_with(&a, &layout(&a), None, &show);
+    let tags = node_tags(&s);
+    assert!(
+        tag_of(&tags, "strih", "machine").starts_with(r#"<g class="node machine bad" "#),
+        "{}",
+        tag_of(&tags, "strih", "machine")
+    );
+    // "Problems only": the machine with no trouble steps back, frame and
+    // rows; a row with none in a machine that has some too.
+    assert!(tag_of(&tags, "daw", "machine").contains(" calm"));
+    assert!(tag_of(&tags, "bridge", "row").contains(" calm"));
+    assert!(tag_of(&tags, "strih", "row").contains(" calm"));
+    assert!(!tag_of(&tags, "desk", "row").contains(" calm"));
+    // A row's line in trouble is its machine's trouble too.
+    let mut g = super::testkit::machine_rig();
+    let k = g
+        .edges
+        .iter()
+        .position(|e| {
+            e.sel
+                == Sel::Link {
+                    from: "player".into(),
+                    to: "bridge".into(),
+                }
+        })
+        .unwrap();
+    g.edges[k].state = State::Bad;
+    let a = only(&g, Layer::Audio);
+    assert!(in_trouble(&a, machine_node_of(&a, "daw").unwrap()));
+    assert!(!in_trouble(&a, machine_node_of(&a, "strih").unwrap()));
+}
+
+#[test]
+fn a_chosen_or_pointed_machine_brings_its_rows_lines_forward() {
+    let g = super::testkit::machine_rig();
+    let a = only(&g, Layer::Audio);
+    let p = layout(&a);
+    let daw = Sel::Machine { name: "daw".into() };
+    let s = svg(&a, &p, Some(&daw));
+    let tags = node_tags(&s);
+    assert!(tag_of(&tags, "daw", "machine").contains(" sel"));
+    // Its rows stay bright with it.
+    assert!(tag_of(&tags, "bridge", "row").contains(" rel"));
+    assert!(tag_of(&tags, "player", "row").contains(" rel"));
+    // Its lines are its rows': the player's two, the bridge's two ways.
+    let of: Vec<&str> = edge_tags(&s)
+        .into_iter()
+        .filter(|t| t.split('"').nth(1).unwrap().split(' ').any(|w| w == "of"))
+        .collect();
+    assert_eq!(of.len(), 4, "{of:?}");
+    assert!(of.iter().any(|t| t.contains("#map/link/player/desk")));
+    assert!(of.iter().any(|t| t.contains("#map/link/player/bridge")));
+    assert_eq!(of.iter().filter(|t| t.contains("#map/bridge/")).count(), 2);
+    // The far end of such a line stays bright, with its own frame.
+    assert!(tag_of(&tags, "desk", "row").contains(" rel"));
+    assert!(tag_of(&tags, "strih", "machine").contains(" rel"));
+    assert!(!tag_of(&tags, "gone", "missing").contains(" rel"));
+    // A chosen row: the row is marked, its frame stays bright.
+    let s = svg(
+        &a,
+        &p,
+        Some(&Sel::Device {
+            name: "bridge".into(),
+        }),
+    );
+    let tags = node_tags(&s);
+    assert!(tag_of(&tags, "bridge", "row").contains(" sel"));
+    assert!(tag_of(&tags, "daw", "machine").contains(" rel"));
+    assert!(!tag_of(&tags, "daw", "machine").contains(" sel"));
+    // Its head pointed at (the page gives its choice's address): the same
+    // lines come forward, and their labels go first.
+    let focused = |hover: &str| {
+        let show = Show {
+            hover: Some(hover.into()),
+            ..Show::default()
+        };
+        let s = svg_with(&a, &p, None, &show);
+        let lines = edge_tags(&s)
+            .into_iter()
+            .filter(|t| {
+                t.split('"')
+                    .nth(1)
+                    .unwrap()
+                    .split(' ')
+                    .any(|w| w == "focus")
+            })
+            .count();
+        let ranks = labels::ranks(&a, None, Some(hover));
+        assert_eq!(
+            ranks.iter().filter(|r| **r == labels::Rank::Focus).count(),
+            lines,
+            "{hover}"
+        );
+        (lines, s.contains(" focus-on"))
+    };
+    assert_eq!(focused("#map/machine/daw"), (4, true));
+    // A row pointed at: its own lines only.
+    assert_eq!(focused("bridge"), (3, true));
+    // A row that carries its machine's name (`strih`, the video node) is
+    // pointed at as itself: it has no line on this view, so none comes
+    // forward, though its machine's desk has two. The head: the desk's.
+    assert_eq!(focused("strih"), (0, true));
+    assert_eq!(focused("#map/machine/strih"), (2, true));
+    // A name no box has: nothing pointed at.
+    assert_eq!(focused("#map/machine/nobody"), (0, false));
+    assert_eq!(pointed(&a, "daw"), Vec::<usize>::new());
+    assert_eq!(
+        labels::ranks(&a, Some(&daw), None)
+            .iter()
+            .filter(|r| **r == labels::Rank::Focus)
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn a_machine_takes_its_own_place_else_its_first_parts_and_its_rows_stand_with_it() {
+    let mut g = super::testkit::machine_rig();
+    // `daw` has no place of its own: it takes its first part's that has
+    // one, in its rows' order (the bridge before the player).
+    g.places = vec![
+        ("player".into(), "Stage".into()),
+        ("bridge".into(), "FOH".into()),
+    ];
+    let titles = |g: &Graph, layer: Layer| -> Vec<String> {
+        layout(&only(g, layer))
+            .titles
+            .into_iter()
+            .map(|t| t.1)
+            .collect()
+    };
+    // The player's own place is no column: the player is a row.
+    assert_eq!(titles(&g, Layer::Audio), ["FOH", NO_PLACE]);
+    let a = only(&g, Layer::Audio);
+    let daw = machine_node_of(&a, "daw").unwrap();
+    assert_eq!(place_of(&a, daw), Some("FOH"));
+    for r in rows_of(&a, daw) {
+        assert_eq!(place_of(&a, r), Some("FOH"));
+    }
+    assert_eq!(place_of(&a, machine_node_of(&a, "strih").unwrap()), None);
+    // A box dropped before `daw` lands before the part whose place it
+    // takes: that is the name its place is kept under.
+    assert_eq!(placed_as(&a, "daw"), "bridge");
+    assert_eq!(placed_as(&a, "strih"), "strih");
+    assert_eq!(placed_as(&a, "gone"), "gone");
+    // Its place taken away: every place it stands by goes (its parts'), or
+    // it would stay where the next part puts it. A box alone: its own.
+    assert_eq!(placed_under(&a, "daw"), ["bridge", "player"]);
+    assert_eq!(placed_under(&a, "strih"), ["strih"]);
+    assert_eq!(placed_under(&a, "gone"), ["gone"]);
+    // Every box of the machine says the machine's place and moves it.
+    let p = layout(&a);
+    let s = svg(&a, &p, None);
+    let tags = node_tags(&s);
+    for (name, word) in [
+        ("daw", "machine"),
+        ("bridge", "row"),
+        ("player", "row"),
+        ("SoundGrid", "asio"),
+    ] {
+        let t = tag_of(&tags, name, word);
+        assert!(t.contains(r#" data-place="FOH""#), "{t}");
+        assert!(t.contains(r#" data-drag="daw""#), "{t}");
+    }
+    // Dragged to a place, the machine has its own (kept by its name): it
+    // wins over its parts', the same in every view.
+    g.places.push(("daw".into(), "Stage".into()));
+    assert_eq!(titles(&g, Layer::Audio), ["Stage", NO_PLACE]);
+    assert_eq!(placed_as(&only(&g, Layer::Audio), "daw"), "daw");
+    assert_eq!(
+        placed_under(&only(&g, Layer::Audio), "daw"),
+        ["daw", "bridge", "player"]
+    );
+    // A machine's name compares case aside (a join may spell it anew): its
+    // place is still its own.
+    let mut spelled = g.clone();
+    let daw = machine_node_of(&spelled, "daw").unwrap();
+    spelled.nodes[daw].name = "DAW".into();
+    assert_eq!(titles(&spelled, Layer::Audio), ["Stage", NO_PLACE]);
+    assert_eq!(placed_as(&only(&spelled, Layer::Audio), "DAW"), "daw");
+    // Its exact spelling first: a place stored under the name as it is
+    // spelled now is the one a drag writes, so it is the one read.
+    spelled.places.insert(0, ("Daw".into(), "FOH".into()));
+    spelled.places.push(("DAW".into(), "Regie".into()));
+    assert_eq!(placed_as(&only(&spelled, Layer::Audio), "DAW"), "DAW");
+    assert_eq!(
+        place_of(&spelled, machine_node_of(&spelled, "DAW").unwrap()),
+        Some("Regie")
+    );
+    // A part's place too: taking the machine's place away takes the place
+    // a part has under another spelling of its name.
+    let mut cased = g.clone();
+    cased.places = vec![("PLAYER".into(), "Stage".into())];
+    let a = only(&cased, Layer::Audio);
+    assert_eq!(
+        place_of(&a, machine_node_of(&a, "daw").unwrap()),
+        Some("Stage")
+    );
+    assert_eq!(placed_under(&a, "daw"), ["PLAYER"]);
+    // And a box alone: `gone` stands in the place kept under `GONE`.
+    cased.places = vec![("GONE".into(), "Attic".into())];
+    let a = only(&cased, Layer::Audio);
+    let gone = a.nodes.iter().position(|n| n.name == "gone").unwrap();
+    assert_eq!(place_of(&a, gone), Some("Attic"));
+    assert_eq!(titles(&cased, Layer::Audio), ["Attic", NO_PLACE]);
+    // `strih` in a place: on every view it stands there, whichever of its
+    // parts the view shows.
+    g.places.push(("strih".into(), "Regie".into()));
+    assert_eq!(titles(&g, Layer::Audio), ["Stage", "Regie", NO_PLACE]);
+    assert_eq!(titles(&g, Layer::Video), ["Regie", NO_PLACE]);
+    assert_eq!(titles(&g, Layer::Intercom), ["Regie", NO_PLACE]);
 }

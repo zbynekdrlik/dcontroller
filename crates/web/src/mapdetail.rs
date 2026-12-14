@@ -1,6 +1,6 @@
 //! The panel under the Map (#213, owner 8.12.2026: one layout for every
 //! choice). A Dante device, an absent device, an ASIO side, a video node,
-//! a rig service, a leg and every kind of line show the same parts in the
+//! a rig service, a leg, a machine (#260) and every kind of line show the same parts in the
 //! same order: title, state, what, figures (`figures.rs`), the chart when
 //! there is one, the live channel meters of a chosen Dante line or box
 //! (`panelmeters.rs`, #221), tables (`tables.rs`, under a closed "Details",
@@ -90,7 +90,9 @@ pub fn MapDetail(
         Some(map::Sel::Video { .. }) => m
             .video_hist
             .with(|v| matches!(v, Some(Ok(v)) if !v.points.is_empty())),
-        Some(map::Sel::Service { .. } | map::Sel::Leg { .. }) | None => false,
+        Some(map::Sel::Service { .. } | map::Sel::Leg { .. } | map::Sel::Machine { .. }) | None => {
+            false
+        }
     });
     Effect::new(move |_| {
         let sel = shown.get();
@@ -139,7 +141,7 @@ pub fn MapDetail(
         let s = shown.get()?;
         let (class, text) = match chosen_box() {
             Some(i) => all.with(|g| {
-                let (st, word) = map::node_state(&g.nodes[i]);
+                let (st, word) = map::node_state(g, i);
                 box_chip(st, word)
             }),
             None => all.with(|g| map::edge_of(g, &s).map(rows::edge_chip))?,

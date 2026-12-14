@@ -22,6 +22,7 @@ mod tests {
         ("flows.rs", include_str!("flows.rs")),
         ("hist.rs", include_str!("hist.rs")),
         ("lat.rs", include_str!("lat.rs")),
+        ("machine.rs", include_str!("machine.rs")),
         ("main.rs", include_str!("main.rs")),
         ("map.rs", include_str!("map.rs")),
         ("mapdetail.rs", include_str!("mapdetail.rs")),
