@@ -77,7 +77,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import rig_lease_booking as rlb  # noqa: E402
 import rig_lease_queue as rlq  # noqa: E402
 import rig_lease_state as rls  # noqa: E402

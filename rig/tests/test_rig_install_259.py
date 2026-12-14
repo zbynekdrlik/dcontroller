@@ -9,8 +9,10 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import shutil
 import stat
 import subprocess
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "rig" / "install.sh"
@@ -73,11 +75,14 @@ class Box:
         self.live = self.home / "rig-live"
         self.units = self.home / ".config" / "systemd" / "user"
 
-    def run(self, *args, systemctl_rc=0):
+    def run(self, *args, systemctl_rc=0, script=INSTALL, repo_args=None, main_ref="refs/heads/main"):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_", "RIG_"))}
         env.update(HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1", RIG_INSTALL_SYSTEMCTL=str(self.fake),
                    FAKE_SYSTEMCTL_LOG=str(self.sysctl_log), FAKE_SYSTEMCTL_RC=str(systemctl_rc))
-        return subprocess.run(["bash", str(INSTALL), "--repo", str(self.repo), *args], env=env,
+        repo_args = ["--repo", str(self.repo)] if repo_args is None else repo_args
+        ref_args = [] if main_ref is None else ["--main-ref", main_ref]
+        # The temp repo has no origin, so its local main stands in for origin/main.
+        return subprocess.run(["bash", str(script), *repo_args, *ref_args, *args], env=env,
                               capture_output=True, text=True, timeout=60)
 
     def systemctl_calls(self):
@@ -216,7 +221,133 @@ def test_a_failing_daemon_reload_fails_the_install(tmp_path):
     r = box.run("v1", systemctl_rc=3)
     assert r.returncode == 1
     assert "daemon-reload' failed" in r.stderr
-    assert "installed" not in (box.live / "install.log").read_text().split("start\n", 1)[1]
+    after_start = (box.live / "install.log").read_text().split("start\n", 1)[1]
+    assert "installed" not in after_start and "failed rc=1" in after_start, after_start
+
+
+def test_a_tag_that_is_not_on_main_is_refused(tmp_path):
+    box = _box(tmp_path)
+    _git(box.repo, "checkout", "-q", "-b", "dev")
+    _write(box.repo, "rig/lease/server.py", "print('dev only')\n")
+    _commit_and_tag(box.repo, "v2-dev")
+    r = box.run("v2-dev")
+    assert r.returncode == 1 and "is not on refs/heads/main" in r.stderr, r.stderr
+    assert not box.live.exists()
+
+
+def test_without_the_main_ref_nothing_is_installed(tmp_path):
+    box = _box(tmp_path)
+    r = box.run("v1", main_ref=None)
+    assert r.returncode == 1 and "no refs/remotes/origin/main" in r.stderr, r.stderr
+    assert not box.live.exists()
+
+
+def test_a_symlink_in_the_tag_is_refused(tmp_path):
+    box = _box(tmp_path)
+    (box.repo / "rig" / "lease" / "link.py").symlink_to("server.py")
+    _commit_and_tag(box.repo, "v2")
+    r = box.run("v2")
+    assert r.returncode == 1 and "not a plain file" in r.stderr and "lease/link.py" in r.stderr, r.stderr
+    assert not (box.live / "v2").exists()
+
+
+def test_a_lost_exec_bit_in_an_installed_release_fails_its_verification(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    (box.live / "v1" / "bin" / "run.sh").chmod(0o444)
+    r = box.run("v1")
+    assert r.returncode == 1 and "bin/run.sh" in r.stderr, r.stderr
+
+
+def test_a_release_made_writable_fails_its_verification(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    (box.live / "v1" / "README.md").chmod(0o644)
+    r = box.run("v1")
+    assert r.returncode == 1 and "writable README.md" in r.stderr, r.stderr
+
+
+def test_an_empty_directory_in_an_installed_release_fails_its_verification(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    (box.live / "v1").chmod(0o755)
+    (box.live / "v1" / "stray").mkdir()
+    r = box.run("v1")
+    assert r.returncode == 1 and "empty directory stray" in r.stderr, r.stderr
+
+
+def test_a_dry_run_over_an_installed_release_tells_reuse_from_refusal(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    r = box.run("--dry-run", "v1")
+    assert r.returncode == 0 and "matches the tag: would reuse it" in r.stderr, r.stderr
+    target = box.live / "v1" / "lease" / "server.py"
+    target.chmod(0o644)
+    target.write_text("print('edited in place')\n")
+    r = box.run("--dry-run", "v1")
+    assert r.returncode == 1 and "the install would refuse" in r.stderr, r.stderr
+    assert box.systemctl_calls() == ["--user daemon-reload"]
+
+
+def test_a_symlinked_release_dir_is_refused(tmp_path):
+    box = _box(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    box.live.mkdir()
+    (box.live / "v1").symlink_to(elsewhere)
+    r = box.run("v1")
+    assert r.returncode == 1 and "is a symlink" in r.stderr, r.stderr
+    assert not (box.live / "current").exists()
+
+
+def test_a_current_that_is_not_a_link_is_refused_before_anything_is_installed(tmp_path):
+    box = _box(tmp_path)
+    (box.live / "current").mkdir(parents=True)
+    r = box.run("v1")
+    assert r.returncode == 1 and "is not a link" in r.stderr, r.stderr
+    assert not (box.live / "v1").exists() and box.systemctl_calls() == []
+
+
+def test_the_default_repo_is_the_one_the_script_lives_in(tmp_path):
+    box = _box(tmp_path)
+    script = box.repo / "rig" / "install.sh"
+    script.write_text(INSTALL.read_text())
+    r = box.run("v1", script=script, repo_args=[])
+    assert r.returncode == 0, r.stderr
+    assert f"repo={box.repo} " in r.stderr
+    assert (box.live / "v1" / "lease" / "server.py").read_text() == "print('v1')\n"
+
+
+def test_a_running_release_resolves_its_own_files_never_through_current(tmp_path):
+    """The units run through ~/rig-live/current. After an install moves `current`, a service still
+    running must keep its own release's bash client and resource table, never mix in the next one:
+    the lease's modules resolve their directory with realpath."""
+    rel = tmp_path / "rig-live" / "v1"
+    for part in ("lease", "lib"):
+        shutil.copytree(ROOT / "rig" / part, rel / part, ignore=shutil.ignore_patterns("__pycache__"))
+    (tmp_path / "rig-live" / "current").symlink_to("v1")
+    lease = tmp_path / "rig-live" / "current" / "lease"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_")}
+
+    def probe(code):
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                              env=env).stdout.splitlines()
+
+    # the server puts its own release's directory first on sys.path
+    server = probe("import importlib.util, sys\n"
+                   f"spec = importlib.util.spec_from_file_location('srv', {str(lease / 'rig-lease-server.py')!r})\n"
+                   "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+                   "print(sys.path[0])\n")
+    # the modules, even when imported through `current`, name their own release's client and table
+    modules = probe("import sys\n"
+                    f"sys.path.insert(0, {str(lease)!r})\n"
+                    "import rig_lease_write, rig_lease_resources\n"
+                    "print(rig_lease_write.LIB); print(rig_lease_resources.DEFAULT_TABLE)\n")
+    real = str(rel.resolve())
+    assert len(server) == 1 and len(modules) == 2, (server, modules)
+    for p in server + modules:
+        assert p.startswith(real + os.sep) and f"{os.sep}current{os.sep}" not in p, (p, real)
+    assert pathlib.Path(modules[0]).resolve() == (rel / "lib" / "rig-lease.sh").resolve()
 
 
 def test_the_repo_units_run_from_the_installed_release():

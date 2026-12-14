@@ -189,7 +189,7 @@ def test_a_broken_table_keeps_the_whole_rig_answer_true_and_fails_a_scope_closed
     bad = tmp_path / "t.txt"
     bad.write_text("atom|a|x\natom|a|y\n")
     monkeypatch.setenv("RIG_LEASE_RESOURCES_TABLE", str(bad))
-    rlr = pytest.importorskip("rig_lease_resources")
+    import rig_lease_resources as rlr
     with pytest.raises(rlr.TableError):
         _view(tmp_path / "rig-lease")
     free = rls.degraded_view(str(tmp_path / "rig-lease"), NOW, 5400, None)

@@ -4,20 +4,22 @@ set -euo pipefail
 # point 2): ~/rig-live/<tag>, then the `current` link, then the user units.
 #
 # The rig runs only from an installed release, never from a checkout: a branch switch in a dev
-# checkout must never change what runs. So this script installs `git archive <tag> rig/` and never
-# reads the working tree. It verifies every installed file against the tag's own tree (blob hash and
-# exec bit, nothing missing, nothing extra), makes the release read-only, moves the `current` link
-# atomically (one rename), copies the units of the INSTALLED release into ~/.config/systemd/user/
-# and runs `systemctl --user daemon-reload`. It never enables, starts, restarts or stops a unit: a
-# batch's own step does that. Fetch the tag first (`git fetch --tags`); main's CI tags each merge.
+# checkout must never change what runs. So this script installs `git archive <tag> rig/` of a tag on
+# main and never reads the working tree. It verifies every installed file against the tag's own tree
+# (blob hash and exec bit, nothing missing, nothing extra), makes the release read-only, moves the
+# `current` link atomically (one rename), copies the units of the INSTALLED release into
+# ~/.config/systemd/user/ and runs `systemctl --user daemon-reload`. It never enables, starts,
+# restarts or stops a unit: a batch's own step does that. Fetch first (`git fetch origin --tags`):
+# main's CI tags each merge.
 #
 # Exit codes: 0 installed (or dry run done), 1 refused or failed (the reason is logged), 2 usage.
 
 usage() {
   cat >&2 <<'EOF'
-Usage: rig/install.sh [--dry-run] [--repo DIR] [--prefix DIR] [--units-dir DIR] <tag>
-  --dry-run        check the tag and print every step; change nothing
+Usage: rig/install.sh [--dry-run] [--repo DIR] [--main-ref REF] [--prefix DIR] [--units-dir DIR] <tag>
+  --dry-run        check the tag and an existing release, print every step; change nothing
   --repo DIR       the git repository holding the tag (default: the one this script is in)
+  --main-ref REF   the tag's commit must be on this ref (default: refs/remotes/origin/main)
   --prefix DIR     where releases live (default: $HOME/rig-live)
   --units-dir DIR  where user units go (default: ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user)
 Env: RIG_INSTALL_SYSTEMCTL  the systemctl to call (default: systemctl)
@@ -33,6 +35,7 @@ die() {
 
 DRY_RUN=0
 REPO=""
+MAIN_REF="refs/remotes/origin/main"
 PREFIX="${HOME:?HOME is not set}/rig-live"
 UNITS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 SYSTEMCTL="${RIG_INSTALL_SYSTEMCTL:-systemctl}"
@@ -41,10 +44,11 @@ TAG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
-    --repo | --prefix | --units-dir)
+    --repo | --main-ref | --prefix | --units-dir)
       [ $# -ge 2 ] || usage
       case "$1" in
         --repo) REPO="$2" ;;
+        --main-ref) MAIN_REF="$2" ;;
         --prefix) PREFIX="$2" ;;
         --units-dir) UNITS_DIR="$2" ;;
       esac
@@ -63,21 +67,25 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$TAG" ] || usage
-[ -n "$REPO" ] || REPO="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+[ -n "$REPO" ] || REPO="$(dirname "${BASH_SOURCE[0]}")"
+REPO="$(git -C "$REPO" rev-parse --show-toplevel)" || die "--repo $REPO is not inside a git repository"
 
 # A tag name becomes a directory name: plain characters only, never `current` or a dot name.
 case "$TAG" in
   current | .* | *[!A-Za-z0-9._+-]*) die "refusing tag name '$TAG' (letters, digits and . _ + - only; not 'current')" ;;
 esac
 
-git_() { git -C "$REPO" "$@"; }
+git_() { git -C "$REPO" -c core.quotePath=false "$@"; }
 
-log "repo=$REPO tag=$TAG prefix=$PREFIX units_dir=$UNITS_DIR dry_run=$DRY_RUN"
+log "repo=$REPO tag=$TAG main_ref=$MAIN_REF prefix=$PREFIX units_dir=$UNITS_DIR dry_run=$DRY_RUN"
 
-# 1. The tag: a real tag (never a branch, a commit or the working tree) that carries rig/.
+# 1. The tag: a real tag on main (never a branch, a commit or the working tree) that carries rig/.
 git_ rev-parse --verify -q "refs/tags/$TAG" >/dev/null ||
   die "no tag '$TAG' in $REPO (a branch, a commit or the working tree is never installed)"
 COMMIT="$(git_ rev-parse --verify "refs/tags/$TAG^{commit}")"
+git_ rev-parse --verify -q "$MAIN_REF" >/dev/null || die "no $MAIN_REF in $REPO (run git fetch origin first)"
+git_ merge-base --is-ancestor "$COMMIT" "$MAIN_REF" ||
+  die "tag $TAG ($COMMIT) is not on $MAIN_REF: only a tag of main is installed"
 git_ cat-file -e "$COMMIT:rig" 2>/dev/null || die "tag $TAG ($COMMIT) has no rig/ tree"
 
 # The tag's rig/ tree, one line per file: "<x|-> <blob sha><TAB><path below rig/>", sorted by path.
@@ -95,11 +103,15 @@ log "tag $TAG = commit $COMMIT, rig/ has $FILES files, units: ${UNITS//$'\n'/ }"
 
 DEST="$PREFIX/$TAG"
 CURRENT="$PREFIX/current"
-OLD_CURRENT="$(readlink "$CURRENT" 2>/dev/null || true)"
+[ ! -L "$DEST" ] || die "$DEST is a symlink: a release is a directory of its own"
+if [ -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
+  die "$CURRENT exists and is not a link: move it aside first"
+fi
 
-# verify_tree DIR: DIR holds exactly the tag's files, each with the tag's blob hash and exec bit.
+# verify_tree DIR [release]: DIR holds exactly the tag's files, each with the tag's blob hash and
+# exec bit, and no empty directory; an installed release ("release") also has no write bit anywhere.
 verify_tree() {
-  local dir="$1" got
+  local dir="$1" kind="${2:-}" got extra
   got="$(cd "$dir" && find . -mindepth 1 ! -type d -printf '%P\n' | LC_ALL=C sort | while IFS= read -r f; do
     if [ -L "$f" ] || [ ! -f "$f" ]; then
       printf '? not-a-plain-file\t%s\n' "$f"
@@ -109,9 +121,14 @@ verify_tree() {
     [ -x "$f" ] && x=x
     printf '%s %s\t%s\n' "$x" "$(git hash-object --no-filters -- "$f")" "$f"
   done)"
-  if [ "$got" != "$WANT" ]; then
+  extra="$(cd "$dir" && find . -mindepth 1 -type d -empty -printf 'empty directory %P\n')"
+  if [ "$kind" = release ]; then
+    extra+="$(cd "$dir" && find . -perm /222 -printf '\nwritable %P')"
+  fi
+  if [ "$got" != "$WANT" ] || [ -n "$extra" ]; then
     log "verify $dir against tag $TAG: MISMATCH (< tag, > on disk)"
     diff <(printf '%s\n' "$WANT") <(printf '%s\n' "$got") | head -20 >&2 || true
+    [ -z "$extra" ] || printf '%s\n' "$extra" | sed '/^$/d' | head -20 >&2
     return 1
   fi
   log "verify $dir against tag $TAG: all $FILES files match (blob hash + exec bit, nothing extra)"
@@ -119,11 +136,12 @@ verify_tree() {
 
 if [ "$DRY_RUN" = 1 ]; then
   if [ -e "$DEST" ]; then
-    log "dry run: $DEST exists: would verify it against the tag and reuse it"
+    verify_tree "$DEST" release || die "dry run: $DEST exists and differs from tag $TAG: the install would refuse"
+    log "dry run: $DEST matches the tag: would reuse it"
   else
     log "dry run: would extract rig/ of $TAG into $DEST, verify it and make it read-only"
   fi
-  log "dry run: would point $CURRENT at $TAG (now: ${OLD_CURRENT:-none})"
+  log "dry run: would point $CURRENT at $TAG (now: $(readlink "$CURRENT" 2>/dev/null || echo none))"
   while IFS= read -r u; do
     [ -z "$u" ] || log "dry run: would copy units/$u into $UNITS_DIR/"
   done <<<"$UNITS"
@@ -132,31 +150,50 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
+STAGE=""
+STARTED=0
+on_exit() {
+  local rc=$?
+  if [ -n "$STAGE" ] && [ -e "$STAGE" ]; then
+    chmod -R u+w "$STAGE" 2>/dev/null || true
+    rm -rf "$STAGE"
+  fi
+  rm -f "$PREFIX/.current.$$"
+  if [ "$STARTED" = 1 ] && [ "$rc" -ne 0 ]; then
+    printf '%s tag=%s commit=%s failed rc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAG" "$COMMIT" "$rc" \
+      >>"$PREFIX/install.log" || true
+  fi
+}
+trap on_exit EXIT
+
 mkdir -p "$PREFIX"
 exec 9>"$PREFIX/.install.lock"
 flock -w 60 9 || die "another install holds $PREFIX/.install.lock"
+STARTED=1
+OLD_CURRENT="$(readlink "$CURRENT" 2>/dev/null || true)"
 printf '%s tag=%s commit=%s start\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAG" "$COMMIT" >>"$PREFIX/install.log"
 
 # 2. The release directory: extracted into a staging dir beside it, verified, then one rename.
-if [ -e "$DEST" ] || [ -L "$DEST" ]; then
-  verify_tree "$DEST" ||
+if [ -e "$DEST" ]; then
+  verify_tree "$DEST" release ||
     die "$DEST exists and differs from tag $TAG: an installed release is never changed in place; move it aside first"
   log "$DEST is already installed and matches the tag: reused"
 else
   STAGE="$(mktemp -d "$PREFIX/.stage-$TAG.XXXXXX")"
-  trap 'chmod -R u+w "$STAGE" 2>/dev/null; rm -rf "$STAGE"' EXIT
   git_ archive --format=tar "$COMMIT" rig/ | tar -x -C "$STAGE" --strip-components=1
   log "extracted rig/ of $TAG into $STAGE"
   verify_tree "$STAGE" || die "the extracted tree does not match tag $TAG"
   chmod -R a-w "$STAGE"
   mv -T "$STAGE" "$DEST"
-  trap - EXIT
+  STAGE=""
   log "installed $DEST (read-only)"
 fi
 
 # 3. The current link: a new link beside it, renamed over the old one (atomic for every reader).
+# A running service keeps the release it started from (its code resolves its own directory with
+# realpath); it takes the new one only when the step that moves it restarts it.
 ln -s "$TAG" "$PREFIX/.current.$$"
-mv -T "$PREFIX/.current.$$" "$CURRENT"
+mv -T "$PREFIX/.current.$$" "$CURRENT" || die "could not move $CURRENT to $TAG"
 log "current: ${OLD_CURRENT:-none} -> $TAG"
 
 # 4. The units of the installed release: copied, then one daemon-reload. Never enabled or started.

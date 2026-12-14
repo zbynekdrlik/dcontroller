@@ -27,7 +27,7 @@ import sys
 from dataclasses import dataclass, field
 
 TABLE_ENV = "RIG_LEASE_RESOURCES_TABLE"
-DEFAULT_TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rig-lease-resources.txt")
+DEFAULT_TABLE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "rig-lease-resources.txt")
 ALL = "all"
 
 RC_OK = 0
