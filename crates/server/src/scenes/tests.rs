@@ -732,7 +732,13 @@ fn renamed_rig() -> api::Devices {
     rx[2].source = src("01", "songplayer-snv");
     net(vec![
         dsg,
-        boxed("songplayer-snv", "10.0.0.107:4440", "sp-box", &[], &["01", "02"]),
+        boxed(
+            "songplayer-snv",
+            "10.0.0.107:4440",
+            "sp-box",
+            &[],
+            &["01", "02"],
+        ),
         boxed(
             "strih-snv-obs",
             "10.0.0.115:4440",
@@ -755,7 +761,13 @@ fn renamed_rig() -> api::Devices {
 fn remembered(now: &api::Devices) -> Vec<(api::Device, i64)> {
     let mut k = vec![
         (
-            boxed("songplayer", "10.0.0.107:4440", "sp-box", &[], &["01", "02"]),
+            boxed(
+                "songplayer",
+                "10.0.0.107:4440",
+                "sp-box",
+                &[],
+                &["01", "02"],
+            ),
             100,
         ),
         (
@@ -989,12 +1001,10 @@ fn with_no_record_the_scene_s_saved_address_matches_only_one_device_there() {
         &[],
         &["01", "02"],
     ));
-    assert!(
-        unsure(&two, &scene).contains(
-            "songplayer is not on the network under that name (its saved address \
+    assert!(unsure(&two, &scene).contains(
+        "songplayer is not on the network under that name (its saved address \
              10.0.0.107:4440 answers as songplayer-pp and songplayer-snv): its rows are not set"
-        )
-    );
+    ));
     // The one there has no TX "02".
     let mut other = renamed_rig();
     other.devices[1].channels.as_mut().unwrap().tx.truncate(1);
@@ -1011,14 +1021,18 @@ fn with_no_record_the_scene_s_saved_address_matches_only_one_device_there() {
     ));
     // A name the scene holds already.
     let mut holds = scene.clone();
-    holds.rows.push(row("dsg", 4, "Four", src("01", "songplayer-snv")));
+    holds
+        .rows
+        .push(row("dsg", 4, "Four", src("01", "songplayer-snv")));
     assert!(unsure(&now, &holds).contains(
         "(its saved address 10.0.0.107:4440 answers as songplayer-snv, which the scene names too)"
     ));
     // Two old names of the scene on that one device.
     let mut both = scene.clone();
-    both.rows.push(row("dsg", 4, "Four", src("01", "songplayer-old")));
-    both.addresses.push(addr("songplayer-old", "10.0.0.107:4440"));
+    both.rows
+        .push(row("dsg", 4, "Four", src("01", "songplayer-old")));
+    both.addresses
+        .push(addr("songplayer-old", "10.0.0.107:4440"));
     assert!(unsure(&now, &both).contains(
         "(its saved address 10.0.0.107:4440 answers as songplayer-snv, which songplayer-old \
          matches too)"
@@ -1049,7 +1063,12 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
         devices: vec!["dsg".into(), "strih-snv-obs".into()],
         rows: vec![
             row("dsg", 1, "TO SG 1", src("01", "songplayer-snv")),
-            row("strih-snv-obs", 1, "Program L", src("STREAM master L", "dsg")),
+            row(
+                "strih-snv-obs",
+                1,
+                "Program L",
+                src("STREAM master L", "dsg"),
+            ),
         ],
         addresses: vec![addr("dsg", "10.0.0.50:4440")],
         ..api::Scene::default()
@@ -1138,7 +1157,12 @@ fn the_scene_takes_the_new_names_only_as_confirmed() {
             row("dsg", 1, "TO SG 1", src("01", "songplayer-snv")),
             row("dsg", 2, "TO SG 2", src("02", "songplayer-snv")),
             row("dsg", 3, "Spare", None),
-            row("strih-snv-obs", 1, "Program L", src("STREAM master L", "dsg")),
+            row(
+                "strih-snv-obs",
+                1,
+                "Program L",
+                src("STREAM master L", "dsg")
+            ),
             row("strih-snv-obs", 2, "Program R", None),
         ]
     );
@@ -1153,7 +1177,11 @@ fn the_scene_takes_the_new_names_only_as_confirmed() {
     // Now only the real difference is left.
     let fates = renames::resolve(&taken, &now, &known, &absent);
     let p = preview_with(&taken, &now, &absent, &fates);
-    assert!(p.renames.is_empty() && p.warnings.is_empty(), "{:?}", p.warnings);
+    assert!(
+        p.renames.is_empty() && p.warnings.is_empty(),
+        "{:?}",
+        p.warnings
+    );
     assert!(p.rows.iter().all(|r| !r.held));
     assert_eq!(
         changed_keys(&p),

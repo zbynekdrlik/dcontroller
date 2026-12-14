@@ -873,7 +873,10 @@ mod tests {
         l.waiting = vec!["yamaha".into(), "strih".into()];
         assert_eq!(last_state(&l), "waiting for 2 receiver(s)");
         l.held = 3;
-        assert_eq!(last_state(&l), "3 row(s) held: a name is not on the network");
+        assert_eq!(
+            last_state(&l),
+            "3 row(s) held: a name is not on the network"
+        );
         l.differs = vec![Default::default(), Default::default()];
         assert_eq!(last_state(&l), "2 row(s) differ from the scene now");
         l.gone = true;
