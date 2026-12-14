@@ -262,7 +262,7 @@ fn a_request_names_boxes_and_a_plain_name_and_each_part_is_logged() {
     let joined = |before: Vec<Option<String>>| -> Result<Joined, String> {
         Ok(Joined {
             before,
-            place: None,
+            ..Joined::default()
         })
     };
 
@@ -492,9 +492,52 @@ fn a_part_not_on_the_map_follows_its_machines_new_name() {
     assert_eq!(p.machine_names(), ["Rezia"]);
     assert_eq!(p.machine_of("strih-snv"), Some("Rezia"));
     assert_eq!(p.machine_of("10.77.9.202:8790"), Some("Rezia"));
+    // Each has its Changes entry: a change nobody named is still logged.
+    let again = named(&["strih-snv-obs"], "regie", "Rezia");
+    let done = st.set_machine(&again, 3, "owner").unwrap();
+    assert_eq!(done.also, ["10.77.9.202:8790", "strih-snv"]);
+    let log = entries("owner@x", 3, &again, &Ok(done));
+    assert_eq!(log.len(), 3, "{log:?}");
+    let e = &log[2];
+    assert_eq!((e.kind.as_str(), e.what.as_str()), ("place", "machine"));
+    assert_eq!(
+        (e.rx_device.as_str(), e.user.as_str()),
+        ("strih-snv", "owner@x")
+    );
+    assert_eq!(e.name_before.as_deref(), Some("Rezia"));
+    assert_eq!(e.name_after.as_deref(), Some("regie"));
+    assert_eq!(
+        e.message,
+        "joined to the machine regie (with its machine's new name)"
+    );
+    // The same name spelled anew is no change of theirs.
+    let respelled = named(&["strih-snv-obs"], "Regie", "regie");
+    assert!(
+        st.set_machine(&respelled, 4, "owner")
+            .unwrap()
+            .also
+            .is_empty()
+    );
+    assert_eq!(st.places().unwrap().machine_names(), ["Regie"]);
     // A join (no name before) moves no other part.
-    set(&st, &["strih-snv-obs"], "elsewhere", 3);
-    assert_eq!(st.places().unwrap().machine_of("strih-snv"), Some("Rezia"));
+    set(&st, &["strih-snv-obs"], "elsewhere", 5);
+    assert_eq!(st.places().unwrap().machine_of("strih-snv"), Some("Regie"));
+    // The machine's name taken off: its parts that are not on the Map are
+    // taken out too (the name would come back with them), each logged.
+    set(&st, &["strih-snv-obs"], "Regie", 6);
+    let off = named(&["strih-snv-obs"], "", "Regie");
+    let done = st.set_machine(&off, 7, "owner").unwrap();
+    assert_eq!(done.also, ["10.77.9.202:8790", "strih-snv"]);
+    assert!(st.places().unwrap().machines.is_empty());
+    let log = entries("o", 7, &off, &Ok(done));
+    assert_eq!(log.len(), 3);
+    assert_eq!(log[1].rx_device, "10.77.9.202:8790");
+    assert_eq!(log[1].name_before.as_deref(), Some("Regie"));
+    assert_eq!(log[1].name_after, None);
+    assert_eq!(
+        log[1].message,
+        "taken out of its machine (its name taken off)"
+    );
 }
 
 #[test]
@@ -516,6 +559,33 @@ fn a_name_has_one_place_its_case_aside() {
         Some("Stage")
     );
     assert!(places(&st).is_empty());
+    // Its position in its place is its own whatever the spelling: set
+    // again in the place it is in, it stays where it is; and a box is put
+    // before another by that one's name, its case aside.
+    for name in ["PLAYER", "desk", "rack"] {
+        st.set_place(name, "FOH", None).unwrap();
+    }
+    st.set_place("player", "FOH", None).unwrap();
+    assert_eq!(
+        places(&st),
+        [
+            pair("player", "FOH"),
+            pair("desk", "FOH"),
+            pair("rack", "FOH")
+        ]
+    );
+    st.set_place("rack", "FOH", Some("DESK")).unwrap();
+    assert_eq!(
+        places(&st),
+        [
+            pair("player", "FOH"),
+            pair("rack", "FOH"),
+            pair("desk", "FOH")
+        ]
+    );
+    for name in ["player", "desk", "rack"] {
+        st.set_place(name, "", None).unwrap();
+    }
 
     // Two rows of one name from before this rule: a rename of the device
     // or of the machine moves the place of the exact spelling and leaves

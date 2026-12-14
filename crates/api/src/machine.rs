@@ -30,8 +30,11 @@ pub struct MachineJoin {
 /// machine is this request with all its parts (in its rows' order) and the
 /// name it had (`was`): its place on the Map is kept under its name, so it
 /// moves with it; every part still joined to `was` takes the new name too.
-/// Its name taken off (`machine` empty, with `was`): its place stays with
-/// the part that carries the name, else goes to its first part.
+/// Its name taken off (`machine` empty, with `was`): every part still
+/// joined to `was` is taken out, and its place stays with the part that
+/// carries the name, else goes to its first part. A join that gives a
+/// machine its first name, and the last join of a machine taken out, are
+/// such requests too (the page builds them).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineSet {
     pub parts: Vec<String>,

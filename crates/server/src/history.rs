@@ -748,16 +748,19 @@ impl Store {
         let mut db = self.conn();
         let tx = db.transaction().map_err(|e| e.to_string())?;
         // A name has one place, its case aside (Dante compares names so,
-        // and a machine's name too, #260): another spelling's row goes.
+        // and a machine's name too, #260): the name is found, and its row
+        // replaced, whatever its spelling.
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let before = crate::carry::store::place_in(&tx, device).map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM place WHERE device = ?1 COLLATE NOCASE AND device <> ?1",
-            params![device],
-        )
-        .map_err(|e| e.to_string())?;
+        let forget = |tx: &rusqlite::Transaction<'_>| {
+            tx.execute(
+                "DELETE FROM place WHERE device = ?1 COLLATE NOCASE",
+                params![device],
+            )
+            .map_err(|e| e.to_string())
+        };
         if place.is_empty() {
-            tx.execute("DELETE FROM place WHERE device = ?1", params![device])
-                .map_err(|e| e.to_string())?;
+            forget(&tx)?;
         } else {
             tx.execute(
                 "INSERT OR IGNORE INTO place_name (name, pos)
@@ -775,16 +778,15 @@ impl Store {
                     .collect::<Result<Vec<String>, _>>()
                     .map_err(|e| e.to_string())?
             };
-            let was = order.iter().position(|d| d == device);
-            order.retain(|d| d != device);
+            let was = order.iter().position(|d| same(d, device));
+            order.retain(|d| !same(d, device));
             let at = match ahead {
-                Some(b) => order
-                    .iter()
-                    .position(|d| d.as_str() == b)
-                    .unwrap_or(order.len()),
+                Some(b) => order.iter().position(|d| same(d, b)).unwrap_or(order.len()),
                 None => was.unwrap_or(order.len()),
             };
             order.insert(at.min(order.len()), device.to_owned());
+            // Its row under any spelling, in any place, goes first.
+            forget(&tx)?;
             for (i, d) in order.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO place (device, place, ord) VALUES (?1, ?2, ?3)
