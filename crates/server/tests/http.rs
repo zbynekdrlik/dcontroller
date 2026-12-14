@@ -1023,3 +1023,91 @@ async fn an_addressing_set_or_a_reboot_of_a_device_not_listed_is_refused_in_word
         Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
     );
 }
+
+#[tokio::test]
+async fn a_machine_join_is_stored_answered_with_the_places_and_logged_per_part() {
+    let shared = off();
+    // SNV: the Dante side of a PC joined to its control side's name.
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/machine",
+        r#"{"parts":["strih-snv-obs","strih-snv-intercom"],"machine":"strih-snv"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    assert_eq!(p.machine_of("strih-snv-obs"), Some("strih-snv"));
+    assert_eq!(p.machine_of("strih-snv-intercom"), Some("strih-snv"));
+    // The places' read carries the joins: the page gets them with the places.
+    let dir = web();
+    let res = app(dir.path(), shared.clone())
+        .oneshot(Request::get("/api/places").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let p: dcontroller_api::Places = serde_json::from_slice(&text).unwrap();
+    assert_eq!(p.machines.len(), 2);
+    assert_eq!(p.machine_of("STRIH-SNV-OBS"), Some("strih-snv"));
+    // One part taken out.
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/machine",
+        r#"{"parts":["strih-snv-intercom"],"machine":""}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    assert_eq!(p.machine_of("strih-snv-intercom"), None);
+    assert_eq!(p.machine_of("strih-snv-obs"), Some("strih-snv"));
+    // No part, a name no box can have, a name with a space at its end, no
+    // machine named: refused in words, nothing stored.
+    for body in [
+        r#"{"parts":[],"machine":"pc"}"#,
+        r#"{"parts":[""],"machine":"pc"}"#,
+        r#"{"parts":["dsg"],"machine":"pc "}"#,
+        r#"{"parts":["dsg"]}"#,
+    ] {
+        let (status, why) = post_as_op(shared.clone(), "/api/machine", body).await;
+        assert!(status.is_client_error(), "{body}: {status}");
+        assert!(!why.is_empty(), "{body}");
+    }
+    let res = app(dir.path(), shared.clone())
+        .oneshot(Request::get("/api/places").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let p: dcontroller_api::Places = serde_json::from_slice(&text).unwrap();
+    assert_eq!(p.machines.len(), 1, "{p:?}");
+    // Every part's change is in the log, by the operator, with the machine
+    // before and after.
+    let res = app(dir.path(), shared)
+        .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let joins: Vec<_> = log
+        .iter()
+        .filter(|e| e.kind == "place" && e.what == "machine")
+        .map(|e| {
+            (
+                e.user.as_str(),
+                e.rx_device.as_str(),
+                e.name_before.as_deref(),
+                e.name_after.as_deref(),
+                e.ok,
+            )
+        })
+        .collect();
+    assert_eq!(joins.len(), 3, "{log:?}");
+    for part in ["strih-snv-obs", "strih-snv-intercom"] {
+        assert!(joins.contains(&("op@example.com", part, None, Some("strih-snv"), true)));
+    }
+    assert!(joins.contains(&(
+        "op@example.com",
+        "strih-snv-intercom",
+        Some("strih-snv"),
+        None,
+        true
+    )));
+}

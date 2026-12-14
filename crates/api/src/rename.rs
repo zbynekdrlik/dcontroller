@@ -77,6 +77,9 @@ pub struct RenamePlan {
     pub place: Option<String>,
     /// When it is drawn on the Map (#255): it moves with the name.
     pub show: crate::MapShow,
+    /// The machine it is joined to on the Map (#260): the join moves with
+    /// the name.
+    pub machine: Option<String>,
     pub history: HistoryKeys,
 }
 

@@ -1,0 +1,237 @@
+//! The parts the operator joined to a machine on the Map (#260, owner
+//! 14.12.2026: a box is the machine, its services inside). The Map builds
+//! machines from exact facts by itself; what no fact says (the control
+//! and the Dante side of one PC, a machine's name) the operator says once:
+//! a part (a box's name) joined to a machine's name. Kept in the history
+//! DB beside the places (schema step 20), moved with a rename
+//! (`carry/store.rs`), dropped with a forget, set or cleared by `POST
+//! /api/machine` as logged changes.
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use dcontroller_api as api;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use tracing::{info, warn};
+
+use crate::history::{self, Store};
+use crate::{Shared, user};
+
+/// Schema step 20, applied by `history::Store` with the other steps. A
+/// part with no row is joined to nothing. Names compare case aside, as
+/// Dante compares device names.
+pub const SCHEMA: &str = "CREATE TABLE machine (part TEXT PRIMARY KEY COLLATE NOCASE,
+         machine TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL, user TEXT NOT NULL)
+         WITHOUT ROWID;";
+
+impl Store {
+    /// Every join, by machine, then part.
+    pub fn machines(&self) -> Result<Vec<api::MachineJoin>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare("SELECT part, machine FROM machine ORDER BY machine, part")
+            .map_err(|e| e.to_string())?;
+        q.query_map([], |r| {
+            Ok(api::MachineJoin {
+                part: r.get(0)?,
+                machine: r.get(1)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+    }
+
+    /// Joins every one of `parts` to `machine` (empty: takes each out of
+    /// its machine), by `user` at `at`, all or nothing. The machine's name
+    /// takes this spelling on every part joined to it. Gives, per part, the
+    /// machine it was joined to before.
+    pub fn set_machine(
+        &self,
+        parts: &[String],
+        machine: &str,
+        at: i64,
+        user: &str,
+    ) -> Result<Vec<Option<String>>, String> {
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let before = parts
+            .iter()
+            .map(|p| machine_in(&tx, p))
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        if !machine.is_empty() {
+            tx.execute(
+                "UPDATE machine SET machine = ?1 WHERE machine = ?1",
+                params![machine],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for part in parts {
+            if machine.is_empty() {
+                tx.execute("DELETE FROM machine WHERE part = ?1", params![part])
+            } else {
+                tx.execute(
+                    "INSERT INTO machine (part, machine, at, user) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (part) DO UPDATE SET part = excluded.part,
+                         machine = excluded.machine, at = excluded.at, user = excluded.user",
+                    params![part, machine, at, user],
+                )
+            }
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(before)
+    }
+}
+
+/// The machine `part` is joined to, inside a transaction.
+fn machine_in(tx: &Transaction<'_>, part: &str) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT machine FROM machine WHERE part = ?1",
+        params![part],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Moves `old`'s join to `new` (a rename, #164/#217), in the rename's
+/// transaction. A join left under the new name (a device gone long ago)
+/// gives way, as a place does. The machine it stays joined to, if any.
+pub fn move_name(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<Option<String>> {
+    let Some(machine) = machine_in(tx, old)? else {
+        return Ok(None);
+    };
+    if !new.eq_ignore_ascii_case(old) {
+        tx.execute("DELETE FROM machine WHERE part = ?1", params![new])?;
+    }
+    tx.execute(
+        "UPDATE machine SET part = ?2 WHERE part = ?1",
+        params![old, new],
+    )?;
+    Ok(Some(machine))
+}
+
+/// Drops `name`'s join with its forget (#122): a forgotten device that
+/// comes back is joined to nothing.
+pub fn forget(db: &Connection, name: &str) -> rusqlite::Result<usize> {
+    db.execute("DELETE FROM machine WHERE part = ?1", params![name])
+}
+
+/// What is wrong with a request, if anything: its parts are box names as
+/// a place's ([`crate::is_box_name`]), each once; its machine's name is
+/// plain text as a place's, or empty.
+pub fn validate(req: &api::MachineSet) -> Result<(), String> {
+    if req.parts.is_empty() {
+        return Err("no part named".to_owned());
+    }
+    if req.parts.len() > api::MACHINE_PARTS {
+        return Err(format!("at most {} parts at once", api::MACHINE_PARTS));
+    }
+    if req.parts.iter().any(|p| !crate::is_box_name(p)) {
+        return Err("not a box name".to_owned());
+    }
+    let twice = req.parts.iter().enumerate().any(|(i, p)| {
+        req.parts[..i]
+            .iter()
+            .any(|other| other.eq_ignore_ascii_case(p))
+    });
+    if twice {
+        return Err("a part named twice".to_owned());
+    }
+    let m = &req.machine;
+    if m != m.trim() || m.chars().any(char::is_control) {
+        return Err("a machine's name is plain text with no space at its ends".to_owned());
+    }
+    if m.chars().count() > api::MACHINE_LEN {
+        return Err(format!(
+            "a machine's name has at most {} characters",
+            api::MACHINE_LEN
+        ));
+    }
+    Ok(())
+}
+
+/// The Changes entries of a request and its outcome: one per part, with
+/// the machine it was joined to before, the one asked for and the one it
+/// is joined to after (or why nothing was stored).
+pub fn entries(
+    who: &str,
+    at: i64,
+    req: &api::MachineSet,
+    done: &Result<Vec<Option<String>>, String>,
+) -> Vec<api::ChangeEntry> {
+    let asked = (!req.machine.is_empty()).then(|| req.machine.clone());
+    req.parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let before = done.as_ref().ok().and_then(|b| b.get(i).cloned().flatten());
+            let same = match (&before, &asked) {
+                (Some(b), Some(a)) => b == a,
+                (None, None) => true,
+                _ => false,
+            };
+            api::ChangeEntry {
+                at: u64::try_from(at).unwrap_or(0),
+                user: who.to_owned(),
+                kind: "place".to_owned(),
+                what: "machine".to_owned(),
+                rx_device: part.clone(),
+                name_before: before,
+                name_asked: asked.clone(),
+                name_after: if done.is_ok() { asked.clone() } else { None },
+                ok: done.is_ok(),
+                message: match (done, &asked) {
+                    (Err(e), _) => format!("not stored: {e}"),
+                    (Ok(_), _) if same => "unchanged".to_owned(),
+                    (Ok(_), Some(m)) => format!("joined to the machine {m}"),
+                    (Ok(_), None) => "taken out of its machine".to_owned(),
+                },
+                ..api::ChangeEntry::default()
+            }
+        })
+        .collect()
+}
+
+/// `POST /api/machine`: joins parts to a machine or takes them out (#260),
+/// logs each with the changes, and answers the places with the joins.
+pub async fn machine_set(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<api::MachineSet>,
+) -> Result<axum::Json<api::Places>, (StatusCode, String)> {
+    let who = user(&headers);
+    validate(&req).map_err(|e| {
+        // Quoted (`?`): a refused name may hold control characters.
+        warn!(user = %who, parts = ?req.parts, machine = ?req.machine, error = %e, "machine: refused");
+        (StatusCode::BAD_REQUEST, e)
+    })?;
+    tokio::task::spawn_blocking(move || {
+        let at = history::unix_now();
+        let done = s.history.set_machine(&req.parts, &req.machine, at, &who);
+        match &done {
+            Ok(before) => info!(user = %who, parts = ?req.parts, machine = %req.machine,
+                ?before, "machine: joins set"),
+            Err(e) => {
+                warn!(user = %who, parts = ?req.parts, error = %e, "machine: not stored");
+            }
+        }
+        for entry in entries(&who, at, &req, &done) {
+            s.changes.log_made(&entry);
+        }
+        done.and_then(|_| s.history.places())
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "machine: task failed");
+        (StatusCode::INTERNAL_SERVER_ERROR, "task failed".to_owned())
+    })?
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "machine: not stored");
+        (StatusCode::INTERNAL_SERVER_ERROR, e)
+    })
+}
+
+#[cfg(test)]
+mod tests;
