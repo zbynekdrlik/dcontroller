@@ -106,6 +106,7 @@ fn places() -> api::Places {
             device: "MICS".into(),
             show: api::MapShow::WhenOn,
         }],
+        ..api::Places::default()
     }
 }
 

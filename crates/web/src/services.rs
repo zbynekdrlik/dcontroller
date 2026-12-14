@@ -115,20 +115,8 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
         return i;
     }
     g.nodes.push(Node {
-        name: l.to.clone(),
-        kind: NodeKind::Leg,
-        lines: [String::new(), String::new()],
-        badge: None,
-        dsync: None,
-        capture: None,
-        out: None,
-        same_name: None,
-        hidden_sources: Vec::new(),
-        health: None,
-        app: None,
         of: Some(service),
-        tx: 0,
-        rx: 0,
+        ..Node::new(l.to.clone(), NodeKind::Leg, [String::new(), String::new()])
     });
     g.nodes.len() - 1
 }
@@ -146,20 +134,10 @@ pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
             _ => "service".to_owned(),
         };
         g.nodes.push(Node {
-            name: s.id.clone(),
-            kind: NodeKind::Service,
-            lines: [app, s.state().1],
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
             health: Some(state_of(s)),
             app: s.app.clone(),
             of,
-            tx: 0,
-            rx: 0,
+            ..Node::new(s.id.clone(), NodeKind::Service, [app, s.state().1])
         });
     }
     for s in services {
@@ -217,6 +195,7 @@ mod tests {
             of: None,
             tx: 0,
             rx: 0,
+            dim: false,
         });
         (g, d)
     }

@@ -8,10 +8,15 @@
 
 use dcontroller_api::{Devices, LinkSummary, Links};
 
+mod boxes;
 pub mod labels;
+pub mod machines;
 #[cfg(test)]
 mod onemodel;
 mod paths;
+mod places;
+pub(crate) use places::placed_at;
+pub use places::{place_of, placed_as, placed_under};
 pub mod show;
 mod subcols;
 use subcols::Slot;
@@ -20,7 +25,8 @@ mod testkit;
 mod views;
 
 pub use views::{
-    Layer, asio_node_of, chosen_box, drag_owner, in_trouble, node_sel, node_state, only,
+    Layer, asio_node_of, chosen_box, drag_owner, in_trouble, machine_node_of, machine_of, node_sel,
+    node_state, only, pointed, rows_of,
 };
 
 /// How a connection did in the chosen window ([`Span`]).
@@ -66,6 +72,9 @@ pub enum Sel {
     /// A bridge's ASIO side (#213), by its bridge device: its driver's
     /// name is no device's and two bridges may share it.
     Asio { device: String },
+    /// A machine (#260): a PC, a mediabox, a device, with its parts as
+    /// rows; by its name.
+    Machine { name: String },
 }
 
 /// Where a link to a page the Map took over lands (#130): the Overview on
@@ -147,6 +156,7 @@ impl Sel {
             Sel::Service { id } => format!("#map/service/{}", encode(id)),
             Sel::Leg { service, id } => format!("#map/leg/{}/{}", encode(service), encode(id)),
             Sel::Asio { device } => format!("#map/asio/{}", encode(device)),
+            Sel::Machine { name } => format!("#map/machine/{}", encode(name)),
         }
     }
 
@@ -154,11 +164,12 @@ impl Sel {
     pub fn from_hash(hash: &str) -> Option<Sel> {
         let mut parts = hash.strip_prefix("#map/")?.split('/');
         let (kind, a) = (parts.next()?, parts.next()?);
-        if matches!(kind, "device" | "video" | "service" | "asio") {
+        if matches!(kind, "device" | "video" | "service" | "asio" | "machine") {
             return match (parts.next(), kind) {
                 (None, "device") => Some(Sel::Device { name: decode(a)? }),
                 (None, "service") => Some(Sel::Service { id: decode(a)? }),
                 (None, "asio") => Some(Sel::Asio { device: decode(a)? }),
+                (None, "machine") => Some(Sel::Machine { name: decode(a)? }),
                 (None, _) => Some(Sel::Video { id: decode(a)? }),
                 (Some(_), _) => None,
             };
@@ -197,8 +208,8 @@ impl Sel {
             // Its own history (`/api/video/<id>`), not a device's.
             Sel::Video { .. } => None,
             // Its own status and settings (#197), no history; a leg's
-            // too (#198).
-            Sel::Service { .. } | Sel::Leg { .. } => None,
+            // too (#198); a machine's parts each have their own (#260).
+            Sel::Service { .. } | Sel::Leg { .. } | Sel::Machine { .. } => None,
         }
     }
 
@@ -219,7 +230,8 @@ impl Sel {
                 },
             ) => a.eq_ignore_ascii_case(b) && x == y,
             (Sel::Device { name: a }, Sel::Device { name: b })
-            | (Sel::Asio { device: a }, Sel::Asio { device: b }) => a.eq_ignore_ascii_case(b),
+            | (Sel::Asio { device: a }, Sel::Asio { device: b })
+            | (Sel::Machine { name: a }, Sel::Machine { name: b }) => a.eq_ignore_ascii_case(b),
             (Sel::Video { id: a }, Sel::Video { id: b }) => a == b,
             (Sel::Service { id: a }, Sel::Service { id: b }) => a.eq_ignore_ascii_case(b),
             (Sel::Leg { service: a, id: x }, Sel::Leg { service: b, id: y }) => {
@@ -246,6 +258,10 @@ pub enum NodeKind {
     /// What a rig service's leg reaches that the map has no box for (#198):
     /// a phone, an ALSA or HDMI leg. A small box under its service.
     Leg,
+    /// A machine (#260): a PC, a mediabox, a device. A frame whose rows
+    /// are its parts (the boxes that hang from it): its Dante devices, its
+    /// video node, its rig services ([`machines`]).
+    Machine,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,11 +298,40 @@ pub struct Node {
     pub app: Option<String>,
     /// For an ASIO side: its bridge's node; for a rig service (#197): the
     /// box of its host; for a leg's own box (#198): its service. An
-    /// attached box stands under that one.
+    /// attached box stands under that one. For a machine's part (#260):
+    /// its machine, whose frame holds it as a row.
     pub of: Option<usize>,
     /// TX and RX channel counts (the column of a device with no connection).
     pub tx: usize,
     pub rx: usize,
+    /// A machine's row whose part belongs to another view than the one
+    /// shown (#260): drawn dimmed. Set by [`only`]; `false` in the whole
+    /// rig's graph and for every box that is no row.
+    pub dim: bool,
+}
+
+impl Node {
+    /// A box with its name, its kind and its two lines; nothing else said
+    /// of it yet (no clock, no state, hanging from nothing).
+    pub fn new(name: impl Into<String>, kind: NodeKind, lines: [String; 2]) -> Node {
+        Node {
+            name: name.into(),
+            kind,
+            lines,
+            badge: None,
+            dsync: None,
+            capture: None,
+            out: None,
+            same_name: None,
+            hidden_sources: Vec::new(),
+            health: None,
+            app: None,
+            of: None,
+            tx: 0,
+            rx: 0,
+            dim: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +407,10 @@ pub struct Graph {
     /// in the order their areas stand. Empty: the map is laid out by who
     /// sends and who receives.
     pub places: Vec<(String, String)>,
+    /// The rig's parts with the facts its machines were made from (#260),
+    /// kept by `machines::with_machines`: what a change of a join would
+    /// make of them is asked of the same grouping (`machines::after_join`).
+    pub parts: Vec<machines::Part>,
 }
 
 pub fn ms(us: u32) -> String {
@@ -392,7 +441,8 @@ pub struct Show {
     pub problems: bool,
     /// A device looked for by name, lower case; empty for none.
     pub find: String,
-    /// The box pointed at (its `data-node`): its lines come forward and
+    /// The box pointed at (its `data-node`; a machine's head by its
+    /// choice's address, [`views::pointed`]): its lines come forward and
     /// their labels go first after the trouble ones (#206).
     pub hover: Option<String>,
     /// The line pointed at, or its label (its `data-edge`): the two stand
@@ -811,22 +861,8 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .iter()
             .find(|n| n.name.eq_ignore_ascii_case(name))
             .map_or_else(|| "video".to_owned(), |n| format!("video · {}", n.kind));
-        g.nodes.push(Node {
-            name: name.to_owned(),
-            kind: NodeKind::Video,
-            lines: [what, String::new()],
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
-            of: None,
-            tx: 0,
-            rx: 0,
-        });
+        g.nodes
+            .push(Node::new(name, NodeKind::Video, [what, String::new()]));
         g.nodes.len() - 1
     };
     for c in v
@@ -1011,20 +1047,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             }
         });
         g.nodes.push(Node {
-            name: dev.name.clone(),
-            kind: NodeKind::Device,
-            lines: [what, format!("{tx} TX · {rx} RX")],
             badge,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
-            of: None,
             tx,
             rx,
+            ..Node::new(
+                dev.name.clone(),
+                NodeKind::Device,
+                [what, format!("{tx} TX · {rx} RX")],
+            )
         });
     }
     let find = |g: &Graph, name: &str| {
@@ -1039,31 +1069,21 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         if find(&g, &a.device.name).is_some() {
             continue;
         }
+        let lines = match &a.elsewhere {
+            // Heard on another network the box listens on (#188).
+            Some(e) => [
+                "on another network".to_owned(),
+                format!("heard at {}", e.address),
+            ],
+            None => [
+                "not on the network".to_owned(),
+                format!("last seen {}", ago_text(a.ago_s)),
+            ],
+        };
         g.nodes.push(Node {
-            name: a.device.name.clone(),
-            kind: NodeKind::Missing,
-            lines: match &a.elsewhere {
-                // Heard on another network the box listens on (#188).
-                Some(e) => [
-                    "on another network".to_owned(),
-                    format!("heard at {}", e.address),
-                ],
-                None => [
-                    "not on the network".to_owned(),
-                    format!("last seen {}", ago_text(a.ago_s)),
-                ],
-            },
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
-            of: None,
             tx: a.device.channels.as_ref().map_or(1, |c| c.tx.len()),
             rx: a.device.channels.as_ref().map_or(0, |c| c.rx.len()),
+            ..Node::new(a.device.name.clone(), NodeKind::Missing, lines)
         });
         gone.push((g.nodes.len() - 1, &a.device));
     }
@@ -1098,20 +1118,12 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 Some(i) => i,
                 None => {
                     g.nodes.push(Node {
-                        name: source.clone(),
-                        kind: NodeKind::Missing,
-                        lines: ["not on the network".to_owned(), String::new()],
-                        badge: None,
-                        dsync: None,
-                        capture: None,
-                        out: None,
-                        same_name: None,
-                        hidden_sources: Vec::new(),
-                        health: None,
-                        app: None,
-                        of: None,
                         tx: 1,
-                        rx: 0,
+                        ..Node::new(
+                            source.clone(),
+                            NodeKind::Missing,
+                            ["not on the network".to_owned(), String::new()],
+                        )
                     });
                     g.nodes.len() - 1
                 }
@@ -1208,23 +1220,15 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         };
         let name = b.last.asio_name().to_owned();
         g.nodes.push(Node {
-            name: name.clone(),
-            kind: NodeKind::Asio,
-            lines: [
-                "the bridge's ASIO side".to_owned(),
-                "not a Dante device".to_owned(),
-            ],
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
             of: Some(dev),
-            tx: 0,
-            rx: 0,
+            ..Node::new(
+                name.clone(),
+                NodeKind::Asio,
+                [
+                    "the bridge's ASIO side".to_owned(),
+                    "not a Dante device".to_owned(),
+                ],
+            )
         });
         let asio = g.nodes.len() - 1;
         let (to_dante, to_asio) = b
@@ -1400,7 +1404,11 @@ pub fn health(g: &Graph) -> Health {
             }
             // A leg (#198): its health is its own, as its service reports
             // it; no figure to count here.
-            Sel::Device { .. } | Sel::Service { .. } | Sel::Leg { .. } | Sel::Asio { .. } => {}
+            Sel::Device { .. }
+            | Sel::Service { .. }
+            | Sel::Leg { .. }
+            | Sel::Asio { .. }
+            | Sel::Machine { .. } => {}
         }
     }
     h
@@ -1466,7 +1474,24 @@ pub fn has(g: &Graph, sel: &Sel) -> bool {
         Sel::Device { name } => node_of(g, name).is_some() || video_node_of(g, name).is_some(),
         Sel::Service { id } => service_node_of(g, id).is_some(),
         Sel::Asio { device } => asio_node_of(g, device).is_some(),
+        Sel::Machine { name } => machine_node_of(g, name).is_some(),
         _ => edge_of(g, sel).is_some(),
+    }
+}
+
+/// Whether the view `g` shows what `sel` names as its own (#260). A
+/// machine's row of another view stands in the frame there too, dimmed:
+/// the view has it ([`has`]) without being its view. The page shows a
+/// chosen thing in the first view that has it bright.
+pub fn bright(g: &Graph, sel: &Sel) -> bool {
+    let own = |i: usize| !g.nodes[i].dim;
+    match sel {
+        Sel::Device { name } => [node_of(g, name), video_node_of(g, name)]
+            .into_iter()
+            .flatten()
+            .any(own),
+        Sel::Service { id } => service_node_of(g, id).is_some_and(own),
+        _ => has(g, sel),
     }
 }
 
@@ -1509,6 +1534,8 @@ const BOX_W: f64 = 195.0;
 const BOX_H: f64 = 58.0;
 /// A leg's own box (#198): one line, its name.
 const LEG_H: f64 = 30.0;
+/// The room an arc out of a box's left side needs on the canvas.
+const ARC_ROOM: f64 = 90.0;
 const GAP: f64 = 26.0;
 /// Room between a bridge and its ASIO side, for the two lines' labels.
 const ASIO_GAP: f64 = 72.0;
@@ -1581,47 +1608,31 @@ struct Places {
 /// used; a device with no place goes to a last column of its own; an ASIO
 /// side stays under its bridge.
 fn by_place(g: &Graph) -> Places {
-    let of = |n: &Node| {
-        g.places
-            .iter()
-            .find(|(d, _)| *d == n.name)
-            .map(|(_, p)| p.as_str())
-    };
+    let of = |i: usize| placed_at(g, i).map(|k| g.places[k].1.as_str());
+    let top = |i: usize| g.nodes[i].of.is_none();
     // A place is a column when a box at the top stands in it: a box under
     // another stands in that one's column, whatever place its own name has
     // (#213: a service alone on one view, under its PC on another).
     let mut names: Vec<String> = Vec::new();
     for (_, p) in &g.places {
-        if !names.contains(p)
-            && g.nodes
-                .iter()
-                .any(|n| n.of.is_none() && of(n) == Some(p.as_str()))
-        {
+        if !names.contains(p) && (0..g.nodes.len()).any(|i| top(i) && of(i) == Some(p.as_str())) {
             names.push(p.clone());
         }
     }
-    let alone = |n: &Node| n.of.is_none() && of(n).is_none();
-    let none = g.nodes.iter().any(alone).then(|| {
+    let alone = |i: usize| top(i) && of(i).is_none();
+    let none = (0..g.nodes.len()).any(alone).then(|| {
         names.push(NO_PLACE.to_owned());
         names.len() - 1
     });
     let last = names.len().saturating_sub(1);
-    let col = |n: &Node| {
-        of(n)
+    let col = |i: usize| {
+        of(i)
             .and_then(|p| names.iter().position(|x| x == p))
             .unwrap_or(last)
     };
-    let cols = g
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| match n.of {
-            // An attached box (an ASIO side, a rig service, a leg's own
-            // box) stands with the box it hangs from at the top.
-            Some(_) => col(&g.nodes[root(g, i)]),
-            _ => col(n),
-        })
-        .collect();
+    // An attached box (an ASIO side, a rig service, a leg's own box, a
+    // machine's row) stands with the box it hangs from at the top.
+    let cols = (0..g.nodes.len()).map(|i| col(root(g, i))).collect();
     let xs = (0..names.len())
         .map(|c| PLACE_EDGE + c as f64 * PLACE_PITCH)
         .collect();
@@ -1652,9 +1663,25 @@ fn root(g: &Graph, mut i: usize) -> usize {
 /// other: a line inside one column is an arc over its boxes, which made a
 /// real network (a dozen such devices) unreadable.
 fn columns(g: &Graph) -> Vec<usize> {
-    let dante = |e: &&Edge| matches!(e.sel, Sel::Link { .. } | Sel::Video { .. }) && e.from != e.to;
-    let outs = |i: usize| g.edges.iter().filter(dante).filter(|e| e.from == i).count();
-    let ins = |i: usize| g.edges.iter().filter(dante).filter(|e| e.to == i).count();
+    // A machine's rows stand in its frame (#260): a line's end counts for
+    // the machine, and a line between two of its rows for nothing.
+    let at = |i: usize| views::unit(g, i);
+    let dante =
+        |e: &&Edge| matches!(e.sel, Sel::Link { .. } | Sel::Video { .. }) && at(e.from) != at(e.to);
+    let outs = |i: usize| {
+        g.edges
+            .iter()
+            .filter(dante)
+            .filter(|e| at(e.from) == i)
+            .count()
+    };
+    let ins = |i: usize| {
+        g.edges
+            .iter()
+            .filter(dante)
+            .filter(|e| at(e.to) == i)
+            .count()
+    };
     let mut cols: Vec<usize> = g
         .nodes
         .iter()
@@ -1684,9 +1711,9 @@ fn columns(g: &Graph) -> Vec<usize> {
         g.edges
             .iter()
             .filter(dante)
-            .filter_map(|e| match (e.from == i, e.to == i) {
-                (true, false) => Some(e.to),
-                (false, true) => Some(e.from),
+            .filter_map(|e| match (at(e.from) == i, at(e.to) == i) {
+                (true, false) => Some(at(e.to)),
+                (false, true) => Some(at(e.from)),
                 _ => None,
             })
             .filter(|&o| matches!(cols[o], 1 | 2))
@@ -1714,6 +1741,52 @@ fn columns(g: &Graph) -> Vec<usize> {
         }
     }
     cols
+}
+
+/// A box's side a line leaves or enters by.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// The sides line `e` leaves and enters by, with each box's column
+/// (`cols`), where each column starts (`xs`) and the boxes' rects; `None`
+/// for a line that keeps to no side (a bridge's way straight down to its
+/// ASIO side). Across two columns: out of the facing sides. Inside one: an
+/// arc at the right going down, at the left going up.
+fn sides_of(
+    g: &Graph,
+    e: &Edge,
+    cols: &[usize],
+    xs: &[f64],
+    rects: &[Rect],
+) -> Option<(Side, Side)> {
+    // A bridge that is a machine's row (#260): its ASIO side stands under
+    // the frame, so its two ways run as arcs at the frame's sides (a
+    // straight line would cross the rows below it): into Dante on the left,
+    // out of it on the right; both on the right where the left side has no
+    // room for an arc (the first column of a map with no place).
+    if let Sel::Bridge { to_dante, .. } = e.sel {
+        let device = if to_dante { e.to } else { e.from };
+        let left = to_dante && xs[cols[device]] >= ARC_ROOM;
+        return machine_of(g, device).map(|_| {
+            if left {
+                (Side::Left, Side::Left)
+            } else {
+                (Side::Right, Side::Right)
+            }
+        });
+    }
+    if !subcols::across(e) {
+        return None;
+    }
+    Some(match cols[e.from].cmp(&cols[e.to]) {
+        std::cmp::Ordering::Less => (Side::Right, Side::Left),
+        std::cmp::Ordering::Greater => (Side::Left, Side::Right),
+        std::cmp::Ordering::Equal if rects[e.from].y < rects[e.to].y => (Side::Right, Side::Right),
+        std::cmp::Ordering::Equal => (Side::Left, Side::Left),
+    })
 }
 
 fn label_width(e: &Edge) -> f64 {
@@ -1776,12 +1849,7 @@ pub fn layout(g: &Graph) -> Placed {
     }
     // With places: a place's devices stand as the owner put them (the
     // order `places` came in); only "no place set" is ordered by the map.
-    let rank = |i: usize| {
-        g.places
-            .iter()
-            .position(|(d, _)| *d == g.nodes[i].name)
-            .unwrap_or(usize::MAX)
-    };
+    let rank = |i: usize| placed_at(g, i).unwrap_or(usize::MAX);
     let mut order: Vec<Vec<Slot>> = boxes
         .into_iter()
         .map(|mut col| {
@@ -1830,6 +1898,24 @@ pub fn layout(g: &Graph) -> Placed {
                 // The box, then what hangs from it, depth first.
                 let mut todo = vec![i];
                 while let Some(k) = todo.pop() {
+                    if g.nodes[k].kind == NodeKind::Machine {
+                        // A machine (#260): its frame, a row per part
+                        // (each part keeps a rect of its own, so its lines
+                        // end at its row); what hangs from a row (a
+                        // bridge's ASIO side, a leg's own box) stands under
+                        // the frame, in the rows' order.
+                        let rows = rows_of(g, k);
+                        let (frame, each) = machines::frame(lxs[c], y, BOX_W, rows.len());
+                        rects[k] = frame;
+                        for (&row, r) in rows.iter().zip(each) {
+                            rects[row] = r;
+                        }
+                        y += frame.h + GAP;
+                        for &row in rows.iter().rev() {
+                            todo.extend(attached(row).into_iter().rev());
+                        }
+                        continue;
+                    }
                     if g.nodes[k].kind == NodeKind::Asio {
                         y += ASIO_GAP - GAP;
                     }
@@ -1878,14 +1964,17 @@ pub fn layout(g: &Graph) -> Placed {
                         let e = &g.edges[grid.gaps[k].0];
                         vec![rects[e.from].mid_y(), rects[e.to].mid_y()]
                     }
+                    // A machine's lines are its rows' (#260).
                     Slot::Box(i) => g
                         .edges
                         .iter()
                         .filter(|e| subcols::across(e))
-                        .filter_map(|e| match (e.from == i, e.to == i) {
-                            (true, false) => Some(e.to),
-                            (false, true) => Some(e.from),
-                            _ => None,
+                        .filter_map(|e| {
+                            match (views::unit(g, e.from) == i, views::unit(g, e.to) == i) {
+                                (true, false) => Some(e.to),
+                                (false, true) => Some(e.from),
+                                _ => None,
+                            }
                         })
                         .filter(|&o| lcols[o] != c)
                         .map(|o| rects[o].mid_y())
@@ -1912,24 +2001,7 @@ pub fn layout(g: &Graph) -> Placed {
         }
     }
     // The sides a line leaves and enters by.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Side {
-        Left,
-        Right,
-    }
-    let sides = |e: &Edge| -> Option<(Side, Side)> {
-        if !subcols::across(e) {
-            return None;
-        }
-        Some(match lcols[e.from].cmp(&lcols[e.to]) {
-            std::cmp::Ordering::Less => (Side::Right, Side::Left),
-            std::cmp::Ordering::Greater => (Side::Left, Side::Right),
-            std::cmp::Ordering::Equal if rects[e.from].y < rects[e.to].y => {
-                (Side::Right, Side::Right)
-            }
-            std::cmp::Ordering::Equal => (Side::Left, Side::Left),
-        })
-    };
+    let sides = |e: &Edge| sides_of(g, e, lcols, lxs, &rects);
     // Where line `k` heads from `node`: the gap it keeps nearest to it
     // (#213), else its other end.
     let toward = |k: usize, node: usize, other: usize| -> f64 {
@@ -1966,35 +2038,36 @@ pub fn layout(g: &Graph) -> Placed {
         let (a, z) = (rects[e.from], rects[e.to]);
         let lw = label_width(e);
         // The path, and where its label may sit, best first.
-        let (d, spots): (String, Vec<(f64, f64)>) = if let Sel::Bridge { to_dante, .. } = e.sel {
-            paths::bridge(a, z, to_dante)
-        } else if e.from == e.to {
-            paths::self_loop(a, lw)
-        } else {
-            let (sa, sz) = sides(e).unwrap_or((Side::Right, Side::Left));
-            let x1 = if sa == Side::Right { a.x + a.w } else { a.x };
-            let x2 = if sz == Side::Right { z.x + z.w } else { z.x };
-            let (y1, y2) = (port(e.from, sa, k), port(e.to, sz, k));
-            if sa == sz {
-                // Inside one column: an arc out of the side and back.
-                paths::arc((x1, y1), (x2, y2), sa == Side::Right)
+        let (d, spots): (String, Vec<(f64, f64)>) =
+            if let (Sel::Bridge { to_dante, .. }, None) = (&e.sel, sides(e)) {
+                paths::bridge(a, z, *to_dante)
+            } else if e.from == e.to {
+                paths::self_loop(a, lw)
             } else {
-                // Across: straight through the gap it keeps in each
-                // sub-column it passes, in the way it runs (#213).
-                let mut via = grid.gaps_of(k);
-                if sa == Side::Left {
-                    via.reverse();
+                let (sa, sz) = sides(e).unwrap_or((Side::Right, Side::Left));
+                let x1 = if sa == Side::Right { a.x + a.w } else { a.x };
+                let x2 = if sz == Side::Right { z.x + z.w } else { z.x };
+                let (y1, y2) = (port(e.from, sa, k), port(e.to, sz, k));
+                if sa == sz {
+                    // Inside one column: an arc out of the side and back.
+                    paths::arc((x1, y1), (x2, y2), sa == Side::Right)
+                } else {
+                    // Across: straight through the gap it keeps in each
+                    // sub-column it passes, in the way it runs (#213).
+                    let mut via = grid.gaps_of(k);
+                    if sa == Side::Left {
+                        via.reverse();
+                    }
+                    let mut points = vec![(x1, y1)];
+                    for (c, i) in via {
+                        let (l, r) = (lxs[c], lxs[c] + BOX_W);
+                        let (into, out) = if sa == Side::Right { (l, r) } else { (r, l) };
+                        points.extend([(into, gy[i]), (out, gy[i])]);
+                    }
+                    points.push((x2, y2));
+                    paths::through(&points)
                 }
-                let mut points = vec![(x1, y1)];
-                for (c, i) in via {
-                    let (l, r) = (lxs[c], lxs[c] + BOX_W);
-                    let (into, out) = if sa == Side::Right { (l, r) } else { (r, l) };
-                    points.extend([(into, gy[i]), (out, gy[i])]);
-                }
-                points.push((x2, y2));
-                paths::through(&points)
-            }
-        };
+            };
         // A line with no text (a rig service's leg, #206) has no place for
         // a label, even in trouble.
         let spots = if !e.has_text() { Vec::new() } else { spots };
@@ -2074,7 +2147,7 @@ pub fn esc(text: &str) -> String {
 }
 
 /// `name` cut to what a box holds.
-fn short(name: &str, max: usize) -> String {
+pub(super) fn short(name: &str, max: usize) -> String {
     if name.chars().count() <= max {
         name.to_owned()
     } else {
@@ -2126,24 +2199,19 @@ fn marks(e: &Edge) -> (&'static str, String, String) {
 /// a device looked for marked.
 pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> String {
     let good = |e: &Edge| matches!(e.state, State::Ok | State::Unknown);
-    // A box's own state (#213): its frame's colour, only for trouble.
-    let states: Vec<State> = g.nodes.iter().map(|n| node_state(n).0).collect();
-    // A box with no trouble of its own and no line in trouble is calm: the
-    // one rule "only on a problem" uses too (#255).
-    let calm = |i: usize| !in_trouble(g, i);
-    let hit = |n: &Node| !show.find.is_empty() && n.name.to_lowercase().contains(&show.find);
     let on = |e: &Edge| chosen.is_some_and(|c| c.same(&e.sel));
     // A chosen box of any kind (#213): marked, its lines brought forward,
     // the rest stepped back.
     let device = chosen_box(g, chosen);
     let dense = g.edges.len() > QUIET_OVER;
-    // The box pointed at: its lines come forward (#206).
-    let hover = show
+    // The box pointed at: its lines come forward (#206); a machine's
+    // head brings the lines of all its rows (#260).
+    let at = show
         .hover
         .as_deref()
-        .filter(|h| g.nodes.iter().any(|n| n.name == *h));
-    let pointed =
-        |e: &Edge| hover.is_some_and(|h| g.nodes[e.from].name == h || g.nodes[e.to].name == h);
+        .map_or_else(Vec::new, |h| views::pointed(g, h));
+    let hover = show.hover.as_deref().filter(|_| !at.is_empty());
+    let pointed = |e: &Edge| at.contains(&e.from) || at.contains(&e.to);
     // The labels that fit, trouble first (#206).
     let kept = labels::of(g, p, chosen, hover);
     let mut s = format!(
@@ -2198,13 +2266,25 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             esc(title)
         ));
     }
-    let of = |e: &Edge| device.is_some_and(|d| e.from == d || e.to == d);
-    let ends: Vec<usize> = g
+    // A chosen machine's lines are its rows' (#260).
+    let holds = |d: usize, x: usize| x == d || machine_of(g, x) == Some(d);
+    let of = |e: &Edge| device.is_some_and(|d| holds(d, e.from) || holds(d, e.to));
+    let mut ends: Vec<usize> = g
         .edges
         .iter()
         .filter(|e| on(e) || of(e))
         .flat_map(|e| [e.from, e.to])
         .collect();
+    // A frame stays bright with a row that does, a chosen machine's rows
+    // with it, a chosen row's frame with it.
+    let with: Vec<usize> = (0..g.nodes.len())
+        .filter(|&i| {
+            ends.iter().any(|&x| machine_of(g, x) == Some(i))
+                || device
+                    .is_some_and(|d| machine_of(g, d) == Some(i) || machine_of(g, i) == Some(d))
+        })
+        .collect();
+    ends.extend(with);
     // The chosen line last: on top of the others.
     let mut order: Vec<usize> = (0..g.edges.len()).collect();
     order.sort_by_key(|&k| on(&g.edges[k]));
@@ -2252,177 +2332,15 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         ));
     }
     s.push_str(&lbls);
-    for (i, n) in g.nodes.iter().enumerate() {
-        let r = p.nodes[i];
-        // What a drag of this box moves (#213): the name its place is kept
-        // by, the box it hangs from at the top.
-        let drag = esc(drag_owner(g, i));
-        // A box at the top of its column (#213): `drag.rs` orders a place's
-        // column by these.
-        let top = if n.of.is_none() { " data-top" } else { "" };
-        // What a click on it chooses (#213: every kind of box is chosen).
-        let pick = node_sel(g, i).map_or_else(String::new, |s| {
-            format!(r#" data-sel="{}""#, esc(&s.hash()))
-        });
-        if n.kind == NodeKind::Leg {
-            // A leg's own box (#198): its name; a click chooses its leg.
-            let leg = g
-                .edges
-                .iter()
-                .find(|e| e.to == i && e.leg.is_some())
-                .map_or(String::new(), |e| {
-                    format!(r#" data-edge="{}""#, esc(&e.sel.hash()))
-                });
-            s.push_str(&format!(
-                r#"<g class="node leg{}{}" data-testid="map-node" data-node="{}"{leg} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text></g>"#,
-                if ends.contains(&i) { " rel" } else { "" },
-                if hit(n) { " hit" } else { "" },
-                esc(&n.name),
-                esc(place_at(p.cols[i])),
-                esc(&n.name),
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                r.x + 12.0,
-                r.y + 19.0,
-                esc(&short(&n.name, 26)),
-            ));
-            continue;
-        }
-        let kind = match n.kind {
-            NodeKind::Device => "",
-            NodeKind::Missing => " missing",
-            NodeKind::Asio => " asio",
-            NodeKind::Video => " video",
-            NodeKind::Service => " service",
-            NodeKind::Leg => " leg",
-        };
-        // Its frame's colour is its own trouble (#213): a rig service's
-        // health, a device's clock, capture or name; ok is no colour.
-        let health = match states[i] {
-            State::Warn | State::Bad => format!(" {}", states[i].class()),
-            State::Ok | State::Unknown => String::new(),
-        };
-        // A rig service's box (#197) carries its id; its name line is the
-        // app it says it is.
-        let service_attr = if n.kind == NodeKind::Service {
-            format!(r#" data-service="{}""#, esc(&n.name))
-        } else {
-            String::new()
-        };
-        let (name_line, sub_line) = if n.kind == NodeKind::Service {
-            (&n.lines[0], &n.name)
-        } else {
-            (&n.name, &n.lines[0])
-        };
-        let badge = n.badge.as_ref().map_or(String::new(), |(text, good)| {
-            format!(
-                r#"<text class="badge{}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-                if *good { "" } else { " bad" },
-                r.x + r.w - 10.0,
-                r.y + 20.0,
-                esc(text)
-            )
-        });
-        let dsync = n.dsync.as_ref().map_or(String::new(), |(text, good)| {
-            format!(
-                r#"<text class="badge{}" data-testid="map-node-dsync" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-                if *good { "" } else { " bad" },
-                r.x + r.w - 10.0,
-                r.y + 52.0,
-                esc(text)
-            )
-        });
-        // A camera's capture state: where the clock's badge is, or under
-        // it on a box that has both.
-        let capture = n.capture.as_ref().map_or(String::new(), |(text, good)| {
-            format!(
-                r#"<text class="badge{}" data-testid="map-node-capture" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-                if *good { "" } else { " bad" },
-                r.x + r.w - 10.0,
-                r.y + if n.badge.is_some() { 36.0 } else { 20.0 },
-                esc(text)
-            )
-        });
-        // A video node's outputs' quality (#245): under the badges above
-        // it, coloured by its state.
-        let out = n.out.as_ref().map_or(String::new(), |(text, st)| {
-            let above = [n.badge.is_some(), n.capture.is_some()]
-                .into_iter()
-                .filter(|b| *b)
-                .count();
-            format!(
-                r#"<text class="badge{}" data-testid="map-node-out" data-state="{}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-                match st {
-                    State::Warn | State::Bad => format!(" {}", st.class()),
-                    State::Ok | State::Unknown => String::new(),
-                },
-                st.class(),
-                r.x + r.w - 10.0,
-                r.y + 20.0 + 16.0 * above as f64,
-                esc(text)
-            )
-        });
-        // Two devices with its name (#169): said where its second line is.
-        // Else its sources the drawing leaves out while off (#255), named in
-        // its hover, instead of their lines across the Map.
-        let third = match n.same_name {
-            Some(count) => format!(
-                r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
-                r.x + 12.0,
-                r.y + 52.0,
-                esc(&format!("same name: {count} devices"))
-            ),
-            None if !n.hidden_sources.is_empty() => format!(
-                r#"<text class="sub" data-testid="map-node-hidden" data-count="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
-                n.hidden_sources.len(),
-                r.x + 12.0,
-                r.y + 52.0,
-                esc(&show::hidden_hover(&n.hidden_sources)),
-                esc(&show::hidden_words(n.hidden_sources.len()))
-            ),
-            None => format!(
-                r#"<text class="sub" x="{:.1}" y="{:.1}">{}</text>"#,
-                r.x + 12.0,
-                r.y + 52.0,
-                esc(&short(&n.lines[1], 32))
-            ),
-        };
-        let room = if n.badge.is_some() || n.capture.is_some() || n.out.is_some() {
-            17
-        } else {
-            24
-        };
-        s.push_str(&format!(
-            r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service_attr} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}{out}</g>"#,
-            if device == Some(i) {
-                " sel"
-            } else if ends.contains(&i) {
-                " rel"
-            } else {
-                ""
-            },
-            if show.problems && calm(i) { " calm" } else { "" },
-            if hit(n) { " hit" } else { "" },
-            esc(&n.name),
-            esc(place_at(p.cols[i])),
-            esc(&match n.same_name {
-                Some(count) => format!("{} (same name: {count} devices)", n.name),
-                None => n.name.clone(),
-            }),
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            r.x + 12.0,
-            r.y + 22.0,
-            esc(&short(name_line, room)),
-            r.x + 12.0,
-            r.y + 39.0,
-            esc(&short(sub_line, 32)),
-            third,
-        ));
+    let marks = boxes::Marks {
+        states: (0..g.nodes.len()).map(|i| node_state(g, i).0).collect(),
+        chosen: device,
+        ends,
+        problems: show.problems,
+        find: &show.find,
+    };
+    for i in 0..g.nodes.len() {
+        s.push_str(&boxes::svg(g, p, i, place_at(p.cols[i]), &marks));
     }
     s.push_str("</svg>");
     s
@@ -3209,7 +3127,7 @@ mod tests {
             let i = video_node_of(&g, "strih").unwrap();
             (
                 g.nodes[i].out.clone(),
-                node_state(&g.nodes[i]),
+                node_state(&g, i),
                 outs_of(&v, "strih").len(),
                 g,
             )

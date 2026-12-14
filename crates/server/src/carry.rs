@@ -149,12 +149,13 @@ pub fn plan(
         scenes,
         place,
         show: places.show_of(old),
+        machine: places.machine_of(old).map(str::to_owned),
         history,
     })
 }
 
 /// Why the live plan is not the one the operator confirmed (`None`: the
-/// same rename, rows, scenes, place and Map setting; states and history
+/// same rename, rows, scenes, place, Map setting and machine; states and history
 /// counts move).
 pub fn changed_since(confirmed: &api::RenamePlan, live: &api::RenamePlan) -> Option<String> {
     if !confirmed.device.eq_ignore_ascii_case(&live.device) || confirmed.name != live.name {
@@ -200,6 +201,9 @@ pub fn changed_since(confirmed: &api::RenamePlan, live: &api::RenamePlan) -> Opt
     }
     if confirmed.show != live.show {
         return Some("its Map setting changed since the plan".into());
+    }
+    if confirmed.machine != live.machine {
+        return Some("its machine on the Map changed since the plan".into());
     }
     if confirmed.not_carried != live.not_carried {
         return Some("the receivers off the network naming it changed since the plan".into());

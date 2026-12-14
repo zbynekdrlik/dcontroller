@@ -9,7 +9,7 @@ use super::rows::{leg_of, video_of};
 pub(super) fn title(d: Detail) -> Option<String> {
     d.shown.get().map(|s| match s {
         map::Sel::Link { from, to } => format!("{from} → {to}"),
-        map::Sel::Device { name } => name,
+        map::Sel::Device { name } | map::Sel::Machine { name } => name,
         map::Sel::Asio { device } => d.all.with(|g| {
             map::asio_node_of(g, &device).map_or_else(
                 || format!("ASIO · {device}"),
@@ -142,6 +142,22 @@ pub(super) fn what(d: Detail) -> Option<String> {
                     .join(" · ")
             })
         }
+        // A machine (#260): where it stands and its addresses (its
+        // control side, then its Dante side).
+        map::Sel::Machine { name } => d.all.with(|g| {
+            map::machine_node_of(g, &name).map_or_else(String::new, |i| {
+                let n = &g.nodes[i];
+                [
+                    map::place_of(g, i).unwrap_or_default(),
+                    n.lines[0].as_str(),
+                    n.lines[1].as_str(),
+                ]
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
+            })
+        }),
         map::Sel::Device { name } => {
             // Its addressing per interface (#224).
             let addressing = d.ctl.devices.with(|x| match x {

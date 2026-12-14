@@ -10,6 +10,8 @@ pub mod resend;
 pub use rename::*;
 mod mapshow;
 pub use mapshow::*;
+mod machine;
+pub use machine::*;
 mod scene;
 pub use scene::*;
 pub mod service;
@@ -495,6 +497,9 @@ pub struct Places {
     /// When each device is drawn on the Map (#255), only those set to
     /// other than [`MapShow::Always`], by name.
     pub shows: Vec<DeviceShow>,
+    /// The parts the operator joined to a machine (#260), by machine, then
+    /// part.
+    pub machines: Vec<MachineJoin>,
 }
 
 /// A device's place; as `POST /api/place`, an empty `place` takes it away.
@@ -810,6 +815,11 @@ pub struct VideoNode {
     /// at its capture; `None` for a node that counts none (an OBS box).
     #[serde(default)]
     pub capture: Option<VideoCapture>,
+    /// The host of its URL in the node list (#260): the machine it runs
+    /// on, so the Map puts the rig services at that host in its box.
+    /// `None` from a server before it.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// A camera node's frames lost at its capture (`capture_lost` +

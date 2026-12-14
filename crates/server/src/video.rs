@@ -382,7 +382,8 @@ pub struct State {
     pub nodes: Vec<(api::VideoNode, Option<Instant>)>,
     pub conns: HashMap<String, Seen>,
     /// Each listed node's name and the host of its URL: the switch
-    /// ports name a device by its address with it (#215).
+    /// ports name a device by its address with it (#215), and the report
+    /// gives it as the node's `host` (#260: the machine it runs on).
     pub hosts: Vec<(String, String)>,
 }
 
@@ -501,6 +502,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                             age_s: None,
                                             error: Some("not asked yet".into()),
                                             capture: None,
+                                            host: None,
                                         },
                                         None,
                                     )
@@ -653,6 +655,13 @@ pub fn report(
                 .iter()
                 .map(|(n, at)| api::VideoNode {
                     age_s: at.map(|a| i64::try_from(a.elapsed().as_secs()).unwrap_or(i64::MAX)),
+                    // Where it runs (#260): the host of its URL as the
+                    // list last gave it.
+                    host: st
+                        .hosts
+                        .iter()
+                        .find(|(name, _)| *name == n.name)
+                        .map(|(_, h)| h.clone()),
                     ..n.clone()
                 })
                 .collect(),
@@ -1265,6 +1274,54 @@ mod tests {
             })
         );
         assert_eq!(r.nodes[1].capture, None);
+    }
+
+    #[test]
+    fn the_report_gives_each_node_the_host_of_its_url_in_the_list() {
+        // #260: the machine a node runs on, so the Map puts the rig
+        // services at that host in the node's box.
+        let history = crate::history::Store::memory().unwrap();
+        let node = |name: &str| {
+            (
+                api::VideoNode {
+                    name: name.into(),
+                    kind: "obs".into(),
+                    ..api::VideoNode::default()
+                },
+                None,
+            )
+        };
+        let listed = parse_discovery(
+            r#"{"schema": 1, "nodes": [
+                {"name": "strih-snv", "kind": "obs", "url": "http://10.77.9.202:8899/video.json"},
+                {"name": "cam2", "kind": "cambox", "url": "http://cam2.lan/video.json"}]}"#,
+        )
+        .unwrap();
+        let latest: Latest = Arc::default();
+        {
+            let mut st = latest.write().unwrap();
+            st.nodes = vec![node("strih-snv"), node("cam2"), node("stream-snv")];
+            // As the reader keeps them at each read of the list.
+            st.hosts = listed
+                .iter()
+                .filter_map(|l| url_host(&l.url).map(|h| (l.name.clone(), h.to_owned())))
+                .collect();
+        }
+        let r = report(&latest, &history, 1_800_000_000).unwrap();
+        let host = |name: &str| {
+            r.nodes
+                .iter()
+                .find(|n| n.name == name)
+                .unwrap()
+                .host
+                .clone()
+        };
+        assert_eq!(host("strih-snv").as_deref(), Some("10.77.9.202"));
+        assert_eq!(host("cam2").as_deref(), Some("cam2.lan"));
+        // A node the list gave no host for: none, never a guess.
+        assert_eq!(host("stream-snv"), None);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains(r#""host":"10.77.9.202""#), "{json}");
     }
 
     #[test]

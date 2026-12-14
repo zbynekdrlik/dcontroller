@@ -66,6 +66,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("place", "order") => format!("order of the places on the Map: {}", e.rx_label),
         // When a device is drawn (#255): before and after in words.
         ("place", "show") => format!("show on the Map @ {}", e.rx_device),
+        // A part's join to a machine (#260): the machine before and after.
+        ("place", "machine") => format!("machine on the Map @ {}", e.rx_device),
         ("place", _) => format!("place on the Map @ {}", e.rx_device),
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
         // A tally light's number (#246): its letter, its service.
@@ -462,6 +464,28 @@ mod tests {
         );
         assert_eq!(value_text(&e.kind, &e.name_before), "always");
         assert_eq!(value_text(&e.kind, &e.name_after), "only when on");
+    }
+
+    #[test]
+    fn a_machine_join_entry_names_its_part_and_both_machines() {
+        // #260: one entry per part, the machine before and the one after.
+        let e = ChangeEntry {
+            kind: "place".into(),
+            what: "machine".into(),
+            rx_device: "strih-snv-obs".into(),
+            name_before: None,
+            name_after: Some("strih-snv".into()),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "machine on the Map @ strih-snv-obs"
+        );
+        assert_eq!(
+            changes::around(&change_target(&chan::Index::default(), &e), "strih-snv-obs"),
+            Some(("machine on the Map @ ", ""))
+        );
+        assert_eq!(value_text(&e.kind, &e.name_after), "strih-snv");
     }
 
     #[test]

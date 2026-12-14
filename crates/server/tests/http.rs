@@ -4,42 +4,8 @@ use dcontroller::{Config, Health, VERSION, app};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-fn off() -> dcontroller::Shared {
-    let log = tempfile::NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .to_path_buf();
-    dcontroller::Shared {
-        clocks: dcontroller::clocks::Latest::default(),
-        dsync: dcontroller::dsync::Latest::default(),
-        video: dcontroller::video::Latest::default(),
-        dante: std::sync::Arc::new(std::sync::RwLock::new(dcontroller::dante::State::off(
-            None, None,
-        ))),
-        changes: std::sync::Arc::new(dcontroller::change::Changes::new(log)),
-        history: std::sync::Arc::new(dcontroller::history::Store::memory().unwrap()),
-        meters: std::sync::Arc::default(),
-        far: std::sync::Arc::default(),
-        mdns: std::sync::Arc::default(),
-        scenes: std::sync::Arc::default(),
-        carry: std::sync::Arc::default(),
-        reroute: std::sync::Arc::default(),
-        elsewhere: std::sync::Arc::default(),
-        services: std::sync::Arc::default(),
-        switches: std::sync::Arc::default(),
-        resend: std::sync::Arc::default(),
-        resend_switch: std::sync::Arc::default(),
-        netcfg: std::sync::Arc::default(),
-        tls: None,
-    }
-}
-
-fn web() -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
-    std::fs::write(d.path().join("index.html"), "<html>shell</html>").unwrap();
-    std::fs::write(d.path().join("manifest.webmanifest"), "{\"name\":\"x\"}").unwrap();
-    d
-}
+mod common;
+use common::{off, post_as_op, web};
 
 async fn get(dir: &std::path::Path, uri: &str) -> (StatusCode, String, Option<String>) {
     let res = app(dir, off())
@@ -722,24 +688,6 @@ async fn a_reroute_of_a_rename_the_server_does_not_see_is_refused_and_logged() {
     );
     assert_eq!(e.name_before.as_deref(), Some("nb-bridge"));
     assert!(e.message.starts_with("refused: "), "{}", e.message);
-}
-
-/// A JSON POST by the operator through Access on `shared`: status, body.
-async fn post_as_op(shared: dcontroller::Shared, uri: &str, body: &str) -> (StatusCode, String) {
-    let dir = web();
-    let res = app(dir.path(), shared)
-        .oneshot(
-            Request::post(uri)
-                .header("content-type", "application/json")
-                .header("cf-access-authenticated-user-email", "op@example.com")
-                .body(Body::from(body.to_owned()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = res.status();
-    let body = res.into_body().collect().await.unwrap().to_bytes();
-    (status, String::from_utf8(body.to_vec()).unwrap())
 }
 
 #[tokio::test]

@@ -54,6 +54,17 @@ pub fn sum(from: &str, to: &str, lat: u32, peak: u32, late_1h: u64, late_6h: u64
 /// for, and an intercom hub on a PC with no box, its legs to the desk, a
 /// camera, the vdisplay and a phone.
 pub fn rig() -> super::Graph {
+    rig_facts().0
+}
+
+/// [`rig`], with the facts it was built from: the devices, the video
+/// network and the services (#260: the machines are grouped from them).
+pub fn rig_facts() -> (
+    super::Graph,
+    dcontroller_api::Devices,
+    dcontroller_api::VideoReport,
+    Vec<dcontroller_api::service::Service>,
+) {
     use dcontroller_api::service::Service;
     use dcontroller_api::{
         BridgePoint, BridgeSummary, Devices, Links, VideoConn, VideoNode, VideoReport,
@@ -137,5 +148,28 @@ pub fn rig() -> super::Graph {
         ),
     ];
     crate::services::with_services(&mut g, &services, &d);
-    g
+    (g, d, v, services.to_vec())
+}
+
+/// [`rig`] with two machines (#260), every kind of row and what hangs from
+/// one: `strih` by an exact fact (the video node `strih` at 10.9.9.9, the
+/// host of the intercom hub) and a join (the desk, whose vdisplay comes
+/// with it); `daw` by joins alone (the bridge and the player; the bridge's
+/// ASIO side hangs from its row). `cam1`, `cam2` and `gone` stay boxes.
+pub fn machine_rig() -> super::Graph {
+    let (g, d, mut v, services) = rig_facts();
+    for n in v.nodes.iter_mut().filter(|n| n.name == "strih") {
+        n.host = Some("10.9.9.9".into());
+    }
+    let join = |part: &str, machine: &str| dcontroller_api::MachineJoin {
+        part: part.into(),
+        machine: machine.into(),
+    };
+    let joins = [
+        join("desk", "strih"),
+        join("strih", "strih"),
+        join("bridge", "daw"),
+        join("player", "daw"),
+    ];
+    super::machines::with_machines(&g, &d, Some(&v), &services, &joins)
 }
