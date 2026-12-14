@@ -14,6 +14,9 @@ pub mod machines;
 #[cfg(test)]
 mod onemodel;
 mod paths;
+mod places;
+pub(crate) use places::placed_at;
+pub use places::{place_of, placed_as, placed_under};
 pub mod show;
 mod subcols;
 use subcols::Slot;
@@ -1635,75 +1638,6 @@ fn by_place(g: &Graph) -> Places {
         names,
         none,
     }
-}
-
-/// Where box `i`'s place is kept in `g.places`: under its own name. A
-/// machine (#260) with no place of its own takes the place of its first
-/// part that has one, in its rows' order (its video node, its Dante
-/// devices by name, its services).
-pub(super) fn placed_at(g: &Graph, i: usize) -> Option<usize> {
-    let n = &g.nodes[i];
-    if n.kind != NodeKind::Machine {
-        return place_at(g, &n.name);
-    }
-    place_at(g, &n.name).or_else(|| {
-        rows_of(g, i)
-            .into_iter()
-            .find_map(|r| place_at(g, &g.nodes[r].name))
-    })
-}
-
-/// Where the place of the name `name` is kept in `g.places`. A name
-/// compares case aside, as everywhere (a join may spell a machine's name
-/// anew; the box keeps one place per name): its exact spelling first.
-fn place_at(g: &Graph, name: &str) -> Option<usize> {
-    g.places.iter().position(|(d, _)| d == name).or_else(|| {
-        g.places
-            .iter()
-            .position(|(d, _)| d.eq_ignore_ascii_case(name))
-    })
-}
-
-/// The names whose stored place the box called `name` stands by: its own.
-/// For a machine (#260) also each of its parts' that has one (it takes the
-/// first's while it has none of its own): taking a machine's place away
-/// takes all of them, or it would stay where the next one puts it.
-pub fn placed_under(g: &Graph, name: &str) -> Vec<String> {
-    let Some(i) = machine_node_of(g, name) else {
-        return vec![name.to_owned()];
-    };
-    let mut all: Vec<String> = g
-        .places
-        .iter()
-        .filter(|(d, _)| d.eq_ignore_ascii_case(name))
-        .map(|(d, _)| d.clone())
-        .collect();
-    for r in rows_of(g, i) {
-        if let Some(k) = place_at(g, &g.nodes[r].name)
-            && !all.contains(&g.places[k].0)
-        {
-            all.push(g.places[k].0.clone());
-        }
-    }
-    if all.is_empty() {
-        all.push(name.to_owned());
-    }
-    all
-}
-
-/// The name the box called `name` is placed under (#260): a machine that
-/// stands by a part's place is kept there under that part's name, so a
-/// box dropped before it lands before it. Every other box: its own name.
-pub fn placed_as(g: &Graph, name: &str) -> String {
-    machine_node_of(g, name)
-        .and_then(|m| placed_at(g, m))
-        .map_or_else(|| name.to_owned(), |k| g.places[k].0.clone())
-}
-
-/// The place box `i` stands in, as the page says it (#260: a machine's
-/// may be a part's); `None` in "no place set".
-pub fn place_of(g: &Graph, i: usize) -> Option<&str> {
-    placed_at(g, root(g, i)).map(|k| g.places[k].1.as_str())
 }
 
 /// The box `i` hangs from at the top: itself when it is attached to none.
