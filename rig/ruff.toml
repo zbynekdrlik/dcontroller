@@ -1,0 +1,8 @@
+# ruff for rig/ (#259). The version is pinned in .github/workflows/rig.yml.
+target-version = "py312"
+line-length = 120
+
+[lint]
+# ruff's classic default set, written out so a newer ruff or a user config never changes the gate:
+# pyflakes (F) and the pycodestyle errors E4 (imports), E7 (statements), E9 (syntax/IO).
+select = ["E4", "E7", "E9", "F"]
