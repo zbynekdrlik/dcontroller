@@ -326,7 +326,8 @@ fn a_changed_or_kept_row_waits_only_while_pending_from_a_listed_source() {
     assert_eq!((waits[0].0.rx_channel, waits[0].1), (2, "kept"));
     assert_eq!(waits[0].2.status.as_deref(), Some("status pending"));
     assert!(settling(&kept, &d, &read("connected")).is_empty());
-    // Never sent: a failed or a held row does not hold the read-back.
+    // A failed row's send did not take and a held one is never sent:
+    // neither holds the read-back.
     for action in ["failed", "held"] {
         let never = vec![(sent[0].0.clone(), action.to_owned())];
         assert!(
@@ -406,6 +407,104 @@ fn a_row_never_sent_or_from_a_source_not_listed_is_read_back_once() {
         assert_eq!((reads, waits), (1, 0), "{action} from {source}");
         assert!(!out.ok, "{action} from {source}");
     }
+}
+
+/// The real read-back of one row, channel 2 of `rx_device` asking `Out 2`
+/// of `tx-a`, its receiver named `listed` in the scene and its n-th read
+/// (from 0) answered by `answer`, at most `reads` times: the reads made,
+/// the waits between them and the row's result.
+fn read_back_of(
+    listed: &str,
+    rx_device: &str,
+    action: &str,
+    reads: usize,
+    answer: impl Fn(usize) -> Result<Vec<api::RxChannel>, String>,
+) -> (usize, usize, api::ApplyRow) {
+    let d = site();
+    let done = vec![(
+        row(rx_device, 2, "R", src("Out 2", "tx-a")),
+        action.to_owned(),
+        "done".to_owned(),
+    )];
+    let (n, waits) = (Cell::new(0), Cell::new(0));
+    let mut rows = read_rows(
+        "snv",
+        &[listed.to_owned()],
+        &done,
+        reads,
+        |name| {
+            assert_eq!(name, listed);
+            let r = answer(n.get());
+            n.set(n.get() + 1);
+            r
+        },
+        || d.clone(),
+        || waits.set(waits.get() + 1),
+    );
+    assert_eq!(rows.len(), 1);
+    (n.get(), waits.get(), rows.remove(0))
+}
+
+/// Channel 2 read as `state` from `channel` of `device`.
+fn read_as(channel: &str, device: &str, state: &str) -> Result<Vec<api::RxChannel>, String> {
+    Ok(vec![rx(2, "R", src(channel, device), Some(state))])
+}
+
+#[test]
+fn a_row_pending_from_another_source_than_asked_is_not_waited_for() {
+    // Re-patched by hand, or restored by an app that just started: it
+    // cannot end as the scene, so no read waits for it (review of #258).
+    for action in ["changed", "kept"] {
+        let (reads, waits, out) = read_back_of("rx-a", "rx-a", action, SETTLE_READS, |_| {
+            read_as("Out 1", "tx-a", "pending")
+        });
+        assert_eq!((reads, waits), (1, 0), "{action}");
+        assert!(!out.ok, "{action}");
+        assert_eq!(out.after, src("Out 1", "tx-a"), "{action}");
+    }
+    // The asked source in another case is the asked source: waited for.
+    let (reads, waits, out) = read_back_of("rx-a", "rx-a", "kept", SETTLE_READS, |n| {
+        read_as(
+            "out 2",
+            "TX-A",
+            if n == 0 { "pending" } else { "connected" },
+        )
+    });
+    assert_eq!((reads, waits), (2, 1));
+    assert!(out.ok, "{out:?}");
+}
+
+#[test]
+fn a_receiver_is_read_back_by_its_name_case_aside() {
+    let (reads, waits, out) = read_back_of("RX-A", "Rx-a", "kept", SETTLE_READS, |n| {
+        read_as(
+            "Out 2",
+            "tx-a",
+            if n == 0 { "pending" } else { "connected" },
+        )
+    });
+    assert_eq!((reads, waits), (2, 1));
+    assert!(out.ok, "{out:?}");
+}
+
+#[test]
+fn a_read_back_that_fails_is_not_waited_for_and_the_row_says_so() {
+    let (reads, waits, out) = read_back_of("rx-a", "rx-a", "kept", SETTLE_READS, |_| {
+        Err("timeout".to_owned())
+    });
+    assert_eq!((reads, waits), (1, 0));
+    assert!(!out.ok);
+    assert_eq!(out.message, "done; not read back: timeout");
+}
+
+#[test]
+fn a_read_back_reads_at_least_once() {
+    let (reads, waits, out) = read_back_of("rx-a", "rx-a", "kept", 0, |_| {
+        read_as("Out 2", "tx-a", "pending")
+    });
+    assert_eq!((reads, waits), (1, 0));
+    assert!(!out.ok);
+    assert_eq!(out.state.as_deref(), Some("pending"));
 }
 
 #[test]
