@@ -51,9 +51,10 @@ pub(super) fn tables(d: Detail) -> AnyView {
 }
 
 /// A machine's parts (#260): each with what it is and its own state; its
-/// name opens that part's panel, as a click on its row does.
+/// name (a service's app, its address under "What") opens that part's
+/// panel, as a click on its row does.
 fn machine(d: Detail, name: &str) -> AnyView {
-    let rows: Vec<(String, String, String, map::State, String)> = d.all.with(|g| {
+    let rows: Vec<(String, String, String, String, map::State, String)> = d.all.with(|g| {
         map::machine_node_of(g, name).map_or_else(Vec::new, |i| {
             map::rows_of(g, i)
                 .into_iter()
@@ -61,14 +62,15 @@ fn machine(d: Detail, name: &str) -> AnyView {
                     let n = &g.nodes[r];
                     let (state, words) = map::node_state(g, r);
                     let what = match n.kind {
-                        map::NodeKind::Service => format!("rig service · {}", n.lines[0]),
+                        map::NodeKind::Service => format!("rig service · {}", n.name),
                         map::NodeKind::Video => n.lines[0].clone(),
                         map::NodeKind::Missing => format!("Dante device · {}", n.lines[0]),
                         _ if n.lines[0].is_empty() => "Dante device".to_owned(),
                         _ => format!("Dante device · {}", n.lines[0]),
                     };
                     let hash = map::node_sel(g, r).map_or_else(String::new, |s| s.hash());
-                    (n.name.clone(), what, hash, state, words)
+                    let named = map::machines::part_name(n).to_owned();
+                    (n.name.clone(), named, what, hash, state, words)
                 })
                 .collect()
         })
@@ -78,12 +80,11 @@ fn machine(d: Detail, name: &str) -> AnyView {
     }
     let body = rows
         .into_iter()
-        .map(|(part, what, hash, state, words)| {
+        .map(|(part, named, what, hash, state, words)| {
             let (class, text) = super::rows::box_chip(state, words);
-            let name = part.clone();
             view! {
-                <tr data-testid="map-machine-part" data-part=name data-state=state.class()>
-                    <td><a class="strong" href=hash data-testid="map-machine-part-open">{part}</a></td>
+                <tr data-testid="map-machine-part" data-part=part data-state=state.class()>
+                    <td><a class="strong" href=hash data-testid="map-machine-part-open">{named}</a></td>
                     <td class="muted">{what}</td>
                     <td><span class=class>{text}</span></td>
                 </tr>

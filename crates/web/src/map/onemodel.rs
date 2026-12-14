@@ -719,7 +719,7 @@ fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
         let m = machine_node_of(&v, "strih").unwrap();
         assert_eq!(
             node_state(&v, m),
-            (State::Warn, "10.9.9.9:8790: warn".to_owned())
+            (State::Warn, "intercom-hub 1.0: warn".to_owned())
         );
         assert!(in_trouble(&v, m));
         // Its words on the row, in its colour.
@@ -737,7 +737,7 @@ fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
         node_state(&a, m),
         (
             State::Bad,
-            "desk: clock unlocked · 10.9.9.9:8790: warn".to_owned()
+            "desk: clock unlocked · intercom-hub 1.0: warn".to_owned()
         )
     );
     let show = Show {
@@ -869,6 +869,11 @@ fn a_machine_takes_its_own_place_else_its_first_parts_and_its_rows_stand_with_it
         assert_eq!(place_of(&a, r), Some("FOH"));
     }
     assert_eq!(place_of(&a, machine_node_of(&a, "strih").unwrap()), None);
+    // A box dropped before `daw` lands before the part whose place it
+    // takes: that is the name its place is kept under.
+    assert_eq!(placed_as(&a, "daw"), "bridge");
+    assert_eq!(placed_as(&a, "strih"), "strih");
+    assert_eq!(placed_as(&a, "gone"), "gone");
     // Every box of the machine says the machine's place and moves it.
     let p = layout(&a);
     let s = svg(&a, &p, None);
@@ -887,6 +892,7 @@ fn a_machine_takes_its_own_place_else_its_first_parts_and_its_rows_stand_with_it
     // wins over its parts', the same in every view.
     g.places.push(("daw".into(), "Stage".into()));
     assert_eq!(titles(&g, Layer::Audio), ["Stage", NO_PLACE]);
+    assert_eq!(placed_as(&only(&g, Layer::Audio), "daw"), "daw");
     // `strih` in a place: on every view it stands there, whichever of its
     // parts the view shows.
     g.places.push(("strih".into(), "Regie".into()));

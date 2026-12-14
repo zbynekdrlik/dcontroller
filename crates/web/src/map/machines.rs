@@ -444,17 +444,26 @@ pub struct Row {
     pub hidden: bool,
 }
 
+/// A part as the page names it: a rig service by its app and version (its
+/// box's name line; its id is an address), every other part by its name.
+pub fn part_name(n: &Node) -> &str {
+    match n.kind {
+        NodeKind::Service if !n.lines[0].is_empty() => &n.lines[0],
+        _ => &n.name,
+    }
+}
+
 /// Row `i` of its machine in `g`.
 pub fn row(g: &Graph, i: usize) -> Row {
     let n = &g.nodes[i];
     let machine = machine_of(g, i).map(|m| g.nodes[m].name.as_str());
-    let label = match n.kind {
-        NodeKind::Service => n.lines[0].clone(),
-        _ if machine.is_some_and(|m| m.eq_ignore_ascii_case(&n.name)) && !n.lines[0].is_empty() => {
+    // The part that carries the machine's name says what it is instead.
+    let label =
+        if machine.is_some_and(|m| m.eq_ignore_ascii_case(&n.name)) && !n.lines[0].is_empty() {
             n.lines[0].clone()
-        }
-        _ => n.name.clone(),
-    };
+        } else {
+            part_name(n).to_owned()
+        };
     let (state, trouble) = node_state(g, i);
     if state >= State::Warn {
         return Row {

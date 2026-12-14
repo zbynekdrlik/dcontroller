@@ -189,7 +189,8 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// its capture, two devices with its name: bad; its outputs' quality,
 /// #245: warn or bad as its node judges it); an absent device is not on
 /// the network (dimmed, no colour). Its lines carry their own states. A
-/// machine's (#260) is its worst part's, with each part in trouble named.
+/// machine's (#260) is its worst part's, with each part in trouble named
+/// (a service by its app, never by its address).
 pub fn node_state(g: &Graph, i: usize) -> (State, String) {
     let n = &g.nodes[i];
     if let Some(h) = n.health {
@@ -209,7 +210,9 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
                     worst,
                     rows.iter()
                         .filter(|r| r.1.0 >= State::Warn)
-                        .map(|(r, (_, words))| format!("{}: {words}", g.nodes[*r].name))
+                        .map(|(r, (_, words))| {
+                            format!("{}: {words}", super::machines::part_name(&g.nodes[*r]))
+                        })
                         .collect::<Vec<_>>()
                         .join(" · "),
                 ),

@@ -1639,6 +1639,15 @@ fn placed_at(g: &Graph, i: usize) -> Option<usize> {
     })
 }
 
+/// The name the box called `name` is placed under (#260): a machine that
+/// stands by a part's place is kept there under that part's name, so a
+/// box dropped before it lands before it. Every other box: its own name.
+pub fn placed_as(g: &Graph, name: &str) -> String {
+    machine_node_of(g, name)
+        .and_then(|m| placed_at(g, m))
+        .map_or_else(|| name.to_owned(), |k| g.places[k].0.clone())
+}
+
 /// The place box `i` stands in, as the page says it (#260: a machine's
 /// may be a part's); `None` in "no place set".
 pub fn place_of(g: &Graph, i: usize) -> Option<&str> {

@@ -494,6 +494,9 @@ pub fn MapPage() -> impl IntoView {
                         place,
                         before,
                     } => {
+                        // A machine standing by a part's place (#260) is
+                        // kept in its place's order under that part's name.
+                        let before = before.map(|b| all.with_untracked(|g| map::placed_as(g, &b)));
                         send_place(&dcontroller_api::Place {
                             device,
                             place,
