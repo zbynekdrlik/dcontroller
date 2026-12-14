@@ -37,6 +37,12 @@ pub struct MapCtl {
     /// kept here, since the detail is drawn again on every change.
     pub place_draft: RwSignal<Option<(String, String)>>,
     pub place_note: RwSignal<String>,
+    /// The Audio drawing's chips (#255): the devices left out by their
+    /// setting drawn again.
+    pub reveal: RwSignal<map::show::Reveal>,
+    /// What the last change of a device's setting said (device, words):
+    /// kept here, since the detail is drawn again on every change.
+    pub show_note: RwSignal<Option<(String, String)>>,
     /// The rig services (#197), as `/api/services` last gave them.
     pub services: RwSignal<Option<Result<Vec<dcontroller_api::service::Service>, String>>>,
 }
@@ -342,7 +348,26 @@ pub fn MapPage() -> impl IntoView {
     // The line pointed at, or its label (#206): the label lies in its own
     // layer over every line, so the two stand out together by the drawing.
     let hover_line = RwSignal::new(None::<String>);
-    let placed = Memo::new(move |_| graph.with(map::layout));
+    // What the drawing shows (#255): on the Audio view, the devices left
+    // out by the owner's setting go, unless a chip draws them again. Only
+    // the drawing: the tables, the strip and the panel keep the whole view.
+    let drawn = Memo::new(move |_| {
+        let layer = m.layer.get();
+        let reveal = m.reveal.get();
+        graph.with(|g| {
+            if layer != map::Layer::Audio {
+                return map::show::Drawn {
+                    graph: g.clone(),
+                    ..map::show::Drawn::default()
+                };
+            }
+            m.places.with(|p| {
+                let shows = p.as_ref().map_or(&[][..], |p| p.shows.as_slice());
+                map::show::apply(g, shows, reveal)
+            })
+        })
+    });
+    let placed = Memo::new(move |_| drawn.with(|d| map::layout(&d.graph)));
     let drawing = move || {
         let show = map::Show {
             problems: m.problems.get(),
@@ -352,7 +377,8 @@ pub fn MapPage() -> impl IntoView {
         };
         // Only what was chosen is drawn as chosen (#213): the worst line
         // the panel shows while nothing is chosen is not.
-        graph.with(|g| {
+        drawn.with(|d| {
+            let g = &d.graph;
             let chosen = m.chosen.get().filter(|c| map::has(g, c));
             placed.with(|p| map::svg_with(g, p, chosen.as_ref(), &show))
         })
@@ -642,6 +668,10 @@ pub fn MapPage() -> impl IntoView {
                     aria-pressed=move || m.problems.get().to_string()
                     class=move || if m.problems.get() { "seg solo on" } else { "seg solo" }
                     on:click=move |_| m.problems.update(|p| *p = !*p)>"Problems only"</button>
+                // The devices left out by their setting (#255): Audio only.
+                {move || (m.layer.get() == map::Layer::Audio).then(|| view! {
+                    <crate::mapshow::RevealChips drawn=drawn/>
+                })}
             </span>
             <span class="status" data-testid="status">{status}</span>
         </div>

@@ -75,6 +75,8 @@ pub struct RenamePlan {
     pub scenes: Vec<SceneRefs>,
     /// Its place on the Map.
     pub place: Option<String>,
+    /// When it is drawn on the Map (#255): it moves with the name.
+    pub show: crate::MapShow,
     pub history: HistoryKeys,
 }
 

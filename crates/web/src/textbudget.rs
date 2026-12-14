@@ -31,6 +31,7 @@ mod tests {
         ("mapdetail/tables.rs", include_str!("mapdetail/tables.rs")),
         ("mapdetail/words.rs", include_str!("mapdetail/words.rs")),
         ("mappage.rs", include_str!("mappage.rs")),
+        ("mapshow.rs", include_str!("mapshow.rs")),
         ("mapstrip.rs", include_str!("mapstrip.rs")),
         ("matrix.rs", include_str!("matrix.rs")),
         ("mdns.rs", include_str!("mdns.rs")),

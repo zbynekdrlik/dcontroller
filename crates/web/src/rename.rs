@@ -423,6 +423,7 @@ fn plan_view(
                     <tr><th>"Scenes"</th><td data-testid="rename-plan-scenes">{scenes_text(p)}</td></tr>
                     <tr><th>"Place"</th>
                         <td data-testid="rename-plan-place">{p.place.clone().unwrap_or_else(|| "none".into())}</td></tr>
+                    <tr><th>"Show on the Map"</th><td data-testid="rename-plan-show">{p.show.words()}</td></tr>
                     <tr><th>"History"</th><td data-testid="rename-plan-history">{history_text(&p.history)}</td></tr>
                 </table>
                 <div class="buttons">

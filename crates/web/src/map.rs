@@ -12,13 +12,16 @@ pub mod labels;
 #[cfg(test)]
 mod onemodel;
 mod paths;
+pub mod show;
 mod subcols;
 use subcols::Slot;
 #[cfg(test)]
 mod testkit;
 mod views;
 
-pub use views::{Layer, asio_node_of, chosen_box, drag_owner, node_sel, node_state, only};
+pub use views::{
+    Layer, asio_node_of, chosen_box, drag_owner, in_trouble, node_sel, node_state, only,
+};
 
 /// How a connection did in the chosen window ([`Span`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -266,6 +269,11 @@ pub struct Node {
     /// How many devices answer under its name, when more than one (#169,
     /// dstack's warning): its box says so in red.
     pub same_name: Option<usize>,
+    /// The sources it is subscribed to that the drawing leaves out while
+    /// they are off the network (#255), each with its own words ("not on
+    /// the network", "on another network"): said on its box instead of
+    /// their lines. Empty for none (and in every graph but the drawn one).
+    pub hidden_sources: Vec<(String, String)>,
     /// A rig service's own health (#197): its box's colour. `None` for
     /// every other box.
     pub health: Option<State>,
@@ -812,6 +820,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             capture: None,
             out: None,
             same_name: None,
+            hidden_sources: Vec::new(),
             health: None,
             app: None,
             of: None,
@@ -1010,6 +1019,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             out: None,
             same_name: None,
+            hidden_sources: Vec::new(),
             health: None,
             app: None,
             of: None,
@@ -1048,6 +1058,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             out: None,
             same_name: None,
+            hidden_sources: Vec::new(),
             health: None,
             app: None,
             of: None,
@@ -1095,6 +1106,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                         capture: None,
                         out: None,
                         same_name: None,
+                        hidden_sources: Vec::new(),
                         health: None,
                         app: None,
                         of: None,
@@ -1207,6 +1219,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             out: None,
             same_name: None,
+            hidden_sources: Vec::new(),
             health: None,
             app: None,
             of: Some(dev),
@@ -2115,14 +2128,9 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     let good = |e: &Edge| matches!(e.state, State::Ok | State::Unknown);
     // A box's own state (#213): its frame's colour, only for trouble.
     let states: Vec<State> = g.nodes.iter().map(|n| node_state(n).0).collect();
-    // A box with no trouble of its own and no line in trouble is calm.
-    let calm = |i: usize| {
-        !matches!(states[i], State::Warn | State::Bad)
-            && !g
-                .edges
-                .iter()
-                .any(|e| !good(e) && (e.from == i || e.to == i))
-    };
+    // A box with no trouble of its own and no line in trouble is calm: the
+    // one rule "only on a problem" uses too (#255).
+    let calm = |i: usize| !in_trouble(g, i);
     let hit = |n: &Node| !show.find.is_empty() && n.name.to_lowercase().contains(&show.find);
     let on = |e: &Edge| chosen.is_some_and(|c| c.same(&e.sel));
     // A chosen box of any kind (#213): marked, its lines brought forward,
@@ -2357,12 +2365,22 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             )
         });
         // Two devices with its name (#169): said where its second line is.
+        // Else its sources the drawing leaves out while off (#255), named in
+        // its hover, instead of their lines across the Map.
         let third = match n.same_name {
             Some(count) => format!(
                 r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
                 r.x + 12.0,
                 r.y + 52.0,
                 esc(&format!("same name: {count} devices"))
+            ),
+            None if !n.hidden_sources.is_empty() => format!(
+                r#"<text class="sub" data-testid="map-node-hidden" data-count="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
+                n.hidden_sources.len(),
+                r.x + 12.0,
+                r.y + 52.0,
+                esc(&show::hidden_hover(&n.hidden_sources)),
+                esc(&show::hidden_words(n.hidden_sources.len()))
             ),
             None => format!(
                 r#"<text class="sub" x="{:.1}" y="{:.1}">{}</text>"#,

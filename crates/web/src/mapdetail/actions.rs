@@ -369,6 +369,8 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {net}
         {orphans.into_iter().map(|from| view! { <crate::resend::Switch from=from to=name.clone() named=true/> }).collect_view()}
         {place}
+        // When its box is drawn (#255): a Dante device's, listed or not.
+        {(!video_box).then(|| view! { <crate::mapshow::ShowEdit device=name.clone()/> })}
         {body}
     }
     .into_any()

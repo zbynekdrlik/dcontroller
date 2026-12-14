@@ -8,6 +8,8 @@ pub mod netcfg;
 mod rename;
 pub mod resend;
 pub use rename::*;
+mod mapshow;
+pub use mapshow::*;
 mod scene;
 pub use scene::*;
 pub mod service;
@@ -490,6 +492,9 @@ pub struct Places {
     /// The places in use, in the order of their first use: what the page
     /// offers.
     pub names: Vec<String>,
+    /// When each device is drawn on the Map (#255), only those set to
+    /// other than [`MapShow::Always`], by name.
+    pub shows: Vec<DeviceShow>,
 }
 
 /// A device's place; as `POST /api/place`, an empty `place` takes it away.

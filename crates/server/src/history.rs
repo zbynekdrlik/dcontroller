@@ -130,6 +130,9 @@ const MIGRATIONS: &[&str] = &[
     // 18: the receivers of the last switch still waiting to come online
     // (#252, a JSON list), so a restart keeps following them.
     "ALTER TABLE scene_last ADD COLUMN waiting TEXT NOT NULL DEFAULT '[]';",
+    // 19: when each device is drawn on the Map (#255): only the devices
+    // set to other than always (`mapshow.rs`).
+    crate::mapshow::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -550,8 +553,19 @@ impl Store {
 
     /// Each view and thing opened in the last [`USAGE_DAYS`], the most
     /// opened first.
-    /// Every device's place, the places in the order of their first use.
+    /// Every device's place, the places in the order of their first use,
+    /// and when each device is drawn (#255).
     pub fn places(&self) -> Result<api::Places, String> {
+        let (places, names) = self.places_only()?;
+        Ok(api::Places {
+            places,
+            names,
+            shows: self.shows()?,
+        })
+    }
+
+    /// The places and their order, without the settings.
+    fn places_only(&self) -> Result<(Vec<api::Place>, Vec<String>), String> {
         let db = self.conn();
         let mut q = db
             .prepare(
@@ -580,7 +594,7 @@ impl Store {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<String>, _>>()
             .map_err(|e| e.to_string())?;
-        Ok(api::Places { places, names })
+        Ok((places, names))
     }
 
     /// Writes down the devices listed at `now`. A device's record is kept
@@ -664,7 +678,8 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Forgets a device and takes its place away. Whether it was known.
+    /// Forgets a device and takes its place and its Map setting (#255)
+    /// away. Whether it was known.
     pub fn forget(&self, name: &str) -> Result<bool, String> {
         let db = self.conn();
         let n = db
@@ -675,6 +690,7 @@ impl Store {
             params![name],
         )
         .map_err(|e| e.to_string())?;
+        crate::mapshow::forget(&db, name).map_err(|e| e.to_string())?;
         Ok(n > 0)
     }
 

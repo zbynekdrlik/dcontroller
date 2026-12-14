@@ -166,6 +166,8 @@ test.describe("renames", () => {
       await expect(subs.filter({ hasText: `${DEVICE} 1 · Stage L ← ${NEW} 1 · Mix L` })).toHaveCount(1);
       await expect(page.getByTestId("rename-plan-scenes")).toContainText(`${SCENE} (1)`);
       await expect(page.getByTestId("rename-plan-place")).toHaveText(PLACE);
+      // Its Map setting moves with it too (#255); nothing set: always.
+      await expect(page.getByTestId("rename-plan-show")).toHaveText("always");
       await expect(page.getByTestId("rename-plan-history")).toContainText("latency as receiver");
       await page.getByTestId("rename-back").click();
       await expect(page.getByTestId("rename-input")).toHaveValue(NEW);
