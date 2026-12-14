@@ -64,6 +64,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("multicast", _) => format!("new multicast flow @ {}", e.rx_device),
         ("scene", w) => format!("scene {w}: {}", e.rx_label),
         ("place", "order") => format!("order of the places on the Map: {}", e.rx_label),
+        // When a device is drawn (#255): before and after in words.
+        ("place", "show") => format!("show on the Map @ {}", e.rx_device),
         ("place", _) => format!("place on the Map @ {}", e.rx_device),
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
         // A tally light's number (#246): its letter, its service.
@@ -438,6 +440,28 @@ mod tests {
         assert!(!t.take(three));
         let four = t.start();
         assert!(t.take(four));
+    }
+
+    #[test]
+    fn a_map_setting_entry_names_its_device_and_both_words() {
+        let e = ChangeEntry {
+            kind: "place".into(),
+            what: "show".into(),
+            rx_device: "dsg".into(),
+            name_before: Some("always".into()),
+            name_after: Some("only when on".into()),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "show on the Map @ dsg"
+        );
+        assert_eq!(
+            changes::around(&change_target(&chan::Index::default(), &e), "dsg"),
+            Some(("show on the Map @ ", ""))
+        );
+        assert_eq!(value_text(&e.kind, &e.name_before), "always");
+        assert_eq!(value_text(&e.kind, &e.name_after), "only when on");
     }
 
     #[test]

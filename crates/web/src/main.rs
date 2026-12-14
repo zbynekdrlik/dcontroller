@@ -27,6 +27,7 @@ mod lat;
 mod map;
 mod mapdetail;
 mod mappage;
+mod mapshow;
 mod mapstrip;
 mod matrix;
 mod mdns;
@@ -135,6 +136,8 @@ fn App() -> impl IntoView {
         places: RwSignal::new(None),
         place_draft: RwSignal::new(None),
         place_note: RwSignal::new(String::new()),
+        reveal: RwSignal::new(map::show::Reveal::default()),
+        show_note: RwSignal::new(None),
         services: RwSignal::new(None),
     };
     provide_context(mp);

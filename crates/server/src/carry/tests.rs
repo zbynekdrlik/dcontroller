@@ -102,6 +102,10 @@ fn places() -> api::Places {
             before: None,
         }],
         names: vec!["STAGE".into()],
+        shows: vec![api::DeviceShow {
+            device: "MICS".into(),
+            show: api::MapShow::WhenOn,
+        }],
     }
 }
 
@@ -168,6 +172,8 @@ fn the_plan_lists_every_receiver_scene_place_and_the_ones_off_the_network() {
         }]
     );
     assert_eq!(p.place.as_deref(), Some("STAGE"));
+    // Its Map setting (#255), case aside, moves with it.
+    assert_eq!(p.show, api::MapShow::WhenOn);
     assert_eq!(p.history, history);
 }
 
@@ -251,6 +257,12 @@ fn a_confirmed_plan_runs_only_when_the_live_one_is_the_same() {
     let mut placed = p.clone();
     placed.place = None;
     assert!(changed_since(&p, &placed).unwrap().contains("place"));
+    let mut shown = p.clone();
+    shown.show = api::MapShow::Always;
+    assert_eq!(
+        changed_since(&p, &shown).unwrap(),
+        "its Map setting changed since the plan"
+    );
     let mut scened = p.clone();
     scened.scenes.push(api::SceneRefs {
         name: "new".into(),
