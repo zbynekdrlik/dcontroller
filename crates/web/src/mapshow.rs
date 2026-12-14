@@ -123,7 +123,9 @@ pub fn ShowEdit(device: String) -> impl IntoView {
 }
 
 /// The Audio drawing's chips (#255): each shows while it has devices to
-/// draw again (or while it is on), its count in its label.
+/// draw again (or while it is on), its count in its label. A chip is built
+/// again only when its count or its state changes, never on every poll
+/// that draws the Map again (a click on a button being replaced is lost).
 #[component]
 pub fn RevealChips(drawn: Memo<Drawn>) -> impl IntoView {
     let m = expect_context::<MapCtl>();
@@ -133,9 +135,9 @@ pub fn RevealChips(drawn: Memo<Drawn>) -> impl IntoView {
                      on: fn(&Reveal) -> bool,
                      flip: fn(&mut Reveal),
                      count: fn(&Drawn) -> usize| {
+        let state = Memo::new(move |_| (drawn.with(count), m.reveal.with(on)));
         move || {
-            let n = drawn.with(count);
-            let pressed = m.reveal.with(on);
+            let (n, pressed) = state.get();
             (n > 0 || pressed).then(|| {
                 view! {
                     <button data-testid=id title=title aria-pressed=pressed.to_string()

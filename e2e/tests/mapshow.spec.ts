@@ -77,7 +77,10 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     expect(await setting()).toBe("when-on");
     await expect(node(GONE)).toHaveCount(0);
     await expect(line).toHaveCount(0);
-    await expect(mark).toHaveText("1 source offline");
+    // Its words, the source's name in its hover (an SVG `<title>` inside the
+    // text, so the text's content holds both).
+    await expect(mark).toHaveAttribute("data-count", "1");
+    await expect(mark).toContainText("1 source offline");
     await expect(mark.locator("title")).toHaveText(`${GONE}: off the network, not drawn`);
     await expect(offline).toHaveText("1 offline");
     await expect(offline).toHaveAttribute("aria-pressed", "false");
