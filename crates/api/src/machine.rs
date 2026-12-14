@@ -25,13 +25,18 @@ pub struct MachineJoin {
 }
 
 /// `POST /api/machine`: joins every part to `machine`; an empty `machine`
-/// takes them out of the machine they were joined to. Both fields are
-/// required: a request with no `machine` is refused, never taken as "out".
-/// Naming a machine is this request with all its parts.
+/// takes them out of the machine they were joined to. Both are required: a
+/// request with no `machine` is refused, never taken as "out". Naming a
+/// machine is this request with all its parts and the name it had (`was`):
+/// its place on the Map is kept under its name, so it moves with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineSet {
     pub parts: Vec<String>,
     pub machine: String,
+    /// The machine's name before, when this names a machine anew (its
+    /// address while it had no name): its place follows to `machine`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
 }
 
 impl Places {
@@ -102,6 +107,13 @@ mod tests {
         .unwrap();
         assert_eq!(s.parts, ["strih-snv-obs", "strih-snv"]);
         assert_eq!(s.machine, "strih-snv");
+        // A join names no machine before; a new name says the one it had.
+        assert_eq!(s.was, None);
+        assert!(!serde_json::to_string(&s).unwrap().contains("was"));
+        let named: MachineSet =
+            serde_json::from_str(r#"{"parts":["a","b"],"machine":"fohabl","was":"10.77.7.30"}"#)
+                .unwrap();
+        assert_eq!(named.was.as_deref(), Some("10.77.7.30"));
         // Out of its machine: an empty name, said so.
         let out: MachineSet =
             serde_json::from_str(r#"{"parts":["strih-snv-obs"],"machine":""}"#).unwrap();

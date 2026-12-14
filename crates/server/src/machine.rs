@@ -23,6 +23,15 @@ pub const SCHEMA: &str = "CREATE TABLE machine (part TEXT PRIMARY KEY COLLATE NO
          machine TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL, user TEXT NOT NULL)
          WITHOUT ROWID;";
 
+/// What a request changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Joined {
+    /// Per part, the machine it was joined to before.
+    pub before: Vec<Option<String>>,
+    /// The place that moved with the machine's name, when it had one.
+    pub place: Option<String>,
+}
+
 impl Store {
     /// Every join, by machine, then part.
     pub fn machines(&self) -> Result<Vec<api::MachineJoin>, String> {
@@ -41,17 +50,18 @@ impl Store {
         .map_err(|e| e.to_string())
     }
 
-    /// Joins every one of `parts` to `machine` (empty: takes each out of
-    /// its machine), by `user` at `at`, all or nothing. The machine's name
-    /// takes this spelling on every part joined to it. Gives, per part, the
-    /// machine it was joined to before.
+    /// Joins every one of `req`'s parts to its machine (empty: takes each
+    /// out of its machine), by `user` at `at`, all or nothing. The
+    /// machine's name takes this spelling on every part joined to it, and
+    /// the place kept under the name the machine had (`was`) moves to its
+    /// new name.
     pub fn set_machine(
         &self,
-        parts: &[String],
-        machine: &str,
+        req: &api::MachineSet,
         at: i64,
         user: &str,
-    ) -> Result<Vec<Option<String>>, String> {
+    ) -> Result<Joined, String> {
+        let (parts, machine) = (&req.parts, req.machine.as_str());
         let mut db = self.conn();
         let tx = db.transaction().map_err(|e| e.to_string())?;
         let before = parts
@@ -79,8 +89,15 @@ impl Store {
             }
             .map_err(|e| e.to_string())?;
         }
+        // A machine named anew keeps its place: a place belongs to a name.
+        let place = match req.was.as_deref() {
+            Some(old) if !machine.is_empty() && old != machine => {
+                crate::carry::store::move_place(&tx, old, machine).map_err(|e| e.to_string())?
+            }
+            _ => None,
+        };
         tx.commit().map_err(|e| e.to_string())?;
-        Ok(before)
+        Ok(Joined { before, place })
     }
 }
 
@@ -148,24 +165,52 @@ pub fn validate(req: &api::MachineSet) -> Result<(), String> {
             api::MACHINE_LEN
         ));
     }
+    // The name it had may be a box's (its video node's) or its address.
+    if req.was.as_ref().is_some_and(|w| !crate::is_box_name(w)) {
+        return Err("not a machine's name before".to_owned());
+    }
     Ok(())
 }
 
 /// The Changes entries of a request and its outcome: one per part, with
 /// the machine it was joined to before, the one asked for and the one it
-/// is joined to after (or why nothing was stored).
+/// is joined to after (or why nothing was stored); and one for the place
+/// that moved with the machine's name.
 pub fn entries(
     who: &str,
     at: i64,
     req: &api::MachineSet,
-    done: &Result<Vec<Option<String>>, String>,
+    done: &Result<Joined, String>,
 ) -> Vec<api::ChangeEntry> {
     let asked = (!req.machine.is_empty()).then(|| req.machine.clone());
+    let moved = done
+        .as_ref()
+        .ok()
+        .and_then(|d| d.place.clone())
+        .map(|place| api::ChangeEntry {
+            at: u64::try_from(at).unwrap_or(0),
+            user: who.to_owned(),
+            kind: "place".to_owned(),
+            what: "place".to_owned(),
+            rx_device: req.machine.clone(),
+            name_before: Some(place.clone()),
+            name_asked: Some(place.clone()),
+            name_after: Some(place),
+            ok: true,
+            message: format!(
+                "place kept with the machine's new name (was {})",
+                req.was.as_deref().unwrap_or_default()
+            ),
+            ..api::ChangeEntry::default()
+        });
     req.parts
         .iter()
         .enumerate()
         .map(|(i, part)| {
-            let before = done.as_ref().ok().and_then(|b| b.get(i).cloned().flatten());
+            let before = done
+                .as_ref()
+                .ok()
+                .and_then(|d| d.before.get(i).cloned().flatten());
             let same = match (&before, &asked) {
                 (Some(b), Some(a)) => b == a,
                 (None, None) => true,
@@ -190,6 +235,7 @@ pub fn entries(
                 ..api::ChangeEntry::default()
             }
         })
+        .chain(moved)
         .collect()
 }
 
@@ -208,10 +254,10 @@ pub async fn machine_set(
     })?;
     tokio::task::spawn_blocking(move || {
         let at = history::unix_now();
-        let done = s.history.set_machine(&req.parts, &req.machine, at, &who);
+        let done = s.history.set_machine(&req, at, &who);
         match &done {
-            Ok(before) => info!(user = %who, parts = ?req.parts, machine = %req.machine,
-                ?before, "machine: joins set"),
+            Ok(d) => info!(user = %who, parts = ?req.parts, machine = %req.machine,
+                was = ?req.was, before = ?d.before, place = ?d.place, "machine: joins set"),
             Err(e) => {
                 warn!(user = %who, parts = ?req.parts, error = %e, "machine: not stored");
             }

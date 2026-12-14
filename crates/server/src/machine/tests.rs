@@ -2,7 +2,7 @@
 
 use dcontroller_api::{self as api, MachineJoin};
 
-use super::{entries, validate};
+use super::{Joined, entries, validate};
 use crate::history::Store;
 
 fn join(part: &str, machine: &str) -> MachineJoin {
@@ -16,12 +16,14 @@ fn ask(parts: &[&str], machine: &str) -> api::MachineSet {
     api::MachineSet {
         parts: parts.iter().map(|p| (*p).to_owned()).collect(),
         machine: machine.into(),
+        was: None,
     }
 }
 
 fn set(st: &Store, parts: &[&str], machine: &str, at: i64) -> Vec<Option<String>> {
-    let parts: Vec<String> = parts.iter().map(|p| (*p).to_owned()).collect();
-    st.set_machine(&parts, machine, at, "owner").unwrap()
+    st.set_machine(&ask(parts, machine), at, "owner")
+        .unwrap()
+        .before
 }
 
 #[test]
@@ -246,8 +248,26 @@ fn a_request_names_boxes_and_a_plain_name_and_each_part_is_logged() {
         );
     }
 
+    // The name a machine had: a box's name or an address, never control
+    // characters.
+    let named = |was: &str| api::MachineSet {
+        was: Some(was.into()),
+        ..ask(&["dsg"], "pc")
+    };
+    assert!(validate(&named("10.77.7.30")).is_ok());
+    assert_eq!(
+        validate(&named("a\nb")),
+        Err("not a machine's name before".to_owned())
+    );
+    let joined = |before: Vec<Option<String>>| -> Result<Joined, String> {
+        Ok(Joined {
+            before,
+            place: None,
+        })
+    };
+
     let req = ask(&["strih-snv-obs", "strih-snv-intercom"], "strih-snv");
-    let done = Ok(vec![None, Some("old-pc".to_owned())]);
+    let done = joined(vec![None, Some("old-pc".to_owned())]);
     let log = entries("owner@x", 1_800_000_000, &req, &done);
     assert_eq!(log.len(), 2);
     let e = &log[0];
@@ -265,13 +285,23 @@ fn a_request_names_boxes_and_a_plain_name_and_each_part_is_logged() {
 
     // Taken out, and asked again: unchanged.
     let out = ask(&["strih-snv-obs", "never-joined"], "");
-    let log = entries("o", 1, &out, &Ok(vec![Some("strih-snv".to_owned()), None]));
+    let log = entries(
+        "o",
+        1,
+        &out,
+        &joined(vec![Some("strih-snv".to_owned()), None]),
+    );
     assert_eq!(log[0].message, "taken out of its machine");
     assert_eq!(log[0].name_before.as_deref(), Some("strih-snv"));
     assert_eq!(log[0].name_asked, None);
     assert_eq!(log[0].name_after, None);
     assert_eq!(log[1].message, "unchanged");
-    let same = entries("o", 1, &req, &Ok(vec![Some("strih-snv".to_owned()), None]));
+    let same = entries(
+        "o",
+        1,
+        &req,
+        &joined(vec![Some("strih-snv".to_owned()), None]),
+    );
     assert_eq!(same[0].message, "unchanged");
 
     let failed = entries("o", 1, &req, &Err("disk full".into()));
@@ -280,4 +310,81 @@ fn a_request_names_boxes_and_a_plain_name_and_each_part_is_logged() {
     assert_eq!(failed[0].name_before, None);
     assert_eq!(failed[0].name_after, None);
     assert_eq!(failed[0].message, "not stored: disk full");
+}
+
+#[test]
+fn a_machine_named_anew_keeps_its_place() {
+    // A place belongs to a name. The Ableton PC, still named by its
+    // address, was dragged to FOH1; then it is named.
+    let st = Store::memory().unwrap();
+    st.set_place("10.77.7.30", "FOH1", None).unwrap();
+    st.set_place("mbc-snv", "FOH2", None).unwrap();
+    let named = api::MachineSet {
+        was: Some("10.77.7.30".into()),
+        ..ask(&["ableton-dlisten", "ableton-dsend"], "fohabl")
+    };
+    let done = st.set_machine(&named, 10, "owner").unwrap();
+    assert_eq!(done.before, [None, None]);
+    assert_eq!(done.place.as_deref(), Some("FOH1"));
+    let places = |st: &Store| -> Vec<(String, String)> {
+        st.places()
+            .unwrap()
+            .places
+            .into_iter()
+            .map(|p| (p.device, p.place))
+            .collect()
+    };
+    assert_eq!(
+        places(&st),
+        [
+            ("fohabl".to_owned(), "FOH1".to_owned()),
+            ("mbc-snv".to_owned(), "FOH2".to_owned())
+        ]
+    );
+    // Logged with the joins: the place stayed, under the new name.
+    let log = entries("owner@x", 10, &named, &Ok(done));
+    assert_eq!(log.len(), 3);
+    let e = &log[2];
+    assert_eq!((e.kind.as_str(), e.what.as_str()), ("place", "place"));
+    assert_eq!(e.rx_device, "fohabl");
+    assert_eq!(e.name_before.as_deref(), Some("FOH1"));
+    assert_eq!(e.name_after.as_deref(), Some("FOH1"));
+    assert_eq!(
+        e.message,
+        "place kept with the machine's new name (was 10.77.7.30)"
+    );
+
+    // Named again, only its spelling: the place follows, no place is lost.
+    let respelled = api::MachineSet {
+        was: Some("fohabl".into()),
+        ..ask(&["ableton-dlisten", "ableton-dsend"], "FohAbl")
+    };
+    assert_eq!(
+        st.set_machine(&respelled, 11, "owner")
+            .unwrap()
+            .place
+            .as_deref(),
+        Some("FOH1")
+    );
+    assert_eq!(places(&st)[0], ("FohAbl".to_owned(), "FOH1".to_owned()));
+    // A machine with no place, a join (no name before) and a name taken
+    // off move none; the name taken off leaves the place where it is.
+    let bare = api::MachineSet {
+        was: Some("10.77.7.115".into()),
+        ..ask(&["strih-snv-obs"], "strih-snv")
+    };
+    assert_eq!(st.set_machine(&bare, 12, "owner").unwrap().place, None);
+    assert_eq!(
+        st.set_machine(&ask(&["mbc-snv"], "mbc"), 13, "owner")
+            .unwrap()
+            .place,
+        None
+    );
+    let off = api::MachineSet {
+        was: Some("FohAbl".into()),
+        ..ask(&["ableton-dlisten", "ableton-dsend"], "")
+    };
+    assert_eq!(st.set_machine(&off, 14, "owner").unwrap().place, None);
+    assert_eq!(places(&st).len(), 2);
+    assert_eq!(entries("o", 14, &off, &Ok(Joined::default())).len(), 2);
 }

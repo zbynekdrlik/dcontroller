@@ -281,7 +281,14 @@ fn use_rows(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<Vec<(i64, Stri
     rows.collect()
 }
 
-fn move_place(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<Option<String>> {
+/// Moves the place kept under `old` to `new` (a place belongs to a name:
+/// a device's, or a machine's, #260); a place left under `new` gives way.
+/// The place moved, if any.
+pub(crate) fn move_place(
+    tx: &Transaction<'_>,
+    old: &str,
+    new: &str,
+) -> rusqlite::Result<Option<String>> {
     let place: Option<String> = tx
         .query_row(
             "SELECT place FROM place WHERE device = ?1 COLLATE NOCASE",

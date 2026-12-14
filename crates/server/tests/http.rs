@@ -1111,3 +1111,53 @@ async fn a_machine_join_is_stored_answered_with_the_places_and_logged_per_part()
         true
     )));
 }
+
+#[tokio::test]
+async fn a_machine_named_anew_keeps_its_place_and_the_move_is_logged() {
+    let shared = off();
+    // The machine stands in a place under the name it has (its address).
+    let (status, _) = post_as_op(
+        shared.clone(),
+        "/api/place",
+        r#"{"device":"10.77.7.30","place":"FOH1"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/machine",
+        r#"{"parts":["ableton-dlisten","ableton-dsend"],"machine":"fohabl","was":"10.77.7.30"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    let placed: Vec<(&str, &str)> = p
+        .places
+        .iter()
+        .map(|x| (x.device.as_str(), x.place.as_str()))
+        .collect();
+    assert_eq!(placed, [("fohabl", "FOH1")]);
+    assert_eq!(p.machine_of("ableton-dsend"), Some("fohabl"));
+    // A name before that no box could have is refused.
+    let (status, why) = post_as_op(
+        shared.clone(),
+        "/api/machine",
+        r#"{"parts":["dsg"],"machine":"pc","was":"a\nb"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
+    let dir = web();
+    let res = app(dir.path(), shared)
+        .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let moved: Vec<_> = log
+        .iter()
+        .filter(|e| e.kind == "place" && e.what == "place" && e.rx_device == "fohabl")
+        .collect();
+    assert_eq!(moved.len(), 1, "{log:?}");
+    assert_eq!(moved[0].user, "op@example.com");
+    assert_eq!(moved[0].name_after.as_deref(), Some("FOH1"));
+}
