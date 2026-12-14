@@ -303,8 +303,13 @@ test("a bridge renamed outside dcontroller is shown, and its receivers move only
     const card = page.getByTestId("map-dev-renamed");
     await expect(card.locator(".alarm")).toHaveText(`${FAR.device} renamed to ${OUTSIDE}: 1 receiver lost its source`);
     await expect(card.locator(".alarm")).toHaveAttribute("title", `${RECEIVER} ← ${OUTSIDE} 1 · L`);
-    // The renamed box stands in its place, not in "no place set".
-    await expect(page.locator(`[data-testid="place-edit"][data-device="${OUTSIDE}"] [data-testid="place-input"]`)).toHaveValue(PLACE);
+    // The renamed box stands in its place, not in "no place set". The
+    // bridge runs on the test device's address, so the two are one machine
+    // (#260), named by that address until someone names it: the bridge is a
+    // row of it, and the machine stands in the bridge's place (it has none
+    // of its own).
+    await expect(page.locator(`[data-testid="machine-join"][data-part="${OUTSIDE}"]`)).toHaveAttribute("data-in", routed.ip);
+    await expect(page.locator(`[data-testid="place-edit"][data-device="${routed.ip}"] [data-testid="place-input"]`)).toHaveValue(PLACE);
 
     // A dismissed confirm moves nothing.
     page.once("dialog", (d) => d.dismiss());
