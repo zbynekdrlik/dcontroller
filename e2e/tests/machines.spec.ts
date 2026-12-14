@@ -347,6 +347,48 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
     await expect(box(VIDEO.obs)).toBeVisible();
     await expect(map.locator(".node.machine")).toHaveCount(0);
 
+    // One name, one machine: the test device joined to the name of a box
+    // that stands alone and has no join (the camera) is one machine with
+    // that box, by the name alone. The services that hang from the device
+    // come with it.
+    await page.goto(`/#map/device/${DEVICE}`);
+    await join(DEVICE).getByTestId("machine-input").fill(VIDEO.cam);
+    page.once("dialog", (d) => void d.accept());
+    await join(DEVICE).getByTestId("machine-set").click();
+    await expect(join(DEVICE)).toHaveAttribute("data-machine", VIDEO.cam);
+    expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [DEVICE], machine: VIDEO.cam });
+    await expect(frame(VIDEO.cam)).toBeVisible({ timeout: 30_000 });
+    await expect(map.locator(".node.machine")).toHaveCount(1);
+    await expect(row(DEVICE)).toHaveAttribute("data-drag", VIDEO.cam);
+    expect(await rows()).toEqual([VIDEO.cam, DEVICE, ...[...SERVICES].sort()]);
+    await expect(join(DEVICE)).toHaveAttribute("data-in", VIDEO.cam);
+    page.once("dialog", (d) => void d.accept());
+    await join(DEVICE).getByTestId("machine-out").click();
+    await expect(join(DEVICE)).toHaveAttribute("data-machine", "");
+    await expect(box(DEVICE)).toBeVisible({ timeout: 30_000 });
+    await expect(map.locator(".node.machine")).toHaveCount(0);
+
+    // A machine's name taken off in its panel: its parts' joins are
+    // cleared, and its place stays with its first part, so the box stands
+    // where the machine stood.
+    expect((await page.request.post("/api/machine", { data: { parts: [VIDEO.cam], machine: "ob-van" } })).status()).toBe(200);
+    expect((await page.request.post("/api/place", { data: { device: "ob-van", place: PLACE } })).status()).toBe(200);
+    await page.goto("/#map/machine/ob-van");
+    await expect(frame("ob-van")).toHaveAttribute("data-place", PLACE, { timeout: 30_000 });
+    const named = page.locator('[data-testid="machine-name"][data-machine="ob-van"]');
+    await named.getByTestId("machine-name-input").fill("");
+    page.once("dialog", (d) => {
+      asked = d.message();
+      void d.accept();
+    });
+    await named.getByTestId("machine-name-set").click();
+    await expect(map.locator(".node.machine")).toHaveCount(0, { timeout: 30_000 });
+    expect(asked).toBe(`Take the name off the machine ob-van? Parts: ${VIDEO.cam}, ${VIDEO.obs}.`);
+    expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [VIDEO.cam, VIDEO.obs], machine: "", was: "ob-van" });
+    expect(await joins()).toEqual([]);
+    expect(await placed()).toEqual({ [VIDEO.cam]: PLACE });
+    await expect(box(VIDEO.cam)).toHaveAttribute("data-place", PLACE, { timeout: 30_000 });
+
     // Every change is in Changes, per part, with the machine before and
     // after, by the user.
     const mine = newEntries(before, await changes()).filter((e) => e.kind === "place" && e.what === "machine");
@@ -360,12 +402,19 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
         `${DEVICE}: null > ob-van`,
         `${DEVICE}: ob-van > null`,
         `${VIDEO.cam}: ob-van > null`,
+        `${DEVICE}: null > ${VIDEO.cam}`,
+        `${DEVICE}: ${VIDEO.cam} > null`,
+        `${VIDEO.cam}: null > ob-van`,
+        `${VIDEO.cam}: ob-van > null`,
+        `${VIDEO.obs}: ob-van > null`,
       ].sort(),
     );
-    expect(posted.length).toBe(6);
-    // The place that followed the machine's name is logged with it.
-    const moved = newEntries(before, await changes()).filter((e) => e.kind === "place" && e.what === "place" && e.rx_device === "ob-van");
-    expect(moved.map((e) => e.message)).toContain("place kept with the machine's new name (was e2e-van)");
+    expect(posted.length).toBe(9);
+    // The place that followed the machine's name is logged with it, and
+    // the place that stayed with a part when the name was taken off.
+    const places = newEntries(before, await changes()).filter((e) => e.kind === "place" && e.what === "place");
+    expect(places.filter((e) => e.rx_device === "ob-van").map((e) => e.message)).toContain("place kept with the machine's new name (was e2e-van)");
+    expect(places.filter((e) => e.rx_device === VIDEO.cam).map((e) => e.message)).toContain("place kept with the part (the machine's name ob-van taken off)");
     await page.goto("/#changes");
     await expect(page.getByTestId("change-row").filter({ hasText: `machine on the Map @ ${VIDEO.cam}` }).first()).toBeVisible({ timeout: 30_000 });
   } finally {
