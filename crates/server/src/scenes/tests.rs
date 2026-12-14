@@ -507,6 +507,123 @@ fn a_read_back_reads_at_least_once() {
     assert_eq!(out.state.as_deref(), Some("pending"));
 }
 
+/// An answer that fails, as a lost ARC reply.
+fn lost() -> Result<Vec<api::RxChannel>, String> {
+    Err("timeout".to_owned())
+}
+
+#[test]
+fn a_failed_re_read_keeps_the_earlier_read_and_ends_the_wait() {
+    // One lost reply during the wait (#258): the row is judged on the
+    // receiver's earlier read, not "not read back", and the receiver is
+    // read no more, so one that died costs one failed read, not the bound.
+    let (reads, waits, out) = read_back_of("rx-a", "rx-a", "kept", SETTLE_READS, |n| {
+        if n == 0 {
+            read_as("Out 2", "tx-a", "pending")
+        } else {
+            lost()
+        }
+    });
+    assert_eq!((reads, waits), (2, 1));
+    assert_eq!(out.message, "done");
+    assert_eq!(out.after, src("Out 2", "tx-a"));
+    assert_eq!(out.state.as_deref(), Some("pending"));
+    assert!(!out.ok, "{out:?}");
+}
+
+/// The real read-back of channel 2 of `rx-a` and of `rx-b`, both kept and
+/// asking `Out 2` of `tx-a`, each receiver's n-th read (from 0) answered
+/// by `a` and `b`: the reads of each, the waits and the two rows' results.
+fn read_back_two(
+    a: impl Fn(usize) -> Result<Vec<api::RxChannel>, String>,
+    b: impl Fn(usize) -> Result<Vec<api::RxChannel>, String>,
+) -> (usize, usize, usize, Vec<api::ApplyRow>) {
+    let d = site();
+    let done: Vec<_> = ["rx-a", "rx-b"]
+        .into_iter()
+        .map(|rx| {
+            let r = row(rx, 2, "R", src("Out 2", "tx-a"));
+            (r, "kept".to_owned(), "done".to_owned())
+        })
+        .collect();
+    let (na, nb, waits) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let rows = read_rows(
+        "snv",
+        &["rx-a".to_owned(), "rx-b".to_owned()],
+        &done,
+        SETTLE_READS,
+        |name| {
+            let n = if name == "rx-a" { &na } else { &nb };
+            let i = n.get();
+            n.set(i + 1);
+            match name {
+                "rx-a" => a(i),
+                "rx-b" => b(i),
+                other => panic!("read of {other}"),
+            }
+        },
+        || d.clone(),
+        || waits.set(waits.get() + 1),
+    );
+    assert_eq!(rows.len(), 2);
+    (na.get(), nb.get(), waits.get(), rows)
+}
+
+/// `rx-b`'s answers: pending at its first `pending` reads, then connected.
+fn connects_after(pending: usize) -> impl Fn(usize) -> Result<Vec<api::RxChannel>, String> {
+    move |n| {
+        read_as(
+            "Out 2",
+            "tx-a",
+            if n < pending { "pending" } else { "connected" },
+        )
+    }
+}
+
+#[test]
+fn a_receiver_whose_re_read_fails_is_read_no_more_while_another_waits() {
+    // rx-b resolves at its third read; rx-a answers once, then fails.
+    for (first, ok) in [("connected", true), ("pending", false)] {
+        let (a, b, waits, rows) = read_back_two(
+            |n| {
+                if n == 0 {
+                    read_as("Out 2", "tx-a", first)
+                } else {
+                    lost()
+                }
+            },
+            connects_after(2),
+        );
+        assert_eq!((a, b, waits), (2, 3, 2), "{first}");
+        assert_eq!(rows[0].message, "done", "{first}");
+        assert_eq!(rows[0].state.as_deref(), Some(first));
+        assert_eq!(rows[0].ok, ok, "{rows:?}");
+        assert!(rows[1].ok, "{rows:?}");
+    }
+}
+
+#[test]
+fn a_receiver_whose_first_read_fails_is_read_again_while_another_waits() {
+    // No good read to keep: a later answer is its read back, and with
+    // none it stays "not read back", as before #258's re-read rule.
+    let (a, b, waits, rows) = read_back_two(
+        |n| {
+            if n == 0 {
+                lost()
+            } else {
+                read_as("Out 2", "tx-a", "connected")
+            }
+        },
+        connects_after(1),
+    );
+    assert_eq!((a, b, waits), (2, 2, 1));
+    assert!(rows[0].ok && rows[1].ok, "{rows:?}");
+    let (a, b, waits, rows) = read_back_two(|_| lost(), connects_after(2));
+    assert_eq!((a, b, waits), (3, 3, 2));
+    assert_eq!(rows[0].message, "done; not read back: timeout");
+    assert!(!rows[0].ok && rows[1].ok, "{rows:?}");
+}
+
 #[test]
 fn the_store_keeps_scenes_newest_first_and_refuses_a_name_in_use() {
     let st = Store::memory().unwrap();
