@@ -312,15 +312,15 @@ fn a_row_waits_only_while_sent_to_a_listed_source_and_pending() {
             Ok(vec![rx(2, "R", src("Out 2", "tx-a"), Some(st))]),
         )])
     };
-    assert!(settling(&sent, &d, &read("pending")));
-    assert!(!settling(&sent, &d, &read("connected")));
+    assert!(!settling(&sent, &d, &read("pending")).is_empty());
+    assert!(settling(&sent, &d, &read("connected")).is_empty());
     let kept = vec![(sent[0].0.clone(), "kept".to_owned())];
-    assert!(!settling(&kept, &d, &read("pending")));
+    assert!(settling(&kept, &d, &read("pending")).is_empty());
     let gone = vec![(
         row("rx-a", 2, "R", src("Out 2", "tx-gone")),
         "changed".to_owned(),
     )];
-    assert!(!settling(&gone, &d, &read("pending")));
+    assert!(settling(&gone, &d, &read("pending")).is_empty());
 }
 
 #[test]

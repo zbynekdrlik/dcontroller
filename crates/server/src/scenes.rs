@@ -308,23 +308,66 @@ pub fn totals(rows: &[api::ApplyRow]) -> api::ApplyTotals {
     }
 }
 
-/// A row still being set up: sent, its source on the network, pending.
-fn settling(
-    rows: &[(api::SceneRow, String)],
+/// The rows still being set up, each with its action and its channel as
+/// read: sent, its source on the network, pending.
+fn settling<'a>(
+    rows: &'a [(api::SceneRow, String)],
     devices: &api::Devices,
-    read: &BTreeMap<String, Result<Vec<api::RxChannel>, String>>,
-) -> bool {
-    rows.iter().any(|(r, action)| {
-        action == "changed"
-            && r.source
-                .as_ref()
-                .is_some_and(|s| listed(devices, &s.device).is_some())
-            && read
-                .get(&r.rx_device.to_ascii_lowercase())
+    read: &'a BTreeMap<String, Result<Vec<api::RxChannel>, String>>,
+) -> Vec<(&'a api::SceneRow, &'a str, &'a api::RxChannel)> {
+    rows.iter()
+        .filter(|(r, action)| {
+            action == "changed"
+                && r.source
+                    .as_ref()
+                    .is_some_and(|s| listed(devices, &s.device).is_some())
+        })
+        .filter_map(|(r, action)| {
+            read.get(&r.rx_device.to_ascii_lowercase())
                 .and_then(|x| x.as_ref().ok())
                 .and_then(|rx| rx.iter().find(|c| c.channel == r.rx_channel))
-                .is_some_and(|c| c.state.as_deref() == Some("pending"))
-    })
+                .filter(|c| c.state.as_deref() == Some("pending"))
+                .map(|c| (r, action.as_str(), c))
+        })
+        .collect()
+}
+
+/// Reads the receivers `devices` (`read_rx`) until no row of `rows` is
+/// still being set up ([`settling`] against what `listed_now` lists), at
+/// most `reads` times with `wait` between two reads, and gives each
+/// receiver's last read by its lowercase name. `name` is the scene's, for
+/// the log. Pure over its three callbacks, so the loop is unit-tested
+/// without a network.
+fn settle(
+    name: &str,
+    devices: &[String],
+    rows: &[(api::SceneRow, String)],
+    reads: usize,
+    mut read_rx: impl FnMut(&str) -> Result<Vec<api::RxChannel>, String>,
+    mut listed_now: impl FnMut() -> api::Devices,
+    mut wait: impl FnMut(),
+) -> BTreeMap<String, Result<Vec<api::RxChannel>, String>> {
+    let reads = reads.max(1);
+    let mut read: BTreeMap<String, Result<Vec<api::RxChannel>, String>> = BTreeMap::new();
+    for attempt in 1..=reads {
+        for d in devices {
+            let r = read_rx(d);
+            if let Err(e) = &r {
+                warn!(device = %d, attempt, error = %e, "scene: read back failed");
+            }
+            read.insert(d.to_ascii_lowercase(), r);
+        }
+        if settling(rows, &listed_now(), &read).is_empty() {
+            info!(%name, attempt, "scene: read back settled");
+            break;
+        }
+        if attempt == reads {
+            warn!(%name, attempt, "scene: rows still being set up after the last read back");
+        } else {
+            wait();
+        }
+    }
+    read
 }
 
 /// The rows a preview shows as changing.
@@ -827,29 +870,19 @@ impl Scenes {
         scene: &api::Scene,
         done: &[(api::SceneRow, String, String)],
     ) -> Vec<api::ApplyRow> {
-        let mut read: BTreeMap<String, Result<Vec<api::RxChannel>, String>> = BTreeMap::new();
         let pairs: Vec<(api::SceneRow, String)> = done
             .iter()
             .map(|(r, a, _)| (r.clone(), a.clone()))
             .collect();
-        for attempt in 1..=SETTLE_READS {
-            for d in &scene.devices {
-                let r = dante::read_rx_now(dante, d);
-                if let Err(e) = &r {
-                    warn!(device = %d, attempt, error = %e, "scene: read back failed");
-                }
-                read.insert(d.to_ascii_lowercase(), r);
-            }
-            if !settling(&pairs, &dante::snapshot(dante), &read) {
-                info!(name = %scene.name, attempt, "scene: read back settled");
-                break;
-            }
-            if attempt == SETTLE_READS {
-                warn!(name = %scene.name, attempt, "scene: rows still being set up after the last read back");
-            } else {
-                std::thread::sleep(SETTLE_EVERY);
-            }
-        }
+        let read = settle(
+            &scene.name,
+            &scene.devices,
+            &pairs,
+            SETTLE_READS,
+            |d| dante::read_rx_now(dante, d),
+            || dante::snapshot(dante),
+            || std::thread::sleep(SETTLE_EVERY),
+        );
         dante::mark_all_due(dante, &scene.devices);
         done.iter()
             .map(|(row, action, message)| {
