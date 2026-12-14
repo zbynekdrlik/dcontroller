@@ -24,6 +24,7 @@ use crate::history::{Store, unix_now};
 
 mod compare;
 pub mod follow;
+pub(crate) mod http;
 mod store;
 #[cfg(test)]
 mod tests;
