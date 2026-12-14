@@ -118,6 +118,10 @@ fn PlaceEdit(
     /// moves that one's place (#213).
     #[prop(optional)]
     named: bool,
+    /// Where it stands while it has no place of its own (#260: a machine
+    /// takes its first part's): what the field shows then. Empty: nowhere.
+    #[prop(optional)]
+    standing: String,
 ) -> impl IntoView {
     let m = expect_context::<MapCtl>();
     // The field's ids: one per device, so two fields can share a page.
@@ -132,6 +136,7 @@ fn PlaceEdit(
         "Place on the Map".to_owned()
     };
     let dev = StoredValue::new(device);
+    let standing = StoredValue::new(standing);
     let text = Memo::new(move |_| {
         let d = dev.get_value();
         match m.place_draft.get() {
@@ -140,7 +145,7 @@ fn PlaceEdit(
                 p.as_ref()
                     .and_then(|p| p.places.iter().find(|x| x.device == d))
                     .map(|x| x.place.clone())
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| standing.get_value())
             }),
         }
     });
@@ -190,9 +195,10 @@ fn PlaceEdit(
 }
 
 /// The name a drag of the chosen box moves, in the view shown (#213: a box
-/// standing under another moves that one), and whether it is another's.
-/// A leg that ends at a box of its own: that box's.
-fn place_of(d: Detail) -> Option<(String, bool)> {
+/// standing under another moves that one), whether it is another's, and
+/// the place that name stands in now (#260: a machine with no place of its
+/// own stands in a part's). A leg that ends at a box of its own: that box's.
+fn place_of(d: Detail) -> Option<(String, bool, String)> {
     d.graph.with(|g| {
         let sel = d.shown.get()?;
         let i = match &sel {
@@ -203,7 +209,8 @@ fn place_of(d: Detail) -> Option<(String, bool)> {
         }?;
         let owner = map::drag_owner(g, i).to_owned();
         let other = owner != g.nodes[i].name;
-        Some((owner, other))
+        let standing = map::place_of(g, i).unwrap_or_default().to_owned();
+        Some((owner, other, standing))
     })
 }
 
@@ -218,7 +225,9 @@ pub(super) fn actions(d: Detail) -> AnyView {
         }
         .hash()
     };
-    let place = place_of(d).map(|(name, other)| view! { <PlaceEdit device=name named=other/> });
+    let place = place_of(d).map(
+        |(name, other, standing)| view! { <PlaceEdit device=name named=other standing=standing/> },
+    );
     match sel {
         map::Sel::Link { from, to } => {
             let changes = format!("#changes/{}", map::encode(&to));
