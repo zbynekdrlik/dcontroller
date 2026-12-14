@@ -347,8 +347,9 @@ fn settling<'a>(
 /// most `reads` times with `wait` between two reads, and gives each
 /// receiver's last read by its lowercase name. A re-read that fails after
 /// a good read keeps the good one and ends that receiver's wait (#258):
-/// one lost reply is no "not read back", and a receiver that died costs
-/// one failed read, not the bound. `name` is the scene's, for the log.
+/// one lost reply is no "not read back" (a row still pending in the kept
+/// read stays not as the scene), and a receiver that died costs one
+/// failed read, not the bound. `name` is the scene's, for the log.
 /// Pure over its three callbacks, so the loop is unit-tested without a
 /// network.
 fn settle(
@@ -390,7 +391,7 @@ fn settle(
             .filter(|(r, _, _)| !ended.contains(&r.rx_device.to_ascii_lowercase()))
             .collect();
         if waits.is_empty() {
-            info!(%name, attempt, "scene: read back settled");
+            info!(%name, attempt, ended = ended.len(), "scene: read back settled");
             break;
         }
         for (r, action, c) in &waits {
@@ -409,8 +410,9 @@ fn settle(
 
 /// A read-back's rows: the receivers `devices` read until none of `done`'s
 /// rows (row, action, message) is still being set up ([`settle`]), then
-/// each row's result against its receiver's last read, logged. Pure over
-/// its three callbacks like [`settle`].
+/// each row's result against its receiver's last good read (its error
+/// when it never answered), logged. Pure over its three callbacks like
+/// [`settle`].
 fn read_rows(
     name: &str,
     devices: &[String],

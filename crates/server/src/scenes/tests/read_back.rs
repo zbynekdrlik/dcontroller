@@ -234,6 +234,22 @@ fn a_failed_re_read_keeps_the_earlier_read_and_ends_the_wait() {
     assert!(!out.ok, "{out:?}");
 }
 
+#[test]
+fn a_receiver_named_in_another_case_than_its_rows_ends_its_wait_too() {
+    // The scene lists `RX-A`, its row names `Rx-a`: the receiver whose
+    // re-read failed is the row's receiver, so the row no longer waits.
+    let (reads, waits, out) = read_back_of("RX-A", "Rx-a", "kept", SETTLE_READS, |n| {
+        if n == 0 {
+            read_as("Out 2", "tx-a", "pending")
+        } else {
+            lost()
+        }
+    });
+    assert_eq!((reads, waits), (2, 1));
+    assert_eq!(out.message, "done");
+    assert_eq!(out.state.as_deref(), Some("pending"));
+}
+
 /// The real read-back of channel 2 of `rx-a` and of `rx-b`, both kept and
 /// asking `Out 2` of `tx-a`, each receiver's n-th read (from 0) answered
 /// by `a` and `b`: the reads of each, the waits and the two rows' results.
