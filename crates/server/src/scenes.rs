@@ -482,7 +482,7 @@ pub struct Scenes {
 /// The receivers of `scene` a switch could not set: not listed, or not
 /// answering its live read (no channels in `devices`). One that answered
 /// but lacks a channel does not wait: its other rows were set, and a change
-/// by hand on it must hold. One renamed away (`fates`, #251) does not wait
+/// by hand on it must hold. One surely renamed (`fates`, #251) does not wait
 /// under its old name either: its rows are held.
 pub fn not_set(scene: &api::Scene, devices: &api::Devices, fates: &renames::Fates) -> Vec<String> {
     scene

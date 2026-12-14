@@ -286,8 +286,8 @@ pub struct FollowStep {
     pub due: Vec<String>,
 }
 
-/// The receivers of `scene` renamed away (#251): their box answers under
-/// another name, so they are not waited for under the old one. Read only
+/// The receivers of `scene` surely renamed away (#251, `Fate::Renamed`):
+/// not waited for under the old name. An unsure one still waits. Read only
 /// while a receiver is not listed; a store that does not read leaves none.
 fn renamed_away(store: &Store, scene: &api::Scene, devices: &api::Devices) -> Vec<String> {
     if scene.devices.iter().all(|n| listed(devices, n).is_some()) {
@@ -309,7 +309,7 @@ fn renamed_away(store: &Store, scene: &api::Scene, devices: &api::Devices) -> Ve
 
 /// One pass of `follow` against the store's last switch and `devices` (the
 /// list now): the stored waiting set goes in, and the set after the pass is
-/// stored again when it changed. A receiver renamed away waits no more.
+/// stored again when it changed. A receiver surely renamed waits no more.
 pub fn follow_step(
     store: &Store,
     follow: &mut Follow,
@@ -428,7 +428,7 @@ impl super::Scenes {
             return;
         }
         let user = arrival_user(&scene.name, by);
-        // Its rows from a source renamed away or never listed are held (#251).
+        // Its rows from a source renamed, unsure or never listed are held (#251).
         let (absent, fates) = match renames::read(store, &part, &now) {
             Ok(x) => x,
             Err(e) => {

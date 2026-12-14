@@ -10,13 +10,17 @@
 //! itself.
 //!
 //! The evidence is #217's identity: the box remembers the old name's last
-//! record, and a listed device that is the same box (clock id, else MAC at
-//! one address) on the same ARC port is its box now. With no record (never
-//! read here, or forgotten) the scene's saved address counts: the one
-//! listed device at that `ip:port`. Either way the device must carry the
-//! scene's channel labels for the old name (two apps of one PC share its
-//! clock id; a port swap between them must not match), must not be a name
-//! the scene uses already, and must be the box of no other old name.
+//! record, and a listed device of the same box (clock id, else MAC at one
+//! address) under another name may be it: the one on the same ARC port,
+//! or, when that one lacks the scene's channels (two apps of one PC share
+//! its clock id and may swap ports), the one on another port that carries
+//! them. A device of the box that lacks them may be another app as well as
+//! the old one renamed with a label changed: that is unsure, never off, so
+//! nothing is sent to a name that may be gone. With no record (never read
+//! here, or forgotten) the scene's saved address counts: the one listed
+//! device at that `ip:port`. Either way the device must carry the scene's
+//! channel labels for the old name, must not be a name the scene uses
+//! already, and must be the box of no other old name.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +38,8 @@ pub use api::renames_words;
 /// What a name a scene uses is now, when it is not listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fate {
-    /// Remembered and absent: it comes back under this name.
+    /// Off: in the absent list, and no device of its box answers under
+    /// another name. It comes back under this name.
     Offline,
     /// Never listed here, and nothing answers at its saved address.
     Unknown,
@@ -196,14 +201,14 @@ fn lead<'a>(
     absent: &[api::Absent],
     old: &str,
 ) -> Lead<'a> {
-    if absent
+    let off = absent
         .iter()
-        .any(|a| a.device.name.eq_ignore_ascii_case(old))
-    {
-        return Lead::Fate(Fate::Offline);
-    }
+        .any(|a| a.device.name.eq_ignore_ascii_case(old));
     if let Some((rec, seen)) = known.iter().find(|(d, _)| d.name.eq_ignore_ascii_case(old)) {
-        return by_record(scene, devices, known, rec, *seen, old);
+        return by_record(scene, devices, known, rec, *seen, old, off);
+    }
+    if off {
+        return Lead::Fate(Fate::Offline);
     }
     let Some(at) = scene
         .addresses
@@ -227,13 +232,16 @@ fn lead<'a>(
     }
 }
 
-/// The lead of a remembered name (#217's identity). The device of its box
-/// on its ARC port, when it carries the scene's channels for it (or is not
-/// read yet: the doubt says so); else the one device of its box that
-/// carries them on another port (the PC's apps came up the other way
-/// round); else it is off: another app of its PC holds its port, or no
-/// device of its box is on. A device of its box listed later with its
-/// channels, off now, is unsure. Several devices: unsure.
+/// The lead of a remembered name (#217's identity). `on_port`: the
+/// devices of its box on its ARC port under another name; `moved`: those
+/// on another port that carry the scene's channels for it. The one on its
+/// port with the channels (or not read yet: the doubt says so) is it,
+/// unless another port has them too; else the one moved device is it (the
+/// PC's apps came up the other way round). A device of its box on its port,
+/// or listed there later, without the channels is unsure: another app, or
+/// the old one renamed with a label changed. With none of those, `off`
+/// (the absent list) makes it off.
+#[allow(clippy::too_many_arguments)]
 fn by_record<'a>(
     scene: &api::Scene,
     devices: &'a api::Devices,
@@ -241,6 +249,7 @@ fn by_record<'a>(
     rec: &api::Device,
     seen: i64,
     old: &str,
+    off: bool,
 ) -> Lead<'a> {
     let port = known::port(&rec.address).unwrap_or("?");
     let on_port: Vec<&api::Device> = devices
@@ -248,21 +257,6 @@ fn by_record<'a>(
         .iter()
         .filter(|l| known::renamed_as(rec, l))
         .collect();
-    match on_port.as_slice() {
-        [one] if carries(scene, old, one) != Some(false) => {
-            return Lead::One {
-                dev: one,
-                place: "its box".to_owned(),
-                by: format!("the same box on ARC port {port}"),
-            };
-        }
-        [] | [_] => {}
-        many => {
-            return Lead::Fate(Fate::Unsure {
-                why: format!("its box answers on ARC port {port} as {}", names_of(many)),
-            });
-        }
-    }
     let moved: Vec<&api::Device> = devices
         .devices
         .iter()
@@ -273,55 +267,79 @@ fn by_record<'a>(
                 && carries(scene, old, l) == Some(true)
         })
         .collect();
-    match moved.as_slice() {
-        [one] => {
-            return Lead::One {
-                dev: one,
-                place: "its box".to_owned(),
-                by: format!(
-                    "the same box with the scene's channels, on ARC port {} now",
-                    known::port(&one.address).unwrap_or("?")
-                ),
-            };
+    let unsure = |why: String| Lead::Fate(Fate::Unsure { why });
+    let with_channels = |many: &[&api::Device]| {
+        unsure(format!(
+            "its box answers with the scene's channels as {}",
+            names_of(many)
+        ))
+    };
+    match (on_port.as_slice(), moved.as_slice()) {
+        (many @ [_, _, ..], _) => unsure(format!(
+            "its box answers on ARC port {port} as {}",
+            names_of(many)
+        )),
+        ([one], []) if carries(scene, old, one) != Some(false) => Lead::One {
+            dev: one,
+            place: "its box".to_owned(),
+            by: format!("the same box on ARC port {port}"),
+        },
+        ([one], [_, ..]) if carries(scene, old, one) == Some(true) => {
+            let mut all = moved.clone();
+            all.push(one);
+            with_channels(&all)
         }
-        [] => {}
-        many => {
-            return Lead::Fate(Fate::Unsure {
-                why: format!(
-                    "its box answers with the scene's channels as {}",
-                    names_of(many)
-                ),
-            });
+        ([one], [_, ..]) if carries(scene, old, one).is_none() => {
+            let mut all = moved.clone();
+            all.push(one);
+            unsure(format!("its box answers as {}", names_of(&all)))
         }
-    }
-    if !on_port.is_empty() {
-        // Another app of its PC on its port, with other channels.
-        return Lead::Fate(Fate::Offline);
-    }
-    let later: Vec<&api::Device> = known
-        .iter()
-        .filter(|(d, at)| {
-            *at > seen && known::renamed_as(rec, d) && carries(scene, old, d) != Some(false)
-        })
-        .map(|(d, _)| d)
-        .collect();
-    if later.is_empty() {
-        Lead::Fate(Fate::Offline)
-    } else {
-        Lead::Fate(Fate::Unsure {
-            why: format!(
-                "its box was listed later as {}, which is offline",
-                names_of(&later)
+        (_, [one]) => Lead::One {
+            dev: one,
+            place: "its box".to_owned(),
+            by: format!(
+                "the same box with the scene's channels, on ARC port {} now",
+                known::port(&one.address).unwrap_or("?")
             ),
-        })
+        },
+        (_, many @ [_, _, ..]) => with_channels(many),
+        ([one], []) => unsure(format!(
+            "its box answers on ARC port {port} as {}, whose channels differ from the scene's",
+            one.name
+        )),
+        ([], []) => {
+            let later: Vec<&api::Device> = known
+                .iter()
+                .filter(|(d, at)| *at > seen && known::renamed_as(rec, d))
+                .map(|(d, _)| d)
+                .collect();
+            if later.is_empty() || off {
+                Lead::Fate(Fate::Offline)
+            } else {
+                unsure(format!(
+                    "its box was listed later as {}, which is offline",
+                    names_of(&later)
+                ))
+            }
+        }
     }
 }
 
 /// Whether `dev` carries the scene's channels for `old` (as a receiver:
 /// each row's RX number with its label; as a source: each TX label a row
-/// asks for); `None` when its channels are not read.
+/// asks for); `None` when its channels are not read, or no row names `old`
+/// (nothing to compare).
 fn carries(scene: &api::Scene, old: &str, dev: &api::Device) -> Option<bool> {
     let ch = dev.channels.as_ref()?;
+    let named = scene.rows.iter().any(|r| {
+        r.rx_device.eq_ignore_ascii_case(old)
+            || r.source
+                .as_ref()
+                .is_some_and(|s| s.device.eq_ignore_ascii_case(old))
+    });
+    if !named {
+        return None;
+    }
     let rx_ok = scene
         .rows
         .iter()
@@ -356,7 +374,8 @@ fn doubt(
         return Some("which the scene names too");
     }
     match carries(scene, old, dev) {
-        None => Some("whose channels are not read yet"),
+        None if dev.channels.is_none() => Some("whose channels are not read yet"),
+        None => Some("with no channel of the scene to compare"),
         Some(false) => Some("whose channels differ from the scene's"),
         Some(true) => None,
     }

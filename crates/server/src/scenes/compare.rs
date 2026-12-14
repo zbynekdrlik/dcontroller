@@ -4,7 +4,7 @@
 
 use dcontroller_api as api;
 
-use super::renames::{Fate, Fates};
+use super::renames::Fates;
 use super::{NOTE, listed};
 use crate::change;
 
@@ -18,15 +18,8 @@ fn ago(s: u64) -> String {
     }
 }
 
-/// Why `name` cannot be reached now, when it cannot. Off also when its
-/// fate says so though the absent list lacks it (#251: another app of its
-/// PC holds its port).
-fn absence(
-    devices: &api::Devices,
-    absent: &[api::Absent],
-    fates: &Fates,
-    name: &str,
-) -> Option<String> {
+/// Why `name` cannot be reached now, when it cannot.
+fn absence(devices: &api::Devices, absent: &[api::Absent], name: &str) -> Option<String> {
     if listed(devices, name).is_some() {
         return None;
     }
@@ -36,7 +29,6 @@ fn absence(
             .find(|a| a.device.name.eq_ignore_ascii_case(name))
         {
             Some(a) => format!("{name} is offline (last listed {} ago)", ago(a.ago_s)),
-            None if fates.of(name) == Some(&Fate::Offline) => format!("{name} is offline"),
             None => format!("{name} is not on the network"),
         },
     )
@@ -78,7 +70,7 @@ pub fn preview_with(
         if fates.away(d) {
             continue;
         }
-        if let Some(w) = absence(devices, absent, fates, d) {
+        if let Some(w) = absence(devices, absent, d) {
             push_once(
                 &mut warnings,
                 format!("receiver {w}: its rows cannot be set"),
@@ -156,7 +148,7 @@ pub fn preview_with(
                     } else {
                         w.insert(0, line);
                     }
-                } else if let Some(a) = absence(devices, absent, fates, &s.device) {
+                } else if let Some(a) = absence(devices, absent, &s.device) {
                     let line = format!("source {a}: the subscription will stay unresolved");
                     w.push(line.clone());
                     push_once(&mut warnings, line);
