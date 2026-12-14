@@ -7,7 +7,7 @@
 
 use dcontroller_api::{
     ChannelLevel, LastSwitch, MeterReport, RowKey, Scene, SceneApply, SceneArrival, SceneName,
-    ScenePreview, SceneReply, SceneResult, SceneSave,
+    ScenePreview, SceneRename, SceneRenames, SceneReply, SceneResult, SceneSave,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -54,6 +54,10 @@ pub fn receivers(d: &dcontroller_api::Devices) -> Vec<String> {
 pub fn preview_target(ix: &chan::Index, r: &dcontroller_api::PreviewRow) -> String {
     if r.change {
         format!("→ {}", source_text(ix, &r.scene))
+    } else if r.held {
+        // #251: a name of the row is not on the network; its reason is in
+        // the row's warnings.
+        "not sent".to_owned()
     } else {
         "unchanged".to_owned()
     }
@@ -74,6 +78,8 @@ pub fn last_state(l: &LastSwitch) -> String {
         "the scene was deleted since".to_owned()
     } else if !l.differs.is_empty() {
         format!("{} row(s) differ from the scene now", l.differs.len())
+    } else if l.held > 0 {
+        format!("{} row(s) held: a name is not on the network", l.held)
     } else if !l.waiting.is_empty() {
         format!("waiting for {} receiver(s)", l.waiting.len())
     } else {
@@ -86,12 +92,29 @@ pub fn waiting_text(w: &[String]) -> String {
     format!("Set when on: {}", w.join(", "))
 }
 
+/// `2 changed, 1 kept, 0 failed`, and `, 3 held` when rows were held
+/// (#251: not sent, a name of theirs is not on the network).
+fn counts(t: &dcontroller_api::ApplyTotals) -> String {
+    let held = if t.held > 0 {
+        format!(", {} held", t.held)
+    } else {
+        String::new()
+    };
+    format!(
+        "{} changed, {} kept, {} failed{held}",
+        t.changed, t.kept, t.failed
+    )
+}
+
 /// What was set on a receiver that came online after the switch (#252).
 pub fn arrival_text(a: &SceneArrival) -> String {
     let t = &a.totals;
     format!(
-        "{} came online: {} changed, {} kept, {} failed · read back: {} as the scene, {} not",
-        a.device, t.changed, t.kept, t.failed, t.ok, t.not_ok
+        "{} came online: {} · read back: {} as the scene, {} not",
+        a.device,
+        counts(t),
+        t.ok,
+        t.not_ok
     )
 }
 
@@ -99,9 +122,20 @@ pub fn arrival_text(a: &SceneArrival) -> String {
 pub fn totals_text(r: &SceneResult) -> String {
     let t = &r.totals;
     format!(
-        "{} rows: {} changed, {} kept, {} failed · read back: {} as the scene, {} not",
-        t.rows, t.changed, t.kept, t.failed, t.ok, t.not_ok
+        "{} rows: {} · read back: {} as the scene, {} not",
+        t.rows,
+        counts(t),
+        t.ok,
+        t.not_ok
     )
+}
+
+/// The renames a preview matched (#251): `old → new`, one line.
+pub fn renames_text(r: &[SceneRename]) -> String {
+    r.iter()
+        .map(|x| format!("{} → {}", x.old, x.new))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub(crate) async fn post_json<Q: serde::Serialize, A: serde::de::DeserializeOwned>(
@@ -151,6 +185,8 @@ enum Ask {
     /// showed as changing.
     Switch(String, Vec<RowKey>),
     Delete(String),
+    /// The scene and the renames its preview matched (#251).
+    Rename(String, Vec<SceneRename>),
 }
 
 impl Ask {
@@ -167,6 +203,10 @@ impl Ask {
                 rows.len()
             ),
             Ask::Delete(n) => format!("Delete scene “{n}”? The devices are not changed."),
+            Ask::Rename(n, r) => format!(
+                "Use new names in “{n}”: {}? The devices are not changed.",
+                renames_text(r)
+            ),
         }
     }
 }
@@ -193,6 +233,10 @@ struct Page {
     busy: RwSignal<bool>,
     line: RwSignal<Option<(bool, String)>>,
 }
+
+/// The hover of "Use new names…" (#251).
+const RENAME_HOVER: &str = "Renamed outside dcontroller. The scene takes these names on your \
+     confirm; until then their rows are not sent. No device is changed.";
 
 /// How long a result's levels are read.
 const LEVELS_FOR_MS: f64 = 60_000.0;
@@ -315,7 +359,7 @@ fn LastPanel(p: Page) -> impl IntoView {
             let ix = index();
             let (name, n) = (l.name.clone(), l.differs.len());
             let keys: Vec<RowKey> = l.differs.iter().map(dcontroller_api::PreviewRow::key).collect();
-            let clean = !l.gone && l.differs.is_empty() && l.waiting.is_empty();
+            let clean = !l.gone && l.differs.is_empty() && l.held == 0 && l.waiting.is_empty();
             view! {
                 <section class="panel" data-testid="last-panel">
                     <div class="panel-head">
@@ -507,13 +551,26 @@ fn PreviewPanel(p: Page) -> impl IntoView {
                         {pv.warnings.iter().map(|w| view! {
                             <p class="alarm" data-testid="scene-warning">{w.clone()}</p>
                         }).collect_view()}
+                        {(!pv.renames.is_empty()).then(|| {
+                            let (n, r) = (pv.name.clone(), pv.renames.clone());
+                            view! {
+                                <div class="panel-head" data-testid="scene-renames">
+                                    {pv.renames.iter().map(|x| view! {
+                                        <span class="chip warn" data-testid="scene-renamed" data-old=x.old.clone()
+                                            data-new=x.new.clone() title=x.by.clone()>{format!("{} → {}", x.old, x.new)}</span>
+                                    }).collect_view()}
+                                    <button class="primary" data-testid="scene-rename" title=RENAME_HOVER
+                                        on:click=move |_| p.ask.set(Some(Ask::Rename(n.clone(), r.clone())))>"Use new names…"</button>
+                                </div>
+                            }
+                        })}
                         <p class="status" data-testid="scene-note">{pv.note.clone()}</p>
                         <table class="grid" data-testid="preview-table">
                             <thead><tr><th>"Receiver"</th><th>"RX"</th><th>"Now"</th><th>"In the scene"</th><th>"Warnings"</th></tr></thead>
                             <tbody>
                             {pv.rows.iter().map(|r| view! {
                                 <tr data-testid="preview-row" data-rx=format!("{}/{}", r.rx_device, r.rx_label)
-                                    data-change=r.change.to_string()
+                                    data-change=r.change.to_string() data-held=r.held.to_string()
                                     class=if r.change { "sel" } else { "" }>
                                     <td>{r.rx_device.clone()}</td>
                                     <td>{chan::channel(r.rx_channel, &r.rx_label)}</td>
@@ -645,6 +702,31 @@ async fn run(p: Page, ctl: Ctl, a: Ask) {
                 show_preview(p, name);
             }
             ctl.devices.set(Some(crate::fetch_devices().await));
+        }
+        Ask::Rename(name, renames) => {
+            let r = post_json::<_, SceneReply<ScenePreview>>(
+                "/api/scenes/rename",
+                &SceneRenames {
+                    name: name.clone(),
+                    renames: renames.clone(),
+                },
+            )
+            .await
+            .and_then(reply);
+            match r {
+                Ok(pv) => {
+                    p.line.set(Some((
+                        true,
+                        format!("Renamed in scene “{name}”: {}", renames_text(&renames)),
+                    )));
+                    p.preview.set(Some(Ok(pv)));
+                }
+                Err(e) => {
+                    p.line.set(Some((false, format!("Not renamed: {e}"))));
+                    // Refused (the devices moved): show what is found now.
+                    show_preview(p, name);
+                }
+            }
         }
         Ask::Delete(name) => {
             match post_empty("/api/scenes/delete", &SceneName { name: name.clone() }).await {

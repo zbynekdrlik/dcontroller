@@ -20,7 +20,10 @@ use std::time::{Duration, Instant};
 use dcontroller_api as api;
 use tracing::{info, warn};
 
-use super::{arrival_user, listed, live, log_scene, part_of, plan, preview, run_steps, totals};
+use super::{
+    arrival_user, counts, listed, live, log_scene, part_of, plan, preview_with, renames, run_steps,
+    totals,
+};
 use crate::change::Changes;
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
@@ -194,6 +197,16 @@ impl Follow {
         again
     }
 
+    /// `names` were renamed away (#251): they wait no more under these
+    /// names.
+    pub fn drop_waiting(&mut self, names: &[String]) {
+        for n in names {
+            if self.waiting.remove(&n.to_ascii_lowercase()).is_some() {
+                info!(device = %n, "scene follow: renamed outside dcontroller, no longer waited for under this name");
+            }
+        }
+    }
+
     /// `device` did not answer its live read: it is tried again on the
     /// next pass while it stays listed.
     pub fn not_read(&mut self, device: &str) {
@@ -274,9 +287,30 @@ pub struct FollowStep {
     pub due: Vec<String>,
 }
 
+/// The receivers of `scene` renamed away (#251): their box answers under
+/// another name, so they are not waited for under the old one. Read only
+/// while a receiver is not listed; a store that does not read leaves none.
+fn renamed_away(store: &Store, scene: &api::Scene, devices: &api::Devices) -> Vec<String> {
+    if scene.devices.iter().all(|n| listed(devices, n).is_some()) {
+        return Vec::new();
+    }
+    match renames::read(store, scene, devices) {
+        Ok((_, fates)) => scene
+            .devices
+            .iter()
+            .filter(|n| fates.away(n))
+            .cloned()
+            .collect(),
+        Err(e) => {
+            warn!(name = %scene.name, error = %e, "scene follow: remembered devices not read, renames not known");
+            Vec::new()
+        }
+    }
+}
+
 /// One pass of `follow` against the store's last switch and `devices` (the
 /// list now): the stored waiting set goes in, and the set after the pass is
-/// stored again when it changed.
+/// stored again when it changed. A receiver renamed away waits no more.
 pub fn follow_step(
     store: &Store,
     follow: &mut Follow,
@@ -292,15 +326,22 @@ pub fn follow_step(
         (Some((name, at, user, waiting)), Some(_)) => (Some(Target { name, at }), user, waiting),
         _ => (None, String::new(), Vec::new()),
     };
-    let receivers = scene
+    let away = scene
         .as_ref()
-        .map(|s| s.devices.clone())
+        .map(|s| renamed_away(store, s, devices))
         .unwrap_or_default();
+    let here = |n: &&String| !away.iter().any(|a| a.eq_ignore_ascii_case(n));
+    let receivers: Vec<String> = scene
+        .as_ref()
+        .map(|s| s.devices.iter().filter(here).cloned().collect())
+        .unwrap_or_default();
+    let waits: Vec<String> = stored.iter().filter(here).cloned().collect();
+    follow.drop_waiting(&away);
     let due = follow.pass(
         target.clone(),
         &receivers,
         |n| listed(devices, n).is_some(),
-        &stored,
+        &waits,
         settled,
     );
     let after = follow.waiting_names();
@@ -380,15 +421,30 @@ impl super::Scenes {
             return;
         }
         let user = arrival_user(&scene.name, by);
-        let p = preview(&part, &now, &[]);
+        // Its rows from a source renamed away or never listed are held (#251).
+        let (absent, fates) = match renames::read(store, &part, &now) {
+            Ok(x) => x,
+            Err(e) => {
+                warn!(name = %scene.name, %device, error = %e, "scene follow: remembered devices not read, tried again");
+                self.follow
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .not_read(device);
+                return;
+            }
+        };
+        let p = preview_with(&part, &now, &absent, &fates);
         let steps = plan(&part, &p);
         info!(name = %scene.name, %device, rows = part.rows.len(), changes = p.changes, "scene follow: receiver came online");
         let done = run_steps(&part, &steps, |c| changes.apply(dante, &user, c));
         let rows = self.read_back(dante, &part, &done);
         let t = totals(&rows);
         let message = format!(
-            "{device} came online: {} rows: {} changed, {} kept, {} failed; read back {} as the scene, {} not",
-            t.rows, t.changed, t.kept, t.failed, t.ok, t.not_ok
+            "{device} came online: {} rows: {}; read back {} as the scene, {} not",
+            t.rows,
+            counts(&t),
+            t.ok,
+            t.not_ok
         );
         // Sent first, stored after: a crash or a failed write in between
         // sets it again on the next start (at least once, never lost).

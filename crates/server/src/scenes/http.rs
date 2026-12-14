@@ -143,3 +143,25 @@ pub(crate) async fn scene_delete(
         .map(|()| StatusCode::NO_CONTENT)
         .map_err(|e| scene_error("delete", e))
 }
+
+/// `POST /api/scenes/rename`: the scene takes the new names of devices
+/// renamed outside dcontroller that the operator confirmed (#251). The
+/// answer is its preview under them; a refusal (they moved since) is a
+/// `200` with `ok: false`.
+pub(crate) async fn scene_rename(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<dcontroller_api::SceneRenames>,
+) -> Result<
+    axum::Json<dcontroller_api::SceneReply<dcontroller_api::ScenePreview>>,
+    (StatusCode, String),
+> {
+    let who = user(&headers);
+    let r = tokio::task::spawn_blocking(move || {
+        s.scenes
+            .rename(&s.history, &s.changes, &s.dante, &who, &req)
+    })
+    .await
+    .map_err(|e| task_failed("rename", e))?;
+    scene_reply("rename", r)
+}

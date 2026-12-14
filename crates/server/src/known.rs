@@ -99,8 +99,13 @@ pub(crate) fn renamed_to<'a>(
     gone: &api::Device,
     mut listed: impl Iterator<Item = &'a api::Device>,
 ) -> Option<&'a api::Device> {
-    let at = port(&gone.address)?;
-    listed.find(|l| {
+    listed.find(|l| renamed_as(gone, l))
+}
+
+/// `l` is `gone`'s box under another name: [`renamed_to`]'s test of one
+/// device (#251 counts them: two such devices are no rename).
+pub(crate) fn renamed_as(gone: &api::Device, l: &api::Device) -> bool {
+    port(&gone.address).is_some_and(|at| {
         !l.name.eq_ignore_ascii_case(&gone.name)
             && port(&l.address) == Some(at)
             && same_box(gone, l)

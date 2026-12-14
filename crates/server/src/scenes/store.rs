@@ -69,6 +69,19 @@ impl Store {
         Ok(())
     }
 
+    /// Stores `s` over the scene of its name (case aside), as the confirmed
+    /// new names give it (#251). Whether that scene was there.
+    pub fn replace_scene(&self, s: &api::Scene) -> Result<bool, String> {
+        let body = serde_json::to_string(s).map_err(|e| e.to_string())?;
+        self.conn()
+            .execute(
+                "UPDATE scene SET body = ?2 WHERE name = ?1",
+                params![s.name, body],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| e.to_string())
+    }
+
     /// Every stored scene's name, also of one whose body does not parse.
     pub fn scene_names(&self) -> Result<Vec<String>, String> {
         let db = self.conn();

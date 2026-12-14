@@ -1,8 +1,10 @@
 //! A scene previewed against the live state (#168): row by row, what a
-//! switch would change, and why a row cannot be set.
+//! switch would change, and why a row cannot be set or is held (#251: a
+//! name of the row is not on the network under the scene's name).
 
 use dcontroller_api as api;
 
+use super::renames::{Fates, resolve};
 use super::{NOTE, listed};
 use crate::change;
 
@@ -38,20 +40,45 @@ pub(super) fn push_once(v: &mut Vec<String>, s: String) {
     }
 }
 
-/// What a switch to `scene` would change, row by row, against `devices`
-/// (the live state) and `absent` (devices listed before, not now).
+/// [`preview_with`] where the box remembers no device: a name renamed
+/// away is known only by the scene's saved address.
 pub fn preview(
     scene: &api::Scene,
     devices: &api::Devices,
     absent: &[api::Absent],
 ) -> api::ScenePreview {
+    preview_with(
+        scene,
+        devices,
+        absent,
+        &resolve(scene, devices, &[], absent),
+    )
+}
+
+/// What a switch to `scene` would change, row by row, against `devices`
+/// (the live state), `absent` (devices listed before, not now) and `fates`
+/// (where each name the scene uses and the list lacks went, #251).
+pub fn preview_with(
+    scene: &api::Scene,
+    devices: &api::Devices,
+    absent: &[api::Absent],
+    fates: &Fates,
+) -> api::ScenePreview {
     let mut warnings = Vec::new();
     for d in &scene.devices {
+        if fates.away(d) {
+            continue;
+        }
         if let Some(w) = absence(devices, absent, d) {
             push_once(
                 &mut warnings,
                 format!("receiver {w}: its rows cannot be set"),
             );
+        }
+    }
+    for (old, fate) in fates.away_names() {
+        if let Some(line) = fate.scene_line(old) {
+            push_once(&mut warnings, line);
         }
     }
     for a in &scene.addresses {
@@ -81,9 +108,14 @@ pub fn preview(
                 None if listed(devices, &r.rx_device).is_some() => {
                     w.push("the receiver did not answer: this row cannot be set".to_owned())
                 }
-                None => {
-                    w.push("the receiver is not on the network: this row cannot be set".to_owned())
-                }
+                None => w.push(
+                    fates
+                        .of(&r.rx_device)
+                        .and_then(|f| f.receiver_line())
+                        .unwrap_or_else(|| {
+                            "the receiver is not on the network: this row cannot be set".to_owned()
+                        }),
+                ),
                 Some(None) => w.push(format!(
                     "{} has no RX channel {} now",
                     r.rx_device, r.rx_channel
@@ -94,15 +126,35 @@ pub fn preview(
                 )),
                 Some(Some(_)) => {}
             }
+            let rx_away = fates.away(&r.rx_device);
+            let mut held = rx_away;
             if let Some(s) = &r.source
-                && let Some(a) = absence(devices, absent, &s.device)
+                && listed(devices, &s.device).is_none()
             {
-                let line = format!("source {a}: the subscription will stay unresolved");
-                w.push(line.clone());
-                push_once(&mut warnings, line);
+                if let Some(line) = fates
+                    .of(&s.device)
+                    .filter(|_| fates.holds_source(&s.device))
+                    .and_then(|f| f.source_line(&s.device))
+                {
+                    // Held: the reason first (a receiver renamed away has
+                    // its own first).
+                    held = true;
+                    if !fates.away(&s.device) {
+                        push_once(&mut warnings, line.clone());
+                    }
+                    if rx_away {
+                        w.push(line);
+                    } else {
+                        w.insert(0, line);
+                    }
+                } else if let Some(a) = absence(devices, absent, &s.device) {
+                    let line = format!("source {a}: the subscription will stay unresolved");
+                    w.push(line.clone());
+                    push_once(&mut warnings, line);
+                }
             }
             let missing = !matches!(ch, Some(Some(_)));
-            let change = !missing && !change::same(&now, &r.source);
+            let change = !missing && !held && !change::same(&now, &r.source);
             api::PreviewRow {
                 rx_device: r.rx_device.clone(),
                 rx_channel: r.rx_channel,
@@ -111,7 +163,7 @@ pub fn preview(
                 scene: r.source.clone(),
                 change,
                 missing,
-                held: false,
+                held,
                 warnings: w,
             }
         })
@@ -122,6 +174,6 @@ pub fn preview(
         rows,
         warnings,
         note: NOTE.to_owned(),
-        renames: Vec::new(),
+        renames: fates.renames(),
     }
 }

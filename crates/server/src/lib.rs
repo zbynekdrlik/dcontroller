@@ -43,7 +43,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
 use scenes::http::{
-    scene_apply, scene_delete, scene_draft, scene_last, scene_list, scene_preview, scene_save,
+    scene_apply, scene_delete, scene_draft, scene_last, scene_list, scene_preview, scene_rename,
+    scene_save,
 };
 
 /// This build's version, the same string the dashboard shows.
@@ -1125,6 +1126,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/scenes/preview", axum::routing::post(scene_preview))
         .route("/api/scenes/apply", axum::routing::post(scene_apply))
         .route("/api/scenes/delete", axum::routing::post(scene_delete))
+        .route("/api/scenes/rename", axum::routing::post(scene_rename))
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))

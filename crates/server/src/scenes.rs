@@ -8,8 +8,10 @@
 //! scene asks, keeps going past a failed row, then reads every receiver
 //! back and reports each row. A switch is never made on its own; the
 //! receivers of the last one that come online after it get their rows set
-//! ([`follow`], #252). Renames, latency, clock and multicast flows are
-//! never part of a scene.
+//! ([`follow`], #252). A row naming a device renamed outside dcontroller,
+//! or a source never on the network here, is held: never sent; the scene
+//! takes the new names only on a confirm ([`renames`], #251). Renames,
+//! latency, clock and multicast flows are never part of a scene.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -25,12 +27,13 @@ use crate::history::{Store, unix_now};
 mod compare;
 pub mod follow;
 pub(crate) mod http;
+pub mod renames;
 mod store;
 #[cfg(test)]
 mod tests;
 
-pub use compare::preview;
 use compare::push_once;
+pub use compare::{preview, preview_with};
 pub use follow::{FollowStep, follow_step, still_target};
 
 /// How many times a switch reads its receivers back while a subscription
@@ -358,17 +361,28 @@ pub enum Step {
     Send,
     /// Cannot be sent (its receiver did not answer the live read).
     Fail(String),
+    /// Never sent: a name of the row is not on the network under the
+    /// scene's name (#251); why.
+    Hold(String),
 }
 
 /// The steps of a switch to `scene`, from its preview against the live
-/// state: a row whose receiver or channel is not there fails unsent.
+/// state: a held row is held, a row whose receiver or channel is not there
+/// fails unsent.
 pub fn plan(scene: &api::Scene, p: &api::ScenePreview) -> Vec<Step> {
     scene
         .rows
         .iter()
         .zip(&p.rows)
         .map(|(row, pr)| {
-            if pr.missing {
+            if pr.held {
+                Step::Hold(
+                    pr.warnings
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "a name of the row is not on the network".to_owned()),
+                )
+            } else if pr.missing {
                 Step::Fail(format!(
                     "{}: {}; not sent",
                     row.rx_device,
@@ -406,6 +420,7 @@ pub fn run_steps(
             let (action, message) = match step {
                 Step::Keep => ("kept".to_owned(), "already as the scene".to_owned()),
                 Step::Fail(m) => ("failed".to_owned(), m.clone()),
+                Step::Hold(m) => ("held".to_owned(), m.clone()),
                 Step::Send => {
                     let r = send(&api::SubscriptionChange {
                         rx_device: row.rx_device.clone(),
@@ -465,14 +480,29 @@ pub struct Scenes {
 /// The receivers of `scene` a switch could not set: not listed, or not
 /// answering its live read (no channels in `devices`). One that answered
 /// but lacks a channel does not wait: its other rows were set, and a change
-/// by hand on it must hold.
-pub fn not_set(scene: &api::Scene, devices: &api::Devices) -> Vec<String> {
+/// by hand on it must hold. One renamed away (`fates`, #251) does not wait
+/// under its old name either: its rows are held.
+pub fn not_set(scene: &api::Scene, devices: &api::Devices, fates: &renames::Fates) -> Vec<String> {
     scene
         .devices
         .iter()
-        .filter(|d| listed(devices, d).is_none_or(|x| x.channels.is_none()))
+        .filter(|d| listed(devices, d).is_none_or(|x| x.channels.is_none()) && !fates.away(d))
         .cloned()
         .collect()
+}
+
+/// A switch's or an arrival's counts: `2 changed, 1 kept, 0 failed`, and
+/// `, 3 held` when rows were held (#251).
+pub fn counts(t: &api::ApplyTotals) -> String {
+    let held = if t.held > 0 {
+        format!(", {} held", t.held)
+    } else {
+        String::new()
+    };
+    format!(
+        "{} changed, {} kept, {} failed{held}",
+        t.changed, t.kept, t.failed
+    )
 }
 
 /// The part of `scene` that is `device`'s rows.
@@ -546,8 +576,8 @@ impl Scenes {
             .map_err(SceneError::Store)?
             .ok_or_else(|| SceneError::NotFound(format!("no scene named {name:?}")))?;
         let (now, unread) = live(dante, &scene.devices);
-        let absent = crate::known::absent(store, &now.devices, unix_now());
-        let mut p = preview(&scene, &now, &absent);
+        let (absent, fates) = renames::read(store, &scene, &now).map_err(SceneError::Store)?;
+        let mut p = preview_with(&scene, &now, &absent, &fates);
         for u in &unread {
             push_once(
                 &mut p.warnings,
@@ -555,7 +585,8 @@ impl Scenes {
             );
         }
         info!(name = %p.name, rows = p.rows.len(), changes = p.changes,
-            warnings = ?p.warnings, "scene: preview");
+            held = p.rows.iter().filter(|r| r.held).count(),
+            renames = %renames::renames_words(&p.renames), warnings = ?p.warnings, "scene: preview");
         Ok(p)
     }
 
@@ -590,6 +621,7 @@ impl Scenes {
         match self.preview(store, dante, &name) {
             Ok(p) => {
                 out.differs = drift(&p);
+                out.held = p.rows.iter().filter(|r| r.held).count();
                 out.warnings = p.warnings;
             }
             Err(SceneError::NotFound(_)) => out.gone = true,
@@ -687,9 +719,14 @@ impl Scenes {
                 SceneError::Refused(format!("no scene named {:?}: deleted since?", req.name))
             })?;
         let (now, unread) = live(dante, &scene.devices);
-        let p = preview(&scene, &now, &[]);
+        // The remembered devices too, so the switch holds the rows its
+        // preview held (#251).
+        let (absent, fates) = renames::read(store, &scene, &now).map_err(SceneError::Store)?;
+        let p = preview_with(&scene, &now, &absent, &fates);
         info!(%user, name = %scene.name, rows = p.rows.len(), changes = p.changes, unread = ?unread,
-            warnings = ?p.warnings, "scene: switch preview, read live");
+            held = p.rows.iter().filter(|r| r.held).count(),
+            renames = %renames::renames_words(&p.renames), warnings = ?p.warnings,
+            "scene: switch preview, read live");
         if !same_keys(&changed_keys(&p), &req.rows) {
             let m = format!(
                 "the receivers changed since the preview ({} change(s) now, {} previewed): preview again",
@@ -738,7 +775,7 @@ impl Scenes {
         let at = unix_now();
         let last_note = match store.set_last_switch(&scene.name, at, user) {
             Ok(()) => {
-                let waiting = not_set(&scene, &now);
+                let waiting = not_set(&scene, &now, &fates);
                 info!(name = %scene.name, waiting = ?waiting, "scene: receivers waiting for their arrival");
                 self.follow
                     .lock()
@@ -763,11 +800,9 @@ impl Scenes {
         let rows = self.read_back(dante, &scene, &done);
         let t = totals(&rows);
         let message = format!(
-            "{} rows: {} changed, {} kept, {} failed; read back {} as the scene, {} not{}",
+            "{} rows: {}; read back {} as the scene, {} not{}",
             t.rows,
-            t.changed,
-            t.kept,
-            t.failed,
+            counts(&t),
             t.ok,
             t.not_ok,
             if before.is_empty() {
