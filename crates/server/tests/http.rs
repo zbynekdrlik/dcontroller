@@ -788,6 +788,9 @@ async fn a_devices_map_setting_is_stored_answered_with_the_places_and_logged() {
     )
     .await;
     assert!(status.is_client_error(), "{status}");
+    // No setting named: refused, never taken as "always".
+    let (status, _) = post_as_op(shared.clone(), "/api/map-show", r#"{"device":"dsg"}"#).await;
+    assert!(status.is_client_error(), "{status}");
     // Both changes are in the log, by the operator, with both words.
     let res = app(dir.path(), shared)
         .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())

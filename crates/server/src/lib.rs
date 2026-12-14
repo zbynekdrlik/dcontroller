@@ -903,10 +903,16 @@ async fn setting(
         })
 }
 
+/// Whether `name` can name a box on the Map (a place's or a setting's
+/// device, #122/#255): 1 to 64 characters, no control character.
+pub fn is_box_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control)
+}
+
 /// What is wrong with a place asked for, if anything.
 pub fn validate_place(req: &dcontroller_api::Place) -> Result<(), String> {
     let bad = |s: &str| s.chars().any(char::is_control);
-    if req.device.is_empty() || req.device.chars().count() > 64 || bad(&req.device) {
+    if !is_box_name(&req.device) {
         return Err("not a device name".to_owned());
     }
     if req
@@ -954,7 +960,8 @@ async fn place(
 ) -> Result<axum::Json<dcontroller_api::Places>, (StatusCode, String)> {
     let who = user(&headers);
     validate_place(&req).map_err(|e| {
-        tracing::warn!(user = %who, device = %req.device, place = %req.place, error = %e, "place: refused");
+        // Quoted (`?`): a refused name may hold control characters.
+        tracing::warn!(user = %who, device = ?req.device, place = ?req.place, error = %e, "place: refused");
         (StatusCode::BAD_REQUEST, e)
     })?;
     tokio::task::spawn_blocking(move || {

@@ -8,6 +8,8 @@ pub mod netcfg;
 mod rename;
 pub mod resend;
 pub use rename::*;
+mod mapshow;
+pub use mapshow::*;
 mod scene;
 pub use scene::*;
 pub mod service;
@@ -493,67 +495,6 @@ pub struct Places {
     /// When each device is drawn on the Map (#255), only those set to
     /// other than [`MapShow::Always`], by name.
     pub shows: Vec<DeviceShow>,
-}
-
-/// When a device's box is drawn on the Map's Audio view (#255, owner
-/// 14.12.2026: nothing leaves the Map by a blanket rule, each device by
-/// the owner's own setting).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum MapShow {
-    /// Online and offline, as before #255: every device until set.
-    #[default]
-    Always,
-    /// Not while it is off the network (a chip draws it again).
-    WhenOn,
-    /// Only while it or one of its lines is amber or red (a chip draws it
-    /// again).
-    OnProblem,
-}
-
-impl MapShow {
-    pub const ALL: [MapShow; 3] = [MapShow::Always, MapShow::WhenOn, MapShow::OnProblem];
-
-    /// Its word in the page and in the Changes log.
-    pub fn words(self) -> &'static str {
-        match self {
-            MapShow::Always => "always",
-            MapShow::WhenOn => "only when on",
-            MapShow::OnProblem => "only on a problem",
-        }
-    }
-
-    /// Its stored and sent form (`"when-on"`).
-    pub fn key(self) -> &'static str {
-        match self {
-            MapShow::Always => "always",
-            MapShow::WhenOn => "when-on",
-            MapShow::OnProblem => "on-problem",
-        }
-    }
-
-    /// The setting a stored or sent key names.
-    pub fn of_key(key: &str) -> Option<MapShow> {
-        MapShow::ALL.into_iter().find(|s| s.key() == key)
-    }
-}
-
-/// A device's Map setting (#255); as `POST /api/map-show`, sets it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DeviceShow {
-    pub device: String,
-    pub show: MapShow,
-}
-
-impl Places {
-    /// When `device` is drawn (case aside): [`MapShow::Always`] unless set.
-    pub fn show_of(&self, device: &str) -> MapShow {
-        self.shows
-            .iter()
-            .find(|s| s.device.eq_ignore_ascii_case(device))
-            .map_or(MapShow::Always, |s| s.show)
-    }
 }
 
 /// A device's place; as `POST /api/place`, an empty `place` takes it away.
@@ -1496,43 +1437,6 @@ mod tests {
         let text = serde_json::to_string(&r).unwrap();
         assert!(text.contains(r#""note":"meter starting""#), "{text}");
         assert_eq!(serde_json::from_str::<MeterReport>(&text).unwrap(), r);
-    }
-
-    #[test]
-    fn a_devices_map_setting_reads_as_the_page_sends_it_and_defaults_to_always() {
-        // An older server's places carry no settings: every device always.
-        let p: Places = serde_json::from_str(r#"{"places":[],"names":[]}"#).unwrap();
-        assert!(p.shows.is_empty());
-        assert_eq!(p.show_of("dsg"), MapShow::Always);
-        let s: DeviceShow = serde_json::from_str(r#"{"device":"dsg","show":"when-on"}"#).unwrap();
-        assert_eq!(s.show, MapShow::WhenOn);
-        let p = Places {
-            shows: vec![
-                s,
-                DeviceShow {
-                    device: "repraciky-zbor".into(),
-                    show: MapShow::OnProblem,
-                },
-            ],
-            ..Places::default()
-        };
-        assert_eq!(p.show_of("DSG"), MapShow::WhenOn);
-        assert_eq!(p.show_of("repraciky-zbor"), MapShow::OnProblem);
-        assert_eq!(p.show_of("stage-rack-tascam"), MapShow::Always);
-        assert!(
-            serde_json::to_string(&p)
-                .unwrap()
-                .contains(r#""show":"on-problem""#)
-        );
-        for s in MapShow::ALL {
-            assert_eq!(MapShow::of_key(s.key()), Some(s));
-            assert_eq!(
-                serde_json::to_string(&s).unwrap(),
-                format!("\"{}\"", s.key())
-            );
-        }
-        assert_eq!(MapShow::of_key("sometimes"), None);
-        assert_eq!(MapShow::WhenOn.words(), "only when on");
     }
 
     #[test]

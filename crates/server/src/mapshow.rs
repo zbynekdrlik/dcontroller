@@ -121,13 +121,10 @@ pub fn forget(db: &Connection, name: &str) -> rusqlite::Result<usize> {
     db.execute("DELETE FROM map_show WHERE device = ?1", params![name])
 }
 
-/// What is wrong with a setting asked for, if anything: the name as a
-/// place's is checked (`validate_place`).
+/// What is wrong with a setting asked for, if anything: its name as a
+/// place's ([`crate::is_box_name`]).
 pub fn validate(req: &api::DeviceShow) -> Result<(), String> {
-    if req.device.is_empty()
-        || req.device.chars().count() > 64
-        || req.device.chars().any(char::is_control)
-    {
+    if !crate::is_box_name(&req.device) {
         return Err("not a device name".to_owned());
     }
     Ok(())
@@ -170,7 +167,8 @@ pub async fn map_show(
 ) -> Result<axum::Json<api::Places>, (StatusCode, String)> {
     let who = user(&headers);
     validate(&req).map_err(|e| {
-        warn!(user = %who, device = %req.device, error = %e, "map show: refused");
+        // Quoted (`?`): a refused name may hold control characters.
+        warn!(user = %who, device = ?req.device, error = %e, "map show: refused");
         (StatusCode::BAD_REQUEST, e)
     })?;
     tokio::task::spawn_blocking(move || {

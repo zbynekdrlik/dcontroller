@@ -115,6 +115,8 @@ fn a_rename_moves_the_setting_and_a_forget_drops_it() {
 #[test]
 fn a_setting_names_a_device_and_its_change_is_logged_with_both_words() {
     assert!(validate(&ask("dsg", MapShow::WhenOn)).is_ok());
+    // Up to 64 characters, as a place's device.
+    assert!(validate(&ask(&"x".repeat(64), MapShow::WhenOn)).is_ok());
     for bad in ["", "a\nb", &"x".repeat(65)] {
         assert_eq!(
             validate(&ask(bad, MapShow::WhenOn)),
