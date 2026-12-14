@@ -197,12 +197,12 @@ impl Follow {
         again
     }
 
-    /// `names` were renamed away (#251): they wait no more under these
-    /// names.
+    /// `names` are no receivers of the target's scene now, or were renamed
+    /// away (#251): they wait no more under these names.
     pub fn drop_waiting(&mut self, names: &[String]) {
         for n in names {
             if self.waiting.remove(&n.to_ascii_lowercase()).is_some() {
-                info!(device = %n, "scene follow: renamed outside dcontroller, no longer waited for under this name");
+                info!(device = %n, "scene follow: renamed, no longer waited for under this name");
             }
         }
     }
@@ -335,8 +335,16 @@ pub fn follow_step(
         .as_ref()
         .map(|s| s.devices.iter().filter(here).cloned().collect())
         .unwrap_or_default();
-    let waits: Vec<String> = stored.iter().filter(here).cloned().collect();
-    follow.drop_waiting(&away);
+    // Only a receiver of the scene waits: a name it took a new name for
+    // (#251) waits no more, stored or held here.
+    let ours = |n: &&String| receivers.iter().any(|r| r.eq_ignore_ascii_case(n));
+    let waits: Vec<String> = stored.iter().filter(ours).cloned().collect();
+    let gone: Vec<String> = follow
+        .waiting_names()
+        .into_iter()
+        .filter(|n| !ours(&n))
+        .collect();
+    follow.drop_waiting(&gone);
     let due = follow.pass(
         target.clone(),
         &receivers,
