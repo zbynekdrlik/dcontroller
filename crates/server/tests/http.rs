@@ -724,6 +724,107 @@ async fn a_reroute_of_a_rename_the_server_does_not_see_is_refused_and_logged() {
     assert!(e.message.starts_with("refused: "), "{}", e.message);
 }
 
+/// A JSON POST by the operator through Access on `shared`: status, body.
+async fn post_as_op(shared: dcontroller::Shared, uri: &str, body: &str) -> (StatusCode, String) {
+    let dir = web();
+    let res = app(dir.path(), shared)
+        .oneshot(
+            Request::post(uri)
+                .header("content-type", "application/json")
+                .header("cf-access-authenticated-user-email", "op@example.com")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn a_devices_map_setting_is_stored_answered_with_the_places_and_logged() {
+    let shared = off();
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/map-show",
+        r#"{"device":"dsg","show":"when-on"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    assert_eq!(p.show_of("dsg"), dcontroller_api::MapShow::WhenOn);
+    // The places' read carries it too: the page gets it with the places.
+    let dir = web();
+    let res = app(dir.path(), shared.clone())
+        .oneshot(Request::get("/api/places").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let p: dcontroller_api::Places = serde_json::from_slice(&text).unwrap();
+    assert_eq!(p.show_of("DSG"), dcontroller_api::MapShow::WhenOn);
+    // Back to always.
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/map-show",
+        r#"{"device":"dsg","show":"always"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    assert!(p.shows.is_empty());
+    // A name no device can have, or a word no setting has: refused.
+    let (status, _) = post_as_op(
+        shared.clone(),
+        "/api/map-show",
+        r#"{"device":"","show":"when-on"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post_as_op(
+        shared.clone(),
+        "/api/map-show",
+        r#"{"device":"dsg","show":"sometimes"}"#,
+    )
+    .await;
+    assert!(status.is_client_error(), "{status}");
+    // Both changes are in the log, by the operator, with both words.
+    let res = app(dir.path(), shared)
+        .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let shows: Vec<_> = log
+        .iter()
+        .filter(|e| e.kind == "place" && e.what == "show")
+        .map(|e| {
+            (
+                e.user.as_str(),
+                e.rx_device.as_str(),
+                e.name_before.as_deref(),
+                e.name_after.as_deref(),
+                e.ok,
+            )
+        })
+        .collect();
+    assert_eq!(shows.len(), 2, "{log:?}");
+    assert!(shows.contains(&(
+        "op@example.com",
+        "dsg",
+        Some("always"),
+        Some("only when on"),
+        true
+    )));
+    assert!(shows.contains(&(
+        "op@example.com",
+        "dsg",
+        Some("only when on"),
+        Some("always"),
+        true
+    )));
+}
+
 #[tokio::test]
 async fn a_far_request_cloudflared_forwarded_is_refused_even_without_a_user() {
     let dir = web();

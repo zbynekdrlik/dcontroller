@@ -1,5 +1,5 @@
 //! What the history DB keeps under a device's name, and its move to a new
-//! name in one transaction (#164): the Map place, the saved scenes, the
+//! name in one transaction (#164): the Map place and setting (#255), the saved scenes, the
 //! latency history (`device` row, the receivers' `flow.sources`), the last
 //! record (`known`) and the record of use (`usage.target`).
 
@@ -21,13 +21,15 @@ pub struct Moved {
     pub uses: usize,
     /// Rows of its resend history (#219, as receiver or source).
     pub resend: usize,
+    /// Its Map setting (#255), when it had one.
+    pub show: Option<api::MapShow>,
 }
 
 impl Moved {
     /// One line for the log and the step.
     pub fn text(&self) -> String {
         format!(
-            "place {}; scenes {}; latency history as receiver {}; {} flow record(s); last record {}; {} view(s) in the record of use; {} resend row(s)",
+            "place {}; scenes {}; latency history as receiver {}; {} flow record(s); last record {}; {} view(s) in the record of use; {} resend row(s); Map setting {}",
             self.place.as_deref().unwrap_or("none"),
             if self.scenes.is_empty() {
                 "none".to_owned()
@@ -43,6 +45,7 @@ impl Moved {
             },
             self.uses,
             self.resend,
+            self.show.map_or("none", api::MapShow::words),
         )
     }
 }
@@ -193,6 +196,7 @@ impl Store {
                 > 0,
             uses: move_uses(&tx, old, new).map_err(e)?,
             resend: crate::resend::store::move_names(&tx, old, new).map_err(e)?,
+            show: crate::mapshow::move_name(&tx, old, new).map_err(e)?,
         };
         tx.commit().map_err(e)?;
         info!(%old, %new, moved = %moved.text(), "carry: the stored names moved");
@@ -215,6 +219,7 @@ impl Store {
             flows: move_flows(&tx, old, new).map_err(e)?,
             uses: move_uses(&tx, old, new).map_err(e)?,
             resend: crate::resend::store::move_names(&tx, old, new).map_err(e)?,
+            show: crate::mapshow::move_name(&tx, old, new).map_err(e)?,
             ..Moved::default()
         };
         tx.commit().map_err(e)?;

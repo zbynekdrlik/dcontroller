@@ -13,6 +13,7 @@ pub mod history;
 pub mod infopoll;
 pub mod known;
 pub mod latency;
+pub mod mapshow;
 pub mod mdns;
 pub mod meters;
 pub mod netcfg;
@@ -1098,6 +1099,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/links", get(links))
         .route("/api/places", get(places))
         .route("/api/place", axum::routing::post(place))
+        .route("/api/map-show", axum::routing::post(mapshow::map_show))
         .route("/api/forget", axum::routing::post(forget))
         .route("/api/place-order", axum::routing::post(place_order))
         .route("/api/usage", get(usage).post(record_use))

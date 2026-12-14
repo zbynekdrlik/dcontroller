@@ -102,6 +102,7 @@ fn places() -> api::Places {
             before: None,
         }],
         names: vec!["STAGE".into()],
+        shows: Vec::new(),
     }
 }
 
