@@ -75,6 +75,14 @@ Video (#124): `crates/server/src/video.rs` reads camera-box's node list and each
 
 Dante tests: the E2E uses dstack's device binary as a real Dante device. A read against the site's devices runs on the box after each deploy (the device list must show them). A test that changes a device needs the owner's approval, unless the device is ours. A browser check after a deploy opens a fresh page each time and closes it after: a tab left open keeps the old version's code, and its polls fail while nothing serves it.
 
+## rig/
+
+The whole-rig tooling camera-box hands over (#259, owner 14.12.2026; intake design v1 and its agreement on the ticket): the rig test, TEST / EVENT, the lease, the watchdogs and the fleet roll move into `rig/` step by step, each step ending on a green SNV rig test. `rig/README.md` says what lives where; `.claude/rules/rig.md` holds the rules.
+
+- It runs only from an installed release: `rig/install.sh [--dry-run] <tag>` installs the tag's `rig/` into `~/rig-live/<tag>`, moves `~/rig-live/current`, copies `rig/units/` into `~/.config/systemd/user/` and reloads, never enabling or starting a unit. `crates/` never reads `rig/`.
+- Step 1 (this tree, the install, the hosted CI lane `.github/workflows/rig.yml`) carries the lease from camera-box 50571bddc2 (`rig/lease/`, client `rig/lib/rig-lease.sh`, unit `rig/units/rig-lease-server.service`) as the proof of the lane; it is installed and started on dev1 only in step 2. `rig/lease/PROVENANCE.md` lists what came, what changed and which tests stayed in camera-box.
+- Tests: `python3 -m pytest rig/tests`, `ruff check --config rig/ruff.toml rig`, shellcheck on `rig/**/*.sh` (versions pinned in `rig.yml`).
+
 ## Site facts
 
 Not in this public repo. dstack holds them in its account at `~/.config/dstack/SITE.md`. Ask dstack over the peer channel, then keep what this project needs in `~/.config/dcontroller/`.
