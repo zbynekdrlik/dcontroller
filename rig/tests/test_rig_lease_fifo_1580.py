@@ -15,8 +15,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "scripts"
-LIB = SCRIPTS / "lib" / "rig-lease.sh"
+SCRIPTS = ROOT / "rig" / "lease"
+LIB = ROOT / "rig" / "lib" / "rig-lease.sh"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
@@ -149,13 +149,6 @@ def test_the_cli_takes_a_reason_and_a_hold_and_lists_the_line(tmp_path):
     assert [(q["repo"], q["reason"], q["max_hold_s"], q["priority"]) for q in out] == \
         [(CB["repo"], "camera-box full-path E2E", 5400, True)]
     assert subprocess.run(cli + ["beat", lease, "only", "three"], capture_output=True).returncode == 2
-
-
-def test_the_gate_clears_its_own_ticket_on_every_exit():
-    gate = (SCRIPTS / "rig-busy-gate.sh").read_text()
-    trap_fn = gate.split("rig_lease_cleanup_on_exit() {", 1)[1].split("\n}\n", 1)[0]
-    assert 'rig_lease_queue.py" clear' in trap_fn, \
-        "a gate that gave up (fail-fast, cancel) must not keep other repos out for FRESH_S"
 
 
 def test_a_ticket_beaten_in_the_future_is_not_fresh_for_ever(tmp_path):

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-_SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "scripts"
+_SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "rig" / "lease"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 

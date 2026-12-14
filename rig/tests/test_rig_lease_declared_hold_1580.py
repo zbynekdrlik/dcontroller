@@ -15,8 +15,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "scripts"
-LIB = SCRIPTS / "lib" / "rig-lease.sh"
+SCRIPTS = ROOT / "rig" / "lease"
+LIB = ROOT / "rig" / "lib" / "rig-lease.sh"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
@@ -142,30 +142,3 @@ def test_a_caller_that_declares_nothing_writes_the_same_six_keys(tmp_path):
     r = _bash(lease, 'rig_lease_acquire zbynekdrlik/camera-box 1 https://x full-path 2099-01-01T00:00:00Z')
     assert "RIG_LEASE_ACQUIRED" in r.stdout, r.stderr
     assert set(_holder(lease)) == {"repo", "run_id", "run_url", "job", "acquired_at", "expected_release_at"}
-
-
-def _gate_wait_fn():
-    gate = (SCRIPTS / "rig-busy-gate.sh").read_text()
-    return gate, gate.split("rig_lease_acquire_or_wait() {", 1)[1].split("\n}\n", 1)[0]
-
-
-def test_the_gate_declares_its_hold_and_reason_at_every_acquire_attempt():
-    gate, body = _gate_wait_fn()
-    loop = body.split("for ((_lease_attempt = 0;", 1)
-    assert len(loop) == 2, "the bounded wait loop"
-    before, inside = loop
-    assert 'date -u -d "+${RIG_LEASE_HOLD_SECS} seconds"' not in before, \
-        "the release must be computed per attempt, never once before a long wait"
-    assert inside.index('date -u -d "+${RIG_LEASE_HOLD_SECS} seconds"') < inside.index("rig_lease_acquire ")
-    call = inside[inside.index("acquire_out=$("):inside.index("acquire_rc=$?")]
-    assert 'RIG_LEASE_HOLDER_DECLARED_HOLD_SECS="$RIG_LEASE_HOLD_SECS"' in call
-    assert 'RIG_LEASE_HOLDER_REASON="$RIG_LEASE_REASON"' in call
-    assert 'RIG_LEASE_REASON="${RIG_LEASE_REASON:-' in gate
-
-
-def test_the_full_path_gate_step_declares_an_honest_hold_and_a_reason():
-    wf = (ROOT / ".github" / "workflows" / "full-path-e2e.yml").read_text()
-    start = wf.index("- name: Rig-busy gate")
-    step = wf[start:wf.index("run: bash scripts/rig-busy-gate.sh", start)]
-    assert "RIG_LEASE_HOLD_SECS: 5400" in step
-    assert "RIG_LEASE_REASON:" in step

@@ -9,7 +9,7 @@ import json
 import subprocess
 from pathlib import Path
 
-LIB = Path(__file__).resolve().parents[2] / "scripts" / "lib" / "rig-lease.sh"
+LIB = Path(__file__).resolve().parents[2] / "rig" / "lib" / "rig-lease.sh"
 
 
 def _acquire(lease_dir, repo, run_id):

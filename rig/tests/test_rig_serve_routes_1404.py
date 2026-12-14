@@ -25,7 +25,7 @@ import time
 from datetime import datetime, timezone
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
-_SCRIPTS = _ROOT / "scripts"
+_SCRIPTS = _ROOT / "rig" / "lease"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 

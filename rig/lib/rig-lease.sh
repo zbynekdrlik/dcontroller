@@ -378,7 +378,7 @@ rig_lease_refresh_if_mine() {
   case "$max_hold" in
     "" | *[!0-9]*) max_hold=6900 ;;
   esac
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../rig_lease_refresh.py" \
+  python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_refresh.py" \
     "$(rig_lease_dir)" "$repo" "$run_id" "$lookahead" "$max_hold"
 }
 
@@ -442,7 +442,7 @@ rig_lease_try_acquire() {
 # (a blank declaration prints nothing: undeclared = the whole rig); rc 2 = unknown name(s), printed
 # as CSV; rc 3 = the table is unreadable (reason on stderr).
 rig_lease_resources_resolve() {
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../rig_lease_resources.py" resolve "${1:-}"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_resources.py" resolve "${1:-}"
 }
 
 # rig_lease_acquire <repo> <run_id> <run_url> <job> <expected_release_at> [<stale_secs>] -> the

@@ -86,7 +86,7 @@ import rig_lease_refresh as rlh
 import rig_lease_resources as rlr
 import rig_lease_state as rls
 
-LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "rig-lease.sh")
+LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "rig-lease.sh")
 
 MAX_BODY = 4096
 REMOTE_STALE_SECS = 180

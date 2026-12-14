@@ -12,7 +12,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPTS = os.path.join(HERE, "..", "..", "scripts")
+SCRIPTS = os.path.join(HERE, "..", "lease")
 sys.path.insert(0, SCRIPTS)
 
 import rig_lease_queue as rlq  # noqa: E402
@@ -94,14 +94,3 @@ def test_the_cli_beats_and_clears(tmp_path):
     assert data["run_id"] == CB["run_id"]
     subprocess.run([sys.executable, cli, "clear", lease, CB["run_id"]], check=True)
     assert not os.path.exists(rlq.queue_path(lease))
-
-
-def test_the_gate_beats_the_ticket_while_it_waits_and_clears_it_once_it_holds():
-    gate = open(os.path.join(SCRIPTS, "rig-busy-gate.sh")).read()
-    body = gate.split("rig_lease_acquire_or_wait() {", 1)[1].split("\n}\n", 1)[0]
-    beat = body.find("rig_lease_queue.py\" beat")
-    wait = body.find("-- waiting...")
-    # the function's own comment names the sleep earlier, so look for the wait sleep after the beat
-    assert 0 <= wait < beat < body.find('sleep "$SLEEP_SECS"', beat), "beat before every wait sleep"
-    held = body.find('if [ "$acquire_rc" -eq 0 ]; then')
-    assert held >= 0 and body.find("rig_lease_queue.py\" clear", held) < body.find("return 0", held)

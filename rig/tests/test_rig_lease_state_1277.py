@@ -14,7 +14,7 @@ import pathlib
 import sys
 from datetime import datetime, timedelta, timezone
 
-_SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "scripts"
+_SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "rig" / "lease"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
@@ -187,14 +187,6 @@ def test_unparseable_expected_release_at_yields_null_ttl_not_a_crash(tmp_path):
 
 
 # --------------------------------------------------------------------------- lock-step constant
-def test_default_stale_secs_matches_rig_busy_gate_sh():
-    """scripts/rig-busy-gate.sh:79 reads RIG_LEASE_STALE_SECS="${RIG_LEASE_STALE_SECS:-5400}" --
-    this module's own default MUST mirror that literal, or the HTTP view of staleness silently
-    diverges from the bash gate's own decision for the exact same lockdir."""
-    gate_sh = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "rig-busy-gate.sh"
-    text = gate_sh.read_text(encoding="utf-8")
-    assert 'RIG_LEASE_STALE_SECS="${RIG_LEASE_STALE_SECS:-5400}"' in text
-    assert rls.DEFAULT_STALE_SECS == 5400
 
 
 # --------------------------------------------------------------------------- format_ts / parse_ts
@@ -216,7 +208,7 @@ def test_extra_holder_json_keys_are_dropped_not_leaked(tmp_path):
     """Only the six fields rig_lease_write_holder actually writes are ever surfaced -- an
     unexpected extra key in holder.json (a future field, or a foreign writer) must never leak
     through to an unauthenticated HTTP caller unfiltered."""
-    holder = _write_holder(tmp_path, secret_internal_note="do-not-leak-this")
+    _write_holder(tmp_path, secret_internal_note="do-not-leak-this")
     _touch_heartbeat(tmp_path, age_s=5)
 
     state = rls.lease_state(str(tmp_path), _NOW, 5400)

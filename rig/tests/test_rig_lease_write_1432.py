@@ -20,8 +20,8 @@ import time
 from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-_SCRIPTS = ROOT / "scripts"
-LIB = _SCRIPTS / "lib" / "rig-lease.sh"
+_SCRIPTS = ROOT / "rig" / "lease"
+LIB = ROOT / "rig" / "lib" / "rig-lease.sh"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 

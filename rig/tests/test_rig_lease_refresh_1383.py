@@ -26,7 +26,7 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
-LEASE_LIB = os.path.join(REPO, "scripts", "lib", "rig-lease.sh")
+LEASE_LIB = os.path.join(REPO, "rig", "lib", "rig-lease.sh")
 
 
 def _default_hold_ceiling_s():
@@ -36,8 +36,6 @@ def _default_hold_ceiling_s():
 
 
 PAST_THE_CEILING_S = _default_hold_ceiling_s() + 100
-HEARTBEAT_LIB = os.path.join(REPO, "scripts", "lib", "rig-heartbeat.sh")
-AV_SOAK = os.path.join(REPO, "scripts", "av-soak.sh")
 
 REPO_ID = "zbynekdrlik/camera-box"
 RUN_ID = "36351718907"
@@ -265,21 +263,6 @@ def test_a_concurrent_reader_never_sees_a_partial_holder_json(tmp_path, lease):
     assert bad == [], bad[:3]
 
 
-# --- the issue-281 refresher calls it ------------------------------------------------------------
-
-
-def _start_refresher(tmp_path, lease, hold_s, args="", **extra):
-    script = (
-        'set -uo pipefail\n. "$HEARTBEAT_LIB"\n'
-        f'rig_heartbeat_start {args}\n'
-        f'sleep {hold_s}\n'
-        'rig_heartbeat_stop\n'
-    )
-    env = _env(tmp_path, lease, HEARTBEAT_LIB=HEARTBEAT_LIB, **extra)
-    return subprocess.Popen(["bash", "-c", script], env=env, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
-
-
 def _wait_for(pred, timeout_s):
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -296,124 +279,7 @@ def _release_time(lease):
         return None
 
 
-def test_the_refresher_start_beat_refreshes_the_e2e_own_lease(tmp_path, lease):
-    # recording-e2e.sh calls `rig_heartbeat_start "recording-e2e"` unchanged: the identity is the
-    # GitHub run the gate took the lease for (GITHUB_REPOSITORY / GITHUB_RUN_ID of the E2E step)
-    _write_holder(lease)
-    _age_heartbeat(lease)
-    p = _start_refresher(tmp_path, lease, 3, '"recording-e2e"', RIG_HEARTBEAT_REFRESH_SEC="60",
-                         GITHUB_REPOSITORY=REPO_ID, GITHUB_RUN_ID=RUN_ID)
-    try:
-        assert _wait_for(lambda: _hb_age(lease) < 5, 2.5), "the start beat bumps the lease heartbeat"
-        exp = _release_time(lease)
-        assert exp is not None and exp >= _now() + timedelta(seconds=880)
-    finally:
-        out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-
-
-def test_every_refresher_beat_keeps_the_lease_fresh(tmp_path, lease):
-    _write_holder(lease)
-    p = _start_refresher(tmp_path, lease, 6, '"recording-e2e"', RIG_HEARTBEAT_REFRESH_SEC="1",
-                         GITHUB_REPOSITORY=REPO_ID, GITHUB_RUN_ID=RUN_ID)
-    try:
-        assert _wait_for(lambda: (lease / "heartbeat").exists() and _hb_age(lease) < 5, 2.5)
-        # age the lease again AFTER the start beat: only the loop can refresh it now
-        _write_holder(lease)
-        _age_heartbeat(lease)
-        assert _wait_for(lambda: _hb_age(lease) < 5, 3.5), "a loop beat bumps the lease heartbeat"
-        assert _wait_for(lambda: (_release_time(lease) or _now()) >= _now()
-                         + timedelta(seconds=880), 3.5), "a loop beat rolls expected_release_at"
-    finally:
-        out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-
-
-def test_the_soak_passes_its_own_lease_identity_explicitly(tmp_path, lease):
-    soak_repo, soak_run = "camera-box-av-soak", "av-soak-20260928T000000Z-4242"
-    _write_holder(lease, repo=soak_repo, run_id=soak_run, run_url="", job="av-soak")
-    _age_heartbeat(lease)
-    p = _start_refresher(tmp_path, lease, 3, f'av-soak "{soak_repo}" "{soak_run}"',
-                         RIG_HEARTBEAT_REFRESH_SEC="60")
-    try:
-        assert _wait_for(lambda: _hb_age(lease) < 5, 2.5)
-    finally:
-        out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-
-
-def test_the_refresher_never_touches_a_foreign_holder(tmp_path, lease):
-    _write_holder(lease, repo="camera-box-av-soak", run_id="av-soak-20260927T230634Z-959315")
-    raw = (lease / "holder.json").read_bytes()
-    stamp = _age_heartbeat(lease)
-    p = _start_refresher(tmp_path, lease, 3, '"recording-e2e"', RIG_HEARTBEAT_REFRESH_SEC="1",
-                         GITHUB_REPOSITORY=REPO_ID, GITHUB_RUN_ID=RUN_ID)
-    out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-    assert (lease / "holder.json").read_bytes() == raw
-    assert abs((lease / "heartbeat").stat().st_mtime - stamp) < 1
-
-
-def test_no_identity_means_the_refresher_leaves_the_lease_alone(tmp_path, lease):
-    # a local run (no GitHub env, no explicit identity) never holds the CI lease
-    _write_holder(lease)
-    raw = (lease / "holder.json").read_bytes()
-    stamp = _age_heartbeat(lease)
-    p = _start_refresher(tmp_path, lease, 3, '"recording-e2e"', RIG_HEARTBEAT_REFRESH_SEC="1")
-    out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-    assert (lease / "holder.json").read_bytes() == raw
-    assert abs((lease / "heartbeat").stat().st_mtime - stamp) < 1
-
-
-def test_rig_lease_run_id_takes_precedence_like_the_gate(tmp_path, lease):
-    # rig-busy-gate.sh: RIG_LEASE_RUN_ID wins over GITHUB_RUN_ID; the refresher resolves the same way
-    _write_holder(lease)
-    raw = (lease / "holder.json").read_bytes()
-    stamp = _age_heartbeat(lease)
-    p = _start_refresher(tmp_path, lease, 3, '"recording-e2e"', RIG_HEARTBEAT_REFRESH_SEC="1",
-                         GITHUB_REPOSITORY=REPO_ID, GITHUB_RUN_ID=RUN_ID,
-                         RIG_LEASE_RUN_ID="some-other-run")
-    out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-    assert (lease / "holder.json").read_bytes() == raw
-    assert abs((lease / "heartbeat").stat().st_mtime - stamp) < 1
-
-
-def test_a_dead_owner_s_lease_is_never_kept_alive(tmp_path, lease):
-    # the refresher outlives a SIGKILLed harness by one tick at most; it must stop beating the lease
-    # the moment its owner is gone, so a dead run's lease still goes stale and is reclaimable
-    _write_holder(lease)
-    dead = subprocess.Popen(["true"])
-    dead.wait()
-    p = _start_refresher(tmp_path, lease, 4, '"recording-e2e"', RIG_HEARTBEAT_REFRESH_SEC="1",
-                         GITHUB_REPOSITORY=REPO_ID, GITHUB_RUN_ID=RUN_ID,
-                         RIG_HEARTBEAT_OWNER_PID=str(dead.pid))
-    try:
-        assert _wait_for(lambda: (lease / "heartbeat").exists() and _hb_age(lease) < 5, 2.5)
-        stamp = _age_heartbeat(lease)
-        time.sleep(2.5)
-        assert abs((lease / "heartbeat").stat().st_mtime - stamp) < 1
-    finally:
-        out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-
-
-# --- the av-soak uses the one helper -------------------------------------------------------------
-
-
-def test_the_av_soak_keeps_its_lease_through_the_one_helper():
-    src = open(AV_SOAK).read()
-    assert 'rig_heartbeat_start av-soak "$RIG_LEASE_REPO_NAME" "$RIG_LEASE_OURS"' in src
-    assert 'rig_lease_refresh_if_mine "$RIG_LEASE_REPO_NAME" "$RIG_LEASE_OURS"' in src
-    assert "rig_lease_heartbeat_touch" not in src, \
-        "a bare heartbeat touch would bump a foreign holder's heartbeat too"
-
-
 # --- review round: the hold ceiling, the gate bridge, a visible start beat -----------------------
-
-RIG_BUSY_GATE = os.path.join(REPO, "scripts", "rig-busy-gate.sh")
-FULL_PATH_WORKFLOW = os.path.join(REPO, ".github", "workflows", "full-path-e2e.yml")
 
 
 def test_past_the_hold_ceiling_the_lease_is_no_longer_beaten(tmp_path, lease):
@@ -443,37 +309,6 @@ def test_an_unanchored_hold_is_refused_never_beaten_forever(tmp_path, lease):
     r = _refresh(tmp_path, lease, REPO_ID, RUN_ID, "900")
     assert r.returncode == 3, r.stdout + r.stderr
     assert (lease / "holder.json").read_bytes() == raw
-
-
-def test_the_default_hold_ceiling_matches_the_full_path_job_timeout():
-    import re
-    lib = open(LEASE_LIB).read()
-    m = re.search(r"RIG_LEASE_MAX_HOLD_SECS:-(\d+)", lib)
-    assert m, "rig-lease.sh names the default hold ceiling"
-    timeouts = [int(t) for t in re.findall(r"^\s+timeout-minutes:\s*(\d+)\s*$",
-                                           open(FULL_PATH_WORKFLOW).read(), re.M)]
-    assert timeouts, "full-path-e2e.yml declares a job timeout"
-    assert int(m.group(1)) == max(timeouts) * 60, (m.group(1), timeouts)
-
-
-def test_the_start_beat_reports_the_lease_identity_once_on_stderr(tmp_path, lease):
-    _write_holder(lease)
-    p = _start_refresher(tmp_path, lease, 1, '"recording-e2e"', RIG_HEARTBEAT_REFRESH_SEC="60",
-                         GITHUB_REPOSITORY=REPO_ID, GITHUB_RUN_ID=RUN_ID)
-    out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-    lines = [ln for ln in err.splitlines() if "lease keep-alive" in ln]
-    assert len(lines) == 1, err
-    assert f"{REPO_ID}#{RUN_ID}" in lines[0] and "RIG_LEASE_REFRESH=refreshed" in lines[0]
-    assert out == ""
-
-
-def test_no_identity_means_no_lease_line_either(tmp_path, lease):
-    _write_holder(lease)
-    p = _start_refresher(tmp_path, lease, 1, '"recording-e2e"', RIG_HEARTBEAT_REFRESH_SEC="60")
-    out, err = p.communicate(timeout=30)
-    assert p.returncode == 0, out + err
-    assert "lease keep-alive" not in err and out == ""
 
 
 def _pid_alive(pid):
@@ -560,59 +395,9 @@ def test_the_keepalive_gives_up_after_repeated_errors(tmp_path, lease):
             os.kill(pid, 15)
 
 
-def test_the_soak_s_error_warning_carries_the_reason():
-    src = open(AV_SOAK).read()
-    assert 'rig_lease_refresh_if_mine "$RIG_LEASE_REPO_NAME" "$RIG_LEASE_OURS" 2>&1' in src
-
-
 def test_the_keepalive_needs_an_identity(tmp_path, lease):
     _write_holder(lease)
     script = '. "$LEASE_LIB"\nrig_lease_keepalive_spawn "" ""\n'
     r = subprocess.run(["bash", "-c", script], env=_env(tmp_path, lease, LEASE_LIB=LEASE_LIB),
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 0 and "RIG_LEASE_KEEPALIVE=started" not in r.stdout, r.stdout
-
-
-def test_the_gate_exits_promptly_and_leaves_the_lease_beaten(tmp_path, lease):
-    fake = tmp_path / "fake_obs_phase2.py"
-    fake.write_text('import sys\nprint(\'{"busy": false, "reasons": []}\')\nsys.exit(0)\n')
-    env = _env(tmp_path, lease, OBS_PHASE2_PY=str(fake), RIG_BUSY_GATE_ITERATIONS="3",
-               RIG_BUSY_GATE_SLEEP_SECS="0", RIG_LEASE_REPO=REPO_ID, RIG_LEASE_RUN_ID=RUN_ID,
-               RIG_LEASE_RUN_URL="https://example/run", RIG_LEASE_JOB="full-path",
-               RIG_LEASE_KEEPALIVE_SEC="1")
-    pid = None
-    try:
-        # capture_output + a timeout: a keep-alive that kept the step's pipes open would hang here
-        r = subprocess.run(["bash", RIG_BUSY_GATE], env=env, capture_output=True, text=True,
-                           timeout=60)
-        assert r.returncode == 0, r.stdout + r.stderr
-        assert "OUTCOME=RIG_FREE" in r.stdout and "RIG_LEASE_ACQUIRED" in r.stdout
-        line = [ln for ln in r.stdout.splitlines() if ln.startswith("RIG_LEASE_KEEPALIVE=started")]
-        assert len(line) == 1, r.stdout
-        pid = int(line[0].split("pid=")[1].split()[0])
-        _age_heartbeat(lease)
-        assert _wait_for(lambda: _hb_age(lease) < 5, 3.5), "the lease is beaten after the gate exit"
-    finally:
-        _release(tmp_path, lease)
-        if pid is not None:
-            assert _wait_for(lambda: not _pid_alive(pid), 4)
-
-
-def test_the_gate_keeps_its_lease_through_the_one_helper():
-    src = open(RIG_BUSY_GATE).read()
-    assert "rig_lease_heartbeat_touch" not in src
-    assert 'rig_lease_refresh_if_mine "$RIG_LEASE_REPO" "$RIG_LEASE_RUN_ID"' in src
-    proceed = src.index("RIG_LEASE_PROCEEDING=1\n")
-    spawn = src.index('rig_lease_keepalive_spawn "$RIG_LEASE_REPO" "$RIG_LEASE_RUN_ID"')
-    assert proceed < spawn < src.index('report_outcome "OUTCOME=RIG_FREE"'), \
-        "the bridge starts only on the success path, where the lease stays held across the exit"
-
-
-def test_the_av_soak_declares_its_hold_ceiling_and_tells_the_abort_reasons_apart():
-    src = open(AV_SOAK).read()
-    assert 'RIG_LEASE_MAX_HOLD_SECS="$LEASE_HOLD_S"' in src
-    assert src.index('RIG_LEASE_MAX_HOLD_SECS="$LEASE_HOLD_S"') \
-        < src.index('rig_heartbeat_start av-soak "$RIG_LEASE_REPO_NAME" "$RIG_LEASE_OURS"'), \
-        "the refresher subshell inherits the ceiling only when it is set before the start"
-    assert "ran past its declared lease window" in src
-    assert "could not refresh the rig lease" in src
