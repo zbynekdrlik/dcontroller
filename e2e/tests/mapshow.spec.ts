@@ -81,7 +81,7 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     // text, so the text's content holds both).
     await expect(mark).toHaveAttribute("data-count", "1");
     await expect(mark).toContainText("1 source offline");
-    await expect(mark.locator("title")).toHaveText(`${GONE}: off the network, not drawn`);
+    await expect(mark.locator("title")).toHaveText(`${GONE}: not on the network · not drawn`);
     await expect(offline).toHaveText("1 offline");
     await expect(offline).toHaveAttribute("aria-pressed", "false");
     // Its panel stays: the box is chosen, only the drawing leaves it out.
@@ -98,7 +98,8 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     await expect(node(GONE)).toHaveCount(0);
 
     // "Only on a problem": its line is not measured, nothing is wrong, so
-    // it is quiet: out, the quiet chip counts it, no "offline" mark.
+    // it is quiet: out, the quiet chip counts it. It is off the network
+    // all the same, so its receiver still says so.
     page.once("dialog", (d) => void d.accept());
     await value("on-problem").click();
     await expect(edit).toHaveAttribute("data-show", "on-problem");
@@ -106,11 +107,34 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     await expect(quiet).toHaveText("1 quiet");
     await expect(offline).toHaveCount(0);
     await expect(node(GONE)).toHaveCount(0);
-    await expect(mark).toHaveCount(0);
+    await expect(mark).toContainText("1 source offline");
     await quiet.click();
     await expect(node(GONE)).toHaveCount(1);
+    await expect(mark).toHaveCount(0);
     await quiet.click();
     await expect(node(GONE)).toHaveCount(0);
+
+    // Its line in trouble (red: late packets in the window) draws it with
+    // no chip. The quiet namespace loses nothing, so the server's own
+    // figures are passed on with the test device's line cloned as one
+    // from it, late (#206's way: `route.fetch()`, one line changed).
+    await expect
+      .poll(async () => ((await page.request.get("/api/links").then((r) => r.json())).links as { to: string }[]).some((l) => l.to === DEVICE), { timeout: 40_000 })
+      .toBe(true);
+    await page.route("**/api/links", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const own = json.links.find((l: { from: string; to: string }) => l.to === DEVICE);
+      json.links.push({ ...own, from: GONE, to: DEVICE, late_5m: 7, late_1h: 7, late_3h: 7, late_6h: 7 });
+      await route.fulfill({ response, json });
+    });
+    await expect(node(GONE)).toHaveCount(1, { timeout: 30_000 });
+    await expect(line).toHaveAttribute("data-state", "bad");
+    await expect(quiet).toHaveCount(0);
+    await expect(mark).toHaveCount(0);
+    await page.unroute("**/api/links");
+    await expect(node(GONE)).toHaveCount(0, { timeout: 30_000 });
+    await expect(quiet).toHaveText("1 quiet");
 
     // Back to "Always": drawn as before, no chip.
     page.once("dialog", (d) => void d.accept());
@@ -121,16 +145,31 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     await expect(line).toBeAttached();
     await expect(quiet).toHaveCount(0);
 
-    // Three changes, each logged with both words.
-    const mine = newEntries(before, await changes()).filter((e) => e.kind === "place" && e.what === "show" && e.rx_device === GONE);
-    expect(mine.map((e) => [e.name_before, e.name_after, e.ok])).toEqual([
-      ["only on a problem", "always", true],
-      ["only when on", "only on a problem", true],
-      ["always", "only when on", true],
+    // A device set "only when on" that is on stays drawn: the test device.
+    await page.goto(`/#map/device/${DEVICE}`);
+    const own = page.locator(`[data-testid="map-show"][data-device="${DEVICE}"]`);
+    page.once("dialog", (d) => void d.accept());
+    await own.locator('[data-testid="map-show-value"][data-value="when-on"]').click();
+    await expect(own).toHaveAttribute("data-show", "when-on");
+    await expect(node(DEVICE)).toBeVisible();
+    await expect(offline).toHaveCount(0);
+    page.once("dialog", (d) => void d.accept());
+    await own.locator('[data-testid="map-show-value"][data-value="always"]').click();
+    await expect(own).toHaveAttribute("data-show", "always");
+
+    // Every change logged with both words.
+    const mine = newEntries(before, await changes()).filter((e) => e.kind === "place" && e.what === "show");
+    expect(mine.map((e) => [e.rx_device, e.name_before, e.name_after, e.ok])).toEqual([
+      [DEVICE, "only when on", "always", true],
+      [DEVICE, "always", "only when on", true],
+      [GONE, "only on a problem", "always", true],
+      [GONE, "only when on", "only on a problem", true],
+      [GONE, "always", "only when on", true],
     ]);
-    expect(posted.length).toBe(3);
+    expect(posted.length).toBe(5);
   } finally {
-    await page.request.post("/api/map-show", { data: { device: GONE, show: "always" } });
+    await page.unroute("**/api/links");
+    for (const device of [GONE, DEVICE]) await page.request.post("/api/map-show", { data: { device, show: "always" } });
     await subscribe(null);
   }
   expect(msgs).toEqual([]);
