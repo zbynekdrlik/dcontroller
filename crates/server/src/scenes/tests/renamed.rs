@@ -574,14 +574,31 @@ fn the_scene_takes_the_new_names_only_as_confirmed() {
             rx_channel: 3
         }]
     );
-    // Stored over the old one, by name; a scene gone is not stored.
+    // The rename's decision: refused unless confirmed as found, else the
+    // scene under the new names and the rows that moved.
+    let (decided, moved) = renames::rename_of(&scene, &found, &asked, &now).unwrap();
+    assert_eq!((decided, moved), (taken.clone(), 4));
+    let no = renames::rename_of(&scene, &found, &asked[..1], &now).unwrap_err();
+    assert_eq!(
+        no,
+        "the renamed devices are not the ones confirmed (2 found now: songplayer → \
+         songplayer-snv, strih-obs → strih-snv-obs): preview again"
+    );
+    // Stored over the scene as it was read, by name; a scene gone or
+    // changed since (a re-route moved its names meanwhile) is not.
     let st = Store::memory().unwrap();
     st.add_scene(&scene).unwrap();
-    assert!(st.replace_scene(&taken).unwrap());
+    assert!(st.replace_scene(&scene, &taken).unwrap());
     assert_eq!(st.scene("mixed").unwrap(), Some(taken.clone()));
+    assert!(!st.replace_scene(&scene, &taken).unwrap());
     st.delete_scene("mixed").unwrap();
-    assert!(!st.replace_scene(&taken).unwrap());
+    assert!(!st.replace_scene(&scene, &taken).unwrap());
     assert_eq!(st.scene("mixed").unwrap(), None);
+    st.add_scene(&scene).unwrap();
+    st.move_scene_names("dsg", "dsg-pp").unwrap();
+    let moved_since = st.scene("mixed").unwrap().unwrap();
+    assert!(!st.replace_scene(&scene, &taken).unwrap());
+    assert_eq!(st.scene("mixed").unwrap(), Some(moved_since));
 }
 
 #[test]
