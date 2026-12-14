@@ -830,8 +830,8 @@ mod tests {
         );
         assert_eq!(
             Ask::Rename("mixed".into(), renames).question(),
-            "Use the new names in scene “mixed”? songplayer → songplayer-snv, strih-obs → \
-             strih-snv-obs. The devices are not changed."
+            "Use new names in “mixed”: songplayer → songplayer-snv, strih-obs → \
+             strih-snv-obs? The devices are not changed."
         );
         assert!(
             Ask::Switch("snv".into(), vec![RowKey::default(); 3])

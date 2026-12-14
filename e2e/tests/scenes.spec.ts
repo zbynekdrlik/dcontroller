@@ -360,7 +360,7 @@ test.describe("scenes", () => {
       // "Use new names", confirmed: the scene takes them, logged; no device is touched.
       await page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`).getByTestId("scene-preview").click();
       await page.getByTestId("scene-rename").click();
-      await confirm(page, new RegExp(`^Use the new names in scene “${NAME}”\\? ${SONGS} → ${RENAMED}\\. The devices are not changed\\.$`));
+      await confirm(page, new RegExp(`^Use new names in “${NAME}”: ${SONGS} → ${RENAMED}\\? The devices are not changed\\.$`));
       await expect(page.getByTestId("scene-line")).toHaveText(`Renamed in scene “${NAME}”: ${SONGS} → ${RENAMED}`);
       await expect(page.getByTestId("scene-renamed")).toHaveCount(0);
       await expect(page.getByTestId("scene-changes")).toHaveText("0 change(s)");
