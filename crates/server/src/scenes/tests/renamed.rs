@@ -236,7 +236,8 @@ fn a_device_renamed_outside_is_matched_by_its_box_and_its_rows_are_never_sent() 
 #[test]
 fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
     // The strih PC's apps came up the other way round: the intercom on
-    // 4440, where strih-obs was. Same box, same port, other channels.
+    // 4440, where strih-obs was, the OBS (renamed) on 4441. Same box: the
+    // one with the scene's channels is strih-obs, on its new port.
     let mut now = renamed_rig();
     for d in &mut now.devices {
         d.address = match d.name.as_str() {
@@ -251,20 +252,41 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
     let fates = renames::resolve(&scene, &now, &known, &absent);
     assert_eq!(
         fates.renames(),
-        vec![rename("songplayer", "songplayer-snv", BY_BOX)]
+        vec![
+            rename("songplayer", "songplayer-snv", BY_BOX),
+            rename(
+                "strih-obs",
+                "strih-snv-obs",
+                "the same box with the scene's channels, on ARC port 4441 now"
+            )
+        ]
     );
     let p = preview_with(&scene, &now, &absent, &fates);
-    let all = p.warnings.join(" | ");
-    assert!(
-        all.contains(
-            "strih-obs is not on the network under that name (its box answers as \
-             strih-snv-intercom, whose channels differ from the scene's): its rows are not set"
-        ),
-        "{all}"
-    );
     assert!(p.rows[3].held && p.rows[4].held);
     assert!(not_set(&scene, &now, &fates).is_empty());
-    // Two devices of that box on that port (a stand-in): not one device.
+
+    // Only the intercom is on (the OBS is off): it holds strih-obs's old
+    // port, with other channels. strih-obs is off, not renamed: it waits,
+    // and a row from it is sent (unresolved until it is back).
+    let off = net(now
+        .devices
+        .iter()
+        .filter(|d| d.name != "strih-snv-obs")
+        .cloned()
+        .collect());
+    let known = remembered(&off);
+    let absent = crate::known::absent_in(&known, &off.devices, 300);
+    let mut from_obs = mixed();
+    from_obs.rows[2].source = src("Program L", "strih-obs");
+    let fates = renames::resolve(&from_obs, &off, &known, &absent);
+    assert_eq!(fates.of("strih-obs"), Some(&renames::Fate::Offline));
+    let p = preview_with(&from_obs, &off, &absent, &fates);
+    assert!(p.rows[3].missing && !p.rows[3].held, "{:?}", p.rows[3]);
+    assert!(p.rows[2].change && !p.rows[2].held, "{:?}", p.rows[2]);
+    assert_eq!(not_set(&from_obs, &off, &fates), ["strih-obs"]);
+
+    // Two devices of that box on that port with its channels (a stand-in):
+    // not one device. Flagged, and it still waits: nothing is sent to it.
     let mut twice = renamed_rig();
     twice.devices.push(boxed(
         "strih-obs-2",
@@ -280,9 +302,8 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
         fates.renames(),
         vec![rename("songplayer", "songplayer-snv", BY_BOX)]
     );
-    let all = preview_with(&scene, &twice, &absent, &fates)
-        .warnings
-        .join(" | ");
+    let p = preview_with(&scene, &twice, &absent, &fates);
+    let all = p.warnings.join(" | ");
     assert!(
         all.contains(
             "strih-obs is not on the network under that name (its box answers on ARC port 4440 \
@@ -290,6 +311,30 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
         ),
         "{all}"
     );
+    assert!(p.rows[3].missing && !p.rows[3].held, "{:?}", p.rows[3]);
+    assert!(matches!(&plan(&scene, &p)[3], Step::Fail(_)));
+    assert_eq!(not_set(&scene, &twice, &fates), ["strih-obs"]);
+}
+
+#[test]
+fn a_receiver_not_surely_renamed_still_waits_in_the_follow() {
+    let st = Store::memory().unwrap();
+    st.add_scene(&mixed()).unwrap();
+    st.set_last_switch("mixed", 10, "op@x").unwrap();
+    let mut twice = renamed_rig();
+    twice.devices.push(boxed(
+        "strih-obs-2",
+        "10.0.0.115:4440",
+        "strih-pc",
+        &["Program L", "Program R"],
+        &[],
+    ));
+    st.remember(100, &[remembered(&twice)[1].0.clone()])
+        .unwrap();
+    st.remember(200, &twice.devices).unwrap();
+    let mut f = follow::Follow::default();
+    follow_step(&st, &mut f, &twice, true).unwrap();
+    assert_eq!(st.last_waiting().unwrap(), ["strih-obs"]);
 }
 
 #[test]
@@ -449,6 +494,19 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
         "{:?}",
         p.warnings
     );
+    // Listed later on that port with other channels: another app, not it.
+    let known = vec![
+        known[0].clone(),
+        (
+            boxed("intercom", "10.0.0.107:4440", "sp-box", &[], &["Talk"]),
+            200,
+        ),
+    ];
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let fates = renames::resolve(&scene, &now, &known, &absent);
+    assert_eq!(fates.of("songplayer"), Some(&renames::Fate::Offline));
+    let p = preview_with(&scene, &now, &absent, &fates);
+    assert!(p.rows[0].change && !p.rows[0].held, "{:?}", p.rows[0]);
 }
 
 #[test]
