@@ -6,6 +6,7 @@
 //! leaving one column's edge and curling back into it. A real place keeps
 //! the owner's single column and order. Pure: [`super::layout`] calls it.
 
+use super::views::machine_of;
 use super::{BOX_W, Edge, Graph, Sel};
 
 /// From one sub-column to the next: room for a line and its label (a
@@ -135,10 +136,14 @@ fn of(g: &Graph, cols: &[usize], none: Option<usize>) -> Sub {
         return Sub { depth, head };
     };
     let here = |i: usize| cols[i] == none;
+    // Two rows of one machine (#260) stand in one frame: a line between
+    // them is an arc at the frame's side, no reason to stand apart.
+    let one_frame =
+        |e: &Edge| machine_of(g, e.from).is_some() && machine_of(g, e.from) == machine_of(g, e.to);
     let lines: Vec<&Edge> = g
         .edges
         .iter()
-        .filter(|e| across(e) && here(e.from) && here(e.to))
+        .filter(|e| across(e) && here(e.from) && here(e.to) && !one_frame(e))
         .collect();
     // The box heading `i`'s stack, and how many steps `i` hangs under it.
     let stack = |head: &[bool], mut i: usize| -> (usize, usize) {
@@ -157,9 +162,12 @@ fn of(g: &Graph, cols: &[usize], none: Option<usize>) -> Sub {
     // A line inside one stack would curl: the box hanging deeper (the
     // line's end when both hang as deep) heads a stack of its own. Each
     // turn makes one more head, so this ends.
+    // A machine's row never leaves its frame.
     while let Some(i) = lines.iter().find_map(|e| {
         let ((a, da), (z, dz)) = (stack(&head, e.from), stack(&head, e.to));
-        (a == z).then_some(if da > dz { e.from } else { e.to })
+        (a == z)
+            .then_some(if da > dz { e.from } else { e.to })
+            .filter(|&i| machine_of(g, i).is_none())
     }) {
         head[i] = true;
     }

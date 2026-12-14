@@ -259,8 +259,16 @@ pub(super) fn actions(d: Detail) -> AnyView {
         // number is set here, not under the closed details.
         map::Sel::Service { id } => view! {
             {place}
+            <crate::machine::JoinEdit part=id.clone() all=d.all/>
             <crate::tally::Lights id=id.clone()/>
             <crate::svcpanel::Settings id=id/>
+        }
+        .into_any(),
+        // A machine (#260): its place (the name a drag of it moves) and
+        // its name.
+        map::Sel::Machine { name } => view! {
+            {place}
+            <crate::machine::NameEdit name=name all=d.all/>
         }
         .into_any(),
         map::Sel::Leg { service, .. } => view! {
@@ -369,6 +377,8 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {net}
         {orphans.into_iter().map(|from| view! { <crate::resend::Switch from=from to=name.clone() named=true/> }).collect_view()}
         {place}
+        // The machine it runs on (#260): a Dante device's, a video node's.
+        <crate::machine::JoinEdit part=name.clone() all=d.all/>
         // When its box is drawn (#255): a Dante device's, listed or not.
         {(!video_box).then(|| view! { <crate::mapshow::ShowEdit device=name.clone()/> })}
         {body}

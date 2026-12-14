@@ -8,8 +8,8 @@
 
 use dcontroller_api::{DeviceShow, MapShow};
 
-use super::views::sub;
-use super::{Graph, NodeKind, in_trouble, root};
+use super::views::{machine_of, rows_of, sub};
+use super::{Graph, NodeKind, in_trouble};
 
 /// The chips' state: the boxes left out drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -57,7 +57,8 @@ pub fn hidden_hover(sources: &[(String, String)]) -> String {
 
 /// `g` (one view) as the drawing shows it with the owner's `shows` and
 /// the chips' `reveal`. A box attached to one left out (an ASIO side) goes
-/// with it. A drawn receiver keeps each source left out that is off the
+/// with it; a machine's part left out is no row of its frame, and a
+/// machine with no row of the view left is not drawn (#260). A drawn receiver keeps each source left out that is off the
 /// network, whichever setting left it out, with its words
 /// ([`super::Node::hidden_sources`]): said on its box instead of the
 /// lines. A source left out while on (quiet) leaves no mark.
@@ -97,10 +98,30 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
             .collect()
     };
     let (offline, quiet) = (names(Out::Offline), names(Out::Quiet));
-    let left_out = |i: usize| match why[root(g, i)] {
+    let gone = |i: usize| match why[i] {
         Some(Out::Offline) => !reveal.offline,
         Some(Out::Quiet) => !reveal.quiet,
         None => false,
+    };
+    // A box goes with the box it hangs from, at any depth (an ASIO side
+    // with its bridge). A machine (#260) goes when none of its rows of
+    // this view is left: a part left out is no row, and a frame of other
+    // views' rows only would stand for nothing here.
+    let emptied = |m: usize| {
+        g.nodes[m].kind == NodeKind::Machine
+            && rows_of(g, m).into_iter().all(|r| g.nodes[r].dim || gone(r))
+    };
+    let left_out = |i: usize| {
+        let mut at = Some(i);
+        // A loop in `of` (none is built) stops after as many steps as boxes.
+        for _ in 0..g.nodes.len() {
+            let Some(k) = at else { break };
+            if gone(k) || emptied(k) || machine_of(g, k).is_some_and(emptied) {
+                return true;
+            }
+            at = g.nodes[k].of;
+        }
+        false
     };
     let keep: Vec<bool> = (0..g.nodes.len()).map(|i| !left_out(i)).collect();
     let mut drawn = sub(g, &keep, |_| true);

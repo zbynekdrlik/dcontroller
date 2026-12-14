@@ -1,7 +1,8 @@
 //! What each view of the Map shows, and the rules every kind of box goes
 //! through (#213, owner 8.12.2026: one interaction model): which box a
 //! drag moves, a box's own state (its frame's colour), the box a choice
-//! names. Pure, so it is tested on the host (`onemodel.rs`).
+//! names; a machine and its rows (#260) through the same rules. Pure, so
+//! it is tested on the host (`onemodel.rs`).
 
 use super::{Edge, Graph, NodeKind, Sel, State, node_of, root, service_node_of, video_node_of};
 
@@ -28,7 +29,9 @@ impl Layer {
         match sel {
             Sel::Link { .. } | Sel::Bridge { .. } | Sel::Asio { .. } => Some(Layer::Audio),
             Sel::Video { .. } => Some(Layer::Video),
-            Sel::Device { .. } | Sel::Service { .. } | Sel::Leg { .. } => None,
+            Sel::Device { .. } | Sel::Service { .. } | Sel::Leg { .. } | Sel::Machine { .. } => {
+                None
+            }
         }
     }
 
@@ -50,7 +53,10 @@ pub fn is_intercom(app: Option<&str>) -> bool {
 /// the bridges' ways; Video the video nodes and every rig service that is
 /// no intercom, with the video lines and those services' legs; Intercom
 /// the [`INTERCOM`] services and their legs. A box attached to one the
-/// view does not show stands alone there.
+/// view does not show stands alone there. A machine (#260) stands in a
+/// view when one of its parts does (its own view's, or a line's end): then
+/// all its parts stand in its frame, those the view would not show by
+/// themselves dimmed ([`super::Node::dim`]).
 pub fn only(g: &Graph, layer: Layer) -> Graph {
     let intercom =
         |i: usize| g.nodes[i].kind == NodeKind::Service && is_intercom(g.nodes[i].app.as_deref());
@@ -66,16 +72,17 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
         Sel::Link { .. } | Sel::Bridge { .. } => layer == Layer::Audio,
         Sel::Video { .. } => layer == Layer::Video,
         Sel::Leg { .. } => layer == service_layer(e.from),
-        Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } => false,
+        Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } | Sel::Machine { .. } => false,
     };
     let own = |i: usize| match g.nodes[i].kind {
         NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
         NodeKind::Video => layer == Layer::Video,
         NodeKind::Service => layer == service_layer(i),
-        // A leg's own box stands with its leg only.
-        NodeKind::Leg => false,
+        // A leg's own box stands with its leg only; a machine with its
+        // parts (below).
+        NodeKind::Leg | NodeKind::Machine => false,
     };
-    let keep: Vec<bool> = (0..g.nodes.len())
+    let mut keep: Vec<bool> = (0..g.nodes.len())
         .map(|i| {
             own(i)
                 || g.edges
@@ -83,7 +90,58 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
                     .any(|e| keep_edge(e) && (e.from == i || e.to == i))
         })
         .collect();
-    sub(g, &keep, keep_edge)
+    // A machine with a part in the view: its frame and every part, the
+    // parts of another view dimmed.
+    let mut dim = vec![false; g.nodes.len()];
+    for m in (0..g.nodes.len()).filter(|&m| g.nodes[m].kind == NodeKind::Machine) {
+        let rows = rows_of(g, m);
+        if !rows.iter().any(|&r| keep[r]) {
+            continue;
+        }
+        keep[m] = true;
+        for r in rows {
+            dim[r] = !keep[r];
+            keep[r] = true;
+        }
+    }
+    let mut out = sub(g, &keep, keep_edge);
+    // `sub` keeps the boxes in their order.
+    for (n, i) in out
+        .nodes
+        .iter_mut()
+        .zip((0..g.nodes.len()).filter(|&i| keep[i]))
+    {
+        n.dim = dim[i];
+    }
+    out
+}
+
+/// The machine box `i` is a row of (#260): the box it hangs from, when
+/// that is a machine.
+pub fn machine_of(g: &Graph, i: usize) -> Option<usize> {
+    g.nodes[i]
+        .of
+        .filter(|&m| g.nodes[m].kind == NodeKind::Machine)
+}
+
+/// Machine `m`'s rows: its parts, in the graph's order (the machine's own
+/// order: its video node, its Dante devices, its services).
+pub fn rows_of(g: &Graph, m: usize) -> Vec<usize> {
+    (0..g.nodes.len())
+        .filter(|&i| machine_of(g, i) == Some(m))
+        .collect()
+}
+
+/// The box a line's end stands in: its machine for a row, else itself.
+pub fn unit(g: &Graph, i: usize) -> usize {
+    machine_of(g, i).unwrap_or(i)
+}
+
+/// A machine's box, by its name.
+pub fn machine_node_of(g: &Graph, name: &str) -> Option<usize> {
+    g.nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::Machine && n.name.eq_ignore_ascii_case(name))
 }
 
 /// The boxes of `g` that `keep` marks, and the lines `line` keeps between
@@ -130,7 +188,8 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// video node's own trouble (a clock that is not good, its dsync clock,
 /// its capture, two devices with its name: bad; its outputs' quality,
 /// #245: warn or bad as its node judges it); an absent device is not on
-/// the network (dimmed, no colour). Its lines carry their own states.
+/// the network (dimmed, no colour). Its lines carry their own states. A
+/// machine's (#260) is its worst part's, with each part in trouble named.
 pub fn node_state(g: &Graph, i: usize) -> (State, String) {
     let n = &g.nodes[i];
     if let Some(h) = n.health {
@@ -140,6 +199,29 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
     match n.kind {
         NodeKind::Missing => (State::Unknown, n.lines[0].clone()),
         NodeKind::Leg => (State::Unknown, "reached by a leg".to_owned()),
+        NodeKind::Machine => {
+            let rows: Vec<(usize, (State, String))> = rows_of(g, i)
+                .into_iter()
+                .map(|r| (r, node_state(g, r)))
+                .collect();
+            match rows.iter().map(|r| r.1.0).max() {
+                Some(worst) if worst >= State::Warn => (
+                    worst,
+                    rows.iter()
+                        .filter(|r| r.1.0 >= State::Warn)
+                        .map(|(r, (_, words))| format!("{}: {words}", g.nodes[*r].name))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
+                Some(State::Ok) => (State::Ok, "ok".to_owned()),
+                // Every part off the network (or none left): its first's
+                // words.
+                _ => (
+                    State::Unknown,
+                    rows.first().map_or_else(String::new, |r| r.1.1.clone()),
+                ),
+            }
+        }
         _ => {
             let mut trouble: Vec<(State, String)> = Vec::new();
             if let Some(count) = n.same_name {
@@ -172,6 +254,10 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
 /// its lines in `g` is amber or red. The one rule for "Problems only"'s
 /// calm boxes and for a device set "only on a problem" (#255).
 pub fn in_trouble(g: &Graph, i: usize) -> bool {
+    // A machine (#260): one of its parts, or a part's line.
+    if g.nodes[i].kind == NodeKind::Machine {
+        return rows_of(g, i).into_iter().any(|r| in_trouble(g, r));
+    }
     node_state(g, i).0 >= State::Warn
         || g.edges
             .iter()
@@ -189,22 +275,27 @@ pub fn asio_node_of(g: &Graph, device: &str) -> Option<usize> {
 
 /// The box a choice names, of every kind (#213): a device (absent or
 /// not) or a video node by its name, an ASIO side by its bridge, a rig
-/// service by its id. `None` for a line.
+/// service by its id, a machine (#260) by its name. `None` for a line.
 pub fn chosen_box(g: &Graph, chosen: Option<&Sel>) -> Option<usize> {
     match chosen? {
         Sel::Device { name } => node_of(g, name).or_else(|| video_node_of(g, name)),
         Sel::Asio { device } => asio_node_of(g, device),
         Sel::Service { id } => service_node_of(g, id),
+        Sel::Machine { name } => machine_node_of(g, name),
         Sel::Link { .. } | Sel::Bridge { .. } | Sel::Video { .. } | Sel::Leg { .. } => None,
     }
 }
 
 /// What a click on box `i` chooses (#213, the same rule for every kind):
 /// a device (absent or not) or a video node by its name, an ASIO side by
-/// its bridge, a rig service by its id, a leg's own box its leg.
+/// its bridge, a rig service by its id, a leg's own box its leg, a
+/// machine's head (#260) the machine; a row its part, like its box.
 pub fn node_sel(g: &Graph, i: usize) -> Option<Sel> {
     let n = &g.nodes[i];
     match n.kind {
+        NodeKind::Machine => Some(Sel::Machine {
+            name: n.name.clone(),
+        }),
         NodeKind::Device | NodeKind::Missing | NodeKind::Video => Some(Sel::Device {
             name: n.name.clone(),
         }),

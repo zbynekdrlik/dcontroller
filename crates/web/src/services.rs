@@ -129,6 +129,7 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
         of: Some(service),
         tx: 0,
         rx: 0,
+        dim: false,
     });
     g.nodes.len() - 1
 }
@@ -160,6 +161,7 @@ pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
             of,
             tx: 0,
             rx: 0,
+            dim: false,
         });
     }
     for s in services {
@@ -217,6 +219,7 @@ mod tests {
             of: None,
             tx: 0,
             rx: 0,
+            dim: false,
         });
         (g, d)
     }

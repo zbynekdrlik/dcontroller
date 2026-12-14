@@ -43,6 +43,11 @@ pub struct MapCtl {
     /// What the last change of a device's setting said (device, words):
     /// kept here, since the detail is drawn again on every change.
     pub show_note: RwSignal<Option<(String, String)>>,
+    /// A machine's name being typed (#260: a part's name, or `machine:` and
+    /// the machine's, with the text) and what the last change said, by the
+    /// same key: kept here, since the detail is drawn again on every change.
+    pub machine_draft: RwSignal<Option<(String, String)>>,
+    pub machine_note: RwSignal<Option<(String, String)>>,
     /// The rig services (#197), as `/api/services` last gave them.
     pub services: RwSignal<Option<Result<Vec<dcontroller_api::service::Service>, String>>>,
 }
@@ -282,7 +287,23 @@ pub fn MapPage() -> impl IntoView {
                         .collect();
                 }
             });
-            g
+            // The machines (#260): the parts at one address or joined by
+            // the operator stand in one box, last, once every part is there.
+            m.video.with(|v| {
+                m.services.with(|s| {
+                    m.places.with(|p| {
+                        map::machines::with_machines(
+                            &g,
+                            &d,
+                            v.as_ref().and_then(|v| v.as_ref().ok()),
+                            s.as_ref()
+                                .and_then(|s| s.as_ref().ok())
+                                .map_or(&[][..], Vec::as_slice),
+                            p.as_ref().map_or(&[][..], |p| p.machines.as_slice()),
+                        )
+                    })
+                })
+            })
         }
         _ => map::Graph::default(),
     });

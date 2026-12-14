@@ -95,7 +95,9 @@ pub fn place<S: Borrow<Spots>>(
 /// line itself; the rest.
 pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> {
     let chosen_box = super::chosen_box(g, chosen);
-    let focus = |i: usize| hover == Some(g.nodes[i].name.as_str()) || chosen_box == Some(i);
+    let one = |i: usize| hover == Some(g.nodes[i].name.as_str()) || chosen_box == Some(i);
+    // A machine pointed at or chosen (#260): its rows' lines.
+    let focus = |i: usize| one(i) || super::machine_of(g, i).is_some_and(one);
     g.edges
         .iter()
         .map(|e| {

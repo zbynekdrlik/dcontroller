@@ -13,6 +13,7 @@ pub(super) fn figures(d: Detail) -> AnyView {
     };
     match sel {
         map::Sel::Device { name } => device(d, &name),
+        map::Sel::Machine { name } => machine(d, &name),
         map::Sel::Asio { .. } => asio(d),
         map::Sel::Service { id } => service(d, &id),
         map::Sel::Leg { service, id } => leg(d, &service, &id),
@@ -20,6 +21,47 @@ pub(super) fn figures(d: Detail) -> AnyView {
         map::Sel::Link { from, to } => link(d, &from, &to),
         map::Sel::Bridge { to_dante, .. } => bridge(d, to_dante),
     }
+}
+
+/// A machine (#260): how many parts it has and how many are in trouble,
+/// and its lines in the view shown (its rows').
+fn machine(d: Detail, name: &str) -> AnyView {
+    let parts = d.all.with(|g| {
+        map::machine_node_of(g, name).map(|i| {
+            let rows = map::rows_of(g, i);
+            let bad = rows
+                .iter()
+                .filter(|&&r| map::node_state(g, r).0 >= map::State::Warn)
+                .count();
+            (rows.len(), bad, map::node_state(g, i).0)
+        })
+    });
+    let Some((count, bad, state)) = parts else {
+        return ().into_any();
+    };
+    let lines = d.graph.with(|g| {
+        map::machine_node_of(g, name).map_or((0, 0), |i| {
+            let rows = map::rows_of(g, i);
+            let of: Vec<&map::Edge> = g
+                .edges
+                .iter()
+                .filter(|e| rows.contains(&e.from) || rows.contains(&e.to))
+                .collect();
+            (
+                of.len(),
+                of.iter().filter(|e| e.state >= map::State::Warn).count(),
+            )
+        })
+    });
+    let words = |n: usize| match n {
+        0 => "all fine".to_owned(),
+        n => format!("{n} in trouble"),
+    };
+    view! {
+        {tile_in("map-fig-parts", "Parts".to_owned(), count.to_string(), words(bad), state, String::new())}
+        {tile("map-fig-lines", "Lines here".to_owned(), lines.0.to_string(), words(lines.1), lines.1 > 0)}
+    }
+    .into_any()
 }
 
 /// A device, absent device or video node: its own state, its lines.

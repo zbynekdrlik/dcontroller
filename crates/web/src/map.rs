@@ -9,6 +9,7 @@
 use dcontroller_api::{Devices, LinkSummary, Links};
 
 pub mod labels;
+pub mod machines;
 #[cfg(test)]
 mod onemodel;
 mod paths;
@@ -20,7 +21,8 @@ mod testkit;
 mod views;
 
 pub use views::{
-    Layer, asio_node_of, chosen_box, drag_owner, in_trouble, node_sel, node_state, only,
+    Layer, asio_node_of, chosen_box, drag_owner, in_trouble, machine_node_of, machine_of, node_sel,
+    node_state, only, rows_of,
 };
 
 /// How a connection did in the chosen window ([`Span`]).
@@ -66,6 +68,9 @@ pub enum Sel {
     /// A bridge's ASIO side (#213), by its bridge device: its driver's
     /// name is no device's and two bridges may share it.
     Asio { device: String },
+    /// A machine (#260): a PC, a mediabox, a device, with its parts as
+    /// rows; by its name.
+    Machine { name: String },
 }
 
 /// Where a link to a page the Map took over lands (#130): the Overview on
@@ -147,6 +152,7 @@ impl Sel {
             Sel::Service { id } => format!("#map/service/{}", encode(id)),
             Sel::Leg { service, id } => format!("#map/leg/{}/{}", encode(service), encode(id)),
             Sel::Asio { device } => format!("#map/asio/{}", encode(device)),
+            Sel::Machine { name } => format!("#map/machine/{}", encode(name)),
         }
     }
 
@@ -154,11 +160,12 @@ impl Sel {
     pub fn from_hash(hash: &str) -> Option<Sel> {
         let mut parts = hash.strip_prefix("#map/")?.split('/');
         let (kind, a) = (parts.next()?, parts.next()?);
-        if matches!(kind, "device" | "video" | "service" | "asio") {
+        if matches!(kind, "device" | "video" | "service" | "asio" | "machine") {
             return match (parts.next(), kind) {
                 (None, "device") => Some(Sel::Device { name: decode(a)? }),
                 (None, "service") => Some(Sel::Service { id: decode(a)? }),
                 (None, "asio") => Some(Sel::Asio { device: decode(a)? }),
+                (None, "machine") => Some(Sel::Machine { name: decode(a)? }),
                 (None, _) => Some(Sel::Video { id: decode(a)? }),
                 (Some(_), _) => None,
             };
@@ -197,8 +204,8 @@ impl Sel {
             // Its own history (`/api/video/<id>`), not a device's.
             Sel::Video { .. } => None,
             // Its own status and settings (#197), no history; a leg's
-            // too (#198).
-            Sel::Service { .. } | Sel::Leg { .. } => None,
+            // too (#198); a machine's parts each have their own (#260).
+            Sel::Service { .. } | Sel::Leg { .. } | Sel::Machine { .. } => None,
         }
     }
 
@@ -219,7 +226,8 @@ impl Sel {
                 },
             ) => a.eq_ignore_ascii_case(b) && x == y,
             (Sel::Device { name: a }, Sel::Device { name: b })
-            | (Sel::Asio { device: a }, Sel::Asio { device: b }) => a.eq_ignore_ascii_case(b),
+            | (Sel::Asio { device: a }, Sel::Asio { device: b })
+            | (Sel::Machine { name: a }, Sel::Machine { name: b }) => a.eq_ignore_ascii_case(b),
             (Sel::Video { id: a }, Sel::Video { id: b }) => a == b,
             (Sel::Service { id: a }, Sel::Service { id: b }) => a.eq_ignore_ascii_case(b),
             (Sel::Leg { service: a, id: x }, Sel::Leg { service: b, id: y }) => {
@@ -246,6 +254,10 @@ pub enum NodeKind {
     /// What a rig service's leg reaches that the map has no box for (#198):
     /// a phone, an ALSA or HDMI leg. A small box under its service.
     Leg,
+    /// A machine (#260): a PC, a mediabox, a device. A frame whose rows
+    /// are its parts (the boxes that hang from it): its Dante devices, its
+    /// video node, its rig services ([`machines`]).
+    Machine,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,11 +294,16 @@ pub struct Node {
     pub app: Option<String>,
     /// For an ASIO side: its bridge's node; for a rig service (#197): the
     /// box of its host; for a leg's own box (#198): its service. An
-    /// attached box stands under that one.
+    /// attached box stands under that one. For a machine's part (#260):
+    /// its machine, whose frame holds it as a row.
     pub of: Option<usize>,
     /// TX and RX channel counts (the column of a device with no connection).
     pub tx: usize,
     pub rx: usize,
+    /// A machine's row whose part belongs to another view than the one
+    /// shown (#260): drawn dimmed. Set by [`only`]; `false` in the whole
+    /// rig's graph and for every box that is no row.
+    pub dim: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -826,6 +843,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             of: None,
             tx: 0,
             rx: 0,
+            dim: false,
         });
         g.nodes.len() - 1
     };
@@ -1025,6 +1043,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             of: None,
             tx,
             rx,
+            dim: false,
         });
     }
     let find = |g: &Graph, name: &str| {
@@ -1064,6 +1083,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             of: None,
             tx: a.device.channels.as_ref().map_or(1, |c| c.tx.len()),
             rx: a.device.channels.as_ref().map_or(0, |c| c.rx.len()),
+            dim: false,
         });
         gone.push((g.nodes.len() - 1, &a.device));
     }
@@ -1112,6 +1132,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                         of: None,
                         tx: 1,
                         rx: 0,
+                        dim: false,
                     });
                     g.nodes.len() - 1
                 }
@@ -1225,6 +1246,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             of: Some(dev),
             tx: 0,
             rx: 0,
+            dim: false,
         });
         let asio = g.nodes.len() - 1;
         let (to_dante, to_asio) = b
@@ -1400,7 +1422,11 @@ pub fn health(g: &Graph) -> Health {
             }
             // A leg (#198): its health is its own, as its service reports
             // it; no figure to count here.
-            Sel::Device { .. } | Sel::Service { .. } | Sel::Leg { .. } | Sel::Asio { .. } => {}
+            Sel::Device { .. }
+            | Sel::Service { .. }
+            | Sel::Leg { .. }
+            | Sel::Asio { .. }
+            | Sel::Machine { .. } => {}
         }
     }
     h
@@ -1460,12 +1486,19 @@ pub fn service_node_of(g: &Graph, id: &str) -> Option<usize> {
         .position(|n| n.kind == NodeKind::Service && n.name.eq_ignore_ascii_case(id))
 }
 
-/// Whether the network has what `sel` names.
+/// Whether the network has what `sel` names. A machine's row of another
+/// view (#260, dimmed in `g`) is not had there: the page shows the view
+/// that has it.
 pub fn has(g: &Graph, sel: &Sel) -> bool {
+    let bright = |i: usize| !g.nodes[i].dim;
     match sel {
-        Sel::Device { name } => node_of(g, name).is_some() || video_node_of(g, name).is_some(),
-        Sel::Service { id } => service_node_of(g, id).is_some(),
+        Sel::Device { name } => [node_of(g, name), video_node_of(g, name)]
+            .into_iter()
+            .flatten()
+            .any(bright),
+        Sel::Service { id } => service_node_of(g, id).is_some_and(bright),
         Sel::Asio { device } => asio_node_of(g, device).is_some(),
+        Sel::Machine { name } => machine_node_of(g, name).is_some(),
         _ => edge_of(g, sel).is_some(),
     }
 }
@@ -1509,6 +1542,13 @@ const BOX_W: f64 = 195.0;
 const BOX_H: f64 = 58.0;
 /// A leg's own box (#198): one line, its name.
 const LEG_H: f64 = 30.0;
+/// A machine's frame (#260): its head (the machine's name), a row per
+/// part, and the room under the last row.
+const MACHINE_HEAD: f64 = 28.0;
+pub const ROW_H: f64 = 22.0;
+const MACHINE_PAD: f64 = 5.0;
+/// The room an arc out of a box's left side needs on the canvas.
+const ARC_ROOM: f64 = 90.0;
 const GAP: f64 = 26.0;
 /// Room between a bridge and its ASIO side, for the two lines' labels.
 const ASIO_GAP: f64 = 72.0;
@@ -1581,47 +1621,31 @@ struct Places {
 /// used; a device with no place goes to a last column of its own; an ASIO
 /// side stays under its bridge.
 fn by_place(g: &Graph) -> Places {
-    let of = |n: &Node| {
-        g.places
-            .iter()
-            .find(|(d, _)| *d == n.name)
-            .map(|(_, p)| p.as_str())
-    };
+    let of = |i: usize| placed_at(g, i).map(|k| g.places[k].1.as_str());
+    let top = |i: usize| g.nodes[i].of.is_none();
     // A place is a column when a box at the top stands in it: a box under
     // another stands in that one's column, whatever place its own name has
     // (#213: a service alone on one view, under its PC on another).
     let mut names: Vec<String> = Vec::new();
     for (_, p) in &g.places {
-        if !names.contains(p)
-            && g.nodes
-                .iter()
-                .any(|n| n.of.is_none() && of(n) == Some(p.as_str()))
-        {
+        if !names.contains(p) && (0..g.nodes.len()).any(|i| top(i) && of(i) == Some(p.as_str())) {
             names.push(p.clone());
         }
     }
-    let alone = |n: &Node| n.of.is_none() && of(n).is_none();
-    let none = g.nodes.iter().any(alone).then(|| {
+    let alone = |i: usize| top(i) && of(i).is_none();
+    let none = (0..g.nodes.len()).any(alone).then(|| {
         names.push(NO_PLACE.to_owned());
         names.len() - 1
     });
     let last = names.len().saturating_sub(1);
-    let col = |n: &Node| {
-        of(n)
+    let col = |i: usize| {
+        of(i)
             .and_then(|p| names.iter().position(|x| x == p))
             .unwrap_or(last)
     };
-    let cols = g
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| match n.of {
-            // An attached box (an ASIO side, a rig service, a leg's own
-            // box) stands with the box it hangs from at the top.
-            Some(_) => col(&g.nodes[root(g, i)]),
-            _ => col(n),
-        })
-        .collect();
+    // An attached box (an ASIO side, a rig service, a leg's own box, a
+    // machine's row) stands with the box it hangs from at the top.
+    let cols = (0..g.nodes.len()).map(|i| col(root(g, i))).collect();
     let xs = (0..names.len())
         .map(|c| PLACE_EDGE + c as f64 * PLACE_PITCH)
         .collect();
@@ -1631,6 +1655,25 @@ fn by_place(g: &Graph) -> Places {
         names,
         none,
     }
+}
+
+/// Where box `i`'s place is kept in `g.places`: under its own name. A
+/// machine (#260) with no place of its own takes the place of its first
+/// part that has one, in its rows' order (its video node, its Dante
+/// devices by name, its services).
+fn placed_at(g: &Graph, i: usize) -> Option<usize> {
+    let at = |name: &str| g.places.iter().position(|(d, _)| d == name);
+    at(&g.nodes[i].name).or_else(|| {
+        (g.nodes[i].kind == NodeKind::Machine)
+            .then(|| rows_of(g, i).into_iter().find_map(|r| at(&g.nodes[r].name)))
+            .flatten()
+    })
+}
+
+/// The place box `i` stands in, as the page says it (#260: a machine's
+/// may be a part's); `None` in "no place set".
+pub fn place_of(g: &Graph, i: usize) -> Option<&str> {
+    placed_at(g, root(g, i)).map(|k| g.places[k].1.as_str())
 }
 
 /// The box `i` hangs from at the top: itself when it is attached to none.
@@ -1652,9 +1695,25 @@ fn root(g: &Graph, mut i: usize) -> usize {
 /// other: a line inside one column is an arc over its boxes, which made a
 /// real network (a dozen such devices) unreadable.
 fn columns(g: &Graph) -> Vec<usize> {
-    let dante = |e: &&Edge| matches!(e.sel, Sel::Link { .. } | Sel::Video { .. }) && e.from != e.to;
-    let outs = |i: usize| g.edges.iter().filter(dante).filter(|e| e.from == i).count();
-    let ins = |i: usize| g.edges.iter().filter(dante).filter(|e| e.to == i).count();
+    // A machine's rows stand in its frame (#260): a line's end counts for
+    // the machine, and a line between two of its rows for nothing.
+    let at = |i: usize| views::unit(g, i);
+    let dante =
+        |e: &&Edge| matches!(e.sel, Sel::Link { .. } | Sel::Video { .. }) && at(e.from) != at(e.to);
+    let outs = |i: usize| {
+        g.edges
+            .iter()
+            .filter(dante)
+            .filter(|e| at(e.from) == i)
+            .count()
+    };
+    let ins = |i: usize| {
+        g.edges
+            .iter()
+            .filter(dante)
+            .filter(|e| at(e.to) == i)
+            .count()
+    };
     let mut cols: Vec<usize> = g
         .nodes
         .iter()
@@ -1684,9 +1743,9 @@ fn columns(g: &Graph) -> Vec<usize> {
         g.edges
             .iter()
             .filter(dante)
-            .filter_map(|e| match (e.from == i, e.to == i) {
-                (true, false) => Some(e.to),
-                (false, true) => Some(e.from),
+            .filter_map(|e| match (at(e.from) == i, at(e.to) == i) {
+                (true, false) => Some(at(e.to)),
+                (false, true) => Some(at(e.from)),
                 _ => None,
             })
             .filter(|&o| matches!(cols[o], 1 | 2))
@@ -1776,12 +1835,7 @@ pub fn layout(g: &Graph) -> Placed {
     }
     // With places: a place's devices stand as the owner put them (the
     // order `places` came in); only "no place set" is ordered by the map.
-    let rank = |i: usize| {
-        g.places
-            .iter()
-            .position(|(d, _)| *d == g.nodes[i].name)
-            .unwrap_or(usize::MAX)
-    };
+    let rank = |i: usize| placed_at(g, i).unwrap_or(usize::MAX);
     let mut order: Vec<Vec<Slot>> = boxes
         .into_iter()
         .map(|mut col| {
@@ -1830,6 +1884,34 @@ pub fn layout(g: &Graph) -> Placed {
                 // The box, then what hangs from it, depth first.
                 let mut todo = vec![i];
                 while let Some(k) = todo.pop() {
+                    if g.nodes[k].kind == NodeKind::Machine {
+                        // A machine (#260): its frame, a row per part
+                        // (each part keeps a rect of its own, so its lines
+                        // end at its row); what hangs from a row (a
+                        // bridge's ASIO side, a leg's own box) stands under
+                        // the frame, in the rows' order.
+                        let rows = rows_of(g, k);
+                        let h = MACHINE_HEAD + rows.len() as f64 * ROW_H + MACHINE_PAD;
+                        rects[k] = Rect {
+                            x: lxs[c],
+                            y,
+                            w: BOX_W,
+                            h,
+                        };
+                        for (r, &row) in rows.iter().enumerate() {
+                            rects[row] = Rect {
+                                x: lxs[c],
+                                y: y + MACHINE_HEAD + r as f64 * ROW_H,
+                                w: BOX_W,
+                                h: ROW_H,
+                            };
+                        }
+                        y += h + GAP;
+                        for &row in rows.iter().rev() {
+                            todo.extend(attached(row).into_iter().rev());
+                        }
+                        continue;
+                    }
                     if g.nodes[k].kind == NodeKind::Asio {
                         y += ASIO_GAP - GAP;
                     }
@@ -1878,14 +1960,17 @@ pub fn layout(g: &Graph) -> Placed {
                         let e = &g.edges[grid.gaps[k].0];
                         vec![rects[e.from].mid_y(), rects[e.to].mid_y()]
                     }
+                    // A machine's lines are its rows' (#260).
                     Slot::Box(i) => g
                         .edges
                         .iter()
                         .filter(|e| subcols::across(e))
-                        .filter_map(|e| match (e.from == i, e.to == i) {
-                            (true, false) => Some(e.to),
-                            (false, true) => Some(e.from),
-                            _ => None,
+                        .filter_map(|e| {
+                            match (views::unit(g, e.from) == i, views::unit(g, e.to) == i) {
+                                (true, false) => Some(e.to),
+                                (false, true) => Some(e.from),
+                                _ => None,
+                            }
                         })
                         .filter(|&o| lcols[o] != c)
                         .map(|o| rects[o].mid_y())
@@ -1918,6 +2003,23 @@ pub fn layout(g: &Graph) -> Placed {
         Right,
     }
     let sides = |e: &Edge| -> Option<(Side, Side)> {
+        // A bridge that is a machine's row (#260): its ASIO side stands
+        // under the frame, so its two ways run as arcs at the frame's
+        // sides (a straight line would cross the rows below it): into
+        // Dante on the left, out of it on the right; both on the right
+        // where the left side has no room for an arc (the first column of
+        // a map with no place).
+        if let Sel::Bridge { to_dante, .. } = e.sel {
+            let device = if to_dante { e.to } else { e.from };
+            let room = lxs[lcols[device]] >= ARC_ROOM;
+            return machine_of(g, device).map(|_| {
+                if to_dante && room {
+                    (Side::Left, Side::Left)
+                } else {
+                    (Side::Right, Side::Right)
+                }
+            });
+        }
         if !subcols::across(e) {
             return None;
         }
@@ -1966,35 +2068,36 @@ pub fn layout(g: &Graph) -> Placed {
         let (a, z) = (rects[e.from], rects[e.to]);
         let lw = label_width(e);
         // The path, and where its label may sit, best first.
-        let (d, spots): (String, Vec<(f64, f64)>) = if let Sel::Bridge { to_dante, .. } = e.sel {
-            paths::bridge(a, z, to_dante)
-        } else if e.from == e.to {
-            paths::self_loop(a, lw)
-        } else {
-            let (sa, sz) = sides(e).unwrap_or((Side::Right, Side::Left));
-            let x1 = if sa == Side::Right { a.x + a.w } else { a.x };
-            let x2 = if sz == Side::Right { z.x + z.w } else { z.x };
-            let (y1, y2) = (port(e.from, sa, k), port(e.to, sz, k));
-            if sa == sz {
-                // Inside one column: an arc out of the side and back.
-                paths::arc((x1, y1), (x2, y2), sa == Side::Right)
+        let (d, spots): (String, Vec<(f64, f64)>) =
+            if let (Sel::Bridge { to_dante, .. }, None) = (&e.sel, sides(e)) {
+                paths::bridge(a, z, *to_dante)
+            } else if e.from == e.to {
+                paths::self_loop(a, lw)
             } else {
-                // Across: straight through the gap it keeps in each
-                // sub-column it passes, in the way it runs (#213).
-                let mut via = grid.gaps_of(k);
-                if sa == Side::Left {
-                    via.reverse();
+                let (sa, sz) = sides(e).unwrap_or((Side::Right, Side::Left));
+                let x1 = if sa == Side::Right { a.x + a.w } else { a.x };
+                let x2 = if sz == Side::Right { z.x + z.w } else { z.x };
+                let (y1, y2) = (port(e.from, sa, k), port(e.to, sz, k));
+                if sa == sz {
+                    // Inside one column: an arc out of the side and back.
+                    paths::arc((x1, y1), (x2, y2), sa == Side::Right)
+                } else {
+                    // Across: straight through the gap it keeps in each
+                    // sub-column it passes, in the way it runs (#213).
+                    let mut via = grid.gaps_of(k);
+                    if sa == Side::Left {
+                        via.reverse();
+                    }
+                    let mut points = vec![(x1, y1)];
+                    for (c, i) in via {
+                        let (l, r) = (lxs[c], lxs[c] + BOX_W);
+                        let (into, out) = if sa == Side::Right { (l, r) } else { (r, l) };
+                        points.extend([(into, gy[i]), (out, gy[i])]);
+                    }
+                    points.push((x2, y2));
+                    paths::through(&points)
                 }
-                let mut points = vec![(x1, y1)];
-                for (c, i) in via {
-                    let (l, r) = (lxs[c], lxs[c] + BOX_W);
-                    let (into, out) = if sa == Side::Right { (l, r) } else { (r, l) };
-                    points.extend([(into, gy[i]), (out, gy[i])]);
-                }
-                points.push((x2, y2));
-                paths::through(&points)
-            }
-        };
+            };
         // A line with no text (a rig service's leg, #206) has no place for
         // a label, even in trouble.
         let spots = if !e.has_text() { Vec::new() } else { spots };
@@ -2074,7 +2177,7 @@ pub fn esc(text: &str) -> String {
 }
 
 /// `name` cut to what a box holds.
-fn short(name: &str, max: usize) -> String {
+pub(super) fn short(name: &str, max: usize) -> String {
     if name.chars().count() <= max {
         name.to_owned()
     } else {
@@ -2142,8 +2245,14 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         .hover
         .as_deref()
         .filter(|h| g.nodes.iter().any(|n| n.name == *h));
-    let pointed =
-        |e: &Edge| hover.is_some_and(|h| g.nodes[e.from].name == h || g.nodes[e.to].name == h);
+    // A machine pointed at (#260) brings the lines of all its rows.
+    let pointed = |e: &Edge| {
+        hover.is_some_and(|h| {
+            [e.from, e.to].into_iter().any(|x| {
+                g.nodes[x].name == h || machine_of(g, x).is_some_and(|m| g.nodes[m].name == h)
+            })
+        })
+    };
     // The labels that fit, trouble first (#206).
     let kept = labels::of(g, p, chosen, hover);
     let mut s = format!(
@@ -2198,13 +2307,25 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             esc(title)
         ));
     }
-    let of = |e: &Edge| device.is_some_and(|d| e.from == d || e.to == d);
-    let ends: Vec<usize> = g
+    // A chosen machine's lines are its rows' (#260).
+    let holds = |d: usize, x: usize| x == d || machine_of(g, x) == Some(d);
+    let of = |e: &Edge| device.is_some_and(|d| holds(d, e.from) || holds(d, e.to));
+    let mut ends: Vec<usize> = g
         .edges
         .iter()
         .filter(|e| on(e) || of(e))
         .flat_map(|e| [e.from, e.to])
         .collect();
+    // A frame stays bright with a row that does, a chosen machine's rows
+    // with it, a chosen row's frame with it.
+    let with: Vec<usize> = (0..g.nodes.len())
+        .filter(|&i| {
+            ends.iter().any(|&x| machine_of(g, x) == Some(i))
+                || device
+                    .is_some_and(|d| machine_of(g, d) == Some(i) || machine_of(g, i) == Some(d))
+        })
+        .collect();
+    ends.extend(with);
     // The chosen line last: on top of the others.
     let mut order: Vec<usize> = (0..g.edges.len()).collect();
     order.sort_by_key(|&k| on(&g.edges[k]));
@@ -2264,6 +2385,38 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         let pick = node_sel(g, i).map_or_else(String::new, |s| {
             format!(r#" data-sel="{}""#, esc(&s.hash()))
         });
+        // A machine's frame and its rows (#260), with the same marks as
+        // every box: its own trouble, chosen or an end of what is chosen,
+        // calm, found.
+        if n.kind == NodeKind::Machine || machine_of(g, i).is_some() {
+            let marks = format!(
+                "{}{}{}{}",
+                match states[i] {
+                    State::Warn | State::Bad => format!(" {}", states[i].class()),
+                    State::Ok | State::Unknown => String::new(),
+                },
+                if device == Some(i) {
+                    " sel"
+                } else if ends.contains(&i) {
+                    " rel"
+                } else {
+                    ""
+                },
+                if show.problems && calm(i) {
+                    " calm"
+                } else {
+                    ""
+                },
+                if hit(n) { " hit" } else { "" },
+            );
+            // What every box's tag says, as the page reads it off the box.
+            let data = format!(
+                r#" data-place="{}" data-drag="{drag}"{top}{pick}"#,
+                esc(place_at(p.cols[i]))
+            );
+            s.push_str(&machines::svg(g, i, r, &marks, &data));
+            continue;
+        }
         if n.kind == NodeKind::Leg {
             // A leg's own box (#198): its name; a click chooses its leg.
             let leg = g
@@ -2297,6 +2450,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             NodeKind::Video => " video",
             NodeKind::Service => " service",
             NodeKind::Leg => " leg",
+            NodeKind::Machine => " machine",
         };
         // Its frame's colour is its own trouble (#213): a rig service's
         // health, a device's clock, capture or name; ok is no colour.
