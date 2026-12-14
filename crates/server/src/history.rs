@@ -747,14 +747,14 @@ impl Store {
     ) -> Result<Option<String>, String> {
         let mut db = self.conn();
         let tx = db.transaction().map_err(|e| e.to_string())?;
-        let before: Option<String> = tx
-            .query_row(
-                "SELECT place FROM place WHERE device = ?1",
-                params![device],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
+        // A name has one place, its case aside (Dante compares names so,
+        // and a machine's name too, #260): another spelling's row goes.
+        let before = crate::carry::store::place_in(&tx, device).map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM place WHERE device = ?1 COLLATE NOCASE AND device <> ?1",
+            params![device],
+        )
+        .map_err(|e| e.to_string())?;
         if place.is_empty() {
             tx.execute("DELETE FROM place WHERE device = ?1", params![device])
                 .map_err(|e| e.to_string())?;

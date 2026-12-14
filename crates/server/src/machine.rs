@@ -28,8 +28,19 @@ pub const SCHEMA: &str = "CREATE TABLE machine (part TEXT PRIMARY KEY COLLATE NO
 pub struct Joined {
     /// Per part, the machine it was joined to before.
     pub before: Vec<Option<String>>,
-    /// The place that moved with the machine's name, when it had one.
-    pub place: Option<String>,
+    /// The machine's place, kept across its name's change, when it had one.
+    pub place: Option<Kept>,
+}
+
+/// A machine's place kept across a change of its name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub place: String,
+    /// The name it is kept under now: the machine's new name, or (its name
+    /// taken off) its first part's.
+    pub under: String,
+    /// The place that name had before and that gave way.
+    pub gave_way: Option<String>,
 }
 
 impl Store {
@@ -52,9 +63,12 @@ impl Store {
 
     /// Joins every one of `req`'s parts to its machine (empty: takes each
     /// out of its machine), by `user` at `at`, all or nothing. The
-    /// machine's name takes this spelling on every part joined to it, and
-    /// the place kept under the name the machine had (`was`) moves to its
-    /// new name.
+    /// machine's name takes this spelling on every part joined to it. With
+    /// the name the machine had (`was`): the parts still joined to that
+    /// name take the new one too (a part not on the Map now is not in the
+    /// request), and the place kept under it moves to the new name; its
+    /// name taken off, to its first part, so the machine stands where it
+    /// stood.
     pub fn set_machine(
         &self,
         req: &api::MachineSet,
@@ -89,16 +103,60 @@ impl Store {
             }
             .map_err(|e| e.to_string())?;
         }
-        // A machine named anew keeps its place: a place belongs to a name.
         let place = match req.was.as_deref() {
-            Some(old) if !machine.is_empty() && old != machine => {
-                crate::carry::store::move_place(&tx, old, machine).map_err(|e| e.to_string())?
-            }
+            Some(old) if old != machine => keep_place(&tx, old, req).map_err(|e| e.to_string())?,
             _ => None,
         };
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Joined { before, place })
     }
+}
+
+/// A machine's name changes from `old` (a place belongs to a name): its
+/// place goes with it, and so do the parts still joined to `old`.
+fn keep_place(
+    tx: &Transaction<'_>,
+    old: &str,
+    req: &api::MachineSet,
+) -> rusqlite::Result<Option<Kept>> {
+    use crate::carry::store::{move_place, place_in};
+    if !req.machine.is_empty() {
+        tx.execute(
+            "UPDATE machine SET machine = ?1 WHERE machine = ?2",
+            params![req.machine, old],
+        )?;
+        // The place the new name had gives way, unless it is the same name
+        // spelled anew.
+        let gave_way = if req.machine.eq_ignore_ascii_case(old) {
+            None
+        } else {
+            place_in(tx, &req.machine)?
+        };
+        return Ok(move_place(tx, old, &req.machine)?.map(|place| Kept {
+            place,
+            under: req.machine.clone(),
+            gave_way,
+        }));
+    }
+    // Its name taken off. A part that carries the name keeps the place
+    // under it (that part's name is the machine's again, or the part stands
+    // alone): nothing moves, the place takes the part's spelling.
+    if let Some(part) = req.parts.iter().find(|p| p.eq_ignore_ascii_case(old)) {
+        move_place(tx, old, part)?;
+        return Ok(None);
+    }
+    // Else its first part takes it: a machine with no place of its own
+    // stands in its first part's that has one. That part's own place (kept
+    // from before it was a part, not shown since) gives way.
+    let Some(part) = req.parts.first() else {
+        return Ok(None);
+    };
+    let gave_way = place_in(tx, part)?;
+    Ok(move_place(tx, old, part)?.map(|place| Kept {
+        place,
+        under: part.clone(),
+        gave_way,
+    }))
 }
 
 /// The machine `part` is joined to, inside a transaction.
@@ -175,7 +233,9 @@ pub fn validate(req: &api::MachineSet) -> Result<(), String> {
 /// The Changes entries of a request and its outcome: one per part, with
 /// the machine it was joined to before, the one asked for and the one it
 /// is joined to after (or why nothing was stored); and one for the place
-/// that moved with the machine's name.
+/// that moved with the machine's name. A machine's name taken off names
+/// every part of it (its place goes to one of them): a part no join named
+/// is not a change and gets no entry, unless no part had a join.
 pub fn entries(
     who: &str,
     at: i64,
@@ -183,29 +243,40 @@ pub fn entries(
     done: &Result<Joined, String>,
 ) -> Vec<api::ChangeEntry> {
     let asked = (!req.machine.is_empty()).then(|| req.machine.clone());
+    let was = req.was.as_deref().unwrap_or_default();
     let moved = done
         .as_ref()
         .ok()
         .and_then(|d| d.place.clone())
-        .map(|place| api::ChangeEntry {
+        .map(|kept| api::ChangeEntry {
             at: u64::try_from(at).unwrap_or(0),
             user: who.to_owned(),
             kind: "place".to_owned(),
             what: "place".to_owned(),
-            rx_device: req.machine.clone(),
-            name_before: Some(place.clone()),
-            name_asked: Some(place.clone()),
-            name_after: Some(place),
+            // The name the place is kept under now, and the place that
+            // name had before (it gave way).
+            rx_device: kept.under.clone(),
+            name_before: kept.gave_way.clone(),
+            name_asked: Some(kept.place.clone()),
+            name_after: Some(kept.place.clone()),
             ok: true,
-            message: format!(
-                "place kept with the machine's new name (was {})",
-                req.was.as_deref().unwrap_or_default()
-            ),
+            message: if req.machine.is_empty() {
+                format!("place kept with the part (the machine's name {was} taken off)")
+            } else {
+                format!("place kept with the machine's new name (was {was})")
+            },
             ..api::ChangeEntry::default()
         });
+    let off = req.machine.is_empty() && req.was.is_some();
+    let bare = |i: usize| {
+        done.as_ref()
+            .is_ok_and(|d| d.before.get(i).is_some_and(Option::is_none))
+    };
+    let said = !off || (0..req.parts.len()).all(bare);
     req.parts
         .iter()
         .enumerate()
+        .filter(|(i, _)| said || !bare(*i))
         .map(|(i, part)| {
             let before = done
                 .as_ref()

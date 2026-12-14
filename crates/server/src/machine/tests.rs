@@ -2,7 +2,7 @@
 
 use dcontroller_api::{self as api, MachineJoin};
 
-use super::{Joined, entries, validate};
+use super::{Joined, Kept, entries, validate};
 use crate::history::Store;
 
 fn join(part: &str, machine: &str) -> MachineJoin {
@@ -312,6 +312,26 @@ fn a_request_names_boxes_and_a_plain_name_and_each_part_is_logged() {
     assert_eq!(failed[0].message, "not stored: disk full");
 }
 
+fn places(st: &Store) -> Vec<(String, String)> {
+    st.places()
+        .unwrap()
+        .places
+        .into_iter()
+        .map(|p| (p.device, p.place))
+        .collect()
+}
+
+fn pair(name: &str, place: &str) -> (String, String) {
+    (name.to_owned(), place.to_owned())
+}
+
+fn named(parts: &[&str], machine: &str, was: &str) -> api::MachineSet {
+    api::MachineSet {
+        was: Some(was.into()),
+        ..ask(parts, machine)
+    }
+}
+
 #[test]
 fn a_machine_named_anew_keeps_its_place() {
     // A place belongs to a name. The Ableton PC, still named by its
@@ -319,35 +339,27 @@ fn a_machine_named_anew_keeps_its_place() {
     let st = Store::memory().unwrap();
     st.set_place("10.77.7.30", "FOH1", None).unwrap();
     st.set_place("mbc-snv", "FOH2", None).unwrap();
-    let named = api::MachineSet {
-        was: Some("10.77.7.30".into()),
-        ..ask(&["ableton-dlisten", "ableton-dsend"], "fohabl")
-    };
-    let done = st.set_machine(&named, 10, "owner").unwrap();
+    let abl = ["ableton-dlisten", "ableton-dsend"];
+    let first = named(&abl, "fohabl", "10.77.7.30");
+    let done = st.set_machine(&first, 10, "owner").unwrap();
     assert_eq!(done.before, [None, None]);
-    assert_eq!(done.place.as_deref(), Some("FOH1"));
-    let places = |st: &Store| -> Vec<(String, String)> {
-        st.places()
-            .unwrap()
-            .places
-            .into_iter()
-            .map(|p| (p.device, p.place))
-            .collect()
+    let kept = Kept {
+        place: "FOH1".into(),
+        under: "fohabl".into(),
+        gave_way: None,
     };
+    assert_eq!(done.place, Some(kept));
     assert_eq!(
         places(&st),
-        [
-            ("fohabl".to_owned(), "FOH1".to_owned()),
-            ("mbc-snv".to_owned(), "FOH2".to_owned())
-        ]
+        [pair("fohabl", "FOH1"), pair("mbc-snv", "FOH2")]
     );
-    // Logged with the joins: the place stayed, under the new name.
-    let log = entries("owner@x", 10, &named, &Ok(done));
+    // Logged with the joins: the place, under the new name, which had none.
+    let log = entries("owner@x", 10, &first, &Ok(done));
     assert_eq!(log.len(), 3);
     let e = &log[2];
     assert_eq!((e.kind.as_str(), e.what.as_str()), ("place", "place"));
     assert_eq!(e.rx_device, "fohabl");
-    assert_eq!(e.name_before.as_deref(), Some("FOH1"));
+    assert_eq!(e.name_before, None);
     assert_eq!(e.name_after.as_deref(), Some("FOH1"));
     assert_eq!(
         e.message,
@@ -355,36 +367,190 @@ fn a_machine_named_anew_keeps_its_place() {
     );
 
     // Named again, only its spelling: the place follows, no place is lost.
-    let respelled = api::MachineSet {
-        was: Some("fohabl".into()),
-        ..ask(&["ableton-dlisten", "ableton-dsend"], "FohAbl")
-    };
+    let respelled = named(&abl, "FohAbl", "fohabl");
+    let done = st.set_machine(&respelled, 11, "owner").unwrap();
     assert_eq!(
-        st.set_machine(&respelled, 11, "owner")
+        done.place.map(|k| (k.place, k.gave_way)),
+        Some(("FOH1".into(), None))
+    );
+    assert_eq!(places(&st)[0], pair("FohAbl", "FOH1"));
+    // Named as a name that has a place of its own (a device gone long
+    // ago): that place gives way, and the log says which.
+    let done = st.set_machine(&named(&abl, "mbc-snv", "FohAbl"), 12, "owner");
+    let kept = done.as_ref().unwrap().place.clone().unwrap();
+    assert_eq!(kept.gave_way.as_deref(), Some("FOH2"));
+    assert_eq!(places(&st), [pair("mbc-snv", "FOH1")]);
+    let log = entries("o", 12, &named(&abl, "mbc-snv", "FohAbl"), &done);
+    assert_eq!(log[2].name_before.as_deref(), Some("FOH2"));
+    assert_eq!(log[2].name_after.as_deref(), Some("FOH1"));
+    // A machine with no place and a join (no name before) move none.
+    let bare = named(&["strih-snv-obs"], "strih-snv", "10.77.7.115");
+    assert_eq!(st.set_machine(&bare, 13, "owner").unwrap().place, None);
+    let join = ask(&["dsg"], "lv1");
+    assert_eq!(st.set_machine(&join, 14, "owner").unwrap().place, None);
+    assert_eq!(places(&st), [pair("mbc-snv", "FOH1")]);
+}
+
+#[test]
+fn a_machine_whose_name_is_taken_off_stands_where_it_stood() {
+    let st = Store::memory().unwrap();
+    let abl = ["ableton-dlisten", "ableton-dsend"];
+    // Named by a join, in a place of its own; each part has a place from
+    // before it was a part (not shown since: a row stands in its machine).
+    set(&st, &abl, "fohabl", 1);
+    st.set_place("fohabl", "FOH1", None).unwrap();
+    st.set_place("ableton-dlisten", "Stage", None).unwrap();
+    st.set_place("ableton-dsend", "Stage", None).unwrap();
+    // Its name off: the joins are cleared and its place goes to its first
+    // part, so the machine (by its address now, standing by its first
+    // part's place) stands where it stood. That part's own gives way.
+    let off = named(&abl, "", "fohabl");
+    let done = st.set_machine(&off, 2, "owner").unwrap();
+    assert_eq!(done.before, [Some("fohabl".into()), Some("fohabl".into())]);
+    assert_eq!(
+        done.place,
+        Some(Kept {
+            place: "FOH1".into(),
+            under: "ableton-dlisten".into(),
+            gave_way: Some("Stage".into()),
+        })
+    );
+    assert!(st.places().unwrap().machines.is_empty());
+    assert_eq!(
+        places(&st),
+        [
+            pair("ableton-dlisten", "FOH1"),
+            pair("ableton-dsend", "Stage")
+        ]
+    );
+    let log = entries("o", 2, &off, &Ok(done));
+    assert_eq!(log.len(), 3);
+    assert_eq!(log[2].rx_device, "ableton-dlisten");
+    assert_eq!(log[2].name_before.as_deref(), Some("Stage"));
+    assert_eq!(log[2].name_after.as_deref(), Some("FOH1"));
+    assert_eq!(
+        log[2].message,
+        "place kept with the part (the machine's name fohabl taken off)"
+    );
+
+    // A machine named by its video node, named, then its name taken off:
+    // the place is the node's again (the node's name is the machine's).
+    let st = Store::memory().unwrap();
+    let cam = ["cam1", "10.9.9.9:8790", "cam1-dante"];
+    st.set_place("cam1", "Regie", None).unwrap();
+    st.set_machine(&named(&cam, "ob-van", "cam1"), 1, "owner")
+        .unwrap();
+    assert_eq!(places(&st), [pair("ob-van", "Regie")]);
+    let off = named(&cam, "", "ob-van");
+    let done = st.set_machine(&off, 2, "owner").unwrap();
+    assert_eq!(done.place.unwrap().under, "cam1");
+    assert_eq!(places(&st), [pair("cam1", "Regie")]);
+
+    // One part joined to a machine by the name its video node carries; the
+    // name taken off: the place stays under that name, nothing is said of
+    // a place, and only the part that had a join is logged.
+    let st = Store::memory().unwrap();
+    st.set_place("cam1", "Regie", None).unwrap();
+    set(&st, &["cam1-dante"], "CAM1", 1);
+    let off = named(&cam, "", "CAM1");
+    let done = st.set_machine(&off, 2, "owner").unwrap();
+    assert_eq!(done.place, None);
+    assert_eq!(places(&st), [pair("cam1", "Regie")]);
+    let log = entries("o", 2, &off, &Ok(done));
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0].rx_device, "cam1-dante");
+    assert_eq!(log[0].message, "taken out of its machine");
+    // No part had a join: the request still leaves its trace.
+    let again = st.set_machine(&off, 3, "owner");
+    assert_eq!(entries("o", 3, &off, &again).len(), 3);
+
+    // A machine with no place of its own: nothing moves.
+    let st = Store::memory().unwrap();
+    set(&st, &abl, "fohabl", 1);
+    st.set_place(abl[1], "Stage", None).unwrap();
+    let done = st.set_machine(&named(&abl, "", "fohabl"), 2, "owner");
+    assert_eq!(done.unwrap().place, None);
+    assert_eq!(places(&st), [pair(abl[1], "Stage")]);
+}
+
+#[test]
+fn a_part_not_on_the_map_follows_its_machines_new_name() {
+    // The request names the parts the Map shows; one joined to the same
+    // machine that is not listed now (a video node while the list is not
+    // read) takes the new name too, or it would come back as a second
+    // machine under the old one.
+    let st = Store::memory().unwrap();
+    set(
+        &st,
+        &["strih-snv-obs", "strih-snv", "10.77.9.202:8790"],
+        "regie",
+        1,
+    );
+    let req = named(&["strih-snv-obs"], "Rezia", "REGIE");
+    st.set_machine(&req, 2, "owner").unwrap();
+    let p = st.places().unwrap();
+    assert_eq!(p.machine_names(), ["Rezia"]);
+    assert_eq!(p.machine_of("strih-snv"), Some("Rezia"));
+    assert_eq!(p.machine_of("10.77.9.202:8790"), Some("Rezia"));
+    // A join (no name before) moves no other part.
+    set(&st, &["strih-snv-obs"], "elsewhere", 3);
+    assert_eq!(st.places().unwrap().machine_of("strih-snv"), Some("Rezia"));
+}
+
+#[test]
+fn a_name_has_one_place_its_case_aside() {
+    // Dante compares names case aside, and a join may spell a machine's
+    // name anew: a place set under another spelling replaces the row, it
+    // never adds a second one (which a rename could then not move).
+    let st = Store::memory().unwrap();
+    st.set_place("stream-snv", "FOH", None).unwrap();
+    assert_eq!(
+        st.set_place("STREAM-SNV", "Stage", None)
             .unwrap()
-            .place
             .as_deref(),
-        Some("FOH1")
+        Some("FOH")
     );
-    assert_eq!(places(&st)[0], ("FohAbl".to_owned(), "FOH1".to_owned()));
-    // A machine with no place, a join (no name before) and a name taken
-    // off move none; the name taken off leaves the place where it is.
-    let bare = api::MachineSet {
-        was: Some("10.77.7.115".into()),
-        ..ask(&["strih-snv-obs"], "strih-snv")
-    };
-    assert_eq!(st.set_machine(&bare, 12, "owner").unwrap().place, None);
+    assert_eq!(places(&st), [pair("STREAM-SNV", "Stage")]);
     assert_eq!(
-        st.set_machine(&ask(&["mbc-snv"], "mbc"), 13, "owner")
-            .unwrap()
-            .place,
-        None
+        st.set_place("Stream-SNV", "", None).unwrap().as_deref(),
+        Some("Stage")
     );
-    let off = api::MachineSet {
-        was: Some("FohAbl".into()),
-        ..ask(&["ableton-dlisten", "ableton-dsend"], "")
+    assert!(places(&st).is_empty());
+
+    // Two rows of one name from before this rule: a rename of the device
+    // or of the machine moves the place of the exact spelling and leaves
+    // one row, never a failed write.
+    let two = || {
+        let st = Store::memory().unwrap();
+        st.set_place("stream-snv", "FOH", None).unwrap();
+        st.set_place("other", "Stage", None).unwrap();
+        st.conn()
+            .execute(
+                "INSERT INTO place (device, place, ord) VALUES ('STREAM-SNV', 'Stage', 9)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(places(&st).len(), 3);
+        st
     };
-    assert_eq!(st.set_machine(&off, 14, "owner").unwrap().place, None);
-    assert_eq!(places(&st).len(), 2);
-    assert_eq!(entries("o", 14, &off, &Ok(Joined::default())).len(), 2);
+    let st = two();
+    let moved = st.carry_name("stream-snv", "stream-pp").unwrap();
+    assert_eq!(moved.place.as_deref(), Some("FOH"));
+    assert_eq!(
+        places(&st),
+        [pair("stream-pp", "FOH"), pair("other", "Stage")]
+    );
+    let st = two();
+    let done = st
+        .set_machine(
+            &named(&["stream-snv", "x"], "ob-van", "STREAM-SNV"),
+            1,
+            "owner",
+        )
+        .unwrap();
+    assert_eq!(done.place.unwrap().place, "Stage");
+    assert_eq!(
+        places(&st),
+        [pair("other", "Stage"), pair("ob-van", "Stage")]
+    );
 }

@@ -283,33 +283,48 @@ fn use_rows(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<Vec<(i64, Stri
 
 /// Moves the place kept under `old` to `new` (a place belongs to a name:
 /// a device's, or a machine's, #260); a place left under `new` gives way.
-/// The place moved, if any.
+/// Names compare case aside and keep one row: of two spellings of `old`
+/// its exact one moves, the other goes. The place moved, if any.
 pub(crate) fn move_place(
     tx: &Transaction<'_>,
     old: &str,
     new: &str,
 ) -> rusqlite::Result<Option<String>> {
-    let place: Option<String> = tx
+    let row: Option<(String, i64)> = tx
         .query_row(
-            "SELECT place FROM place WHERE device = ?1 COLLATE NOCASE",
+            "SELECT place, ord FROM place WHERE device = ?1 COLLATE NOCASE
+             ORDER BY device = ?1 DESC LIMIT 1",
             params![old],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if place.is_some() {
-        if !new.eq_ignore_ascii_case(old) {
-            // A place left under the new name (a device gone long ago) gives way.
-            tx.execute(
-                "DELETE FROM place WHERE device = ?1 COLLATE NOCASE",
-                params![new],
-            )?;
-        }
+    let Some((place, ord)) = row else {
+        return Ok(None);
+    };
+    // Every spelling of the old name, and a place left under the new one
+    // (a device gone long ago): one row per name.
+    for name in [old, new] {
         tx.execute(
-            "UPDATE place SET device = ?2 WHERE device = ?1 COLLATE NOCASE",
-            params![old, new],
+            "DELETE FROM place WHERE device = ?1 COLLATE NOCASE",
+            params![name],
         )?;
     }
-    Ok(place)
+    tx.execute(
+        "INSERT INTO place (device, place, ord) VALUES (?1, ?2, ?3)",
+        params![new, place, ord],
+    )?;
+    Ok(Some(place))
+}
+
+/// The place kept under `name` (case aside), inside a transaction.
+pub(crate) fn place_in(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT place FROM place WHERE device = ?1 COLLATE NOCASE
+         ORDER BY device = ?1 DESC LIMIT 1",
+        params![name],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 fn move_scenes(tx: &Transaction<'_>, old: &str, new: &str) -> Result<Vec<String>, String> {

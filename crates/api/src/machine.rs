@@ -27,14 +27,17 @@ pub struct MachineJoin {
 /// `POST /api/machine`: joins every part to `machine`; an empty `machine`
 /// takes them out of the machine they were joined to. Both are required: a
 /// request with no `machine` is refused, never taken as "out". Naming a
-/// machine is this request with all its parts and the name it had (`was`):
-/// its place on the Map is kept under its name, so it moves with it.
+/// machine is this request with all its parts (in its rows' order) and the
+/// name it had (`was`): its place on the Map is kept under its name, so it
+/// moves with it; every part still joined to `was` takes the new name too.
+/// Its name taken off (`machine` empty, with `was`): its place stays with
+/// the part that carries the name, else goes to its first part.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineSet {
     pub parts: Vec<String>,
     pub machine: String,
-    /// The machine's name before, when this names a machine anew (its
-    /// address while it had no name): its place follows to `machine`.
+    /// The machine's name before, when this names a machine anew or takes
+    /// its name off (its address while it had no name): its place follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<String>,
 }
