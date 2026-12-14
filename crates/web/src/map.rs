@@ -12,6 +12,7 @@ pub mod labels;
 #[cfg(test)]
 mod onemodel;
 mod paths;
+pub mod show;
 mod subcols;
 use subcols::Slot;
 #[cfg(test)]
@@ -266,6 +267,10 @@ pub struct Node {
     /// How many devices answer under its name, when more than one (#169,
     /// dstack's warning): its box says so in red.
     pub same_name: Option<usize>,
+    /// The sources it is subscribed to that the drawing leaves out while
+    /// they are off (#255, "only when on"): said on its box instead of
+    /// their lines. Empty for none (and in every graph but the drawn one).
+    pub hidden_sources: Vec<String>,
     /// A rig service's own health (#197): its box's colour. `None` for
     /// every other box.
     pub health: Option<State>,
@@ -812,6 +817,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             capture: None,
             out: None,
             same_name: None,
+            hidden_sources: Vec::new(),
             health: None,
             app: None,
             of: None,
@@ -1010,6 +1016,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             out: None,
             same_name: None,
+            hidden_sources: Vec::new(),
             health: None,
             app: None,
             of: None,
@@ -1048,6 +1055,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             out: None,
             same_name: None,
+            hidden_sources: Vec::new(),
             health: None,
             app: None,
             of: None,
@@ -1095,6 +1103,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                         capture: None,
                         out: None,
                         same_name: None,
+                        hidden_sources: Vec::new(),
                         health: None,
                         app: None,
                         of: None,
@@ -1207,6 +1216,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             capture: None,
             out: None,
             same_name: None,
+            hidden_sources: Vec::new(),
             health: None,
             app: None,
             of: Some(dev),
@@ -2357,12 +2367,25 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             )
         });
         // Two devices with its name (#169): said where its second line is.
+        // Else its sources the drawing leaves out while off (#255), named in
+        // its hover, instead of their lines across the Map.
         let third = match n.same_name {
             Some(count) => format!(
                 r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
                 r.x + 12.0,
                 r.y + 52.0,
                 esc(&format!("same name: {count} devices"))
+            ),
+            None if !n.hidden_sources.is_empty() => format!(
+                r#"<text class="sub" data-testid="map-node-hidden" data-count="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
+                n.hidden_sources.len(),
+                r.x + 12.0,
+                r.y + 52.0,
+                esc(&format!(
+                    "{}: off the network, not drawn",
+                    n.hidden_sources.join(", ")
+                )),
+                esc(&show::hidden_words(n.hidden_sources.len()))
             ),
             None => format!(
                 r#"<text class="sub" x="{:.1}" y="{:.1}">{}</text>"#,

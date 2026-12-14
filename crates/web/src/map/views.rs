@@ -83,6 +83,12 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
                     .any(|e| keep_edge(e) && (e.from == i || e.to == i))
         })
         .collect();
+    sub(g, &keep, keep_edge)
+}
+
+/// The boxes of `g` that `keep` marks, and the lines `line` keeps between
+/// two of them; a box attached to one left out stands alone.
+pub(super) fn sub(g: &Graph, keep: &[bool], line: impl Fn(&Edge) -> bool) -> Graph {
     let mut at = vec![usize::MAX; g.nodes.len()];
     let mut nodes = Vec::new();
     for (i, n) in g.nodes.iter().enumerate() {
@@ -97,7 +103,7 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
     let edges = g
         .edges
         .iter()
-        .filter(|e| keep_edge(e) && at[e.from] != usize::MAX && at[e.to] != usize::MAX)
+        .filter(|e| line(e) && at[e.from] != usize::MAX && at[e.to] != usize::MAX)
         .map(|e| Edge {
             from: at[e.from],
             to: at[e.to],
