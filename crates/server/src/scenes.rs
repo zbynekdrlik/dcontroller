@@ -22,10 +22,15 @@ use crate::change::{self, Changes};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
 
+mod compare;
 pub mod follow;
 mod store;
 #[cfg(test)]
 mod tests;
+
+pub use compare::preview;
+use compare::push_once;
+pub use follow::{FollowStep, follow_step, still_target};
 
 /// How many times a switch reads its receivers back while a subscription
 /// it sent is still being set up, and how long it waits between reads. A
@@ -187,124 +192,6 @@ pub fn same_rows(a: &[api::SceneRow], b: &[api::SceneRow]) -> bool {
                 && x.rx_channel == y.rx_channel
                 && change::same(&x.source, &y.source)
         })
-}
-
-/// How long ago, in words.
-fn ago(s: u64) -> String {
-    match s {
-        0..=119 => format!("{s} s"),
-        120..=7199 => format!("{} min", s / 60),
-        7200..=172_799 => format!("{} h", s / 3600),
-        _ => format!("{} days", s / 86_400),
-    }
-}
-
-/// Why `name` cannot be reached now, when it cannot.
-fn absence(devices: &api::Devices, absent: &[api::Absent], name: &str) -> Option<String> {
-    if listed(devices, name).is_some() {
-        return None;
-    }
-    Some(
-        match absent
-            .iter()
-            .find(|a| a.device.name.eq_ignore_ascii_case(name))
-        {
-            Some(a) => format!("{name} is offline (last listed {} ago)", ago(a.ago_s)),
-            None => format!("{name} is not on the network"),
-        },
-    )
-}
-
-fn push_once(v: &mut Vec<String>, s: String) {
-    if !v.contains(&s) {
-        v.push(s);
-    }
-}
-
-/// What a switch to `scene` would change, row by row, against `devices`
-/// (the live state) and `absent` (devices listed before, not now).
-pub fn preview(
-    scene: &api::Scene,
-    devices: &api::Devices,
-    absent: &[api::Absent],
-) -> api::ScenePreview {
-    let mut warnings = Vec::new();
-    for d in &scene.devices {
-        if let Some(w) = absence(devices, absent, d) {
-            push_once(
-                &mut warnings,
-                format!("receiver {w}: its rows cannot be set"),
-            );
-        }
-    }
-    for a in &scene.addresses {
-        if let Some(now) = listed(devices, &a.device)
-            && now.address != a.address
-        {
-            push_once(
-                &mut warnings,
-                format!(
-                    "{} answers at {} now, at {} when the scene was saved: make sure it is the \
-                     same device (two devices may share a name)",
-                    now.name, now.address, a.address
-                ),
-            );
-        }
-    }
-    let rows: Vec<api::PreviewRow> = scene
-        .rows
-        .iter()
-        .map(|r| {
-            let mut w = Vec::new();
-            let ch = listed(devices, &r.rx_device)
-                .and_then(|d| d.channels.as_ref())
-                .map(|c| c.rx.iter().find(|x| x.channel == r.rx_channel));
-            let now = ch.flatten().and_then(|x| x.source.clone());
-            match ch {
-                None if listed(devices, &r.rx_device).is_some() => {
-                    w.push("the receiver did not answer: this row cannot be set".to_owned())
-                }
-                None => {
-                    w.push("the receiver is not on the network: this row cannot be set".to_owned())
-                }
-                Some(None) => w.push(format!(
-                    "{} has no RX channel {} now",
-                    r.rx_device, r.rx_channel
-                )),
-                Some(Some(x)) if !x.label.eq_ignore_ascii_case(&r.rx_label) => w.push(format!(
-                    "the channel is labelled {:?} now, {:?} when saved",
-                    x.label, r.rx_label
-                )),
-                Some(Some(_)) => {}
-            }
-            if let Some(s) = &r.source
-                && let Some(a) = absence(devices, absent, &s.device)
-            {
-                let line = format!("source {a}: the subscription will stay unresolved");
-                w.push(line.clone());
-                push_once(&mut warnings, line);
-            }
-            let missing = !matches!(ch, Some(Some(_)));
-            let change = !missing && !change::same(&now, &r.source);
-            api::PreviewRow {
-                rx_device: r.rx_device.clone(),
-                rx_channel: r.rx_channel,
-                rx_label: r.rx_label.clone(),
-                now,
-                scene: r.source.clone(),
-                change,
-                missing,
-                warnings: w,
-            }
-        })
-        .collect();
-    api::ScenePreview {
-        name: scene.name.clone(),
-        changes: rows.iter().filter(|r| r.change).count(),
-        rows,
-        warnings,
-        note: NOTE.to_owned(),
-    }
 }
 
 /// The name of the scene a switch saves first: `before <scene> <at>`,
@@ -564,69 +451,6 @@ pub fn live(dante: &Shared, names: &[String]) -> (api::Devices, Vec<String>) {
         }
     }
     (d, unread)
-}
-
-/// The last switch is still `target`'s (not switched since, not deleted).
-pub fn still_target(store: &Store, target: &follow::Target) -> Result<bool, String> {
-    Ok(store
-        .last_switch()?
-        .is_some_and(|(n, at, _)| n == target.name && at == target.at))
-}
-
-/// What one follow pass found: the target's scene, the target, who
-/// switched to it and the receivers due now.
-#[derive(Debug, Default)]
-pub struct FollowStep {
-    pub scene: Option<api::Scene>,
-    pub target: Option<follow::Target>,
-    pub by: String,
-    pub due: Vec<String>,
-}
-
-/// One pass of `follow` against the store's last switch and `devices` (the
-/// list now): the stored waiting set goes in, and the set after the pass is
-/// stored again when it changed.
-pub fn follow_step(
-    store: &Store,
-    follow: &mut follow::Follow,
-    devices: &api::Devices,
-    settled: bool,
-) -> Result<FollowStep, String> {
-    let last = store.last_switch_waiting()?;
-    let scene = match &last {
-        Some((name, ..)) => store.scene(name)?,
-        None => None,
-    };
-    let (target, by, stored) = match (last, &scene) {
-        (Some((name, at, user, waiting)), Some(_)) => {
-            (Some(follow::Target { name, at }), user, waiting)
-        }
-        _ => (None, String::new(), Vec::new()),
-    };
-    let receivers = scene
-        .as_ref()
-        .map(|s| s.devices.clone())
-        .unwrap_or_default();
-    let due = follow.pass(
-        target.clone(),
-        &receivers,
-        |n| listed(devices, n).is_some(),
-        &stored,
-        settled,
-    );
-    let after = follow.waiting_names();
-    if let Some(t) = &target
-        && after != stored
-    {
-        info!(name = %t.name, waiting = ?after, "scene follow: waiting receivers stored");
-        store.set_last_waiting(&t.name, t.at, &after)?;
-    }
-    Ok(FollowStep {
-        scene,
-        target,
-        by,
-        due,
-    })
 }
 
 /// The switches, one at a time, and the follow of the last one.
@@ -965,124 +789,6 @@ impl Scenes {
             rows,
             totals: t,
         })
-    }
-
-    /// One pass of the follow (#252): the receivers of the last switch that
-    /// came online get their rows that differ from the scene, read live,
-    /// sent through the one subscription path and read back, each arrival
-    /// one `scene`/`arrival` entry in Changes. `settled`: discovery has had
-    /// its start grace. Each arrival holds the switch lock (a switch waits
-    /// for it, and one made since stops the rest).
-    pub fn follow_pass(
-        &self,
-        store: &Store,
-        changes: &Changes,
-        dante: &Shared,
-        settled: bool,
-    ) -> Result<(), String> {
-        let FollowStep {
-            scene,
-            target,
-            by,
-            due,
-        } = {
-            let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            let now = dante::snapshot(dante);
-            let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
-            follow_step(store, &mut f, &now, settled)?
-        };
-        let (Some(scene), Some(target)) = (scene, target) else {
-            return Ok(());
-        };
-        for device in due {
-            let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            if !still_target(store, &target)? {
-                info!(name = %target.name, %device, "scene follow: switched since, the arrival is left to the new target");
-                return Ok(());
-            }
-            self.arrival(store, changes, dante, &scene, &target, &device, &by);
-        }
-        Ok(())
-    }
-
-    /// Sets the rows of `device`, which came online, as `scene` asks.
-    #[allow(clippy::too_many_arguments)]
-    fn arrival(
-        &self,
-        store: &Store,
-        changes: &Changes,
-        dante: &Shared,
-        scene: &api::Scene,
-        target: &follow::Target,
-        device: &str,
-        by: &str,
-    ) {
-        let part = part_of(scene, device);
-        let (now, unread) = live(dante, &part.devices);
-        if !unread.is_empty() {
-            warn!(name = %scene.name, %device, "scene follow: came online but did not answer the read, tried again");
-            self.follow
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .not_read(device);
-            return;
-        }
-        let user = arrival_user(&scene.name, by);
-        let p = preview(&part, &now, &[]);
-        let steps = plan(&part, &p);
-        info!(name = %scene.name, %device, rows = part.rows.len(), changes = p.changes, "scene follow: receiver came online");
-        let done = run_steps(&part, &steps, |c| changes.apply(dante, &user, c));
-        let rows = self.read_back(dante, &part, &done);
-        let t = totals(&rows);
-        let message = format!(
-            "{device} came online: {} rows: {} changed, {} kept, {} failed; read back {} as the scene, {} not",
-            t.rows, t.changed, t.kept, t.failed, t.ok, t.not_ok
-        );
-        // Sent first, stored after: a crash or a failed write in between
-        // sets it again on the next start (at least once, never lost).
-        let ok = t.failed == 0 && t.not_ok == 0;
-        let failed = follow::arrival_failed(&t);
-        let (again, waiting) = {
-            let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
-            // The switch lock is held, so no switch lands during the send;
-            // checked again so an arrival never touches another target.
-            if !f.is_target(target) {
-                warn!(name = %scene.name, %device, "scene follow: the target moved during the arrival, its result is not kept");
-                log_scene(changes, &user, "arrival", &scene.name, ok, message);
-                return;
-            }
-            let again = f.arrival_done(
-                api::SceneArrival {
-                    device: device.to_owned(),
-                    at: u64::try_from(unix_now()).unwrap_or(0),
-                    totals: t,
-                    message: message.clone(),
-                },
-                failed,
-            );
-            (again, f.waiting_names())
-        };
-        let mut message = message;
-        if failed {
-            message.push_str(if again {
-                "; tried again on the next pass"
-            } else {
-                "; given up until it goes off and on"
-            });
-        }
-        match store.set_last_waiting(&target.name, target.at, &waiting) {
-            Ok(true) => {}
-            Ok(false) => {
-                warn!(name = %scene.name, %device, "scene follow: waiting receivers not stored, the last switch moved");
-                message.push_str("; the waiting receivers were not stored: the last switch moved");
-            }
-            Err(e) => {
-                warn!(name = %scene.name, %device, error = %e, "scene follow: waiting receivers not stored");
-                message.push_str(&format!("; the waiting receivers were not stored: {e}"));
-            }
-        }
-        info!(name = %scene.name, %device, %message, again, "scene follow: arrival done");
-        log_scene(changes, &user, "arrival", &scene.name, ok, message);
     }
 
     /// Reads every receiver of `scene` back, again while a sent row is
