@@ -39,12 +39,14 @@ use compare::push_once;
 pub use follow::{FollowStep, follow_step, still_target};
 
 /// How many times a switch reads its receivers back while a subscription
-/// it sent is still being set up, and how long it waits between reads. A
-/// new unicast flow takes a while: dstack's own device took 7.6 s to ask
-/// for the flow of a subscription set 0.3 s after the same one was removed
-/// (E2E, 30.11.2026), Dante hardware resolves in seconds too. One that
-/// never resolves (its source is not on the network) is reported as it
-/// stands after the last read; reads stop as soon as nothing is pending.
+/// of the scene is still being set up, and how long it waits between
+/// reads. A new unicast flow takes a while: dstack's own device took 7.6 s
+/// to ask for the flow of a subscription set 0.3 s after the same one was
+/// removed (E2E, 30.11.2026), Dante hardware resolves in seconds too, and
+/// so does a receiver that just booted with the subscription in its own
+/// memory (#258). One that never resolves (its source is not on the
+/// network) is reported as it stands after the last read; reads stop as
+/// soon as nothing is pending.
 pub const SETTLE_READS: usize = 15;
 pub const SETTLE_EVERY: Duration = Duration::from_secs(1);
 /// The longest `at` label of a switch (the browser's local time).
@@ -309,7 +311,11 @@ pub fn totals(rows: &[api::ApplyRow]) -> api::ApplyTotals {
 }
 
 /// The rows still being set up, each with its action and its channel as
-/// read: sent, its source on the network, pending.
+/// read: sent (`changed`) or already as the scene (`kept`), its source on
+/// the network, read `pending`. A kept row counts too (#258): a receiver
+/// that just came online holds the scene's subscription in its own memory
+/// and still resolves it. A `failed` or a `held` row was never sent and
+/// never waits.
 fn settling<'a>(
     rows: &'a [(api::SceneRow, String)],
     devices: &api::Devices,
@@ -317,7 +323,7 @@ fn settling<'a>(
 ) -> Vec<(&'a api::SceneRow, &'a str, &'a api::RxChannel)> {
     rows.iter()
         .filter(|(r, action)| {
-            action == "changed"
+            (action == "changed" || action == "kept")
                 && r.source
                     .as_ref()
                     .is_some_and(|s| listed(devices, &s.device).is_some())
@@ -357,9 +363,15 @@ fn settle(
             }
             read.insert(d.to_ascii_lowercase(), r);
         }
-        if settling(rows, &listed_now(), &read).is_empty() {
+        let waits = settling(rows, &listed_now(), &read);
+        if waits.is_empty() {
             info!(%name, attempt, "scene: read back settled");
             break;
+        }
+        for (r, action, c) in &waits {
+            info!(%name, attempt, reads, rx_device = %r.rx_device, rx_channel = r.rx_channel,
+                %action, state = ?c.state, status = ?c.status,
+                "scene: read back waits for a row still being set up");
         }
         if attempt == reads {
             warn!(%name, attempt, "scene: rows still being set up after the last read back");
@@ -859,8 +871,8 @@ impl Scenes {
         })
     }
 
-    /// Reads every receiver of `scene` back, again while a sent row is
-    /// still being set up, and gives each row's result. The reads do not
+    /// Reads every receiver of `scene` back, again while a row is still
+    /// being set up ([`settling`]), and gives each row's result. The reads do not
     /// replace the shown state (the background read compares against it
     /// to log changes made outside dcontroller): the receivers are made
     /// due for it instead.
