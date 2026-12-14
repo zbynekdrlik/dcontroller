@@ -7,13 +7,15 @@
 
 use dcontroller_api::{
     ChannelLevel, LastSwitch, MeterReport, RowKey, Scene, SceneApply, SceneArrival, SceneName,
-    ScenePreview, SceneReply, SceneResult, SceneSave,
+    ScenePreview, SceneRename, SceneRenames, SceneReply, SceneResult, SceneSave,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::{Ctl, mtr, pages, source_text};
 use dcontroller_api::chan;
+/// The renames a preview matched (#251): `old → new`, one line.
+pub use dcontroller_api::renames_words as renames_text;
 
 /// How often a result's levels are read.
 const LEVELS_POLL: std::time::Duration = std::time::Duration::from_millis(1000);
@@ -54,6 +56,10 @@ pub fn receivers(d: &dcontroller_api::Devices) -> Vec<String> {
 pub fn preview_target(ix: &chan::Index, r: &dcontroller_api::PreviewRow) -> String {
     if r.change {
         format!("→ {}", source_text(ix, &r.scene))
+    } else if r.held {
+        // #251: a name of the row is not on the network; its reason is in
+        // the row's warnings.
+        "not sent".to_owned()
     } else {
         "unchanged".to_owned()
     }
@@ -74,6 +80,8 @@ pub fn last_state(l: &LastSwitch) -> String {
         "the scene was deleted since".to_owned()
     } else if !l.differs.is_empty() {
         format!("{} row(s) differ from the scene now", l.differs.len())
+    } else if l.held > 0 {
+        format!("{} row(s) held: a name is not on the network", l.held)
     } else if !l.waiting.is_empty() {
         format!("waiting for {} receiver(s)", l.waiting.len())
     } else {
@@ -90,8 +98,11 @@ pub fn waiting_text(w: &[String]) -> String {
 pub fn arrival_text(a: &SceneArrival) -> String {
     let t = &a.totals;
     format!(
-        "{} came online: {} changed, {} kept, {} failed · read back: {} as the scene, {} not",
-        a.device, t.changed, t.kept, t.failed, t.ok, t.not_ok
+        "{} came online: {} · read back: {} as the scene, {} not",
+        a.device,
+        t.counts(),
+        t.ok,
+        t.not_ok
     )
 }
 
@@ -99,8 +110,11 @@ pub fn arrival_text(a: &SceneArrival) -> String {
 pub fn totals_text(r: &SceneResult) -> String {
     let t = &r.totals;
     format!(
-        "{} rows: {} changed, {} kept, {} failed · read back: {} as the scene, {} not",
-        t.rows, t.changed, t.kept, t.failed, t.ok, t.not_ok
+        "{} rows: {} · read back: {} as the scene, {} not",
+        t.rows,
+        t.counts(),
+        t.ok,
+        t.not_ok
     )
 }
 
@@ -151,6 +165,8 @@ enum Ask {
     /// showed as changing.
     Switch(String, Vec<RowKey>),
     Delete(String),
+    /// The scene and the renames its preview matched (#251).
+    Rename(String, Vec<SceneRename>),
 }
 
 impl Ask {
@@ -167,6 +183,10 @@ impl Ask {
                 rows.len()
             ),
             Ask::Delete(n) => format!("Delete scene “{n}”? The devices are not changed."),
+            Ask::Rename(n, r) => format!(
+                "Use new names in “{n}”: {}? The devices are not changed.",
+                renames_text(r)
+            ),
         }
     }
 }
@@ -193,6 +213,10 @@ struct Page {
     busy: RwSignal<bool>,
     line: RwSignal<Option<(bool, String)>>,
 }
+
+/// The hover of "Use new names…" (#251).
+const RENAME_HOVER: &str = "Renamed outside dcontroller. The scene takes these names on your \
+     confirm; until then their rows are not sent. No device is changed.";
 
 /// How long a result's levels are read.
 const LEVELS_FOR_MS: f64 = 60_000.0;
@@ -315,7 +339,7 @@ fn LastPanel(p: Page) -> impl IntoView {
             let ix = index();
             let (name, n) = (l.name.clone(), l.differs.len());
             let keys: Vec<RowKey> = l.differs.iter().map(dcontroller_api::PreviewRow::key).collect();
-            let clean = !l.gone && l.differs.is_empty() && l.waiting.is_empty();
+            let clean = !l.gone && l.differs.is_empty() && l.held == 0 && l.waiting.is_empty();
             view! {
                 <section class="panel" data-testid="last-panel">
                     <div class="panel-head">
@@ -507,13 +531,26 @@ fn PreviewPanel(p: Page) -> impl IntoView {
                         {pv.warnings.iter().map(|w| view! {
                             <p class="alarm" data-testid="scene-warning">{w.clone()}</p>
                         }).collect_view()}
+                        {(!pv.renames.is_empty()).then(|| {
+                            let (n, r) = (pv.name.clone(), pv.renames.clone());
+                            view! {
+                                <div class="panel-head" data-testid="scene-renames">
+                                    {pv.renames.iter().map(|x| view! {
+                                        <span class="chip warn" data-testid="scene-renamed" data-old=x.old.clone()
+                                            data-new=x.new.clone() title=x.by.clone()>{format!("{} → {}", x.old, x.new)}</span>
+                                    }).collect_view()}
+                                    <button class="primary" data-testid="scene-rename" title=RENAME_HOVER
+                                        on:click=move |_| p.ask.set(Some(Ask::Rename(n.clone(), r.clone())))>"Use new names…"</button>
+                                </div>
+                            }
+                        })}
                         <p class="status" data-testid="scene-note">{pv.note.clone()}</p>
                         <table class="grid" data-testid="preview-table">
                             <thead><tr><th>"Receiver"</th><th>"RX"</th><th>"Now"</th><th>"In the scene"</th><th>"Warnings"</th></tr></thead>
                             <tbody>
                             {pv.rows.iter().map(|r| view! {
                                 <tr data-testid="preview-row" data-rx=format!("{}/{}", r.rx_device, r.rx_label)
-                                    data-change=r.change.to_string()
+                                    data-change=r.change.to_string() data-held=r.held.to_string()
                                     class=if r.change { "sel" } else { "" }>
                                     <td>{r.rx_device.clone()}</td>
                                     <td>{chan::channel(r.rx_channel, &r.rx_label)}</td>
@@ -646,6 +683,31 @@ async fn run(p: Page, ctl: Ctl, a: Ask) {
             }
             ctl.devices.set(Some(crate::fetch_devices().await));
         }
+        Ask::Rename(name, renames) => {
+            let r = post_json::<_, SceneReply<ScenePreview>>(
+                "/api/scenes/rename",
+                &SceneRenames {
+                    name: name.clone(),
+                    renames: renames.clone(),
+                },
+            )
+            .await
+            .and_then(reply);
+            match r {
+                Ok(pv) => {
+                    p.line.set(Some((
+                        true,
+                        format!("Renamed in scene “{name}”: {}", renames_text(&renames)),
+                    )));
+                    p.preview.set(Some(Ok(pv)));
+                }
+                Err(e) => {
+                    p.line.set(Some((false, format!("Not renamed: {e}"))));
+                    // Refused (the devices moved): show what is found now.
+                    show_preview(p, name);
+                }
+            }
+        }
         Ask::Delete(name) => {
             match post_empty("/api/scenes/delete", &SceneName { name: name.clone() }).await {
                 Ok(()) => {
@@ -698,171 +760,4 @@ fn AskDialog(p: Page) -> impl IntoView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dcontroller_api::{ApplyTotals, ChannelLevel};
-
-    fn report(device: &str, frames: u64, rx: Vec<ChannelLevel>) -> MeterReport {
-        MeterReport {
-            device: device.into(),
-            frames,
-            rx,
-            ..MeterReport::default()
-        }
-    }
-
-    fn lvl(channel: u16, dbfs: Option<f32>, muted: bool) -> ChannelLevel {
-        ChannelLevel {
-            channel,
-            label: String::new(),
-            dbfs,
-            clip: false,
-            muted,
-        }
-    }
-
-    #[test]
-    fn a_level_is_silent_below_the_floor_muted_or_unsent() {
-        let r = vec![report(
-            "Rx-A",
-            5,
-            vec![
-                lvl(1, Some(-12.0), false),
-                lvl(2, Some(-80.0), false),
-                lvl(3, None, true),
-                lvl(4, None, false),
-            ],
-        )];
-        assert_eq!(level_of(&r, "rx-a", 1), Some(("-12.0 dB".into(), false)));
-        assert_eq!(level_of(&r, "rx-a", 2), Some(("< -60 dB".into(), true)));
-        assert_eq!(level_of(&r, "rx-a", 3).map(|x| x.1), Some(true));
-        assert_eq!(level_of(&r, "rx-a", 4).map(|x| x.1), Some(true));
-        assert_eq!(level_of(&r, "rx-a", 9), None);
-        assert_eq!(level_of(&r, "rx-b", 1), None);
-        // No frame yet: no level, not "no signal".
-        assert_eq!(
-            level_of(&[report("rx-a", 0, vec![lvl(1, None, false)])], "rx-a", 1),
-            None
-        );
-    }
-
-    #[test]
-    fn receivers_are_devices_with_rx_channels() {
-        let dev = |name: &str, rx: usize| dcontroller_api::Device {
-            name: name.into(),
-            channels: Some(dcontroller_api::Channels {
-                tx: vec![],
-                rx: (1..=rx as u16)
-                    .map(|c| dcontroller_api::RxChannel {
-                        channel: c,
-                        ..Default::default()
-                    })
-                    .collect(),
-            }),
-            ..Default::default()
-        };
-        let mut unread = dev("unread", 0);
-        unread.channels = None;
-        let d = dcontroller_api::Devices {
-            devices: vec![dev("rx", 2), dev("tx-only", 0), unread],
-            ..Default::default()
-        };
-        assert_eq!(receivers(&d), vec!["rx".to_owned()]);
-    }
-
-    #[test]
-    fn texts_read_plainly() {
-        assert_eq!(source_text(&chan::Index::default(), &None), "nothing");
-        let r = SceneResult {
-            totals: ApplyTotals {
-                rows: 4,
-                changed: 2,
-                kept: 1,
-                failed: 1,
-                ok: 3,
-                not_ok: 1,
-            },
-            ..SceneResult::default()
-        };
-        assert_eq!(
-            totals_text(&r),
-            "4 rows: 2 changed, 1 kept, 1 failed · read back: 3 as the scene, 1 not"
-        );
-        let mut pr = dcontroller_api::PreviewRow {
-            change: true,
-            scene: None,
-            ..Default::default()
-        };
-        assert_eq!(preview_target(&chan::Index::default(), &pr), "→ nothing");
-        pr.change = false;
-        assert_eq!(preview_target(&chan::Index::default(), &pr), "unchanged");
-        assert!(
-            Ask::Switch("snv".into(), vec![RowKey::default(); 3])
-                .question()
-                .starts_with("Switch to scene “snv”? 3 subscription(s) change")
-        );
-    }
-
-    #[test]
-    fn a_reply_is_its_value_or_its_refusal() {
-        let ok = SceneReply {
-            ok: true,
-            message: String::new(),
-            value: Some(3),
-        };
-        assert_eq!(reply(ok), Ok(3));
-        let no: SceneReply<u8> = SceneReply {
-            ok: false,
-            message: "preview again".into(),
-            value: None,
-        };
-        assert_eq!(reply(no), Err("preview again".into()));
-        let empty: SceneReply<u8> = SceneReply {
-            ok: true,
-            message: String::new(),
-            value: None,
-        };
-        assert!(reply(empty).is_err());
-    }
-
-    #[test]
-    fn the_last_switch_reads_plainly() {
-        let mut l = LastSwitch {
-            name: "snv".into(),
-            user: "op@x".into(),
-            ..Default::default()
-        };
-        assert_eq!(last_state(&l), "every row is as the scene");
-        l.waiting = vec!["yamaha".into(), "strih".into()];
-        assert_eq!(last_state(&l), "waiting for 2 receiver(s)");
-        l.differs = vec![Default::default(), Default::default()];
-        assert_eq!(last_state(&l), "2 row(s) differ from the scene now");
-        l.gone = true;
-        assert_eq!(last_state(&l), "the scene was deleted since");
-    }
-
-    #[test]
-    fn the_follow_says_who_waits_and_what_was_set_on_arrival() {
-        assert_eq!(
-            waiting_text(&["yamaha".into(), "strih".into()]),
-            "Set when on: yamaha, strih"
-        );
-        let a = SceneArrival {
-            device: "yamaha".into(),
-            at: 1,
-            totals: ApplyTotals {
-                rows: 3,
-                changed: 2,
-                kept: 1,
-                failed: 0,
-                ok: 2,
-                not_ok: 1,
-            },
-            message: String::new(),
-        };
-        assert_eq!(
-            arrival_text(&a),
-            "yamaha came online: 2 changed, 1 kept, 0 failed · read back: 2 as the scene, 1 not"
-        );
-    }
-}
+mod tests;

@@ -69,6 +69,41 @@ impl Store {
         Ok(())
     }
 
+    /// Stores `now` over the scene of its name (case aside) while it is
+    /// still `was`, the scene as read before the confirmed new names (#251):
+    /// a carried rename (#164) or a re-route (#217) that moved its names
+    /// meanwhile is never undone. One connection and one transaction, so no
+    /// other write of this store lands between the check and the write.
+    /// Whether it was stored.
+    pub fn replace_scene(&self, was: &api::Scene, now: &api::Scene) -> Result<bool, String> {
+        let body = serde_json::to_string(now).map_err(|e| e.to_string())?;
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT body FROM scene WHERE name = ?1",
+                params![was.name],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let same = stored
+            .and_then(|b| serde_json::from_str::<api::Scene>(&b).ok())
+            .is_some_and(|s| &s == was);
+        if !same {
+            warn!(scene = %was.name, "scenes: not stored, the scene changed or went since it was read");
+            return Ok(false);
+        }
+        let n = tx
+            .execute(
+                "UPDATE scene SET body = ?2 WHERE name = ?1",
+                params![was.name, body],
+            )
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(n == 1)
+    }
+
     /// Every stored scene's name, also of one whose body does not parse.
     pub fn scene_names(&self) -> Result<Vec<String>, String> {
         let db = self.conn();

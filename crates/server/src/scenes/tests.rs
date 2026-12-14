@@ -1,6 +1,8 @@
 //! Unit tests of the scenes' pure parts and their store.
 use super::*;
 
+mod renamed;
+
 fn src(c: &str, d: &str) -> Option<api::Source> {
     Some(api::Source {
         channel: c.into(),
@@ -172,7 +174,13 @@ fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
         all.contains("source tx-gone is not on the network"),
         "{all}"
     );
-    assert!(p.rows[0].change);
+    // #251: a row whose source is not on the network is never sent, so it
+    // is no change either; its reason comes first.
+    assert!(!p.rows[0].change && p.rows[0].held);
+    assert_eq!(
+        p.rows[0].warnings[0],
+        "source tx-gone is not on the network: not sent"
+    );
     assert!(
         p.rows[0]
             .warnings
@@ -193,7 +201,7 @@ fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
     );
     // Rows a switch cannot set are marked, not counted as changes.
     assert!(!p.rows[0].missing && p.rows[1].missing && p.rows[2].missing);
-    assert_eq!(p.changes, 1);
+    assert_eq!(p.changes, 0);
 }
 
 #[test]
@@ -284,6 +292,7 @@ fn totals_count_actions_and_results() {
             changed: 2,
             kept: 1,
             failed: 1,
+            held: 0,
             ok: 2,
             not_ok: 2
         }
@@ -544,7 +553,8 @@ fn a_switch_leaves_waiting_only_the_receivers_off_or_not_answering() {
         ],
         ..api::Scene::default()
     };
-    assert_eq!(not_set(&scene, &devices), ["rx-off", "rx-unread"]);
+    let fates = renames::resolve(&scene, &devices, &[], &[]);
+    assert_eq!(not_set(&scene, &devices, &fates), ["rx-off", "rx-unread"]);
 }
 
 #[test]

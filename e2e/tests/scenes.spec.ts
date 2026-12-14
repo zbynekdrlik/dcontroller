@@ -1,13 +1,15 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { nav, root, run } from "../env";
+import { nav, newEntries, root, routed, run } from "../env";
 
 // Dante patch scenes (#168) on the test device (ours to change). RX
 // "Stage R" starts unsubscribed; the spec leaves it so.
 const DEVICE = "dc-e2e-device";
 const SCENE = "e2e with R";
+// Dante Controller's rename of a device over its ARC (#217, #251).
+const ARC = resolve(root, "target/debug/examples/arc_rename");
 
 async function stageR(page: Page) {
   const api = await page.evaluate(() => fetch("/api/devices").then((r) => r.json()));
@@ -272,6 +274,130 @@ test.describe("scenes", () => {
       // Forget it once it is off, so no other spec sees its box.
       for (let i = 0; i < 45 && (await late()); i++) await page.waitForTimeout(2_000);
       await page.request.post("/api/forget", { data: { device: LATE } });
+    }
+  });
+
+  test("a device renamed outside dcontroller is matched, never sent to, and renamed in the scene on a confirm", async ({ page }) => {
+    // #251 (SNV 12.12.2026: `mixed` named songplayer, now songplayer-snv).
+    // Its waits add up to ~4 min at the worst (start, MAC, the known write, the rename, forget).
+    test.setTimeout(420_000);
+    const SONGS = "dc-e2e-songs";
+    const RENAMED = "dc-e2e-songs-snv";
+    const NAME = "e2e renamed";
+    const config = resolve(run, "songs-device.toml");
+    const state = resolve(run, "songs-state.toml");
+    rmSync(state, { force: true });
+    writeFileSync(config, readFileSync(resolve(root, "e2e/fixtures/songs-device.toml"), "utf8") + `state_file = "${state}"\n`);
+    const json = async (path: string) => (await page.request.get(path)).json();
+    const find = async (name: string) => ((await json("/api/devices")).devices as { name: string; address: string; channels?: any; network?: any }[]).find((d) => d.name === name);
+    const sub = async (rx_device: string, rx_channel: number, source: { channel: string; device: string } | null) =>
+      (await page.request.post("/api/subscription", { data: { rx_device, rx_channel, source } })).json();
+    const sentSince = async (before: { kind: string }[]) =>
+      newEntries(before, await json("/api/changes")).filter((e: { kind: string }) => e.kind === "subscription");
+    const child = spawn(
+      resolve(root, "target/debug/dstack-dev"),
+      ["--config", config, "--ip", "10.199.0.3", "--clock", "system", "--control", resolve(run, "songs-control.sock")],
+      { stdio: "ignore" },
+    );
+    let renamed = false;
+    try {
+      await expect.poll(async () => (await find(SONGS))?.channels?.rx?.length ?? 0, { timeout: 60_000 }).toBe(2);
+      // The scene: the test device's Stage R from the songs' Out L, and the songs' In L from Mix L.
+      expect((await sub(DEVICE, 2, { channel: "Out L", device: SONGS })).ok).toBe(true);
+      expect((await sub(SONGS, 1, { channel: "Mix L", device: DEVICE })).ok).toBe(true);
+      const draft = await (await page.request.post("/api/scenes/draft", { data: { name: NAME, devices: [DEVICE, SONGS] } })).json();
+      expect(draft.ok).toBe(true);
+      const saved = await (
+        await page.request.post("/api/scenes/save", { data: { name: NAME, devices: [DEVICE, SONGS], rows: draft.value.rows } })
+      ).json();
+      expect(saved.ok).toBe(true);
+      // The box knows the songs by its MAC on its ARC port: the MAC read, then one known-devices write (every 30 s).
+      await expect.poll(async () => (await find(SONGS))?.network?.[0]?.mac ?? "", { timeout: 60_000 }).not.toBe("");
+      await page.waitForTimeout(31_000);
+      // Renamed over its ARC, as Dante Controller does; its receiver re-routed by hand, as at SNV.
+      const arc = (await find(SONGS))!.address;
+      expect(execFileSync(ARC, [routed.ip, arc, "device", "0", RENAMED]).toString().trim()).toBe(RENAMED);
+      renamed = true;
+      await expect.poll(async () => (await find(RENAMED))?.channels?.rx?.length ?? 0, { timeout: 60_000 }).toBe(2);
+      expect((await sub(DEVICE, 2, { channel: "Out L", device: RENAMED })).ok).toBe(true);
+      const before = await json("/api/changes");
+
+      // The preview: the rename is matched, its rows held, no change.
+      await page.goto("/#map");
+      await nav(page, "scenes");
+      await page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`).getByTestId("scene-preview").click();
+      const match = page.locator(`[data-testid="scene-renamed"][data-old="${SONGS}"]`);
+      await expect(match).toHaveText(`${SONGS} → ${RENAMED}`);
+      await expect(match).toHaveAttribute("data-new", RENAMED);
+      await expect(match).toHaveAttribute("title", /^the same box on ARC port \d+$/);
+      await expect(page.getByTestId("scene-changes")).toHaveText("0 change(s)");
+      const stageR = page.locator(`[data-testid="preview-row"][data-rx="${DEVICE}/Stage R"]`);
+      await expect(stageR).toHaveAttribute("data-held", "true");
+      await expect(stageR).toHaveAttribute("data-change", "false");
+      await expect(stageR).toContainText("not sent");
+      await expect(stageR).toContainText(`source ${SONGS} is ${RENAMED} now: not sent until the scene takes the new name`);
+      for (const rx of ["In L", "In R"]) {
+        const r = page.locator(`[data-testid="preview-row"][data-rx="${SONGS}/${rx}"]`);
+        await expect(r).toHaveAttribute("data-held", "true");
+        await expect(r).toContainText(`the receiver is ${RENAMED} now: this row cannot be set until the scene takes the new name`);
+      }
+      await expect(page.getByTestId("scene-warning").filter({ hasText: `${SONGS} is ${RENAMED} now (renamed outside dcontroller, the same box on ARC port` })).toHaveCount(1);
+
+      // A switch sends none of them: Stage R stays on the new name, and the songs wait under no old name.
+      await page.getByTestId("scene-switch").click();
+      await confirm(page, new RegExp(`^Switch to scene “${NAME}”\\? 0 subscription\\(s\\) change`));
+      await expect(page.getByTestId("scene-totals")).toContainText(" 0 changed,");
+      for (const rx of [`${DEVICE}/Stage R`, `${SONGS}/In L`, `${SONGS}/In R`]) {
+        await expect(page.locator(`[data-testid="result-row"][data-rx="${rx}"]`).getByTestId("result-action")).toHaveText("held");
+      }
+      expect(await sentSince(before)).toEqual([]);
+      const stage = (await find(DEVICE))!.channels.rx.find((r: { channel: number }) => r.channel === 2);
+      expect(stage.source).toEqual({ channel: "Out L", device: RENAMED });
+      await expect(page.getByTestId("last-state")).toHaveText(/^\d+ row\(s\) held: a name is not on the network$/);
+      await expect(page.getByTestId("last-waiting")).toHaveCount(0);
+      expect((await json("/api/scenes/last")).waiting).toEqual([]);
+
+      // "Use new names", confirmed: the scene takes them, logged; no device is touched.
+      await page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`).getByTestId("scene-preview").click();
+      await page.getByTestId("scene-rename").click();
+      await confirm(page, new RegExp(`^Use new names in “${NAME}”: ${SONGS} → ${RENAMED}\\? The devices are not changed\\.$`));
+      await expect(page.getByTestId("scene-line")).toHaveText(`Renamed in scene “${NAME}”: ${SONGS} → ${RENAMED}`);
+      await expect(page.getByTestId("scene-renamed")).toHaveCount(0);
+      await expect(page.getByTestId("scene-changes")).toHaveText("0 change(s)");
+      await expect(stageR).toHaveAttribute("data-held", "false");
+      await expect(stageR).toContainText("unchanged");
+      await expect(page.locator(`[data-testid="preview-row"][data-rx="${RENAMED}/In L"]`)).toHaveAttribute("data-held", "false");
+      const scene = ((await json("/api/scenes")) as { name: string; devices: string[]; rows: any[]; addresses: any[] }[]).find((s) => s.name === NAME)!;
+      expect(scene.devices).toEqual([DEVICE, RENAMED]);
+      expect(scene.rows.find((r) => r.rx_device === DEVICE && r.rx_channel === 2).source).toEqual({ channel: "Out L", device: RENAMED });
+      expect(scene.rows.filter((r) => r.rx_device === SONGS || r.source?.device === SONGS)).toEqual([]);
+      expect(scene.addresses.map((a: { device: string }) => a.device)).toContain(RENAMED);
+      const log = (await json("/api/changes")) as { kind: string; what: string; rx_label: string }[];
+      expect(log.find((e) => e.kind === "scene" && e.what === "rename" && e.rx_label === NAME)).toMatchObject({
+        ok: true,
+        user: "local",
+        message: expect.stringContaining(`${SONGS} → ${RENAMED}`),
+      });
+      expect(await sentSince(before)).toEqual([]);
+      // The last switch is checked under the new names: every row as the scene.
+      await page.getByTestId("last-check").click();
+      await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
+      expect(console_msgs).toEqual([]);
+    } finally {
+      if (renamed) {
+        try {
+          const at = (await find(RENAMED))?.address;
+          if (at) execFileSync(ARC, [routed.ip, at, "device", "0", SONGS]);
+        } catch {}
+      }
+      child.kill("SIGTERM");
+      const left = await page.request.get("/api/scenes").then((r) => r.json());
+      for (const s of left) {
+        await page.request.post("/api/scenes/delete", { data: { name: s.name } });
+      }
+      await subscribe(page, null);
+      for (let i = 0; i < 45 && ((await find(SONGS)) || (await find(RENAMED))); i++) await page.waitForTimeout(2_000);
+      for (const name of [SONGS, RENAMED]) await page.request.post("/api/forget", { data: { device: name } });
     }
   });
 });
