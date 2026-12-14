@@ -4,7 +4,7 @@
 
 use dcontroller_api as api;
 
-use super::renames::{Fates, resolve};
+use super::renames::{Fate, Fates};
 use super::{NOTE, listed};
 use crate::change;
 
@@ -18,8 +18,15 @@ fn ago(s: u64) -> String {
     }
 }
 
-/// Why `name` cannot be reached now, when it cannot.
-fn absence(devices: &api::Devices, absent: &[api::Absent], name: &str) -> Option<String> {
+/// Why `name` cannot be reached now, when it cannot. Off also when its
+/// fate says so though the absent list lacks it (#251: another app of its
+/// PC holds its port).
+fn absence(
+    devices: &api::Devices,
+    absent: &[api::Absent],
+    fates: &Fates,
+    name: &str,
+) -> Option<String> {
     if listed(devices, name).is_some() {
         return None;
     }
@@ -29,6 +36,7 @@ fn absence(devices: &api::Devices, absent: &[api::Absent], name: &str) -> Option
             .find(|a| a.device.name.eq_ignore_ascii_case(name))
         {
             Some(a) => format!("{name} is offline (last listed {} ago)", ago(a.ago_s)),
+            None if fates.of(name) == Some(&Fate::Offline) => format!("{name} is offline"),
             None => format!("{name} is not on the network"),
         },
     )
@@ -41,7 +49,8 @@ pub(super) fn push_once(v: &mut Vec<String>, s: String) {
 }
 
 /// [`preview_with`] where the box remembers no device: a name renamed
-/// away is known only by the scene's saved address.
+/// away is known only by the scene's saved address (the tests' preview).
+#[cfg(test)]
 pub fn preview(
     scene: &api::Scene,
     devices: &api::Devices,
@@ -51,7 +60,7 @@ pub fn preview(
         scene,
         devices,
         absent,
-        &resolve(scene, devices, &[], absent),
+        &super::renames::resolve(scene, devices, &[], absent),
     )
 }
 
@@ -69,7 +78,7 @@ pub fn preview_with(
         if fates.away(d) {
             continue;
         }
-        if let Some(w) = absence(devices, absent, d) {
+        if let Some(w) = absence(devices, absent, fates, d) {
             push_once(
                 &mut warnings,
                 format!("receiver {w}: its rows cannot be set"),
@@ -126,7 +135,7 @@ pub fn preview_with(
                 )),
                 Some(Some(_)) => {}
             }
-            let rx_away = fates.away(&r.rx_device);
+            let rx_away = fates.renamed(&r.rx_device);
             let mut held = rx_away;
             if let Some(s) = &r.source
                 && listed(devices, &s.device).is_none()
@@ -147,7 +156,7 @@ pub fn preview_with(
                     } else {
                         w.insert(0, line);
                     }
-                } else if let Some(a) = absence(devices, absent, &s.device) {
+                } else if let Some(a) = absence(devices, absent, fates, &s.device) {
                     let line = format!("source {a}: the subscription will stay unresolved");
                     w.push(line.clone());
                     push_once(&mut warnings, line);

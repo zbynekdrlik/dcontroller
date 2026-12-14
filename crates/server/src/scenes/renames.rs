@@ -29,6 +29,7 @@ use crate::change::Changes;
 use crate::dante::Shared;
 use crate::history::{Store, unix_now};
 use crate::known;
+pub use api::renames_words;
 
 /// What a name a scene uses is now, when it is not listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,8 +101,15 @@ impl Fates {
         self.0.get(&name.to_ascii_lowercase()).map(|(_, f)| f)
     }
 
-    /// Its box answers under another name (renamed or unsure): it is not
-    /// waited for, and its rows are held.
+    /// Surely renamed: as a receiver it is not waited for under this name,
+    /// and its rows are held. An unsure one still waits (nothing can be sent
+    /// to a receiver that is not listed anyway).
+    pub fn renamed(&self, name: &str) -> bool {
+        matches!(self.of(name), Some(Fate::Renamed { .. }))
+    }
+
+    /// Its box answers under another name (renamed or unsure): the scene's
+    /// warning says it.
     pub fn away(&self, name: &str) -> bool {
         matches!(
             self.of(name),
@@ -195,41 +203,7 @@ fn lead<'a>(
         return Lead::Fate(Fate::Offline);
     }
     if let Some((rec, seen)) = known.iter().find(|(d, _)| d.name.eq_ignore_ascii_case(old)) {
-        let port = known::port(&rec.address).unwrap_or("?");
-        let on: Vec<&api::Device> = devices
-            .devices
-            .iter()
-            .filter(|l| known::renamed_as(rec, l))
-            .collect();
-        return match on.as_slice() {
-            [one] => Lead::One {
-                dev: one,
-                place: "its box".to_owned(),
-                by: format!("the same box on ARC port {port}"),
-            },
-            [] => {
-                let later: Vec<&api::Device> = known
-                    .iter()
-                    .filter(|(d, at)| at > seen && known::renamed_as(rec, d))
-                    .map(|(d, _)| d)
-                    .collect();
-                if later.is_empty() {
-                    // Remembered with nothing to know its box by: off, as the
-                    // absent list has it.
-                    Lead::Fate(Fate::Offline)
-                } else {
-                    Lead::Fate(Fate::Unsure {
-                        why: format!(
-                            "its box was listed later as {}, which is offline",
-                            names_of(&later)
-                        ),
-                    })
-                }
-            }
-            many => Lead::Fate(Fate::Unsure {
-                why: format!("its box answers on ARC port {port} as {}", names_of(many)),
-            }),
-        };
+        return by_record(scene, devices, known, rec, *seen, old);
     }
     let Some(at) = scene
         .addresses
@@ -253,22 +227,101 @@ fn lead<'a>(
     }
 }
 
-/// Why `dev` is not surely `old`: the scene uses its name already, its
-/// channels are not read, or they lack the scene's labels for `old` (as a
-/// receiver: each row's RX number with its label; as a source: each TX
-/// label a row asks for).
-fn doubt(
+/// The lead of a remembered name (#217's identity). The device of its box
+/// on its ARC port, when it carries the scene's channels for it (or is not
+/// read yet: the doubt says so); else the one device of its box that
+/// carries them on another port (the PC's apps came up the other way
+/// round); else it is off: another app of its PC holds its port, or no
+/// device of its box is on. A device of its box listed later with its
+/// channels, off now, is unsure. Several devices: unsure.
+fn by_record<'a>(
     scene: &api::Scene,
-    used: &[String],
+    devices: &'a api::Devices,
+    known: &[(api::Device, i64)],
+    rec: &api::Device,
+    seen: i64,
     old: &str,
-    dev: &api::Device,
-) -> Option<&'static str> {
-    if used.iter().any(|n| n.eq_ignore_ascii_case(&dev.name)) {
-        return Some("which the scene names too");
+) -> Lead<'a> {
+    let port = known::port(&rec.address).unwrap_or("?");
+    let on_port: Vec<&api::Device> = devices
+        .devices
+        .iter()
+        .filter(|l| known::renamed_as(rec, l))
+        .collect();
+    match on_port.as_slice() {
+        [one] if carries(scene, old, one) != Some(false) => {
+            return Lead::One {
+                dev: one,
+                place: "its box".to_owned(),
+                by: format!("the same box on ARC port {port}"),
+            };
+        }
+        [] | [_] => {}
+        many => {
+            return Lead::Fate(Fate::Unsure {
+                why: format!("its box answers on ARC port {port} as {}", names_of(many)),
+            });
+        }
     }
-    let Some(ch) = dev.channels.as_ref() else {
-        return Some("whose channels are not read yet");
-    };
+    let moved: Vec<&api::Device> = devices
+        .devices
+        .iter()
+        .filter(|l| {
+            !l.name.eq_ignore_ascii_case(old)
+                && !on_port.iter().any(|p| p.name.eq_ignore_ascii_case(&l.name))
+                && known::same_box(rec, l)
+                && carries(scene, old, l) == Some(true)
+        })
+        .collect();
+    match moved.as_slice() {
+        [one] => {
+            return Lead::One {
+                dev: one,
+                place: "its box".to_owned(),
+                by: format!(
+                    "the same box with the scene's channels, on ARC port {} now",
+                    known::port(&one.address).unwrap_or("?")
+                ),
+            };
+        }
+        [] => {}
+        many => {
+            return Lead::Fate(Fate::Unsure {
+                why: format!(
+                    "its box answers with the scene's channels as {}",
+                    names_of(many)
+                ),
+            });
+        }
+    }
+    if !on_port.is_empty() {
+        // Another app of its PC on its port, with other channels.
+        return Lead::Fate(Fate::Offline);
+    }
+    let later: Vec<&api::Device> = known
+        .iter()
+        .filter(|(d, at)| {
+            *at > seen && known::renamed_as(rec, d) && carries(scene, old, d) != Some(false)
+        })
+        .map(|(d, _)| d)
+        .collect();
+    if later.is_empty() {
+        Lead::Fate(Fate::Offline)
+    } else {
+        Lead::Fate(Fate::Unsure {
+            why: format!(
+                "its box was listed later as {}, which is offline",
+                names_of(&later)
+            ),
+        })
+    }
+}
+
+/// Whether `dev` carries the scene's channels for `old` (as a receiver:
+/// each row's RX number with its label; as a source: each TX label a row
+/// asks for); `None` when its channels are not read.
+fn carries(scene: &api::Scene, old: &str, dev: &api::Device) -> Option<bool> {
+    let ch = dev.channels.as_ref()?;
     let rx_ok = scene
         .rows
         .iter()
@@ -288,7 +341,25 @@ fn doubt(
                 .iter()
                 .any(|c| c.label.eq_ignore_ascii_case(&s.channel))
         });
-    (!(rx_ok && tx_ok)).then_some("whose channels differ from the scene's")
+    Some(rx_ok && tx_ok)
+}
+
+/// Why `dev` is not surely `old`: the scene uses its name already, its
+/// channels are not read, or they lack the scene's labels for `old`.
+fn doubt(
+    scene: &api::Scene,
+    used: &[String],
+    old: &str,
+    dev: &api::Device,
+) -> Option<&'static str> {
+    if used.iter().any(|n| n.eq_ignore_ascii_case(&dev.name)) {
+        return Some("which the scene names too");
+    }
+    match carries(scene, old, dev) {
+        None => Some("whose channels are not read yet"),
+        Some(false) => Some("whose channels differ from the scene's"),
+        Some(true) => None,
+    }
 }
 
 /// The fate of each name `scene` uses that `devices` does not list, from
@@ -398,13 +469,39 @@ pub fn take_names(
     s
 }
 
-/// `old → new` for each rename, in one line.
-pub fn renames_words(renames: &[api::SceneRename]) -> String {
-    renames
+/// The rename the operator confirmed (`asked`) against the renames found
+/// now: refused unless they are the same; else `scene` under the new names
+/// and how many of its rows name an old one.
+pub fn rename_of(
+    scene: &api::Scene,
+    found: &[api::SceneRename],
+    asked: &[api::SceneRename],
+    devices: &api::Devices,
+) -> Result<(api::Scene, usize), String> {
+    if !same_renames(found, asked) {
+        return Err(format!(
+            "the renamed devices are not the ones confirmed ({} found now: {}): preview again",
+            found.len(),
+            if found.is_empty() {
+                "none".to_owned()
+            } else {
+                renames_words(found)
+            }
+        ));
+    }
+    let moved = scene
+        .rows
         .iter()
-        .map(|r| format!("{} → {}", r.old, r.new))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .filter(|r| {
+            found.iter().any(|f| {
+                r.rx_device.eq_ignore_ascii_case(&f.old)
+                    || r.source
+                        .as_ref()
+                        .is_some_and(|s| s.device.eq_ignore_ascii_case(&f.old))
+            })
+        })
+        .count();
+    Ok((take_names(scene, found, devices), moved))
 }
 
 impl Scenes {
@@ -433,35 +530,17 @@ impl Scenes {
         let (now, _) = live(dante, &scene.devices);
         let (_, fates) = read(store, &scene, &now).map_err(SceneError::Store)?;
         let found = fates.renames();
-        if !same_renames(&found, &req.renames) {
-            return Err(refuse(format!(
-                "the renamed devices are not the ones confirmed ({} found now: {}): preview again",
-                found.len(),
-                if found.is_empty() {
-                    "none".to_owned()
-                } else {
-                    renames_words(&found)
-                }
-            )));
-        }
-        let taken = take_names(&scene, &found, &now);
-        let moved = scene
-            .rows
-            .iter()
-            .filter(|r| {
-                found.iter().any(|f| {
-                    r.rx_device.eq_ignore_ascii_case(&f.old)
-                        || r.source
-                            .as_ref()
-                            .is_some_and(|s| s.device.eq_ignore_ascii_case(&f.old))
-                })
-            })
-            .count();
+        let (taken, moved) = rename_of(&scene, &found, &req.renames, &now).map_err(refuse)?;
         let words = renames_words(&found);
-        let done = store.replace_scene(&taken);
+        // Stored only over the scene as read: a carried rename or a
+        // re-route that moved its names meanwhile is never undone.
+        let done = store.replace_scene(&scene, &taken);
         let (ok, message) = match &done {
             Ok(true) => (true, format!("{words}: {moved} rows")),
-            Ok(false) => (false, format!("{words}: not stored, the scene is gone")),
+            Ok(false) => (
+                false,
+                format!("{words}: not stored, the scene changed or went since"),
+            ),
             Err(e) => (false, format!("{words}: not stored: {e}")),
         };
         info!(%user, name = %scene.name, ok, %message, "scene: rename");
@@ -470,7 +549,7 @@ impl Scenes {
             Ok(true) => {}
             Ok(false) => {
                 return Err(SceneError::Refused(format!(
-                    "no scene named {:?}: deleted since?",
+                    "the scene {:?} changed or was deleted since the preview: preview again",
                     req.name
                 )));
             }

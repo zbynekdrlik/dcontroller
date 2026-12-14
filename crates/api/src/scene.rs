@@ -150,6 +150,15 @@ pub struct SceneRename {
     pub by: String,
 }
 
+/// `old → new` for each rename, in one line (#251).
+pub fn renames_words(renames: &[SceneRename]) -> String {
+    renames
+        .iter()
+        .map(|r| format!("{} → {}", r.old, r.new))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// `POST /api/scenes/rename`: the scene takes the new names its preview
 /// showed, after the operator confirmed them. Refused when the renames
 /// found now are not these (preview again).
@@ -198,6 +207,22 @@ pub struct ApplyTotals {
     pub ok: usize,
     /// Rows not as the scene asks after the switch.
     pub not_ok: usize,
+}
+
+impl ApplyTotals {
+    /// `2 changed, 1 kept, 0 failed`, and `, 3 held` when rows were held
+    /// (#251): the counts of a switch or an arrival, for the log and the page.
+    pub fn counts(&self) -> String {
+        let held = if self.held > 0 {
+            format!(", {} held", self.held)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} changed, {} kept, {} failed{held}",
+            self.changed, self.kept, self.failed
+        )
+    }
 }
 
 /// `POST /api/scenes/apply`: the result, row by row.

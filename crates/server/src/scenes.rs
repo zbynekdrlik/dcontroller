@@ -32,8 +32,10 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use compare::preview;
+pub use compare::preview_with;
 use compare::push_once;
-pub use compare::{preview, preview_with};
 pub use follow::{FollowStep, follow_step, still_target};
 
 /// How many times a switch reads its receivers back while a subscription
@@ -486,23 +488,9 @@ pub fn not_set(scene: &api::Scene, devices: &api::Devices, fates: &renames::Fate
     scene
         .devices
         .iter()
-        .filter(|d| listed(devices, d).is_none_or(|x| x.channels.is_none()) && !fates.away(d))
+        .filter(|d| listed(devices, d).is_none_or(|x| x.channels.is_none()) && !fates.renamed(d))
         .cloned()
         .collect()
-}
-
-/// A switch's or an arrival's counts: `2 changed, 1 kept, 0 failed`, and
-/// `, 3 held` when rows were held (#251).
-pub fn counts(t: &api::ApplyTotals) -> String {
-    let held = if t.held > 0 {
-        format!(", {} held", t.held)
-    } else {
-        String::new()
-    };
-    format!(
-        "{} changed, {} kept, {} failed{held}",
-        t.changed, t.kept, t.failed
-    )
 }
 
 /// The part of `scene` that is `device`'s rows.
@@ -802,7 +790,7 @@ impl Scenes {
         let message = format!(
             "{} rows: {}; read back {} as the scene, {} not{}",
             t.rows,
-            counts(&t),
+            t.counts(),
             t.ok,
             t.not_ok,
             if before.is_empty() {

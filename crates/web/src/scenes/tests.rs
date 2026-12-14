@@ -1,0 +1,216 @@
+//! Unit tests of the Scenes page's pure parts.
+use super::*;
+use dcontroller_api::{ApplyTotals, ChannelLevel};
+
+fn report(device: &str, frames: u64, rx: Vec<ChannelLevel>) -> MeterReport {
+    MeterReport {
+        device: device.into(),
+        frames,
+        rx,
+        ..MeterReport::default()
+    }
+}
+
+fn lvl(channel: u16, dbfs: Option<f32>, muted: bool) -> ChannelLevel {
+    ChannelLevel {
+        channel,
+        label: String::new(),
+        dbfs,
+        clip: false,
+        muted,
+    }
+}
+
+#[test]
+fn a_level_is_silent_below_the_floor_muted_or_unsent() {
+    let r = vec![report(
+        "Rx-A",
+        5,
+        vec![
+            lvl(1, Some(-12.0), false),
+            lvl(2, Some(-80.0), false),
+            lvl(3, None, true),
+            lvl(4, None, false),
+        ],
+    )];
+    assert_eq!(level_of(&r, "rx-a", 1), Some(("-12.0 dB".into(), false)));
+    assert_eq!(level_of(&r, "rx-a", 2), Some(("< -60 dB".into(), true)));
+    assert_eq!(level_of(&r, "rx-a", 3).map(|x| x.1), Some(true));
+    assert_eq!(level_of(&r, "rx-a", 4).map(|x| x.1), Some(true));
+    assert_eq!(level_of(&r, "rx-a", 9), None);
+    assert_eq!(level_of(&r, "rx-b", 1), None);
+    // No frame yet: no level, not "no signal".
+    assert_eq!(
+        level_of(&[report("rx-a", 0, vec![lvl(1, None, false)])], "rx-a", 1),
+        None
+    );
+}
+
+#[test]
+fn receivers_are_devices_with_rx_channels() {
+    let dev = |name: &str, rx: usize| dcontroller_api::Device {
+        name: name.into(),
+        channels: Some(dcontroller_api::Channels {
+            tx: vec![],
+            rx: (1..=rx as u16)
+                .map(|c| dcontroller_api::RxChannel {
+                    channel: c,
+                    ..Default::default()
+                })
+                .collect(),
+        }),
+        ..Default::default()
+    };
+    let mut unread = dev("unread", 0);
+    unread.channels = None;
+    let d = dcontroller_api::Devices {
+        devices: vec![dev("rx", 2), dev("tx-only", 0), unread],
+        ..Default::default()
+    };
+    assert_eq!(receivers(&d), vec!["rx".to_owned()]);
+}
+
+#[test]
+fn texts_read_plainly() {
+    assert_eq!(source_text(&chan::Index::default(), &None), "nothing");
+    let r = SceneResult {
+        totals: ApplyTotals {
+            rows: 4,
+            changed: 2,
+            kept: 1,
+            failed: 1,
+            held: 0,
+            ok: 3,
+            not_ok: 1,
+        },
+        ..SceneResult::default()
+    };
+    assert_eq!(
+        totals_text(&r),
+        "4 rows: 2 changed, 1 kept, 1 failed · read back: 3 as the scene, 1 not"
+    );
+    // #251: rows held (a name not on the network) are said only when there.
+    let held = SceneResult {
+        totals: ApplyTotals {
+            rows: 6,
+            held: 2,
+            ..r.totals.clone()
+        },
+        ..r.clone()
+    };
+    assert_eq!(
+        totals_text(&held),
+        "6 rows: 2 changed, 1 kept, 1 failed, 2 held · read back: 3 as the scene, 1 not"
+    );
+    let mut pr = dcontroller_api::PreviewRow {
+        change: true,
+        scene: None,
+        ..Default::default()
+    };
+    assert_eq!(preview_target(&chan::Index::default(), &pr), "→ nothing");
+    pr.change = false;
+    assert_eq!(preview_target(&chan::Index::default(), &pr), "unchanged");
+    pr.held = true;
+    assert_eq!(preview_target(&chan::Index::default(), &pr), "not sent");
+    let renames = vec![
+        SceneRename {
+            old: "songplayer".into(),
+            new: "songplayer-snv".into(),
+            by: "the same box on ARC port 4440".into(),
+        },
+        SceneRename {
+            old: "strih-obs".into(),
+            new: "strih-snv-obs".into(),
+            by: String::new(),
+        },
+    ];
+    assert_eq!(
+        renames_text(&renames),
+        "songplayer → songplayer-snv, strih-obs → strih-snv-obs"
+    );
+    assert_eq!(
+        Ask::Rename("mixed".into(), renames).question(),
+        "Use new names in “mixed”: songplayer → songplayer-snv, strih-obs → \
+         strih-snv-obs? The devices are not changed."
+    );
+    assert!(
+        Ask::Switch("snv".into(), vec![RowKey::default(); 3])
+            .question()
+            .starts_with("Switch to scene “snv”? 3 subscription(s) change")
+    );
+}
+
+#[test]
+fn a_reply_is_its_value_or_its_refusal() {
+    let ok = SceneReply {
+        ok: true,
+        message: String::new(),
+        value: Some(3),
+    };
+    assert_eq!(reply(ok), Ok(3));
+    let no: SceneReply<u8> = SceneReply {
+        ok: false,
+        message: "preview again".into(),
+        value: None,
+    };
+    assert_eq!(reply(no), Err("preview again".into()));
+    let empty: SceneReply<u8> = SceneReply {
+        ok: true,
+        message: String::new(),
+        value: None,
+    };
+    assert!(reply(empty).is_err());
+}
+
+#[test]
+fn the_last_switch_reads_plainly() {
+    let mut l = LastSwitch {
+        name: "snv".into(),
+        user: "op@x".into(),
+        ..Default::default()
+    };
+    assert_eq!(last_state(&l), "every row is as the scene");
+    l.waiting = vec!["yamaha".into(), "strih".into()];
+    assert_eq!(last_state(&l), "waiting for 2 receiver(s)");
+    l.held = 3;
+    assert_eq!(
+        last_state(&l),
+        "3 row(s) held: a name is not on the network"
+    );
+    l.differs = vec![Default::default(), Default::default()];
+    assert_eq!(last_state(&l), "2 row(s) differ from the scene now");
+    l.gone = true;
+    assert_eq!(last_state(&l), "the scene was deleted since");
+}
+
+#[test]
+fn the_follow_says_who_waits_and_what_was_set_on_arrival() {
+    assert_eq!(
+        waiting_text(&["yamaha".into(), "strih".into()]),
+        "Set when on: yamaha, strih"
+    );
+    let a = SceneArrival {
+        device: "yamaha".into(),
+        at: 1,
+        totals: ApplyTotals {
+            rows: 3,
+            changed: 2,
+            kept: 1,
+            failed: 0,
+            held: 0,
+            ok: 2,
+            not_ok: 1,
+        },
+        message: String::new(),
+    };
+    assert_eq!(
+        arrival_text(&a),
+        "yamaha came online: 2 changed, 1 kept, 0 failed · read back: 2 as the scene, 1 not"
+    );
+    let mut held = a.clone();
+    held.totals.held = 1;
+    assert_eq!(
+        arrival_text(&held),
+        "yamaha came online: 2 changed, 1 kept, 0 failed, 1 held · read back: 2 as the scene, 1 not"
+    );
+}

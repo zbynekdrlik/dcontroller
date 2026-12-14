@@ -21,8 +21,7 @@ use dcontroller_api as api;
 use tracing::{info, warn};
 
 use super::{
-    arrival_user, counts, listed, live, log_scene, part_of, plan, preview_with, renames, run_steps,
-    totals,
+    arrival_user, listed, live, log_scene, part_of, plan, preview_with, renames, run_steps, totals,
 };
 use crate::change::Changes;
 use crate::dante::{self, Shared};
@@ -298,7 +297,7 @@ fn renamed_away(store: &Store, scene: &api::Scene, devices: &api::Devices) -> Ve
         Ok((_, fates)) => scene
             .devices
             .iter()
-            .filter(|n| fates.away(n))
+            .filter(|n| fates.renamed(n))
             .cloned()
             .collect(),
         Err(e) => {
@@ -450,7 +449,7 @@ impl super::Scenes {
         let message = format!(
             "{device} came online: {} rows: {}; read back {} as the scene, {} not",
             t.rows,
-            counts(&t),
+            t.counts(),
             t.ok,
             t.not_ok
         );
