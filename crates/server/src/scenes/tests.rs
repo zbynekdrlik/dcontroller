@@ -1,4 +1,6 @@
 //! Unit tests of the scenes' pure parts and their store.
+use std::cell::Cell;
+
 use super::*;
 
 mod renamed;
@@ -300,7 +302,7 @@ fn totals_count_actions_and_results() {
 }
 
 #[test]
-fn a_row_waits_only_while_sent_to_a_listed_source_and_pending() {
+fn a_changed_or_kept_row_waits_only_while_pending_from_a_listed_source() {
     let d = site();
     let sent = vec![(
         row("rx-a", 2, "R", src("Out 2", "tx-a")),
@@ -314,13 +316,93 @@ fn a_row_waits_only_while_sent_to_a_listed_source_and_pending() {
     };
     assert!(!settling(&sent, &d, &read("pending")).is_empty());
     assert!(settling(&sent, &d, &read("connected")).is_empty());
+    // A receiver that just came online holds the scene's subscription in
+    // its own memory, so its rows are kept, and it still resolves them
+    // (#258): a kept row waits like a sent one.
     let kept = vec![(sent[0].0.clone(), "kept".to_owned())];
-    assert!(settling(&kept, &d, &read("pending")).is_empty());
-    let gone = vec![(
-        row("rx-a", 2, "R", src("Out 2", "tx-gone")),
-        "changed".to_owned(),
-    )];
-    assert!(settling(&gone, &d, &read("pending")).is_empty());
+    let pending = read("pending");
+    let waits = settling(&kept, &d, &pending);
+    assert_eq!(waits.len(), 1);
+    assert_eq!((waits[0].0.rx_channel, waits[0].1), (2, "kept"));
+    assert_eq!(waits[0].2.status.as_deref(), Some("status pending"));
+    assert!(settling(&kept, &d, &read("connected")).is_empty());
+    // Never sent: a failed or a held row does not hold the read-back.
+    for action in ["failed", "held"] {
+        let never = vec![(sent[0].0.clone(), action.to_owned())];
+        assert!(
+            settling(&never, &d, &read("pending")).is_empty(),
+            "{action}"
+        );
+    }
+    // A source that is not on the network never resolves: no wait for it.
+    for action in ["changed", "kept"] {
+        let gone = vec![(
+            row("rx-a", 2, "R", src("Out 2", "tx-gone")),
+            action.to_owned(),
+        )];
+        assert!(settling(&gone, &d, &read("pending")).is_empty(), "{action}");
+    }
+}
+
+/// A reader of the receiver `rx-a` whose channel 2 reads `states` in turn
+/// (the last one again after them) and counts its reads in `reads`.
+fn reader<'a>(
+    states: &'a [&'a str],
+    reads: &'a Cell<usize>,
+) -> impl FnMut(&str) -> Result<Vec<api::RxChannel>, String> + 'a {
+    move |_| {
+        let st = states[reads.get().min(states.len() - 1)];
+        reads.set(reads.get() + 1);
+        Ok(vec![rx(2, "R", src("Out 2", "tx-a"), Some(st))])
+    }
+}
+
+/// The real read-back loop over one row of `rx-a` channel 2 with `action`
+/// from `source`, read as `states`: the reads made, the waits between
+/// them and the row's result.
+fn settled(action: &str, source: &str, states: &[&str]) -> (usize, usize, api::ApplyRow) {
+    let d = site();
+    let r = row("rx-a", 2, "R", src("Out 2", source));
+    let rows = vec![(r.clone(), action.to_owned())];
+    let (reads, waits) = (Cell::new(0), Cell::new(0));
+    let read = settle(
+        "snv",
+        &["rx-a".to_owned()],
+        &rows,
+        SETTLE_READS,
+        reader(states, &reads),
+        || d.clone(),
+        || waits.set(waits.get() + 1),
+    );
+    let out = outcome(&r, action, "already as the scene", read.get("rx-a"));
+    (reads.get(), waits.get(), out)
+}
+
+#[test]
+fn the_read_back_waits_for_a_kept_row_until_it_connects() {
+    // strih-snv-obs on 14.12.2026 (#258): just booted, both rows kept,
+    // still `Unresolved` at the first read, subscribed a second later.
+    let (reads, waits, out) = settled("kept", "tx-a", &["pending", "pending", "connected"]);
+    assert_eq!((reads, waits), (3, 2));
+    assert!(out.ok, "{out:?}");
+    assert_eq!(out.state.as_deref(), Some("connected"));
+}
+
+#[test]
+fn a_kept_row_that_stays_pending_is_read_to_the_bound_and_is_not_as_the_scene() {
+    let (reads, waits, out) = settled("kept", "tx-a", &["pending"]);
+    assert_eq!((reads, waits), (SETTLE_READS, SETTLE_READS - 1));
+    assert!(!out.ok, "{out:?}");
+    assert_eq!(out.state.as_deref(), Some("pending"));
+}
+
+#[test]
+fn a_row_never_sent_or_from_a_source_not_listed_is_read_back_once() {
+    for (action, source) in [("failed", "tx-a"), ("held", "tx-a"), ("kept", "tx-gone")] {
+        let (reads, waits, out) = settled(action, source, &["pending"]);
+        assert_eq!((reads, waits), (1, 0), "{action} from {source}");
+        assert!(!out.ok, "{action} from {source}");
+    }
 }
 
 #[test]
