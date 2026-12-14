@@ -266,8 +266,9 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
     assert!(not_set(&scene, &now, &fates).is_empty());
 
     // Only the intercom is on (the OBS is off): it holds strih-obs's old
-    // port, with other channels. strih-obs is off, not renamed: it waits,
-    // and a row from it is sent (unresolved until it is back).
+    // port, with other channels. Another app, or strih-obs renamed with a
+    // label changed: it cannot be told, so a row from it is held (never
+    // sent to a name that may be gone) and strih-obs still waits.
     let off = net(now
         .devices
         .iter()
@@ -279,10 +280,22 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
     let mut from_obs = mixed();
     from_obs.rows[2].source = src("Program L", "strih-obs");
     let fates = renames::resolve(&from_obs, &off, &known, &absent);
-    assert_eq!(fates.of("strih-obs"), Some(&renames::Fate::Offline));
+    assert!(matches!(
+        fates.of("strih-obs"),
+        Some(renames::Fate::Unsure { .. })
+    ));
     let p = preview_with(&from_obs, &off, &absent, &fates);
+    assert!(
+        p.warnings.join(" | ").contains(
+            "strih-obs is not on the network under that name (its box answers on ARC port 4440 \
+             as strih-snv-intercom, whose channels differ from the scene's): its rows are not set"
+        ),
+        "{:?}",
+        p.warnings
+    );
     assert!(p.rows[3].missing && !p.rows[3].held, "{:?}", p.rows[3]);
-    assert!(p.rows[2].change && !p.rows[2].held, "{:?}", p.rows[2]);
+    assert!(p.rows[2].held && !p.rows[2].change, "{:?}", p.rows[2]);
+    assert!(matches!(&plan(&from_obs, &p)[2], Step::Hold(_)));
     assert_eq!(not_set(&from_obs, &off, &fates), ["strih-obs"]);
 
     // Two devices of that box on that port with its channels (a stand-in):
@@ -494,7 +507,8 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
         "{:?}",
         p.warnings
     );
-    // Listed later on that port with other channels: another app, not it.
+    // Listed later on that port with other channels: another app, or the
+    // device renamed with a label changed: held all the same.
     let known = vec![
         known[0].clone(),
         (
@@ -504,9 +518,116 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
     ];
     let absent = crate::known::absent_in(&known, &now.devices, 300);
     let fates = renames::resolve(&scene, &now, &known, &absent);
-    assert_eq!(fates.of("songplayer"), Some(&renames::Fate::Offline));
+    assert!(matches!(
+        fates.of("songplayer"),
+        Some(renames::Fate::Unsure { .. })
+    ));
     let p = preview_with(&scene, &now, &absent, &fates);
-    assert!(p.rows[0].change && !p.rows[0].held, "{:?}", p.rows[0]);
+    assert!(p.rows[0].held && !p.rows[0].change, "{:?}", p.rows[0]);
+}
+
+#[test]
+fn a_label_changed_with_the_rename_is_held_never_sent() {
+    // dsg renamed to dsg-snv on its port, its RX 3 relabelled "PILOT" since
+    // the scene was saved: not surely dsg, so the OBS row from dsg's STREAM
+    // master is held, never sent to `dsg`; dsg as a receiver still waits.
+    let mut now = renamed_rig();
+    now.devices[0].name = "dsg-snv".into();
+    now.devices[0].channels.as_mut().unwrap().rx[2].label = "PILOT".into();
+    let mut known = remembered(&now);
+    known.push((
+        boxed(
+            "dsg",
+            "10.0.0.50:4440",
+            "dsg-box",
+            &["TO SG 1", "TO SG 2", "Spare"],
+            &["STREAM master L"],
+        ),
+        100,
+    ));
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let scene = api::Scene {
+        devices: vec!["dsg".into(), "strih-snv-obs".into()],
+        rows: vec![
+            row("dsg", 3, "Spare", None),
+            row(
+                "strih-snv-obs",
+                2,
+                "Program R",
+                src("STREAM master L", "dsg"),
+            ),
+        ],
+        ..mixed()
+    };
+    let fates = renames::resolve(&scene, &now, &known, &absent);
+    assert!(fates.renames().is_empty());
+    let p = preview_with(&scene, &now, &absent, &fates);
+    assert!(p.rows[1].held && !p.rows[1].change, "{:?}", p.rows[1]);
+    assert!(matches!(&plan(&scene, &p)[1], Step::Hold(_)));
+    assert!(p.rows[0].missing && !p.rows[0].held);
+    assert_eq!(not_set(&scene, &now, &fates), ["dsg"]);
+}
+
+#[test]
+fn identical_apps_on_two_ports_are_not_told_apart() {
+    // Two OBS of the strih PC with the same channels, on 4440 and 4441:
+    // either could be strih-obs.
+    let mut now = renamed_rig();
+    now.devices.push(boxed(
+        "strih-obs-copy",
+        "10.0.0.115:4442",
+        "strih-pc",
+        &["Program L", "Program R"],
+        &[],
+    ));
+    let known = remembered(&now);
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let fates = renames::resolve(&mixed(), &now, &known, &absent);
+    assert_eq!(
+        fates.renames(),
+        vec![rename("songplayer", "songplayer-snv", BY_BOX)]
+    );
+    assert_eq!(
+        fates.of("strih-obs"),
+        Some(&renames::Fate::Unsure {
+            why: "its box answers with the scene's channels as strih-obs-copy and strih-snv-obs"
+                .into()
+        })
+    );
+}
+
+#[test]
+fn a_renamed_app_on_another_port_is_matched_though_its_old_port_is_empty() {
+    // The strih OBS came up renamed on 4441 and nothing holds 4440: the
+    // absent list has strih-obs (no device on its port), its box's device
+    // with its channels is the rename all the same.
+    let mut now = renamed_rig();
+    now.devices.retain(|d| d.name != "strih-snv-intercom");
+    now.devices
+        .iter_mut()
+        .filter(|d| d.name == "strih-snv-obs")
+        .for_each(|d| d.address = "10.0.0.115:4441".into());
+    let known: Vec<(api::Device, i64)> = remembered(&now);
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    assert!(absent.iter().any(|a| a.device.name == "strih-obs"));
+    let fates = renames::resolve(&mixed(), &now, &known, &absent);
+    assert_eq!(
+        fates.renames()[1],
+        rename(
+            "strih-obs",
+            "strih-snv-obs",
+            "the same box with the scene's channels, on ARC port 4441 now"
+        )
+    );
+    // A name with no row to compare (a receiver with no channels) is
+    // matched to nothing on another port: it is off.
+    let mut scene = mixed();
+    scene.devices.push("ghost".into());
+    let mut known = known;
+    known.push((boxed("ghost", "10.0.0.115:4443", "strih-pc", &[], &[]), 100));
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let fates = renames::resolve(&scene, &now, &known, &absent);
+    assert_eq!(fates.of("ghost"), Some(&renames::Fate::Offline));
 }
 
 #[test]
