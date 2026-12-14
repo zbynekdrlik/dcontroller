@@ -112,6 +112,11 @@ pub struct PreviewRow {
     /// The receiver or its channel is not there now (not listed, not
     /// answering, no such channel): a switch cannot set this row.
     pub missing: bool,
+    /// A name of this row is not on the network under the scene's name
+    /// (#251): its source was renamed outside dcontroller, is not surely
+    /// one device, or was never listed here; or its receiver was renamed.
+    /// Never sent, never a change; the reason is its first warning.
+    pub held: bool,
     /// What may go wrong with this row.
     pub warnings: Vec<String>,
 }
@@ -128,6 +133,31 @@ pub struct ScenePreview {
     pub warnings: Vec<String>,
     /// What a switch cannot see or change (shown as one note line).
     pub note: String,
+    /// The devices the scene names that answer under a new name now,
+    /// matched (#251): the scene takes their new names only on a confirm.
+    pub renames: Vec<SceneRename>,
+}
+
+/// A device a scene names that was renamed outside dcontroller (#251):
+/// the one device that is its box now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneRename {
+    pub old: String,
+    pub new: String,
+    /// How it is known: the same box on its ARC port, or the one device at
+    /// the scene's saved address.
+    pub by: String,
+}
+
+/// `POST /api/scenes/rename`: the scene takes the new names its preview
+/// showed, after the operator confirmed them. Refused when the renames
+/// found now are not these (preview again).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneRenames {
+    pub name: String,
+    pub renames: Vec<SceneRename>,
 }
 
 /// One row of a switch's result, read back from the device.
@@ -139,7 +169,8 @@ pub struct ApplyRow {
     pub rx_label: String,
     /// What the scene asked for.
     pub asked: Option<Source>,
-    /// `changed` (sent), `kept` (already as the scene) or `failed`.
+    /// `changed` (sent), `kept` (already as the scene), `failed` or
+    /// `held` (not sent: a name of the row is not on the network, #251).
     pub action: String,
     /// The subscription read back after the switch.
     pub after: Option<Source>,
@@ -161,6 +192,8 @@ pub struct ApplyTotals {
     pub changed: usize,
     pub kept: usize,
     pub failed: usize,
+    /// Rows not sent because a name of theirs is not on the network (#251).
+    pub held: usize,
     /// Rows read back as the scene asks.
     pub ok: usize,
     /// Rows not as the scene asks after the switch.
@@ -249,6 +282,9 @@ pub struct LastSwitch {
     pub differs: Vec<PreviewRow>,
     /// The preview's warnings (receivers missing, offline, not answering).
     pub warnings: Vec<String>,
+    /// Rows a switch would not send: a name of theirs is not on the
+    /// network under the scene's name (#251, `PreviewRow::held`).
+    pub held: usize,
     /// The receivers not on yet: their rows are set when they come online.
     pub waiting: Vec<String>,
     /// The receivers that came online since the switch, the newest last.

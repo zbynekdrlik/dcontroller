@@ -779,6 +779,7 @@ mod tests {
                 changed: 2,
                 kept: 1,
                 failed: 1,
+                held: 0,
                 ok: 3,
                 not_ok: 1,
             },
@@ -788,6 +789,19 @@ mod tests {
             totals_text(&r),
             "4 rows: 2 changed, 1 kept, 1 failed · read back: 3 as the scene, 1 not"
         );
+        // #251: rows held (a name not on the network) are said only when there.
+        let held = SceneResult {
+            totals: ApplyTotals {
+                rows: 6,
+                held: 2,
+                ..r.totals.clone()
+            },
+            ..r.clone()
+        };
+        assert_eq!(
+            totals_text(&held),
+            "6 rows: 2 changed, 1 kept, 1 failed, 2 held · read back: 3 as the scene, 1 not"
+        );
         let mut pr = dcontroller_api::PreviewRow {
             change: true,
             scene: None,
@@ -796,6 +810,29 @@ mod tests {
         assert_eq!(preview_target(&chan::Index::default(), &pr), "→ nothing");
         pr.change = false;
         assert_eq!(preview_target(&chan::Index::default(), &pr), "unchanged");
+        pr.held = true;
+        assert_eq!(preview_target(&chan::Index::default(), &pr), "not sent");
+        let renames = vec![
+            SceneRename {
+                old: "songplayer".into(),
+                new: "songplayer-snv".into(),
+                by: "the same box on ARC port 4440".into(),
+            },
+            SceneRename {
+                old: "strih-obs".into(),
+                new: "strih-snv-obs".into(),
+                by: String::new(),
+            },
+        ];
+        assert_eq!(
+            renames_text(&renames),
+            "songplayer → songplayer-snv, strih-obs → strih-snv-obs"
+        );
+        assert_eq!(
+            Ask::Rename("mixed".into(), renames).question(),
+            "Use the new names in scene “mixed”? songplayer → songplayer-snv, strih-obs → \
+             strih-snv-obs. The devices are not changed."
+        );
         assert!(
             Ask::Switch("snv".into(), vec![RowKey::default(); 3])
                 .question()
@@ -835,6 +872,8 @@ mod tests {
         assert_eq!(last_state(&l), "every row is as the scene");
         l.waiting = vec!["yamaha".into(), "strih".into()];
         assert_eq!(last_state(&l), "waiting for 2 receiver(s)");
+        l.held = 3;
+        assert_eq!(last_state(&l), "3 row(s) held: a name is not on the network");
         l.differs = vec![Default::default(), Default::default()];
         assert_eq!(last_state(&l), "2 row(s) differ from the scene now");
         l.gone = true;
@@ -855,6 +894,7 @@ mod tests {
                 changed: 2,
                 kept: 1,
                 failed: 0,
+                held: 0,
                 ok: 2,
                 not_ok: 1,
             },
@@ -863,6 +903,12 @@ mod tests {
         assert_eq!(
             arrival_text(&a),
             "yamaha came online: 2 changed, 1 kept, 0 failed · read back: 2 as the scene, 1 not"
+        );
+        let mut held = a.clone();
+        held.totals.held = 1;
+        assert_eq!(
+            arrival_text(&held),
+            "yamaha came online: 2 changed, 1 kept, 0 failed, 1 held · read back: 2 as the scene, 1 not"
         );
     }
 }

@@ -296,6 +296,7 @@ pub fn totals(rows: &[api::ApplyRow]) -> api::ApplyTotals {
         changed: n("changed"),
         kept: n("kept"),
         failed: n("failed"),
+        held: n("held"),
         ok,
         not_ok: rows.len() - ok,
     }

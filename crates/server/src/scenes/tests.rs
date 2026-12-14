@@ -172,7 +172,13 @@ fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
         all.contains("source tx-gone is not on the network"),
         "{all}"
     );
-    assert!(p.rows[0].change);
+    // #251: a row whose source is not on the network is never sent, so it
+    // is no change either; its reason comes first.
+    assert!(!p.rows[0].change && p.rows[0].held);
+    assert_eq!(
+        p.rows[0].warnings[0],
+        "source tx-gone is not on the network: not sent"
+    );
     assert!(
         p.rows[0]
             .warnings
@@ -193,7 +199,7 @@ fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
     );
     // Rows a switch cannot set are marked, not counted as changes.
     assert!(!p.rows[0].missing && p.rows[1].missing && p.rows[2].missing);
-    assert_eq!(p.changes, 1);
+    assert_eq!(p.changes, 0);
 }
 
 #[test]
@@ -284,6 +290,7 @@ fn totals_count_actions_and_results() {
             changed: 2,
             kept: 1,
             failed: 1,
+            held: 0,
             ok: 2,
             not_ok: 2
         }
@@ -544,7 +551,8 @@ fn a_switch_leaves_waiting_only_the_receivers_off_or_not_answering() {
         ],
         ..api::Scene::default()
     };
-    assert_eq!(not_set(&scene, &devices), ["rx-off", "rx-unread"]);
+    let fates = renames::resolve(&scene, &devices, &[], &[]);
+    assert_eq!(not_set(&scene, &devices, &fates), ["rx-off", "rx-unread"]);
 }
 
 #[test]
@@ -668,4 +676,522 @@ fn a_switch_made_since_stops_an_arrival_of_the_old_one() {
     st.set_last_switch("s", 10, "op@x").unwrap();
     st.delete_scene("s").unwrap();
     assert!(!still_target(&st, &target).unwrap());
+}
+
+// #251: a device a scene names was renamed outside dcontroller (Dante
+// Controller), as at SNV on 12.12.2026: `mixed` still names `songplayer`,
+// `strih-obs`, while the box lists `songplayer-snv`, `strih-snv-obs`.
+
+/// A listed device with its clock id (its box) and its RX and TX labels.
+fn boxed(name: &str, address: &str, clock: &str, rx: &[&str], tx: &[&str]) -> api::Device {
+    let n = |i: usize| u16::try_from(i + 1).unwrap();
+    api::Device {
+        name: name.into(),
+        address: address.into(),
+        clock: Some(api::Clock {
+            id: clock.into(),
+            ..api::Clock::default()
+        }),
+        channels: Some(api::Channels {
+            rx: rx
+                .iter()
+                .enumerate()
+                .map(|(i, l)| api::RxChannel {
+                    channel: n(i),
+                    label: (*l).into(),
+                    ..api::RxChannel::default()
+                })
+                .collect(),
+            tx: tx
+                .iter()
+                .enumerate()
+                .map(|(i, l)| api::TxChannel {
+                    channel: n(i),
+                    label: (*l).into(),
+                })
+                .collect(),
+        }),
+        ..api::Device::default()
+    }
+}
+
+/// The SNV rig after the renames: dsg's "TO SG 1/2" re-routed by hand to
+/// songplayer-snv, RX 3 "Spare" on songplayer-snv too (a real difference
+/// from the scene), the strih PC's two apps on ports 4440 and 4441.
+fn renamed_rig() -> api::Devices {
+    let mut dsg = boxed(
+        "dsg",
+        "10.0.0.50:4440",
+        "dsg-box",
+        &["TO SG 1", "TO SG 2", "Spare"],
+        &["STREAM master L"],
+    );
+    let rx = &mut dsg.channels.as_mut().unwrap().rx;
+    rx[0].source = src("01", "songplayer-snv");
+    rx[1].source = src("02", "songplayer-snv");
+    rx[2].source = src("01", "songplayer-snv");
+    net(vec![
+        dsg,
+        boxed("songplayer-snv", "10.0.0.107:4440", "sp-box", &[], &["01", "02"]),
+        boxed(
+            "strih-snv-obs",
+            "10.0.0.115:4440",
+            "strih-pc",
+            &["Program L", "Program R"],
+            &[],
+        ),
+        boxed(
+            "strih-snv-intercom",
+            "10.0.0.115:4441",
+            "strih-pc",
+            &["REPRO L", "REPRO R"],
+            &[],
+        ),
+    ])
+}
+
+/// What the box remembers: the old names' last records (before the
+/// renames), and every device listed now (written on each known pass).
+fn remembered(now: &api::Devices) -> Vec<(api::Device, i64)> {
+    let mut k = vec![
+        (
+            boxed("songplayer", "10.0.0.107:4440", "sp-box", &[], &["01", "02"]),
+            100,
+        ),
+        (
+            boxed(
+                "strih-obs",
+                "10.0.0.115:4440",
+                "strih-pc",
+                &["Program L", "Program R"],
+                &[],
+            ),
+            100,
+        ),
+    ];
+    k.extend(now.devices.iter().map(|d| (d.clone(), 200)));
+    k
+}
+
+fn addr(device: &str, address: &str) -> api::SceneAddress {
+    api::SceneAddress {
+        device: device.into(),
+        address: address.into(),
+    }
+}
+
+/// `mixed` as saved on 1.12.: the old names, and dsg's RX 3 with nothing.
+fn mixed() -> api::Scene {
+    api::Scene {
+        name: "mixed".into(),
+        devices: vec!["dsg".into(), "strih-obs".into()],
+        rows: vec![
+            row("dsg", 1, "TO SG 1", src("01", "songplayer")),
+            row("dsg", 2, "TO SG 2", src("02", "songplayer")),
+            row("dsg", 3, "Spare", None),
+            row("strih-obs", 1, "Program L", src("STREAM master L", "dsg")),
+            row("strih-obs", 2, "Program R", None),
+        ],
+        addresses: vec![
+            addr("dsg", "10.0.0.50:4440"),
+            addr("songplayer", "10.0.0.107:4440"),
+            addr("strih-obs", "10.0.0.115:4440"),
+        ],
+        ..api::Scene::default()
+    }
+}
+
+const BY_BOX: &str = "the same box on ARC port 4440";
+
+fn rename(old: &str, new: &str, by: &str) -> api::SceneRename {
+    api::SceneRename {
+        old: old.into(),
+        new: new.into(),
+        by: by.into(),
+    }
+}
+
+#[test]
+fn a_device_renamed_outside_is_matched_by_its_box_and_its_rows_are_never_sent() {
+    let now = renamed_rig();
+    let known = remembered(&now);
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    assert!(absent.is_empty(), "{absent:?}");
+    let scene = mixed();
+    let fates = renames::resolve(&scene, &now, &known, &absent);
+    // strih-snv-intercom is the same PC (clock id) on another port: not it.
+    assert_eq!(
+        fates.renames(),
+        vec![
+            rename("songplayer", "songplayer-snv", BY_BOX),
+            rename("strih-obs", "strih-snv-obs", BY_BOX)
+        ]
+    );
+    let p = preview_with(&scene, &now, &absent, &fates);
+    assert_eq!(p.renames, fates.renames());
+    // Only the real difference is a change: dsg's Spare.
+    assert_eq!(p.changes, 1);
+    assert!(p.rows[2].change && !p.rows[2].held);
+    for i in [0, 1] {
+        let r = &p.rows[i];
+        assert!(r.held && !r.change && !r.missing, "{r:?}");
+        assert_eq!(
+            r.warnings[0],
+            "source songplayer is songplayer-snv now: not sent until the scene takes the new name"
+        );
+    }
+    for i in [3, 4] {
+        let r = &p.rows[i];
+        assert!(r.held && r.missing && !r.change, "{r:?}");
+        assert_eq!(
+            r.warnings[0],
+            "the receiver is strih-snv-obs now: this row cannot be set until the scene takes the new name"
+        );
+    }
+    let all = p.warnings.join(" | ");
+    assert!(
+        all.contains(
+            "songplayer is songplayer-snv now (renamed outside dcontroller, the same box on ARC \
+             port 4440): its rows are not set until the scene takes the new name"
+        ),
+        "{all}"
+    );
+    assert!(all.contains("strih-obs is strih-snv-obs now"), "{all}");
+    assert!(!all.contains("strih-obs is not on the network"), "{all}");
+    // The switch holds those rows: nothing is sent to a name not on the
+    // network, and the receiver renamed away does not wait for its old name.
+    let steps = plan(&scene, &p);
+    assert_eq!(steps[2], Step::Send);
+    for i in [0, 1, 3, 4] {
+        assert!(
+            matches!(&steps[i], Step::Hold(m) if *m == p.rows[i].warnings[0]),
+            "{:?}",
+            steps[i]
+        );
+    }
+    let mut sent = Vec::new();
+    let done = run_steps(&scene, &steps, |c| {
+        sent.push(c.clone());
+        api::ChangeResult {
+            ok: true,
+            message: "done".into(),
+            channel: None,
+        }
+    });
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].rx_device.as_str(), sent[0].rx_channel), ("dsg", 3));
+    assert!(
+        sent.iter()
+            .all(|c| c.source.as_ref().is_none_or(|s| s.device != "songplayer"))
+    );
+    let actions: Vec<&str> = done.iter().map(|(_, a, _)| a.as_str()).collect();
+    assert_eq!(actions, ["held", "held", "changed", "held", "held"]);
+    assert!(not_set(&scene, &now, &fates).is_empty());
+    let mk = |action: &str| api::ApplyRow {
+        action: action.into(),
+        ..api::ApplyRow::default()
+    };
+    let t = totals(&[mk("held"), mk("held"), mk("changed")]);
+    assert_eq!((t.held, t.changed, t.failed, t.not_ok), (2, 1, 0, 3));
+}
+
+#[test]
+fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
+    // The strih PC's apps came up the other way round: the intercom on
+    // 4440, where strih-obs was. Same box, same port, other channels.
+    let mut now = renamed_rig();
+    for d in &mut now.devices {
+        d.address = match d.name.as_str() {
+            "strih-snv-obs" => "10.0.0.115:4441".into(),
+            "strih-snv-intercom" => "10.0.0.115:4440".into(),
+            _ => d.address.clone(),
+        };
+    }
+    let known = remembered(&now);
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let scene = mixed();
+    let fates = renames::resolve(&scene, &now, &known, &absent);
+    assert_eq!(
+        fates.renames(),
+        vec![rename("songplayer", "songplayer-snv", BY_BOX)]
+    );
+    let p = preview_with(&scene, &now, &absent, &fates);
+    let all = p.warnings.join(" | ");
+    assert!(
+        all.contains(
+            "strih-obs is not on the network under that name (its box answers as \
+             strih-snv-intercom, whose channels differ from the scene's): its rows are not set"
+        ),
+        "{all}"
+    );
+    assert!(p.rows[3].held && p.rows[4].held);
+    assert!(not_set(&scene, &now, &fates).is_empty());
+    // Two devices of that box on that port (a stand-in): not one device.
+    let mut twice = renamed_rig();
+    twice.devices.push(boxed(
+        "strih-obs-2",
+        "10.0.0.115:4440",
+        "strih-pc",
+        &["Program L", "Program R"],
+        &[],
+    ));
+    let known = remembered(&twice);
+    let absent = crate::known::absent_in(&known, &twice.devices, 300);
+    let fates = renames::resolve(&scene, &twice, &known, &absent);
+    assert_eq!(
+        fates.renames(),
+        vec![rename("songplayer", "songplayer-snv", BY_BOX)]
+    );
+    let all = preview_with(&scene, &twice, &absent, &fates)
+        .warnings
+        .join(" | ");
+    assert!(
+        all.contains(
+            "strih-obs is not on the network under that name (its box answers on ARC port 4440 \
+             as strih-obs-2 and strih-snv-obs)"
+        ),
+        "{all}"
+    );
+}
+
+#[test]
+fn with_no_record_the_scene_s_saved_address_matches_only_one_device_there() {
+    // The box never read the old name (forgotten, or listed under 30 s):
+    // the scene's saved address is the evidence.
+    let now = renamed_rig();
+    let scene = api::Scene {
+        devices: vec!["dsg".into()],
+        rows: mixed().rows[..3].to_vec(),
+        ..mixed()
+    };
+    let p = preview(&scene, &now, &[]);
+    assert_eq!(
+        p.renames,
+        vec![rename(
+            "songplayer",
+            "songplayer-snv",
+            "the one device at the scene's saved address 10.0.0.107:4440"
+        )]
+    );
+    assert!(p.rows[0].held && p.rows[1].held && p.changes == 1);
+    let unsure = |now: &api::Devices, scene: &api::Scene| {
+        let p = preview(scene, now, &[]);
+        assert!(p.renames.is_empty(), "{:?}", p.renames);
+        assert!(p.rows[0].held && !p.rows[0].change);
+        p.warnings.join(" | ")
+    };
+    // Two devices answer there.
+    let mut two = renamed_rig();
+    two.devices.push(boxed(
+        "songplayer-pp",
+        "10.0.0.107:4440",
+        "pp-box",
+        &[],
+        &["01", "02"],
+    ));
+    assert!(
+        unsure(&two, &scene).contains(
+            "songplayer is not on the network under that name (its saved address \
+             10.0.0.107:4440 answers as songplayer-pp and songplayer-snv): its rows are not set"
+        )
+    );
+    // The one there has no TX "02".
+    let mut other = renamed_rig();
+    other.devices[1].channels.as_mut().unwrap().tx.truncate(1);
+    assert!(unsure(&other, &scene).contains(
+        "(its saved address 10.0.0.107:4440 answers as songplayer-snv, whose channels differ \
+         from the scene's)"
+    ));
+    // Its channels not read yet.
+    let mut unread = renamed_rig();
+    unread.devices[1].channels = None;
+    assert!(unsure(&unread, &scene).contains(
+        "(its saved address 10.0.0.107:4440 answers as songplayer-snv, whose channels are not \
+         read yet)"
+    ));
+    // A name the scene holds already.
+    let mut holds = scene.clone();
+    holds.rows.push(row("dsg", 4, "Four", src("01", "songplayer-snv")));
+    assert!(unsure(&now, &holds).contains(
+        "(its saved address 10.0.0.107:4440 answers as songplayer-snv, which the scene names too)"
+    ));
+    // Two old names of the scene on that one device.
+    let mut both = scene.clone();
+    both.rows.push(row("dsg", 4, "Four", src("01", "songplayer-old")));
+    both.addresses.push(addr("songplayer-old", "10.0.0.107:4440"));
+    assert!(unsure(&now, &both).contains(
+        "(its saved address 10.0.0.107:4440 answers as songplayer-snv, which songplayer-old \
+         matches too)"
+    ));
+    // Nothing there and never listed here: not on the network, not sent.
+    let mut gone = renamed_rig();
+    gone.devices.remove(1);
+    let p = preview(&scene, &gone, &[]);
+    assert!(p.renames.is_empty() && p.rows[0].held && !p.rows[0].change);
+    assert_eq!(
+        p.rows[0].warnings[0],
+        "source songplayer is not on the network: not sent"
+    );
+    assert!(matches!(&plan(&scene, &p)[0], Step::Hold(_)));
+}
+
+#[test]
+fn an_offline_device_is_still_sent_and_waited_for_as_before() {
+    // Off, remembered, its box under no other name: it comes back as it is
+    // (dsg and the tascam at SNV in the `snv` scene).
+    let mut now = renamed_rig();
+    let dsg = now.devices.remove(0);
+    let known = vec![(dsg, 100), (now.devices[0].clone(), 200)];
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    assert_eq!(absent.len(), 1);
+    let scene = api::Scene {
+        name: "snv".into(),
+        devices: vec!["dsg".into(), "strih-snv-obs".into()],
+        rows: vec![
+            row("dsg", 1, "TO SG 1", src("01", "songplayer-snv")),
+            row("strih-snv-obs", 1, "Program L", src("STREAM master L", "dsg")),
+        ],
+        addresses: vec![addr("dsg", "10.0.0.50:4440")],
+        ..api::Scene::default()
+    };
+    let fates = renames::resolve(&scene, &now, &known, &absent);
+    let p = preview_with(&scene, &now, &absent, &fates);
+    assert!(p.renames.is_empty());
+    assert!(p.rows[0].missing && !p.rows[0].held);
+    assert!(p.rows[1].change && !p.rows[1].held, "{:?}", p.rows[1]);
+    assert!(
+        p.rows[1]
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("source dsg is offline (last listed"))
+    );
+    assert_eq!(plan(&scene, &p)[1], Step::Send);
+    assert_eq!(not_set(&scene, &now, &fates), ["dsg"]);
+    // Renamed later to a name that is off now: not the old name's to wait
+    // for or send to.
+    let now = net(vec![boxed(
+        "dsg",
+        "10.0.0.50:4440",
+        "dsg-box",
+        &["TO SG 1"],
+        &[],
+    )]);
+    let known = vec![
+        (
+            boxed("songplayer", "10.0.0.107:4440", "sp-box", &[], &["01"]),
+            100,
+        ),
+        (
+            boxed("songplayer-snv", "10.0.0.107:4440", "sp-box", &[], &["01"]),
+            200,
+        ),
+    ];
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let scene = api::Scene {
+        name: "mixed".into(),
+        devices: vec!["dsg".into()],
+        rows: vec![row("dsg", 1, "TO SG 1", src("01", "songplayer"))],
+        ..api::Scene::default()
+    };
+    let fates = renames::resolve(&scene, &now, &known, &absent);
+    let p = preview_with(&scene, &now, &absent, &fates);
+    assert!(p.rows[0].held && !p.rows[0].change);
+    assert!(
+        p.warnings.join(" | ").contains(
+            "songplayer is not on the network under that name (its box was listed later as \
+             songplayer-snv, which is offline): its rows are not set"
+        ),
+        "{:?}",
+        p.warnings
+    );
+}
+
+#[test]
+fn the_scene_takes_the_new_names_only_as_confirmed() {
+    let now = renamed_rig();
+    let known = remembered(&now);
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let scene = mixed();
+    let found = renames::resolve(&scene, &now, &known, &absent).renames();
+    // The operator's confirm names the same renames, in any order, case
+    // aside; another set is refused (preview again).
+    let asked = vec![
+        rename("STRIH-OBS", "strih-snv-obs", ""),
+        rename("songplayer", "songplayer-snv", ""),
+    ];
+    assert!(renames::same_renames(&found, &asked));
+    assert!(!renames::same_renames(&found, &asked[..1]));
+    assert!(!renames::same_renames(
+        &found,
+        &[
+            rename("strih-obs", "strih-snv-intercom", ""),
+            rename("songplayer", "songplayer-snv", "")
+        ]
+    ));
+    assert!(!renames::same_renames(&[], &[]));
+    let taken = renames::take_names(&scene, &found, &now);
+    assert_eq!(taken.name, "mixed");
+    assert_eq!(taken.devices, ["dsg", "strih-snv-obs"]);
+    assert_eq!(
+        taken.rows,
+        vec![
+            row("dsg", 1, "TO SG 1", src("01", "songplayer-snv")),
+            row("dsg", 2, "TO SG 2", src("02", "songplayer-snv")),
+            row("dsg", 3, "Spare", None),
+            row("strih-snv-obs", 1, "Program L", src("STREAM master L", "dsg")),
+            row("strih-snv-obs", 2, "Program R", None),
+        ]
+    );
+    assert_eq!(
+        taken.addresses,
+        vec![
+            addr("dsg", "10.0.0.50:4440"),
+            addr("songplayer-snv", "10.0.0.107:4440"),
+            addr("strih-snv-obs", "10.0.0.115:4440"),
+        ]
+    );
+    // Now only the real difference is left.
+    let fates = renames::resolve(&taken, &now, &known, &absent);
+    let p = preview_with(&taken, &now, &absent, &fates);
+    assert!(p.renames.is_empty() && p.warnings.is_empty(), "{:?}", p.warnings);
+    assert!(p.rows.iter().all(|r| !r.held));
+    assert_eq!(
+        changed_keys(&p),
+        vec![api::RowKey {
+            rx_device: "dsg".into(),
+            rx_channel: 3
+        }]
+    );
+    // Stored over the old one, by name; a scene gone is not stored.
+    let st = Store::memory().unwrap();
+    st.add_scene(&scene).unwrap();
+    assert!(st.replace_scene(&taken).unwrap());
+    assert_eq!(st.scene("mixed").unwrap(), Some(taken.clone()));
+    st.delete_scene("mixed").unwrap();
+    assert!(!st.replace_scene(&taken).unwrap());
+    assert_eq!(st.scene("mixed").unwrap(), None);
+}
+
+#[test]
+fn a_receiver_renamed_away_is_not_waited_for_under_its_old_name() {
+    let st = Store::memory().unwrap();
+    st.add_scene(&mixed()).unwrap();
+    st.set_last_switch("mixed", 10, "op@x").unwrap();
+    // Stored before the rename was known: strih-obs waits.
+    st.set_last_waiting("mixed", 10, &["strih-obs".to_owned()])
+        .unwrap();
+    let now = renamed_rig();
+    let old = remembered(&now);
+    st.remember(100, &[old[1].0.clone()]).unwrap();
+    st.remember(200, &now.devices).unwrap();
+    let mut f = follow::Follow::default();
+    for _ in 0..3 {
+        let s = follow_step(&st, &mut f, &now, true).unwrap();
+        assert!(s.due.is_empty(), "{:?}", s.due);
+        assert!(st.last_waiting().unwrap().is_empty());
+    }
+    // An offline receiver (its box under no other name) still waits.
+    let off = net(now.devices[1..].to_vec());
+    follow_step(&st, &mut f, &off, true).unwrap();
+    assert_eq!(st.last_waiting().unwrap(), ["dsg"]);
 }

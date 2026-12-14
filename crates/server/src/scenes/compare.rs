@@ -111,6 +111,7 @@ pub fn preview(
                 scene: r.source.clone(),
                 change,
                 missing,
+                held: false,
                 warnings: w,
             }
         })
@@ -121,5 +122,6 @@ pub fn preview(
         rows,
         warnings,
         note: NOTE.to_owned(),
+        renames: Vec::new(),
     }
 }
