@@ -266,9 +266,9 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
     assert!(not_set(&scene, &now, &fates).is_empty());
 
     // Only the intercom is on (the OBS is off): it holds strih-obs's old
-    // port, with other channels. Another app, or strih-obs renamed with a
-    // label changed: it cannot be told, so a row from it is held (never
-    // sent to a name that may be gone) and strih-obs still waits.
+    // port, with none of the scene's channels for strih-obs: another app.
+    // strih-obs is off: it waits, and a row from it is sent (unresolved
+    // until it is back). One shared channel would make it unsure (below).
     let off = net(now
         .devices
         .iter()
@@ -280,23 +280,35 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
     let mut from_obs = mixed();
     from_obs.rows[2].source = src("Program L", "strih-obs");
     let fates = renames::resolve(&from_obs, &off, &known, &absent);
-    assert!(matches!(
-        fates.of("strih-obs"),
-        Some(renames::Fate::Unsure { .. })
-    ));
+    assert_eq!(fates.of("strih-obs"), Some(&renames::Fate::Offline));
     let p = preview_with(&from_obs, &off, &absent, &fates);
+    assert!(p.rows[3].missing && !p.rows[3].held, "{:?}", p.rows[3]);
+    assert!(p.rows[2].change && !p.rows[2].held, "{:?}", p.rows[2]);
+    assert_eq!(plan(&from_obs, &p)[2], Step::Send);
+    assert_eq!(not_set(&from_obs, &off, &fates), ["strih-obs"]);
+    // The intercom shares a channel label with the scene's strih-obs rows:
+    // it may be strih-obs renamed and relabelled. Unsure: held, it waits.
+    let mut shared = off.clone();
+    shared
+        .devices
+        .iter_mut()
+        .filter(|d| d.name == "strih-snv-intercom")
+        .for_each(|d| d.channels.as_mut().unwrap().rx[0].label = "Program L".into());
+    let known = remembered(&shared);
+    let absent = crate::known::absent_in(&known, &shared.devices, 300);
+    let fates = renames::resolve(&from_obs, &shared, &known, &absent);
+    let p = preview_with(&from_obs, &shared, &absent, &fates);
     assert!(
         p.warnings.join(" | ").contains(
-            "strih-obs is not on the network under that name (its box answers on ARC port 4440 \
-             as strih-snv-intercom, whose channels differ from the scene's): its rows are not set"
+            "strih-obs is not on the network under that name (its box answers as \
+             strih-snv-intercom, whose channels differ from the scene's): its rows are not set"
         ),
         "{:?}",
         p.warnings
     );
-    assert!(p.rows[3].missing && !p.rows[3].held, "{:?}", p.rows[3]);
     assert!(p.rows[2].held && !p.rows[2].change, "{:?}", p.rows[2]);
     assert!(matches!(&plan(&from_obs, &p)[2], Step::Hold(_)));
-    assert_eq!(not_set(&from_obs, &off, &fates), ["strih-obs"]);
+    assert_eq!(not_set(&from_obs, &shared, &fates), ["strih-obs"]);
 
     // Two devices of that box on that port with its channels (a stand-in):
     // not one device. Flagged, and it still waits: nothing is sent to it.
@@ -507,8 +519,8 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
         "{:?}",
         p.warnings
     );
-    // Listed later on that port with other channels: another app, or the
-    // device renamed with a label changed: held all the same.
+    // Listed later on that port with none of the scene's channels for it:
+    // another app. songplayer is off: a row from it is sent.
     let known = vec![
         known[0].clone(),
         (
@@ -518,12 +530,9 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
     ];
     let absent = crate::known::absent_in(&known, &now.devices, 300);
     let fates = renames::resolve(&scene, &now, &known, &absent);
-    assert!(matches!(
-        fates.of("songplayer"),
-        Some(renames::Fate::Unsure { .. })
-    ));
+    assert_eq!(fates.of("songplayer"), Some(&renames::Fate::Offline));
     let p = preview_with(&scene, &now, &absent, &fates);
-    assert!(p.rows[0].held && !p.rows[0].change, "{:?}", p.rows[0]);
+    assert!(p.rows[0].change && !p.rows[0].held, "{:?}", p.rows[0]);
 }
 
 #[test]
@@ -619,15 +628,104 @@ fn a_renamed_app_on_another_port_is_matched_though_its_old_port_is_empty() {
             "the same box with the scene's channels, on ARC port 4441 now"
         )
     );
-    // A name with no row to compare (a receiver with no channels) is
-    // matched to nothing on another port: it is off.
+    // A name with no row to compare (a receiver with no channels): any
+    // device of its box may be it. Unsure, never matched.
     let mut scene = mixed();
     scene.devices.push("ghost".into());
     let mut known = known;
     known.push((boxed("ghost", "10.0.0.115:4443", "strih-pc", &[], &[]), 100));
     let absent = crate::known::absent_in(&known, &now.devices, 300);
     let fates = renames::resolve(&scene, &now, &known, &absent);
-    assert_eq!(fates.of("ghost"), Some(&renames::Fate::Offline));
+    assert_eq!(
+        fates.of("ghost"),
+        Some(&renames::Fate::Unsure {
+            why: "its box answers as strih-snv-obs, with no channel of the scene to compare".into()
+        })
+    );
+}
+
+/// strih-obs's fate in `mixed` against the renamed rig changed by `f`.
+fn strih_obs_in(f: impl FnOnce(&mut Vec<api::Device>)) -> (renames::Fates, api::Devices) {
+    let mut now = renamed_rig();
+    f(&mut now.devices);
+    let known = remembered(&now);
+    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    (renames::resolve(&mixed(), &now, &known, &absent), now)
+}
+
+fn obs(name: &str, port: u16, rx: &[&str]) -> api::Device {
+    boxed(name, &format!("10.0.0.115:{port}"), "strih-pc", rx, &[])
+}
+
+#[test]
+fn a_device_of_the_box_that_may_be_it_is_never_passed_over() {
+    let unsure = |f: fn(&mut Vec<api::Device>), why: &str| {
+        let (fates, now) = strih_obs_in(f);
+        assert_eq!(
+            fates.of("strih-obs"),
+            Some(&renames::Fate::Unsure { why: why.into() }),
+            "{why}"
+        );
+        // It still waits as a receiver; nothing of it is sent.
+        let p = preview_with(&mixed(), &now, &[], &fates);
+        assert!(p.rows[3].missing && !p.rows[3].held);
+        assert_eq!(not_set(&mixed(), &now, &fates), ["strih-obs"], "{why}");
+    };
+    // Renamed on its port with RX 2 relabelled, and an identical OBS on 4442.
+    unsure(
+        |d| {
+            d.retain(|x| x.name != "strih-snv-obs");
+            d.push(obs("strih-relabelled", 4440, &["Program L", "PGM R"]));
+            d.push(obs("strih-obs-copy", 4442, &["Program L", "Program R"]));
+        },
+        "its box answers as strih-obs-copy and strih-relabelled",
+    );
+    // Renamed onto another port with RX 2 relabelled, its old port empty.
+    unsure(
+        |d| {
+            d.retain(|x| x.name != "strih-snv-obs" && x.name != "strih-snv-intercom");
+            d.push(obs("strih-moved", 4441, &["Program L", "PGM R"]));
+        },
+        "its box answers as strih-moved, whose channels differ from the scene's",
+    );
+    // Renamed onto another port, its channels not read yet.
+    unsure(
+        |d| {
+            d.retain(|x| x.name != "strih-snv-obs" && x.name != "strih-snv-intercom");
+            let mut m = obs("strih-moved", 4441, &[]);
+            m.channels = None;
+            d.push(m);
+        },
+        "its box answers as strih-moved, whose channels are not read yet",
+    );
+    // Its port's device not read, the scene's channels on another port.
+    unsure(
+        |d| {
+            d.iter_mut()
+                .filter(|x| x.name == "strih-snv-intercom")
+                .for_each(|x| x.channels = None);
+            d.iter_mut()
+                .filter(|x| x.name == "strih-snv-obs")
+                .for_each(|x| x.address = "10.0.0.115:4442".into());
+            d.iter_mut()
+                .filter(|x| x.name == "strih-snv-intercom")
+                .for_each(|x| x.address = "10.0.0.115:4440".into());
+        },
+        "its box answers as strih-snv-intercom and strih-snv-obs",
+    );
+    // Two OBS with the scene's channels on other ports.
+    unsure(
+        |d| {
+            d.iter_mut()
+                .filter(|x| x.name == "strih-snv-obs")
+                .for_each(|x| x.address = "10.0.0.115:4442".into());
+            d.iter_mut()
+                .filter(|x| x.name == "strih-snv-intercom")
+                .for_each(|x| x.address = "10.0.0.115:4440".into());
+            d.push(obs("strih-obs-copy", 4443, &["Program L", "Program R"]));
+        },
+        "its box answers with the scene's channels as strih-obs-copy and strih-snv-obs",
+    );
 }
 
 #[test]
