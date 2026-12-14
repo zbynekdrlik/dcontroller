@@ -5,7 +5,7 @@
 
 use super::super::*;
 use super::Detail;
-use crate::mappage::{MapCtl, load_links, send_leave_out, send_place};
+use crate::mappage::{MapCtl, load_links, put_place, send_leave_out};
 
 /// A device that was on the network and is not now (#122): when it was
 /// last seen, what it was, and the way to forget it once it is gone for
@@ -122,6 +122,8 @@ fn PlaceEdit(
     /// takes its first part's): what the field shows then. Empty: nowhere.
     #[prop(optional)]
     standing: String,
+    /// The whole rig: a machine's place may be kept under a part's name.
+    all: Memo<map::Graph>,
 ) -> impl IntoView {
     let m = expect_context::<MapCtl>();
     // The field's ids: one per device, so two fields can share a page.
@@ -156,15 +158,16 @@ fn PlaceEdit(
             before: None,
         };
         spawn_local(async move {
-            match send_place(&req).await {
+            let said = if req.place.is_empty() {
+                format!("{}: no place", req.device)
+            } else {
+                format!("{}: in {}", req.device, req.place)
+            };
+            match put_place(all, req).await {
                 Ok(p) => {
                     m.places.set(Some(p));
                     m.place_draft.set(None);
-                    m.place_note.set(if req.place.is_empty() {
-                        format!("{}: no place", req.device)
-                    } else {
-                        format!("{}: in {}", req.device, req.place)
-                    });
+                    m.place_note.set(said);
                 }
                 Err(e) => m.place_note.set(e),
             }
@@ -225,9 +228,9 @@ pub(super) fn actions(d: Detail) -> AnyView {
         }
         .hash()
     };
-    let place = place_of(d).map(
-        |(name, other, standing)| view! { <PlaceEdit device=name named=other standing=standing/> },
-    );
+    let place = place_of(d).map(|(name, other, standing)| {
+        view! { <PlaceEdit device=name named=other standing=standing all=d.all/> }
+    });
     match sel {
         map::Sel::Link { from, to } => {
             let changes = format!("#changes/{}", map::encode(&to));

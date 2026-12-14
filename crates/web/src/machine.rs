@@ -15,7 +15,7 @@ use crate::mappage::MapCtl;
 const JOIN_HOVER: &str = "The machine (PC, mediabox, device) this part runs on: joined, it stands in that machine's box on the Map, with the machine's other parts.";
 const OUT_HOVER: &str =
     "Clears the join. A part at the machine's own address stays in its box all the same.";
-const NAME_HOVER: &str = "The machine's name on the Map. Every part of it is joined to that name, so the machine stays one when an address changes.";
+const NAME_HOVER: &str = "The machine's name on the Map. Every part of it is joined to that name, so the machine stays one when an address changes; its place follows the name.";
 
 /// The confirm's question for joining `parts` (the part itself first) to
 /// the machine `name`.
@@ -54,14 +54,16 @@ pub fn done_words(parts: &[String], name: &str) -> String {
     }
 }
 
-/// The names a part may be joined to: the machines on the Map and those
-/// the joins name, each once (case aside), by name.
+/// The names a part may be joined to: the machines on the Map that have a
+/// name and those the joins name, each once (case aside), by name. A
+/// machine still named by its address is not offered: joined to, that
+/// address would be its name for good.
 pub fn offered(g: &Graph, places: Option<&Places>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let on_map = g
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Machine)
+        .filter(|n| n.kind == NodeKind::Machine && !map::machines::unnamed(n))
         .map(|n| n.name.as_str());
     let joined = places.map(Places::machine_names).unwrap_or_default();
     for n in on_map.chain(joined) {
@@ -71,6 +73,35 @@ pub fn offered(g: &Graph, places: Option<&Places>) -> Vec<String> {
     }
     names.sort_by_key(|n| n.to_lowercase());
     names
+}
+
+/// What naming the machine `old` (on the Map `g`) `new` asks of the
+/// server: every part of it joined to the name, with the name it had (its
+/// place is kept under its name and follows it). An empty `new` takes its
+/// name off: its parts' joins are cleared. `None` when there is nothing to
+/// ask: the name it has, or a name to take off a machine that has none of
+/// its own (no part of it is joined: its video node or its address names
+/// it).
+pub fn name_request(
+    g: &Graph,
+    places: Option<&Places>,
+    old: &str,
+    new: &str,
+) -> Option<MachineSet> {
+    let i = map::machine_node_of(g, old)?;
+    let parts: Vec<String> = map::rows_of(g, i)
+        .into_iter()
+        .map(|r| g.nodes[r].name.clone())
+        .collect();
+    let joined = places.is_some_and(|p| parts.iter().any(|x| p.machine_of(x).is_some()));
+    if parts.is_empty() || new == old || (new.is_empty() && !joined) {
+        return None;
+    }
+    Some(MachineSet {
+        parts,
+        machine: new.to_owned(),
+        was: (!new.is_empty()).then(|| old.to_owned()),
+    })
 }
 
 async fn send(req: &MachineSet) -> Result<Places, String> {
@@ -90,24 +121,20 @@ async fn send(req: &MachineSet) -> Result<Places, String> {
     res.json().await.map_err(|e| e.to_string())
 }
 
-/// Asks, then stores: `parts` joined to `name` (empty: taken out). The
-/// answer or the refusal is the note under `key`; `then` runs once stored.
+/// Asks, then stores `req`: its parts joined to its machine (empty: taken
+/// out). The answer or the refusal is the note under `key`; `then` runs
+/// once stored.
 fn change(
     m: MapCtl,
     key: String,
     question: String,
-    parts: Vec<String>,
-    name: String,
+    req: MachineSet,
     then: impl FnOnce() + 'static,
 ) {
     if !window().confirm_with_message(&question).unwrap_or(false) {
         return;
     }
     spawn_local(async move {
-        let req = MachineSet {
-            parts,
-            machine: name,
-        };
         match send(&req).await {
             Ok(p) => {
                 m.places.set(Some(p));
@@ -159,23 +186,26 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
         if name.is_empty() {
             return;
         }
-        // With the parts of the machine that carries the name already.
-        let parts = all.with_untracked(|g| map::machines::join_parts(g, &p, &name));
-        change(m, p, join_question(&parts, &name), parts, name, || {});
+        // The part alone: a machine is one by its name, so the join puts
+        // it with whatever carries that name on the Map.
+        let req = MachineSet {
+            parts: vec![p.clone()],
+            machine: name,
+            was: None,
+        };
+        change(m, p, join_question(&req.parts, &req.machine), req, || {});
     };
     let out = move |_| {
         let p = part.get_value();
         let Some(name) = joined.get_untracked() else {
             return;
         };
-        change(
-            m,
-            p.clone(),
-            out_question(&p, &name),
-            vec![p],
-            String::new(),
-            || {},
-        );
+        let req = MachineSet {
+            parts: vec![p.clone()],
+            machine: String::new(),
+            was: None,
+        };
+        change(m, p.clone(), out_question(&p, &name), req, || {});
     };
     let names = move || {
         let offered = all.with(|g| m.places.with(|p| offered(g, p.as_ref())));
@@ -231,18 +261,14 @@ pub fn NameEdit(name: String, all: Memo<Graph>) -> impl IntoView {
     });
     let set = move |_| {
         let (old, new) = (machine.get_value(), text.get_untracked().trim().to_owned());
-        if new == old || (new.is_empty() && unnamed.get_untracked()) {
-            return;
-        }
-        let parts = all.with_untracked(|g| {
-            map::machine_node_of(g, &old)
-                .map(|i| map::machines::name_parts(g, i, &new))
-                .unwrap_or_default()
+        let asked = all.with_untracked(|g| {
+            m.places
+                .with_untracked(|p| name_request(g, p.as_ref(), &old, &new))
         });
-        if parts.is_empty() {
+        let Some(req) = asked else {
             return;
-        }
-        let question = name_question(&old, &new, &parts);
+        };
+        let question = name_question(&old, &new, &req.parts);
         // The choice follows the machine to its new name; a machine whose
         // name was taken away may be none any more.
         let hash = if new.is_empty() {
@@ -255,7 +281,7 @@ pub fn NameEdit(name: String, all: Memo<Graph>) -> impl IntoView {
         } else {
             format!("machine:{new}")
         };
-        change(m, note_key, question, parts, new, move || {
+        change(m, note_key, question, req, move || {
             let _ = window().location().set_hash(&hash);
         });
     };
@@ -293,12 +319,6 @@ mod tests {
             join_question(&names(&["strih-snv-obs"]), "strih-snv"),
             "Join strih-snv-obs to the machine strih-snv?"
         );
-        // Joined to a machine that stands on the Map: its parts are named
-        // too, they take the join with it.
-        assert_eq!(
-            join_question(&names(&["strih-snv-obs", "strih-snv"]), "strih-snv"),
-            "Join strih-snv-obs, strih-snv to the machine strih-snv?"
-        );
         assert_eq!(
             out_question("strih-snv-obs", "strih-snv"),
             "Take strih-snv-obs out of the machine strih-snv?"
@@ -323,13 +343,69 @@ mod tests {
     }
 
     #[test]
+    fn naming_a_machine_joins_all_its_parts_and_says_the_name_it_had() {
+        let node = |name: &str, kind: NodeKind, of: Option<usize>| map::Node {
+            of,
+            ..map::Node::new(name, kind, [String::new(), String::new()])
+        };
+        // A machine named by its address (no join yet), one by a join.
+        let g = Graph {
+            nodes: vec![
+                node("10.77.7.30", NodeKind::Machine, None),
+                node("ableton-dlisten", NodeKind::Device, Some(0)),
+                node("ableton-dsend", NodeKind::Device, Some(0)),
+                node("strih-snv", NodeKind::Machine, None),
+                node("strih-snv", NodeKind::Video, Some(3)),
+                node("10.77.9.202:8790", NodeKind::Service, Some(3)),
+            ],
+            ..Graph::default()
+        };
+        let places = Places {
+            machines: vec![MachineJoin {
+                part: "ableton-dsend".into(),
+                machine: "fohabl".into(),
+            }],
+            ..Places::default()
+        };
+        // Named: every part, and the name it had (its place follows).
+        assert_eq!(
+            name_request(&g, None, "10.77.7.30", "fohabl"),
+            Some(MachineSet {
+                parts: names(&["ableton-dlisten", "ableton-dsend"]),
+                machine: "fohabl".into(),
+                was: Some("10.77.7.30".into()),
+            })
+        );
+        // The name it has: nothing to ask. A machine the Map has not: none.
+        assert_eq!(name_request(&g, None, "strih-snv", "strih-snv"), None);
+        assert_eq!(name_request(&g, None, "nobody", "pc"), None);
+        // Its name taken off: its joins cleared, no place moved.
+        assert_eq!(
+            name_request(&g, Some(&places), "10.77.7.30", ""),
+            Some(MachineSet {
+                parts: names(&["ableton-dlisten", "ableton-dsend"]),
+                machine: String::new(),
+                was: None,
+            })
+        );
+        // A machine named by its video node has no join to clear: nothing
+        // is asked (it would log "unchanged" per part and drop the choice).
+        assert_eq!(name_request(&g, Some(&places), "strih-snv", ""), None);
+        assert_eq!(name_request(&g, None, "10.77.7.30", ""), None);
+    }
+
+    #[test]
     fn a_part_is_offered_the_machines_on_the_map_and_the_joins_names_once() {
         let node =
             |name: &str, kind: NodeKind| map::Node::new(name, kind, [String::new(), String::new()]);
+        // A machine still named by its address is not offered: joined
+        // to, the address would be its name for good.
+        let mut unnamed = node("10.77.7.30", NodeKind::Machine);
+        unnamed.lines[1] = map::machines::NO_NAME.into();
         let g = Graph {
             nodes: vec![
                 node("strih-snv", NodeKind::Machine),
-                node("10.77.7.30", NodeKind::Machine),
+                unnamed,
                 node("mbc-snv", NodeKind::Device),
             ],
             ..Graph::default()
@@ -347,11 +423,8 @@ mod tests {
             ],
             ..Places::default()
         };
-        assert_eq!(
-            offered(&g, Some(&places)),
-            ["10.77.7.30", "fohabl", "strih-snv"]
-        );
-        assert_eq!(offered(&g, None), ["10.77.7.30", "strih-snv"]);
+        assert_eq!(offered(&g, Some(&places)), ["fohabl", "strih-snv"]);
+        assert_eq!(offered(&g, None), ["strih-snv"]);
         assert!(offered(&Graph::default(), None).is_empty());
     }
 }

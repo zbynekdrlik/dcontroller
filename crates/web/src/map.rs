@@ -23,7 +23,7 @@ mod views;
 
 pub use views::{
     Layer, asio_node_of, chosen_box, drag_owner, in_trouble, machine_node_of, machine_of, node_sel,
-    node_state, only, rows_of,
+    node_state, only, pointed, rows_of,
 };
 
 /// How a connection did in the chosen window ([`Span`]).
@@ -434,7 +434,8 @@ pub struct Show {
     pub problems: bool,
     /// A device looked for by name, lower case; empty for none.
     pub find: String,
-    /// The box pointed at (its `data-node`): its lines come forward and
+    /// The box pointed at (its `data-node`; a machine's head by its
+    /// choice's address, [`views::pointed`]): its lines come forward and
     /// their labels go first after the trouble ones (#206).
     pub hover: Option<String>,
     /// The line pointed at, or its label (its `data-edge`): the two stand
@@ -1460,20 +1461,30 @@ pub fn service_node_of(g: &Graph, id: &str) -> Option<usize> {
         .position(|n| n.kind == NodeKind::Service && n.name.eq_ignore_ascii_case(id))
 }
 
-/// Whether the network has what `sel` names. A machine's row of another
-/// view (#260, dimmed in `g`) is not had there: the page shows the view
-/// that has it.
+/// Whether the network has what `sel` names.
 pub fn has(g: &Graph, sel: &Sel) -> bool {
-    let bright = |i: usize| !g.nodes[i].dim;
+    match sel {
+        Sel::Device { name } => node_of(g, name).is_some() || video_node_of(g, name).is_some(),
+        Sel::Service { id } => service_node_of(g, id).is_some(),
+        Sel::Asio { device } => asio_node_of(g, device).is_some(),
+        Sel::Machine { name } => machine_node_of(g, name).is_some(),
+        _ => edge_of(g, sel).is_some(),
+    }
+}
+
+/// Whether the view `g` shows what `sel` names as its own (#260). A
+/// machine's row of another view stands in the frame there too, dimmed:
+/// the view has it ([`has`]) without being its view. The page shows a
+/// chosen thing in the first view that has it bright.
+pub fn bright(g: &Graph, sel: &Sel) -> bool {
+    let own = |i: usize| !g.nodes[i].dim;
     match sel {
         Sel::Device { name } => [node_of(g, name), video_node_of(g, name)]
             .into_iter()
             .flatten()
-            .any(bright),
-        Sel::Service { id } => service_node_of(g, id).is_some_and(bright),
-        Sel::Asio { device } => asio_node_of(g, device).is_some(),
-        Sel::Machine { name } => machine_node_of(g, name).is_some(),
-        _ => edge_of(g, sel).is_some(),
+            .any(own),
+        Sel::Service { id } => service_node_of(g, id).is_some_and(own),
+        _ => has(g, sel),
     }
 }
 
@@ -1629,14 +1640,44 @@ fn by_place(g: &Graph) -> Places {
 /// Where box `i`'s place is kept in `g.places`: under its own name. A
 /// machine (#260) with no place of its own takes the place of its first
 /// part that has one, in its rows' order (its video node, its Dante
-/// devices by name, its services).
-fn placed_at(g: &Graph, i: usize) -> Option<usize> {
+/// devices by name, its services). A machine's name compares case aside,
+/// as everywhere (a join may spell it anew).
+pub(super) fn placed_at(g: &Graph, i: usize) -> Option<usize> {
+    let n = &g.nodes[i];
     let at = |name: &str| g.places.iter().position(|(d, _)| d == name);
-    at(&g.nodes[i].name).or_else(|| {
-        (g.nodes[i].kind == NodeKind::Machine)
-            .then(|| rows_of(g, i).into_iter().find_map(|r| at(&g.nodes[r].name)))
-            .flatten()
-    })
+    if n.kind != NodeKind::Machine {
+        return at(&n.name);
+    }
+    g.places
+        .iter()
+        .position(|(d, _)| d.eq_ignore_ascii_case(&n.name))
+        .or_else(|| rows_of(g, i).into_iter().find_map(|r| at(&g.nodes[r].name)))
+}
+
+/// The names whose stored place the box called `name` stands by: its own.
+/// For a machine (#260) also each of its parts' that has one (it takes the
+/// first's while it has none of its own): taking a machine's place away
+/// takes all of them, or it would stay where the next one puts it.
+pub fn placed_under(g: &Graph, name: &str) -> Vec<String> {
+    let Some(i) = machine_node_of(g, name) else {
+        return vec![name.to_owned()];
+    };
+    let mut all: Vec<String> = g
+        .places
+        .iter()
+        .filter(|(d, _)| d.eq_ignore_ascii_case(name))
+        .map(|(d, _)| d.clone())
+        .collect();
+    for r in rows_of(g, i) {
+        let part = &g.nodes[r].name;
+        if g.places.iter().any(|(d, _)| d == part) && !all.contains(part) {
+            all.push(part.clone());
+        }
+    }
+    if all.is_empty() {
+        all.push(name.to_owned());
+    }
+    all
 }
 
 /// The name the box called `name` is placed under (#260): a machine that
@@ -2214,19 +2255,14 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     // the rest stepped back.
     let device = chosen_box(g, chosen);
     let dense = g.edges.len() > QUIET_OVER;
-    // The box pointed at: its lines come forward (#206).
-    let hover = show
+    // The box pointed at: its lines come forward (#206); a machine's
+    // head brings the lines of all its rows (#260).
+    let at = show
         .hover
         .as_deref()
-        .filter(|h| g.nodes.iter().any(|n| n.name == *h));
-    // A machine pointed at (#260) brings the lines of all its rows.
-    let pointed = |e: &Edge| {
-        hover.is_some_and(|h| {
-            [e.from, e.to].into_iter().any(|x| {
-                g.nodes[x].name == h || machine_of(g, x).is_some_and(|m| g.nodes[m].name == h)
-            })
-        })
-    };
+        .map_or_else(Vec::new, |h| views::pointed(g, h));
+    let hover = show.hover.as_deref().filter(|_| !at.is_empty());
+    let pointed = |e: &Edge| at.contains(&e.from) || at.contains(&e.to);
     // The labels that fit, trouble first (#206).
     let kept = labels::of(g, p, chosen, hover);
     let mut s = format!(

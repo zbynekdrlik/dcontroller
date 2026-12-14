@@ -137,6 +137,24 @@ pub fn unit(g: &Graph, i: usize) -> usize {
     machine_of(g, i).unwrap_or(i)
 }
 
+/// The boxes the pointed thing names (#206): the boxes of that name, or,
+/// for a machine's head, the machine with its rows, so that its rows'
+/// lines come forward. The page gives a head by its choice's address
+/// (`#map/machine/<name>`): a row may carry its machine's name (#260), and
+/// pointing at that row must not point at the whole machine.
+pub fn pointed(g: &Graph, hover: &str) -> Vec<usize> {
+    match Sel::from_hash(hover) {
+        Some(Sel::Machine { name }) => machine_node_of(g, &name).map_or_else(Vec::new, |m| {
+            let mut all = vec![m];
+            all.extend(rows_of(g, m));
+            all
+        }),
+        _ => (0..g.nodes.len())
+            .filter(|&i| g.nodes[i].kind != NodeKind::Machine && g.nodes[i].name == hover)
+            .collect(),
+    }
+}
+
 /// A machine's box, by its name.
 pub fn machine_node_of(g: &Graph, name: &str) -> Option<usize> {
     g.nodes
@@ -216,7 +234,18 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
                         .collect::<Vec<_>>()
                         .join(" · "),
                 ),
-                Some(State::Ok) => (State::Ok, "ok".to_owned()),
+                // Fine, with those of its parts that are off the network.
+                Some(State::Ok) => (
+                    State::Ok,
+                    match rows
+                        .iter()
+                        .filter(|r| g.nodes[r.0].kind == NodeKind::Missing)
+                        .count()
+                    {
+                        0 => "ok".to_owned(),
+                        off => format!("ok · {off} of {} parts offline", rows.len()),
+                    },
+                ),
                 // Every part off the network (or none left): its first's
                 // words.
                 _ => (

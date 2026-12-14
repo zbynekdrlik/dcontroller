@@ -247,6 +247,89 @@ pub fn load_video(m: MapCtl, from: i64, to: i64) {
     });
 }
 
+/// `g` with the rig's machines (#260): the parts at one address or joined
+/// by the operator stand in one box. From the video nodes' hosts, the
+/// services and the joins as the page last read them.
+fn with_machines(m: MapCtl, g: &map::Graph, d: &dcontroller_api::Devices) -> map::Graph {
+    m.video.with(|v| {
+        m.services.with(|s| {
+            m.places.with(|p| {
+                map::machines::with_machines(
+                    g,
+                    d,
+                    v.as_ref().and_then(|v| v.as_ref().ok()),
+                    s.as_ref()
+                        .and_then(|s| s.as_ref().ok())
+                        .map_or(&[][..], Vec::as_slice),
+                    p.as_ref().map_or(&[][..], |p| p.machines.as_slice()),
+                )
+            })
+        })
+    })
+}
+
+/// Stores a place as dropped or typed, with the machines of the whole rig
+/// (`all`) in mind (#260). A machine that stands by a part's place is kept
+/// in that place's order under the part's name, so a box put `before` it
+/// lands before it; an empty place for a machine takes away every place it
+/// stands by (its own and its parts'), or it would stay where it is.
+pub(crate) async fn put_place(
+    all: Memo<map::Graph>,
+    req: dcontroller_api::Place,
+) -> Result<dcontroller_api::Places, String> {
+    // The page may be gone when a drop ends: then the names as they are.
+    let names = if req.place.is_empty() {
+        all.try_with_untracked(|g| map::placed_under(g, &req.device))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| vec![req.device.clone()]);
+    let before = req.before.map(|b| {
+        all.try_with_untracked(|g| map::placed_as(g, &b))
+            .unwrap_or(b)
+    });
+    let mut last = Err("no box named".to_owned());
+    for device in names {
+        last = Ok(send_place(&dcontroller_api::Place {
+            device,
+            place: req.place.clone(),
+            before: before.clone(),
+        })
+        .await?);
+    }
+    last
+}
+
+/// A box or a place's name dropped on the schema (`drag.rs`): the place
+/// and the position are stored, and the map is drawn by what came back.
+async fn dropped(m: MapCtl, all: Memo<map::Graph>, d: crate::drag::Dropped) {
+    let stored = match d {
+        crate::drag::Dropped::Device {
+            device,
+            place,
+            before,
+        } => {
+            let req = dcontroller_api::Place {
+                device,
+                place,
+                before,
+            };
+            put_place(all, req).await
+        }
+        crate::drag::Dropped::Place { place, before } => {
+            send_place_order(&dcontroller_api::PlaceOrder { place, before }).await
+        }
+    };
+    match stored {
+        Ok(p) => {
+            m.places.set(Some(p));
+            m.place_draft.set(None);
+            m.place_note.set(String::new());
+        }
+        Err(e) => m.place_note.set(e),
+    }
+}
+
 #[component]
 pub fn MapPage() -> impl IntoView {
     let ctl = expect_context::<Ctl>();
@@ -287,23 +370,8 @@ pub fn MapPage() -> impl IntoView {
                         .collect();
                 }
             });
-            // The machines (#260): the parts at one address or joined by
-            // the operator stand in one box, last, once every part is there.
-            m.video.with(|v| {
-                m.services.with(|s| {
-                    m.places.with(|p| {
-                        map::machines::with_machines(
-                            &g,
-                            &d,
-                            v.as_ref().and_then(|v| v.as_ref().ok()),
-                            s.as_ref()
-                                .and_then(|s| s.as_ref().ok())
-                                .map_or(&[][..], Vec::as_slice),
-                            p.as_ref().map_or(&[][..], |p| p.machines.as_slice()),
-                        )
-                    })
-                })
-            })
+            // The machines (#260), last, once every part is there.
+            with_machines(m, &g, &d)
         }
         _ => map::Graph::default(),
     });
@@ -317,13 +385,14 @@ pub fn MapPage() -> impl IntoView {
             return;
         };
         let now = m.layer.get_untracked();
+        // (Bright: a machine's row of another view stands here dimmed.)
         let other = all.with(|g| {
-            if map::has(&map::only(g, now), &c) {
+            if map::bright(&map::only(g, now), &c) {
                 return None;
             }
             map::Layer::ALL
                 .into_iter()
-                .find(|&l| l != now && map::has(&map::only(g, l), &c))
+                .find(|&l| l != now && map::bright(&map::only(g, l), &c))
         });
         if let Some(other) = other {
             m.layer.set(other);
@@ -451,7 +520,10 @@ pub fn MapPage() -> impl IntoView {
                 .and_then(|t| t.closest(sel).ok().flatten())
                 .and_then(|n| n.get_attribute(attr))
         };
-        let name = mark("svg.map g.node", "data-node");
+        // A machine's head is pointed at as the machine, by its choice's
+        // address (#260: a row may carry the machine's name).
+        let name = mark("svg.map g.node[data-machine]", "data-sel")
+            .or_else(|| mark("svg.map g.node", "data-node"));
         let line = mark("svg.map g.edge, svg.map g.lbl", "data-edge");
         if hover.with_untracked(|h| *h != name) {
             hover.set(name);
@@ -486,38 +558,7 @@ pub fn MapPage() -> impl IntoView {
         }
         drag_wired.set_value(true);
         let wrap: web_sys::Element = el.unchecked_into();
-        crate::drag::install(wrap, move |d| {
-            spawn_local(async move {
-                let r = match d {
-                    crate::drag::Dropped::Device {
-                        device,
-                        place,
-                        before,
-                    } => {
-                        // A machine standing by a part's place (#260) is
-                        // kept in its place's order under that part's name.
-                        let before = before.map(|b| all.with_untracked(|g| map::placed_as(g, &b)));
-                        send_place(&dcontroller_api::Place {
-                            device,
-                            place,
-                            before,
-                        })
-                        .await
-                    }
-                    crate::drag::Dropped::Place { place, before } => {
-                        send_place_order(&dcontroller_api::PlaceOrder { place, before }).await
-                    }
-                };
-                match r {
-                    Ok(p) => {
-                        m.places.set(Some(p));
-                        m.place_draft.set(None);
-                        m.place_note.set(String::new());
-                    }
-                    Err(e) => m.place_note.set(e),
-                }
-            });
-        });
+        crate::drag::install(wrap, move |d| spawn_local(dropped(m, all, d)));
     });
     // The rig at a glance: the status strip (`mapstrip.rs`).
     let tiles_top = move || crate::mapstrip::strip(all);
@@ -641,7 +682,7 @@ pub fn MapPage() -> impl IntoView {
             let gone = m
                 .chosen
                 .get_untracked()
-                .is_some_and(|c| all.with_untracked(|g| !map::has(&map::only(g, l), &c)));
+                .is_some_and(|c| all.with_untracked(|g| !map::bright(&map::only(g, l), &c)));
             if gone {
                 m.chosen.set(None);
                 // The address of what shows (#221: `#map` is the drawing).

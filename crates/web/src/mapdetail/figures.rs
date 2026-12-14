@@ -33,11 +33,21 @@ fn machine(d: Detail, name: &str) -> AnyView {
                 .iter()
                 .filter(|&&r| map::node_state(g, r).0 >= map::State::Warn)
                 .count();
-            (rows.len(), bad, map::node_state(g, i).0)
+            let off = rows
+                .iter()
+                .filter(|&&r| g.nodes[r].kind == map::NodeKind::Missing)
+                .count();
+            (rows.len(), bad, off, map::node_state(g, i).0)
         })
     });
-    let Some((count, bad, state)) = parts else {
+    let Some((count, bad, off, state)) = parts else {
         return ().into_any();
+    };
+    // Trouble first; else the parts that are off the network.
+    let parts_words = match (bad, off) {
+        (0, 0) => "all fine".to_owned(),
+        (0, off) => format!("{off} offline"),
+        (bad, _) => format!("{bad} in trouble"),
     };
     let lines = d.graph.with(|g| {
         map::machine_node_of(g, name).map_or((0, 0), |i| {
@@ -58,7 +68,7 @@ fn machine(d: Detail, name: &str) -> AnyView {
         n => format!("{n} in trouble"),
     };
     view! {
-        {tile_in("map-fig-parts", "Parts".to_owned(), count.to_string(), words(bad), state, String::new())}
+        {tile_in("map-fig-parts", "Parts".to_owned(), count.to_string(), parts_words, state, String::new())}
         {tile("map-fig-lines", "Lines here".to_owned(), lines.0.to_string(), words(lines.1), lines.1 > 0)}
     }
     .into_any()

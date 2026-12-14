@@ -4,10 +4,16 @@
 //! device (an absent one too), a video node, a rig service. What makes two
 //! parts one machine is exact, never a name pattern:
 //!
-//! 1. Dante devices whose ARC address is one IP (one PC's Dante leg);
+//! 1. Dante devices whose ARC address is one IP (one PC's Dante leg); an
+//!    absent device's address is where it was last listed, so it ties it
+//!    to another device only with the same MAC (another box may have the
+//!    address since);
 //! 2. a video node and every rig service whose host is the node's host;
 //! 3. the operator's joins (`/api/places` `machines`): every part joined
-//!    to one machine name, with everything the links above tie to them.
+//!    to one machine name, the part that carries that name itself, and
+//!    everything the links above tie to them. A name is a machine's
+//!    identity (its choice, its place, its drag): two groups under one
+//!    name are one machine.
 //!
 //! A service that hangs from a box today (`services::host_box`: its host is
 //! a Dante device's address or a box's name) goes where that box goes: a
@@ -22,7 +28,7 @@
 use dcontroller_api::service::Service;
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
-use super::views::{machine_of, node_state, rows_of};
+use super::views::{machine_of, node_state};
 use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, short, show};
 
 /// The second line of a machine with no name of its own: it carries its
@@ -73,6 +79,12 @@ pub struct Part {
     pub host: Option<String>,
     /// The part it hangs from today (a service under its host's box).
     pub under: Option<usize>,
+    /// It is on the network now. `false`: a Dante device remembered from
+    /// when it was last listed, with the address it had then.
+    pub listed: bool,
+    /// A Dante device's MAC addresses (lower case), as read: what says an
+    /// absent device and another are one box.
+    pub macs: Vec<String>,
 }
 
 /// A machine: two or more parts.
@@ -104,42 +116,71 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         _ => false,
     };
+    // One NIC: a MAC in common.
+    let one_nic = |a: &Part, b: &Part| a.macs.iter().any(|m| b.macs.contains(m));
     let mut sets = Sets::new(n);
     for a in 0..n {
         for b in a + 1..n {
-            // 1: one Dante address.
-            let dante = same(&parts[a].dante, &parts[b].dante);
+            let (x, y) = (&parts[a], &parts[b]);
+            // 1: one Dante address; an absent device's only with one NIC.
+            let dante = same(&x.dante, &y.dante) && ((x.listed && y.listed) || one_nic(x, y));
             // 2: a video node and a service at its host.
-            let hosted = same(&parts[a].host, &parts[b].host)
+            let hosted = same(&x.host, &y.host)
                 && matches!(
-                    (parts[a].kind, parts[b].kind),
+                    (x.kind, y.kind),
                     (Kind::Video, Kind::Service) | (Kind::Service, Kind::Video)
                 );
-            // 3: joined to one machine name.
+            // 3: joined to one machine name; the part that carries that
+            // name is of that machine too.
             let joined = match (join_of(a), join_of(b)) {
-                (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
-                _ => false,
+                (Some(m), Some(k)) => m.eq_ignore_ascii_case(k),
+                (Some(m), None) => y.name.eq_ignore_ascii_case(m),
+                (None, Some(m)) => x.name.eq_ignore_ascii_case(m),
+                (None, None) => false,
             };
             if dante || hosted || joined {
                 sets.join(a, b);
             }
         }
     }
-    // What hangs from a box that is in a machine is in that machine: until
-    // nothing more joins (each turn joins two sets, so this ends).
+    let members = |sets: &Sets, root: usize| -> Vec<usize> {
+        let mut all: Vec<usize> = (0..n).filter(|&i| sets.of(i) == root).collect();
+        all.sort_by_key(|&i| (parts[i].kind, parts[i].name.to_lowercase(), i));
+        all
+    };
+    // Until nothing more joins (each turn joins two sets, so this ends).
     loop {
-        let mut joined = false;
-        for (i, part) in parts.iter().enumerate() {
-            let Some(u) = part.under.filter(|&u| u < n) else {
-                continue;
-            };
-            if sets.of(i) != sets.of(u) && (sets.size(i) > 1 || sets.size(u) > 1) {
-                sets.join(i, u);
-                joined = true;
-            }
-        }
-        if !joined {
-            break;
+        // What hangs from a box that is in a machine is in that machine.
+        let hung = parts.iter().enumerate().find_map(|(i, part)| {
+            let u = part.under.filter(|&u| u < n)?;
+            (sets.of(i) != sets.of(u) && (sets.size(i) > 1 || sets.size(u) > 1)).then_some((i, u))
+        });
+        // One name, one machine: a group named as another (a part joined
+        // to a machine's address; a join made before the machine's video
+        // node was listed) is of that machine. A part alone is named only
+        // by its join.
+        let named = |sets: &Sets| {
+            let names: Vec<(usize, String)> = (0..n)
+                .filter(|&root| sets.of(root) == root)
+                .filter_map(|root| {
+                    let all = members(sets, root);
+                    match all.len() {
+                        1 => join_of(root).map(str::to_owned),
+                        _ => Some(name_of(parts, &all, &join_of).0),
+                    }
+                    .map(|name| (root, name))
+                })
+                .collect();
+            names.iter().enumerate().find_map(|(k, (a, name))| {
+                names[k + 1..]
+                    .iter()
+                    .find(|(_, other)| other.eq_ignore_ascii_case(name))
+                    .map(|(b, _)| (*a, *b))
+            })
+        };
+        match hung.or_else(|| named(&sets)) {
+            Some((a, b)) => sets.join(a, b),
+            None => break,
         }
     }
     let mut machines = Vec::new();
@@ -147,14 +188,13 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
         if sets.of(first) != first || sets.size(first) < 2 {
             continue;
         }
-        let mut members: Vec<usize> = (0..n).filter(|&i| sets.of(i) == first).collect();
-        members.sort_by_key(|&i| (parts[i].kind, parts[i].name.to_lowercase(), i));
-        let (name, named) = name_of(parts, &members, &join_of);
+        let all = members(&sets, first);
+        let (name, named) = name_of(parts, &all, &join_of);
         machines.push(Machine {
             name,
             named,
-            addresses: addresses(parts, &members),
-            parts: members,
+            addresses: addresses(parts, &all),
+            parts: all,
         });
     }
     // In the order of their first part as given.
@@ -163,9 +203,8 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
 }
 
 /// A machine's name: the join's if one of its parts has one (the first in
-/// its order), else its video node's, else its one named part's (a Dante
-/// device with only services beside it: a service is named by its
-/// address), else the address most of its parts share.
+/// its order), else its video node's, else the address most of its parts
+/// share (no name of its own yet).
 fn name_of<'a>(
     parts: &[Part],
     members: &[usize],
@@ -176,14 +215,6 @@ fn name_of<'a>(
     }
     if let Some(&i) = members.iter().find(|&&i| parts[i].kind == Kind::Video) {
         return (parts[i].name.clone(), true);
-    }
-    let named: Vec<usize> = members
-        .iter()
-        .copied()
-        .filter(|&i| parts[i].kind != Kind::Service)
-        .collect();
-    if let [one] = named[..] {
-        return (parts[one].name.clone(), true);
     }
     let mut seen: Vec<(&str, usize)> = Vec::new();
     for a in members
@@ -197,11 +228,12 @@ fn name_of<'a>(
         }
     }
     seen.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    match seen.first() {
-        Some((address, _)) => ((*address).to_owned(), false),
-        // Joined by nothing with an address: its first part's name.
-        None => (parts[members[0]].name.clone(), true),
-    }
+    // Parts with no join and no video node are one group by an address,
+    // so there is one; were there none, the first part's name stands in.
+    seen.first().map_or_else(
+        || (parts[members[0]].name.clone(), true),
+        |(address, _)| ((*address).to_owned(), false),
+    )
 }
 
 /// A machine's addresses in words: its control hosts, then `Dante` and
@@ -289,25 +321,31 @@ pub fn facts(
     for (i, n) in g.nodes.iter().enumerate() {
         let part = match n.kind {
             NodeKind::Device | NodeKind::Missing => {
-                let address = d
-                    .devices
-                    .iter()
-                    .chain(d.absent.iter().map(|a| &a.device))
-                    .find(|x| x.name.eq_ignore_ascii_case(&n.name))
-                    .map(|x| x.address.as_str());
+                let named = |x: &&dcontroller_api::Device| x.name.eq_ignore_ascii_case(&n.name);
+                let listed = d.devices.iter().find(named);
+                // Its last record, for one that is off the network.
+                let record = listed.or_else(|| d.absent.iter().map(|a| &a.device).find(named));
                 // One name, one box (#124): a Dante device that is a video
                 // node too is the node's box, with both its sides.
-                let listed = node_host(&n.name);
+                let node = node_host(&n.name);
                 Part {
                     name: n.name.clone(),
-                    kind: if listed.is_some() {
+                    kind: if node.is_some() {
                         Kind::Video
                     } else {
                         Kind::Dante
                     },
-                    dante: address.and_then(ip_of),
-                    host: listed.flatten(),
+                    dante: record.and_then(|x| ip_of(&x.address)),
+                    host: node.flatten(),
                     under: None,
+                    listed: listed.is_some(),
+                    macs: record
+                        .and_then(|x| x.network.as_ref())
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| !p.mac.is_empty())
+                        .map(|p| p.mac.to_lowercase())
+                        .collect(),
                 }
             }
             NodeKind::Video => Part {
@@ -316,6 +354,8 @@ pub fn facts(
                 dante: None,
                 host: node_host(&n.name).flatten(),
                 under: None,
+                listed: true,
+                macs: Vec::new(),
             },
             NodeKind::Service => Part {
                 name: n.name.clone(),
@@ -327,6 +367,8 @@ pub fn facts(
                     .and_then(|s| some(&s.host)),
                 // The box it hangs from, once that is known as a part.
                 under: n.of,
+                listed: true,
+                macs: Vec::new(),
             },
             NodeKind::Asio | NodeKind::Leg | NodeKind::Machine => continue,
         };
@@ -440,8 +482,9 @@ pub struct Row {
     pub words: String,
     /// The words' colour: warn or bad for trouble, else none.
     pub state: State,
-    /// The words are its sources left out of the drawing (#255).
-    pub hidden: bool,
+    /// Its sources left out of the drawing (#255), how many: said in its
+    /// words, after its trouble when it has some.
+    pub hidden: usize,
 }
 
 /// A part as the page names it: a rig service by its app and version (its
@@ -464,25 +507,22 @@ pub fn row(g: &Graph, i: usize) -> Row {
         } else {
             part_name(n).to_owned()
         };
+    let hidden = n.hidden_sources.len();
     let (state, trouble) = node_state(g, i);
     if state >= State::Warn {
         return Row {
             label,
-            words: trouble,
+            // Its sources left out stay said (their lines are not drawn).
+            words: match hidden {
+                0 => trouble,
+                k => format!("{trouble} +{k} off"),
+            },
             state,
-            hidden: false,
+            hidden,
         };
     }
-    let calm = |words: String, hidden: bool| Row {
-        label: label.clone(),
-        words,
-        state: State::Ok,
-        hidden,
-    };
-    if !n.hidden_sources.is_empty() {
-        return calm(show::hidden_words(n.hidden_sources.len()), true);
-    }
     let words = match n.kind {
+        _ if hidden > 0 => show::hidden_words(hidden),
         NodeKind::Missing => "offline".to_owned(),
         _ => n
             .out
@@ -496,7 +536,12 @@ pub fn row(g: &Graph, i: usize) -> Row {
             })
             .unwrap_or_default(),
     };
-    calm(words, false)
+    Row {
+        label,
+        words,
+        state: State::Ok,
+        hidden,
+    }
 }
 
 /// A machine's head or one of its rows as SVG (#260), at `r`: box `i` of
@@ -544,7 +589,8 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
     } else {
         String::new()
     };
-    let said = short(&row.words, WORDS);
+    // A row that says its sources left out keeps that whole (#255).
+    let said = short(&row.words, if row.hidden > 0 { WORDS + 8 } else { WORDS });
     // What the name may take beside its words.
     let room = match said.chars().count() {
         0 => NAME,
@@ -557,10 +603,10 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
     let (x, y) = (r.x + r.w - 8.0, r.y + 15.0);
     let words = if said.is_empty() {
         String::new()
-    } else if row.hidden {
+    } else if row.hidden > 0 {
         format!(
-            r#"<text class="badge" data-testid="map-node-hidden" data-count="{}" x="{x:.1}" y="{y:.1}" text-anchor="end"><title>{}</title>{}</text>"#,
-            n.hidden_sources.len(),
+            r#"<text class="badge{colour}" data-testid="map-node-hidden" data-count="{}" x="{x:.1}" y="{y:.1}" text-anchor="end"><title>{}</title>{}</text>"#,
+            row.hidden,
             esc(&show::hidden_hover(&n.hidden_sources)),
             esc(&said)
         )
@@ -602,52 +648,7 @@ pub fn standing_in<'a>(g: &'a Graph, part: &str) -> Option<&'a str> {
         .map(|m| g.nodes[m].name.as_str())
 }
 
-/// The parts a join of `part` to the machine `name` names (#260): the
-/// part itself and, so that the machine is one whatever named it before,
-/// every part of the machine that carries the name on the Map already and
-/// the box of that name itself. Each once, `part` first.
-pub fn join_parts(g: &Graph, part: &str, name: &str) -> Vec<String> {
-    let mut all = vec![part.to_owned()];
-    let mut add = |n: &str| {
-        if !all.iter().any(|x| x.eq_ignore_ascii_case(n)) {
-            all.push(n.to_owned());
-        }
-    };
-    for (i, n) in g.nodes.iter().enumerate() {
-        let named = n.name.eq_ignore_ascii_case(name);
-        match n.kind {
-            NodeKind::Machine if named => {
-                for r in rows_of(g, i) {
-                    add(&g.nodes[r].name);
-                }
-            }
-            NodeKind::Device | NodeKind::Missing | NodeKind::Video | NodeKind::Service if named => {
-                add(&n.name);
-            }
-            _ => {}
-        }
-    }
-    all
-}
-
-/// The parts a new name of machine `i` names: all its rows, and (as
-/// [`join_parts`]) those of a machine that carries the name already.
-pub fn name_parts(g: &Graph, i: usize, name: &str) -> Vec<String> {
-    let rows: Vec<String> = rows_of(g, i)
-        .into_iter()
-        .map(|r| g.nodes[r].name.clone())
-        .collect();
-    let Some(first) = rows.first() else {
-        return rows;
-    };
-    let mut all = rows.clone();
-    for more in join_parts(g, first, name) {
-        if !all.iter().any(|x| x.eq_ignore_ascii_case(&more)) {
-            all.push(more);
-        }
-    }
-    all
-}
-
+#[cfg(test)]
+mod drawn;
 #[cfg(test)]
 mod tests;
