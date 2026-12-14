@@ -717,7 +717,8 @@ fn boxed(name: &str, address: &str, clock: &str, rx: &[&str], tx: &[&str]) -> ap
 
 /// The SNV rig after the renames: dsg's "TO SG 1/2" re-routed by hand to
 /// songplayer-snv, RX 3 "Spare" on songplayer-snv too (a real difference
-/// from the scene), the strih PC's two apps on ports 4440 and 4441.
+/// from the scene), the strih PC's two apps on ports 4440 and 4441, the
+/// OBS's "Program L" on dsg's STREAM master L (as set at 17:15).
 fn renamed_rig() -> api::Devices {
     let mut dsg = boxed(
         "dsg",
@@ -730,6 +731,14 @@ fn renamed_rig() -> api::Devices {
     rx[0].source = src("01", "songplayer-snv");
     rx[1].source = src("02", "songplayer-snv");
     rx[2].source = src("01", "songplayer-snv");
+    let mut obs = boxed(
+        "strih-snv-obs",
+        "10.0.0.115:4440",
+        "strih-pc",
+        &["Program L", "Program R"],
+        &[],
+    );
+    obs.channels.as_mut().unwrap().rx[0].source = src("STREAM master L", "dsg");
     net(vec![
         dsg,
         boxed(
@@ -739,13 +748,7 @@ fn renamed_rig() -> api::Devices {
             &[],
             &["01", "02"],
         ),
-        boxed(
-            "strih-snv-obs",
-            "10.0.0.115:4440",
-            "strih-pc",
-            &["Program L", "Program R"],
-            &[],
-        ),
+        obs,
         boxed(
             "strih-snv-intercom",
             "10.0.0.115:4441",
@@ -1065,9 +1068,9 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
             row("dsg", 1, "TO SG 1", src("01", "songplayer-snv")),
             row(
                 "strih-snv-obs",
-                1,
-                "Program L",
-                src("STREAM master L", "dsg"),
+                2,
+                "Program R",
+                src("STREAM master R", "dsg"),
             ),
         ],
         addresses: vec![addr("dsg", "10.0.0.50:4440")],
