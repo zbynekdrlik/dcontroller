@@ -565,6 +565,22 @@ fn an_absent_device_is_a_part_at_its_last_address_only_with_the_same_mac() {
             ("old-a".to_owned(), false, rows(&["old-a", "old-b"])),
         ]
     );
+    // While nobody else has its address, the PC that is off answers to it
+    // like the PC that is on: a part joined to that address is of it either
+    // way, or it would leave the machine whenever the PC is switched off.
+    let mut alone = off.clone();
+    alone.devices.push(with_mac(
+        at("far", "10.77.7.9", 0, &[]),
+        "00:1d:c1:cc:00:03",
+    ));
+    assert_eq!(
+        named(&alone, &[join("far", "10.77.7.115")]),
+        [(
+            "10.77.7.115".to_owned(),
+            true,
+            rows(&["far", "strih-intercom", "strih-obs"])
+        )]
+    );
     // Two devices on the network at one address need no MAC: that is now.
     let live = Devices {
         devices: vec![

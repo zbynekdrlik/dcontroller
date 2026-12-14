@@ -161,28 +161,45 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
         // node was listed) is of that machine. A part alone is named only
         // by its join.
         let named = |sets: &Sets| {
-            let names: Vec<(usize, String)> = (0..n)
+            let groups: Vec<Vec<usize>> = (0..n)
                 .filter(|&root| sets.of(root) == root)
-                .filter_map(|root| {
-                    let all = members(sets, root);
-                    match all.len() {
-                        1 => join_of(root).map(str::to_owned),
-                        _ => {
-                            // An address names the group that is listed
-                            // there now: where absent devices were last
-                            // seen may be another machine's since.
-                            let (name, own) = name_of(parts, &all, &join_of);
-                            (own || listed_at(parts, &all, &name)).then_some(name)
-                        }
-                    }
-                    .map(|name| (root, name))
+                .map(|root| members(sets, root))
+                .collect();
+            // Each group's name and whether it is its own (a join's, a
+            // video node's); a part alone is named only by its join.
+            let said: Vec<Option<(String, bool)>> = groups
+                .iter()
+                .map(|all| match all.len() {
+                    1 => join_of(all[0]).map(|m| (m.to_owned(), true)),
+                    _ => Some(name_of(parts, all, &join_of)),
                 })
                 .collect();
-            names.iter().enumerate().find_map(|(k, (a, name))| {
-                names[k + 1..]
-                    .iter()
-                    .find(|(_, other)| other.eq_ignore_ascii_case(name))
-                    .map(|(b, _)| (*a, *b))
+            // The name a group answers to. An address names the group
+            // listed there now: a group all off the network keeps its last
+            // address only while no other group is listed there and no
+            // earlier one goes by it (it may be another machine's since).
+            let answers: Vec<Option<&str>> = (0..groups.len())
+                .map(|k| {
+                    let (name, own) = said[k].as_ref()?;
+                    let taken = || {
+                        groups.iter().enumerate().any(|(j, other)| {
+                            j != k
+                                && (listed_at(parts, other, name)
+                                    || (j < k
+                                        && said[j].as_ref().is_some_and(|(n, o)| {
+                                            !o && n.eq_ignore_ascii_case(name)
+                                        })))
+                        })
+                    };
+                    (*own || listed_at(parts, &groups[k], name) || !taken())
+                        .then_some(name.as_str())
+                })
+                .collect();
+            (0..groups.len()).find_map(|a| {
+                let name = answers[a]?;
+                (a + 1..groups.len())
+                    .find(|&b| answers[b].is_some_and(|other| other.eq_ignore_ascii_case(name)))
+                    .map(|b| (groups[a][0], groups[b][0]))
             })
         };
         match hung.or_else(|| named(&sets)) {

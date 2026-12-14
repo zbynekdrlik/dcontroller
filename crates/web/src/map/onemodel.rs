@@ -975,6 +975,12 @@ fn a_machine_takes_its_own_place_else_its_first_parts_and_its_rows_stand_with_it
         Some("Stage")
     );
     assert_eq!(placed_under(&a, "daw"), ["PLAYER"]);
+    // And a box alone: `gone` stands in the place kept under `GONE`.
+    cased.places = vec![("GONE".into(), "Attic".into())];
+    let a = only(&cased, Layer::Audio);
+    let gone = a.nodes.iter().position(|n| n.name == "gone").unwrap();
+    assert_eq!(place_of(&a, gone), Some("Attic"));
+    assert_eq!(titles(&cased, Layer::Audio), ["Attic", NO_PLACE]);
     // `strih` in a place: on every view it stands there, whichever of its
     // parts the view shows.
     g.places.push(("strih".into(), "Regie".into()));
