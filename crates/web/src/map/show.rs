@@ -9,7 +9,7 @@
 use dcontroller_api::{DeviceShow, MapShow};
 
 use super::views::sub;
-use super::{Graph, NodeKind, State, node_state, root};
+use super::{Graph, NodeKind, in_trouble, root};
 
 /// The chips' state: the boxes left out drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,14 +39,6 @@ enum Out {
     Quiet,
 }
 
-/// Whether box `i` of `g` or one of its lines there is amber or red.
-pub fn in_trouble(g: &Graph, i: usize) -> bool {
-    node_state(&g.nodes[i]).0 >= State::Warn
-        || g.edges
-            .iter()
-            .any(|e| (e.from == i || e.to == i) && e.state >= State::Warn)
-}
-
 /// The words on a receiver's box for its sources left out (#255).
 pub fn hidden_words(count: usize) -> String {
     if count == 1 {
@@ -56,11 +48,19 @@ pub fn hidden_words(count: usize) -> String {
     }
 }
 
+/// The hover of a receiver's mark: each source left out with its own
+/// words ("not on the network", "on another network", #188).
+pub fn hidden_hover(sources: &[(String, String)]) -> String {
+    let each: Vec<String> = sources.iter().map(|(n, w)| format!("{n}: {w}")).collect();
+    format!("{} · not drawn", each.join("; "))
+}
+
 /// `g` (one view) as the drawing shows it with the owner's `shows` and
 /// the chips' `reveal`. A box attached to one left out (an ASIO side) goes
-/// with it; a drawn receiver keeps the names of its sources left out while
-/// off ([`super::Node::hidden_sources`]), said on its box instead of their
-/// lines.
+/// with it. A drawn receiver keeps each source left out that is off the
+/// network, whichever setting left it out, with its words
+/// ([`super::Node::hidden_sources`]): said on its box instead of the
+/// lines. A source left out while on (quiet) leaves no mark.
 pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
     if shows.is_empty() {
         return Drawn {
@@ -104,20 +104,21 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
     };
     let keep: Vec<bool> = (0..g.nodes.len()).map(|i| !left_out(i)).collect();
     let mut drawn = sub(g, &keep, |_| true);
-    // Each drawn receiver's sources left out while off, in its lines' order.
+    // Each drawn receiver's sources left out while off, in its lines' order
+    // (`sub` keeps the boxes in order, so `at` follows the kept ones).
     let mut at = 0;
     for (i, kept) in keep.iter().enumerate() {
         if !kept {
             continue;
         }
-        let mut hidden: Vec<String> = Vec::new();
+        let mut hidden: Vec<(String, String)> = Vec::new();
         for e in g.edges.iter().filter(|e| e.to == i) {
-            let from = &g.nodes[e.from].name;
+            let from = &g.nodes[e.from];
             if left_out(e.from)
-                && why[root(g, e.from)] == Some(Out::Offline)
-                && !hidden.contains(from)
+                && from.kind == NodeKind::Missing
+                && !hidden.iter().any(|(n, _)| *n == from.name)
             {
-                hidden.push(from.clone());
+                hidden.push((from.name.clone(), from.lines[0].clone()));
             }
         }
         drawn.nodes[at].hidden_sources = hidden;
@@ -135,7 +136,9 @@ mod tests {
     use dcontroller_api::{Absent, BridgePoint, BridgeSummary, Devices, Links};
 
     use super::super::testkit::{dev, sum};
-    use super::super::{Graph, Layer, NodeKind, Sel, Span, build, layout, node_of, only, svg};
+    use super::super::{
+        Graph, Layer, NodeKind, Sel, Span, State, build, layout, node_of, only, svg,
+    };
     use super::*;
 
     fn set(device: &str, show: MapShow) -> DeviceShow {
@@ -205,6 +208,16 @@ mod tests {
         g.edges.iter().any(|e| e.sel.same(&sel))
     }
 
+    /// The sources a drawn box says are left out (its mark).
+    fn marked<'a>(g: &'a Graph, name: &str) -> Vec<&'a str> {
+        let i = node_of(g, name).unwrap();
+        g.nodes[i]
+            .hidden_sources
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect()
+    }
+
     #[test]
     fn with_nothing_set_every_box_and_line_is_drawn_as_before() {
         let g = audio(0);
@@ -238,8 +251,7 @@ mod tests {
         assert_eq!(d.offline, ["dsg"]);
         assert!(d.quiet.is_empty());
         // The desk takes dsg: its box carries the mark instead of the line.
-        let desk = node_of(&d.graph, "desk").unwrap();
-        assert_eq!(d.graph.nodes[desk].hidden_sources, ["dsg"]);
+        assert_eq!(marked(&d.graph, "desk"), ["dsg"]);
         assert_eq!(hidden_words(1), "1 source offline");
         assert_eq!(hidden_words(2), "2 sources offline");
         let both = apply(
@@ -247,8 +259,7 @@ mod tests {
             &[set("dsg", MapShow::WhenOn), set("tascam", MapShow::WhenOn)],
             Reveal::default(),
         );
-        let desk = node_of(&both.graph, "desk").unwrap();
-        assert_eq!(both.graph.nodes[desk].hidden_sources, ["dsg", "tascam"]);
+        assert_eq!(marked(&both.graph, "desk"), ["dsg", "tascam"]);
         assert_eq!(both.offline, ["tascam", "dsg"]);
         // The lines left are the drawn ones', each end remapped.
         for e in &both.graph.edges {
@@ -258,7 +269,7 @@ mod tests {
         let svg = svg(&both.graph, &layout(&both.graph), None);
         assert!(svg.contains(r#"data-testid="map-node-hidden""#));
         assert!(svg.contains("2 sources offline"));
-        assert!(svg.contains("dsg, tascam: off the network, not drawn"));
+        assert!(svg.contains("dsg: not on the network; tascam: not on the network · not drawn"));
         assert!(!svg.contains(r#"data-node="dsg""#));
         // Its chip draws them again, with their lines, and the mark goes.
         let on = apply(
@@ -296,8 +307,17 @@ mod tests {
         assert!(!has_line(&d.graph, "desk", "repro"));
         assert_eq!(d.quiet, ["repro"]);
         assert!(d.offline.is_empty());
-        // A quiet source leaves no mark: it is quiet, not off.
-        assert!(d.graph.nodes.iter().all(|n| n.hidden_sources.is_empty()));
+        // A quiet source on the network leaves no mark on its receiver: it
+        // is quiet, not off (player feeds the desk on a fine line).
+        let q = apply(
+            &fine,
+            &[set("player", MapShow::OnProblem)],
+            Reveal::default(),
+        );
+        assert!(node_of(&q.graph, "player").is_none());
+        assert!(!has_line(&q.graph, "player", "desk"));
+        assert!(marked(&q.graph, "desk").is_empty());
+        assert_eq!(q.quiet, ["player"]);
         // The chip draws it again.
         let all = apply(
             &fine,
@@ -321,6 +341,8 @@ mod tests {
         assert!(node_of(&d.graph, "repro").is_some());
         assert!(d.quiet.is_empty());
         // Off the network it is quiet too: its last lines are not measured.
+        // Its receiver still says the source is off (it is, whichever
+        // setting left it out).
         let off = apply(
             &fine,
             &[set("tascam", MapShow::OnProblem)],
@@ -328,6 +350,35 @@ mod tests {
         );
         assert!(node_of(&off.graph, "tascam").is_none());
         assert_eq!(off.quiet, ["tascam"]);
+        assert!(off.offline.is_empty());
+        assert_eq!(marked(&off.graph, "desk"), ["tascam"]);
+    }
+
+    #[test]
+    fn the_marks_hover_says_each_source_in_its_own_words() {
+        // dsg heard on another network (#188: at PP) is not "off the network".
+        let mut d = rig();
+        d.absent[1].elsewhere = Some(dcontroller_api::Elsewhere {
+            address: "10.77.9.20".into(),
+            interface: "enp2s0".into(),
+        });
+        let g = only(&build(&d, Some(&links(0)), Span::H1), Layer::Audio);
+        let shows = [set("dsg", MapShow::WhenOn), set("tascam", MapShow::WhenOn)];
+        let drawn = apply(&g, &shows, Reveal::default());
+        let desk = node_of(&drawn.graph, "desk").unwrap();
+        assert_eq!(
+            drawn.graph.nodes[desk].hidden_sources,
+            [
+                ("dsg".to_owned(), "on another network".to_owned()),
+                ("tascam".to_owned(), "not on the network".to_owned())
+            ]
+        );
+        assert_eq!(
+            hidden_hover(&drawn.graph.nodes[desk].hidden_sources),
+            "dsg: on another network; tascam: not on the network · not drawn"
+        );
+        let svg = svg(&drawn.graph, &layout(&drawn.graph), None);
+        assert!(svg.contains("dsg: on another network; tascam: not on the network · not drawn"));
     }
 
     #[test]

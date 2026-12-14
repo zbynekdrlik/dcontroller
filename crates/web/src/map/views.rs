@@ -167,6 +167,16 @@ pub fn node_state(n: &super::Node) -> (State, String) {
     }
 }
 
+/// Whether box `i` of `g` is in trouble: its own state (above) or one of
+/// its lines in `g` is amber or red. The one rule for "Problems only"'s
+/// calm boxes and for a device set "only on a problem" (#255).
+pub fn in_trouble(g: &Graph, i: usize) -> bool {
+    node_state(&g.nodes[i]).0 >= State::Warn
+        || g.edges
+            .iter()
+            .any(|e| (e.from == i || e.to == i) && e.state >= State::Warn)
+}
+
 /// An ASIO side's box, by its bridge device's name.
 pub fn asio_node_of(g: &Graph, device: &str) -> Option<usize> {
     g.nodes.iter().position(|n| {
