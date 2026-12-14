@@ -1,0 +1,235 @@
+"""dcontroller#259 step 1 -- rig/install.sh installs the rig/ tree of a git TAG, never the working tree.
+
+Each test builds its own git repository with a tag in a temp dir and runs the REAL install.sh with a
+temp HOME. The one thing replaced is systemctl (a fake that records its arguments): CI has no user
+manager, and the install must only ever ask it for `--user daemon-reload`.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import re
+import stat
+import subprocess
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+INSTALL = ROOT / "rig" / "install.sh"
+
+FAKE_SYSTEMCTL = """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "$FAKE_SYSTEMCTL_LOG"
+exit "${FAKE_SYSTEMCTL_RC:-0}"
+"""
+
+
+def _git(repo, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", HOME=str(repo.parent), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    return subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def _write(repo, rel, text, executable=False):
+    p = repo / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    if executable:
+        p.chmod(0o755)
+
+
+def _commit_and_tag(repo, tag, message="c"):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    _git(repo, "tag", tag)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _repo(tmp_path):
+    repo = tmp_path / "src"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _write(repo, "rig/README.md", "rig v1\n")
+    _write(repo, "rig/lease/server.py", "print('v1')\n")
+    _write(repo, "rig/bin/run.sh", "#!/usr/bin/env bash\necho v1\n", executable=True)
+    _write(repo, "rig/units/demo.service", "[Service]\nExecStart=%h/rig-live/current/bin/run.sh\n")
+    _write(repo, "crates/other.txt", "not rig\n")
+    _commit_and_tag(repo, "v1")
+    return repo
+
+
+class Box:
+    """A temp HOME plus the fake systemctl, and a runner for install.sh."""
+
+    def __init__(self, tmp_path, repo):
+        self.repo = repo
+        self.home = tmp_path / "home"
+        self.home.mkdir()
+        self.sysctl_log = tmp_path / "systemctl.log"
+        fake = tmp_path / "fake-systemctl"
+        fake.write_text(FAKE_SYSTEMCTL)
+        fake.chmod(0o755)
+        self.fake = fake
+        self.live = self.home / "rig-live"
+        self.units = self.home / ".config" / "systemd" / "user"
+
+    def run(self, *args, systemctl_rc=0):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_", "RIG_"))}
+        env.update(HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1", RIG_INSTALL_SYSTEMCTL=str(self.fake),
+                   FAKE_SYSTEMCTL_LOG=str(self.sysctl_log), FAKE_SYSTEMCTL_RC=str(systemctl_rc))
+        return subprocess.run(["bash", str(INSTALL), "--repo", str(self.repo), *args], env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def systemctl_calls(self):
+        return self.sysctl_log.read_text().splitlines() if self.sysctl_log.exists() else []
+
+
+def _box(tmp_path):
+    return Box(tmp_path, _repo(tmp_path))
+
+
+def test_the_tag_is_installed_never_the_working_tree(tmp_path):
+    box = _box(tmp_path)
+    _write(box.repo, "rig/lease/server.py", "print('uncommitted edit')\n")
+    _write(box.repo, "rig/lease/untracked.py", "print('untracked')\n")
+    r = box.run("v1")
+    assert r.returncode == 0, r.stderr
+    rel = box.live / "v1"
+    assert (rel / "lease" / "server.py").read_text() == "print('v1')\n"
+    assert not (rel / "lease" / "untracked.py").exists()
+    assert sorted(p.relative_to(rel).as_posix() for p in rel.rglob("*") if p.is_file()) == [
+        "README.md", "bin/run.sh", "lease/server.py", "units/demo.service"], "only rig/, its prefix stripped"
+
+
+def test_current_points_at_the_tag_and_the_units_are_copied_and_reloaded_only(tmp_path):
+    box = _box(tmp_path)
+    r = box.run("v1")
+    assert r.returncode == 0, r.stderr
+    assert os.readlink(box.live / "current") == "v1", "a relative link, so the prefix can move"
+    assert (box.live / "current" / "bin" / "run.sh").read_text() == "#!/usr/bin/env bash\necho v1\n"
+    assert (box.units / "demo.service").read_text() == "[Service]\nExecStart=%h/rig-live/current/bin/run.sh\n"
+    assert box.systemctl_calls() == ["--user daemon-reload"], "never enable, start or restart a unit"
+    log = (box.live / "install.log").read_text()
+    assert re.search(r"tag=v1 commit=[0-9a-f]{40} installed previous=none", log), log
+
+
+def test_the_release_is_read_only_and_keeps_the_exec_bit(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    rel = box.live / "v1"
+    for p in [rel, *rel.rglob("*")]:
+        assert not p.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH), p
+    assert (rel / "bin" / "run.sh").stat().st_mode & stat.S_IXUSR
+    assert not (rel / "lease" / "server.py").stat().st_mode & stat.S_IXUSR
+
+
+def test_a_new_tag_moves_current_and_keeps_the_old_release(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    _write(box.repo, "rig/lease/server.py", "print('v2')\n")
+    _write(box.repo, "rig/units/demo.service", "[Service]\nExecStart=%h/rig-live/current/bin/run.sh --v2\n")
+    _commit_and_tag(box.repo, "v2")
+    r = box.run("v2")
+    assert r.returncode == 0, r.stderr
+    assert os.readlink(box.live / "current") == "v2"
+    assert (box.live / "v1" / "lease" / "server.py").read_text() == "print('v1')\n"
+    assert (box.live / "current" / "lease" / "server.py").read_text() == "print('v2')\n"
+    assert "--v2" in (box.units / "demo.service").read_text()
+    assert "current: v1 -> v2" in r.stderr
+    assert box.systemctl_calls() == ["--user daemon-reload"] * 2
+
+
+def test_installing_the_same_tag_again_reuses_the_verified_release(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    r = box.run("v1")
+    assert r.returncode == 0, r.stderr
+    assert "already installed and matches the tag: reused" in r.stderr
+    assert "unit demo.service unchanged" in r.stderr
+
+
+def test_a_dry_run_changes_nothing(tmp_path):
+    box = _box(tmp_path)
+    r = box.run("--dry-run", "v1")
+    assert r.returncode == 0, r.stderr
+    assert "would copy units/demo.service" in r.stderr and "nothing changed" in r.stderr
+    assert not box.live.exists() and not box.units.exists()
+    assert box.systemctl_calls() == []
+
+
+def test_a_branch_a_commit_or_a_missing_tag_is_refused(tmp_path):
+    box = _box(tmp_path)
+    head = _git(box.repo, "rev-parse", "HEAD")
+    for ref in ("main", head, "v9"):
+        r = box.run(ref)
+        assert r.returncode == 1, (ref, r.stderr)
+        assert f"no tag '{ref}'" in r.stderr
+    assert not box.live.exists() and box.systemctl_calls() == []
+
+
+def test_a_bad_tag_name_is_refused(tmp_path):
+    box = _box(tmp_path)
+    for ref in ("current", "../v1", ".hidden", "v1/x"):
+        r = box.run(ref)
+        assert r.returncode == 1, (ref, r.stderr)
+        assert "refusing tag name" in r.stderr
+    assert not box.live.exists()
+
+
+def test_a_tag_without_rig_is_refused(tmp_path):
+    repo = tmp_path / "src"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _write(repo, "crates/other.txt", "x\n")
+    _commit_and_tag(repo, "v0")
+    box = Box(tmp_path, repo)
+    r = box.run("v0")
+    assert r.returncode == 1 and "has no rig/ tree" in r.stderr, r.stderr
+    assert not box.live.exists()
+
+
+def test_a_changed_installed_release_is_never_reused_or_overwritten(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    target = box.live / "v1" / "lease" / "server.py"
+    target.chmod(0o644)
+    target.write_text("print('edited in place')\n")
+    r = box.run("v1")
+    assert r.returncode == 1, r.stderr
+    assert "differs from tag v1" in r.stderr and "lease/server.py" in r.stderr
+    assert target.read_text() == "print('edited in place')\n", "the install never overwrites a release"
+    assert box.systemctl_calls() == ["--user daemon-reload"], "a refused install reloads nothing"
+
+
+def test_an_extra_file_in_an_installed_release_fails_its_verification(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    lease = box.live / "v1" / "lease"
+    lease.chmod(0o755)
+    (lease / "planted.py").write_text("print('planted')\n")
+    r = box.run("v1")
+    assert r.returncode == 1 and "lease/planted.py" in r.stderr, r.stderr
+
+
+def test_a_failing_daemon_reload_fails_the_install(tmp_path):
+    box = _box(tmp_path)
+    r = box.run("v1", systemctl_rc=3)
+    assert r.returncode == 1
+    assert "daemon-reload' failed" in r.stderr
+    assert "installed" not in (box.live / "install.log").read_text().split("start\n", 1)[1]
+
+
+def test_the_repo_units_run_from_the_installed_release():
+    """Every unit in rig/units/ starts a file of the installed release (%h/rig-live/current/...) that
+    exists in rig/, never a checkout path."""
+    units = sorted((ROOT / "rig" / "units").glob("*.service"))
+    assert units, "rig/units/ has no unit"
+    for unit in units:
+        execs = [ln.split("=", 1)[1] for ln in unit.read_text().splitlines() if ln.startswith("ExecStart=")]
+        assert execs, unit.name
+        for line in execs:
+            paths = re.findall(r"%h/rig-live/current/(\S+)", line)
+            assert paths, f"{unit.name}: ExecStart does not run from the installed release: {line}"
+            for rel in paths:
+                assert (ROOT / "rig" / rel).is_file(), f"{unit.name}: {rel} is not in rig/"
+            assert "devel/" not in line, f"{unit.name}: {line}"
