@@ -549,3 +549,33 @@ fn a_receiver_renamed_away_is_not_waited_for_under_its_old_name() {
     follow_step(&st, &mut f, &off, true).unwrap();
     assert_eq!(st.last_waiting().unwrap(), ["dsg"]);
 }
+
+#[test]
+fn a_name_the_scene_holds_no_more_is_not_waited_for() {
+    // The scene took strih-obs's new name while strih-obs was stored as
+    // waiting (a pass whose remembered devices did not read): it is no
+    // receiver of the scene now, so it waits no more, stored or in memory.
+    let st = Store::memory().unwrap();
+    let now = renamed_rig();
+    let taken = renames::take_names(
+        &mixed(),
+        &[rename("strih-obs", "strih-snv-obs", BY_BOX)],
+        &now,
+    );
+    assert!(!taken.devices.iter().any(|d| d == "strih-obs"));
+    st.add_scene(&taken).unwrap();
+    st.set_last_switch("mixed", 10, "op@x").unwrap();
+    st.set_last_waiting("mixed", 10, &["strih-obs".to_owned()])
+        .unwrap();
+    let mut f = follow::Follow::default();
+    let s = follow_step(&st, &mut f, &now, true).unwrap();
+    assert!(s.due.is_empty());
+    assert!(st.last_waiting().unwrap().is_empty());
+    // The follow held it for this target already: it goes there too.
+    let target = s.target.unwrap();
+    f.switched(target.clone(), &["strih-obs".to_owned(), "dsg".to_owned()]);
+    let off = net(now.devices[1..].to_vec());
+    follow_step(&st, &mut f, &off, true).unwrap();
+    assert_eq!(f.state_of(&target).0, ["dsg"]);
+    assert_eq!(st.last_waiting().unwrap(), ["dsg"]);
+}
