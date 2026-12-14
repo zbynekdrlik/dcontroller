@@ -8,6 +8,7 @@
 
 use dcontroller_api::{Devices, LinkSummary, Links};
 
+mod boxes;
 pub mod labels;
 pub mod machines;
 #[cfg(test)]
@@ -304,6 +305,30 @@ pub struct Node {
     /// shown (#260): drawn dimmed. Set by [`only`]; `false` in the whole
     /// rig's graph and for every box that is no row.
     pub dim: bool,
+}
+
+impl Node {
+    /// A box with its name, its kind and its two lines; nothing else said
+    /// of it yet (no clock, no state, hanging from nothing).
+    pub fn new(name: impl Into<String>, kind: NodeKind, lines: [String; 2]) -> Node {
+        Node {
+            name: name.into(),
+            kind,
+            lines,
+            badge: None,
+            dsync: None,
+            capture: None,
+            out: None,
+            same_name: None,
+            hidden_sources: Vec::new(),
+            health: None,
+            app: None,
+            of: None,
+            tx: 0,
+            rx: 0,
+            dim: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -828,23 +853,8 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .iter()
             .find(|n| n.name.eq_ignore_ascii_case(name))
             .map_or_else(|| "video".to_owned(), |n| format!("video · {}", n.kind));
-        g.nodes.push(Node {
-            name: name.to_owned(),
-            kind: NodeKind::Video,
-            lines: [what, String::new()],
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
-            of: None,
-            tx: 0,
-            rx: 0,
-            dim: false,
-        });
+        g.nodes
+            .push(Node::new(name, NodeKind::Video, [what, String::new()]));
         g.nodes.len() - 1
     };
     for c in v
@@ -1029,21 +1039,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             }
         });
         g.nodes.push(Node {
-            name: dev.name.clone(),
-            kind: NodeKind::Device,
-            lines: [what, format!("{tx} TX · {rx} RX")],
             badge,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
-            of: None,
             tx,
             rx,
-            dim: false,
+            ..Node::new(
+                dev.name.clone(),
+                NodeKind::Device,
+                [what, format!("{tx} TX · {rx} RX")],
+            )
         });
     }
     let find = |g: &Graph, name: &str| {
@@ -1058,32 +1061,21 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         if find(&g, &a.device.name).is_some() {
             continue;
         }
+        let lines = match &a.elsewhere {
+            // Heard on another network the box listens on (#188).
+            Some(e) => [
+                "on another network".to_owned(),
+                format!("heard at {}", e.address),
+            ],
+            None => [
+                "not on the network".to_owned(),
+                format!("last seen {}", ago_text(a.ago_s)),
+            ],
+        };
         g.nodes.push(Node {
-            name: a.device.name.clone(),
-            kind: NodeKind::Missing,
-            lines: match &a.elsewhere {
-                // Heard on another network the box listens on (#188).
-                Some(e) => [
-                    "on another network".to_owned(),
-                    format!("heard at {}", e.address),
-                ],
-                None => [
-                    "not on the network".to_owned(),
-                    format!("last seen {}", ago_text(a.ago_s)),
-                ],
-            },
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
-            of: None,
             tx: a.device.channels.as_ref().map_or(1, |c| c.tx.len()),
             rx: a.device.channels.as_ref().map_or(0, |c| c.rx.len()),
-            dim: false,
+            ..Node::new(a.device.name.clone(), NodeKind::Missing, lines)
         });
         gone.push((g.nodes.len() - 1, &a.device));
     }
@@ -1118,21 +1110,12 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 Some(i) => i,
                 None => {
                     g.nodes.push(Node {
-                        name: source.clone(),
-                        kind: NodeKind::Missing,
-                        lines: ["not on the network".to_owned(), String::new()],
-                        badge: None,
-                        dsync: None,
-                        capture: None,
-                        out: None,
-                        same_name: None,
-                        hidden_sources: Vec::new(),
-                        health: None,
-                        app: None,
-                        of: None,
                         tx: 1,
-                        rx: 0,
-                        dim: false,
+                        ..Node::new(
+                            source.clone(),
+                            NodeKind::Missing,
+                            ["not on the network".to_owned(), String::new()],
+                        )
                     });
                     g.nodes.len() - 1
                 }
@@ -1229,24 +1212,15 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         };
         let name = b.last.asio_name().to_owned();
         g.nodes.push(Node {
-            name: name.clone(),
-            kind: NodeKind::Asio,
-            lines: [
-                "the bridge's ASIO side".to_owned(),
-                "not a Dante device".to_owned(),
-            ],
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
             of: Some(dev),
-            tx: 0,
-            rx: 0,
-            dim: false,
+            ..Node::new(
+                name.clone(),
+                NodeKind::Asio,
+                [
+                    "the bridge's ASIO side".to_owned(),
+                    "not a Dante device".to_owned(),
+                ],
+            )
         });
         let asio = g.nodes.len() - 1;
         let (to_dante, to_asio) = b
@@ -1542,11 +1516,6 @@ const BOX_W: f64 = 195.0;
 const BOX_H: f64 = 58.0;
 /// A leg's own box (#198): one line, its name.
 const LEG_H: f64 = 30.0;
-/// A machine's frame (#260): its head (the machine's name), a row per
-/// part, and the room under the last row.
-const MACHINE_HEAD: f64 = 28.0;
-pub const ROW_H: f64 = 22.0;
-const MACHINE_PAD: f64 = 5.0;
 /// The room an arc out of a box's left side needs on the canvas.
 const ARC_ROOM: f64 = 90.0;
 const GAP: f64 = 26.0;
@@ -1775,6 +1744,52 @@ fn columns(g: &Graph) -> Vec<usize> {
     cols
 }
 
+/// A box's side a line leaves or enters by.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// The sides line `e` leaves and enters by, with each box's column
+/// (`cols`), where each column starts (`xs`) and the boxes' rects; `None`
+/// for a line that keeps to no side (a bridge's way straight down to its
+/// ASIO side). Across two columns: out of the facing sides. Inside one: an
+/// arc at the right going down, at the left going up.
+fn sides_of(
+    g: &Graph,
+    e: &Edge,
+    cols: &[usize],
+    xs: &[f64],
+    rects: &[Rect],
+) -> Option<(Side, Side)> {
+    // A bridge that is a machine's row (#260): its ASIO side stands under
+    // the frame, so its two ways run as arcs at the frame's sides (a
+    // straight line would cross the rows below it): into Dante on the left,
+    // out of it on the right; both on the right where the left side has no
+    // room for an arc (the first column of a map with no place).
+    if let Sel::Bridge { to_dante, .. } = e.sel {
+        let device = if to_dante { e.to } else { e.from };
+        let left = to_dante && xs[cols[device]] >= ARC_ROOM;
+        return machine_of(g, device).map(|_| {
+            if left {
+                (Side::Left, Side::Left)
+            } else {
+                (Side::Right, Side::Right)
+            }
+        });
+    }
+    if !subcols::across(e) {
+        return None;
+    }
+    Some(match cols[e.from].cmp(&cols[e.to]) {
+        std::cmp::Ordering::Less => (Side::Right, Side::Left),
+        std::cmp::Ordering::Greater => (Side::Left, Side::Right),
+        std::cmp::Ordering::Equal if rects[e.from].y < rects[e.to].y => (Side::Right, Side::Right),
+        std::cmp::Ordering::Equal => (Side::Left, Side::Left),
+    })
+}
+
 fn label_width(e: &Edge) -> f64 {
     // " · " between the latency (and bpp) and what is wrong, when there
     // are both.
@@ -1891,22 +1906,12 @@ pub fn layout(g: &Graph) -> Placed {
                         // bridge's ASIO side, a leg's own box) stands under
                         // the frame, in the rows' order.
                         let rows = rows_of(g, k);
-                        let h = MACHINE_HEAD + rows.len() as f64 * ROW_H + MACHINE_PAD;
-                        rects[k] = Rect {
-                            x: lxs[c],
-                            y,
-                            w: BOX_W,
-                            h,
-                        };
-                        for (r, &row) in rows.iter().enumerate() {
-                            rects[row] = Rect {
-                                x: lxs[c],
-                                y: y + MACHINE_HEAD + r as f64 * ROW_H,
-                                w: BOX_W,
-                                h: ROW_H,
-                            };
+                        let (frame, each) = machines::frame(lxs[c], y, BOX_W, rows.len());
+                        rects[k] = frame;
+                        for (&row, r) in rows.iter().zip(each) {
+                            rects[row] = r;
                         }
-                        y += h + GAP;
+                        y += frame.h + GAP;
                         for &row in rows.iter().rev() {
                             todo.extend(attached(row).into_iter().rev());
                         }
@@ -1997,41 +2002,7 @@ pub fn layout(g: &Graph) -> Placed {
         }
     }
     // The sides a line leaves and enters by.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Side {
-        Left,
-        Right,
-    }
-    let sides = |e: &Edge| -> Option<(Side, Side)> {
-        // A bridge that is a machine's row (#260): its ASIO side stands
-        // under the frame, so its two ways run as arcs at the frame's
-        // sides (a straight line would cross the rows below it): into
-        // Dante on the left, out of it on the right; both on the right
-        // where the left side has no room for an arc (the first column of
-        // a map with no place).
-        if let Sel::Bridge { to_dante, .. } = e.sel {
-            let device = if to_dante { e.to } else { e.from };
-            let room = lxs[lcols[device]] >= ARC_ROOM;
-            return machine_of(g, device).map(|_| {
-                if to_dante && room {
-                    (Side::Left, Side::Left)
-                } else {
-                    (Side::Right, Side::Right)
-                }
-            });
-        }
-        if !subcols::across(e) {
-            return None;
-        }
-        Some(match lcols[e.from].cmp(&lcols[e.to]) {
-            std::cmp::Ordering::Less => (Side::Right, Side::Left),
-            std::cmp::Ordering::Greater => (Side::Left, Side::Right),
-            std::cmp::Ordering::Equal if rects[e.from].y < rects[e.to].y => {
-                (Side::Right, Side::Right)
-            }
-            std::cmp::Ordering::Equal => (Side::Left, Side::Left),
-        })
-    };
+    let sides = |e: &Edge| sides_of(g, e, lcols, lxs, &rects);
     // Where line `k` heads from `node`: the gap it keeps nearest to it
     // (#213), else its other end.
     let toward = |k: usize, node: usize, other: usize| -> f64 {
@@ -2229,12 +2200,6 @@ fn marks(e: &Edge) -> (&'static str, String, String) {
 /// a device looked for marked.
 pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> String {
     let good = |e: &Edge| matches!(e.state, State::Ok | State::Unknown);
-    // A box's own state (#213): its frame's colour, only for trouble.
-    let states: Vec<State> = (0..g.nodes.len()).map(|i| node_state(g, i).0).collect();
-    // A box with no trouble of its own and no line in trouble is calm: the
-    // one rule "only on a problem" uses too (#255).
-    let calm = |i: usize| !in_trouble(g, i);
-    let hit = |n: &Node| !show.find.is_empty() && n.name.to_lowercase().contains(&show.find);
     let on = |e: &Edge| chosen.is_some_and(|c| c.same(&e.sel));
     // A chosen box of any kind (#213): marked, its lines brought forward,
     // the rest stepped back.
@@ -2373,210 +2338,15 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         ));
     }
     s.push_str(&lbls);
-    for (i, n) in g.nodes.iter().enumerate() {
-        let r = p.nodes[i];
-        // What a drag of this box moves (#213): the name its place is kept
-        // by, the box it hangs from at the top.
-        let drag = esc(drag_owner(g, i));
-        // A box at the top of its column (#213): `drag.rs` orders a place's
-        // column by these.
-        let top = if n.of.is_none() { " data-top" } else { "" };
-        // What a click on it chooses (#213: every kind of box is chosen).
-        let pick = node_sel(g, i).map_or_else(String::new, |s| {
-            format!(r#" data-sel="{}""#, esc(&s.hash()))
-        });
-        // A machine's frame and its rows (#260), with the same marks as
-        // every box: its own trouble, chosen or an end of what is chosen,
-        // calm, found.
-        if n.kind == NodeKind::Machine || machine_of(g, i).is_some() {
-            let marks = format!(
-                "{}{}{}{}",
-                match states[i] {
-                    State::Warn | State::Bad => format!(" {}", states[i].class()),
-                    State::Ok | State::Unknown => String::new(),
-                },
-                if device == Some(i) {
-                    " sel"
-                } else if ends.contains(&i) {
-                    " rel"
-                } else {
-                    ""
-                },
-                if show.problems && calm(i) {
-                    " calm"
-                } else {
-                    ""
-                },
-                if hit(n) { " hit" } else { "" },
-            );
-            // What every box's tag says, as the page reads it off the box.
-            let data = format!(
-                r#" data-place="{}" data-drag="{drag}"{top}{pick}"#,
-                esc(place_at(p.cols[i]))
-            );
-            s.push_str(&machines::svg(g, i, r, &marks, &data));
-            continue;
-        }
-        if n.kind == NodeKind::Leg {
-            // A leg's own box (#198): its name; a click chooses its leg.
-            let leg = g
-                .edges
-                .iter()
-                .find(|e| e.to == i && e.leg.is_some())
-                .map_or(String::new(), |e| {
-                    format!(r#" data-edge="{}""#, esc(&e.sel.hash()))
-                });
-            s.push_str(&format!(
-                r#"<g class="node leg{}{}" data-testid="map-node" data-node="{}"{leg} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text></g>"#,
-                if ends.contains(&i) { " rel" } else { "" },
-                if hit(n) { " hit" } else { "" },
-                esc(&n.name),
-                esc(place_at(p.cols[i])),
-                esc(&n.name),
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                r.x + 12.0,
-                r.y + 19.0,
-                esc(&short(&n.name, 26)),
-            ));
-            continue;
-        }
-        let kind = match n.kind {
-            NodeKind::Device => "",
-            NodeKind::Missing => " missing",
-            NodeKind::Asio => " asio",
-            NodeKind::Video => " video",
-            NodeKind::Service => " service",
-            NodeKind::Leg => " leg",
-            NodeKind::Machine => " machine",
-        };
-        // Its frame's colour is its own trouble (#213): a rig service's
-        // health, a device's clock, capture or name; ok is no colour.
-        let health = match states[i] {
-            State::Warn | State::Bad => format!(" {}", states[i].class()),
-            State::Ok | State::Unknown => String::new(),
-        };
-        // A rig service's box (#197) carries its id; its name line is the
-        // app it says it is.
-        let service_attr = if n.kind == NodeKind::Service {
-            format!(r#" data-service="{}""#, esc(&n.name))
-        } else {
-            String::new()
-        };
-        let (name_line, sub_line) = if n.kind == NodeKind::Service {
-            (&n.lines[0], &n.name)
-        } else {
-            (&n.name, &n.lines[0])
-        };
-        let badge = n.badge.as_ref().map_or(String::new(), |(text, good)| {
-            format!(
-                r#"<text class="badge{}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-                if *good { "" } else { " bad" },
-                r.x + r.w - 10.0,
-                r.y + 20.0,
-                esc(text)
-            )
-        });
-        let dsync = n.dsync.as_ref().map_or(String::new(), |(text, good)| {
-            format!(
-                r#"<text class="badge{}" data-testid="map-node-dsync" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-                if *good { "" } else { " bad" },
-                r.x + r.w - 10.0,
-                r.y + 52.0,
-                esc(text)
-            )
-        });
-        // A camera's capture state: where the clock's badge is, or under
-        // it on a box that has both.
-        let capture = n.capture.as_ref().map_or(String::new(), |(text, good)| {
-            format!(
-                r#"<text class="badge{}" data-testid="map-node-capture" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-                if *good { "" } else { " bad" },
-                r.x + r.w - 10.0,
-                r.y + if n.badge.is_some() { 36.0 } else { 20.0 },
-                esc(text)
-            )
-        });
-        // A video node's outputs' quality (#245): under the badges above
-        // it, coloured by its state.
-        let out = n.out.as_ref().map_or(String::new(), |(text, st)| {
-            let above = [n.badge.is_some(), n.capture.is_some()]
-                .into_iter()
-                .filter(|b| *b)
-                .count();
-            format!(
-                r#"<text class="badge{}" data-testid="map-node-out" data-state="{}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-                match st {
-                    State::Warn | State::Bad => format!(" {}", st.class()),
-                    State::Ok | State::Unknown => String::new(),
-                },
-                st.class(),
-                r.x + r.w - 10.0,
-                r.y + 20.0 + 16.0 * above as f64,
-                esc(text)
-            )
-        });
-        // Two devices with its name (#169): said where its second line is.
-        // Else its sources the drawing leaves out while off (#255), named in
-        // its hover, instead of their lines across the Map.
-        let third = match n.same_name {
-            Some(count) => format!(
-                r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
-                r.x + 12.0,
-                r.y + 52.0,
-                esc(&format!("same name: {count} devices"))
-            ),
-            None if !n.hidden_sources.is_empty() => format!(
-                r#"<text class="sub" data-testid="map-node-hidden" data-count="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
-                n.hidden_sources.len(),
-                r.x + 12.0,
-                r.y + 52.0,
-                esc(&show::hidden_hover(&n.hidden_sources)),
-                esc(&show::hidden_words(n.hidden_sources.len()))
-            ),
-            None => format!(
-                r#"<text class="sub" x="{:.1}" y="{:.1}">{}</text>"#,
-                r.x + 12.0,
-                r.y + 52.0,
-                esc(&short(&n.lines[1], 32))
-            ),
-        };
-        let room = if n.badge.is_some() || n.capture.is_some() || n.out.is_some() {
-            17
-        } else {
-            24
-        };
-        s.push_str(&format!(
-            r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service_attr} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}{out}</g>"#,
-            if device == Some(i) {
-                " sel"
-            } else if ends.contains(&i) {
-                " rel"
-            } else {
-                ""
-            },
-            if show.problems && calm(i) { " calm" } else { "" },
-            if hit(n) { " hit" } else { "" },
-            esc(&n.name),
-            esc(place_at(p.cols[i])),
-            esc(&match n.same_name {
-                Some(count) => format!("{} (same name: {count} devices)", n.name),
-                None => n.name.clone(),
-            }),
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            r.x + 12.0,
-            r.y + 22.0,
-            esc(&short(name_line, room)),
-            r.x + 12.0,
-            r.y + 39.0,
-            esc(&short(sub_line, 32)),
-            third,
-        ));
+    let marks = boxes::Marks {
+        states: (0..g.nodes.len()).map(|i| node_state(g, i).0).collect(),
+        chosen: device,
+        ends,
+        problems: show.problems,
+        find: &show.find,
+    };
+    for i in 0..g.nodes.len() {
+        s.push_str(&boxes::svg(g, p, i, place_at(p.cols[i]), &marks));
     }
     s.push_str("</svg>");
     s

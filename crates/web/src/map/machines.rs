@@ -29,6 +29,27 @@ use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, short, show};
 /// shared address until the operator names it.
 pub const NO_NAME: &str = "no name set";
 
+/// A machine's frame: its head (the machine's name), a row per part, and
+/// the room under the last row.
+const HEAD_H: f64 = 28.0;
+pub const ROW_H: f64 = 22.0;
+const PAD_H: f64 = 5.0;
+
+/// A machine's frame at (`x`, `y`), `w` wide, and the rect of each of its
+/// `rows`: every part keeps a rect of its own, so its lines end at its row.
+pub(super) fn frame(x: f64, y: f64, w: f64, rows: usize) -> (Rect, Vec<Rect>) {
+    let h = HEAD_H + rows as f64 * ROW_H + PAD_H;
+    let each = (0..rows)
+        .map(|r| Rect {
+            x,
+            y: y + HEAD_H + r as f64 * ROW_H,
+            w,
+            h: ROW_H,
+        })
+        .collect();
+    (Rect { x, y, w, h }, each)
+}
+
 /// What a part is, in the order a machine lists its parts (its rows, and
 /// the part whose place it takes while it has none of its own): its video
 /// node, its Dante devices, its services.
@@ -355,29 +376,15 @@ pub fn with_machines(
             Some(m) if frame[m] == usize::MAX => {
                 frame[m] = nodes.len();
                 let rows: Vec<&Node> = machines[m].parts.iter().map(|&p| &g.nodes[at[p]]).collect();
+                let unnamed = if machines[m].named { "" } else { NO_NAME };
                 nodes.push(Node {
-                    name: machines[m].name.clone(),
-                    kind: NodeKind::Machine,
-                    lines: [
-                        machines[m].addresses.clone(),
-                        if machines[m].named {
-                            String::new()
-                        } else {
-                            NO_NAME.to_owned()
-                        },
-                    ],
-                    badge: None,
-                    dsync: None,
-                    capture: None,
-                    out: None,
-                    same_name: None,
-                    hidden_sources: Vec::new(),
-                    health: None,
-                    app: None,
-                    of: None,
                     tx: rows.iter().map(|r| r.tx).sum(),
                     rx: rows.iter().map(|r| r.rx).sum(),
-                    dim: false,
+                    ..Node::new(
+                        machines[m].name.clone(),
+                        NodeKind::Machine,
+                        [machines[m].addresses.clone(), unnamed.to_owned()],
+                    )
                 });
                 for &p in &machines[m].parts {
                     now[at[p]] = nodes.len();

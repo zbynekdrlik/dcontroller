@@ -324,23 +324,8 @@ mod tests {
 
     #[test]
     fn a_part_is_offered_the_machines_on_the_map_and_the_joins_names_once() {
-        let node = |name: &str, kind: NodeKind| map::Node {
-            name: name.into(),
-            kind,
-            lines: [String::new(), String::new()],
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
-            of: None,
-            tx: 0,
-            rx: 0,
-            dim: false,
-        };
+        let node =
+            |name: &str, kind: NodeKind| map::Node::new(name, kind, [String::new(), String::new()]);
         let g = Graph {
             nodes: vec![
                 node("strih-snv", NodeKind::Machine),

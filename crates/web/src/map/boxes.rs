@@ -1,0 +1,243 @@
+//! The Map's boxes as SVG (#213, owner 8.12.2026: one look for every
+//! kind): the same frame for a Dante device, an absent one, an ASIO side,
+//! a video node and a rig service, its colour only its own trouble; a
+//! leg's own box one line; a machine's frame and its rows (#260) from
+//! [`machines`]. Every box carries what the page reads off it: its name
+//! (`data-node`), its place, the name a drag of it moves (`data-drag`),
+//! whether it stands at the top of its column (`data-top`) and what a
+//! click on it chooses (`data-sel`). Pure: [`super::svg_with`] calls it.
+
+use super::{
+    Graph, Node, NodeKind, Placed, State, drag_owner, esc, in_trouble, machine_of, machines,
+    node_sel, short, show,
+};
+
+/// How a drawing marks its boxes.
+pub(super) struct Marks<'a> {
+    /// Each box's own state (#213): its frame's colour, only for trouble.
+    pub states: Vec<State>,
+    /// The chosen box, of any kind.
+    pub chosen: Option<usize>,
+    /// The boxes that stay bright with what is chosen: the ends of the
+    /// chosen line or of the chosen box's lines, and a frame with its row.
+    pub ends: Vec<usize>,
+    /// "Problems only" is on: a box with no trouble steps back.
+    pub problems: bool,
+    /// A device looked for by name, lower case; empty for none.
+    pub find: &'a str,
+}
+
+impl Marks<'_> {
+    /// A box with no trouble of its own and no line in trouble is calm:
+    /// the one rule "only on a problem" uses too (#255).
+    fn calm(&self, g: &Graph, i: usize) -> bool {
+        self.problems && !in_trouble(g, i)
+    }
+
+    fn hit(&self, n: &Node) -> bool {
+        !self.find.is_empty() && n.name.to_lowercase().contains(self.find)
+    }
+}
+
+/// Box `i` of `g` as SVG, at its rect in `p`; `place` is its place's name
+/// as the page reads it off the box (empty in "no place set").
+pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> String {
+    let n = &g.nodes[i];
+    let r = p.nodes[i];
+    // What a drag of this box moves (#213): the name its place is kept
+    // by, the box it hangs from at the top.
+    let drag = esc(drag_owner(g, i));
+    // A box at the top of its column (#213): `drag.rs` orders a place's
+    // column by these.
+    let top = if n.of.is_none() { " data-top" } else { "" };
+    // What a click on it chooses (#213: every kind of box is chosen).
+    let pick = node_sel(g, i).map_or_else(String::new, |s| {
+        format!(r#" data-sel="{}""#, esc(&s.hash()))
+    });
+    // A machine's frame and its rows (#260), with the same marks as
+    // every box: its own trouble, chosen or an end of what is chosen,
+    // calm, found.
+    if n.kind == NodeKind::Machine || machine_of(g, i).is_some() {
+        let marks = format!(
+            "{}{}{}{}",
+            match m.states[i] {
+                State::Warn | State::Bad => format!(" {}", m.states[i].class()),
+                State::Ok | State::Unknown => String::new(),
+            },
+            if m.chosen == Some(i) {
+                " sel"
+            } else if m.ends.contains(&i) {
+                " rel"
+            } else {
+                ""
+            },
+            if m.calm(g, i) { " calm" } else { "" },
+            if m.hit(n) { " hit" } else { "" },
+        );
+        // What every box's tag says, as the page reads it off the box.
+        let data = format!(
+            r#" data-place="{}" data-drag="{drag}"{top}{pick}"#,
+            esc(place)
+        );
+        return machines::svg(g, i, r, &marks, &data);
+    }
+    if n.kind == NodeKind::Leg {
+        // A leg's own box (#198): its name; a click chooses its leg.
+        let leg = g
+            .edges
+            .iter()
+            .find(|e| e.to == i && e.leg.is_some())
+            .map_or(String::new(), |e| {
+                format!(r#" data-edge="{}""#, esc(&e.sel.hash()))
+            });
+        return format!(
+            r#"<g class="node leg{}{}" data-testid="map-node" data-node="{}"{leg} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text></g>"#,
+            if m.ends.contains(&i) { " rel" } else { "" },
+            if m.hit(n) { " hit" } else { "" },
+            esc(&n.name),
+            esc(place),
+            esc(&n.name),
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            r.x + 12.0,
+            r.y + 19.0,
+            esc(&short(&n.name, 26)),
+        );
+    }
+    let kind = match n.kind {
+        NodeKind::Device => "",
+        NodeKind::Missing => " missing",
+        NodeKind::Asio => " asio",
+        NodeKind::Video => " video",
+        NodeKind::Service => " service",
+        NodeKind::Leg => " leg",
+        NodeKind::Machine => " machine",
+    };
+    // Its frame's colour is its own trouble (#213): a rig service's
+    // health, a device's clock, capture or name; ok is no colour.
+    let health = match m.states[i] {
+        State::Warn | State::Bad => format!(" {}", m.states[i].class()),
+        State::Ok | State::Unknown => String::new(),
+    };
+    // A rig service's box (#197) carries its id; its name line is the
+    // app it says it is.
+    let service_attr = if n.kind == NodeKind::Service {
+        format!(r#" data-service="{}""#, esc(&n.name))
+    } else {
+        String::new()
+    };
+    let (name_line, sub_line) = if n.kind == NodeKind::Service {
+        (&n.lines[0], &n.name)
+    } else {
+        (&n.name, &n.lines[0])
+    };
+    let badge = n.badge.as_ref().map_or(String::new(), |(text, good)| {
+        format!(
+            r#"<text class="badge{}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
+            if *good { "" } else { " bad" },
+            r.x + r.w - 10.0,
+            r.y + 20.0,
+            esc(text)
+        )
+    });
+    let dsync = n.dsync.as_ref().map_or(String::new(), |(text, good)| {
+        format!(
+            r#"<text class="badge{}" data-testid="map-node-dsync" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
+            if *good { "" } else { " bad" },
+            r.x + r.w - 10.0,
+            r.y + 52.0,
+            esc(text)
+        )
+    });
+    // A camera's capture state: where the clock's badge is, or under
+    // it on a box that has both.
+    let capture = n.capture.as_ref().map_or(String::new(), |(text, good)| {
+        format!(
+            r#"<text class="badge{}" data-testid="map-node-capture" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
+            if *good { "" } else { " bad" },
+            r.x + r.w - 10.0,
+            r.y + if n.badge.is_some() { 36.0 } else { 20.0 },
+            esc(text)
+        )
+    });
+    // A video node's outputs' quality (#245): under the badges above
+    // it, coloured by its state.
+    let out = n.out.as_ref().map_or(String::new(), |(text, st)| {
+        let above = [n.badge.is_some(), n.capture.is_some()]
+            .into_iter()
+            .filter(|b| *b)
+            .count();
+        format!(
+            r#"<text class="badge{}" data-testid="map-node-out" data-state="{}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
+            match st {
+                State::Warn | State::Bad => format!(" {}", st.class()),
+                State::Ok | State::Unknown => String::new(),
+            },
+            st.class(),
+            r.x + r.w - 10.0,
+            r.y + 20.0 + 16.0 * above as f64,
+            esc(text)
+        )
+    });
+    // Two devices with its name (#169): said where its second line is.
+    // Else its sources the drawing leaves out while off (#255), named in
+    // its hover, instead of their lines across the Map.
+    let third = match n.same_name {
+        Some(count) => format!(
+            r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
+            r.x + 12.0,
+            r.y + 52.0,
+            esc(&format!("same name: {count} devices"))
+        ),
+        None if !n.hidden_sources.is_empty() => format!(
+            r#"<text class="sub" data-testid="map-node-hidden" data-count="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
+            n.hidden_sources.len(),
+            r.x + 12.0,
+            r.y + 52.0,
+            esc(&show::hidden_hover(&n.hidden_sources)),
+            esc(&show::hidden_words(n.hidden_sources.len()))
+        ),
+        None => format!(
+            r#"<text class="sub" x="{:.1}" y="{:.1}">{}</text>"#,
+            r.x + 12.0,
+            r.y + 52.0,
+            esc(&short(&n.lines[1], 32))
+        ),
+    };
+    let room = if n.badge.is_some() || n.capture.is_some() || n.out.is_some() {
+        17
+    } else {
+        24
+    };
+    format!(
+        r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service_attr} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}{out}</g>"#,
+        if m.chosen == Some(i) {
+            " sel"
+        } else if m.ends.contains(&i) {
+            " rel"
+        } else {
+            ""
+        },
+        if m.calm(g, i) { " calm" } else { "" },
+        if m.hit(n) { " hit" } else { "" },
+        esc(&n.name),
+        esc(place),
+        esc(&match n.same_name {
+            Some(count) => format!("{} (same name: {count} devices)", n.name),
+            None => n.name.clone(),
+        }),
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        r.x + 12.0,
+        r.y + 22.0,
+        esc(&short(name_line, room)),
+        r.x + 12.0,
+        r.y + 39.0,
+        esc(&short(sub_line, 32)),
+        third,
+    )
+}

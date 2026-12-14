@@ -616,7 +616,7 @@ fn a_join_to_a_machine_on_the_map_names_that_machines_parts_too() {
 // ---- The drawing: a frame with a row per part, each line at its row. ----
 
 use super::super::show::{self, Reveal};
-use super::super::{Layer, Placed, ROW_H, Rect, layout, machine_node_of, only, svg};
+use super::super::{Layer, Placed, Rect, layout, machine_node_of, only, svg};
 
 /// A path's first and last point.
 fn ends(d: &str) -> ((f64, f64), (f64, f64)) {
