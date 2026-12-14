@@ -500,6 +500,71 @@ fn an_absent_device_is_a_part_at_its_last_address_only_with_the_same_mac() {
         ..Devices::default()
     };
     assert!(machines(&unread).is_empty());
+    // A PC switched off and the PC that took its address: two machines,
+    // never one. The address names the one listed there now; the other
+    // goes by a part's name until it is named (two machines of one name
+    // would be one choice, one place, one drag).
+    let named = |d: &Devices, joins: &[MachineJoin]| -> Vec<(String, bool, Vec<String>)> {
+        let g = build(d, None, Span::H1);
+        let (parts, _) = facts(&g, d, None, &[]);
+        group(&parts, joins)
+            .into_iter()
+            .map(|m| {
+                let rows = m.parts.iter().map(|&p| parts[p].name.clone()).collect();
+                (m.name, m.named, rows)
+            })
+            .collect()
+    };
+    let rows = |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+    let other = "00:1d:c1:bb:00:02";
+    let both = Devices {
+        devices: vec![
+            with_mac(at("new-a", "10.77.7.115", 0, &[]), other),
+            with_mac(at("new-b", "10.77.7.115", 0, &[]), other),
+        ],
+        absent: vec![
+            gone(with_mac(at("old-a", "10.77.7.115", 0, &[]), pc)),
+            gone(with_mac(at("old-b", "10.77.7.115", 0, &[]), pc)),
+        ],
+        ..Devices::default()
+    };
+    assert_eq!(
+        named(&both, &[]),
+        [
+            ("10.77.7.115".to_owned(), false, rows(&["new-a", "new-b"])),
+            ("old-a".to_owned(), false, rows(&["old-a", "old-b"])),
+        ]
+    );
+    // Alone at its last address the PC that is off keeps that address for
+    // its name: it is the same machine on and off (its place is kept by
+    // that name).
+    assert_eq!(
+        named(&off, &[]),
+        [(
+            "10.77.7.115".to_owned(),
+            false,
+            rows(&["strih-intercom", "strih-obs"])
+        )]
+    );
+    // A join that names a machine by that address means the one listed
+    // there now: the part joins that one, the PC that is off stays apart.
+    let mut three = both.clone();
+    three.devices.push(with_mac(
+        at("far", "10.77.7.9", 0, &[]),
+        "00:1d:c1:cc:00:03",
+    ));
+    let joined = named(&three, &[join("far", "10.77.7.115")]);
+    assert_eq!(
+        joined,
+        [
+            (
+                "10.77.7.115".to_owned(),
+                true,
+                rows(&["far", "new-a", "new-b"])
+            ),
+            ("old-a".to_owned(), false, rows(&["old-a", "old-b"])),
+        ]
+    );
     // Two devices on the network at one address need no MAC: that is now.
     let live = Devices {
         devices: vec![
@@ -664,9 +729,28 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
         s.contains(r#"<text class="badge bad" data-testid="map-node-hidden" data-count="1""#),
         "{s}"
     );
+    // Drawn in the words' room: the trouble is cut, its mark stays whole
+    // (the row's hover says it all).
     assert!(s.contains(
-        "<title>gone: not on the network · not drawn</title>clock unlocked +1 off</text>"
+        "<title>gone: not on the network · not drawn</title>clock unlock… +1 off</text>"
     ));
+    assert!(s.contains("clock unlocked +1 off</title>"), "{s}");
+    let long = Row {
+        label: "desk".into(),
+        words: "same name: 2 devices +12 off".into(),
+        state: State::Bad,
+        hidden: 12,
+    };
+    assert_eq!(said(&long), "same name: … +12 off");
+    assert_eq!(said(&long).chars().count(), 20);
+    assert_eq!(
+        said(&calm("desk", "12 sources offline")),
+        "12 sources offline"
+    );
+    assert_eq!(
+        said(&calm("desk", "a trouble said in far too many words")),
+        "a trouble said in f…"
+    );
     g.nodes[desk].hidden_sources.clear();
     assert_eq!(
         row(&g, desk),

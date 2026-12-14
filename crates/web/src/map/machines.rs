@@ -91,8 +91,9 @@ pub struct Part {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
     pub name: String,
-    /// The name is its own: a join's, its video node's, or its one named
-    /// part's. `false`: its shared address, until it is named.
+    /// The name is its own: a join's or its video node's. `false`: it has
+    /// none yet and goes by its shared address (parts all off the network,
+    /// at an address another machine has now: by its first part's name).
     pub named: bool,
     /// Its parts (indices into the parts given), in [`Kind`]'s order, then
     /// by name.
@@ -166,7 +167,13 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
                     let all = members(sets, root);
                     match all.len() {
                         1 => join_of(root).map(str::to_owned),
-                        _ => Some(name_of(parts, &all, &join_of).0),
+                        _ => {
+                            // An address names the group that is listed
+                            // there now: where absent devices were last
+                            // seen may be another machine's since.
+                            let (name, own) = name_of(parts, &all, &join_of);
+                            (own || listed_at(parts, &all, &name)).then_some(name)
+                        }
                     }
                     .map(|name| (root, name))
                 })
@@ -199,7 +206,47 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
     }
     // In the order of their first part as given.
     machines.sort_by_key(|m| m.parts.iter().copied().min());
+    // An address names one machine, the one listed there now: another whose
+    // parts were last seen there goes by a part's name, so no two carry one
+    // name (a name is a machine's identity).
+    for k in 0..machines.len() {
+        let me = &machines[k];
+        // Another machine of the name `name`, if `also` holds for it.
+        let other = |name: &str, also: &dyn Fn(usize, &Machine) -> bool| {
+            machines
+                .iter()
+                .enumerate()
+                .any(|(j, o)| j != k && o.name.eq_ignore_ascii_case(name) && also(j, o))
+        };
+        let theirs = other(&me.name, &|j, o| {
+            o.named || j < k || listed_at(parts, &o.parts, &o.name)
+        });
+        if me.named || !theirs || listed_at(parts, &me.parts, &me.name) {
+            continue;
+        }
+        let free = me
+            .parts
+            .iter()
+            .map(|&i| &parts[i].name)
+            .find(|name| !other(name, &|_, _| true))
+            .cloned();
+        if let Some(name) = free {
+            machines[k].name = name;
+        }
+    }
     machines
+}
+
+/// Whether a part of `members` that is on the network now is at `address`.
+fn listed_at(parts: &[Part], members: &[usize], address: &str) -> bool {
+    members.iter().any(|&i| {
+        let p = &parts[i];
+        p.listed
+            && [&p.dante, &p.host]
+                .into_iter()
+                .flatten()
+                .any(|a| a.eq_ignore_ascii_case(address))
+    })
 }
 
 /// A machine's name: the join's if one of its parts has one (the first in
@@ -496,6 +543,23 @@ pub fn part_name(n: &Node) -> &str {
     }
 }
 
+/// A row's words as drawn, in their room (the name beside them keeps six
+/// characters): its trouble is cut before its sources left out, so that
+/// mark stays whole. The row's hover says them all.
+pub fn said(row: &Row) -> String {
+    let mark = match row.hidden {
+        0 => String::new(),
+        k => format!(" +{k} off"),
+    };
+    match row.words.strip_suffix(&mark) {
+        Some(trouble) if !mark.is_empty() => {
+            let room = WORDS.saturating_sub(mark.chars().count()).max(2);
+            format!("{}{mark}", short(trouble, room))
+        }
+        _ => short(&row.words, WORDS),
+    }
+}
+
 /// Row `i` of its machine in `g`.
 pub fn row(g: &Graph, i: usize) -> Row {
     let n = &g.nodes[i];
@@ -589,8 +653,7 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
     } else {
         String::new()
     };
-    // A row that says its sources left out keeps that whole (#255).
-    let said = short(&row.words, if row.hidden > 0 { WORDS + 8 } else { WORDS });
+    let said = said(&row);
     // What the name may take beside its words.
     let room = match said.chars().count() {
         0 => NAME,

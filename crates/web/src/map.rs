@@ -1640,18 +1640,28 @@ fn by_place(g: &Graph) -> Places {
 /// Where box `i`'s place is kept in `g.places`: under its own name. A
 /// machine (#260) with no place of its own takes the place of its first
 /// part that has one, in its rows' order (its video node, its Dante
-/// devices by name, its services). A machine's name compares case aside,
-/// as everywhere (a join may spell it anew).
+/// devices by name, its services).
 pub(super) fn placed_at(g: &Graph, i: usize) -> Option<usize> {
     let n = &g.nodes[i];
-    let at = |name: &str| g.places.iter().position(|(d, _)| d == name);
     if n.kind != NodeKind::Machine {
-        return at(&n.name);
+        return place_at(g, &n.name);
     }
-    g.places
-        .iter()
-        .position(|(d, _)| d.eq_ignore_ascii_case(&n.name))
-        .or_else(|| rows_of(g, i).into_iter().find_map(|r| at(&g.nodes[r].name)))
+    place_at(g, &n.name).or_else(|| {
+        rows_of(g, i)
+            .into_iter()
+            .find_map(|r| place_at(g, &g.nodes[r].name))
+    })
+}
+
+/// Where the place of the name `name` is kept in `g.places`. A name
+/// compares case aside, as everywhere (a join may spell a machine's name
+/// anew; the box keeps one place per name): its exact spelling first.
+fn place_at(g: &Graph, name: &str) -> Option<usize> {
+    g.places.iter().position(|(d, _)| d == name).or_else(|| {
+        g.places
+            .iter()
+            .position(|(d, _)| d.eq_ignore_ascii_case(name))
+    })
 }
 
 /// The names whose stored place the box called `name` stands by: its own.
@@ -1669,9 +1679,10 @@ pub fn placed_under(g: &Graph, name: &str) -> Vec<String> {
         .map(|(d, _)| d.clone())
         .collect();
     for r in rows_of(g, i) {
-        let part = &g.nodes[r].name;
-        if g.places.iter().any(|(d, _)| d == part) && !all.contains(part) {
-            all.push(part.clone());
+        if let Some(k) = place_at(g, &g.nodes[r].name)
+            && !all.contains(&g.places[k].0)
+        {
+            all.push(g.places[k].0.clone());
         }
     }
     if all.is_empty() {

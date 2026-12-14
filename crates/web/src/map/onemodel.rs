@@ -956,6 +956,25 @@ fn a_machine_takes_its_own_place_else_its_first_parts_and_its_rows_stand_with_it
     spelled.nodes[daw].name = "DAW".into();
     assert_eq!(titles(&spelled, Layer::Audio), ["Stage", NO_PLACE]);
     assert_eq!(placed_as(&only(&spelled, Layer::Audio), "DAW"), "daw");
+    // Its exact spelling first: a place stored under the name as it is
+    // spelled now is the one a drag writes, so it is the one read.
+    spelled.places.insert(0, ("Daw".into(), "FOH".into()));
+    spelled.places.push(("DAW".into(), "Regie".into()));
+    assert_eq!(placed_as(&only(&spelled, Layer::Audio), "DAW"), "DAW");
+    assert_eq!(
+        place_of(&spelled, machine_node_of(&spelled, "DAW").unwrap()),
+        Some("Regie")
+    );
+    // A part's place too: taking the machine's place away takes the place
+    // a part has under another spelling of its name.
+    let mut cased = g.clone();
+    cased.places = vec![("PLAYER".into(), "Stage".into())];
+    let a = only(&cased, Layer::Audio);
+    assert_eq!(
+        place_of(&a, machine_node_of(&a, "daw").unwrap()),
+        Some("Stage")
+    );
+    assert_eq!(placed_under(&a, "daw"), ["PLAYER"]);
     // `strih` in a place: on every view it stands there, whichever of its
     // parts the view shows.
     g.places.push(("strih".into(), "Regie".into()));

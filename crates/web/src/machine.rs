@@ -13,8 +13,7 @@ use crate::map::{self, Graph, NodeKind, Sel};
 use crate::mappage::MapCtl;
 
 const JOIN_HOVER: &str = "The machine (PC, mediabox, device) this part runs on: joined, it stands in that machine's box on the Map, with the machine's other parts.";
-const OUT_HOVER: &str =
-    "Clears the join. A part at the machine's own address stays in its box all the same.";
+const OUT_HOVER: &str = "Clears the join. A part at the machine's own address, or one that carries the machine's name, stays in its box all the same.";
 const NAME_HOVER: &str = "The machine's name on the Map. Every part of it is joined to that name, so the machine stays one when an address changes; its place follows the name.";
 
 /// The confirm's question for joining `parts` (the part itself first) to
@@ -78,10 +77,11 @@ pub fn offered(g: &Graph, places: Option<&Places>) -> Vec<String> {
 /// What naming the machine `old` (on the Map `g`) `new` asks of the
 /// server: every part of it joined to the name, with the name it had (its
 /// place is kept under its name and follows it). An empty `new` takes its
-/// name off: its parts' joins are cleared. `None` when there is nothing to
-/// ask: the name it has, or a name to take off a machine that has none of
-/// its own (no part of it is joined: its video node or its address names
-/// it).
+/// name off: its parts' joins are cleared, and its place goes to the part
+/// that carries the name, else to its first part; so the request names
+/// every part, in its rows' order. `None` when there is nothing to ask:
+/// the name it has, or a name to take off a machine that has none of its
+/// own (no part of it is joined: its video node or its address names it).
 pub fn name_request(
     g: &Graph,
     places: Option<&Places>,
@@ -100,7 +100,7 @@ pub fn name_request(
     Some(MachineSet {
         parts,
         machine: new.to_owned(),
-        was: (!new.is_empty()).then(|| old.to_owned()),
+        was: Some(old.to_owned()),
     })
 }
 
@@ -379,13 +379,14 @@ mod tests {
         // The name it has: nothing to ask. A machine the Map has not: none.
         assert_eq!(name_request(&g, None, "strih-snv", "strih-snv"), None);
         assert_eq!(name_request(&g, None, "nobody", "pc"), None);
-        // Its name taken off: its joins cleared, no place moved.
+        // Its name taken off: its joins cleared; every part in its rows'
+        // order and the name it had, so its place stays with a part.
         assert_eq!(
             name_request(&g, Some(&places), "10.77.7.30", ""),
             Some(MachineSet {
                 parts: names(&["ableton-dlisten", "ableton-dsend"]),
                 machine: String::new(),
-                was: None,
+                was: Some("10.77.7.30".into()),
             })
         );
         // A machine named by its video node has no join to clear: nothing
