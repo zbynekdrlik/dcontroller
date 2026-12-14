@@ -357,25 +357,28 @@ fn reader<'a>(
     }
 }
 
-/// The real read-back loop over one row of `rx-a` channel 2 with `action`
-/// from `source`, read as `states`: the reads made, the waits between
-/// them and the row's result.
+/// The real read-back (`read_rows`: the loop and each row's result) over
+/// one row of `rx-a` channel 2 with `action` from `source`, read as
+/// `states`: the reads made, the waits between them and the row's result.
 fn settled(action: &str, source: &str, states: &[&str]) -> (usize, usize, api::ApplyRow) {
     let d = site();
-    let r = row("rx-a", 2, "R", src("Out 2", source));
-    let rows = vec![(r.clone(), action.to_owned())];
+    let done = vec![(
+        row("rx-a", 2, "R", src("Out 2", source)),
+        action.to_owned(),
+        "already as the scene".to_owned(),
+    )];
     let (reads, waits) = (Cell::new(0), Cell::new(0));
-    let read = settle(
+    let mut rows = read_rows(
         "snv",
         &["rx-a".to_owned()],
-        &rows,
+        &done,
         SETTLE_READS,
         reader(states, &reads),
         || d.clone(),
         || waits.set(waits.get() + 1),
     );
-    let out = outcome(&r, action, "already as the scene", read.get("rx-a"));
-    (reads.get(), waits.get(), out)
+    assert_eq!(rows.len(), 1);
+    (reads.get(), waits.get(), rows.remove(0))
 }
 
 #[test]

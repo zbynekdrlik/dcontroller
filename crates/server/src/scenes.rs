@@ -382,6 +382,40 @@ fn settle(
     read
 }
 
+/// A read-back's rows: the receivers `devices` read until none of `done`'s
+/// rows (row, action, message) is still being set up ([`settle`]), then
+/// each row's result against its receiver's last read, logged. Pure over
+/// its three callbacks like [`settle`].
+fn read_rows(
+    name: &str,
+    devices: &[String],
+    done: &[(api::SceneRow, String, String)],
+    reads: usize,
+    read_rx: impl FnMut(&str) -> Result<Vec<api::RxChannel>, String>,
+    listed_now: impl FnMut() -> api::Devices,
+    wait: impl FnMut(),
+) -> Vec<api::ApplyRow> {
+    let pairs: Vec<(api::SceneRow, String)> = done
+        .iter()
+        .map(|(r, a, _)| (r.clone(), a.clone()))
+        .collect();
+    let read = settle(name, devices, &pairs, reads, read_rx, listed_now, wait);
+    done.iter()
+        .map(|(row, action, message)| {
+            let out = outcome(
+                row,
+                action,
+                message,
+                read.get(&row.rx_device.to_ascii_lowercase()),
+            );
+            info!(rx_device = %out.rx_device, rx_channel = out.rx_channel, action = %out.action,
+                asked = ?out.asked, after = ?out.after, state = ?out.state, status = ?out.status,
+                ok = out.ok, message = %out.message, "scene: row result");
+            out
+        })
+        .collect()
+}
+
 /// The rows a preview shows as changing.
 pub fn changed_keys(p: &api::ScenePreview) -> Vec<api::RowKey> {
     p.rows
@@ -882,33 +916,16 @@ impl Scenes {
         scene: &api::Scene,
         done: &[(api::SceneRow, String, String)],
     ) -> Vec<api::ApplyRow> {
-        let pairs: Vec<(api::SceneRow, String)> = done
-            .iter()
-            .map(|(r, a, _)| (r.clone(), a.clone()))
-            .collect();
-        let read = settle(
+        let rows = read_rows(
             &scene.name,
             &scene.devices,
-            &pairs,
+            done,
             SETTLE_READS,
             |d| dante::read_rx_now(dante, d),
             || dante::snapshot(dante),
             || std::thread::sleep(SETTLE_EVERY),
         );
         dante::mark_all_due(dante, &scene.devices);
-        done.iter()
-            .map(|(row, action, message)| {
-                let out = outcome(
-                    row,
-                    action,
-                    message,
-                    read.get(&row.rx_device.to_ascii_lowercase()),
-                );
-                info!(rx_device = %out.rx_device, rx_channel = out.rx_channel, action = %out.action,
-                    asked = ?out.asked, after = ?out.after, state = ?out.state, status = ?out.status,
-                    ok = out.ok, message = %out.message, "scene: row result");
-                out
-            })
-            .collect()
+        rows
     }
 }
