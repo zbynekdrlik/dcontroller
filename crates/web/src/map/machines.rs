@@ -177,7 +177,8 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
             // The name a group answers to. An address names the group
             // listed there now: a group all off the network keeps its last
             // address only while no other group is listed there and no
-            // earlier one goes by it (it may be another machine's since).
+            // earlier one was last seen there (it may be another machine's
+            // since; of two that are off, the first has it).
             let answers: Vec<Option<&str>> = (0..groups.len())
                 .map(|k| {
                     let (name, own) = said[k].as_ref()?;
@@ -185,10 +186,7 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
                         groups.iter().enumerate().any(|(j, other)| {
                             j != k
                                 && (listed_at(parts, other, name)
-                                    || (j < k
-                                        && said[j].as_ref().is_some_and(|(n, o)| {
-                                            !o && n.eq_ignore_ascii_case(name)
-                                        })))
+                                    || (j < k && seen_at(parts, other, name)))
                         })
                     };
                     (*own || listed_at(parts, &groups[k], name) || !taken())
@@ -256,14 +254,21 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
 
 /// Whether a part of `members` that is on the network now is at `address`.
 fn listed_at(parts: &[Part], members: &[usize], address: &str) -> bool {
-    members.iter().any(|&i| {
-        let p = &parts[i];
-        p.listed
-            && [&p.dante, &p.host]
-                .into_iter()
-                .flatten()
-                .any(|a| a.eq_ignore_ascii_case(address))
-    })
+    members
+        .iter()
+        .any(|&i| parts[i].listed && is_at(&parts[i], address))
+}
+
+/// Whether a part of `members` is, or was last seen, at `address`.
+fn seen_at(parts: &[Part], members: &[usize], address: &str) -> bool {
+    members.iter().any(|&i| is_at(&parts[i], address))
+}
+
+fn is_at(p: &Part, address: &str) -> bool {
+    [&p.dante, &p.host]
+        .into_iter()
+        .flatten()
+        .any(|a| a.eq_ignore_ascii_case(address))
 }
 
 /// A machine's name: the join's if one of its parts has one (the first in
@@ -459,7 +464,7 @@ pub fn with_machines(
     let (parts, at) = facts(g, d, video, services);
     let machines = group(&parts, joins);
     if machines.is_empty() {
-        return g.clone();
+        return Graph { parts, ..g.clone() };
     }
     // Each box's machine.
     let mut of_machine: Vec<Option<usize>> = vec![None; g.nodes.len()];
@@ -519,6 +524,7 @@ pub fn with_machines(
         nodes,
         edges,
         places: g.places.clone(),
+        parts,
     }
 }
 
@@ -718,6 +724,96 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         r.y + 15.0,
         esc(&short(&row.label, room)),
     )
+}
+
+/// What a change of one part's join would make of the machine it stands
+/// in now, asked of the grouping itself (`g.parts` and the joins).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// The machine's name now.
+    pub was: String,
+    /// Its rows now, in their order.
+    pub rows: Vec<String>,
+    /// The name of the machine its other rows stand in after the change;
+    /// `None`: they are no machine then.
+    pub now: Option<String>,
+}
+
+/// [`Change`] for `part` joined to `to` (`None`: its join taken out), the
+/// joins being `joins` now; `None` when the part stands in no machine.
+pub fn after_join(
+    g: &Graph,
+    joins: &[MachineJoin],
+    part: &str,
+    to: Option<&str>,
+) -> Option<Change> {
+    let parts = &g.parts;
+    let me = |i: usize| parts[i].name.eq_ignore_ascii_case(part);
+    let before = group(parts, joins);
+    let machine = before.iter().find(|m| m.parts.iter().any(|&i| me(i)))?;
+    let mut after: Vec<MachineJoin> = joins
+        .iter()
+        .filter(|j| !j.part.eq_ignore_ascii_case(part))
+        .cloned()
+        .collect();
+    if let Some(name) = to {
+        after.push(MachineJoin {
+            part: part.to_owned(),
+            machine: name.to_owned(),
+        });
+    }
+    let other = machine.parts.iter().copied().find(|&i| !me(i))?;
+    let now = group(parts, &after)
+        .into_iter()
+        .find(|m| m.parts.contains(&other))
+        .map(|m| m.name);
+    Some(Change {
+        was: machine.name.clone(),
+        rows: machine
+            .parts
+            .iter()
+            .map(|&i| parts[i].name.clone())
+            .collect(),
+        now,
+    })
+}
+
+/// The name the machine `part` stands in has now, when `part`'s join to
+/// `name` names that machine anew: sent with the join, so its place
+/// follows. That is when its other rows stand in a machine called `name`
+/// after the join; the join is that machine's only one (no other row's
+/// join is touched); the name it has is none of its rows' own (its
+/// address, or this part's join so far: a video node's place stays the
+/// node's); and nothing goes by `name` yet (joined to what is there, that
+/// one's place stands).
+pub fn named_anew_by(g: &Graph, joins: &[MachineJoin], part: &str, name: &str) -> Option<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let taken = g.parts.iter().any(|p| same(&p.name, name))
+        || joins.iter().any(|j| same(&j.machine, name))
+        || group(&g.parts, joins).iter().any(|m| same(&m.name, name));
+    let c = after_join(g, joins, part, Some(name))?;
+    let only = !c.rows.iter().any(|row| {
+        same(row, &c.was) || (!same(row, part) && joins.iter().any(|j| same(&j.part, row)))
+    });
+    (!taken && only && c.now.as_deref().is_some_and(|now| same(now, name))).then_some(c.was)
+}
+
+/// The machine `part` stands in, when taking `part`'s join out takes that
+/// machine's name off: it is then asked as the name taken off (every row,
+/// the name it had), so its place stays with a part. That is when the join
+/// is to the machine's name and is the last one to it (a part off the Map
+/// may carry it too), no other row has a join, and its other rows stand in
+/// a machine of another name after it.
+pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Change> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let mine = joins.iter().find(|j| same(&j.part, part))?;
+    let c = after_join(g, joins, part, None)?;
+    let last = !joins.iter().any(|j| {
+        !same(&j.part, part)
+            && (same(&j.machine, &c.was) || c.rows.iter().any(|row| same(row, &j.part)))
+    });
+    let gone = c.now.as_deref().is_some_and(|now| !same(now, &c.was));
+    (same(&mine.machine, &c.was) && last && gone).then_some(c)
 }
 
 /// The machine the part named `part` stands in on the Map, if any.

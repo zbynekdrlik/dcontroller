@@ -407,6 +407,10 @@ pub struct Graph {
     /// in the order their areas stand. Empty: the map is laid out by who
     /// sends and who receives.
     pub places: Vec<(String, String)>,
+    /// The rig's parts with the facts its machines were made from (#260),
+    /// kept by `machines::with_machines`: what a change of a join would
+    /// make of them is asked of the same grouping (`machines::after_join`).
+    pub parts: Vec<machines::Part>,
 }
 
 pub fn ms(us: u32) -> String {

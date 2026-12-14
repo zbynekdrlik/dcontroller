@@ -190,6 +190,7 @@ pub(super) fn sub(g: &Graph, keep: &[bool], line: impl Fn(&Edge) -> bool) -> Gra
         nodes,
         edges,
         places: g.places.clone(),
+        parts: g.parts.clone(),
     }
 }
 

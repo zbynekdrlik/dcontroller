@@ -105,57 +105,36 @@ pub fn name_request(
 }
 
 /// What joining `part` to the machine name `name` asks of the server: the
-/// part alone (a machine is one by its name). When the join renames the
-/// machine the part stands in, also the name it had, so its place follows:
-/// that is when the join will be the machine's only one, the name the
-/// machine has is none of its parts' (it goes by its address, or by this
-/// part's join so far; a video node's name stays that node's place), and
-/// nothing on the Map or in the joins goes by `name` yet (joined to what is
-/// there, that one's place stands).
+/// part alone (a machine is one by its name). When the join names the
+/// machine the part stands in anew (`machines::named_anew_by`), also the
+/// name it had, so its place follows.
 pub fn join_request(g: &Graph, places: Option<&Places>, part: &str, name: &str) -> MachineSet {
-    let taken = g.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(name))
-        || places.is_some_and(|p| {
-            p.machines
-                .iter()
-                .any(|j| j.machine.eq_ignore_ascii_case(name))
-        });
-    let joined = |row: &str| places.is_some_and(|p| p.machine_of(row).is_some());
-    let renamed = |m: &&str| {
-        map::machine_node_of(g, m).is_some_and(|i| {
-            !map::rows_of(g, i).into_iter().any(|r| {
-                let row = g.nodes[r].name.as_str();
-                row.eq_ignore_ascii_case(m) || (!row.eq_ignore_ascii_case(part) && joined(row))
-            })
-        })
-    };
+    let joins = places.map_or(&[][..], |p| p.machines.as_slice());
     MachineSet {
         parts: vec![part.to_owned()],
         machine: name.to_owned(),
-        was: map::machines::standing_in(g, part)
-            .filter(|m| !taken && renamed(m))
-            .map(str::to_owned),
+        was: map::machines::named_anew_by(g, joins, part, name),
     }
 }
 
-/// What taking `part` out of the machine `name` it is joined to asks: its
-/// join cleared. When that is the last join to the name and the part
-/// stands in that machine, the machine's name goes with the join: the
-/// request is the one that takes the name off ([`name_request`]: every
-/// row, the name it had), so its place stays with a part.
-pub fn out_request(g: &Graph, places: Option<&Places>, part: &str, name: &str) -> MachineSet {
-    let last = places.is_some_and(|p| {
-        !p.machines
-            .iter()
-            .any(|j| j.machine.eq_ignore_ascii_case(name) && !j.part.eq_ignore_ascii_case(part))
-    });
-    map::machines::standing_in(g, part)
-        .filter(|m| last && m.eq_ignore_ascii_case(name))
-        .and_then(|m| name_request(g, places, m, ""))
-        .unwrap_or_else(|| MachineSet {
+/// What taking `part` out of the machine it is joined to asks: its join
+/// cleared. When that takes the machine's name off
+/// (`machines::unnamed_by_out`), the request is the one that takes the
+/// name off (every row, the name it had), so its place stays with a part.
+pub fn out_request(g: &Graph, places: Option<&Places>, part: &str) -> MachineSet {
+    let joins = places.map_or(&[][..], |p| p.machines.as_slice());
+    match map::machines::unnamed_by_out(g, joins, part) {
+        Some(c) => MachineSet {
+            parts: c.rows,
+            machine: String::new(),
+            was: Some(c.was),
+        },
+        None => MachineSet {
             parts: vec![part.to_owned()],
             machine: String::new(),
             was: None,
-        })
+        },
+    }
 }
 
 async fn send(req: &MachineSet) -> Result<Places, String> {
@@ -255,7 +234,7 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
         };
         let req = all.with_untracked(|g| {
             m.places
-                .with_untracked(|pl| out_request(g, pl.as_ref(), &p, &name))
+                .with_untracked(|pl| out_request(g, pl.as_ref(), &p))
         });
         change(m, p.clone(), out_question(&p, &name), req, || {});
     };
@@ -449,136 +428,87 @@ mod tests {
 
     #[test]
     fn a_join_or_a_take_out_that_changes_the_machines_name_says_the_name_it_had() {
-        let node = |name: &str, kind: NodeKind, of: Option<usize>| map::Node {
-            of,
-            ..map::Node::new(name, kind, [String::new(), String::new()])
+        use map::machines::{Kind, Part};
+        // The Ableton PC: two Dante devices at one address. The rules are
+        // `map::machines`' (tested there on the SNV shape); here the two
+        // requests' shape.
+        let dante = |name: &str| Part {
+            name: name.into(),
+            kind: Kind::Dante,
+            dante: Some("10.77.7.30".into()),
+            host: None,
+            under: None,
+            listed: true,
+            macs: Vec::new(),
         };
-        // The Ableton PC by its address (no name yet), `strih-snv` by its
-        // video node, a desk alone.
-        let mut g = Graph {
-            nodes: vec![
-                node("10.77.7.30", NodeKind::Machine, None),
-                node("ableton-dlisten", NodeKind::Device, Some(0)),
-                node("ableton-dsend", NodeKind::Device, Some(0)),
-                node("strih-snv", NodeKind::Machine, None),
-                node("strih-snv", NodeKind::Video, Some(3)),
-                node("10.77.9.202:8790", NodeKind::Service, Some(3)),
-                node("desk", NodeKind::Device, None),
-            ],
+        let g = Graph {
+            parts: vec![dante("ableton-dlisten"), dante("ableton-dsend")],
             ..Graph::default()
         };
-        g.nodes[0].lines[1] = map::machines::NO_NAME.to_owned();
         let one = |part: &str, machine: &str, was: Option<&str>| MachineSet {
             parts: names(&[part]),
             machine: machine.into(),
             was: was.map(str::to_owned),
         };
-        // A join gives the nameless machine its first name: its place is
-        // under its address and follows.
-        assert_eq!(
-            join_request(&g, None, "ableton-dsend", "fohabl"),
-            one("ableton-dsend", "fohabl", Some("10.77.7.30"))
-        );
-        // Joined to what is on the Map already (a machine, a box) or to a
-        // name the joins have: that one's place stands, none follows.
-        for name in ["STRIH-SNV", "Desk"] {
+        let joined = |parts: &[&str]| Places {
+            machines: parts
+                .iter()
+                .map(|p| MachineJoin {
+                    part: (*p).into(),
+                    machine: "fohabl".into(),
+                })
+                .collect(),
+            ..Places::default()
+        };
+        // A join gives the machine (by its address so far) its first name:
+        // its place is under the address and follows. With the places not
+        // read yet there are no joins: the same.
+        for places in [None, Some(&Places::default())] {
             assert_eq!(
-                join_request(&g, None, "ableton-dsend", name),
-                one("ableton-dsend", name, None)
+                join_request(&g, places, "ableton-dsend", "fohabl"),
+                one("ableton-dsend", "fohabl", Some("10.77.7.30"))
             );
         }
-        let elsewhere = Places {
-            machines: vec![MachineJoin {
-                part: "not-listed".into(),
-                machine: "FohAbl".into(),
-            }],
-            ..Places::default()
-        };
+        // The one join that names it, changed: named anew. Spelled anew, or
+        // with another part joined too: the part alone.
+        let last = joined(&["ableton-dsend"]);
         assert_eq!(
-            join_request(&g, Some(&elsewhere), "ableton-dsend", "fohabl"),
-            one("ableton-dsend", "fohabl", None)
-        );
-        // A part of a machine that has a name, and a box alone: no name
-        // changes with the join.
-        assert_eq!(
-            join_request(&g, None, "10.77.9.202:8790", "regie"),
-            one("10.77.9.202:8790", "regie", None)
+            join_request(&g, Some(&last), "ableton-dsend", "abl2"),
+            one("ableton-dsend", "abl2", Some("fohabl"))
         );
         assert_eq!(
-            join_request(&g, None, "desk", "regie"),
-            one("desk", "regie", None)
+            join_request(&g, Some(&last), "ableton-dsend", "FohAbl"),
+            one("ableton-dsend", "FohAbl", None)
         );
-
-        // The Ableton PC named by its two parts' joins.
-        g.nodes[0].name = "fohabl".into();
-        g.nodes[0].lines[1] = String::new();
-        let join = |part: &str| MachineJoin {
-            part: part.into(),
-            machine: "fohabl".into(),
-        };
-        let both = Places {
-            machines: vec![join("ableton-dlisten"), join("ableton-dsend")],
-            ..Places::default()
-        };
-        // One of two joins taken out: the name stays, the part alone.
-        assert_eq!(
-            out_request(&g, Some(&both), "ableton-dsend", "fohabl"),
-            one("ableton-dsend", "", None)
-        );
-        // A part of it joined to another name while another part keeps
-        // the old one: no name before (the machine then carries two join
-        // names; the first joined row names it).
+        let both = joined(&["ableton-dlisten", "ableton-dsend"]);
         assert_eq!(
             join_request(&g, Some(&both), "ableton-dsend", "abl2"),
             one("ableton-dsend", "abl2", None)
         );
-        // The last join taken out: the machine's name goes with it, so the
-        // request takes the name off (every row, the name it had) and its
-        // place stays with a part.
-        let last = Places {
-            machines: vec![join("ableton-dsend")],
-            ..Places::default()
-        };
+        // One of two joins taken out: the name stays, the part alone.
         assert_eq!(
-            out_request(&g, Some(&last), "ableton-dsend", "FOHABL"),
+            out_request(&g, Some(&both), "ableton-dsend"),
+            one("ableton-dsend", "", None)
+        );
+        // The last join taken out: the machine's name goes with it, so the
+        // request takes the name off (every row, the name it had).
+        assert_eq!(
+            out_request(&g, Some(&last), "ableton-dsend"),
             MachineSet {
                 parts: names(&["ableton-dlisten", "ableton-dsend"]),
                 machine: String::new(),
                 was: Some("fohabl".into()),
             }
         );
-        // The part whose join alone names the machine, joined to a new
-        // name: the machine is named anew, its place follows.
+        // No join read, or a part that stands in no machine: the part alone.
         assert_eq!(
-            join_request(&g, Some(&last), "ableton-dsend", "abl2"),
-            one("ableton-dsend", "abl2", Some("fohabl"))
-        );
-        // The same name again, or spelled anew: no name changes.
-        assert_eq!(
-            join_request(&g, Some(&last), "ableton-dsend", "FohAbl"),
-            one("ableton-dsend", "FohAbl", None)
-        );
-        // A join that is not the last one stored (a part not on the Map
-        // carries the name too), and a part joined to a machine it does
-        // not stand in: the part alone.
-        let hidden = Places {
-            machines: vec![join("ableton-dsend"), join("not-listed")],
-            ..Places::default()
-        };
-        assert_eq!(
-            out_request(&g, Some(&hidden), "ableton-dsend", "fohabl"),
+            out_request(&g, None, "ableton-dsend"),
             one("ableton-dsend", "", None)
         );
-        let desk = Places {
-            machines: vec![MachineJoin {
-                part: "desk".into(),
-                machine: "lone".into(),
-            }],
-            ..Places::default()
-        };
+        assert_eq!(out_request(&g, Some(&last), "desk"), one("desk", "", None));
         assert_eq!(
-            out_request(&g, Some(&desk), "desk", "lone"),
-            one("desk", "", None)
+            join_request(&g, None, "desk", "regie"),
+            one("desk", "regie", None)
         );
     }
 

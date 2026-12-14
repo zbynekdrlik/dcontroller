@@ -255,8 +255,11 @@ fn one_part_is_no_machine_and_a_name_that_looks_alike_joins_nothing() {
     let (parts, _) = facts(&g, &d, None, &[]);
     assert_eq!(parts.len(), 3);
     assert!(group(&parts, &[]).is_empty());
-    // With no machine the graph is as it was.
-    assert_eq!(with_machines(&g, &d, None, &[], &[]), g);
+    // With no machine the graph is as it was, the parts' facts with it.
+    assert_eq!(
+        with_machines(&g, &d, None, &[], &[]),
+        Graph { parts, ..g.clone() }
+    );
     // Two video nodes at one host (a stand-in) with no service there are
     // not one machine: only a node and a service at its host are.
     let mut v = snv_video();
@@ -408,7 +411,8 @@ fn a_service_that_hangs_from_a_box_goes_where_that_box_goes() {
     // The test rig: the vdisplay at the desk's address hangs from the desk
     // (`services::host_box`). Alone the two are no machine: as today.
     let (g, d, v, services) = rig_facts();
-    assert_eq!(with_machines(&g, &d, Some(&v), &services, &[]), g);
+    let plain = with_machines(&g, &d, Some(&v), &services, &[]);
+    assert_eq!((&plain.nodes, &plain.edges), (&g.nodes, &g.edges));
     // The desk joined to a machine: its vdisplay is a row of that machine,
     // never a box hanging from a row.
     let m = with_machines(
@@ -581,6 +585,24 @@ fn an_absent_device_is_a_part_at_its_last_address_only_with_the_same_mac() {
             rows(&["far", "strih-intercom", "strih-obs"])
         )]
     );
+    // Two PCs that are off, last seen at one address: the first has the
+    // address, and a part joined to it is of that one only.
+    let mut two = alone.clone();
+    two.absent
+        .push(gone(with_mac(at("old-c", "10.77.7.115", 0, &[]), other)));
+    two.absent
+        .push(gone(with_mac(at("old-d", "10.77.7.115", 0, &[]), other)));
+    assert_eq!(
+        named(&two, &[join("far", "10.77.7.115")]),
+        [
+            (
+                "10.77.7.115".to_owned(),
+                true,
+                rows(&["far", "strih-intercom", "strih-obs"])
+            ),
+            ("old-c".to_owned(), false, rows(&["old-c", "old-d"])),
+        ]
+    );
     // Two devices on the network at one address need no MAC: that is now.
     let live = Devices {
         devices: vec![
@@ -599,6 +621,111 @@ fn an_absent_device_is_a_part_at_its_last_address_only_with_the_same_mac() {
     let (parts, _) = facts(&g, &unknown, None, &[]);
     let never = parts.iter().find(|p| p.name == "never-seen").unwrap();
     assert_eq!((never.dante.as_deref(), never.listed), (None, false));
+}
+
+#[test]
+fn what_a_join_or_a_take_out_does_to_a_machines_name_is_asked_of_the_grouping() {
+    let d = snv_devices();
+    let boxes = snv_boxes(&d);
+    let rig = |joins: &[MachineJoin]| {
+        with_machines(&boxes, &d, Some(&snv_video()), &snv_services(), joins)
+    };
+    let abl = [
+        "ABLETON-FOH-dlisten",
+        "ABLETON-FOH-dsend",
+        "band-asio-dante",
+    ];
+    let lone = "foh-abl-yamaha-accelerator";
+    let some = |name: &str| Some(name.to_owned());
+
+    // No join yet. A join gives the Ableton PC (by its address so far) its
+    // first name: the name it had goes with the join, its place follows.
+    let g = rig(&[]);
+    assert_eq!(named_anew_by(&g, &[], abl[1], "fohabl"), some("10.77.7.30"));
+    // Joined to what is there (a machine, a box alone, another machine's
+    // address): that one's place stands.
+    for name in ["STRIH-SNV", "Stream-SNV", "10.77.7.115"] {
+        assert_eq!(named_anew_by(&g, &[], abl[1], name), None, "{name}");
+    }
+    // A part of the machine its video node names: the node's place stays
+    // the node's. A box alone names no machine anew.
+    assert_eq!(named_anew_by(&g, &[], "10.77.9.202:8790", "regie"), None);
+    assert_eq!(named_anew_by(&g, &[], lone, "regie"), None);
+    assert_eq!(unnamed_by_out(&g, &[], abl[1]), None);
+
+    // The PC named by one join. That join changed names it anew; the same
+    // name spelled anew, or another part joined to another name (the PC
+    // then carries two join names), does not.
+    let one = [join(abl[1], "fohabl")];
+    let g = rig(&one);
+    assert_eq!(named_anew_by(&g, &one, abl[1], "abl2"), some("fohabl"));
+    assert_eq!(named_anew_by(&g, &one, abl[1], "FohAbl"), None);
+    assert_eq!(named_anew_by(&g, &one, abl[2], "abl2"), None);
+    // The last join taken out: the name goes, the PC is by its address
+    // again; asked with every row and the name it had.
+    assert_eq!(
+        unnamed_by_out(&g, &one, abl[1]),
+        Some(Change {
+            was: "fohabl".into(),
+            rows: abl.iter().map(|n| (*n).to_owned()).collect(),
+            now: some("10.77.7.30"),
+        })
+    );
+    // A part with no join has none to take out.
+    assert_eq!(unnamed_by_out(&g, &one, abl[2]), None);
+    // Not the last join: another row has one, or a part off the Map does.
+    let two = [join(abl[1], "fohabl"), join(abl[2], "fohabl")];
+    assert_eq!(unnamed_by_out(&rig(&two), &two, abl[2]), None);
+    let hidden = [join(abl[1], "fohabl"), join("not-listed", "fohabl")];
+    assert_eq!(unnamed_by_out(&rig(&hidden), &hidden, abl[1]), None);
+
+    // Two join names in one machine: the first joined row names it. That
+    // join taken out clears that join only: the other rows keep theirs.
+    let mixed = [
+        join(abl[0], "abl2"),
+        join(abl[1], "fohabl"),
+        join(lone, "fohabl"),
+    ];
+    let g = rig(&mixed);
+    assert_eq!(standing_in(&g, lone), Some("abl2"));
+    assert_eq!(unnamed_by_out(&g, &mixed, abl[0]), None);
+    assert_eq!(named_anew_by(&g, &mixed, abl[0], "abl3"), None);
+
+    // A box joined to a machine by the machine's own address: the machine
+    // goes by that address with or without it. Taken out, or joined
+    // elsewhere, the machine keeps its name and its place.
+    let by_address = [join(lone, "10.77.7.30")];
+    let g = rig(&by_address);
+    assert_eq!(standing_in(&g, lone), Some("10.77.7.30"));
+    assert_eq!(unnamed_by_out(&g, &by_address, lone), None);
+    assert_eq!(named_anew_by(&g, &by_address, lone, "truck"), None);
+
+    // The Dante side joined to the name the control side's video node
+    // carries: taken out, the machine keeps that name.
+    let side = [join("strih-snv-obs", "strih-snv")];
+    assert_eq!(unnamed_by_out(&rig(&side), &side, "strih-snv-obs"), None);
+    // A join that names the video node's machine: taken out, the machine
+    // goes by its node again, so its name is taken off.
+    let named = [join("10.77.9.202:8790", "regie")];
+    let off = unnamed_by_out(&rig(&named), &named, "10.77.9.202:8790").unwrap();
+    assert_eq!(
+        (off.was.as_str(), off.now.as_deref()),
+        ("regie", Some("strih-snv"))
+    );
+    assert_eq!(
+        off.rows,
+        ["strih-snv", "10.77.9.202:8790", "10.77.9.202:9240"]
+    );
+
+    // The facts ride on every view's graph, and on a rig with no machine.
+    assert_eq!(only(&g, Layer::Audio).parts, g.parts);
+    let bare = Devices {
+        devices: vec![at("desk", "10.0.7.21", 0, &[])],
+        ..Devices::default()
+    };
+    let none = with_machines(&build(&bare, None, Span::H1), &bare, None, &[], &[]);
+    assert_eq!(none.parts.len(), 1);
+    assert!(none.nodes.iter().all(|n| n.kind != NodeKind::Machine));
 }
 
 #[test]
