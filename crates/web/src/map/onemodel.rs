@@ -452,7 +452,7 @@ fn a_box_shows_its_own_trouble_by_its_frame_and_an_absent_one_is_dimmed() {
     );
     // Its state's word is its health's, as its panel's chip says it.
     assert_eq!(
-        node_state(&ic.nodes[service_node_of(&ic, "10.9.9.9:8790").unwrap()]),
+        node_state(&ic, service_node_of(&ic, "10.9.9.9:8790").unwrap()),
         (State::Warn, "warn".to_owned())
     );
     let mut g = rig();

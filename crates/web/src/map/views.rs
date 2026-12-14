@@ -131,7 +131,8 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// its capture, two devices with its name: bad; its outputs' quality,
 /// #245: warn or bad as its node judges it); an absent device is not on
 /// the network (dimmed, no colour). Its lines carry their own states.
-pub fn node_state(n: &super::Node) -> (State, String) {
+pub fn node_state(g: &Graph, i: usize) -> (State, String) {
+    let n = &g.nodes[i];
     if let Some(h) = n.health {
         // Its own word; its problems are its panel's figures and list.
         return (h, h.class().to_owned());
@@ -171,7 +172,7 @@ pub fn node_state(n: &super::Node) -> (State, String) {
 /// its lines in `g` is amber or red. The one rule for "Problems only"'s
 /// calm boxes and for a device set "only on a problem" (#255).
 pub fn in_trouble(g: &Graph, i: usize) -> bool {
-    node_state(&g.nodes[i]).0 >= State::Warn
+    node_state(g, i).0 >= State::Warn
         || g.edges
             .iter()
             .any(|e| (e.from == i || e.to == i) && e.state >= State::Warn)

@@ -139,7 +139,7 @@ pub fn MapDetail(
         let s = shown.get()?;
         let (class, text) = match chosen_box() {
             Some(i) => all.with(|g| {
-                let (st, word) = map::node_state(&g.nodes[i]);
+                let (st, word) = map::node_state(g, i);
                 box_chip(st, word)
             }),
             None => all.with(|g| map::edge_of(g, &s).map(rows::edge_chip))?,

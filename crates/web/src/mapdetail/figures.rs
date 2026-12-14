@@ -47,7 +47,7 @@ fn device(d: Detail, name: &str) -> AnyView {
             (k, 0) => format!("{k} · all clean"),
             (k, b) => format!("{k} · {b} in trouble"),
         };
-        let (st, word) = map::node_state(node);
+        let (st, word) = map::node_state(g, n);
         let word_of = |b: &Option<(String, bool)>| b.as_ref().map_or_else(|| "–".to_owned(), |c| c.0.clone());
         let own = match node.kind {
             map::NodeKind::Missing => tile(

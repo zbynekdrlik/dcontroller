@@ -2127,7 +2127,7 @@ fn marks(e: &Edge) -> (&'static str, String, String) {
 pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> String {
     let good = |e: &Edge| matches!(e.state, State::Ok | State::Unknown);
     // A box's own state (#213): its frame's colour, only for trouble.
-    let states: Vec<State> = g.nodes.iter().map(|n| node_state(n).0).collect();
+    let states: Vec<State> = (0..g.nodes.len()).map(|i| node_state(g, i).0).collect();
     // A box with no trouble of its own and no line in trouble is calm: the
     // one rule "only on a problem" uses too (#255).
     let calm = |i: usize| !in_trouble(g, i);
@@ -3209,7 +3209,7 @@ mod tests {
             let i = video_node_of(&g, "strih").unwrap();
             (
                 g.nodes[i].out.clone(),
-                node_state(&g.nodes[i]),
+                node_state(&g, i),
                 outs_of(&v, "strih").len(),
                 g,
             )
