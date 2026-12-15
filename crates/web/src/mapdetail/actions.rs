@@ -351,15 +351,25 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         })
         .unwrap_or_default()
     });
-    // Its addressing (#224): set, and the reboot that applies it.
+    // Its addressing (#224) and port mode (#268): set, and the reboot that
+    // applies them.
     let net = found
         .as_ref()
-        .and_then(|v| v.network.clone().filter(|n| !n.is_empty()).map(|n| (v.name.clone(), n)))
-        .map(|(device, ports)| {
-            let pending = ports.iter().any(|p| p.reboot_needed);
+        .and_then(|v| {
+            v.network
+                .clone()
+                .filter(|n| !n.is_empty())
+                .map(|n| (v.name.clone(), n, v.port_mode))
+        })
+        .map(|(device, ports, modes)| {
+            let pending = crate::netcfg::waits(&ports, modes.as_ref());
+            let set_ports = modes.map(|m| {
+                view! { <crate::netcfg::SetPorts device=device.clone() modes=m/> }
+            });
             view! {
                 <crate::netcfg::SetIp device=device.clone() ports=ports.clone()/>
-                {pending.then(|| view! { <crate::netcfg::RebootButton device=device ports=ports/> })}
+                {set_ports}
+                {pending.then(|| view! { <crate::netcfg::RebootButton device=device ports=ports modes=modes/> })}
             }
         });
     let body = match (found, absent) {

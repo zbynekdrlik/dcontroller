@@ -9,9 +9,18 @@
 //! follows the device's return and logs it. Nothing is sent without the
 //! dialog's Set or the reboot's confirm. The dialog is mounted once, outside
 //! the device poll, its draft in the [`NetCtl`] context.
+//!
+//! The port mode (#268): on a device that offers it (two interfaces, a mode
+//! that reads), the `what` line says "Ports: redundant" or "Ports:
+//! switched", then "after reboot: …" while the configured one differs;
+//! "Set ports…" (confirmed, naming the device and the other mode) sends
+//! `POST /api/ports`, and the same "Reboot" runs it.
 
 use dcontroller_api::NetPort;
-use dcontroller_api::netcfg::{Addressing, NetReply, Reboot, SetAddressing, port_name};
+use dcontroller_api::netcfg::{
+    Addressing, NetReply, PortMode, PortModes, PortsReply, Reboot, SetAddressing, SetPortMode,
+    port_name,
+};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -44,11 +53,21 @@ pub fn running(p: &NetPort) -> String {
     }
 }
 
+/// The port mode in the `what` line: `Ports: redundant`, then `after
+/// reboot: switched` while the configured one differs.
+pub fn ports_words(m: &PortModes) -> String {
+    let mut out = format!("Ports: {}", m.current.word());
+    if m.reboot_needed {
+        out.push_str(&format!(" · after reboot: {}", m.configured.word()));
+    }
+    out
+}
+
 /// The `what` line's part for a device's interfaces: one as it runs, two
 /// each by its name (`primary 10.77.7.104 · DHCP, secondary static …`),
-/// then `reboot needed` while a configuration waits; `None` without a
-/// network read.
-pub fn what(ports: &[NetPort]) -> Option<String> {
+/// then its port mode ([`ports_words`]), then `reboot needed` while a
+/// configuration or a port mode waits; `None` without a network read.
+pub fn what(ports: &[NetPort], modes: Option<&PortModes>) -> Option<String> {
     let list = shown(ports);
     if list.is_empty() {
         return None;
@@ -61,14 +80,23 @@ pub fn what(ports: &[NetPort]) -> Option<String> {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    if ports.iter().any(|p| p.reboot_needed) {
+    if let Some(m) = modes {
+        out.push_str(&format!(" · {}", ports_words(m)));
+    }
+    if waits(ports, modes) {
         out.push_str(" · reboot needed");
     }
     Some(out)
 }
 
-/// What a reboot applies: each pending interface's configuration.
-pub fn pending(ports: &[NetPort]) -> Vec<String> {
+/// A configuration or a port mode waits for the device's reboot.
+pub fn waits(ports: &[NetPort], modes: Option<&PortModes>) -> bool {
+    ports.iter().any(|p| p.reboot_needed) || modes.is_some_and(|m| m.reboot_needed)
+}
+
+/// What a reboot applies: each pending interface's configuration, then a
+/// pending port mode (`ports switched`).
+pub fn pending(ports: &[NetPort], modes: Option<&PortModes>) -> Vec<String> {
     ports
         .iter()
         .enumerate()
@@ -81,15 +109,29 @@ pub fn pending(ports: &[NetPort]) -> Vec<String> {
                 c.words()
             ))
         })
+        .chain(
+            modes
+                .filter(|m| m.reboot_needed)
+                .map(|m| format!("ports {}", m.configured.word())),
+        )
         .collect()
 }
 
 /// The reboot's confirmation question.
-pub fn reboot_question(device: &str, ports: &[NetPort]) -> String {
+pub fn reboot_question(device: &str, ports: &[NetPort], modes: Option<&PortModes>) -> String {
     format!(
         "Reboot {device}?\nIt applies: {}.\nIts audio stops until it is back.",
-        pending(ports).join("; ")
+        pending(ports, modes).join("; ")
     )
+}
+
+/// Why a port mode set asks for a reboot, under its question.
+const REBOOT_TO_RUN: &str = "The device must reboot to run it.";
+
+/// The port-mode set's confirmation question: the device, the mode asked,
+/// and that it runs after the reboot.
+pub fn ports_question(device: &str, mode: PortMode) -> String {
+    format!("Set ports of {device} to {}?\n{REBOOT_TO_RUN}", mode.word())
 }
 
 /// The dialog's fields.
@@ -177,8 +219,8 @@ const SAME_ADDRESS_HOVER: &str = "The same address for both: dstack has not prov
 
 /// The dialog and the reboot's state, kept past the panel's rebuilds: the
 /// device's interfaces when the dialog opened, the draft, the last answer
-/// (shown at the dialog), whether one runs, and the reboot's last answer
-/// per device.
+/// (shown at the dialog), whether one runs, and the reboot's and the port
+/// mode set's last answer per device.
 #[derive(Clone, Copy)]
 pub struct NetCtl {
     pub ports: RwSignal<Option<Vec<NetPort>>>,
@@ -186,6 +228,7 @@ pub struct NetCtl {
     pub answer: RwSignal<Option<(String, bool)>>,
     pub busy: RwSignal<bool>,
     pub reboot_note: RwSignal<Option<(String, String, bool)>>,
+    pub ports_note: RwSignal<Option<(String, String, bool)>>,
 }
 
 impl NetCtl {
@@ -196,12 +239,13 @@ impl NetCtl {
             answer: RwSignal::new(None),
             busy: RwSignal::new(false),
             reboot_note: RwSignal::new(None),
+            ports_note: RwSignal::new(None),
         }
     }
 }
 
 /// A reply in words and whether it was taken.
-fn said(r: Result<NetReply, String>) -> (String, bool) {
+fn said<T>(r: Result<dcontroller_api::SceneReply<T>, String>) -> (String, bool) {
     match r {
         Ok(r) => (r.message, r.ok),
         Err(e) => (format!("not sent: {e}"), false),
@@ -223,9 +267,65 @@ pub fn SetIp(device: String, ports: Vec<NetPort>) -> impl IntoView {
     }
 }
 
-/// The panel's "Reboot" of `device`, while a configuration waits for it.
+/// The panel's "Set ports…" of `device`, whose port mode is `modes`: it
+/// offers the mode the device is not configured to.
 #[component]
-pub fn RebootButton(device: String, ports: Vec<NetPort>) -> impl IntoView {
+pub fn SetPorts(device: String, modes: PortModes) -> impl IntoView {
+    let n = expect_context::<NetCtl>();
+    let ctl = expect_context::<Ctl>();
+    let name = StoredValue::new(device);
+    let mode = modes.configured.other();
+    let go = move |_| {
+        if n.busy.get_untracked() {
+            return;
+        }
+        let device = name.get_value();
+        if !window()
+            .confirm_with_message(&ports_question(&device, mode))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        n.busy.set(true);
+        spawn_local(async move {
+            let r = crate::scenes::post_json::<_, PortsReply>(
+                "/api/ports",
+                &SetPortMode {
+                    device: device.clone(),
+                    mode,
+                },
+            )
+            .await;
+            let (text, ok) = said(r);
+            n.ports_note.set(Some((device, text, ok)));
+            ctl.devices.set(Some(fetch_devices().await));
+            n.busy.set(false);
+        });
+    };
+    let note = move || {
+        n.ports_note
+            .get()
+            .filter(|(of, ..)| *of == name.get_value())
+            .map(|(_, text, ok)| {
+                view! { <span class=if ok { "muted small" } else { "bad small" } data-testid="map-ports-note">{text}</span> }
+            })
+    };
+    view! {
+        <button class="act" data-testid="map-set-ports" data-value=mode.word()
+            prop:disabled=move || n.busy.get() on:click=go
+            title="Sets the device's port mode: redundant (the secondary port is a network of its own) or switched (one more port of the primary's network). It runs after the device's reboot.">"Set ports…"</button>
+        {note}
+    }
+}
+
+/// The panel's "Reboot" of `device`, while a configuration or a port mode
+/// waits for it.
+#[component]
+pub fn RebootButton(
+    device: String,
+    ports: Vec<NetPort>,
+    modes: Option<PortModes>,
+) -> impl IntoView {
     let n = expect_context::<NetCtl>();
     let ctl = expect_context::<Ctl>();
     let name = StoredValue::new(device.clone());
@@ -235,7 +335,7 @@ pub fn RebootButton(device: String, ports: Vec<NetPort>) -> impl IntoView {
         }
         let device = name.get_value();
         if !window()
-            .confirm_with_message(&reboot_question(&device, &ports))
+            .confirm_with_message(&reboot_question(&device, &ports, modes.as_ref()))
             .unwrap_or(false)
         {
             return;
@@ -265,7 +365,7 @@ pub fn RebootButton(device: String, ports: Vec<NetPort>) -> impl IntoView {
     };
     view! {
         <button class="act" data-testid="map-reboot" prop:disabled=move || n.busy.get() on:click=go
-            title="Restarts the device so it takes its new address; its audio stops until it is back.">"Reboot"</button>
+            title="Restarts the device so it takes its new address or port mode; its audio stops until it is back.">"Reboot"</button>
         {note}
     }
 }
@@ -423,14 +523,14 @@ mod tests {
     fn the_what_line_says_each_interfaces_addressing_and_a_pending_reboot() {
         let dhcp = port("10.77.7.104", "255.255.255.0", false);
         assert_eq!(
-            what(std::slice::from_ref(&dhcp)).as_deref(),
+            what(std::slice::from_ref(&dhcp), None).as_deref(),
             Some("10.77.7.104 · DHCP")
         );
         let mut second = port("10.77.9.230", "255.255.254.0", true);
         second.gateway = "10.77.8.1".into();
         second.dns = "10.77.8.1".into();
         assert_eq!(
-            what(&[dhcp.clone(), second.clone()]).as_deref(),
+            what(&[dhcp.clone(), second.clone()], None).as_deref(),
             Some(
                 "primary 10.77.7.104 · DHCP, secondary static 10.77.9.230/23 · gw 10.77.8.1 · DNS 10.77.8.1"
             )
@@ -441,7 +541,7 @@ mod tests {
             ..NetPort::default()
         };
         assert_eq!(
-            what(&[dhcp.clone(), unplugged]).as_deref(),
+            what(&[dhcp.clone(), unplugged], None).as_deref(),
             Some("10.77.7.104 · DHCP")
         );
         let pending = NetPort {
@@ -450,13 +550,57 @@ mod tests {
             ..dhcp.clone()
         };
         assert_eq!(
-            what(std::slice::from_ref(&pending)).as_deref(),
+            what(std::slice::from_ref(&pending), None).as_deref(),
             Some("10.77.7.104 · DHCP · reboot needed")
         );
-        assert_eq!(what(&[]), None);
+        assert_eq!(what(&[], None), None);
         assert_eq!(
-            reboot_question("amp", &[pending]),
+            reboot_question("amp", &[pending], None),
             "Reboot amp?\nIt applies: primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1.\nIts audio stops until it is back."
+        );
+    }
+
+    #[test]
+    fn the_what_line_says_the_port_mode_and_the_reboot_it_waits_for() {
+        let dhcp = port("10.77.7.106", "255.255.255.0", false);
+        let no_link = NetPort {
+            ip: "172.31.17.18".into(),
+            netmask: "255.255.0.0".into(),
+            ..NetPort::default()
+        };
+        let rack = [dhcp.clone(), no_link];
+        let now = PortModes::new(PortMode::Redundant, PortMode::Redundant);
+        let line = what(&rack, Some(&now)).unwrap();
+        assert!(line.ends_with(" · Ports: redundant"), "{line}");
+        assert!(!line.contains("reboot"), "{line}");
+        assert!(!waits(&rack, Some(&now)));
+        let set = PortModes::new(PortMode::Redundant, PortMode::Switched);
+        let line = what(&rack, Some(&set)).unwrap();
+        assert!(
+            line.ends_with(" · Ports: redundant · after reboot: switched · reboot needed"),
+            "{line}"
+        );
+        assert!(waits(&rack, Some(&set)));
+        let back = PortModes::new(PortMode::Switched, PortMode::Switched);
+        assert_eq!(ports_words(&back), "Ports: switched");
+        // The reboot names what it applies: an addressing and the mode.
+        let pending = NetPort {
+            configured: Some(fixed("10.77.7.10")),
+            reboot_needed: true,
+            ..dhcp
+        };
+        assert_eq!(
+            reboot_question("rack", std::slice::from_ref(&pending), Some(&set)),
+            "Reboot rack?\nIt applies: primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1; ports switched.\nIts audio stops until it is back."
+        );
+        assert_eq!(
+            reboot_question("rack", &rack, Some(&set)),
+            "Reboot rack?\nIt applies: ports switched.\nIts audio stops until it is back."
+        );
+        // The set asks for the mode by name, and says the reboot runs it.
+        assert_eq!(
+            ports_question("rack", PortMode::Switched),
+            "Set ports of rack to switched?\nThe device must reboot to run it."
         );
     }
 
