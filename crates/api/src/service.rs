@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod lamp;
 mod v2;
+use lamp::leg_entries;
+pub use lamp::*;
 pub use v2::*;
 
 /// A leg's arrows (at the service's end, at the far end) as its way:
@@ -395,21 +398,9 @@ impl Service {
     /// entry with an id already seen is left out (the Map's address of a
     /// leg is its id). Fields of the wrong type read as missing.
     pub fn links(&self) -> Vec<Link> {
-        let Some(all) = self.status.get("links").and_then(Value::as_array) else {
-            return Vec::new();
-        };
         let word = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
         let mut out: Vec<Link> = Vec::new();
-        for v in all {
-            let Some(to) = word(v, "to").filter(|t| !t.is_empty()) else {
-                continue;
-            };
-            let id = word(v, "id")
-                .filter(|i| !i.is_empty())
-                .unwrap_or_else(|| to.clone());
-            if out.iter().any(|l| l.id == id) {
-                continue;
-            }
+        for (id, to, v) in leg_entries(&self.status) {
             out.push(Link {
                 id,
                 to,

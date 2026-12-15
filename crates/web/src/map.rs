@@ -321,6 +321,10 @@ pub struct Node {
     /// another box of the rig goes by that name (that box keeps its place),
     /// and for a second machine that went by it (the first keeps it).
     pub went_by: Option<String>,
+    /// A camera with a cambox whose tally light is not on that cambox's
+    /// USB (#265, `lamps::with_lamps`): a warn of its own state. `None` for
+    /// every other box, and while no tally service answers.
+    pub lamp: Option<crate::lamps::Trouble>,
 }
 
 impl Node {
@@ -346,6 +350,7 @@ impl Node {
             off: false,
             unreachable: false,
             went_by: None,
+            lamp: None,
         }
     }
 }

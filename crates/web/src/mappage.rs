@@ -360,6 +360,15 @@ pub fn MapPage() -> impl IntoView {
                     crate::services::with_services(&mut g, s, &d);
                 }
             });
+            // A camera's tally light not on its cambox's USB (#265): from
+            // the video nodes and the services, on the camera's box.
+            m.video.with(|v| {
+                m.services.with(|s| {
+                    if let (Some(Ok(v)), Some(Ok(s))) = (v, s) {
+                        crate::lamps::with_lamps(&mut g, &crate::lamps::troubles(v, s));
+                    }
+                });
+            });
             // The places the owner gave the devices (#122).
             m.places.with(|p| {
                 if let Some(p) = p {

@@ -380,7 +380,7 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         if n.dim { " dim" } else { "" },
         if n.off { " off" } else { "" },
         esc(&n.name),
-        esc(&hover.join(" · ")),
+        esc(&crate::lamps::with_hover(n, hover.join(" · "))),
         r.x,
         r.y,
         r.w,

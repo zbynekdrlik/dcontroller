@@ -363,6 +363,20 @@ function startNoSettings(at: string): Promise<Server> {
           l.driven_by = url.searchParams.get("by");
           if (state.drivers && l.letter && l.driven_by) state.drivers[l.letter] = l.driven_by;
           json({ driven_by: l.driven_by });
+        } else if (asked === "POST /_test/lamp" && url.searchParams.get("id") && url.searchParams.get("to")) {
+          // A lamp link of tally v0.1.2's shape (#265): a light (with a
+          // letter) or a cambox's USB bridge (`<cam>-usb`, no letter), who
+          // drives it and its own WiFi signal; a second ask for an id
+          // replaces it.
+          const p = url.searchParams;
+          const rssi = p.get("rssi");
+          const lamp = {
+            id: p.get("id")!, to: p.get("to")!, kind: "tally", direction: "down", health: "ok", problems: [] as string[],
+            detail: "off", ip: "10.199.0.53", letter: p.get("letter"), board: p.get("letter") ? "esp32s3" : null,
+            fw: p.get("letter") ? 12 : null, driven_by: p.get("by"), rssi_dbm: rssi === null ? null : Number(rssi), temp_c: null,
+          };
+          state.lights = [...state.lights.filter((l) => l.id !== lamp.id), lamp];
+          json(lamp);
         } else if (asked === "POST /_test/drivers") {
           state.drivers = url.searchParams.get("on") === "0" ? null : (state.drivers ?? first().drivers);
           json({ drivers: state.drivers });
