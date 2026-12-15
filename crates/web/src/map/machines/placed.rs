@@ -49,7 +49,9 @@ fn abl(word: Option<&str>) -> Service {
 }
 
 /// SNV's whole rig with its machines: the devices `d`, SNV's services and
-/// `more`, the operator's `joins` and the places as the store keeps them.
+/// `more`, the operator's `joins` and the places as the store keeps them,
+/// in the page's order: the places are on the graph before the machines
+/// are made (`with_machines` reads them: who keeps a name's place).
 fn rig(
     d: &dcontroller_api::Devices,
     more: &[Service],
@@ -61,12 +63,11 @@ fn rig(
     let mut g = build(d, None, Span::H1);
     with_video(&mut g, &snv_video(), Span::H1);
     crate::services::with_services(&mut g, &services, d);
-    let mut g = with_machines(&g, d, Some(&snv_video()), &services, joins);
     g.places = places
         .iter()
         .map(|(n, p)| ((*n).to_owned(), (*p).to_owned()))
         .collect();
-    g
+    with_machines(&g, d, Some(&snv_video()), &services, joins)
 }
 
 /// The place machine `name` stands in as the panel says it (`place_of`).
@@ -547,6 +548,11 @@ fn a_part_named_so_in_a_machine_that_reads_another_place_keeps_no_name() {
     let g = rig(&d, &[abl(Some("fohabl"))], &joins, &places);
     assert_eq!(standing(&g, "pc40"), Some("Stage"));
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    // With no place of its own on `dsend-foh`, the PC at .40 reads FOH
+    // through its row `foh-snv`: the place is its, the Ableton PC none.
+    let g = rig(&d, &[abl(Some("fohabl"))], &joins, &places[..1]);
+    assert_eq!(standing(&g, "pc40"), Some("FOH"));
+    assert_eq!(standing(&g, "fohabl"), None);
     // Give-up side: the service lists only its control address; the device
     // `foh-snv` is in the machine by the last row's join to its name. That
     // row's join to the word leaves the PC at .40 in Stage: the name is

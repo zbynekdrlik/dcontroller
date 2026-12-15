@@ -638,4 +638,8 @@ fn a_box_keeps_a_names_place_as_a_machine_called_so_or_a_part_named_so_that_read
     went[pc40] = Some("old-pc".to_owned());
     let old = placed(&["foh-snv", "old-pc"]);
     assert!(!goes_by(&pc, &mp, &went, &old, "foh-snv", abl));
+    // The name it went by has no place: it reads its first placed row's,
+    // `foh-snv`, so it keeps that name's place.
+    let unplaced = placed(&["foh-snv"]);
+    assert!(goes_by(&pc, &mp, &went, &unplaced, "foh-snv", abl));
 }
