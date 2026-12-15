@@ -480,28 +480,50 @@ pub fn named_anew_by(g: &Graph, joins: &[MachineJoin], part: &str, name: &str) -
 
 /// The machine `part` stands in, when taking `part`'s join out takes that
 /// machine's name off: it is then asked as the name taken off (every row,
-/// the name it had), so its place stays with a part. That is when the join
-/// is to the machine's name and is the last one to it (a part off the Map
-/// may carry it too), no other row has a join, and after it no machine
-/// goes by that name while its other rows are still one machine, or while
-/// none of its rows stands in a machine any more (a machine of one part by
-/// its join, #260, with what hangs from it: its place goes to the part).
+/// the name it had), so its place stays with a part (the row that carries
+/// the name, else the first row). That is when the join is to the
+/// machine's name and is the last one to it (a part off the Map may carry
+/// it too), no other row has a join, the name is no box's own outside the
+/// machine (that box's place is its own), and after it no machine goes by
+/// that name while its other rows are still one machine, or while none of
+/// its rows stands in a machine any more (a machine of one part by its
+/// join, #260, with what hangs from it).
 pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Change> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let mine = joins.iter().find(|j| same(&j.part, part))?;
     let c = after_join(g, joins, part, None)?;
-    let last = !joins.iter().any(|j| {
-        !same(&j.part, part)
-            && (same(&j.machine, &c.was) || c.rows.iter().any(|row| same(row, &j.part)))
-    });
-    let others = |rows: &[String]| {
-        rows.iter()
-            .filter(|r| !same(r, part) && c.rows.iter().any(|x| same(x, r)))
-            .count()
-    };
+    let row = |x: &str| c.rows.iter().any(|r| same(r, x));
+    let last = !joins
+        .iter()
+        .any(|j| !same(&j.part, part) && (same(&j.machine, &c.was) || row(&j.part)));
+    let foreign = g
+        .parts
+        .iter()
+        .any(|p| same(&p.name, &c.was) && !row(&p.name));
+    let others = |rows: &[String]| rows.iter().filter(|r| !same(r, part) && row(r)).count();
     let together = c.after.is_empty()
         || matches!(c.after.as_slice(), [(_, rows)] if others(rows) == others(&c.rows));
-    (same(&mine.machine, &c.was) && last && !c.kept && together).then_some(c)
+    (same(&mine.machine, &c.was) && last && !foreign && !c.kept && together).then_some(c)
+}
+
+/// The name the machine `part` stands in has now, when `part`'s join to its
+/// own name (`name`, case aside) leaves none of its rows in a machine: the
+/// same as its take-out ([`unnamed_by_out`]), so the join carries that name
+/// (`was`) and the place kept under it goes to the part's own name. None
+/// when a row carries that name (its place is that row's own).
+pub fn unnamed_by_own_name(
+    g: &Graph,
+    joins: &[MachineJoin],
+    part: &str,
+    name: &str,
+) -> Option<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if !same(part, name) {
+        return None;
+    }
+    unnamed_by_out(g, joins, part)?;
+    let c = after_join(g, joins, part, Some(name))?;
+    (c.after.is_empty() && !c.rows.iter().any(|r| same(r, &c.was))).then_some(c.was)
 }
 
 /// The name whose stored place the machine `part` stands in stands by

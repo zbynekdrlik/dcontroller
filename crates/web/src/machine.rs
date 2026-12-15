@@ -145,14 +145,17 @@ pub fn name_request(
 /// machine the part stands in anew (`machines::named_anew_by`), also the
 /// name it had, so its place follows; so too when it gives up the name a
 /// machine its services name stands by for its place
-/// (`machines::place_given_up_by`, #260).
+/// (`machines::place_given_up_by`, #260), and when a join to its own name
+/// leaves its machine of one part as its take-out would
+/// (`machines::unnamed_by_own_name`).
 pub fn join_request(g: &Graph, places: Option<&Places>, part: &str, name: &str) -> MachineSet {
     let joins = places.map_or(&[][..], |p| p.machines.as_slice());
     MachineSet {
         parts: vec![part.to_owned()],
         machine: name.to_owned(),
         was: map::machines::named_anew_by(g, joins, part, name)
-            .or_else(|| map::machines::place_given_up_by(g, joins, part, Some(name))),
+            .or_else(|| map::machines::place_given_up_by(g, joins, part, Some(name)))
+            .or_else(|| map::machines::unnamed_by_own_name(g, joins, part, name)),
     }
 }
 
