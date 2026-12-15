@@ -300,7 +300,8 @@ async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
     // one part. The server reads which parts are on the Map now: the v2
     // stand-in is (its services' read), its old alias join to `foh-snv`
     // stays; a part off the Map follows the name, as when a machine is
-    // named anew; the place goes to the new name.
+    // named anew; the place goes to the new name. The same for a take-out
+    // that gives a name up (the read is made for it too).
     let capture = v2_service("cam7");
     let mut shared = off();
     let services = std::sync::Arc::new(dcontroller::services::Services::new(std::slice::from_ref(
@@ -338,20 +339,45 @@ async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
         r#"{"parts":["row-x"],"machine":"cam7","was":"foh-snv"}"#,
     )
     .await;
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(status, StatusCode::OK, "{text}");
     let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
     assert!(r.ok, "{text}");
     assert_eq!(r.places.machine_of("row-x"), Some("cam7"));
     assert_eq!(r.places.machine_of("old-laptop"), Some("cam7"));
     assert_eq!(r.places.machine_of(&capture), Some("foh-snv"));
-    let at = |name: &str| {
+    let at = |r: &dcontroller_api::MachineReply, name: &str| {
         r.places
             .places
             .iter()
             .find(|p| p.device == name)
             .map(|p| p.place.clone())
     };
-    assert_eq!(at("cam7").as_deref(), Some("FOH"));
-    assert_eq!(at("foh-snv"), None);
+    assert_eq!(at(&r, "cam7").as_deref(), Some("FOH"));
+    assert_eq!(at(&r, "foh-snv"), None);
+
+    // A take-out that gives a name up: the stand-in on the Map keeps its
+    // join, the part off the Map is taken out with the name, and the place
+    // goes to the part taken out.
+    let stored = dcontroller_api::MachineSet {
+        parts: vec![capture.clone(), "old-pc".into(), "row-y".into()],
+        machine: "foh-x".into(),
+        was: None,
+    };
+    shared.history.set_machine(&stored, 2, "owner").unwrap();
+    shared.history.set_place("foh-x", "Stage", None).unwrap();
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/machine",
+        r#"{"parts":["row-y"],"machine":"","was":"foh-x"}"#,
+    )
+    .await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+    assert!(r.ok, "{text}");
+    assert_eq!(r.places.machine_of(&capture), Some("foh-x"));
+    assert_eq!(r.places.machine_of("old-pc"), None);
+    assert_eq!(r.places.machine_of("row-y"), None);
+    assert_eq!(at(&r, "row-y").as_deref(), Some("Stage"));
+    assert_eq!(at(&r, "foh-x"), None);
 }

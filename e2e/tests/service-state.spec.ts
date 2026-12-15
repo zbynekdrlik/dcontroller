@@ -11,7 +11,8 @@ import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, newEntries } from "../env";
 // with the box's token, read back, logged) and shows a refusal in the
 // service's own words. A machine the operator named and placed before its
 // service spoke v2 keeps that place under its new name until the new name
-// has a place of its own (read, nothing moved in the store).
+// has a place of its own (read, nothing moved in the store); its rows
+// joined to the word in their panels take the place along with the last.
 const DEVICE = "dc-e2e-device";
 const MACHINE = SERVICE.machine;
 
