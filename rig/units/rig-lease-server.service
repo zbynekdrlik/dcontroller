@@ -1,6 +1,6 @@
 [Unit]
-Description=camera-box rig-lease HTTP on :8890 — GET /rig-lease.json (#1277) + authenticated POST /rig-lease/* (issue 1432)
-Documentation=https://github.com/zbynekdrlik/camera-box
+Description=dcontroller rig-lease HTTP on :8890 — GET /rig-lease.json + authenticated POST /rig-lease/* (dcontroller#259)
+Documentation=https://github.com/zbynekdrlik/dcontroller
 # No ordering on network-online.target: dev1's user manager reads it as LoadState=not-found (a user
 # manager cannot see system targets, checked 7.10.2026), so it only looked like one.
 
@@ -22,9 +22,21 @@ ExecStart=/usr/bin/python3 %h/rig-live/current/lease/rig-lease-server.py --bind 
 Restart=on-failure
 RestartSec=5
 
-# EnvironmentFile is OPTIONAL (leading `-`): RIG_LEASE_DIR / RIG_LEASE_STALE_SECS both already
-# default correctly (see scripts/rig-lease-server.py's own doc comment) -- this file only matters
-# if a future deploy ever needs to override them without editing the unit.
+# dcontroller#259 step 2: the lease and the served marker file live in dev1's /var/lib/rig-lease, which
+# the two lease accounts share through a per-uid ACL (airuleset#1485): camera-box's scripts take the
+# lease there as newlevel, this server runs as dcontroller. The code defaults to the same paths; they
+# are spelled out here so the unit says where it reads and writes.
+Environment=RIG_LEASE_DIR=/var/lib/rig-lease/lock
+Environment=RIG_LEASE_SERVE_DIR=/var/lib/rig-lease/serve
+# The write routes' bearer token: a 0600 file of this account (rig/lease/rig_lease_write.py refuses
+# any other mode or owner), read per request, never printed.
+Environment=RIG_LEASE_TOKEN_FILE=%h/.secrets/rig-lease-token
+# No UMask=: under the default ACL of /var/lib/rig-lease the kernel does not apply the umask; the
+# create modes in the code (0666 / 0660 files, 0777 / 0770 dirs) keep the ACL mask open for the other
+# lease account.
+
+# EnvironmentFile is OPTIONAL (leading `-`): only for an override on one box without editing the unit
+# (e.g. RIG_LEASE_STALE_SECS).
 EnvironmentFile=-%h/.config/environment.d/rig-lease-server.conf
 
 # Logging
@@ -32,29 +44,19 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=rig-lease-server
 
-# Security hardening: a stdlib HTTP server that reads RIG_LEASE_DIR (/var/tmp/rig-lease by default)
-# and, since issue 1432, writes it only through scripts/lib/rig-lease.sh on an authenticated POST
-# (bearer token in the 0600 file ~/.config/camera-box/rig-lease-token, read-only under ProtectHome).
+# Security hardening: a stdlib HTTP server that reads RIG_LEASE_DIR and, on an authenticated POST,
+# writes it only through rig/lib/rig-lease.sh and the side files beside it. The token file under %h
+# stays readable with ProtectHome=read-only.
 #
-# PrivateTmp MUST stay "no" (declared intent -- see the VERIFIED-INERT note below for why it does
-# not currently DO anything on dev1): systemd's PrivateTmp namespaces BOTH /tmp AND /var/tmp, and
-# RIG_LEASE_DIR lives under /var/tmp/rig-lease, the SAME host path scripts/lib/rig-lease.sh writes
-# to from the E2E gate (a completely separate, non-systemd process). PrivateTmp=yes would put this
-# server in its OWN private /var/tmp, permanently isolated from the real lockdir -- it would always
-# report held=false regardless of the actual lease state, IF mount-namespacing were actually
-# engaging (see below, it currently is not). Never flip PrivateTmp to "yes" regardless.
+# Neither the lease nor the serve dir is under /tmp or /var/tmp any more, so PrivateTmp no longer
+# touches them; it stays "no" so a later move of either into /var/tmp cannot silently put this server
+# in its own private copy (it would report held=false forever).
 #
-# VERIFIED-INERT ON DEV1 TODAY (#1277 review, live-checked): as a `--user` unit under dev1's
-# current kernel policy (`kernel.apparmor_restrict_unprivileged_userns=1`, systemd 255, Ubuntu
-# 24.04), an UNPRIVILEGED user manager cannot create the mount namespace PrivateTmp/ProtectHome
-# rely on -- systemd silently SKIPS the namespacing rather than failing the unit. Live-checked: a
-# process under this unit's directives still saw the real /home/newlevel/devel AND a real host
-# /var/tmp marker even with PrivateTmp=yes forced on for the test. So right now neither directive
-# provides real isolation -- they are kept as DECLARED INTENT (harmless, and correct if this unit
-# is ever promoted to a system-level unit, or if dev1's kernel policy changes) rather than an
-# active guarantee. Do not read their mere presence here as proof of sandboxing without re-checking
-# against the live kernel policy at the time (this is `.claude/rules/rig-standing-services.md`'s
-# own §4 doctrine: verify a gate's premise live, don't trust a comment's claim).
+# Declared intent, not a verified sandbox: on 7.10.2026 (camera-box#1277 review, newlevel's user
+# manager) an UNPRIVILEGED user manager under dev1's kernel policy
+# (`kernel.apparmor_restrict_unprivileged_userns=1`, systemd 255, Ubuntu 24.04) could not create the
+# mount namespace ProtectHome/PrivateTmp need and skipped it silently. Re-check against the live kernel
+# before reading these lines as isolation.
 NoNewPrivileges=yes
 PrivateTmp=no
 ProtectHome=read-only

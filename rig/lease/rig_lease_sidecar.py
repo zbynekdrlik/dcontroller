@@ -8,9 +8,14 @@ read-modify-write takes an exclusive `fcntl.flock` on `<file>.lock`, and every w
 the same directory + `os.replace`, so a reader without the lock (the GET view) sees the old or the new
 complete file, never a torn one. Never inside the lease dir: its mere existence reads held=true.
 
-They sit in a shared, sticky dir (/var/tmp), and dev1 runs other accounts' CI runners: a file (or a
-lock) another account planted, a symlink, or a world-writable file is never trusted (refused, one
-stderr line), so nobody but this account can grant a booking or reorder the line.
+dcontroller#259 step 2: they sit beside the lockdir in dev1's `/var/lib/rig-lease`, which two accounts
+share through a per-uid ACL (airuleset#1485): camera-box's gate and booking CLI write as newlevel, the
+lease server as dcontroller. So a file is trusted by `rig_lease_trust` (this account's, root's, or the
+other account's in a dir no outsider can write), never by its uid alone; a symlink, a non-regular file
+or a world-writable file is never trusted (refused, one stderr line), and in sticky `/var/tmp` (the old
+place, where dev1 runs other accounts' CI runners) another account's file stays refused. Under a
+default ACL the create mode, not the umask, sets the mask that caps the other account's entry, so the
+lock and every written file are created `0o660`: a `0600` file would lock the other account out.
 """
 from __future__ import annotations
 
@@ -18,26 +23,24 @@ import contextlib
 import fcntl
 import json
 import os
-import stat
 import sys
 import tempfile
+
+import rig_lease_trust as rlt
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 # O_NONBLOCK: an open of a planted FIFO returns at once (then fails the regular-file check) instead of
 # blocking until a writer appears -- which would hang the server's write lock and the gate's beat.
 _OPEN_FLAGS = os.O_CLOEXEC | _NOFOLLOW | os.O_NONBLOCK
+# dcontroller#259 step 2: group bits = the ACL mask in the shared parent; 0600 would give the other lease
+# account nothing. Never a world bit.
+SHARED_FILE_MODE = 0o660
 
 
-def _trusted(fd: int) -> str:
-    """'' when the open file is a regular file of this account that nobody else may write, else why not."""
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode):
-        return "not a regular file"
-    if st.st_uid != os.getuid():
-        return f"owned by uid {st.st_uid}, not this account"
-    if st.st_mode & 0o002:
-        return "world-writable"
-    return ""
+def _trusted(fd: int, path: str) -> str:
+    """'' when the open file may be trusted (rig_lease_trust: a regular, not world-writable file of this
+    account or root, or of another account in a dir no outsider can write), else why not."""
+    return rlt.opened_file_problem(fd, path) or ""
 
 
 def beside(lease_dir: str, suffix: str) -> str:
@@ -47,10 +50,10 @@ def beside(lease_dir: str, suffix: str) -> str:
 
 @contextlib.contextmanager
 def locked(path: str):
-    """Hold an exclusive flock on `<path>.lock` (created 0600) for the block."""
-    fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | _OPEN_FLAGS, 0o600)
+    """Hold an exclusive flock on `<path>.lock` (created 0660, see SHARED_FILE_MODE) for the block."""
+    fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | _OPEN_FLAGS, SHARED_FILE_MODE)
     try:
-        why = _trusted(fd)
+        why = _trusted(fd, path + ".lock")
         if why:
             raise PermissionError(f"lock {path}.lock refused: {why}")
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -70,7 +73,7 @@ def read_json(path: str, what: str):
         print(f"[rig-lease] unreadable {what} {path}: {exc} -- read as empty", file=sys.stderr)
         return None
     try:
-        why = _trusted(fd)
+        why = _trusted(fd, path)
         if why:
             print(f"[rig-lease] untrusted {what} {path}: {why} -- read as empty", file=sys.stderr)
             return None
@@ -88,10 +91,12 @@ def read_json(path: str, what: str):
 
 
 def write_json(path: str, data: dict) -> None:
-    """Replace `path` atomically (temp file in the same dir + rename)."""
+    """Replace `path` atomically (temp file in the same dir + rename). mkstemp makes the temp 0600;
+    it becomes SHARED_FILE_MODE before the rename, so the other lease account can read the result."""
     fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", dir=os.path.dirname(path) or ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), SHARED_FILE_MODE)
             json.dump(data, f)
         os.replace(tmp, path)
     finally:
