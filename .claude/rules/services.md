@@ -1,0 +1,20 @@
+---
+paths:
+  - "crates/server/src/services.rs"
+  - "crates/server/src/services/**"
+  - "crates/server/tests/http_machine.rs"
+  - "crates/api/src/service.rs"
+  - "crates/api/src/service/**"
+  - "crates/api/src/machines.rs"
+  - "crates/api/src/machines/**"
+---
+
+# Rig services (server) and the machines' grouping
+
+- Contract v2 (#260, `docs/rig-service-contract.md`) is read in `services::parse` into `api::service::Service` (`machine`, `state`, `switchable`, `contract`); the v2 types and `off()` / `switchable()` / `unreachable()` live in `crates/api/src/service/v2.rs`, so `service.rs` (over 1000 lines before #260) does not grow.
+- A service id is `host:port` from `services::address`, which takes a host only as letters, digits, `.`, `-`, `_`: a machine service's listed `status_url` becomes such an id (`found::listed_id`), and a `?`, `#` or `@` would make the reader's URL (and a switch's token) go elsewhere. Keep that check if `address` is ever widened (IPv6).
+- Slots: configured ones (`found: None`) and the ones a machine service's lists found (`services/found.rs`, bounded, logged once per change of a list, every list taken in again after any drop). A found slot that stopped answering is asked every `DOWN_EVERY`, never every round (a powered-off mediabox would hold every round up by its 2 s waits).
+- A test that needs a service's status read: inside the crate `services.keep(id, Instant::now(), parse(id, body)?)` or `take_list`; from `tests/` (only the pub API) a loopback stand-in plus `services::start(services, stop)` and a bounded poll of `snapshot()` until the read is there, then `stop`. `Services::new(ids)` alone holds never-asked slots: no `machine`, no `state`.
+- What a join may do is asked of `dcontroller_api::machines` (`held`, `refused`, `renamed_by`) over `parts_of(devices, video, services)`: the server (`machine.rs` `refusal`, from `devices_now`, the video report, the services snapshot) and the page (`machine::join_asked`) ask the same rule on the same parts. A new rule goes there with a test on the SNV shape in `machines/tests.rs`; a "what moves with a part" question includes what hangs from it (`under`), since `group`'s hang rule needs a set of two.
+- `held` joins the part to `NOBODY` (a control character no box or join name can hold): never let that name reach a caller or a stored join.
+- Token files: `token_file` per `[[services]]` entry, read at each switch (`state::load_token`), refused when others may read the file; a test writes it with an explicit mode (`set_permissions`), and the E2E config `chmodSync`s it (node's `writeFileSync` mode applies only to a new file).

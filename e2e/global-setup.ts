@@ -167,6 +167,11 @@ function startService(at: string): Promise<Server> {
       mute: { title: "Mute", type: "boolean" },
     },
   };
+  // Contract v2 (#260), only while a spec turns it on: the machine it says
+  // it runs on, its state, a switch with the box's bearer token.
+  let v2 = false;
+  let state = "on";
+  let busy: string | null = null;
   const status = () => {
     const found = config.ndi.source === "CAM 2";
     return {
@@ -176,7 +181,8 @@ function startService(at: string): Promise<Server> {
       health: found ? "ok" : "warn",
       problems: found ? [] : [`NDI source not found: ${config.ndi.source}`],
       ndi_connected: found,
-      fps: found ? 50 : 0,
+      fps: found && state === "on" ? 50 : 0,
+      ...(v2 ? { contract: 2, machine: { name: SERVICE.machine, addresses: [host] }, state, switchable: true } : {}),
     };
   };
   const [host, port] = at.split(":");
@@ -204,12 +210,34 @@ function startService(at: string): Promise<Server> {
             rev += 1;
             send(200, config, true);
           }
+        } else if (at === "PUT /api/state" && v2) {
+          // 401 without the token, 409 while told busy, else switched and
+          // its status read back (202).
+          const asked = JSON.parse(raw).state;
+          if (req.headers.authorization !== `Bearer ${SERVICE.token}`) send(401, { error: "no valid token" });
+          else if (busy !== null) {
+            send(409, { error: busy });
+            busy = null;
+          } else if (asked !== "on" && asked !== "off") send(400, { error: `state ${asked} is not on or off` });
+          else {
+            state = asked;
+            send(202, status());
+          }
+        } else if (req.method === "POST" && req.url?.startsWith("/_test/v2")) {
+          v2 = new URL(req.url, "http://x").searchParams.get("on") === "1";
+          send(200, { v2 });
+        } else if (req.method === "POST" && req.url?.startsWith("/_test/busy")) {
+          busy = new URL(req.url, "http://x").searchParams.get("error");
+          send(200, { busy });
         } else if (at === "POST /_test/touch") {
           rev += 1;
           send(200, { rev });
         } else if (at === "POST /_test/reset") {
           config = first();
           rev += 1;
+          v2 = false;
+          state = "on";
+          busy = null;
           send(200, { rev });
         } else send(404, { error: "not found" });
       });

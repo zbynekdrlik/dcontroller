@@ -45,6 +45,21 @@ pub struct MachineSet {
     pub was: Option<String>,
 }
 
+/// `POST /api/machine`'s answer: the places with the joins as they are
+/// after it. A refusal (#260: a part held by its named machine takes no
+/// other name, `machines::refused`) is `ok: false` with the reason in
+/// words and nothing stored, never an HTTP error the browser would log.
+/// The places' fields stand beside `ok`, so a reader of the places alone
+/// reads it as before.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachineReply {
+    pub ok: bool,
+    pub message: String,
+    #[serde(flatten)]
+    pub places: Places,
+}
+
 impl Places {
     /// The machine `part` is joined to (case aside), if any.
     pub fn machine_of(&self, part: &str) -> Option<&str> {

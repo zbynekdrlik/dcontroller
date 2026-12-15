@@ -49,10 +49,21 @@ const ANSWER_TEXT: usize = 300;
 pub struct Entry {
     /// `host` or `host:port`.
     pub address: String,
+    /// The file holding the bearer token its `PUT /api/state` sends
+    /// (#260, contract v2 §5): an absolute path, a file others may not
+    /// read (`root:dcontroller 0640`), from the secret store. Read at each
+    /// switch; never logged, never sent to the browser. The services a
+    /// machine service lists send the token of the entry they were found
+    /// through (one rig token).
+    #[serde(default)]
+    pub token_file: Option<std::path::PathBuf>,
 }
 
 /// An address as `host:port` (port 80 when it names none); `Err` for one
-/// that is no plain `host[:port]`.
+/// that is no plain `host[:port]`. The host is an IPv4 address or a name of
+/// letters, digits, `.`, `-` and `_`: nothing that could make the URL built
+/// from it another request (a `?`, `#`, `@`; #260, a machine service's
+/// listed `status_url` becomes such an address).
 pub fn address(entry: &str) -> Result<String, String> {
     let a = entry.trim();
     if a.is_empty() {
@@ -63,17 +74,23 @@ pub fn address(entry: &str) -> Result<String, String> {
             "service address {a:?} is no host[:port] (no scheme, no path)"
         ));
     }
+    let plain = |host: &str| {
+        !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
     match a.rsplit_once(':') {
         Some((host, port)) => {
-            let ok =
-                !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok_and(|p| p > 0);
+            let ok = plain(host) && port.parse::<u16>().is_ok_and(|p| p > 0);
             if ok {
                 Ok(a.to_owned())
             } else {
                 Err(format!("service address {a:?} is no host[:port]"))
             }
         }
-        None => Ok(format!("{a}:{PORT}")),
+        None if plain(a) => Ok(format!("{a}:{PORT}")),
+        None => Err(format!("service address {a:?} is no host[:port]")),
     }
 }
 
@@ -82,7 +99,8 @@ pub fn host_of(id: &str) -> &str {
     id.rsplit_once(':').map_or(id, |(h, _)| h)
 }
 
-/// Checks the config's services: each a plain address, none twice.
+/// Checks the config's services: each a plain address, none twice, a
+/// token file an absolute path.
 pub fn check(entries: &[Entry]) -> Result<Vec<String>, String> {
     let mut ids: Vec<String> = Vec::new();
     for e in entries {
@@ -90,9 +108,20 @@ pub fn check(entries: &[Entry]) -> Result<Vec<String>, String> {
         if ids.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
             return Err(format!("service {id} is named twice in [[services]]"));
         }
+        if e.token_file.as_ref().is_some_and(|f| !f.is_absolute()) {
+            return Err(format!("service {id}: token_file is no absolute path"));
+        }
         ids.push(id);
     }
     Ok(ids)
+}
+
+/// The token file of each checked entry that names one, by its id.
+pub fn token_files(entries: &[Entry]) -> Vec<(String, std::path::PathBuf)> {
+    entries
+        .iter()
+        .filter_map(|e| Some((address(&e.address).ok()?, e.token_file.clone()?)))
+        .collect()
 }
 
 /// A status body as the API gives it; `Err` when it is no JSON object.
@@ -110,6 +139,34 @@ pub fn parse(id: &str, body: &str) -> Result<svc::Service, String> {
         Some(Value::Array(a)) => a.iter().map(svc::text).collect(),
         _ => Vec::new(),
     };
+    // Contract v2 (#260, `docs/rig-service-contract.md` §2-§3): the machine
+    // it runs on, its state, whether it takes a switch. A field of the
+    // wrong shape reads as missing (an older service, §7).
+    let machine = o.get("machine").and_then(Value::as_object).and_then(|m| {
+        // A machine's name as a join's (#260): plain text, at most
+        // `MACHINE_LEN` characters, so its place can be kept.
+        let name = m.get("name")?.as_str()?.trim();
+        let plain = !name.is_empty()
+            && name.chars().count() <= api::MACHINE_LEN
+            && !name.chars().any(char::is_control);
+        plain.then(|| svc::ServiceMachine {
+            name: name.to_owned(),
+            addresses: m
+                .get("addresses")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str()?.trim().parse::<std::net::Ipv4Addr>().ok())
+                .filter(|a| !a.is_loopback() && !a.is_link_local() && !a.is_unspecified())
+                .map(|a| a.to_string())
+                .collect(),
+        })
+    });
+    let state = o
+        .get("state")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "on" | "off"))
+        .map(str::to_owned);
     Ok(svc::Service {
         id: id.to_owned(),
         host: host_of(id).to_owned(),
@@ -122,6 +179,11 @@ pub fn parse(id: &str, body: &str) -> Result<svc::Service, String> {
         age_s: Some(0),
         error: None,
         tally_drivers: std::collections::BTreeMap::new(),
+        contract: o.get("contract").and_then(Value::as_u64),
+        machine,
+        state,
+        switchable: o.get("switchable").and_then(Value::as_bool),
+        listed_by: None,
     })
 }
 
@@ -188,19 +250,20 @@ fn transport(t: &ureq::Transport) -> String {
     )
 }
 
-/// Sends one request; any HTTP status is an [`Answer`], only a request that
-/// got none is `Err`.
+/// Sends one request with `headers` (`If-Match`, a switch's
+/// `Authorization`: never logged); any HTTP status is an [`Answer`], only a
+/// request that got none is `Err`.
 fn send(
     agent: &ureq::Agent,
     method: &str,
     url: &str,
     wait: Duration,
-    if_match: Option<&str>,
+    headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Result<Answer, String> {
     let mut req = agent.request(method, url).timeout(wait);
-    if let Some(tag) = if_match {
-        req = req.set("If-Match", tag);
+    for (k, v) in headers {
+        req = req.set(k, v);
     }
     let got = match body {
         Some(b) => req.set("Content-Type", "application/json").send_string(b),
@@ -271,6 +334,36 @@ struct Slot {
     /// The driver last seen per letter of its tally lights (#246), kept on
     /// disk across restarts (`services/drivers.rs`).
     drivers: std::collections::BTreeMap<String, String>,
+    /// Who found it (#260, contract v2 §4): `None` for a service the box's
+    /// config names; else the machine service whose list named it.
+    found: Option<found::Found>,
+    /// The machine service whose `services` list names it now (a
+    /// configured service too): its machine's word for it.
+    listed_by: Option<String>,
+    /// The bearer token's file its switch sends (#260): its config
+    /// entry's, or the one of the entry it was found through.
+    token: Option<std::path::PathBuf>,
+}
+
+impl Slot {
+    /// A slot for `id`, not asked yet.
+    fn new(id: &str) -> Slot {
+        Slot {
+            service: svc::Service {
+                id: id.to_owned(),
+                host: host_of(id).to_owned(),
+                error: Some(svc::NOT_ASKED.to_owned()),
+                ..svc::Service::default()
+            },
+            at: None,
+            misses: 0,
+            started: None,
+            drivers: std::collections::BTreeMap::new(),
+            found: None,
+            listed_by: None,
+            token: None,
+        }
+    }
 }
 
 /// What every request to a service says it comes from (vdisplay logs it
@@ -292,11 +385,24 @@ pub struct Services {
     /// The services said in the log to serve no settings (#202): said once
     /// while it holds.
     no_settings: Mutex<std::collections::BTreeSet<String>>,
+    /// The services said in the log to name a machine no join could carry
+    /// (#260): said once while it holds.
+    odd_machine: Mutex<std::collections::BTreeSet<String>>,
     /// Where the tally drivers last seen are kept (#246); `None`: in memory
     /// only (tests).
     drivers_file: Option<std::path::PathBuf>,
     /// One write of that file at a time.
     writing_drivers: Mutex<()>,
+    /// Switches on or off (#260), one at a time: their own lock, never a
+    /// config save's.
+    switching: Mutex<()>,
+    /// Each machine service's list as last taken in (#260), by
+    /// `found::key`: a list taken again unchanged changes nothing and says
+    /// nothing in the log.
+    lists: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
+    /// When the venue's machine services were last asked
+    /// (`GET /api/machines`, #260).
+    machines_at: Mutex<Option<Instant>>,
 }
 
 impl std::fmt::Debug for Services {
@@ -316,22 +422,7 @@ impl Services {
     pub fn new(ids: &[String]) -> Self {
         let names = Names::default();
         Services {
-            slots: RwLock::new(
-                ids.iter()
-                    .map(|id| Slot {
-                        service: svc::Service {
-                            id: id.clone(),
-                            host: host_of(id).to_owned(),
-                            error: Some(svc::NOT_ASKED.to_owned()),
-                            ..svc::Service::default()
-                        },
-                        at: None,
-                        misses: 0,
-                        started: None,
-                        drivers: std::collections::BTreeMap::new(),
-                    })
-                    .collect(),
-            ),
+            slots: RwLock::new(ids.iter().map(|id| Slot::new(id)).collect()),
             agent: ureq::AgentBuilder::new()
                 .resolver(names.clone())
                 .user_agent(&user_agent())
@@ -340,9 +431,28 @@ impl Services {
             saving: Mutex::new(()),
             tallying: Mutex::new(()),
             no_settings: Mutex::new(std::collections::BTreeSet::new()),
+            odd_machine: Mutex::new(std::collections::BTreeSet::new()),
             drivers_file: None,
             writing_drivers: Mutex::new(()),
+            lists: Mutex::new(std::collections::BTreeMap::new()),
+            machines_at: Mutex::new(None),
+            switching: Mutex::new(()),
         }
+    }
+
+    /// Each configured service's bearer token file (#260), by its id
+    /// ([`token_files`]): what its switch sends.
+    pub fn with_tokens(self, files: &[(String, std::path::PathBuf)]) -> Self {
+        {
+            let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
+            for s in slots.iter_mut() {
+                s.token = files
+                    .iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(&s.service.id))
+                    .map(|(_, f)| f.clone());
+            }
+        }
+        self
     }
 
     fn ids(&self) -> Vec<String> {
@@ -380,7 +490,7 @@ impl Services {
             "GET",
             &format!("http://{id}{path}"),
             wait,
-            None,
+            &[],
             None,
         );
         if r.is_err() {
@@ -409,7 +519,7 @@ impl Services {
     /// and is dropped (`false`). Each answer's tally drivers are remembered
     /// per letter, and written to disk when they change.
     fn take_in(&self, id: &str, started: Instant, read: Result<svc::Service, String>) -> bool {
-        let changed = {
+        let (changed, odd) = {
             let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
             let Some(s) = slots.iter_mut().find(|s| s.service.id == id) else {
                 return false;
@@ -430,6 +540,7 @@ impl Services {
             );
             let changed = answered && remember(&mut s.drivers, &s.service.status);
             s.service.tally_drivers = s.drivers.clone();
+            s.service.listed_by.clone_from(&s.listed_by);
             let (now, why) = s.service.state();
             if was != now {
                 if now == "ok" {
@@ -438,12 +549,37 @@ impl Services {
                     warn!(service = %id, state = now, why = %why, "service: state changed");
                 }
             }
-            changed
+            // A machine its status names that no join could carry (#260):
+            // read as none, so it stands outside that machine.
+            let odd = answered
+                && s.service.machine.is_none()
+                && s.service
+                    .status
+                    .get("machine")
+                    .is_some_and(Value::is_object);
+            (changed, odd)
         };
         if changed {
             self.save_drivers();
         }
+        if self.says_odd_machine(id, odd) {
+            warn!(service = %id, most = api::MACHINE_LEN,
+                "service: its machine has no name a machine can carry (empty, too long or a control character): read as none");
+        }
         true
+    }
+
+    /// Whether `id`'s machine read as none (`odd`) is news for the log:
+    /// true the first time; a read with a machine (or none named) forgets
+    /// it, so a later one is said again.
+    fn says_odd_machine(&self, id: &str, odd: bool) -> bool {
+        let mut said = self.odd_machine.lock().unwrap_or_else(|e| e.into_inner());
+        if odd {
+            said.insert(id.to_owned())
+        } else {
+            said.remove(id);
+            false
+        }
     }
 
     /// Keeps a status read outside the reader (#246: a tally set's
@@ -463,13 +599,17 @@ impl Services {
             .unwrap_or_default()
     }
 
-    /// Asks every service once and takes the answers in.
+    /// Asks every service once and takes the answers in; then the
+    /// services the machine services list (#260, contract v2 §4), and
+    /// every [`found::MACHINES_EVERY`] the venue's other machine services.
     fn read_all(&self) {
-        for id in self.ids() {
+        for id in self.due(Instant::now()) {
             let started = Instant::now();
             let read = self.status_now(&id);
             self.take_in(&id, started, read);
         }
+        self.find_listed();
+        self.find_machines();
     }
 
     /// `GET /api/services/{id}/config`: the config with its ETag, the
@@ -634,7 +774,7 @@ impl Services {
             "PUT",
             &format!("http://{id}/api/config"),
             CONFIG_WAIT,
-            Some(&req.etag),
+            &[("If-Match", &req.etag)],
             Some(&body),
         );
         let refusal_text = match put {
@@ -734,6 +874,8 @@ pub fn start(services: Arc<Services>, stop: Arc<AtomicBool>) {
 }
 
 pub mod drivers;
+pub mod found;
+pub mod state;
 pub mod tally;
 
 #[cfg(test)]

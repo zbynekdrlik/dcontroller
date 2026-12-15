@@ -5,7 +5,7 @@
 //! is asked first, stored on the box (`POST /api/machine`) and logged in
 //! Changes per part; the grouping itself is pure in `map/machines.rs`.
 
-use dcontroller_api::{MachineSet, Places};
+use dcontroller_api::{MachineReply, MachineSet, Places};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -14,6 +14,8 @@ use crate::mappage::MapCtl;
 
 const JOIN_HOVER: &str = "The machine (PC, mediabox, device) this part runs on: joined, it stands in that machine's box on the Map, with the machine's other parts.";
 const OUT_HOVER: &str = "Clears the join. A part at the machine's own address, or one that carries the machine's name, stays in its box all the same.";
+const HELD_HOVER: &str = "This part stays in its machine whatever its join (its address keeps it there): the machine's name is set on the machine.";
+const SAID_HOVER: &str = "Its services say the machine's name (rig-service contract v2): it is set on the machine, not here. An operator's name for it stays stored and is not shown as its name.";
 const NAME_HOVER: &str = "The machine's name on the Map. Every part of it is joined to that name, so the machine stays one when an address changes; its place follows the name.";
 
 /// The confirm's question for joining `parts` (the part itself first) to
@@ -72,6 +74,40 @@ pub fn offered(g: &Graph, places: Option<&Places>) -> Vec<String> {
     }
     names.sort_by_key(|n| n.to_lowercase());
     names
+}
+
+/// The names offered to `part` (#260, the join-name line): a part its
+/// named machine holds whatever its join (`machines::held`) is offered
+/// that machine alone; any other part every name [`offered`] lists.
+pub fn offered_to(g: &Graph, places: Option<&Places>, part: &str) -> Vec<String> {
+    match held(g, places, part) {
+        Some(machine) => vec![machine],
+        None => offered(g, places),
+    }
+}
+
+/// The named machine that holds `part` whatever its join
+/// (`machines::held`), read off the whole rig's parts and the joins.
+pub fn held(g: &Graph, places: Option<&Places>, part: &str) -> Option<String> {
+    let joins = places.map_or(&[][..], |p| p.machines.as_slice());
+    dcontroller_api::machines::held(&g.parts, joins, part)
+}
+
+/// What joining `part` to `name` asks of the server ([`join_request`]),
+/// or why nothing is asked: the join would rename the named machine that
+/// holds the part (`machines::refused`, the server's own rule too).
+pub fn join_asked(
+    g: &Graph,
+    places: Option<&Places>,
+    part: &str,
+    name: &str,
+) -> Result<MachineSet, String> {
+    let req = join_request(g, places, part, name);
+    let joins = places.map_or(&[][..], |p| p.machines.as_slice());
+    match dcontroller_api::machines::refused(&g.parts, joins, &req) {
+        Some(why) => Err(why),
+        None => Ok(req),
+    }
 }
 
 /// What naming the machine `old` (on the Map `g`) `new` asks of the
@@ -151,7 +187,14 @@ async fn send(req: &MachineSet) -> Result<Places, String> {
             res.status()
         ));
     }
-    res.json().await.map_err(|e| e.to_string())
+    // A refusal (#260: a part its named machine holds) is the server's own
+    // words with `ok: false`, nothing stored.
+    let reply: MachineReply = res.json().await.map_err(|e| e.to_string())?;
+    if reply.ok {
+        Ok(reply.places)
+    } else {
+        Err(format!("not stored: {}", reply.message))
+    }
 }
 
 /// Asks, then stores `req`: its parts joined to its machine (empty: taken
@@ -214,18 +257,27 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
     let standing = Memo::new(move |_| {
         all.with(|g| map::machines::standing_in(g, &part.get_value()).map(str::to_owned))
     });
+    // The named machine that holds it whatever its join: offered alone,
+    // renamed only on the machine itself.
+    let held_by =
+        Memo::new(move |_| all.with(|g| m.places.with(|p| held(g, p.as_ref(), &part.get_value()))));
     let join = move |_| {
         let (p, name) = (part.get_value(), text.get_untracked().trim().to_owned());
         if name.is_empty() {
             return;
         }
         // The part alone: a machine is one by its name, so the join puts
-        // it with whatever carries that name on the Map.
-        let req = all.with_untracked(|g| {
+        // it with whatever carries that name on the Map. Another name on a
+        // part its machine holds is asked nothing (the server refuses it
+        // too): the note says where the name is set.
+        let asked = all.with_untracked(|g| {
             m.places
-                .with_untracked(|pl| join_request(g, pl.as_ref(), &p, &name))
+                .with_untracked(|pl| join_asked(g, pl.as_ref(), &p, &name))
         });
-        change(m, p, join_question(&req.parts, &req.machine), req, || {});
+        match asked {
+            Ok(req) => change(m, p, join_question(&req.parts, &req.machine), req, || {}),
+            Err(why) => m.machine_note.set(Some((p, why))),
+        }
     };
     let out = move |_| {
         let p = part.get_value();
@@ -239,7 +291,10 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
         change(m, p.clone(), out_question(&p, &name), req, || {});
     };
     let names = move || {
-        let offered = all.with(|g| m.places.with(|p| offered(g, p.as_ref())));
+        let offered = all.with(|g| {
+            m.places
+                .with(|p| offered_to(g, p.as_ref(), &part.get_value()))
+        });
         offered
             .into_iter()
             .map(|n| view! { <option value=n></option> })
@@ -254,7 +309,8 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
     view! {
         <div class="place" data-testid="machine-join" data-part=part.get_value()
             data-machine=move || joined.get().unwrap_or_default()
-            data-in=move || standing.get().unwrap_or_default()>
+            data-in=move || standing.get().unwrap_or_default()
+            data-held=move || held_by.get().unwrap_or_default()>
             <label for=input_id.clone() title=JOIN_HOVER>"Machine"</label>
             <input id=input_id list=list_id.clone() data-testid="machine-input" maxlength="40"
                 placeholder=move || standing.get().unwrap_or_else(|| "a machine's name".to_owned())
@@ -264,6 +320,11 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
             <button class="act" data-testid="machine-set" title=JOIN_HOVER on:click=join>"Machine…"</button>
             {move || joined.get().map(|_| view! {
                 <button class="act" data-testid="machine-out" title=OUT_HOVER on:click=out>"Take out…"</button>
+            })}
+            // Held by its machine: its name is set on the machine.
+            {move || held_by.get().map(|name| view! {
+                <a class="act" data-testid="machine-rename" title=HELD_HOVER
+                    href=Sel::Machine { name }.hash()>"Set name…"</a>
             })}
             <span class="muted small" data-testid="machine-note">{note}</span>
         </div>
@@ -322,16 +383,52 @@ pub fn NameEdit(name: String, all: Memo<Graph>) -> impl IntoView {
             _ => String::new(),
         })
     };
+    // Its services name it (contract v2): no name is set here; an
+    // operator's name still stored is said.
+    let said = Memo::new(move |_| {
+        all.with(|g| {
+            m.places
+                .with(|p| named_by_services(g, p.as_ref(), &machine.get_value()))
+        })
+    });
     view! {
-        <div class="place" data-testid="machine-name" data-machine=machine.get_value()>
+        <div class="place" data-testid="machine-name" data-machine=machine.get_value()
+            data-said=move || if said.get().is_some() { "true" } else { "false" }>
             <label for=input_id.clone() title=NAME_HOVER>"Name"</label>
             <input id=input_id data-testid="machine-name-input" maxlength="40"
                 placeholder=machine.get_value()
+                prop:readonly=move || said.get().is_some()
                 prop:value=move || text.get()
                 on:input=move |ev| m.machine_draft.set(Some((key.get_value(), event_target_value(&ev))))/>
-            <button class="act" data-testid="machine-name-set" title=NAME_HOVER on:click=set>"Set name…"</button>
+            {move || said.get().is_none().then(|| view! {
+                <button class="act" data-testid="machine-name-set" title=NAME_HOVER on:click=set>"Set name…"</button>
+            })}
+            {move || said.get().map(|stored| view! {
+                <span class="muted small" data-testid="machine-said" title=SAID_HOVER>{said_words(stored.as_deref())}</span>
+            })}
             <span class="muted small" data-testid="machine-name-note">{note}</span>
         </div>
+    }
+}
+
+/// Whether the machine `name` on the Map `g` is named by its services
+/// (contract v2, #260): `Some` with an operator's name for it still stored
+/// (a join of one of its parts to another name), if any; `None` for a
+/// machine named here (a join, its video node, its address).
+pub fn named_by_services(g: &Graph, places: Option<&Places>, name: &str) -> Option<Option<String>> {
+    let joins = places.map_or(&[][..], |p| p.machines.as_slice());
+    dcontroller_api::machines::group(&g.parts, joins)
+        .into_iter()
+        .find(|m| m.said && m.name.eq_ignore_ascii_case(name))
+        .map(|m| m.stored)
+}
+
+/// What a machine named by its services says beside its name: so, and an
+/// operator's name still stored.
+pub fn said_words(stored: Option<&str>) -> String {
+    match stored {
+        Some(s) => format!("named by its services · stored name {s}"),
+        None => "named by its services".to_owned(),
     }
 }
 
@@ -440,6 +537,8 @@ mod tests {
             under: None,
             listed: true,
             macs: Vec::new(),
+            said: None,
+            addresses: Vec::new(),
         };
         let g = Graph {
             parts: vec![dante("ableton-dlisten"), dante("ableton-dsend")],
@@ -509,6 +608,120 @@ mod tests {
         assert_eq!(
             join_request(&g, None, "desk", "regie"),
             one("desk", "regie", None)
+        );
+    }
+
+    #[test]
+    fn a_part_its_named_machine_holds_is_offered_that_machine_and_asks_no_other_name() {
+        use map::machines::{Kind, Part};
+        // The Ableton PC: three Dante devices at one address; the Yamaha
+        // card alone. Named fohabl by one join, every part of it is held.
+        let dante = |name: &str, ip: &str| Part {
+            name: name.into(),
+            kind: Kind::Dante,
+            dante: Some(ip.into()),
+            host: None,
+            under: None,
+            listed: true,
+            macs: Vec::new(),
+            said: None,
+            addresses: Vec::new(),
+        };
+        let g = Graph {
+            nodes: vec![map::Node::new(
+                "fohabl",
+                NodeKind::Machine,
+                [String::new(), String::new()],
+            )],
+            parts: vec![
+                dante("ableton-dlisten", "10.77.7.30"),
+                dante("ableton-dsend", "10.77.7.30"),
+                dante("band-asio-dante", "10.77.7.30"),
+                dante("foh-abl-yamaha", "10.77.7.10"),
+            ],
+            ..Graph::default()
+        };
+        let places = Places {
+            machines: vec![
+                MachineJoin {
+                    part: "ableton-dsend".into(),
+                    machine: "fohabl".into(),
+                },
+                MachineJoin {
+                    part: "x".into(),
+                    machine: "regie".into(),
+                },
+            ],
+            ..Places::default()
+        };
+        assert_eq!(offered_to(&g, Some(&places), "band-asio-dante"), ["fohabl"]);
+        assert_eq!(offered_to(&g, Some(&places), "ableton-dsend"), ["fohabl"]);
+        // A part alone: every name.
+        assert_eq!(
+            offered_to(&g, Some(&places), "foh-abl-yamaha"),
+            ["fohabl", "regie"]
+        );
+        // Another name: nothing asked, the reason in words; its own name
+        // (any spelling): asked.
+        let why = join_asked(&g, Some(&places), "band-asio-dante", "regie").unwrap_err();
+        assert_eq!(
+            why,
+            "band-asio-dante stays in the machine fohabl whatever its join"
+        );
+        assert!(join_asked(&g, Some(&places), "ableton-dsend", "abl2").is_err());
+        assert_eq!(
+            join_asked(&g, Some(&places), "band-asio-dante", "FOHABL"),
+            Ok(MachineSet {
+                parts: names(&["band-asio-dante"]),
+                machine: "FOHABL".into(),
+                was: None,
+            })
+        );
+        assert!(join_asked(&g, Some(&places), "foh-abl-yamaha", "regie").is_ok());
+        // With no name yet (no join), a join gives it its first.
+        assert!(join_asked(&g, None, "band-asio-dante", "fohabl").is_ok());
+    }
+
+    #[test]
+    fn a_machine_its_services_name_is_named_there_and_a_stored_name_is_said() {
+        use map::machines::{Kind, Part};
+        // cam7's machine service says its name; a part with no word joined
+        // to "pp-cam" by the operator before the service said it.
+        let part = |name: &str, said: Option<&str>| Part {
+            name: name.into(),
+            kind: Kind::Service,
+            dante: None,
+            host: Some("10.77.9.67".into()),
+            under: None,
+            listed: true,
+            macs: Vec::new(),
+            said: said.map(Into::into),
+            addresses: Vec::new(),
+        };
+        let g = Graph {
+            parts: vec![
+                part("10.77.9.67:8893", Some("cam7")),
+                part("10.77.9.67:8794", Some("cam7")),
+            ],
+            ..Graph::default()
+        };
+        assert_eq!(named_by_services(&g, None, "CAM7"), Some(None));
+        let places = Places {
+            machines: vec![MachineJoin {
+                part: "10.77.9.67:8794".into(),
+                machine: "pp-cam".into(),
+            }],
+            ..Places::default()
+        };
+        assert_eq!(
+            named_by_services(&g, Some(&places), "cam7"),
+            Some(Some("pp-cam".to_owned()))
+        );
+        assert_eq!(named_by_services(&g, None, "strih-snv"), None);
+        assert_eq!(said_words(None), "named by its services");
+        assert_eq!(
+            said_words(Some("pp-cam")),
+            "named by its services · stored name pp-cam"
         );
     }
 

@@ -364,13 +364,31 @@ pub fn entries(
         .collect()
 }
 
+/// Why `req` may not be stored (#260, `machines::refused`): a part it joins
+/// to another name is held by its named machine. The parts are read off
+/// what the box answers now (`/api/devices`, `/api/video`,
+/// `/api/services`), as the page's are. Blocking: the history DB.
+fn refusal(s: &Shared, req: &api::MachineSet) -> Result<Option<String>, String> {
+    if req.machine.is_empty() {
+        return Ok(None);
+    }
+    let joins = s.history.machines()?;
+    let devices = crate::devices_now(s);
+    let video = crate::video::report(&s.video, &s.history, history::unix_now())
+        .map_err(|e| warn!(error = %e, "machine: video not read for the check"))
+        .ok();
+    let services = s.services.snapshot(std::time::Instant::now());
+    let parts = api::machines::parts_of(&devices, video.as_ref(), &services);
+    Ok(api::machines::refused(&parts, &joins, req))
+}
+
 /// `POST /api/machine`: joins parts to a machine or takes them out (#260),
 /// logs each with the changes, and answers the places with the joins.
 pub async fn machine_set(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<api::MachineSet>,
-) -> Result<axum::Json<api::Places>, (StatusCode, String)> {
+) -> Result<axum::Json<api::MachineReply>, (StatusCode, String)> {
     let who = user(&headers);
     validate(&req).map_err(|e| {
         // Quoted (`?`): a refused name may hold control characters.
@@ -379,6 +397,20 @@ pub async fn machine_set(
     })?;
     tokio::task::spawn_blocking(move || {
         let at = history::unix_now();
+        // A part its named machine holds takes no other name (#260): asked
+        // of the same grouping the page draws, from what the box reads now.
+        if let Some(why) = refusal(&s, &req)? {
+            warn!(user = %who, parts = ?req.parts, machine = %req.machine, was = ?req.was,
+                why = %why, "machine: refused");
+            for entry in entries(&who, at, &req, &Err(format!("refused: {why}"))) {
+                s.changes.log_made(&entry);
+            }
+            return s.history.places().map(|places| api::MachineReply {
+                ok: false,
+                message: why,
+                places,
+            });
+        }
         let done = s.history.set_machine(&req, at, &who);
         match &done {
             Ok(d) => info!(user = %who, parts = ?req.parts, machine = %req.machine,
@@ -391,6 +423,11 @@ pub async fn machine_set(
             s.changes.log_made(&entry);
         }
         done.and_then(|_| s.history.places())
+            .map(|places| api::MachineReply {
+                ok: true,
+                message: String::new(),
+                places,
+            })
     })
     .await
     .map_err(|e| {

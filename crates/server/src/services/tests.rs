@@ -137,13 +137,44 @@ fn an_address_is_host_and_port_with_port_80_when_it_names_none() {
         "cam2:0",
         "cam2:x",
         "a:b:1",
+        // Nothing that makes the URL another request (#260).
+        "10.0.0.5?x:80",
+        "10.0.0.5#x",
+        "user@10.0.0.5:80",
+        "cam2%2f:80",
     ] {
         assert!(address(bad).is_err(), "{bad:?} taken");
     }
+    assert_eq!(
+        address("mediabox-besiedka_snv.lan").unwrap(),
+        "mediabox-besiedka_snv.lan:80"
+    );
     assert_eq!(host_of("cam2:8790"), "cam2");
-    let e = |a: &str| Entry { address: a.into() };
+    let e = |a: &str| Entry {
+        address: a.into(),
+        token_file: None,
+    };
     assert_eq!(check(&[e("a:1"), e("b")]).unwrap(), vec!["a:1", "b:80"]);
     assert!(check(&[e("a:80"), e("A")]).unwrap_err().contains("twice"));
+    // A token file (#260) is an absolute path, kept by the entry's id.
+    let with = |a: &str, f: &str| Entry {
+        address: a.into(),
+        token_file: Some(f.into()),
+    };
+    assert!(
+        check(&[with("a:1", "rig.token")])
+            .unwrap_err()
+            .contains("token_file")
+    );
+    let entries = [with("a", "/etc/dcontroller/rig.token"), e("b:2")];
+    assert!(check(&entries).is_ok());
+    assert_eq!(
+        token_files(&entries),
+        [(
+            "a:80".to_owned(),
+            std::path::PathBuf::from("/etc/dcontroller/rig.token")
+        )]
+    );
 }
 
 #[test]
@@ -164,6 +195,90 @@ fn a_status_reads_the_contracts_fields_and_keeps_the_rest() {
     assert!(parse("cam:8790", "[1]").is_err());
     // A bare answer is an answer, with no health of its own.
     assert_eq!(parse("cam:8790", "{}").unwrap().state().0, "unknown");
+    // An older service says nothing of contract v2 (§7).
+    let old = parse("cam:8790", STATUS).unwrap();
+    assert_eq!(
+        (old.contract, old.machine, old.state, old.switchable),
+        (None, None, None, None)
+    );
+}
+
+#[test]
+fn a_machine_no_join_could_carry_is_said_in_the_log_once_while_it_holds() {
+    let id = "a:1".to_owned();
+    let services = Services::new(std::slice::from_ref(&id));
+    let odd = parse(
+        &id,
+        &serde_json::json!({"health": "ok", "machine": {"name": "x".repeat(41)}}).to_string(),
+    )
+    .unwrap();
+    let fine = parse(&id, r#"{"health": "ok", "machine": {"name": "cam7"}}"#).unwrap();
+    assert!(odd.machine.is_none());
+    // Said the first time, not again while it holds, again after a read
+    // that has its machine.
+    assert!(services.says_odd_machine(&id, true));
+    assert!(!services.says_odd_machine(&id, true));
+    services.keep(&id, Instant::now(), fine);
+    assert!(services.says_odd_machine(&id, true));
+    services.keep(&id, Instant::now(), odd);
+    assert!(!services.says_odd_machine(&id, true));
+}
+
+#[test]
+fn a_v2_status_reads_its_machine_its_state_and_whether_it_takes_a_switch() {
+    // A mediabox service under contract v2 (`docs/rig-service-contract.md`
+    // §2-§3): its machine from `/etc/mediabox/machine.json`, switched off.
+    let s = parse(
+        "10.77.9.67:8794",
+        r#"{"app": "capture", "version": "1.8.21", "run_id": "c7", "health": "ok",
+            "problems": [], "contract": 2,
+            "machine": {"name": "cam7", "addresses": ["10.77.9.67", "10.77.7.67",
+                "127.0.0.1", "169.254.3.4", "fe80::1", "not an address", 7]},
+            "state": "off", "switchable": true, "fps": 0}"#,
+    )
+    .unwrap();
+    assert_eq!(s.contract, Some(2));
+    // Loopback, link-local and anything not IPv4 left out.
+    assert_eq!(
+        s.machine,
+        Some(svc::ServiceMachine {
+            name: "cam7".into(),
+            addresses: vec!["10.77.9.67".into(), "10.77.7.67".into()],
+        })
+    );
+    assert_eq!(
+        (s.state.as_deref(), s.switchable),
+        (Some("off"), Some(true))
+    );
+    assert!(s.off() && s.switchable());
+    // A field of the wrong shape reads as missing: no machine without a
+    // name, a state that is no word of the contract, a switchable that is
+    // no boolean.
+    let odd = parse(
+        "a:1",
+        r#"{"health": "ok", "machine": {"name": " ", "addresses": ["10.0.0.1"]},
+            "state": "standby", "switchable": "no", "contract": "2"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (odd.machine, odd.state, odd.switchable, odd.contract),
+        (None, None, None, None)
+    );
+    // A name no join could carry (too long, a control character) is none.
+    for name in ["x".repeat(41), "cam\u{7}".to_owned()] {
+        let body = serde_json::json!({"health": "ok", "machine": {"name": name, "addresses": []}});
+        assert_eq!(
+            parse("a:1", &body.to_string()).unwrap().machine,
+            None,
+            "{name:?}"
+        );
+    }
+    let says_no = parse(
+        "a:1",
+        r#"{"health": "ok", "state": "on", "switchable": false}"#,
+    )
+    .unwrap();
+    assert!(!says_no.switchable());
 }
 
 #[test]
