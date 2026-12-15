@@ -173,3 +173,64 @@ async fn a_machine_named_anew_keeps_its_place_and_the_move_is_logged() {
     assert_eq!(moved[0].user, "op@example.com");
     assert_eq!(moved[0].name_after.as_deref(), Some("FOH1"));
 }
+
+#[tokio::test]
+async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_refused() {
+    // Two configured services (never asked): one joined to the other's id
+    // is one machine with it, named by that join; the service that carries
+    // the name is held there whatever its own join (the grouping's "part
+    // that carries the name" link), so another name on it would only
+    // rename the machine (#260, the join-name line).
+    let mut shared = off();
+    shared.services = std::sync::Arc::new(dcontroller::services::Services::new(&[
+        "10.0.0.1:80".to_owned(),
+        "10.0.0.2:80".to_owned(),
+    ]));
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/machine",
+        r#"{"parts":["10.0.0.2:80"],"machine":"10.0.0.1:80"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+    assert!(r.ok, "{text}");
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/machine",
+        r#"{"parts":["10.0.0.1:80"],"machine":"pc"}"#,
+    )
+    .await;
+    // A 200 with the reason (never an HTTP error the browser would log);
+    // nothing stored; the refusal logged for the part, by the operator.
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+    assert!(!r.ok, "{text}");
+    assert_eq!(
+        r.message,
+        "10.0.0.1:80 stays in the machine 10.0.0.1:80 whatever its join: rename the machine itself"
+    );
+    assert_eq!(r.places.machine_of("10.0.0.1:80"), None);
+    assert_eq!(r.places.machine_of("10.0.0.2:80"), Some("10.0.0.1:80"));
+    let dir = web();
+    let res = app(dir.path(), shared)
+        .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let refused: Vec<_> = log
+        .iter()
+        .filter(|e| e.kind == "place" && e.what == "machine" && e.rx_device == "10.0.0.1:80")
+        .collect();
+    assert_eq!(refused.len(), 1, "{log:?}");
+    assert!(!refused[0].ok);
+    assert_eq!(refused[0].user, "op@example.com");
+    assert_eq!(refused[0].name_asked.as_deref(), Some("pc"));
+    assert_eq!(refused[0].name_after, None);
+    assert!(
+        refused[0].message.contains("rename the machine itself"),
+        "{}",
+        refused[0].message
+    );
+}

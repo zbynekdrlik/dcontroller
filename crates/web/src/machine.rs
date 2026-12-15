@@ -74,6 +74,26 @@ pub fn offered(g: &Graph, places: Option<&Places>) -> Vec<String> {
     names
 }
 
+/// The names offered to `part` (#260, the join-name line): a part its
+/// named machine holds whatever its join (`machines::held`) is offered
+/// that machine alone; any other part every name [`offered`] lists.
+pub fn offered_to(g: &Graph, places: Option<&Places>, part: &str) -> Vec<String> {
+    let _ = part;
+    offered(g, places)
+}
+
+/// What joining `part` to `name` asks of the server ([`join_request`]),
+/// or why nothing is asked: the join would rename the named machine that
+/// holds the part (`machines::refused`, the server's own rule too).
+pub fn join_asked(
+    g: &Graph,
+    places: Option<&Places>,
+    part: &str,
+    name: &str,
+) -> Result<MachineSet, String> {
+    Ok(join_request(g, places, part, name))
+}
+
 /// What naming the machine `old` (on the Map `g`) `new` asks of the
 /// server: every part of it joined to the name, with the name it had (its
 /// place is kept under its name and follows it). An empty `new` takes its
@@ -510,6 +530,75 @@ mod tests {
             join_request(&g, None, "desk", "regie"),
             one("desk", "regie", None)
         );
+    }
+
+    #[test]
+    fn a_part_its_named_machine_holds_is_offered_that_machine_and_asks_no_other_name() {
+        use map::machines::{Kind, Part};
+        // The Ableton PC: three Dante devices at one address; the Yamaha
+        // card alone. Named fohabl by one join, every part of it is held.
+        let dante = |name: &str, ip: &str| Part {
+            name: name.into(),
+            kind: Kind::Dante,
+            dante: Some(ip.into()),
+            host: None,
+            under: None,
+            listed: true,
+            macs: Vec::new(),
+        };
+        let g = Graph {
+            nodes: vec![map::Node::new(
+                "fohabl",
+                NodeKind::Machine,
+                [String::new(), String::new()],
+            )],
+            parts: vec![
+                dante("ableton-dlisten", "10.77.7.30"),
+                dante("ableton-dsend", "10.77.7.30"),
+                dante("band-asio-dante", "10.77.7.30"),
+                dante("foh-abl-yamaha", "10.77.7.10"),
+            ],
+            ..Graph::default()
+        };
+        let places = Places {
+            machines: vec![
+                MachineJoin {
+                    part: "ableton-dsend".into(),
+                    machine: "fohabl".into(),
+                },
+                MachineJoin {
+                    part: "x".into(),
+                    machine: "regie".into(),
+                },
+            ],
+            ..Places::default()
+        };
+        assert_eq!(offered_to(&g, Some(&places), "band-asio-dante"), ["fohabl"]);
+        assert_eq!(offered_to(&g, Some(&places), "ableton-dsend"), ["fohabl"]);
+        // A part alone: every name.
+        assert_eq!(
+            offered_to(&g, Some(&places), "foh-abl-yamaha"),
+            ["fohabl", "regie"]
+        );
+        // Another name: nothing asked, the reason in words; its own name
+        // (any spelling): asked.
+        let why = join_asked(&g, Some(&places), "band-asio-dante", "regie").unwrap_err();
+        assert_eq!(
+            why,
+            "band-asio-dante stays in the machine fohabl whatever its join: rename the machine itself"
+        );
+        assert!(join_asked(&g, Some(&places), "ableton-dsend", "abl2").is_err());
+        assert_eq!(
+            join_asked(&g, Some(&places), "band-asio-dante", "FOHABL"),
+            Ok(MachineSet {
+                parts: names(&["band-asio-dante"]),
+                machine: "FOHABL".into(),
+                was: None,
+            })
+        );
+        assert!(join_asked(&g, Some(&places), "foh-abl-yamaha", "regie").is_ok());
+        // With no name yet (no join), a join gives it its first.
+        assert!(join_asked(&g, None, "band-asio-dante", "fohabl").is_ok());
     }
 
     #[test]

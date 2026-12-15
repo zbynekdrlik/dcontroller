@@ -23,7 +23,7 @@
 //! once the box is in one. A group of one part is no machine.
 
 use crate::service::Service;
-use crate::{Device, Devices, MachineJoin, VideoReport};
+use crate::{Device, Devices, MachineJoin, MachineSet, VideoReport};
 
 /// What a part is, in the order a machine lists its parts (its rows, and
 /// the part whose place it takes while it has none of its own): its video
@@ -470,3 +470,31 @@ impl Sets {
         self.up[a.max(b)] = a.min(b);
     }
 }
+
+/// The named machine `part` is held by (#260, the join-name line): one it
+/// stands in that its own join does not keep there (its address, its
+/// video node's host, the box it hangs from keep it). Such a part takes no
+/// other machine name: joined to one, it would stay and only rename the
+/// machine or give it a second name. `None` for a part in no machine, in
+/// a machine with no name of its own yet, or there by its own join only.
+pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String> {
+    let _ = (parts, joins, part);
+    None
+}
+
+/// Why `req` may not be stored (#260): a part it joins to another machine
+/// name is [`held`] by its named machine, and the request is not that
+/// machine's own rename (every part of it, with the name it had: "Set
+/// name…"). `None` when it may.
+pub fn refused(parts: &[Part], joins: &[MachineJoin], req: &MachineSet) -> Option<String> {
+    let _ = (parts, joins, req);
+    None
+}
+
+/// A refusal of [`refused`] in words: the part and the machine holding it.
+pub fn held_words(part: &str, machine: &str) -> String {
+    format!("{part} stays in the machine {machine} whatever its join: rename the machine itself")
+}
+
+#[cfg(test)]
+mod tests;

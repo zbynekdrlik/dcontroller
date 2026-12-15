@@ -370,7 +370,7 @@ pub async fn machine_set(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<api::MachineSet>,
-) -> Result<axum::Json<api::Places>, (StatusCode, String)> {
+) -> Result<axum::Json<api::MachineReply>, (StatusCode, String)> {
     let who = user(&headers);
     validate(&req).map_err(|e| {
         // Quoted (`?`): a refused name may hold control characters.
@@ -391,6 +391,11 @@ pub async fn machine_set(
             s.changes.log_made(&entry);
         }
         done.and_then(|_| s.history.places())
+            .map(|places| api::MachineReply {
+                ok: true,
+                message: String::new(),
+                places,
+            })
     })
     .await
     .map_err(|e| {
