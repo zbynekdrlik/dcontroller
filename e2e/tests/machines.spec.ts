@@ -474,7 +474,7 @@ test("a part joined to a lone box's name is one machine with it; a part its name
     page.on("dialog", count);
     await join(DEVICE).getByTestId("machine-input").fill("e2e-van");
     await join(DEVICE).getByTestId("machine-set").click();
-    await expect(join(DEVICE).getByTestId("machine-note")).toHaveText(`${DEVICE} stays in the machine ${VIDEO.obs} whatever its join: rename the machine itself`);
+    await expect(join(DEVICE).getByTestId("machine-note")).toHaveText(`${DEVICE} stays in the machine ${VIDEO.obs} whatever its join`);
     page.off("dialog", count);
     expect(dialogs).toBe(0);
     expect(posted.length).toBe(sent);

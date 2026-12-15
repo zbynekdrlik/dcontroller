@@ -666,7 +666,7 @@ mod tests {
         let why = join_asked(&g, Some(&places), "band-asio-dante", "regie").unwrap_err();
         assert_eq!(
             why,
-            "band-asio-dante stays in the machine fohabl whatever its join: rename the machine itself"
+            "band-asio-dante stays in the machine fohabl whatever its join"
         );
         assert!(join_asked(&g, Some(&places), "ableton-dsend", "abl2").is_err());
         assert_eq!(

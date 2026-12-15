@@ -174,31 +174,77 @@ async fn a_machine_named_anew_keeps_its_place_and_the_move_is_logged() {
     assert_eq!(moved[0].name_after.as_deref(), Some("FOH1"));
 }
 
+/// A rig service under contract v2 on loopback (an external network
+/// service: a test double is allowed): its status says its machine.
+fn v2_service(machine: &str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let body = format!(
+        r#"{{"app": "capture", "health": "ok", "contract": 2,
+            "machine": {{"name": "{machine}", "addresses": []}}, "state": "on"}}"#
+    );
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    addr
+}
+
+/// An address nothing listens on: a port bound, then let go.
+fn nobody() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().to_string()
+}
+
 #[tokio::test]
 async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_refused() {
-    // Two configured services (never asked): one joined to the other's id
-    // is one machine with it, named by that join; the service that carries
-    // the name is held there whatever its own join (the grouping's "part
-    // that carries the name" link), so another name on it would only
-    // rename the machine (#260, the join-name line).
+    // A service that says its machine (contract v2) is held by it: another
+    // name on it would only give that machine a second name, so it is
+    // refused (#260, the join-name line). The server asks the grouping
+    // over what it reads itself: the services as its reader last read them.
+    let capture = v2_service("cam7");
+    let (carrier, joined) = (nobody(), nobody());
     let mut shared = off();
-    shared.services = std::sync::Arc::new(dcontroller::services::Services::new(&[
-        "10.0.0.1:80".to_owned(),
-        "10.0.0.2:80".to_owned(),
+    let services = std::sync::Arc::new(dcontroller::services::Services::new(&[
+        capture.clone(),
+        carrier.clone(),
+        joined.clone(),
     ]));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    dcontroller::services::start(
+        std::sync::Arc::clone(&services),
+        std::sync::Arc::clone(&stop),
+    );
+    shared.services = std::sync::Arc::clone(&services);
+    let said = || {
+        services
+            .snapshot(std::time::Instant::now())
+            .iter()
+            .any(|s| s.machine.is_some())
+    };
+    for _ in 0..100 {
+        if said() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(said(), "the stand-in was not read");
     let (status, text) = post_as_op(
         shared.clone(),
         "/api/machine",
-        r#"{"parts":["10.0.0.2:80"],"machine":"10.0.0.1:80"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
-    assert!(r.ok, "{text}");
-    let (status, text) = post_as_op(
-        shared.clone(),
-        "/api/machine",
-        r#"{"parts":["10.0.0.1:80"],"machine":"pc"}"#,
+        &format!(r#"{{"parts":["{capture}"],"machine":"pc"}}"#),
     )
     .await;
     // A 200 with the reason (never an HTTP error the browser would log);
@@ -208,10 +254,22 @@ async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_re
     assert!(!r.ok, "{text}");
     assert_eq!(
         r.message,
-        "10.0.0.1:80 stays in the machine 10.0.0.1:80 whatever its join: rename the machine itself"
+        format!("{capture} is in the machine cam7, which its services name")
     );
-    assert_eq!(r.places.machine_of("10.0.0.1:80"), None);
-    assert_eq!(r.places.machine_of("10.0.0.2:80"), Some("10.0.0.1:80"));
+    assert_eq!(r.places.machine_of(&capture), None);
+    // A part that only carries the name another is joined to is not held:
+    // joined elsewhere it leaves (the machine of the two goes), so it is
+    // stored.
+    for body in [
+        format!(r#"{{"parts":["{joined}"],"machine":"{carrier}"}}"#),
+        format!(r#"{{"parts":["{carrier}"],"machine":"pc"}}"#),
+    ] {
+        let (status, text) = post_as_op(shared.clone(), "/api/machine", &body).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+        assert!(r.ok, "{body}: {text}");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let dir = web();
     let res = app(dir.path(), shared)
         .oneshot(Request::get("/api/changes").body(Body::empty()).unwrap())
@@ -221,7 +279,7 @@ async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_re
     let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
     let refused: Vec<_> = log
         .iter()
-        .filter(|e| e.kind == "place" && e.what == "machine" && e.rx_device == "10.0.0.1:80")
+        .filter(|e| e.kind == "place" && e.what == "machine" && e.rx_device == capture)
         .collect();
     assert_eq!(refused.len(), 1, "{log:?}");
     assert!(!refused[0].ok);
@@ -229,7 +287,7 @@ async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_re
     assert_eq!(refused[0].name_asked.as_deref(), Some("pc"));
     assert_eq!(refused[0].name_after, None);
     assert!(
-        refused[0].message.contains("rename the machine itself"),
+        refused[0].message.contains("which its services name"),
         "{}",
         refused[0].message
     );

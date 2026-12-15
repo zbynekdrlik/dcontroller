@@ -65,11 +65,12 @@ fn a_part_held_by_its_named_machine_is_one_its_join_does_not_keep_there() {
         held(&parts, &joined, "STRIH-SNV-INTERCOM").as_deref(),
         Some("strih-snv")
     );
-    // The video node is the machine's own name: held as well.
-    assert_eq!(
-        held(&parts, &joined, "strih-snv").as_deref(),
-        Some("strih-snv")
-    );
+    // The video node carries the name the Dante side is joined to: a join
+    // of its own takes it and the services at its host out (a split, not a
+    // rename), so it is not held. With no join to its name the services at
+    // its host keep it: held.
+    assert_eq!(held(&parts, &joined, "strih-snv"), None);
+    assert_eq!(held(&parts, &[], "strih-snv").as_deref(), Some("strih-snv"));
     // The Ableton PC has no name yet (its address): none of it is held, a
     // join gives it its first name.
     for p in [
@@ -92,6 +93,32 @@ fn a_part_held_by_its_named_machine_is_one_its_join_does_not_keep_there() {
     // A part alone, or one no box has: in no machine.
     assert_eq!(held(&parts, &named, "foh-abl-yamaha"), None);
     assert_eq!(held(&parts, &named, "nobody"), None);
+    // The Yamaha card joined to the name the strih-snv video node carries:
+    // the card is there by its own join only, the node by carrying the
+    // name (a join of its own would take it and its services out): neither
+    // is held, while the services at the node's host are.
+    let carried = [join("foh-abl-yamaha", "strih-snv")];
+    let m = group(&parts, &carried);
+    assert!(
+        m.iter()
+            .any(|m| m.name == "strih-snv" && m.parts.len() == 4)
+    );
+    assert_eq!(held(&parts, &carried, "foh-abl-yamaha"), None);
+    assert_eq!(held(&parts, &carried, "strih-snv"), None);
+    assert_eq!(
+        held(&parts, &carried, "10.77.9.202:9240").as_deref(),
+        Some("strih-snv")
+    );
+    // A service that carries the name another service is joined to (no
+    // address between them): a join of its own moves it, so not held.
+    let two = [
+        part("10.0.0.1:80", Kind::Service, None, Some("10.0.0.1")),
+        part("10.0.0.2:80", Kind::Service, None, Some("10.0.0.2")),
+    ];
+    let j = [join("10.0.0.2:80", "10.0.0.1:80")];
+    assert_eq!(group(&two, &j).len(), 1);
+    assert_eq!(held(&two, &j, "10.0.0.1:80"), None);
+    assert_eq!(held(&two, &j, "10.0.0.2:80"), None);
 }
 
 #[test]
