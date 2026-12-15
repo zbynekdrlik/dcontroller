@@ -303,7 +303,9 @@ async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
     // named anew; the place goes to the new name.
     let capture = v2_service("cam7");
     let mut shared = off();
-    let services = std::sync::Arc::new(dcontroller::services::Services::new(&[capture.clone()]));
+    let services = std::sync::Arc::new(dcontroller::services::Services::new(std::slice::from_ref(
+        &capture,
+    )));
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     dcontroller::services::start(
         std::sync::Arc::clone(&services),
