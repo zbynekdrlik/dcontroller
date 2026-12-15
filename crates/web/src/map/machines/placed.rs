@@ -372,4 +372,32 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
         let g = rig(&d, &words, &out, &[(ABL[2], "FOH")]);
         assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{other}");
     }
+
+    // A box in the machine only by its join to the word (the Yamaha card
+    // joined to `fohabl`) that leaves it, taken out or joined elsewhere:
+    // the rows it leaves still go by the name the machine stands by, so
+    // nothing is given up (all the rows are read, never the one leaving).
+    // So too for a machine placed by its address.
+    let card = "foh-abl-yamaha-accelerator";
+    for (joins, places) in [
+        (two.clone(), places.to_vec()),
+        (Vec::new(), vec![("10.77.7.30", "FOH")]),
+    ] {
+        let mut with = joins.clone();
+        with.push(join(card, "fohabl"));
+        let g = rig(&d, &words, &with, &places);
+        assert!(rows(&g, "fohabl").iter().any(|r| r == card));
+        assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+        assert_eq!(
+            out_request(&g, Some(&store(&with)), card),
+            ask(card, "", None)
+        );
+        assert_eq!(
+            join_asked(&g, Some(&store(&with)), card, "regie"),
+            Ok(ask(card, "regie", None))
+        );
+        // As the server stores the take-out: the machine stays in FOH.
+        let g = rig(&d, &words, &joins, &places);
+        assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    }
 }
