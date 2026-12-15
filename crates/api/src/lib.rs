@@ -14,6 +14,7 @@ mod machine;
 pub use machine::*;
 mod scene;
 pub use scene::*;
+pub mod machines;
 pub mod service;
 pub mod switch;
 
