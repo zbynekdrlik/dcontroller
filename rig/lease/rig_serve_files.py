@@ -52,10 +52,12 @@ import rig_lease_trust as rlt
 SERVE_DIR_ENV = "RIG_LEASE_SERVE_DIR"
 DEFAULT_LEASE_DIR = "/var/lib/rig-lease/lock"  # rig/lib/rig-lease.sh: ${RIG_LEASE_DIR:-/var/lib/rig-lease/lock}
 DEFAULT_SERVE_DIR = "/var/lib/rig-lease/serve"  # beside the lockdir, never inside it
-# dcontroller#259 step 2: the serve dir is shared with the other lease account through the parent's
-# default ACL, where the create mode's group bits become the ACL mask (0700 would lock it out). Never
-# a world bit.
-SERVE_DIR_MODE = 0o770
+# dcontroller#259 step 2: in a parent with a default ACL (dev1's /var/lib/rig-lease) the serve dir is
+# shared with the other lease account, and the create mode's group bits become the ACL mask (0700 would
+# lock it out). Anywhere else nobody else needs it: 0700, as before (0770 there would be a plain group
+# that serve_dir_problem refuses). Never a world bit.
+SERVE_DIR_MODE_SHARED = 0o770
+SERVE_DIR_MODE_PRIVATE = 0o700
 MARKERS_NAME = "rig-qpsk-markers.csv"
 PROGRAM_AUDIO_NAME = "program-audio.json"
 _READ_FLAGS = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
@@ -101,12 +103,16 @@ def serve_dir_problem(serve_dir: str, lease_dir: str) -> str | None:
 
 
 def ensure_serve_dir(serve_dir: str, lease_dir: str) -> None:
-    """Create `serve_dir` (SERVE_DIR_MODE) if missing; raise ValueError with the reason when it is
-    unusable."""
+    """Create `serve_dir` if missing (SERVE_DIR_MODE_SHARED under a parent with a default ACL, else
+    SERVE_DIR_MODE_PRIVATE); raise ValueError with the reason when it is unusable."""
     problem = serve_dir_problem(serve_dir, lease_dir)
     if problem:
         raise ValueError(problem)
-    os.makedirs(serve_dir, mode=SERVE_DIR_MODE, exist_ok=True)
+    if not os.path.isdir(serve_dir):
+        parent = os.path.dirname(os.path.abspath(serve_dir))
+        os.makedirs(parent, exist_ok=True)
+        shared = rlt.has_acl(parent, rlt.DEFAULT_ACL)
+        os.makedirs(serve_dir, mode=SERVE_DIR_MODE_SHARED if shared else SERVE_DIR_MODE_PRIVATE, exist_ok=True)
     problem = serve_dir_problem(serve_dir, lease_dir)
     if problem:
         raise ValueError(problem)
@@ -161,13 +167,18 @@ def read_mirror(path: str, now_epoch: float) -> tuple[bytes, int] | None:
         fd = os.open(path, _READ_FLAGS)
     except FileNotFoundError:
         return None  # absent: the server answers 404 (the documented contract)
-    with os.fdopen(fd, "rb") as fh:
+    try:
+        # every check on the raw fd: os.fdopen of a directory raises without closing the fd it got,
+        # and the unattended server would leak one per GET
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise OSError(f"{path} is not a regular file")
         if rlt.opened_file_problem(fd, path):
             return None
-        data = fh.read()
+        with os.fdopen(os.dup(fd), "rb") as fh:
+            data = fh.read()
+    finally:
+        os.close(fd)
     return data, max(0, int(now_epoch - st.st_mtime))
 
 

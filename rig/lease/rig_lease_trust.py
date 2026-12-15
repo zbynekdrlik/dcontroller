@@ -9,21 +9,27 @@ file (`lock-queue.json`, `lock-bookings.json` and their `.lock`) or the mirrored
 
 The rule: a file of ANOTHER account is trusted only where no outsider can have put it --
   * it is a regular file and not world-writable;
-  * its directory is not world-writable and is owned by this account or root; or it is owned by
-    another account but sits in a parent that this account or root owns and that is not
-    world-writable (that parent's owner chose, by mode bits or ACL, who may create in it).
-This account's own files and root's are trusted (a world-writable file never is). A file of another
-account in sticky `/var/tmp` (the lease's old place) stays refused: anyone can create there.
-
-Group bits never refuse: with an ACL they show the ACL mask, not a group, and stdlib `stat` cannot tell
-the two apart. Only the world bit does.
+  * its directory is not world-writable, its group bits grant no plain group write (with an access
+    ACL the group bits are the ACL mask, which the dir's owner set; without one they are a real group,
+    any member of which could write), and it is owned by this account or root -- or it is owned by
+    another account, carries an ACL, and sits in a parent this account or root owns that is not
+    world-writable and has a default ACL (the dir inherited the parent's deliberate sharing, as
+    `serve/` does when newlevel creates it in `/var/lib/rig-lease`).
+This account's own files and root's are trusted (a world-writable file never is). Refused, among
+others: another account's file in sticky `/var/tmp` (the lease's old place), in `/home/<someone>`
+(root owns `/home` but shares nothing by ACL) or in a plain group dir such as `/var/local`.
 """
 from __future__ import annotations
 
+import errno
 import os
 import stat
 
 ROOT_UID = 0
+ACCESS_ACL = "system.posix_acl_access"
+DEFAULT_ACL = "system.posix_acl_default"
+# getxattr says "no such ACL" with these; anything else (EACCES, ...) is a real error.
+_NO_ACL = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
 
 
 def _trusted_owner(uid: int, me: int) -> bool:
@@ -34,31 +40,53 @@ def _world_writable(st: os.stat_result) -> bool:
     return bool(st.st_mode & stat.S_IWOTH)
 
 
-def dir_problem(st: os.stat_result, parent_st: os.stat_result | None, me: int) -> str | None:
-    """Why files in a directory (stat ST, its parent's PARENT_ST) may come from an outsider, else None.
-    The reason reads after the directory's name ("... is writable by every account")."""
+def has_acl(path: str, name: str = ACCESS_ACL) -> bool:
+    """True when PATH carries the extended POSIX ACL NAME (access or default). Raises OSError on
+    anything but "none" (a read error must never read as a private dir)."""
+    try:
+        os.getxattr(path, name)
+    except OSError as exc:
+        if exc.errno in _NO_ACL:
+            return False
+        raise
+    return True
+
+
+def dir_problem(st: os.stat_result, parent_st: os.stat_result | None, me: int, *, acl: bool,
+                parent_default_acl: bool) -> str | None:
+    """Why files in a directory may come from an outsider, else None. ST and ACL describe the
+    directory, PARENT_ST and PARENT_DEFAULT_ACL its parent. The reason reads after the directory's
+    name ("... is writable by every account")."""
     if not stat.S_ISDIR(st.st_mode):
         return "is not a directory"
+    mode = stat.S_IMODE(st.st_mode)
     if _world_writable(st):
-        return f"is writable by every account (mode {stat.S_IMODE(st.st_mode):o})"
+        return f"is writable by every account (mode {mode:o})"
+    if st.st_mode & stat.S_IWGRP and not acl:
+        return f"is writable by its group (gid {st.st_gid}, mode {mode:o}, no ACL): any member could write it"
     if _trusted_owner(st.st_uid, me):
         return None
-    if parent_st is not None and _trusted_owner(parent_st.st_uid, me) and not _world_writable(parent_st):
+    if (acl and parent_st is not None and parent_default_acl and _trusted_owner(parent_st.st_uid, me)
+            and not _world_writable(parent_st)):
         return None
-    return f"is owned by uid {st.st_uid} in a parent that neither this account nor root controls"
+    return (f"is owned by uid {st.st_uid} and was not made in a parent this account or root shares "
+            "by a default ACL")
 
 
 def path_dir_problem(path: str, me: int | None = None) -> str | None:
-    """`dir_problem` of the directory PATH (symlinks resolved), read from the filesystem now."""
+    """`dir_problem` of the directory PATH (symlinks resolved), read from the filesystem now. A read
+    error is a problem (fail closed)."""
     me = os.geteuid() if me is None else me
     real = os.path.realpath(path)
     parent = os.path.dirname(real)
     try:
         st = os.stat(real)
+        acl = has_acl(real)
         parent_st = os.stat(parent) if parent != real else None
+        parent_default_acl = parent_st is not None and has_acl(parent, DEFAULT_ACL)
     except OSError as exc:
         return f"cannot be read ({exc.strerror or exc})"
-    return dir_problem(st, parent_st, me)
+    return dir_problem(st, parent_st, me, acl=acl, parent_default_acl=parent_default_acl)
 
 
 def file_problem(st: os.stat_result, dir_reason: str | None, me: int) -> str | None:
