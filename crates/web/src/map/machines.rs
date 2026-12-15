@@ -17,7 +17,7 @@ use dcontroller_api::machines::{Machine, went_by};
 use dcontroller_api::service::Service;
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
-use super::views::{machine_of, node_state};
+use super::views::{machine_of, node_state, rows_of};
 use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, short, show};
 
 /// The second line of a machine with no name of its own: it carries its
@@ -506,9 +506,12 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
 
 /// The name whose stored place the machine `part` stands in stands by
 /// (`Node.went_by`, a machine its services name, #260) that `part`'s join
-/// to `to` (its take-out: `None`) gives up: after it that machine would go
-/// by another name before its services' word (its rows' last join to the
-/// name gone), so the place would no longer be read. The request then
+/// to `to` (its take-out: `None`) gives up: the part stays in the machine
+/// that holds the rest of its rows, and after the change no machine
+/// holding any of its rows goes by that name before its services' word
+/// any more (their last join to the name gone), so the place would no
+/// longer be read. A part that leaves gives nothing up: the rows it leaves
+/// keep the name (all the rows are read, never the one). The request then
 /// carries it as the name the machine had (`was`), and the server moves
 /// the place along (to the word on a join; to the part on a take-out, where
 /// a row before it with a place of its own from before would still stand
@@ -532,15 +535,26 @@ pub fn place_given_up_by(
     if !same(&super::placed_as(g, &g.nodes[m].name), name) {
         return None;
     }
-    let k = g.parts.iter().position(|p| same(&p.name, part))?;
+    let at = |n: &str| g.parts.iter().position(|p| same(&p.name, n));
+    let k = at(part)?;
+    let rows: Vec<usize> = rows_of(g, m)
+        .into_iter()
+        .filter_map(|r| at(&g.nodes[r].name))
+        .collect();
     let then = joins_after(joins, part, to);
     let machines = group(&g.parts, &then);
     let went = went_by(&g.parts, &then, &machines);
-    let after = machines
+    let holding = |i: usize| machines.iter().position(|x| x.parts.contains(&i));
+    let mine = holding(k)?;
+    let rest: Vec<usize> = rows.iter().copied().filter(|&i| i != k).collect();
+    if !rest.is_empty() && !rest.iter().any(|&i| holding(i) == Some(mine)) {
+        return None;
+    }
+    let kept = rows
         .iter()
-        .position(|x| x.parts.contains(&k))
-        .and_then(|i| went[i].as_deref());
-    (!after.is_some_and(|a| same(a, name))).then(|| name.to_owned())
+        .filter_map(|&i| holding(i))
+        .any(|x| went[x].as_deref().is_some_and(|w| same(w, name)));
+    (!kept).then(|| name.to_owned())
 }
 
 /// The machine the part named `part` stands in on the Map, if any.
