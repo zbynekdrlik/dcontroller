@@ -1,10 +1,10 @@
 # Provenance of the rig lease
 
-Imported on 14.12.2026 for dcontroller#259 step 1 (the `rig/` skeleton, proven with the lease's own tests). The lease moves to production only in step 2 (same port and URL); until then camera-box's copy is the one that runs.
+Imported on 14.12.2026 for dcontroller#259 step 1 (the `rig/` skeleton, proven with the lease's own tests). The lease moves to production only in step 2 (same port and URL); until then camera-box's copy is the one that runs. Step 2's code (15.12.2026) moves the lease to the shared parent `/var/lib/rig-lease`: see "Step 2" below.
 
 - Source: `zbynekdrlik/camera-box` (public), commit `50571bddc2292a9adf342e7a5919b0ec80685e88` (main, v1.8.32).
 - Read with `gh api repos/zbynekdrlik/camera-box/contents/<path>?ref=50571bddc2`; every file's git blob hash was checked against that commit's tree before the import.
-- The first commit of the import (`60d30af`) holds the files byte for byte; the commits after it change only what this file lists under "Changed".
+- The first commit of the import (`60d30af`) holds the files byte for byte; the commits after it change only what this file lists under "Changed" and under "Step 2".
 - Two commit messages of the import say more than happened (history is never rewritten, so the correction is here): `60d30af` says this file "comes with it", but it arrived in the next commit, `1535a62`; `1535a62` says it drops "43 imported test functions", but 31 were imported and dropped there, and the other 12 (the two whole test files of the gate) were never imported.
 
 ## Files
@@ -39,7 +39,32 @@ Imported on 14.12.2026 for dcontroller#259 step 1 (the `rig/` skeleton, proven w
 
 No file holds a literal password, token or key (checked for password/token/secret/key assignments, bearer values, private-key blocks and long opaque strings). The write routes' bearer token is read from a 0600 file at run time; the tests make a fresh random one.
 
-Texts that still name camera-box (docstrings, log and error messages such as "the names are the atoms and groups of scripts/rig-lease-resources.txt", the default token file `~/.config/camera-box/rig-lease-token`, the unit's `Description`) are unchanged: one test asserts on such a message, and the paths a running server uses are step 2's change, made together with the move.
+Texts that still name camera-box paths (docstrings, log and error messages such as "the names are the atoms and groups of scripts/rig-lease-resources.txt") are unchanged: one test asserts on such a message. The paths a running server uses (lockdir, serve dir, token file) and the unit's `Description` changed in step 2, below.
+
+## Step 2: the shared lease parent (15.12.2026)
+
+The lease server moves to the dcontroller account while camera-box's scripts keep taking the lease as newlevel, so both accounts write the same files (design: #259 comment 7718676348, camera-box's answer after it, the lane's comment 7718964677). airuleset#1485 made dev1's parent `/var/lib/rig-lease` `root:root 0770` with a **per-uid ACL**: `user:newlevel:rwx`, `user:dcontroller:rwx`, the same as default entries, `other::---`; no group, no setgid, no sticky bit. What one account creates there inherits the ACL, so the other may rename the lockdir aside, delete its files and rewrite them.
+
+Under a default ACL the kernel does not apply the umask: the group bits of a file's create mode become the ACL mask, and the mask caps the other account's entry. A `0600` file gets mask `---` (the other account can do nothing), `0666` gets `rw-`, `mkdir` gets `rwx` (measured in a temp dir with the same ACL, #259 comment 7718864609). So the changes set create modes, not a umask; the first design's `umask 002` / `UMask=0002` is not used, it would change nothing in the ACL dir.
+
+| File | Changed in step 2 |
+|---|---|
+| `rig/lib/rig-lease.sh` | default lockdir `${RIG_LEASE_DIR:-/var/lib/rig-lease/lock}` (was `/var/tmp/rig-lease`); the header explains the shared parent and why every lease file keeps an open create mode |
+| `rig/lease/rig_serve_files.py` | `DEFAULT_LEASE_DIR` `/var/lib/rig-lease/lock`; the serve dir defaults to `$RIG_LEASE_SERVE_DIR` or `/var/lib/rig-lease/serve` (was `$XDG_RUNTIME_DIR/rig-lease-serve`: the account's runtime dir is `0700`, camera-box's mirror could not write there), so `runtime_serve_dir` and `SERVE_DIR_NAME` are gone; `serve_dir_problem` uses `rig_lease_trust` (group bits and the other lease account as owner are fine, a world-writable dir is refused, as before); `ensure_serve_dir` creates `0o770` (was `0o700`); `read_mirror` opens `O_NOFOLLOW` / `O_NONBLOCK`, serves only a regular file, and trusts by `rig_lease_trust` (was: this uid only) |
+| `rig/lease/rig_lease_sidecar.py` | the `.lock` is created `0o660` (was `0o600`) and `write_json` sets `0o660` on the temp before the rename (`mkstemp` makes `0600`); `_trusted` uses `rig_lease_trust` (was: this uid only), so the server reads camera-box's queue ticket and bookings |
+| `rig/lease/rig_lease_trust.py` | new (dcontroller's own): the trust rule. Another account's file is trusted when it is regular, not world-writable, and in a dir no outsider can write: owned by this account or root with no world bit, or owned by another account inside a parent this account or root owns with no world bit. Group bits never refuse (with an ACL they are the mask); in sticky `/var/tmp` another account's file stays refused |
+| `rig/lease/rig_lease_booking.py` | `_default_lease_dir` `/var/lib/rig-lease/lock` |
+| `rig/lease/rig_lease_write.py` | `default_token_file` `~/.secrets/rig-lease-token` (was `~/.config/camera-box/rig-lease-token`) |
+| `rig/lease/rig-lease-server.py` | the handler's default `lease_dir` is `rig_serve_files.DEFAULT_LEASE_DIR`; help texts and the module doc name the new paths |
+| `rig/lease/rig_lease_refresh.py`, `rig/lease/rig_lease_state.py` | docstrings only: `<lockdir>/holder.json` instead of the old path |
+| `rig/units/rig-lease-server.service` | `Environment=RIG_LEASE_DIR=/var/lib/rig-lease/lock`, `RIG_LEASE_SERVE_DIR=/var/lib/rig-lease/serve`, `RIG_LEASE_TOKEN_FILE=%h/.secrets/rig-lease-token`; Description and Documentation name dcontroller; no `UMask=` (a comment says why); the hardening comment rewritten (PrivateTmp no longer touches the lease) |
+| `rig/tests/test_rig_serve_routes_1404.py` | 4 tests follow the new rule: `test_a_markers_file_another_account_could_plant_is_never_served` (was `..._owned_by_another_user_...`, which patched `owned_by_me`; now a world-writable file is refused), `test_default_serve_dir_is_in_the_shared_lease_parent` (was `..._on_the_user_runtime_tmpfs`), `test_one_lease_dir_default_for_the_server_and_the_writers` (the new path), `test_ensure_serve_dir_creates_a_dir_no_outsider_can_write` (was `..._a_private_dir`: no world bits instead of no group bits) |
+| `rig/tests/test_rig_lease_refresh_1383.py`, `rig/tests/test_rig_lease_resources_1450.py` | docstrings only: which live lease dir a test never touches |
+| `rig/tests/test_rig_lease_shared_dir_259.py` | new: the defaults, the unit's lines, and in a temp parent with dev1's ACL shape (written with `os.setxattr`, a second uid named) every file and dir the writers create (acquire, stale reclaim, refresh, queue, booking, serve dir) grants that uid rw / rwx and nothing to other accounts; the trust rule on synthetic stats; a world-writable markers file and a planted symlink are never served |
+
+What only the live dev1 proves: the other account really removing what this one made. A test here has no second uid (no root in CI); it asserts the ACL entry and mask the kernel checks. airuleset showed it live on dev1 (a lockdir made by newlevel removed by dcontroller, airuleset#1485).
+
+The marker file is on disk now (the runtime dir was tmpfs): the mirror's rewrites land on dev1's SSD.
 
 ## Ported from Rust
 

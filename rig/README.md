@@ -7,7 +7,7 @@ Everything dcontroller runs from dev1 against the whole rig: the rig test, TEST 
 | `bin/` | entry points: the rig test, TEST / EVENT, the fleet roll |
 | `lib/` | shell libraries the rig scripts source (today the lease client `rig-lease.sh`) |
 | `watch/` | rig-wide watchdogs and their pure `*_decision.py` |
-| `lease/` | the rig lease and its HTTP server (:8890) |
+| `lease/` | the rig lease and its HTTP server (:8890); the lockdir is `/var/lib/rig-lease/lock` |
 | `units/` | the systemd user units |
 | `facts/` | the relations between boxes, per venue (which camera feeds which strih, layouts, Dante names) |
 | `tests/` | the tests of everything above |
@@ -15,6 +15,13 @@ Everything dcontroller runs from dev1 against the whole rig: the rig test, TEST 
 ## Runs only from an installed release
 
 Nothing runs from a checkout. `rig/install.sh <tag>` installs the `rig/` tree of a git tag on main (`git archive`, never the working tree) into `~/rig-live/<tag>`, verifies every file against the tag, makes it read-only, moves `~/rig-live/current` to it in one rename, copies `units/` into `~/.config/systemd/user/` and runs `systemctl --user daemon-reload`. It never enables, starts or restarts a unit: the step that moves a service does that. `--dry-run` prints the plan and changes nothing. A unit runs `%h/rig-live/current/...`; the code resolves its own release directory once at start, so a running service never mixes in the next release.
+
+## The lease's shared parent
+
+The lease server runs as the dcontroller account; camera-box's scripts take the same lease locally as newlevel. Both write in dev1's `/var/lib/rig-lease`, which airuleset made with a per-uid ACL (airuleset#1485): `root:root 0770`, `user:newlevel:rwx`, `user:dcontroller:rwx`, the same as default entries, nothing for other accounts. The lockdir is `/var/lib/rig-lease/lock`, the queue and bookings sit beside it (`lock-queue.json`, `lock-bookings.json`), the marker file the server serves sits in `/var/lib/rig-lease/serve`, the write routes' token is `~/.secrets/rig-lease-token` (overridable: `RIG_LEASE_DIR`, `RIG_LEASE_SERVE_DIR`, `RIG_LEASE_TOKEN_FILE`).
+
+- Under the default ACL the umask is not applied: a file's create mode sets the ACL mask that caps the other account. Lease files are created `0666` / `0660`, dirs `0777` / `0770`; a `0600` file would lock the other account out.
+- A file the other account wrote is trusted by `lease/rig_lease_trust.py`: a regular, not world-writable file in a dir no outsider can write. A world-writable file or dir, a symlink in the serve dir and another account's file in sticky `/var/tmp` are refused.
 
 ## Boundaries
 
