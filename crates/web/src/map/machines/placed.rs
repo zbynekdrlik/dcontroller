@@ -425,4 +425,39 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
     // As the server stores the take-out: `foh-snv` stands in FOH.
     let g = rig(&d, &control, &split[1..], &places);
     assert_eq!(standing(&g, "foh-snv"), Some("FOH"));
+
+    // After the last row's change a box still goes by `foh-snv` as its own
+    // name, so the place is its: nothing is given up. Either two boxes left
+    // joined to it (the Yamaha card and a spare device: a machine of that
+    // name), or a device that carries the name itself, standing alone.
+    let mut more = snv_devices();
+    more.devices.push(at("foh-spare", "10.77.7.41", 2, &[]));
+    more.devices.push(at("foh-snv", "10.77.7.40", 2, &[]));
+    let card = "foh-abl-yamaha-accelerator";
+    let mut last = joins.clone();
+    last[0] = join(ABL[0], "fohabl");
+    last[1] = join(ABL[1], "fohabl");
+    let mut pair = last.clone();
+    pair.push(join(card, "foh-snv"));
+    pair.push(join("foh-spare", "foh-snv"));
+    for (with, keeper) in [(pair, "machine"), (last, "device")] {
+        let g = rig(&more, &control, &with, &places);
+        assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{keeper}");
+        assert_eq!(
+            join_asked(&g, Some(&store(&with)), ABL[2], "fohabl").map(|r| r.was),
+            Ok(None),
+            "{keeper}"
+        );
+        assert_eq!(
+            out_request(&g, Some(&store(&with)), ABL[2]).was,
+            None,
+            "{keeper}"
+        );
+        // As the server stores the join: that box stands in FOH.
+        let mut joined = with.clone();
+        joined[2] = join(ABL[2], "fohabl");
+        let g = rig(&more, &control, &joined, &places);
+        let owner = g.nodes.iter().position(|n| n.name == "foh-snv").unwrap();
+        assert_eq!(place_of(&g, owner), Some("FOH"), "{keeper}");
+    }
 }
