@@ -352,7 +352,7 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     await page.goto("/#map");
     await page.getByTestId("map-layer-video").click();
     const node = page.locator(`svg.map g.node.service[data-service="${VDISPLAY.at}"]`);
-    await expect(node).toContainText("vdisplay 0.1.43", { timeout: 30_000 });
+    await expect(node).toContainText("vdisplay 0.1.46", { timeout: 30_000 });
     await node.click();
     await expect(page.getByTestId("svc-panel")).toHaveAttribute("data-service", VDISPLAY.at);
     const panel = page.getByTestId("map-detail");
@@ -478,7 +478,7 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     expect(saved.screens["HDMI-A-1"].output).toEqual({ card: "/dev/dri/card0", mode: "1920x1080@50" });
     expect(saved.screens["HDMI-A-2"].enabled).toBe(true);
     expect(saved.screens["HDMI-A-3"]).toEqual({
-      audio: { dante_channel: null, gain_db: 0.0, latency_ms: 60, limiter_ceiling_dbfs: -1.0, pcm: "default", source: "ndi", sync: "lowest_latency" },
+      audio: { gain_db: 0.0, latency_ms: 60, limiter_ceiling_dbfs: -1.0, pcm: "default", source: "ndi", sync: "lowest_latency" },
       enabled: true,
       output: { card: "auto", mode: "auto" },
       video: { bandwidth: "full", ndi_source: "CAM-A (Arena - BG)" },
@@ -496,6 +496,106 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     const agents = await asked();
     expect(agents.some((a) => a.startsWith("PUT /api/config "))).toBe(true);
     for (const a of agents) expect(a).toMatch(/ dcontroller\/\d+\.\d+\.\d+$/);
+  } finally {
+    await vd("/_test/reset", { method: "POST" });
+  }
+  expect(msgs).toEqual([]);
+});
+
+// vdisplay v0.1.46 (#267, vstack#76; owner 15.12.2026: no Dante inside
+// vdisplay): its schema keeps the retired `audio.dante_channel` only as a
+// `readOnly`, `deprecated` null, and its sound source is ndi or off. The
+// Settings part shows no Dante anywhere. The sound turned off on a screen
+// it has and on a port with no screen yet is saved, read back and logged,
+// and the body the page sent names no Dante: a new screen is vdisplay's
+// own new one, never the retired key (the double keeps each PUT body as
+// sent, `GET /_test/puts`).
+test("vdisplay v0.1.46's settings show no Dante, and a save sends none", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const vd = (path: string, init?: RequestInit) =>
+    fetch(`http://${VDISPLAY.at}${path}`, { ...init, headers: { "user-agent": "e2e-spec" } });
+  await vd("/_test/reset", { method: "POST" });
+  try {
+    const service = async () => ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === VDISPLAY.at);
+    // The reader's status after the reset: v0.1.46, its config with no Dante.
+    await expect.poll(async () => {
+      const st = (await service())?.status;
+      return st?.version === "0.1.46" && st.config?.screens?.["HDMI-A-3"] === undefined;
+    }, { timeout: 30_000, intervals: [1_000] }).toBe(true);
+    await page.goto(`/#map/service/${encodeURIComponent(VDISPLAY.at)}`);
+    const panel = page.getByTestId("map-detail");
+    const form = panel.getByTestId("svc-form");
+    const table = form.getByTestId("svc-table");
+    const field = (screen: string, path: string) => panel.locator(`[data-testid="svc-input"][data-path="screens.${screen}.${path}"]`);
+    const values = (screen: string, path: string) =>
+      field(screen, path).locator("option").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
+    const screens = ["HDMI-A-1", "HDMI-A-2", "HDMI-A-3"];
+
+    // No Dante column, no Dante input, no Dante word in the form; the
+    // sound source is ndi or off on every port (HDMI-A-3's empty choice is
+    // its missing screen).
+    await expect(table.locator("tbody th[scope=row]")).toHaveText(screens, { timeout: 30_000 });
+    await expect(table.getByTestId("svc-table-group")).toHaveText(["Sound", "HDMI output", "Picture"]);
+    await expect(table.locator("thead")).toContainText("Sound source");
+    await expect(form).not.toContainText(/dante/i);
+    await expect(panel.locator('[data-testid="svc-input"][data-path*="dante"]')).toHaveCount(0);
+    for (const s of screens) expect((await values(s, "audio.source")).filter((v) => v !== "")).toEqual(["ndi", "off"]);
+    expect(await values("HDMI-A-3", "audio.source")).toEqual(["", "ndi", "off"]);
+
+    // The sound off on HDMI-A-1 and on HDMI-A-3, whose whole screen comes
+    // from the schema first.
+    await field("HDMI-A-1", "audio.source").selectOption("off");
+    await field("HDMI-A-3", "audio.source").selectOption("off");
+    await expect(table.getByRole("rowheader", { name: "HDMI-A-3", exact: true })).not.toHaveClass(/absent/);
+    await panel.getByTestId("svc-save").click();
+    await expect(page.getByTestId("svc-change")).toHaveText([
+      "Screens › HDMI-A-1 › Sound › Sound source: ndi → off",
+      "Screens › HDMI-A-3 › Sound › Gain: none → 0.0",
+      "Screens › HDMI-A-3 › Sound › Device buffer: none → 60",
+      "Screens › HDMI-A-3 › Sound › Limiter ceiling: none → -1.0",
+      "Screens › HDMI-A-3 › Sound › Sound device: none → default",
+      "Screens › HDMI-A-3 › Sound › Sound source: none → off",
+      "Screens › HDMI-A-3 › Sound › Sound and picture: none → lowest_latency",
+      "Screens › HDMI-A-3 › On: none → true",
+      "Screens › HDMI-A-3 › HDMI output › Graphics card: none → auto",
+      "Screens › HDMI-A-3 › HDMI output › Mode: none → auto",
+      "Screens › HDMI-A-3 › Picture › NDI stream: none → full",
+    ]);
+    await page.getByTestId("svc-confirm-save").click();
+    await expect(panel.getByTestId("svc-note")).toHaveText("saved and read back: 11 fields changed");
+
+    // What the page sent: one PUT, naming no Dante; the new screen is
+    // vdisplay's own new one with its sound off.
+    const puts = (await (await vd("/_test/puts")).json()) as string[];
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).not.toMatch(/dante/i);
+    const sent = JSON.parse(puts[0]);
+    expect(sent.version).toBe(2);
+    expect(sent.screens["HDMI-A-1"].audio.source).toBe("off");
+    expect(sent.screens["HDMI-A-3"]).toEqual({
+      audio: { gain_db: 0.0, latency_ms: 60, limiter_ceiling_dbfs: -1.0, pcm: "default", source: "off", sync: "lowest_latency" },
+      enabled: true,
+      output: { card: "auto", mode: "auto" },
+      video: { bandwidth: "full", ndi_source: null },
+    });
+    // In the service, logged, and read again by the page.
+    const saved = await (await vd("/api/config")).json();
+    expect(saved.screens["HDMI-A-1"].audio.source).toBe("off");
+    expect(saved.screens["HDMI-A-3"].audio.source).toBe("off");
+    const logged = ((await (await page.request.get("/api/changes")).json()) as any[]).filter((e) => e.kind === "service" && e.rx_device === VDISPLAY.at);
+    expect(logged[0].ok).toBe(true);
+    expect(logged[0].name_asked).toContain("off");
+    expect(logged[0].name_asked).not.toMatch(/dante/i);
+    await panel.getByTestId("svc-reload").click();
+    await expect(field("HDMI-A-1", "audio.source")).toHaveValue("off");
+    await expect(field("HDMI-A-3", "audio.source")).toHaveValue("off");
+    await expect(table.getByRole("rowheader", { name: "HDMI-A-3", exact: true })).not.toHaveClass(/absent/);
+    await expect(form).not.toContainText(/dante/i);
   } finally {
     await vd("/_test/reset", { method: "POST" });
   }
@@ -520,7 +620,7 @@ test("vdisplay's CPU cores are typed as numbers apart, refused by name, saved as
   await vd("/_test/reset", { method: "POST" });
   try {
     const service = async () => ((await (await page.request.get("/api/services")).json()) as any[]).find((s) => s.id === VDISPLAY.at);
-    // The reader's status after the reset: v0.1.43's shape, no error.
+    // The reader's status after the reset: its shape since v0.1.43, no error.
     await expect.poll(async () => {
       const st = (await service())?.status;
       return st && "cpus_error" in st ? st.cpus_error : "unread";

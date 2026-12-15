@@ -28,12 +28,10 @@
             "properties": {
               "dante_channel": {
                 "default": null,
-                "description": "<device>:<channel>, for the Dante source (not built yet).",
-                "title": "Dante channel",
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "deprecated": true,
+                "description": "Retired (vstack#76): no Dante inside vdisplay. Read only as null, for files and clients from before v0.1.46; never written back.",
+                "readOnly": true,
+                "type": "null"
               },
               "gain_db": {
                 "default": 0.0,
@@ -73,7 +71,7 @@
               },
               "source": {
                 "default": "ndi",
-                "description": "ndi = the sound of the NDI source shown; off = no sound. dante is not built yet.",
+                "description": "ndi = the sound of the NDI source shown; off = no sound.",
                 "enum": [
                   "ndi",
                   "off"
@@ -175,7 +173,6 @@
       "default": {
         "auto": {
           "audio": {
-            "dante_channel": null,
             "gain_db": 0.0,
             "latency_ms": 60,
             "limiter_ceiling_dbfs": -1.0,
@@ -205,12 +202,10 @@
               "properties": {
                 "dante_channel": {
                   "default": null,
-                  "description": "<device>:<channel>, for the Dante source (not built yet).",
-                  "title": "Dante channel",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "deprecated": true,
+                  "description": "Retired (vstack#76): no Dante inside vdisplay. Read only as null, for files and clients from before v0.1.46; never written back.",
+                  "readOnly": true,
+                  "type": "null"
                 },
                 "gain_db": {
                   "default": 0.0,
@@ -250,7 +245,7 @@
                 },
                 "source": {
                   "default": "ndi",
-                  "description": "ndi = the sound of the NDI source shown; off = no sound. dante is not built yet.",
+                  "description": "ndi = the sound of the NDI source shown; off = no sound.",
                   "enum": [
                     "ndi",
                     "off"
@@ -357,12 +352,10 @@
               "properties": {
                 "dante_channel": {
                   "default": null,
-                  "description": "<device>:<channel>, for the Dante source (not built yet).",
-                  "title": "Dante channel",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "deprecated": true,
+                  "description": "Retired (vstack#76): no Dante inside vdisplay. Read only as null, for files and clients from before v0.1.46; never written back.",
+                  "readOnly": true,
+                  "type": "null"
                 },
                 "gain_db": {
                   "default": 0.0,
@@ -402,7 +395,7 @@
                 },
                 "source": {
                   "default": "ndi",
-                  "description": "ndi = the sound of the NDI source shown; off = no sound. dante is not built yet.",
+                  "description": "ndi = the sound of the NDI source shown; off = no sound.",
                   "enum": [
                     "ndi",
                     "off"
@@ -509,12 +502,10 @@
               "properties": {
                 "dante_channel": {
                   "default": null,
-                  "description": "<device>:<channel>, for the Dante source (not built yet).",
-                  "title": "Dante channel",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "deprecated": true,
+                  "description": "Retired (vstack#76): no Dante inside vdisplay. Read only as null, for files and clients from before v0.1.46; never written back.",
+                  "readOnly": true,
+                  "type": "null"
                 },
                 "gain_db": {
                   "default": 0.0,
@@ -554,7 +545,7 @@
                 },
                 "source": {
                   "default": "ndi",
-                  "description": "ndi = the sound of the NDI source shown; off = no sound. dante is not built yet.",
+                  "description": "ndi = the sound of the NDI source shown; off = no sound.",
                   "enum": [
                     "ndi",
                     "off"
