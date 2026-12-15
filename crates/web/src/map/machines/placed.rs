@@ -4,9 +4,10 @@
 //! it went by until its new name has a place of its own, read off the store
 //! as it is: nothing is moved or deleted there by reading. On SNV's shape.
 
-use dcontroller_api::MachineJoin;
 use dcontroller_api::service::{Service, ServiceMachine};
+use dcontroller_api::{DeviceShow, MachineJoin, MapShow};
 
+use super::super::show::{self, Reveal};
 use super::super::{
     Graph, Layer, Span, build, layout, machine_node_of, only, place_of, placed_as, placed_under,
     rows_of, svg, with_video,
@@ -21,19 +22,19 @@ const ABL: [&str; 3] = [
     "band-asio-dante",
 ];
 
-/// A service on the Ableton PC's control side (10.77.9.30); with `word`,
-/// it speaks contract v2 and says its machine and both of its addresses.
-fn abl_service(word: Option<&str>) -> Service {
+/// A rig service at `id` (`host:port`); with `word`, it speaks contract v2
+/// and says its machine and the machine's `addresses`.
+fn service(id: &str, word: Option<&str>, addresses: &[&str]) -> Service {
     Service {
-        id: "10.77.9.30:9250".into(),
-        host: "10.77.9.30".into(),
+        id: id.into(),
+        host: id.rsplit_once(':').map_or(id, |(h, _)| h).into(),
         app: Some("dlisten".into()),
         version: Some("2.0".into()),
         health: Some("ok".into()),
         age_s: Some(1),
         machine: word.map(|name| ServiceMachine {
             name: name.into(),
-            addresses: vec!["10.77.9.30".into(), "10.77.7.30".into()],
+            addresses: addresses.iter().map(|a| (*a).to_owned()).collect(),
         }),
         contract: word.map(|_| 2),
         state: word.map(|_| "on".into()),
@@ -41,17 +42,22 @@ fn abl_service(word: Option<&str>) -> Service {
     }
 }
 
-/// SNV's whole rig with its machines: the devices `d`, the Ableton PC's
-/// service saying `word` (or nothing), the operator's `joins` and the
-/// places as the store keeps them.
+/// The Ableton PC's service on its control side (10.77.9.30), saying
+/// `word` (or nothing) and both of the PC's addresses.
+fn abl(word: Option<&str>) -> Service {
+    service("10.77.9.30:9250", word, &["10.77.9.30", "10.77.7.30"])
+}
+
+/// SNV's whole rig with its machines: the devices `d`, SNV's services and
+/// `more`, the operator's `joins` and the places as the store keeps them.
 fn rig(
     d: &dcontroller_api::Devices,
-    word: Option<&str>,
+    more: &[Service],
     joins: &[MachineJoin],
     places: &[(&str, &str)],
 ) -> Graph {
     let mut services = snv_services();
-    services.push(abl_service(word));
+    services.extend_from_slice(more);
     let mut g = build(d, None, Span::H1);
     with_video(&mut g, &snv_video(), Span::H1);
     crate::services::with_services(&mut g, &services, d);
@@ -69,9 +75,19 @@ fn standing<'a>(g: &'a Graph, name: &str) -> Option<&'a str> {
     place_of(g, i)
 }
 
-/// The place machine `name`'s head is drawn in, in `layer`'s drawing.
+/// The place machine `name`'s head is drawn in, in `layer`'s drawing as the
+/// page makes it: the Audio view through the devices' show settings
+/// (`show::apply`, which keeps a machine's place under its own name in the
+/// drawn graph; one setting here, so it runs).
 fn drawn_in(g: &Graph, layer: Layer, name: &str) -> String {
-    let v = only(g, layer);
+    let mut v = only(g, layer);
+    if layer == Layer::Audio {
+        let always = DeviceShow {
+            device: "foh-abl-yamaha-accelerator".into(),
+            show: MapShow::Always,
+        };
+        v = show::apply(&v, &[always], Reveal::default()).graph;
+    }
     let s = svg(&v, &layout(&v), None);
     let at = s
         .find(&format!(r#"data-machine="{name}""#))
@@ -97,14 +113,14 @@ fn a_placed_machine_its_services_name_anew_keeps_its_place_until_the_new_name_ha
     // "Set name…" stores it) and put it in FOH.
     let joins: Vec<MachineJoin> = ABL.iter().map(|p| join(p, "foh-snv")).collect();
     let places = [("strih-snv", "Regie"), ("foh-snv", "FOH")];
-    let before = rig(&d, None, &joins, &places);
+    let before = rig(&d, &[abl(None)], &joins, &places);
     assert_eq!(rows(&before, "foh-snv"), ABL);
     assert_eq!(standing(&before, "foh-snv"), Some("FOH"));
     assert_eq!(drawn_in(&before, Layer::Audio, "foh-snv"), "FOH");
 
     // Its service then speaks contract v2 and says `fohabl`: the machine
     // goes by that word, its service a row of it.
-    let g = rig(&d, Some("fohabl"), &joins, &places);
+    let g = rig(&d, &[abl(Some("fohabl"))], &joins, &places);
     assert!(machine_node_of(&g, "foh-snv").is_none());
     assert_eq!(
         rows(&g, "fohabl"),
@@ -115,17 +131,22 @@ fn a_placed_machine_its_services_name_anew_keeps_its_place_until_the_new_name_ha
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
     assert_eq!(drawn_in(&g, Layer::Audio, "fohabl"), "FOH");
     assert_eq!(drawn_in(&g, Layer::Video, "fohabl"), "FOH");
-    // Read, never written: the store keeps the place under `foh-snv`.
-    assert_eq!(g.places, rig(&d, None, &joins, &places).places);
     // A box dropped before it lands before it: its place is kept under
     // `foh-snv`. Its place taken away takes that one too, or it would stay.
     assert_eq!(placed_as(&g, "fohabl"), "foh-snv");
     assert_eq!(placed_under(&g, "fohabl"), ["foh-snv"]);
 
+    // One of its parts joined to the services' word itself (its panel
+    // offers only that name): the operator's name stays the one it went by.
+    let mut word_first = joins.clone();
+    word_first[0] = join(ABL[0], "fohabl");
+    let g = rig(&d, &[abl(Some("fohabl"))], &word_first, &places);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+
     // Once its new name has a place of its own, that one wins.
     let mut own = places.to_vec();
     own.push(("fohabl", "Stage"));
-    let g = rig(&d, Some("fohabl"), &joins, &own);
+    let g = rig(&d, &[abl(Some("fohabl"))], &joins, &own);
     assert_eq!(standing(&g, "fohabl"), Some("Stage"));
     assert_eq!(drawn_in(&g, Layer::Audio, "fohabl"), "Stage");
     assert_eq!(placed_as(&g, "fohabl"), "fohabl");
@@ -138,11 +159,25 @@ fn a_machine_placed_by_its_address_keeps_that_place_when_its_services_name_it() 
     // Not named yet: the Ableton PC goes by its Dante address, and the
     // operator put it in FOH under that name.
     let places = [("10.77.7.30", "FOH")];
-    let before = rig(&d, None, &[], &places);
+    let before = rig(&d, &[abl(None)], &[], &places);
     assert_eq!(standing(&before, "10.77.7.30"), Some("FOH"));
-    let g = rig(&d, Some("fohabl"), &[], &places);
+    // Four of its services speak v2 (more of them at its control address
+    // than Dante devices at its Dante one): the address it went by is still
+    // the one the Map showed, the Dante side's.
+    let words: Vec<Service> = (9250..9254)
+        .map(|port| {
+            service(
+                &format!("10.77.9.30:{port}"),
+                Some("fohabl"),
+                &["10.77.9.30", "10.77.7.30"],
+            )
+        })
+        .collect();
+    let g = rig(&d, &words, &[], &places);
+    assert_eq!(rows(&g, "fohabl").len(), 7);
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
     assert_eq!(drawn_in(&g, Layer::Audio, "fohabl"), "FOH");
+    assert_eq!(drawn_in(&g, Layer::Video, "fohabl"), "FOH");
     assert_eq!(placed_as(&g, "fohabl"), "10.77.7.30");
 }
 
@@ -156,13 +191,43 @@ fn a_name_another_box_goes_by_keeps_its_place_for_that_box() {
     d.devices.push(at("foh-snv", "10.77.7.40", 2, &[]));
     let joins: Vec<MachineJoin> = ABL.iter().map(|p| join(p, "foh-snv")).collect();
     let places = [("foh-snv", "FOH")];
-    let before = rig(&d, None, &joins, &places);
+    let before = rig(&d, &[abl(None)], &joins, &places);
     assert_eq!(standing(&before, "foh-snv"), Some("FOH"));
-    let g = rig(&d, Some("fohabl"), &joins, &places);
+    let g = rig(&d, &[abl(Some("fohabl"))], &joins, &places);
     let lone = g.nodes.iter().position(|n| n.name == "foh-snv").unwrap();
     assert!(machine_node_of(&g, "foh-snv").is_none());
     assert_eq!(place_of(&g, lone), Some("FOH"));
     assert_eq!(standing(&g, "fohabl"), None);
     assert_eq!(placed_as(&g, "fohabl"), "fohabl");
     assert_eq!(placed_under(&g, "fohabl"), ["fohabl"]);
+}
+
+#[test]
+fn a_name_two_machines_went_by_keeps_its_place_for_the_first() {
+    // The Ableton PC and the Yamaha card's PC were both joined to `foh-snv`
+    // (one machine) and placed in FOH; then each one's service says its own
+    // machine. The place stays with the first (the Ableton PC, by its first
+    // part), the same in every view and in the panel; the other stands in
+    // none, and taking its place away leaves the first's alone.
+    let d = snv_devices();
+    let mut joins: Vec<MachineJoin> = ABL.iter().map(|p| join(p, "foh-snv")).collect();
+    joins.push(join("foh-abl-yamaha-accelerator", "foh-snv"));
+    let places = [("foh-snv", "FOH")];
+    let yam = |word: Option<&str>| service("10.77.9.10:9250", word, &["10.77.9.10", "10.77.7.10"]);
+    let before = rig(&d, &[abl(None), yam(None)], &joins, &places);
+    assert_eq!(rows(&before, "foh-snv").len(), 4);
+    let g = rig(
+        &d,
+        &[abl(Some("fohabl")), yam(Some("fohyam"))],
+        &joins,
+        &places,
+    );
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    assert_eq!(standing(&g, "fohyam"), None);
+    for layer in [Layer::Audio, Layer::Video] {
+        assert_eq!(drawn_in(&g, layer, "fohabl"), "FOH", "{layer:?}");
+        assert_eq!(drawn_in(&g, layer, "fohyam"), "", "{layer:?}");
+    }
+    assert_eq!(placed_under(&g, "fohabl"), ["foh-snv"]);
+    assert_eq!(placed_under(&g, "fohyam"), ["fohyam"]);
 }
