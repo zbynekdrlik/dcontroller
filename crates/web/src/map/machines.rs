@@ -480,4 +480,6 @@ mod drawn;
 #[cfg(test)]
 mod joins;
 #[cfg(test)]
+mod placed;
+#[cfg(test)]
 mod tests;
