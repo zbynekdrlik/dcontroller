@@ -53,14 +53,14 @@ impl Trouble {
 }
 
 /// Every camera with a cambox in the node list (`v`, the layout on this
-/// box; one left out of the Map, #182, is none) whose light is not on its
-/// cambox, by its name as the list writes it, in the list's order: no lamp
-/// a tally service reports for it (its `to`, the case aside: the name the
-/// lamp's leg ends at) is driven by a cambox. A lamp that names no driver
-/// counts as WiFi: every lamp link that is no cambox's bridge reaches the
-/// service over WiFi, and a light on a cambox's USB always comes with that
-/// bridge (`cam<N>-usb`, `driven_by: cambox`). Nothing while no tally
-/// service answers ([`Service::lamps`] `None`): unknown is no fault.
+/// box; one left out of the Map, #182, is none) whose lights are not all on
+/// its cambox, by its name as the list writes it, in the list's order: a
+/// lamp a tally service reports for it (its `to`, the case aside: the name
+/// the lamp's leg ends at) runs on WiFi ([`Lamp::on_wifi`]: `wifi`, or an
+/// old light that names no driver), even beside one on the cambox's USB
+/// (every light of such a camera runs on its USB, tally#1); or no lamp
+/// names it at all. Nothing while no tally service answers
+/// ([`Service::lamps`] `None`): unknown is no fault.
 pub fn troubles(v: &VideoReport, services: &[Service]) -> Vec<(String, Trouble)> {
     let known: Vec<Vec<Lamp>> = services.iter().filter_map(Service::lamps).collect();
     if known.is_empty() {
@@ -76,12 +76,12 @@ pub fn troubles(v: &VideoReport, services: &[Service]) -> Vec<(String, Trouble)>
                 .copied()
                 .filter(|l| l.to.eq_ignore_ascii_case(&n.name))
                 .collect();
-            if mine.iter().any(|l| l.on_cambox()) {
-                None
-            } else if mine.is_empty() {
+            if mine.is_empty() {
                 Some((n.name.clone(), Trouble::Missing))
-            } else {
+            } else if mine.iter().any(|l| l.on_wifi()) {
                 Some((n.name.clone(), Trouble::Wifi))
+            } else {
+                None
             }
         })
         .collect()
@@ -99,6 +99,34 @@ pub fn with_lamps(g: &mut Graph, troubles: &[(String, Trouble)]) {
         }) {
             b.lamp = Some(*t);
         }
+    }
+}
+
+/// The strip's words for the cameras' lights (#265): each kind of trouble
+/// with every camera it has, WiFi first (`tally light on WiFi: cam3, cam5 ·
+/// no tally light: cam7`); `None` for none.
+pub fn tile_words(troubles: &[(String, Trouble)]) -> Option<String> {
+    let said: Vec<String> = [Trouble::Wifi, Trouble::Missing]
+        .into_iter()
+        .filter_map(|kind| {
+            let names: Vec<&str> = troubles
+                .iter()
+                .filter(|(_, t)| *t == kind)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            (!names.is_empty()).then(|| format!("{}: {}", kind.words(), names.join(", ")))
+        })
+        .collect();
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
+/// A box's hover (`title`, what the pointer shows over it): its own, then
+/// [`LAMP_HOVER`] on a line of its own while its camera's light is not on
+/// its cambox (#265, #192: the action in a hover, never on the page).
+pub fn with_hover(n: &crate::map::Node, hover: String) -> String {
+    match n.lamp {
+        Some(_) => format!("{hover}\n{LAMP_HOVER}"),
+        None => hover,
     }
 }
 
@@ -176,6 +204,23 @@ mod tests {
             [("cam3".to_owned(), Trouble::Wifi)],
             "cam3 on WiFi warns; cam7 on its cambox, cam4 left out"
         );
+        // Every light of a cambox camera runs on its USB: a second light on
+        // WiFi beside the one on the cambox (a hand light set to its
+        // number) warns too, and so does an old light naming no driver.
+        for second in [
+            lamp("ESP-HAND-7", "cam7", Some("wifi"), Some(-60)),
+            lamp("ESP-OLD-7", "cam7", None, None),
+        ] {
+            let s = tally(json!([
+                lamp("ESP-412110-3", "cam3", Some("cambox"), None),
+                lamp("CAM7-usb", "cam7", Some("cambox"), None),
+                second,
+            ]));
+            assert_eq!(
+                troubles(&video(), &[s]),
+                [("cam7".to_owned(), Trouble::Wifi)]
+            );
+        }
     }
 
     #[test]
@@ -279,11 +324,19 @@ mod tests {
             svg.contains(r#"data-testid="map-node-lamp" data-lamp="wifi" "#),
             "{svg}"
         );
+        // The action is the box's own hover (where the pointer lands), on a
+        // line after its name; its third line carries no hover of its own.
         assert!(
             svg.contains(&format!(
-                "><title>{}</title>tally light on WiFi</text>",
-                map::esc(LAMP_HOVER)
+                r##"data-node="cam3" data-place="" data-drag="cam3" data-top data-sel="#map/device/cam3"><title>cam3{}</title>"##,
+                map::esc(&format!("\n{LAMP_HOVER}"))
             )),
+            "{svg}"
+        );
+        assert!(svg.contains(">tally light on WiFi</text>"), "{svg}");
+        assert!(!svg.contains("<title>tally light"), "{svg}");
+        assert!(
+            svg.contains(r##"data-node="cam7" data-place="" data-drag="cam7" data-top data-sel="#map/device/cam7"><title>cam7</title>"##),
             "{svg}"
         );
         assert_eq!(svg.matches(r#"data-testid="map-node-lamp""#).count(), 1);
@@ -295,6 +348,40 @@ mod tests {
             map::node_state(&g2, cam3),
             (State::Bad, "capture 4 lost · no tally light".to_owned())
         );
+    }
+
+    #[test]
+    fn the_strip_names_every_camera_by_its_kind_of_trouble() {
+        let t = |n: &str, k| (n.to_owned(), k);
+        assert_eq!(tile_words(&[]), None);
+        assert_eq!(
+            tile_words(&[t("cam7", Trouble::Missing)]).as_deref(),
+            Some("no tally light: cam7")
+        );
+        assert_eq!(
+            tile_words(&[
+                t("cam2", Trouble::Missing),
+                t("cam3", Trouble::Wifi),
+                t("cam5", Trouble::Wifi),
+                t("cam7", Trouble::Missing),
+            ])
+            .as_deref(),
+            Some("tally light on WiFi: cam3, cam5 · no tally light: cam2, cam7")
+        );
+    }
+
+    #[test]
+    fn a_box_with_a_light_trouble_gives_the_action_in_its_hover_only() {
+        let mut n = map::Node::new("cam3", NodeKind::Video, [String::new(), String::new()]);
+        assert_eq!(with_hover(&n, "cam3".into()), "cam3");
+        n.lamp = Some(Trouble::Missing);
+        assert_eq!(
+            with_hover(&n, "cam3 · video".into()),
+            format!("cam3 · video\n{LAMP_HOVER}")
+        );
+        // #192: the hover is the one sentence; the words on the page are
+        // short states.
+        assert!(LAMP_HOVER.len() < 80);
     }
 
     #[test]

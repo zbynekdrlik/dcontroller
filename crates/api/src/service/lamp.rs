@@ -2,8 +2,8 @@
 //! (`kind: tally`, strih-tally's `/api/status` from tally v0.1.2), with who
 //! drives it and the light's own WiFi signal. The Map warns from these: a
 //! camera with a cambox whose light is not on that cambox's USB, and a
-//! light on a weak WiFi. Parsed here, once, beside the legs they are
-//! ([`Service::links`]); never derived.
+//! light on a weak WiFi. Parsed here, by the same walk as the legs they
+//! are ([`leg_entries`], [`Service::links`]); never derived.
 
 use serde_json::Value;
 
@@ -11,9 +11,6 @@ use super::{DRIVEN_BY_CAMBOX, Service, takes_tally};
 
 /// The `kind` of a tally service's lamp link (strih-tally).
 pub const LAMP_KIND: &str = "tally";
-/// Who drives a light that runs on its own WiFi (strih-tally's
-/// `driven_by`): any light that is not on a cambox's USB.
-pub const DRIVEN_BY_WIFI: &str = "wifi";
 /// A light on WiFi below this signal is weak (#265, tally#1: at Poprad
 /// 12.12.2026 the lights at -75..-77 dBm dropped every 1-3 min, the one at
 /// -65 held; firmware v12 roams to a stronger AP below the same -70).
@@ -34,20 +31,50 @@ pub struct Lamp {
 }
 
 impl Lamp {
-    /// A cambox drives it over USB.
-    pub fn on_cambox(&self) -> bool {
-        self.driven_by.as_deref() == Some(DRIVEN_BY_CAMBOX)
+    /// It runs on its WiFi: every lamp link a cambox does not drive (`wifi`,
+    /// or no driver said: an old light) reaches the service over WiFi; a
+    /// light on a cambox's USB says `cambox`, and so does the cambox's
+    /// bridge. The one rule for "on WiFi" (#265).
+    pub fn on_wifi(&self) -> bool {
+        self.driven_by.as_deref() != Some(DRIVEN_BY_CAMBOX)
     }
 
-    /// Its signal, when it runs on its WiFi and that is below
-    /// [`WEAK_DBM`]; `None` otherwise (a cambox's light, no driver said, no
-    /// signal reported).
+    /// Its signal, when it runs on its WiFi ([`Lamp::on_wifi`]) and that is
+    /// below [`WEAK_DBM`]; `None` otherwise (a cambox's light, no signal
+    /// reported).
     pub fn weak(&self) -> Option<i64> {
-        if self.driven_by.as_deref() != Some(DRIVEN_BY_WIFI) {
+        if !self.on_wifi() {
             return None;
         }
         self.rssi_dbm.filter(|&dbm| dbm < WEAK_DBM)
     }
+}
+
+/// A status's legs as [`Service::links`] and [`Service::lamps`] both read
+/// them, in its order: each `links` entry's id, `to` and the entry itself.
+/// An entry with no `to` is no leg; one with no `id` is known by its `to`;
+/// a second entry with an id already seen is left out (the Map's address
+/// of a leg is its id). One walk, so a lamp is always its leg.
+pub(super) fn leg_entries(status: &Value) -> Vec<(String, String, &Value)> {
+    let word = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    let mut out: Vec<(String, String, &Value)> = Vec::new();
+    let all = status.get("links").and_then(Value::as_array);
+    for v in all.into_iter().flatten() {
+        let Some(to) = word(v, "to") else {
+            continue;
+        };
+        let id = word(v, "id").unwrap_or_else(|| to.clone());
+        if out.iter().any(|(seen, _, _)| *seen == id) {
+            continue;
+        }
+        out.push((id, to, v));
+    }
+    out
 }
 
 /// A light's reported signal: a finite number of dBm a radio can report
@@ -62,43 +89,27 @@ impl Service {
     /// Its lamps (#265), in its status's order: `None` while they are
     /// unknown — no tally service (its status names no `set_number`), not
     /// answering, or switched off — so unknown is never a fault. A lamp is
-    /// a leg: the same rules as [`Service::links`] (no `to`, no leg; known
-    /// by its `id`, else its `to`; a second entry with an id already seen
-    /// is left out), of kind [`LAMP_KIND`]. Fields of the wrong type read
-    /// as missing.
+    /// a leg ([`leg_entries`]) of kind [`LAMP_KIND`]. Fields of the wrong
+    /// type read as missing.
     pub fn lamps(&self) -> Option<Vec<Lamp>> {
         if !takes_tally(&self.status) || self.error.is_some() || self.off() {
             return None;
         }
-        let word = |v: &Value, k: &str| {
-            v.get(k)
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-                .map(str::to_owned)
-        };
-        let mut seen: Vec<String> = Vec::new();
-        let mut out = Vec::new();
-        let all = self.status.get("links").and_then(Value::as_array);
-        for v in all.into_iter().flatten() {
-            let Some(to) = word(v, "to") else {
-                continue;
-            };
-            let id = word(v, "id").unwrap_or_else(|| to.clone());
-            if seen.contains(&id) {
-                continue;
-            }
-            seen.push(id.clone());
-            if v.get("kind").and_then(Value::as_str) != Some(LAMP_KIND) {
-                continue;
-            }
-            out.push(Lamp {
+        let lamps = leg_entries(&self.status)
+            .into_iter()
+            .filter(|(_, _, v)| v.get("kind").and_then(Value::as_str) == Some(LAMP_KIND))
+            .map(|(id, to, v)| Lamp {
                 id,
                 to,
-                driven_by: word(v, "driven_by"),
+                driven_by: v
+                    .get("driven_by")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_owned),
                 rssi_dbm: rssi_dbm(v),
-            });
-        }
-        Some(out)
+            })
+            .collect();
+        Some(lamps)
     }
 }
 
@@ -172,11 +183,16 @@ mod tests {
                 ("cam4", "cam4", None, None),
             ]
         );
-        // Every lamp is one of its legs, by the same id and `to`.
-        let legs = s.links();
-        for l in &lamps {
-            assert!(legs.iter().any(|g| g.id == l.id && g.to == l.to), "{l:?}");
-        }
+        // The lamps are exactly its legs of kind tally, by id and `to`.
+        let legs: Vec<(String, String)> = s
+            .links()
+            .into_iter()
+            .filter(|g| g.kind == LAMP_KIND)
+            .map(|g| (g.id, g.to))
+            .collect();
+        let of_lamps: Vec<(String, String)> =
+            lamps.iter().map(|l| (l.id.clone(), l.to.clone())).collect();
+        assert_eq!(of_lamps, legs);
     }
 
     #[test]
@@ -193,10 +209,11 @@ mod tests {
         assert_eq!(lamp(Some("wifi"), Some(-50)).weak(), None);
         assert_eq!(lamp(Some("wifi"), None).weak(), None, "not reported yet");
         assert_eq!(lamp(Some("cambox"), Some(-90)).weak(), None, "on USB");
-        assert_eq!(lamp(None, Some(-90)).weak(), None, "no driver said");
-        assert!(lamp(Some("cambox"), None).on_cambox());
-        assert!(!lamp(Some("wifi"), None).on_cambox());
-        assert!(!lamp(None, None).on_cambox());
+        // No driver said: an old light on WiFi, as on_wifi reads it.
+        assert_eq!(lamp(None, Some(-90)).weak(), Some(-90));
+        assert!(!lamp(Some("cambox"), None).on_wifi());
+        assert!(lamp(Some("wifi"), None).on_wifi());
+        assert!(lamp(None, None).on_wifi());
     }
 
     #[test]

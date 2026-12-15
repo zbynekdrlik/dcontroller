@@ -202,11 +202,8 @@ pub fn connections_words(
         ("warn", w)
     } else if let Some(w) = map::quality_words(&hl.quality, map::State::Warn) {
         ("warn", w)
-    } else if let Some((name, lamp)) = t.lamps.first() {
-        (
-            "warn",
-            format!("{}: {name}{}", lamp.words(), more(t.lamps.len())),
-        )
+    } else if let Some(w) = crate::lamps::tile_words(t.lamps) {
+        ("warn", w)
     } else if hl.warn > 0 {
         (
             "warn",
@@ -433,7 +430,10 @@ mod tests {
         // Then the light, before frames duplicated or skipped.
         assert_eq!(
             say(&hl, &lamps, &[]),
-            ("warn", "tally light on WiFi: cam3 and 1 more".to_owned())
+            (
+                "warn",
+                "tally light on WiFi: cam3 · no tally light: cam7".to_owned()
+            )
         );
         assert_eq!(
             say(&hl, &lamps[1..], &[]),

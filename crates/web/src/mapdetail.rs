@@ -136,17 +136,22 @@ pub fn MapDetail(
         }
     });
     let title = move || words::title(d);
-    // Its state: a line's, or a box's own (#213: every choice has one).
+    // Its state: a line's, or a box's own (#213: every choice has one); a
+    // camera's light not on its cambox carries its action as a hover (#265).
     let state = move || {
         let s = shown.get()?;
-        let (class, text) = match chosen_box() {
+        let ((class, text), hover) = match chosen_box() {
             Some(i) => all.with(|g| {
                 let (st, word) = map::node_state(g, i);
-                box_chip(st, word)
+                let hover = g.nodes[i].lamp.map(|_| crate::lamps::LAMP_HOVER);
+                (box_chip(st, word), hover)
             }),
-            None => all.with(|g| map::edge_of(g, &s).map(rows::edge_chip))?,
+            None => (
+                all.with(|g| map::edge_of(g, &s).map(rows::edge_chip))?,
+                None,
+            ),
         };
-        Some(view! { <span class=class data-testid="map-state">{text}</span> })
+        Some(view! { <span class=class data-testid="map-state" title=hover>{text}</span> })
     };
     let what = move || words::what(d);
     let chosen_by = move || {

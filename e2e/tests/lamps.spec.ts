@@ -13,6 +13,9 @@ const tally = (path: string, init?: RequestInit) => fetch(`http://${ID}${path}`,
 const LAMP = "ESP-E2E0E1-9";
 const BRIDGE = "CAM-E2E-usb";
 const legHash = (id: string) => `#map/leg/${encodeURIComponent(ID)}/${encodeURIComponent(id)}`;
+// The action, a hover where the pointer lands (#192): the box's own
+// `<title>` and its panel's state.
+const HOVER = "Plug the light into its cambox's USB; WiFi is for hand cameras";
 
 // A real click at a box's middle (its SVG is replaced on every change:
 // retry the read of its rect).
@@ -73,22 +76,23 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     const lampLine = box.getByTestId("map-node-lamp");
     const tile = page.getByTestId("tile-connections");
 
-    // No light for it at all: its box warns, the action in the hover.
+    // No light for it at all: its box warns, the action in its hover.
     await expect(lampLine).toHaveAttribute("data-lamp", "none", { timeout: 40_000 });
-    await expect(lampLine).toContainText("no tally light");
-    await expect(lampLine.locator("title")).toHaveText("Plug the light into its cambox's USB; WiFi is for hand cameras");
+    await expect(lampLine).toHaveText("no tally light");
+    await expect(box.locator(":scope > title")).toHaveText(`${VIDEO.cam} ${HOVER}`);
     await expect(box).toHaveClass(/\bwarn\b/);
     await expect(tile).toHaveClass(/\bwarn\b/, { timeout: 30_000 });
     await expect(tile.locator(".tile-sub")).toContainText(`no tally light: ${VIDEO.cam}`);
-    // Its panel says the same, a click away.
+    // Its panel says the same, a click away, the action in the state's hover.
     await clickBox(page, box);
     await expect(page).toHaveURL(new RegExp(`#map/device/${VIDEO.cam}$`));
     await expect(page.getByTestId("map-state")).toHaveText("no tally light");
+    await expect(page.getByTestId("map-state")).toHaveAttribute("title", HOVER);
 
     // Its light joins on WiFi, at -75 dBm: on WiFi, and weak on its leg.
     expect((await tally(`/_test/lamp?id=${LAMP}&to=${VIDEO.cam}&by=wifi&rssi=-75&letter=E`, { method: "POST" })).status).toBe(200);
     await expect(lampLine).toHaveAttribute("data-lamp", "wifi", { timeout: 30_000 });
-    await expect(lampLine).toContainText("tally light on WiFi");
+    await expect(lampLine).toHaveText("tally light on WiFi");
     await expect(page.getByTestId("map-state")).toHaveText("tally light on WiFi");
     await expect(tile.locator(".tile-sub")).toContainText(`tally light on WiFi: ${VIDEO.cam}`);
     const leg = map.locator(`[data-testid="map-edge"][data-edge="${legHash(LAMP)}"]`);
@@ -96,9 +100,12 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     await expect(leg).toHaveAttribute("data-state", "warn");
     const label = map.locator(`[data-testid="map-label"][data-edge="${legHash(LAMP)}"]`);
     await expect(label.locator("tspan.trouble.warn")).toHaveText("weak WiFi -75 dBm");
-    // The leg's own panel: its words with the signal.
+    // The leg's own panel: its words with the signal, its row warn too.
     await page.goto(`/${legHash(LAMP)}`);
     await expect(page.getByTestId("map-state")).toHaveText("weak WiFi -75 dBm");
+    const row = page.locator(`[data-testid="svc-leg"][data-leg="${LAMP}"]`);
+    await expect(row).toHaveAttribute("data-state", "warn");
+    await expect(row).toContainText("weak WiFi -75 dBm");
 
     // Plugged into the cambox's USB: the light says so and the cambox's
     // bridge joins. The warning goes from the box, the panel and the strip;
@@ -110,7 +117,9 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     await expect(box).toBeVisible({ timeout: 30_000 });
     await expect(lampLine).toHaveCount(0, { timeout: 30_000 });
     await expect(box).not.toHaveClass(/\b(warn|bad)\b/);
+    await expect(box.locator(":scope > title")).toHaveText(VIDEO.cam);
     await expect(page.getByTestId("map-state")).toHaveText("ok");
+    await expect(page.getByTestId("map-state")).not.toHaveAttribute("title", /./);
     await expect(leg).toHaveAttribute("data-state", "ok");
     await expect(label).toHaveCount(0);
     await expect(tile.locator(".tile-sub")).not.toContainText("tally light");
