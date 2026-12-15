@@ -191,25 +191,11 @@ mod tests {
             ..Devices::default()
         };
         let mut g = map::build(&d, None, map::Span::default());
-        g.nodes.push(Node {
-            name: "cambox2".into(),
-            kind: NodeKind::Video,
-            lines: ["video · cambox".into(), String::new()],
-            badge: None,
-            dsync: None,
-            capture: None,
-            out: None,
-            same_name: None,
-            hidden_sources: Vec::new(),
-            health: None,
-            app: None,
-            of: None,
-            tx: 0,
-            rx: 0,
-            dim: false,
-            off: false,
-            unreachable: false,
-        });
+        g.nodes.push(Node::new(
+            "cambox2",
+            NodeKind::Video,
+            ["video · cambox".into(), String::new()],
+        ));
         (g, d)
     }
 

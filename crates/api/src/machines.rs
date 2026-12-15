@@ -287,6 +287,110 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
     machines
 }
 
+/// The name each of `machines` (as [`group`] made them of `parts` and
+/// `joins`) went by before its services named it (contract v2, #260), for
+/// the Map to read the place stored under it while the machine's own name
+/// has none (`map/places.rs`; nothing is moved in the store when a service
+/// starts saying a name). For a machine its services name: the operator's
+/// name stored on one of its parts (`stored`), else the name of the
+/// machine its first row that stands in one stands in with every service's
+/// word left out, and every join to a word too (a part joined to the word
+/// its panel offers names nothing it went by): its address, its video
+/// node's, an older join's, as the Map showed it before. `None` when that
+/// is its name now (case aside), when none of its rows stands in a machine
+/// then, and for a machine no service names.
+pub fn went_by(parts: &[Part], joins: &[MachineJoin], machines: &[Machine]) -> Vec<Option<String>> {
+    if !machines.iter().any(|m| m.said) {
+        return vec![None; machines.len()];
+    }
+    let unsaid: Vec<Part> = parts
+        .iter()
+        .map(|p| Part {
+            said: None,
+            addresses: Vec::new(),
+            ..p.clone()
+        })
+        .collect();
+    // A service's word (whatever machine it makes).
+    let word = |name: &str| {
+        parts
+            .iter()
+            .filter_map(|p| p.said.as_deref())
+            .any(|w| w.eq_ignore_ascii_case(name))
+    };
+    let older: Vec<MachineJoin> = joins
+        .iter()
+        .filter(|j| !word(&j.machine))
+        .cloned()
+        .collect();
+    let before = group(&unsaid, &older);
+    machines
+        .iter()
+        .map(|m| {
+            if !m.said {
+                return None;
+            }
+            m.stored
+                .clone()
+                .or_else(|| {
+                    m.parts.iter().find_map(|&p| {
+                        before
+                            .iter()
+                            .find(|b| b.parts.contains(&p))
+                            .map(|b| b.name.clone())
+                    })
+                })
+                .filter(|n| !n.eq_ignore_ascii_case(&m.name))
+        })
+        .collect()
+}
+
+/// Whether a box keeps the place stored under `name` (#260), case aside,
+/// apart from the machine `except`: a machine called so; a part named so
+/// standing alone; or a part named so in another machine that reads its
+/// place under that name, as the Map reads one (`map/places.rs`): its own
+/// name, else the name it went by (`went`, by machine), else its first row
+/// that has a place (`placed` says whether a name has one). A machine that
+/// only went by the name does not keep it from another, and a change of a
+/// join never gives up a name a box keeps. One rule for the Map's read and
+/// its give-up (`map/machines.rs` `stands_by`, `place_given_up_by`).
+pub fn goes_by(
+    parts: &[Part],
+    machines: &[Machine],
+    went: &[Option<String>],
+    placed: &dyn Fn(&str) -> bool,
+    name: &str,
+    except: Option<usize>,
+) -> bool {
+    let same = |n: &str| n.eq_ignore_ascii_case(name);
+    let holder = |i: usize| machines.iter().position(|x| x.parts.contains(&i));
+    // The name machine `x` reads its place under, as the Map does.
+    let reads = |x: usize| -> Option<&str> {
+        let m = &machines[x];
+        if placed(&m.name) {
+            return Some(m.name.as_str());
+        }
+        if let Some(w) = went.get(x).and_then(|w| w.as_deref()).filter(|w| placed(w)) {
+            return Some(w);
+        }
+        m.parts
+            .iter()
+            .map(|&i| parts[i].name.as_str())
+            .find(|n| placed(n))
+    };
+    machines
+        .iter()
+        .enumerate()
+        .any(|(k, x)| Some(k) != except && same(&x.name))
+        || parts.iter().enumerate().any(|(i, p)| {
+            same(&p.name)
+                && match holder(i) {
+                    None => true,
+                    Some(x) => Some(x) != except && reads(x).is_some_and(same),
+                }
+        })
+}
+
 /// Whether a part of `members` that is on the network now is at `address`.
 fn listed_at(parts: &[Part], members: &[usize], address: &str) -> bool {
     members

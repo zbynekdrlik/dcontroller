@@ -184,6 +184,26 @@ def test_the_unit_runs_the_server_on_the_shared_dirs_with_the_account_token():
     assert unit["Unit"]["Documentation"] == "https://github.com/zbynekdrlik/dcontroller"
 
 
+def test_no_rig_unit_puts_its_service_in_a_user_namespace():
+    """dcontroller#259 cutover, 15.12.2026: `ProtectHome=` (and the other settings a user manager can
+    only honour inside a user namespace) made the live lease server see newlevel's files as uid 65534,
+    so rig_lease_trust refused the marker CSV (404) and would have read the other account's queue and
+    bookings as empty. A rig unit shares files with another account: it never asks for one."""
+    userns = ("ProtectHome", "PrivateUsers", "ProtectSystem", "PrivateDevices", "ProtectKernelTunables",
+              "ProtectControlGroups", "ProtectKernelModules", "ProtectKernelLogs", "ProtectClock",
+              "ProtectHostname", "ProtectProc", "ProcSubset", "PrivateMounts", "ReadOnlyPaths",
+              "ReadWritePaths", "InaccessiblePaths", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem")
+    units = sorted(UNIT.parent.glob("*.service"))
+    assert units, "no unit found beside the lease server's"
+    for unit in units:
+        for line in unit.read_text(encoding="utf-8").splitlines():
+            key = line.strip().split("=", 1)[0].strip()
+            if line.strip().startswith("#") or "=" not in line:
+                continue
+            assert key not in userns or line.strip().split("=", 1)[1].strip() in ("no", "false", ""), (
+                f"{unit.name}: {line.strip()} puts the service in a user namespace")
+
+
 # --- what the writers create in the shared parent ------------------------------------------------
 
 

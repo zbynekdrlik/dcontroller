@@ -143,13 +143,16 @@ pub fn name_request(
 /// What joining `part` to the machine name `name` asks of the server: the
 /// part alone (a machine is one by its name). When the join names the
 /// machine the part stands in anew (`machines::named_anew_by`), also the
-/// name it had, so its place follows.
+/// name it had, so its place follows; so too when it gives up the name a
+/// machine its services name stands by for its place
+/// (`machines::place_given_up_by`, #260).
 pub fn join_request(g: &Graph, places: Option<&Places>, part: &str, name: &str) -> MachineSet {
     let joins = places.map_or(&[][..], |p| p.machines.as_slice());
     MachineSet {
         parts: vec![part.to_owned()],
         machine: name.to_owned(),
-        was: map::machines::named_anew_by(g, joins, part, name),
+        was: map::machines::named_anew_by(g, joins, part, name)
+            .or_else(|| map::machines::place_given_up_by(g, joins, part, Some(name))),
     }
 }
 
@@ -157,6 +160,9 @@ pub fn join_request(g: &Graph, places: Option<&Places>, part: &str, name: &str) 
 /// cleared. When that takes the machine's name off
 /// (`machines::unnamed_by_out`), the request is the one that takes the
 /// name off (every row, the name it had), so its place stays with a part.
+/// When it gives up the name a machine its services name stands by for
+/// its place (`machines::place_given_up_by`, #260), that name goes with
+/// it, so the place goes to the part.
 pub fn out_request(g: &Graph, places: Option<&Places>, part: &str) -> MachineSet {
     let joins = places.map_or(&[][..], |p| p.machines.as_slice());
     match map::machines::unnamed_by_out(g, joins, part) {
@@ -168,7 +174,7 @@ pub fn out_request(g: &Graph, places: Option<&Places>, part: &str) -> MachineSet
         None => MachineSet {
             parts: vec![part.to_owned()],
             machine: String::new(),
-            was: None,
+            was: map::machines::place_given_up_by(g, joins, part, None),
         },
     }
 }

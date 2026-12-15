@@ -9,7 +9,10 @@ import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, newEntries } from "../env";
 // by that word; a part of it takes no other name (the join-name line);
 // the machine's panel switches the service off and on (confirmed, sent
 // with the box's token, read back, logged) and shows a refusal in the
-// service's own words.
+// service's own words. A machine the operator named and placed before its
+// service spoke v2 keeps that place under its new name until the new name
+// has a place of its own (read, nothing moved in the store); its rows
+// joined to the word in their panels take the place along with the last.
 const DEVICE = "dc-e2e-device";
 const MACHINE = SERVICE.machine;
 
@@ -143,6 +146,116 @@ test("a service that names its machine stands in it; it is switched off and on i
   } finally {
     await fake("/_test/reset");
     // Later specs meet the older service again.
+    await expect.poll(async () => (await ours())?.machine ?? null, { timeout: 30_000 }).toBeNull();
+  }
+  expect(msgs).toEqual([]);
+});
+
+test("a machine the operator named and placed keeps its place when its services name it anew, until the new name has one; nothing is moved in the store by reading", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs = watchConsole(page);
+  const fake = (path: string) => page.request.post(`http://${SERVICE.at}${path}`);
+  const services = async (): Promise<Service[]> => page.request.get("/api/services").then((r) => r.json());
+  const ours = async () => (await services()).find((s) => s.id === SERVICE.at);
+  const places = async () => page.request.get("/api/places").then((r) => r.json());
+  const placeOf = async (name: string): Promise<string | null> =>
+    ((await places()).places as { device: string; place: string }[]).find((p) => p.device === name)?.place ?? null;
+  const map = page.getByTestId("map");
+  const frame = (name: string) => map.locator(`.node.machine[data-machine="${name}"]`);
+  const place = (name: string) => page.locator(`[data-testid="place-edit"][data-device="${name}"]`);
+  // The operator's name for the machine of the test device and the
+  // services that hang from it, and the places this test sets.
+  const NAMED = "e2e-desk";
+  const DESK = "E2E desk";
+  const RACK = "E2E rack";
+
+  expect((await fake("/_test/reset")).ok()).toBe(true);
+  expect((await places()).machines).toEqual([]);
+  try {
+    // Named by the operator (the test device and the service joined to
+    // one name, the services hanging from the device with them) and put
+    // in a place in its panel.
+    expect((await page.request.post("/api/machine", { data: { parts: [DEVICE, SERVICE.at], machine: NAMED } })).status()).toBe(200);
+    await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
+    await expect(frame(NAMED)).toBeVisible({ timeout: 40_000 });
+    // Its panel once the Map has it (a choice made before the first read
+    // finds no machine of that name and is let go).
+    await page.goto(`/#map/machine/${NAMED}`);
+    await expect(place(NAMED)).toBeVisible({ timeout: 30_000 });
+    await place(NAMED).getByTestId("place-input").fill(DESK);
+    await place(NAMED).getByTestId("place-save").click();
+    await expect(place(NAMED).getByTestId("place-note")).toHaveText(`${NAMED}: in ${DESK}`);
+    await expect(frame(NAMED)).toHaveAttribute("data-place", DESK);
+
+    // Its service then speaks contract v2 and names its machine anew: the
+    // machine goes by that word and still stands where the operator put
+    // it; its panel says so; the store still keeps the place under the
+    // operator's name only.
+    expect((await fake("/_test/v2?on=1")).ok()).toBe(true);
+    await expect.poll(async () => (await ours())?.machine?.name ?? null, { timeout: 30_000 }).toBe(MACHINE);
+    await expect(frame(MACHINE)).toBeVisible({ timeout: 30_000 });
+    await expect(frame(NAMED)).toHaveCount(0);
+    await expect(frame(MACHINE)).toHaveAttribute("data-place", DESK);
+    await page.goto(`/#map/machine/${MACHINE}`);
+    await expect(place(MACHINE).getByTestId("place-input")).toHaveValue(DESK, { timeout: 30_000 });
+    await expect(page.getByTestId("machine-said")).toHaveText(`named by its services · stored name ${NAMED}`);
+    expect(await placeOf(NAMED)).toBe(DESK);
+    expect(await placeOf(MACHINE)).toBeNull();
+
+    // Put in another place, the new name has a place of its own, which
+    // wins; the operator's name keeps its row.
+    await place(MACHINE).getByTestId("place-input").fill(RACK);
+    await place(MACHINE).getByTestId("place-save").click();
+    await expect(place(MACHINE).getByTestId("place-note")).toHaveText(`${MACHINE}: in ${RACK}`);
+    await expect(frame(MACHINE)).toHaveAttribute("data-place", RACK);
+    expect(await placeOf(MACHINE)).toBe(RACK);
+    expect(await placeOf(NAMED)).toBe(DESK);
+
+    // Its place taken away: both go, or it would stand in the old one.
+    await place(MACHINE).getByTestId("place-input").fill("");
+    await place(MACHINE).getByTestId("place-save").click();
+    await expect(place(MACHINE).getByTestId("place-note")).toHaveText(`${MACHINE}: no place`);
+    await expect(frame(MACHINE)).toHaveAttribute("data-place", "");
+    expect(await placeOf(MACHINE)).toBeNull();
+    expect(await placeOf(NAMED)).toBeNull();
+
+    // Placed again under the operator's name (as before the word), its
+    // rows are joined to the services' word in their panels, one by one:
+    // the first asks for itself alone (the other still carries the name);
+    // the last gives that name up, so the place moves to the word in the
+    // same confirmed change, and the machine stands where it stood.
+    expect((await page.request.post("/api/place", { data: { device: NAMED, place: DESK } })).status()).toBe(200);
+    await expect(frame(MACHINE)).toHaveAttribute("data-place", DESK, { timeout: 30_000 });
+    const asked: string[] = [];
+    page.on("dialog", (d) => {
+      asked.push(d.message());
+      void d.accept();
+    });
+    const joinOf = (part: string) => page.locator(`[data-testid="machine-join"][data-part="${part}"]`);
+    const rows: [string, string, string | null][] = [
+      [DEVICE, `/#map/device/${DEVICE}`, DESK],
+      [SERVICE.at, `/#map/service/${encodeURIComponent(SERVICE.at)}`, null],
+    ];
+    for (const [part, hash, left] of rows) {
+      await page.goto(hash);
+      await expect(joinOf(part)).toHaveAttribute("data-held", MACHINE, { timeout: 30_000 });
+      await joinOf(part).getByTestId("machine-input").fill(MACHINE);
+      await joinOf(part).getByTestId("machine-set").click();
+      await expect(joinOf(part).getByTestId("machine-note")).toHaveText(`${part}: joined to ${MACHINE}`);
+      expect(asked[asked.length - 1]).toBe(`Join ${part} to the machine ${MACHINE}?`);
+      expect(await placeOf(NAMED)).toBe(left);
+    }
+    expect(asked.length).toBe(2);
+    expect(await placeOf(MACHINE)).toBe(DESK);
+    await expect(frame(MACHINE)).toHaveAttribute("data-place", DESK);
+  } finally {
+    // The store first (a take-out is never refused), so a slow read of the
+    // double below can leave no join or place for later specs.
+    await fake("/_test/reset");
+    const parts = ((await places()).machines as { part: string }[]).map((j) => j.part);
+    if (parts.length > 0) await page.request.post("/api/machine", { data: { parts, machine: "" } });
+    for (const device of [NAMED, MACHINE]) await page.request.post("/api/place", { data: { device, place: "" } });
     await expect.poll(async () => (await ours())?.machine ?? null, { timeout: 30_000 }).toBeNull();
   }
   expect(msgs).toEqual([]);
