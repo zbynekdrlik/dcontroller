@@ -311,10 +311,12 @@ pub fn went_by(parts: &[Part], joins: &[MachineJoin], machines: &[Machine]) -> V
             ..p.clone()
         })
         .collect();
+    // A service's word (whatever machine it makes).
     let word = |name: &str| {
-        machines
+        parts
             .iter()
-            .any(|m| m.said && m.name.eq_ignore_ascii_case(name))
+            .filter_map(|p| p.said.as_deref())
+            .any(|w| w.eq_ignore_ascii_case(name))
     };
     let older: Vec<MachineJoin> = joins
         .iter()
