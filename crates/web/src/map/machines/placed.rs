@@ -343,33 +343,26 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
     // no part on the Map the request does not name (the OBS side keeps its
     // join), and the machine stands where it stood, as the server stores
     // either.
-    for (other, also) in [(
-        "strih-snv-obs",
-        Some(join("strih-snv-intercom", "strih-snv")),
-    )] {
-        let mut with = two.clone();
-        with.push(join(other, "foh-snv"));
-        with.extend(also);
-        let g = rig(&d, &words, &with, &places);
-        assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{other}");
-        assert_eq!(
-            join_asked(&g, Some(&store(&with)), ABL[2], "fohabl"),
-            Ok(ask(ABL[2], "fohabl", Some("foh-snv"))),
-            "{other}"
-        );
-        assert_eq!(
-            out_request(&g, Some(&store(&with)), ABL[2]),
-            ask(ABL[2], "", Some("foh-snv")),
-            "{other}"
-        );
-        let mut joined = with.clone();
-        joined[2] = join(ABL[2], "fohabl");
-        let g = rig(&d, &words, &joined, &[("fohabl", "FOH")]);
-        assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{other}");
-        let out: Vec<MachineJoin> = with.iter().filter(|j| j.part != ABL[2]).cloned().collect();
-        let g = rig(&d, &words, &out, &[(ABL[2], "FOH")]);
-        assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{other}");
-    }
+    let mut with = two.clone();
+    with.push(join("strih-snv-obs", "foh-snv"));
+    with.push(join("strih-snv-intercom", "strih-snv"));
+    let g = rig(&d, &words, &with, &places);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    assert_eq!(
+        join_asked(&g, Some(&store(&with)), ABL[2], "fohabl"),
+        Ok(ask(ABL[2], "fohabl", Some("foh-snv")))
+    );
+    assert_eq!(
+        out_request(&g, Some(&store(&with)), ABL[2]),
+        ask(ABL[2], "", Some("foh-snv"))
+    );
+    let mut joined = with.clone();
+    joined[2] = join(ABL[2], "fohabl");
+    let g = rig(&d, &words, &joined, &[("fohabl", "FOH")]);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    let out: Vec<MachineJoin> = with.iter().filter(|j| j.part != ABL[2]).cloned().collect();
+    let g = rig(&d, &words, &out, &[(ABL[2], "FOH")]);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
 
     // The Yamaha card left alone joined to `foh-snv` (it is at no address
     // the service names) is the machine of that name, of one row (#260,
