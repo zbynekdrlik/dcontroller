@@ -125,14 +125,22 @@ pub fn read_net(
     let body = info_client::ask(&sock, at, id, Ask::Network, wait)?;
     let list =
         info_client::parse_network(&body).ok_or(InfoError::Malformed { ask: Ask::Network })?;
+    let reported = info_client::parse_port_mode(&body);
     let left = deadline.saturating_duration_since(Instant::now());
-    let (modes, unread) = match offered(info_client::parse_port_mode(&body), || {
-        info_client::ask(&sock, at, id, Ask::Board, left)
-    }) {
+    let asked = if reported.is_some() && left.is_zero() {
+        // dstack's ask would time out at once, unsent.
+        Err("not asked: the network info's answer took the whole wait".to_owned())
+    } else {
+        offered(reported, || {
+            info_client::ask(&sock, at, id, Ask::Board, left)
+        })
+        .map_err(|e| e.to_string())
+    };
+    let (modes, unread) = match asked {
         Ok(m) => (m, None),
         Err(e) => {
             warn!(%device, error = %e, "addressing: board info not read: port mode not known");
-            (None, Some(e.to_string()))
+            (None, Some(e))
         }
     };
     Ok(Net {
@@ -332,7 +340,8 @@ pub fn modes_view(m: PortModes) -> napi::PortModes {
 }
 
 /// A read in words: its interfaces, then the port mode it offers
-/// (`ports redundant (next reboot: switched)`).
+/// (`ports redundant (next reboot: switched)`), or that it is not known
+/// (`ports not known (board info: …)`, [`Net::unread`]).
 pub fn net_words(net: &Net) -> String {
     let list = words(&net.list);
     match (net.modes, &net.unread) {
@@ -518,7 +527,12 @@ pub fn reboot_with(dev: &mut impl NetDevice) -> (Done, Todo) {
         };
         return (Done::refused(why, Some(net)), todo);
     }
-    let asked = todo.words();
+    // A board info not read: a pending port mode, if any, is not known
+    // (the reboot applies it all the same).
+    let asked = match &net.unread {
+        Some(_) => format!("{}; ports not known", todo.words()),
+        None => todo.words(),
+    };
     let (ok, message) = match dev.reboot(mac) {
         Ok(()) => (
             true,
@@ -542,15 +556,21 @@ pub fn reboot_with(dev: &mut impl NetDevice) -> (Done, Todo) {
 /// primary MAC, each interface running what was configured, nothing
 /// pending any more, and the port mode asked running.
 pub fn is_back(net: &Net, mac: [u8; 6], todo: &Todo) -> bool {
+    runs_ports(net, mac, todo)
+        && todo.mode.is_none_or(|m| {
+            net.modes
+                .is_some_and(|x| x.current == m && !x.reboot_needed())
+        })
+}
+
+/// The device read as `net` is the one with the primary MAC `mac` and each
+/// of its interfaces runs what `todo` configured for it, nothing pending.
+fn runs_ports(net: &Net, mac: [u8; 6], todo: &Todo) -> bool {
     let list = &net.list;
     list.first().is_some_and(|p| p.mac == mac)
         && todo.ports.iter().all(|(i, a)| {
             list.get(*i)
                 .is_some_and(|p| p.runs(*a) && !p.reboot_needed())
-        })
-        && todo.mode.is_none_or(|m| {
-            net.modes
-                .is_some_and(|x| x.current == m && !x.reboot_needed())
         })
 }
 
@@ -605,7 +625,7 @@ pub fn back_with(
             "not back after the reboot: the device does not answer".to_owned(),
             None,
         ),
-        Ok(l) if todo.mode.is_some() && l.unread.is_some() => (
+        Ok(l) if todo.mode.is_some() && l.unread.is_some() && runs_ports(&l, mac, todo) => (
             "back after the reboot, but its port mode is not known (its board info does not read)"
                 .to_owned(),
             Some(l),

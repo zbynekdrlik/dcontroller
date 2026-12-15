@@ -594,3 +594,54 @@ fn a_port_mode_is_kept_only_where_the_board_info_offers_the_choice() {
         })
     );
 }
+
+#[test]
+fn a_reboot_whose_port_mode_is_not_known_says_so_and_its_return_checks_the_addressing() {
+    // An addressing waits; the board info of a device that reports a mode
+    // does not read: the reboot goes (it applies what waits), its asked
+    // says the mode is not known.
+    let pending = Net {
+        list: vec![port(
+            MAC,
+            "10.77.7.104",
+            "255.255.255.0",
+            false,
+            Some(fixed("10.77.7.10")),
+        )],
+        modes: None,
+        unread: Some("info Board: no reply within the wait".into()),
+    };
+    let mut dev = Stand::of(vec![Ok(pending.clone())]);
+    let (d, todo) = reboot_with(&mut dev);
+    assert_eq!(dev.reboots, [MAC]);
+    assert!(d.ok);
+    assert_eq!(
+        d.asked.as_deref(),
+        Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1; ports not known")
+    );
+    // Back with a mode asked and the board info unread: "its port mode is
+    // not known" only once the addressing runs, else as any other read.
+    let todo = Todo {
+        ports: todo.ports,
+        mode: Some(PortMode::Switched),
+    };
+    let unread = |list| Net {
+        list,
+        modes: None,
+        unread: Some("info Board: no reply within the wait".into()),
+    };
+    let running = unread(vec![port(MAC, "10.77.7.10", "255.255.255.0", true, None)]);
+    let mut dev = Stand::of(vec![Ok(running)]);
+    let back = back_with(&mut dev, MAC, &pending, &todo, || false);
+    assert_eq!(
+        back.message,
+        "back after the reboot, but its port mode is not known (its board info does not read)"
+    );
+    let other = unread(vec![port(MAC, "10.77.7.99", "255.255.255.0", true, None)]);
+    let mut dev = Stand::of(vec![Ok(other)]);
+    let back = back_with(&mut dev, MAC, &pending, &todo, || false);
+    assert_eq!(
+        back.message,
+        "back after the reboot, but not running what was configured"
+    );
+}
