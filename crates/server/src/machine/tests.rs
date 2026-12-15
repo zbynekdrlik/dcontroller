@@ -474,6 +474,40 @@ fn a_machine_whose_name_is_taken_off_stands_where_it_stood() {
 }
 
 #[test]
+fn a_part_joined_to_its_own_name_with_the_name_it_had_stands_where_its_machine_stood() {
+    // Every PC reads as a PC (#260): iem-mixer joined alone to its PC's
+    // name is that machine of one row; the machine was put in FOH (kept
+    // under its name), the device kept STAGE from before. Joined to its own
+    // name in its field (no machine after), the page sends the machine's
+    // name as `was`: the place moves to the device's own name, the old one
+    // gives way, and the box stands where the machine stood.
+    let st = Store::memory().unwrap();
+    set(&st, &["iem-mixer"], "iemmixer-snv", 1);
+    st.set_place("iem-mixer", "STAGE", None).unwrap();
+    st.set_place("iemmixer-snv", "FOH", None).unwrap();
+    let own = named(&["iem-mixer"], "IEM-MIXER", "iemmixer-snv");
+    let done = st.set_machine(&own, 2, "owner").unwrap();
+    assert_eq!(done.before, [Some("iemmixer-snv".into())]);
+    assert_eq!(done.also, Vec::<String>::new());
+    assert_eq!(
+        done.place,
+        Some(Kept {
+            place: "FOH".into(),
+            under: "IEM-MIXER".into(),
+            gave_way: Some("STAGE".into()),
+        })
+    );
+    assert_eq!(places(&st), [pair("IEM-MIXER", "FOH")]);
+    assert_eq!(st.machines().unwrap(), [join("iem-mixer", "IEM-MIXER")]);
+    let log = entries("o", 2, &own, &Ok(done));
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].message, "joined to the machine IEM-MIXER");
+    assert_eq!(log[1].rx_device, "IEM-MIXER");
+    assert_eq!(log[1].name_before.as_deref(), Some("STAGE"));
+    assert_eq!(log[1].name_after.as_deref(), Some("FOH"));
+}
+
+#[test]
 fn a_part_not_on_the_map_follows_its_machines_new_name() {
     // The request names the parts the Map shows; one joined to the same
     // machine that is not listed now (a video node while the list is not

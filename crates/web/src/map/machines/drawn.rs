@@ -485,3 +485,69 @@ fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_sta
     let lone = super::super::service_node_of(&g, "10.77.9.99:80").unwrap();
     assert!(machine_of(&g, lone).is_none());
 }
+
+#[test]
+fn a_lone_device_joined_to_a_pcs_name_draws_as_that_machine_with_its_one_row_in_its_place() {
+    use dcontroller_api::MachineJoin;
+    // Every PC reads as a PC (#260, SNV 15.12.2026): iem-mixer, the one
+    // Dante device dcontroller knows of PC iemmixer-snv, placed on STAGE.
+    let mut d = snv_devices();
+    d.devices
+        .push(super::tests::at("iem-mixer", "10.77.7.31", 2, &[]));
+    let rig = |joins: &[MachineJoin], places: &[(&str, &str)]| {
+        let mut g = snv_boxes(&d);
+        g.places = places
+            .iter()
+            .map(|(n, p)| ((*n).to_owned(), (*p).to_owned()))
+            .collect();
+        with_machines(&g, &d, Some(&snv_video()), &snv_services(), joins)
+    };
+    let stage = [("iem-mixer", "STAGE")];
+    let box_of =
+        r#"<g class="node" data-testid="map-node" data-node="iem-mixer" data-place="STAGE""#;
+    // No join: its own box, in its place; no machine.
+    let g = rig(&[], &stage);
+    assert!(machine_node_of(&g, "iemmixer-snv").is_none());
+    let a = only(&g, Layer::Audio);
+    assert!(svg(&a, &layout(&a), None).contains(box_of));
+    // Joined to the PC's name: a frame headed by that name with the device
+    // as its one row, in the device's place (the machine has none of its
+    // own); a drag of the row moves the machine.
+    let joined = [join("iem-mixer", "iemmixer-snv")];
+    let g = rig(&joined, &stage);
+    let a = only(&g, Layer::Audio);
+    let p = layout(&a);
+    let (f, rows) = frame(&a, &p, "iemmixer-snv");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(f.h, 28.0 + ROW_H + 5.0);
+    let m = machine_node_of(&a, "iemmixer-snv").unwrap();
+    assert_eq!(super::super::place_of(&a, m), Some("STAGE"));
+    let s = svg(&a, &p, None);
+    assert!(
+        s.contains(r#"<g class="node machine" data-testid="map-node" data-node="iemmixer-snv" data-machine="iemmixer-snv" data-place="STAGE" data-drag="iemmixer-snv""#),
+        "{s}"
+    );
+    assert!(
+        s.contains(r#"<g class="node row" data-testid="map-node" data-node="iem-mixer" data-place="STAGE" data-drag="iemmixer-snv""#),
+        "{s}"
+    );
+    assert!(!s.contains(box_of), "{s}");
+    assert!(
+        s.contains("<title>iemmixer-snv · Dante 10.77.7.31</title>"),
+        "{s}"
+    );
+    // Placed under the machine's name (a drag while it stood there): that
+    // place is its own.
+    let g = rig(&joined, &[("iem-mixer", "STAGE"), ("iemmixer-snv", "FOH")]);
+    let m = machine_node_of(&g, "iemmixer-snv").unwrap();
+    assert_eq!(super::super::place_of(&g, m), Some("FOH"));
+    // Joined to its own name (case aside): its box as ever.
+    let g = rig(&[join("iem-mixer", "IEM-MIXER")], &stage);
+    assert!(
+        g.nodes
+            .iter()
+            .all(|n| n.kind != NodeKind::Machine || !n.name.eq_ignore_ascii_case("iem-mixer"))
+    );
+    let a = only(&g, Layer::Audio);
+    assert!(svg(&a, &layout(&a), None).contains(box_of));
+}
