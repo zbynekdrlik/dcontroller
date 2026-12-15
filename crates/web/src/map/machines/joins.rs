@@ -246,10 +246,22 @@ fn what_a_join_or_a_take_out_does_to_a_machines_name_is_asked_of_the_grouping() 
     );
     // The card joined to the name of a box that stands in another machine
     // by a join of its own (the Ableton PC's dlisten, joined to `abl2`):
-    // the card alone is the machine of that name, but the name is that
-    // box's own and so is its place: the take-out sends no name to move.
+    // the card alone is the machine of that name. Whose place is kept
+    // under that name is asked of `machines::goes_by`, the one rule: while
+    // `abl2` has no place of its own it stands in its first placed row's,
+    // dlisten's, so the place is the PC's and the take-out sends no name
+    // to move; once `abl2` has its own, only the card's machine reads it,
+    // so the take-out carries it to the card.
     let foreign = [join(lone, abl[0]), join(abl[0], "abl2")];
-    let g = rig(&foreign);
+    let placed = |places: &[(&str, &str)]| {
+        let mut g = rig(&foreign);
+        g.places = places
+            .iter()
+            .map(|(n, p)| ((*n).to_owned(), (*p).to_owned()))
+            .collect();
+        g
+    };
+    let g = placed(&[(abl[0], "FOH")]);
     assert_eq!(standing_in(&g, lone), Some(abl[0]));
     assert_eq!(standing_in(&g, abl[0]), Some("abl2"));
     assert_eq!(unnamed_by_out(&g, &foreign, lone), None);
@@ -259,6 +271,15 @@ fn what_a_join_or_a_take_out_does_to_a_machines_name_is_asked_of_the_grouping() 
             parts: vec![lone.to_owned()],
             machine: String::new(),
             was: None,
+        }
+    );
+    let g = placed(&[(abl[0], "FOH"), ("abl2", "Regie")]);
+    assert_eq!(
+        crate::machine::out_request(&g, Some(&store(&foreign)), lone),
+        MachineSet {
+            parts: vec![lone.to_owned()],
+            machine: String::new(),
+            was: some(abl[0]),
         }
     );
 

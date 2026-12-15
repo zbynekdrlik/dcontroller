@@ -826,6 +826,50 @@ fn a_device_alone_joined_to_a_name_with_what_hangs_from_it_is_held_by_nothing() 
 }
 
 #[test]
+fn a_part_only_its_own_join_and_its_carried_name_keep_in_a_machine_is_not_held() {
+    // wireless-mics joined to iem-mixer's own name (it stands alone: the
+    // two are no machine while iem-mixer has a join of its own), then
+    // iem-mixer joined to its PC's name: iem-mixer is that machine alone.
+    // Neither its own join nor the name it carries holds it: its field
+    // takes any name and a move into strih-snv.
+    let parts = snv_lone();
+    let joins = [
+        join("wireless-mics", "iem-mixer"),
+        join("iem-mixer", "iemmixer-snv"),
+    ];
+    assert_eq!(
+        machine_with(&parts, &joins, "iem-mixer").map(|m| m.2),
+        Some(vec!["iem-mixer".to_owned()])
+    );
+    assert_eq!(held(&parts, &joins, "iem-mixer"), None);
+    for ok in [
+        ask(&["iem-mixer"], "strih-snv", None),
+        ask(&["iem-mixer"], "iem-pc", None),
+        ask(&["iem-mixer"], "iem-mixer", None),
+    ] {
+        assert_eq!(refused(&parts, &joins, &ok), None, "{ok:?}");
+    }
+    // So too with a service hanging from it, and when a service's word is
+    // the device's own name (the word takes no part joined elsewhere).
+    let mut hung = snv_lone();
+    let iem = hung.iter().position(|p| p.name == "iem-mixer").unwrap();
+    let mut svc = part("10.77.7.31:9000", Kind::Service, None, Some("10.77.7.31"));
+    svc.under = Some(iem);
+    hung.push(svc);
+    assert_eq!(held(&hung, &joins, "iem-mixer"), None);
+    let mut worded = snv_lone();
+    let mut said = part("10.77.9.31:80", Kind::Service, None, Some("10.77.9.31"));
+    said.said = Some("iem-mixer".into());
+    worded.push(said);
+    let pc = [join("iem-mixer", "iemmixer-snv")];
+    assert_eq!(
+        machine_with(&worded, &pc, "iem-mixer").map(|m| m.2),
+        Some(vec!["iem-mixer".to_owned()])
+    );
+    assert_eq!(held(&worded, &pc, "iem-mixer"), None);
+}
+
+#[test]
 fn a_machine_of_one_part_by_its_own_join_holds_nothing_and_takes_any_change() {
     let parts = snv_lone();
     let joins = [join("iem-mixer", "iemmixer-snv")];
