@@ -8,10 +8,15 @@
 //! relays every request to the device and sends what the device hands
 //! back, except
 //!
-//! - the device's network-info reply, which gets a second interface (no
-//!   link) and the port-mode word after the descriptor, as the TEAC's
-//!   reply carries them (dstack issue 607: bit 0 redundant now, bit 1
-//!   redundant after the next reboot);
+//! - the device's network-info reply, which says it reports a port mode
+//!   (bit 0 of the word at body 0x02, dstack v0.6.297) and carries the
+//!   port-mode word after the descriptor (dstack issue 607: bit 0
+//!   redundant now, bit 1 redundant after the next reboot), as the TEAC's
+//!   reply does: running redundant it lists a second interface (no link),
+//!   running switched the primary alone (the TEAC since 15.12.2026, #268);
+//! - the device's board-info reply, whose capabilities get the switch
+//!   redundancy bit (0x2000), so dstack sees a device that offers the
+//!   choice (dstack v0.6.297; dstack's own device lacks it);
 //! - the port-mode write (`07 3a 00 13 .. 64`, body `00 00 00 00 00 01 00
 //!   0v`), which sets the configured mode and is not answered (no reply is
 //!   known);
@@ -48,6 +53,16 @@ const RECORD: usize = 0x04;
 const RECORD_LEN: usize = 28;
 const DESCRIPTOR: usize = 0x3c;
 const MODE_WORD: usize = 0x40;
+/// The word that says the body reports a port mode, and its bit.
+const REPORTED_AT: usize = 0x02;
+const REPORTED: [u8; 2] = [0x00, 0x01];
+/// One interface (switched): dstack's own body, whose descriptor (size
+/// 24, pointer 0x30) is at 0x20, the mode word at 0x24.
+const ONE_MODE_WORD: usize = 0x24;
+/// The board info's primary capabilities (`u32` at body 0x14) and the
+/// switch redundancy bit.
+const CAPABILITIES: usize = 0x14;
+const SWITCH_REDUNDANCY: u32 = 0x2000;
 
 /// The port mode: redundant now, and after the next reboot.
 #[derive(Debug, Clone, Copy)]
@@ -93,17 +108,47 @@ impl State {
     }
 }
 
-/// The device's network-info reply with a second interface and the mode
-/// word; `None` when it is not one.
+/// The device's reply as the fake shows it: its network info with the
+/// port mode ([`with_modes`]), its board info offering the choice
+/// ([`offering`]); `None` for any other packet (sent as it is).
+fn rewritten(packet: &[u8], modes: Modes) -> Option<Vec<u8>> {
+    with_modes(packet, modes).or_else(|| offering(packet))
+}
+
+/// The device's board-info reply with the switch redundancy bit set;
+/// `None` when it is not one.
+fn offering(packet: &[u8]) -> Option<Vec<u8>> {
+    let (head, body) = packet.split_first_chunk::<HEADER_LEN>()?;
+    if head[24..32] != op::BOARD_INFO {
+        return None;
+    }
+    let at = HEADER_LEN + CAPABILITIES;
+    let caps: [u8; 4] = body.get(CAPABILITIES..CAPABILITIES + 4)?.try_into().ok()?;
+    let mut out = packet.to_vec();
+    out[at..at + 4].copy_from_slice(&(u32::from_be_bytes(caps) | SWITCH_REDUNDANCY).to_be_bytes());
+    Some(out)
+}
+
+/// The device's network-info reply with the mode reported and its word:
+/// running redundant a second interface, running switched the primary
+/// alone; `None` when it is not one.
 fn with_modes(packet: &[u8], modes: Modes) -> Option<Vec<u8>> {
     let (head, body) = packet.split_first_chunk::<HEADER_LEN>()?;
     if head[24..32] != op::NETWORK_INFO || body.len() < RECORD + RECORD_LEN {
         return None;
     }
+    if !modes.current {
+        // Switched: dstack's own one-interface body, the mode reported.
+        let mut reply = packet.to_vec();
+        let word = reply.get_mut(HEADER_LEN + ONE_MODE_WORD..HEADER_LEN + ONE_MODE_WORD + 2)?;
+        word.copy_from_slice(&modes.word().to_be_bytes());
+        reply[HEADER_LEN + REPORTED_AT..HEADER_LEN + REPORTED_AT + 2].copy_from_slice(&REPORTED);
+        return Some(reply);
+    }
     let primary = &body[RECORD..RECORD + RECORD_LEN];
     let mut out = vec![0u8; BODY_LEN];
     out[0..2].copy_from_slice(&2u16.to_be_bytes());
-    out[2..4].copy_from_slice(&body[2..4]);
+    out[REPORTED_AT..REPORTED_AT + 2].copy_from_slice(&REPORTED);
     out[RECORD..RECORD + RECORD_LEN].copy_from_slice(primary);
     // The secondary: no link, the primary's MAC + 1, a link-local address
     // in Dante's secondary range.
@@ -180,8 +225,9 @@ fn serve_requests(info: UdpSocket, share: UdpSocket, state: Arc<Mutex<State>>) {
     }
 }
 
-/// What the device hands back: sent from 8700, its network info with the
-/// port mode; nothing while it reboots.
+/// What the device hands back: sent from 8700, its network and board info
+/// rewritten ([`rewritten`]), to the group or to the asker; nothing while
+/// it reboots.
 fn serve_member(share: UdpSocket, info: UdpSocket, state: Arc<Mutex<State>>) {
     let mut buf = vec![0u8; 4096];
     let info_group = SocketAddrV4::new(INFO_GROUP, INFO_PORT);
@@ -202,9 +248,9 @@ fn serve_member(share: UdpSocket, info: UdpSocket, state: Arc<Mutex<State>>) {
                 s.member = Some(from);
                 continue;
             }
-            Msg::Send(Dest::Info, p) => (info_group, with_modes(&p, s.modes).unwrap_or(p)),
+            Msg::Send(Dest::Info, p) => (info_group, rewritten(&p, s.modes).unwrap_or(p)),
             Msg::Send(Dest::Heartbeat, p) => (heartbeat_group, p),
-            Msg::SendTo(to, p) => (to, p),
+            Msg::SendTo(to, p) => (to, rewritten(&p, s.modes).unwrap_or(p)),
             Msg::Request(_) | Msg::Ask(..) => continue,
         };
         if s.silent() {

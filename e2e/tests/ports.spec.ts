@@ -4,16 +4,19 @@ import { openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { nav, root, run } from "../env";
 
-// A device's port mode (#268, dstack v0.6.294): its panel's `what` line says
-// "Ports: redundant", "Set ports…" (confirmed, naming the device and the
-// mode) sets the other one, the line then says "after reboot: switched ·
-// reboot needed", and the existing Reboot runs it: the server follows the
-// device's return and the panel reads "Ports: switched" back. Each is in
-// Changes. dstack's own device has one interface (no choice: the test device
-// offers none), so the device here is `examples/ports_device`: a real dstack
-// device whose info port is held by the example, which adds a second
-// interface and the mode word to its network info, takes the port-mode
-// write and goes silent for a few seconds on the reboot.
+// A device's port mode (#268, dstack v0.6.294, v0.6.297): its panel's `what`
+// line says "Ports: redundant", "Set ports…" (confirmed, naming the device
+// and the mode) sets the other one, the line then says "after reboot:
+// switched · reboot needed", and the existing Reboot runs it: the server
+// follows the device's return and the panel reads "Ports: switched" back.
+// Switched, the device lists its primary alone (as the TEAC does) and still
+// offers the choice: the same way back to redundant. Each is in Changes.
+// dstack's own device offers none (its board info lacks the switch
+// redundancy bit), so the device here is `examples/ports_device`: a real
+// dstack device whose info port is held by the example, which sets that
+// bit in its board info, reports the mode word in its network info (a
+// second interface while redundant), takes the port-mode write and goes
+// silent for a few seconds on the reboot.
 const PORTS = "dc-e2e-ports";
 const DEVICE = "dc-e2e-device";
 
@@ -49,7 +52,7 @@ test("a device's port mode shows in its panel; Set ports… sets the other, Rebo
   try {
     await Promise.race([new Promise((ok) => child.once("spawn", ok)), spawnError]);
     // Read with its network info: two interfaces, redundant now and after
-    // the next reboot. The test device (one interface) offers none.
+    // the next reboot. The test device offers none.
     await expect
       .poll(async () => (await device())?.port_mode ?? null, { timeout: 90_000 })
       .toEqual({ current: "redundant", configured: "redundant", reboot_needed: false });
@@ -130,6 +133,43 @@ test("a device's port mode shows in its panel; Set ports… sets the other, Rebo
     // The port-mode write went to the device once: no write when asked
     // again for what it is configured to (unit-tested), none here.
     expect(readFileSync(resolve(run, "ports-device.log"), "utf8").match(/port-mode write from/g)?.length).toBe(1);
+
+    // Switched, it lists its primary alone and still offers the choice:
+    // back to redundant the same way (dstack v0.6.297: the board info says
+    // it, never the interface count).
+    expect((await device()).network.length).toBe(1);
+    question = "";
+    page.once("dialog", (d) => {
+      question = d.message();
+      d.accept();
+    });
+    await set.click();
+    await expect(page.getByTestId("map-ports-note")).toHaveText("set: ports redundant; it takes effect at the device's reboot", {
+      timeout: 15_000,
+    });
+    expect(question).toBe(`Set ports of ${PORTS} to redundant?\nThe device must reboot to run it.`);
+    await expect(what).toContainText("Ports: switched · after reboot: redundant · reboot needed", { timeout: 15_000 });
+    await expect(set).toHaveAttribute("data-value", "switched");
+    rebootQuestion = "";
+    page.once("dialog", (d) => {
+      rebootQuestion = d.message();
+      d.accept();
+    });
+    const answeredBack = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/reboot", { timeout: 40_000 });
+    await expect(reboot).toBeVisible();
+    await reboot.click();
+    expect(await (await answeredBack).json()).toMatchObject({ ok: true });
+    expect(rebootQuestion).toBe(`Reboot ${PORTS}?\nIt applies: ports redundant.\nIts audio stops until it is back.`);
+    await expect
+      .poll(async () => (await logged()).filter((e) => e.what === "back" && e.ok).length, { timeout: 60_000 })
+      .toBe(2);
+    expect((await logged()).find((e) => e.what === "back").name_after).toMatch(/; ports redundant$/);
+    await expect(what).toContainText("Ports: redundant", { timeout: 60_000 });
+    await expect(what).not.toContainText("reboot needed");
+    await expect(set).toHaveAttribute("data-value", "switched");
+    expect((await device()).port_mode).toEqual({ current: "redundant", configured: "redundant", reboot_needed: false });
+    expect((await device()).network.length).toBe(2);
+    expect(readFileSync(resolve(run, "ports-device.log"), "utf8").match(/port-mode write from/g)?.length).toBe(2);
 
     // Changes names each.
     await nav(page, "changes");

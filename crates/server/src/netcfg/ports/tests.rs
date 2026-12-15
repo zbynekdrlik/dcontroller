@@ -126,16 +126,6 @@ fn a_set_the_device_cannot_take_is_refused_with_nothing_sent() {
         refused(vec![Err("no reply".into())]),
         "refused: the device does not answer its network info (no reply): nothing sent"
     );
-    // One interface (dstack's own device, a PC's card): no choice, even
-    // with a mode word.
-    let one = Net {
-        list: rack()[..1].to_vec(),
-        modes: Some(modes(Switched, Switched)),
-    };
-    assert_eq!(
-        refused(vec![Ok(one)]),
-        "refused: the device has one interface, no port mode: nothing sent"
-    );
     // A mode word dstack does not read (a bit not known, no descriptor).
     assert_eq!(
         refused(vec![Ok(Net::plain(rack()))]),
@@ -145,6 +135,68 @@ fn a_set_the_device_cannot_take_is_refused_with_nothing_sent() {
         refused(vec![Ok(Net::plain(Vec::new()))]),
         "refused: the device lists no interface: nothing sent"
     );
+}
+
+/// The rack switched, as it reads live since 15.12.2026 20:55 CET (#268):
+/// the secondary is a port of the primary's network, so the network info
+/// lists the primary alone.
+fn switched_rack(configured: PortMode) -> Net {
+    Net {
+        list: rack()[..1].to_vec(),
+        modes: Some(modes(Switched, configured)),
+    }
+}
+
+#[test]
+fn a_switched_device_listing_one_interface_keeps_its_port_mode_and_can_go_back() {
+    // Its read says the mode, and the answer carries it (the Map's panel).
+    let now = switched_rack(Switched);
+    assert_eq!(
+        net_words(&now),
+        "primary DHCP 10.77.7.106/24; ports switched"
+    );
+    let shown = |read: Net| {
+        api_reply(Done {
+            ok: true,
+            message: String::new(),
+            before: None,
+            asked: None,
+            after: None,
+            read: Some(read),
+        })
+        .value
+    };
+    assert_eq!(
+        shown(now.clone()),
+        Some(napi::PortModes::new(
+            napi::PortMode::Switched,
+            napi::PortMode::Switched
+        ))
+    );
+    // Set back to redundant: sent with the primary MAC, read back.
+    let mut dev = Stand::of(vec![Ok(now), Ok(switched_rack(Redundant))]);
+    dev.set_mode = Ok(modes(Switched, Redundant));
+    let d = set_with(&mut dev, Redundant);
+    assert_eq!(dev.mode_sets, [(MAC, Redundant)], "{}", d.message);
+    assert!(d.ok);
+    assert_eq!(
+        d.message,
+        "set: ports redundant; it takes effect at the device's reboot"
+    );
+    assert_eq!(
+        d.after.as_deref(),
+        Some("primary DHCP 10.77.7.106/24; ports switched (next reboot: redundant)")
+    );
+    // The reboot applies it; back, the device lists both interfaces again.
+    let pending = switched_rack(Redundant);
+    let mut dev = Stand::of(vec![Ok(pending.clone())]);
+    let (d, todo) = reboot_with(&mut dev);
+    assert_eq!(dev.reboots, [MAC]);
+    assert!(d.ok, "{}", d.message);
+    assert_eq!(todo.mode, Some(Redundant));
+    assert_eq!(d.asked.as_deref(), Some("ports redundant"));
+    assert!(!is_back(&pending, MAC, &todo), "not rebooted yet");
+    assert!(is_back(&read(Redundant, Redundant), MAC, &todo));
 }
 
 #[test]
@@ -195,20 +247,11 @@ fn the_reboot_applies_a_pending_port_mode_and_its_return_waits_for_it() {
         }
     );
     assert_eq!(d.asked.as_deref(), Some("ports switched"));
-    // Nothing waits: no reboot. One interface with a pending word: none
-    // offered, nothing to apply.
-    for idle in [
-        read(Switched, Switched),
-        Net {
-            list: rack()[..1].to_vec(),
-            modes: Some(modes(Redundant, Switched)),
-        },
-    ] {
-        let mut dev = Stand::of(vec![Ok(idle)]);
-        let (d, todo) = reboot_with(&mut dev);
-        assert!(dev.reboots.is_empty());
-        assert!(!d.ok && todo.is_empty());
-    }
+    // Nothing waits: no reboot.
+    let mut dev = Stand::of(vec![Ok(read(Switched, Switched))]);
+    let (d, idle) = reboot_with(&mut dev);
+    assert!(dev.reboots.is_empty());
+    assert!(!d.ok && idle.is_empty());
     // Its return: the mode asked runs, nothing waits.
     assert!(is_back(&read(Switched, Switched), MAC, &todo));
     assert!(
