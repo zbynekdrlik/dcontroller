@@ -284,6 +284,8 @@ fn part(name: &str, kind: Kind, dante: Option<&str>, host: Option<&str>) -> Part
         under: None,
         listed: true,
         macs: Vec::new(),
+        said: None,
+        addresses: Vec::new(),
     }
 }
 

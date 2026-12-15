@@ -7,6 +7,14 @@
 //! rig service. What makes two parts one machine is exact, never a name
 //! pattern:
 //!
+//! 0. the machine's own word, first (contract v2,
+//!    `docs/rig-service-contract.md` §2, §4): a service's `machine.name`
+//!    (for one a machine service lists that says none, the machine
+//!    service's); the Dante devices listed at its `machine.addresses` take
+//!    that word. A part with a word goes by it alone (its address and its
+//!    operator's join aside); a part with none is with it when it carries
+//!    that name or is joined to it. A service with a word is a machine
+//!    even alone, named by that word;
 //! 1. Dante devices whose ARC address is one IP (one PC's Dante leg); an
 //!    absent device's address is where it was last listed, so it ties it
 //!    to another device only with the same MAC (another box may have the
@@ -20,7 +28,7 @@
 //!
 //! A service that hangs from a box (`under`: its host is a Dante device's
 //! address or a box's name) goes where that box goes: a row of its machine
-//! once the box is in one. A group of one part is no machine.
+//! once the box is in one. A group of one part with no word is no machine.
 
 use crate::service::Service;
 use crate::{Device, Devices, MachineJoin, MachineSet, VideoReport};
@@ -54,16 +62,31 @@ pub struct Part {
     /// A Dante device's MAC addresses (lower case), as read: what says an
     /// absent device and another are one box.
     pub macs: Vec<String>,
+    /// The machine a rig service says it runs on (contract v2 §2, its
+    /// `machine.name`); for a service a machine service lists that says
+    /// none itself (off and older, or down), the machine service's (§4).
+    /// `None` for every other part.
+    pub said: Option<String>,
+    /// The addresses a rig service says its machine has
+    /// (`machine.addresses`): the Dante devices listed there now are of
+    /// that machine.
+    pub addresses: Vec<String>,
 }
 
-/// A machine: two or more parts.
+/// A machine: two or more parts, or one whose service names its machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
     pub name: String,
-    /// The name is its own: a join's or its video node's. `false`: it has
-    /// none yet and goes by its shared address (parts all off the network,
-    /// at an address another machine has now: by its first part's name).
+    /// The name is its own: its services' word, a join's or its video
+    /// node's. `false`: it has none yet and goes by its shared address
+    /// (parts all off the network, at an address another machine has now:
+    /// by its first part's name).
     pub named: bool,
+    /// Its name is its services' word (contract v2): no join renames it.
+    pub said: bool,
+    /// An operator's join of one of its parts to another name than its
+    /// services' word: stored, not shown as its name (the panel notes it).
+    pub stored: Option<String>,
     /// Its parts (indices into the parts given), in [`Kind`]'s order, then
     /// by name.
     pub parts: Vec<usize>,
@@ -88,10 +111,31 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
     };
     // One NIC: a MAC in common.
     let one_nic = |a: &Part, b: &Part| a.macs.iter().any(|m| b.macs.contains(m));
+    let word = words(parts);
     let mut sets = Sets::new(n);
     for a in 0..n {
         for b in a + 1..n {
             let (x, y) = (&parts[a], &parts[b]);
+            // 0: the machine's own word first (contract v2, #260): a part
+            // that has one goes by it alone, its address and its join aside;
+            // a part with none is with it when it carries that name or is
+            // joined to it.
+            if word[a].is_some() || word[b].is_some() {
+                let with = |m: &str, other: &Part, k: usize| {
+                    other.name.eq_ignore_ascii_case(m)
+                        || join_of(k).is_some_and(|j| j.eq_ignore_ascii_case(m))
+                };
+                let linked = match (word[a], word[b]) {
+                    (Some(m), Some(k)) => m.eq_ignore_ascii_case(k),
+                    (Some(m), None) => with(m, y, b),
+                    (None, Some(m)) => with(m, x, a),
+                    (None, None) => false,
+                };
+                if linked {
+                    sets.join(a, b);
+                }
+                continue;
+            }
             // 1: one Dante address; an absent device's only with one NIC.
             let dante = same(&x.dante, &y.dante) && ((x.listed && y.listed) || one_nic(x, y));
             // 2: a video node and a service at its host.
@@ -120,9 +164,10 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
     };
     // Until nothing more joins (each turn joins two sets, so this ends).
     loop {
-        // What hangs from a box that is in a machine is in that machine.
+        // What hangs from a box that is in a machine is in that machine;
+        // a part with its machine's word goes by that word alone.
         let hung = parts.iter().enumerate().find_map(|(i, part)| {
-            let u = part.under.filter(|&u| u < n)?;
+            let u = part.under.filter(|&u| u < n && word[i].is_none())?;
             (sets.of(i) != sets.of(u) && (sets.size(i) > 1 || sets.size(u) > 1)).then_some((i, u))
         });
         // One name, one machine: a group named as another (a part joined
@@ -134,12 +179,13 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
                 .filter(|&root| sets.of(root) == root)
                 .map(|root| members(sets, root))
                 .collect();
-            // Each group's name and whether it is its own (a join's, a
-            // video node's); a part alone is named only by its join.
+            // Each group's name and whether it is its own (its services'
+            // word, a join's, a video node's); a part alone is named only
+            // by its word or its join.
             let said: Vec<Option<(String, bool)>> = groups
                 .iter()
                 .map(|all| match all.len() {
-                    1 => join_of(all[0]).map(|m| (m.to_owned(), true)),
+                    1 if word[all[0]].is_none() => join_of(all[0]).map(|m| (m.to_owned(), true)),
                     _ => Some(name_of(parts, all, &join_of)),
                 })
                 .collect();
@@ -180,15 +226,25 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
         }
     }
     let mut machines = Vec::new();
-    for first in 0..n {
-        if sets.of(first) != first || sets.size(first) < 2 {
+    for (first, its) in word.iter().enumerate() {
+        // A part alone is a machine only when its service names it.
+        let alone = sets.size(first) < 2 && its.is_none();
+        if sets.of(first) != first || alone {
             continue;
         }
         let all = members(&sets, first);
         let (name, named) = name_of(parts, &all, &join_of);
+        let said = all.iter().any(|&i| parts[i].said.is_some());
+        let stored = all
+            .iter()
+            .filter_map(|&i| join_of(i))
+            .find(|j| said && !j.eq_ignore_ascii_case(&name))
+            .map(str::to_owned);
         machines.push(Machine {
             name,
             named,
+            said,
+            stored,
             addresses: addresses(parts, &all),
             parts: all,
         });
@@ -245,14 +301,19 @@ fn is_at(p: &Part, address: &str) -> bool {
         .any(|a| a.eq_ignore_ascii_case(address))
 }
 
-/// A machine's name: the join's if one of its parts has one (the first in
-/// its order), else its video node's, else the address most of its parts
-/// share (no name of its own yet).
+/// A machine's name: its services' word (contract v2, #260) if one of its
+/// parts has one, else the join's if one of its parts has one (the first
+/// in its order), else its video node's, else the address most of its
+/// parts share (no name of its own yet).
 pub fn name_of<'a>(
     parts: &[Part],
     members: &[usize],
     join_of: &impl Fn(usize) -> Option<&'a str>,
 ) -> (String, bool) {
+    // Its services' word first (contract v2): the machine says its name.
+    if let Some(name) = members.iter().find_map(|&i| parts[i].said.as_deref()) {
+        return (name.to_owned(), true);
+    }
     if let Some(name) = members.iter().find_map(|&i| join_of(i)) {
         return (name.to_owned(), true);
     }
@@ -349,6 +410,8 @@ pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) 
                 .filter(|p| !p.mac.is_empty())
                 .map(|p| p.mac.to_lowercase())
                 .collect(),
+            said: None,
+            addresses: Vec::new(),
         }
     };
     let mut parts: Vec<Part> = d
@@ -386,11 +449,26 @@ pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) 
                     under: None,
                     listed: true,
                     macs: Vec::new(),
+                    said: None,
+                    addresses: Vec::new(),
                 });
             }
         }
     }
     let boxes = parts.len();
+    // The machine a service says it runs on; one a machine service lists
+    // that says none itself, the machine service's (§4: it knows its own).
+    let said = |s: &Service| {
+        s.machine.as_ref().map(|m| m.name.clone()).or_else(|| {
+            let by = s.listed_by.as_deref()?;
+            services
+                .iter()
+                .find(|l| l.id.eq_ignore_ascii_case(by))?
+                .machine
+                .as_ref()
+                .map(|m| m.name.clone())
+        })
+    };
     for s in services {
         let under = host_of(d, &parts[..boxes], &s.host);
         parts.push(Part {
@@ -401,6 +479,12 @@ pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) 
             under,
             listed: true,
             macs: Vec::new(),
+            said: said(s),
+            addresses: s
+                .machine
+                .as_ref()
+                .map(|m| m.addresses.clone())
+                .unwrap_or_default(),
         });
     }
     parts
@@ -433,6 +517,24 @@ pub fn host_of(d: &Devices, parts: &[Part], host: &str) -> Option<usize> {
     parts
         .iter()
         .position(|p| p.kind != Kind::Service && p.listed && (named(&p.name) || at_ip(&p.name)))
+}
+
+/// The machine word each part follows (contract v2, #260): a rig service's
+/// own ([`Part::said`]); a Dante device listed now at an address a service
+/// says its machine has, that service's. `None` for a part with none.
+fn words(parts: &[Part]) -> Vec<Option<&str>> {
+    parts
+        .iter()
+        .map(|p| {
+            p.said.as_deref().or_else(|| {
+                let ip = p.dante.as_deref().filter(|_| p.listed)?;
+                parts
+                    .iter()
+                    .find(|q| q.said.is_some() && q.addresses.iter().any(|a| a == ip))
+                    .and_then(|q| q.said.as_deref())
+            })
+        })
+        .collect()
 }
 
 /// The IP of an ARC address (`10.77.7.30:4440`); `None` when it has none.
@@ -502,7 +604,8 @@ pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String>
 /// Why `req` may not be stored (#260): a part it joins to another machine
 /// name is [`held`] by its named machine, and the request is not that
 /// machine's own rename (every part of it, with the name it had: "Set
-/// name…"). `None` when it may.
+/// name…"); a machine its services name (contract v2) takes no rename at
+/// all. `None` when it may.
 pub fn refused(parts: &[Part], joins: &[MachineJoin], req: &MachineSet) -> Option<String> {
     if req.machine.is_empty() {
         return None;
@@ -515,14 +618,22 @@ pub fn refused(parts: &[Part], joins: &[MachineJoin], req: &MachineSet) -> Optio
         if same(&machine, &req.machine) {
             return None;
         }
+        let m = machines.iter().find(|m| same(&m.name, &machine));
+        // A machine its services name takes no other name from here.
+        if m.is_some_and(|m| m.said) {
+            return Some(said_words(part, &machine));
+        }
         // The machine's own rename: the name it had, every part of it.
         let whole = req.was.as_deref().is_some_and(|w| same(w, &machine))
-            && machines
-                .iter()
-                .find(|m| same(&m.name, &machine))
-                .is_some_and(|m| m.parts.iter().all(|&i| asked(&parts[i].name)));
+            && m.is_some_and(|m| m.parts.iter().all(|&i| asked(&parts[i].name)));
         (!whole).then(|| held_words(part, &machine))
     })
+}
+
+/// A refusal of [`refused`] for a machine its services name (contract v2):
+/// the part and the machine.
+pub fn said_words(part: &str, machine: &str) -> String {
+    format!("{part} is in the machine {machine}, which its services name")
 }
 
 /// A refusal of [`refused`] in words: the part and the machine holding it.

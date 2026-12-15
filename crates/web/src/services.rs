@@ -137,6 +137,9 @@ pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
             health: Some(state_of(s)),
             app: s.app.clone(),
             of,
+            // Contract v2 (#260): switched off, or not answering.
+            off: s.off() && !s.unreachable(),
+            unreachable: s.unreachable(),
             ..Node::new(s.id.clone(), NodeKind::Service, [app, s.state().1])
         });
     }
@@ -196,6 +199,8 @@ mod tests {
             tx: 0,
             rx: 0,
             dim: false,
+            off: false,
+            unreachable: false,
         });
         (g, d)
     }

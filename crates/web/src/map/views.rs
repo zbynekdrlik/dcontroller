@@ -42,6 +42,9 @@ impl Layer {
 /// intercom v1.9.50 and later names itself `intercom-hub`.
 pub const INTERCOM: [&str; 2] = ["intercom", "intercom-hub"];
 
+/// A rig service that does not answer, in its state's words (#260).
+pub const UNREACHABLE: &str = "unreachable";
+
 /// A rig service the Intercom view shows (#198), by the app it names.
 pub fn is_intercom(app: Option<&str>) -> bool {
     app.is_some_and(|a| INTERCOM.contains(&a))
@@ -212,6 +215,10 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// (a service by its app, never by its address).
 pub fn node_state(g: &Graph, i: usize) -> (State, String) {
     let n = &g.nodes[i];
+    // A rig service that does not answer is said so (#260): its row stays.
+    if n.unreachable {
+        return (State::Bad, UNREACHABLE.to_owned());
+    }
     if let Some(h) = n.health {
         // Its own word; its problems are its panel's figures and list.
         return (h, h.class().to_owned());

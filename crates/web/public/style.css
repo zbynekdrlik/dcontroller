@@ -369,6 +369,9 @@ svg.map .node.row.warn .dot { fill: var(--warn); }
 svg.map .node.row.bad .dot { fill: var(--bad); }
 svg.map .node.row text.name { font-size: 12px; font-weight: 600; }
 svg.map .node.dim > * { opacity: 0.42; }
+/* A service switched off (#260, contract v2): dimmed, a hollow dot. */
+svg.map .node.row.off > text { opacity: 0.55; }
+svg.map .node.row.off .dot { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 svg.map .node text.unnamed { fill: var(--muted); font-weight: 500; }
 table.svc-legs tr.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* A line and its label (its own layer over every line, #206) share the

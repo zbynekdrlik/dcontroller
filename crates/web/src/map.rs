@@ -308,6 +308,12 @@ pub struct Node {
     /// shown (#260): drawn dimmed. Set by [`only`]; `false` in the whole
     /// rig's graph and for every box that is no row.
     pub dim: bool,
+    /// A rig service switched off (contract v2 §3, #260): its row is
+    /// dimmed with a hollow dot, still in its machine.
+    pub off: bool,
+    /// A rig service that does not answer (its config entry or its machine
+    /// service names it, #260): said so, still shown.
+    pub unreachable: bool,
 }
 
 impl Node {
@@ -330,6 +336,8 @@ impl Node {
             tx: 0,
             rx: 0,
             dim: false,
+            off: false,
+            unreachable: false,
         }
     }
 }

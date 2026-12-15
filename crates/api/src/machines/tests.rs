@@ -15,6 +15,8 @@ fn part(name: &str, kind: Kind, dante: Option<&str>, host: Option<&str>) -> Part
         under: None,
         listed: true,
         macs: Vec::new(),
+        said: None,
+        addresses: Vec::new(),
     }
 }
 
@@ -160,5 +162,214 @@ fn a_join_that_would_rename_a_named_machine_through_a_part_is_refused() {
             )
         )
         .is_some()
+    );
+}
+
+/// A rig service under contract v2 at `id`, saying its machine `machine`
+/// with `addresses` (`None`: an older service), listed by `by`.
+fn service(id: &str, machine: Option<(&str, &[&str])>, by: Option<&str>) -> Service {
+    Service {
+        id: id.into(),
+        host: id.rsplit_once(':').map_or(id, |(h, _)| h).into(),
+        app: Some("svc".into()),
+        health: Some("ok".into()),
+        age_s: Some(1),
+        machine: machine.map(|(name, addresses)| crate::service::ServiceMachine {
+            name: name.into(),
+            addresses: addresses.iter().map(|a| (*a).to_owned()).collect(),
+        }),
+        listed_by: by.map(Into::into),
+        ..Service::default()
+    }
+}
+
+fn device(name: &str, ip: &str) -> Device {
+    Device {
+        name: name.into(),
+        address: format!("{ip}:4440"),
+        ..Device::default()
+    }
+}
+
+/// SNV with contract v2: strih-snv's OBS service says its machine and both
+/// its addresses; the hub is an older service at the video node's host; a
+/// mediabox (cam7, borrowed from PP) has a machine service listing its
+/// capture (off) and its vdisplay (down: no answer, says nothing).
+fn snv_v2() -> (Devices, VideoReport, Vec<Service>) {
+    let d = Devices {
+        devices: vec![
+            device("strih-snv-obs", "10.77.7.115"),
+            device("strih-snv-intercom", "10.77.7.115"),
+            device("ABLETON-FOH-dlisten", "10.77.7.30"),
+            device("ABLETON-FOH-dsend", "10.77.7.30"),
+        ],
+        ..Devices::default()
+    };
+    let node = |name: &str, host: &str| crate::VideoNode {
+        name: name.into(),
+        kind: "obs".into(),
+        host: Some(host.into()),
+        ..crate::VideoNode::default()
+    };
+    let conn = |source: &str, sink: &str| crate::VideoConn {
+        source: source.into(),
+        sink: sink.into(),
+        node: sink.into(),
+        kind: "jxs".into(),
+        direction: "in".into(),
+        ..crate::VideoConn::default()
+    };
+    let v = VideoReport {
+        nodes: vec![
+            node("strih-snv", "10.77.9.202"),
+            node("stream-snv", "10.77.9.204"),
+        ],
+        connections: vec![conn("strih-snv", "stream-snv")],
+        ..VideoReport::default()
+    };
+    let services = vec![
+        service(
+            "10.77.9.202:4455",
+            Some(("strih-snv", &["10.77.9.202", "10.77.7.115"])),
+            None,
+        ),
+        service("10.77.9.202:8790", None, None),
+        service("10.77.9.67:8893", Some(("cam7", &["10.77.9.67"])), None),
+        service(
+            "10.77.9.67:8794",
+            Some(("cam7", &["10.77.9.67"])),
+            Some("10.77.9.67:8893"),
+        ),
+        service("10.77.9.67:8795", None, Some("10.77.9.67:8893")),
+    ];
+    (d, v, services)
+}
+
+fn machines_of(parts: &[Part], joins: &[MachineJoin]) -> Vec<(String, bool, Vec<String>)> {
+    group(parts, joins)
+        .into_iter()
+        .map(|m| {
+            let names = m.parts.iter().map(|&i| parts[i].name.clone()).collect();
+            (m.name, m.said, names)
+        })
+        .collect()
+}
+
+#[test]
+fn a_service_that_names_its_machine_goes_by_its_word_before_a_join_and_an_address() {
+    let (d, v, s) = snv_v2();
+    let parts = parts_of(&d, Some(&v), &s);
+    // The OBS service's word names strih-snv; its addresses bring the Dante
+    // devices of 10.77.7.115 (no join needed); the older hub at the video
+    // node's host is there by its address. cam7: its machine service, its
+    // capture, and its vdisplay, which does not answer, by the machine
+    // service's word. The Ableton PC as before: by its address, unnamed.
+    assert_eq!(
+        machines_of(&parts, &[]),
+        [
+            (
+                "strih-snv".to_owned(),
+                true,
+                vec![
+                    "strih-snv".to_owned(),
+                    "strih-snv-intercom".to_owned(),
+                    "strih-snv-obs".to_owned(),
+                    "10.77.9.202:4455".to_owned(),
+                    "10.77.9.202:8790".to_owned(),
+                ]
+            ),
+            (
+                "10.77.7.30".to_owned(),
+                false,
+                vec![
+                    "ABLETON-FOH-dlisten".to_owned(),
+                    "ABLETON-FOH-dsend".to_owned()
+                ]
+            ),
+            (
+                "cam7".to_owned(),
+                true,
+                vec![
+                    "10.77.9.67:8794".to_owned(),
+                    "10.77.9.67:8795".to_owned(),
+                    "10.77.9.67:8893".to_owned(),
+                ]
+            ),
+        ]
+    );
+    // The word before the operator's join: the OBS service and a Dante
+    // device of its machine joined elsewhere stay; the join stays stored
+    // and is said beside the name.
+    let joins = [
+        join("10.77.9.202:4455", "regie"),
+        join("strih-snv-obs", "regie"),
+    ];
+    let m = group(&parts, &joins);
+    let strih = m.iter().find(|m| m.name == "strih-snv").unwrap();
+    assert_eq!(strih.parts.len(), 5);
+    assert_eq!(strih.stored.as_deref(), Some("regie"));
+    assert!(!m.iter().any(|m| m.name == "regie"));
+    // The word before an address: a service at stream-snv's host that
+    // names another machine is that machine's, alone; stream-snv stays a
+    // box of its own. A service with a word is a machine even alone.
+    let mut s2 = s.clone();
+    s2.push(service("10.77.9.204:4455", Some(("mbc-snv", &[])), None));
+    let parts = parts_of(&d, Some(&v), &s2);
+    let m = machines_of(&parts, &[]);
+    assert!(m.contains(&(
+        "mbc-snv".to_owned(),
+        true,
+        vec!["10.77.9.204:4455".to_owned()]
+    )));
+    assert!(
+        !m.iter()
+            .any(|(_, _, p)| p.contains(&"stream-snv".to_owned()))
+    );
+    // A part with no word joined to the word, or carrying it, is with it.
+    let mut s3 = s.clone();
+    s3.push(service("10.77.9.99:80", None, None));
+    let parts = parts_of(&d, Some(&v), &s3);
+    let m = group(&parts, &[join("10.77.9.99:80", "cam7")]);
+    let cam7 = m.iter().find(|m| m.name == "cam7").unwrap();
+    assert!(cam7.parts.iter().any(|&i| parts[i].name == "10.77.9.99:80"));
+    // Older services only (no word anywhere): today's grouping, unchanged.
+    let old: Vec<Service> = s
+        .iter()
+        .map(|x| Service {
+            machine: None,
+            listed_by: None,
+            ..x.clone()
+        })
+        .collect();
+    let parts = parts_of(&d, Some(&v), &old);
+    let names: Vec<String> = group(&parts, &[]).into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["10.77.7.115", "10.77.7.30", "strih-snv"]);
+}
+
+#[test]
+fn a_machine_its_services_name_takes_no_other_name_from_here() {
+    let (d, v, s) = snv_v2();
+    let parts = parts_of(&d, Some(&v), &s);
+    // Every part of it is held; another name is refused in its own words,
+    // its whole rename too (the services say its name); its own name is
+    // no change.
+    for p in ["strih-snv-obs", "10.77.9.202:4455", "10.77.9.202:8790"] {
+        assert_eq!(held(&parts, &[], p).as_deref(), Some("strih-snv"), "{p}");
+    }
+    assert_eq!(
+        refused(&parts, &[], &ask(&["strih-snv-obs"], "regie", None)).as_deref(),
+        Some("strih-snv-obs is in the machine strih-snv, which its services name")
+    );
+    let all = [
+        "strih-snv",
+        "strih-snv-intercom",
+        "strih-snv-obs",
+        "10.77.9.202:4455",
+        "10.77.9.202:8790",
+    ];
+    assert!(refused(&parts, &[], &ask(&all, "regie", Some("strih-snv"))).is_some());
+    assert_eq!(
+        refused(&parts, &[], &ask(&["strih-snv-obs"], "STRIH-SNV", None)),
+        None
     );
 }

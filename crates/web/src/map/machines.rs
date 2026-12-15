@@ -248,6 +248,8 @@ pub fn row(g: &Graph, i: usize) -> Row {
     let words = match n.kind {
         _ if hidden > 0 => show::hidden_words(hidden),
         NodeKind::Missing => "offline".to_owned(),
+        // Switched off (contract v2, #260): said, dimmed, a hollow dot.
+        NodeKind::Service if n.off => "off".to_owned(),
         _ => n
             .out
             .as_ref()
@@ -344,8 +346,9 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         .filter(|t| !t.is_empty())
         .collect();
     format!(
-        r#"<g class="node{kind} row{marks}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot" cx="{:.1}" cy="{:.1}" r="3.5"/><text class="name" x="{:.1}" y="{:.1}">{}</text>{words}</g>"#,
+        r#"<g class="node{kind} row{marks}{}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot" cx="{:.1}" cy="{:.1}" r="3.5"/><text class="name" x="{:.1}" y="{:.1}">{}</text>{words}</g>"#,
         if n.dim { " dim" } else { "" },
+        if n.off { " off" } else { "" },
         esc(&n.name),
         esc(&hover.join(" · ")),
         r.x,
