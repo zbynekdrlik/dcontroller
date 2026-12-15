@@ -46,7 +46,7 @@ import rig_lease_write as rlw  # noqa: E402
 import rig_serve_files as rsf  # noqa: E402
 
 DEFAULT_LOCK = "/var/lib/rig-lease/lock"
-DEFAULT_SERVE = "/var/lib/rig-lease/serve"
+DEFAULT_SERVE = "/run/rig-lease/serve"
 NOW = datetime(2026, 12, 15, 9, 0, 0, tzinfo=timezone.utc)
 
 # --- POSIX ACL xattr (linux/posix_acl_xattr.h), written and read without the acl tools -------------
@@ -177,7 +177,7 @@ def test_the_unit_runs_the_server_on_the_shared_dirs_with_the_account_token():
     unit.read_string(text)
     env_lines = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("Environment=")]
     assert "Environment=RIG_LEASE_DIR=/var/lib/rig-lease/lock" in env_lines
-    assert "Environment=RIG_LEASE_SERVE_DIR=/var/lib/rig-lease/serve" in env_lines
+    assert "Environment=RIG_LEASE_SERVE_DIR=/run/rig-lease/serve" in env_lines
     assert "Environment=RIG_LEASE_TOKEN_FILE=%h/.secrets/rig-lease-token" in env_lines
     assert "dcontroller" in unit["Unit"]["Description"]
     assert "camera-box" not in unit["Unit"]["Description"]

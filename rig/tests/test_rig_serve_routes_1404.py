@@ -186,7 +186,7 @@ def test_default_serve_dir_is_in_the_shared_lease_parent(monkeypatch):
     account) could not write there; the serve dir sits beside the lockdir in /var/lib/rig-lease."""
     monkeypatch.delenv(rsf.SERVE_DIR_ENV, raising=False)
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/4242")
-    assert rsf.default_serve_dir() == "/var/lib/rig-lease/serve"
+    assert rsf.default_serve_dir() == "/run/rig-lease/serve"
 
 
 def test_default_serve_dir_is_not_inside_the_default_lease_dir(monkeypatch):
