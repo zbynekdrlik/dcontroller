@@ -14,7 +14,7 @@
 use dcontroller_api::service as svc;
 use serde_json::Value;
 
-use super::{Field, fields, members, text, unnull};
+use super::{Field, fields, hidden, members, text, unnull};
 
 /// One part of the form, in the schema's order.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,14 +57,20 @@ pub struct Row {
     pub cells: Vec<Field>,
 }
 
-/// An object node's members (`super::members`) with the config there.
+/// An object node's members (`super::members`) with the config there, but
+/// those the operator does not set (`super::hidden`, #267): they make no
+/// field, so they neither split the fields around them into two sections
+/// nor keep a group of items from being a table.
 fn object<'a>(
     root: &'a Value,
     node: &'a Value,
     config: &Value,
     path: &[String],
 ) -> Option<(bool, Vec<(String, &'a Value)>)> {
-    members(unnull(root, node).0, svc::get(config, path))
+    members(unnull(root, node).0, svc::get(config, path)).map(|(map, list)| {
+        let shown = list.into_iter().filter(|(_, n)| !hidden(root, n));
+        (map, shown.collect())
+    })
 }
 
 /// A node's title, else `key`.
