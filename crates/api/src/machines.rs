@@ -293,10 +293,12 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
 /// has none (`map/places.rs`; nothing is moved in the store when a service
 /// starts saying a name). For a machine its services name: the operator's
 /// name stored on one of its parts (`stored`), else the name of the
-/// machine its first row in one stands in with every service's word left
-/// out (its video node's, its address), as the Map showed it before. `None`
-/// when that is its name now (case aside), when none of its rows stands in
-/// a machine without the word, and for a machine no service names.
+/// machine its first row that stands in one stands in with every service's
+/// word left out, and every join to a word too (a part joined to the word
+/// its panel offers names nothing it went by): its address, its video
+/// node's, an older join's, as the Map showed it before. `None` when that
+/// is its name now (case aside), when none of its rows stands in a machine
+/// then, and for a machine no service names.
 pub fn went_by(parts: &[Part], joins: &[MachineJoin], machines: &[Machine]) -> Vec<Option<String>> {
     if !machines.iter().any(|m| m.said) {
         return vec![None; machines.len()];
@@ -309,7 +311,17 @@ pub fn went_by(parts: &[Part], joins: &[MachineJoin], machines: &[Machine]) -> V
             ..p.clone()
         })
         .collect();
-    let before = group(&unsaid, joins);
+    let word = |name: &str| {
+        machines
+            .iter()
+            .any(|m| m.said && m.name.eq_ignore_ascii_case(name))
+    };
+    let older: Vec<MachineJoin> = joins
+        .iter()
+        .filter(|j| !word(&j.machine))
+        .cloned()
+        .collect();
+    let before = group(&unsaid, &older);
     machines
         .iter()
         .map(|m| {
