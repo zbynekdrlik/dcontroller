@@ -45,8 +45,7 @@ StandardError=journal
 SyslogIdentifier=rig-lease-server
 
 # Security hardening: a stdlib HTTP server that reads RIG_LEASE_DIR and, on an authenticated POST,
-# writes it only through rig/lib/rig-lease.sh and the side files beside it. The token file under %h
-# stays readable with ProtectHome=read-only.
+# writes it only through rig/lib/rig-lease.sh and the side files beside it.
 #
 # Neither the lease nor the serve dir is under /tmp or /var/tmp any more, so PrivateTmp no longer
 # touches them; it stays "no" so a later move of either into /var/tmp cannot silently put this server
