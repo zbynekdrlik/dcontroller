@@ -204,6 +204,27 @@ fn a_status_reads_the_contracts_fields_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_machine_no_join_could_carry_is_said_in_the_log_once_while_it_holds() {
+    let id = "a:1".to_owned();
+    let services = Services::new(std::slice::from_ref(&id));
+    let odd = parse(
+        &id,
+        &serde_json::json!({"health": "ok", "machine": {"name": "x".repeat(41)}}).to_string(),
+    )
+    .unwrap();
+    let fine = parse(&id, r#"{"health": "ok", "machine": {"name": "cam7"}}"#).unwrap();
+    assert!(odd.machine.is_none());
+    // Said the first time, not again while it holds, again after a read
+    // that has its machine.
+    assert!(services.says_odd_machine(&id, true));
+    assert!(!services.says_odd_machine(&id, true));
+    services.keep(&id, Instant::now(), fine);
+    assert!(services.says_odd_machine(&id, true));
+    services.keep(&id, Instant::now(), odd);
+    assert!(!services.says_odd_machine(&id, true));
+}
+
+#[test]
 fn a_v2_status_reads_its_machine_its_state_and_whether_it_takes_a_switch() {
     // A mediabox service under contract v2 (`docs/rig-service-contract.md`
     // §2-§3): its machine from `/etc/mediabox/machine.json`, switched off.

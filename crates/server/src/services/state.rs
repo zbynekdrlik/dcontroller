@@ -225,14 +225,18 @@ impl Services {
         if !(200..300).contains(&answer.code) {
             let why = refusal(&answer);
             warn!(service = %id, asked = %asked, why = %why, "service: switch refused");
-            // What it holds now, read again.
+            // What it holds now, read again; none when that read fails
+            // (the state before is no read-back).
             let state = match self.status_now(id) {
                 Ok(s) => {
                     let st = s.state.clone();
                     self.keep(id, started, s);
                     st
                 }
-                Err(_) => now.state.clone(),
+                Err(e) => {
+                    warn!(service = %id, error = %e, "service: not read again after a refused switch");
+                    None
+                }
             };
             return svc::StateReply {
                 message: format!("refused by the service: {why}"),

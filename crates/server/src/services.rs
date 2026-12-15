@@ -385,6 +385,9 @@ pub struct Services {
     /// The services said in the log to serve no settings (#202): said once
     /// while it holds.
     no_settings: Mutex<std::collections::BTreeSet<String>>,
+    /// The services said in the log to name a machine no join could carry
+    /// (#260): said once while it holds.
+    odd_machine: Mutex<std::collections::BTreeSet<String>>,
     /// Where the tally drivers last seen are kept (#246); `None`: in memory
     /// only (tests).
     drivers_file: Option<std::path::PathBuf>,
@@ -428,6 +431,7 @@ impl Services {
             saving: Mutex::new(()),
             tallying: Mutex::new(()),
             no_settings: Mutex::new(std::collections::BTreeSet::new()),
+            odd_machine: Mutex::new(std::collections::BTreeSet::new()),
             drivers_file: None,
             writing_drivers: Mutex::new(()),
             lists: Mutex::new(std::collections::BTreeMap::new()),
@@ -515,7 +519,7 @@ impl Services {
     /// and is dropped (`false`). Each answer's tally drivers are remembered
     /// per letter, and written to disk when they change.
     fn take_in(&self, id: &str, started: Instant, read: Result<svc::Service, String>) -> bool {
-        let changed = {
+        let (changed, odd) = {
             let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
             let Some(s) = slots.iter_mut().find(|s| s.service.id == id) else {
                 return false;
@@ -545,12 +549,37 @@ impl Services {
                     warn!(service = %id, state = now, why = %why, "service: state changed");
                 }
             }
-            changed
+            // A machine its status names that no join could carry (#260):
+            // read as none, so it stands outside that machine.
+            let odd = answered
+                && s.service.machine.is_none()
+                && s.service
+                    .status
+                    .get("machine")
+                    .is_some_and(Value::is_object);
+            (changed, odd)
         };
         if changed {
             self.save_drivers();
         }
+        if self.says_odd_machine(id, odd) {
+            warn!(service = %id, most = api::MACHINE_LEN,
+                "service: its machine has no name a machine can carry (empty, too long or a control character): read as none");
+        }
         true
+    }
+
+    /// Whether `id`'s machine read as none (`odd`) is news for the log:
+    /// true the first time; a read with a machine (or none named) forgets
+    /// it, so a later one is said again.
+    fn says_odd_machine(&self, id: &str, odd: bool) -> bool {
+        let mut said = self.odd_machine.lock().unwrap_or_else(|e| e.into_inner());
+        if odd {
+            said.insert(id.to_owned())
+        } else {
+            said.remove(id);
+            false
+        }
     }
 
     /// Keeps a status read outside the reader (#246: a tally set's

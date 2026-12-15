@@ -17,6 +17,9 @@ struct Fake {
     switchable: Option<bool>,
     /// The next `PUT` answers 409 with these words.
     busy: Option<String>,
+    /// After its next refusal its status answers 500 (it is read again).
+    fail_after: bool,
+    broken: bool,
     /// Each `PUT /api/state`: its Authorization header and body.
     puts: Vec<(String, String)>,
 }
@@ -70,6 +73,7 @@ fn serve(state: &str) -> (String, Arc<StdMutex<Fake>>) {
             let body = String::from_utf8(body).unwrap();
             let mut f = shared.lock().unwrap();
             let (code, text) = match (method.as_str(), path.as_str()) {
+                ("GET", "/api/status") if f.broken => (500, r#"{"error":"down"}"#.to_owned()),
                 ("GET", "/api/status") => (200, status(&f)),
                 ("PUT", "/api/state") => {
                     f.puts.push((auth.clone(), body.clone()));
@@ -77,6 +81,7 @@ fn serve(state: &str) -> (String, Arc<StdMutex<Fake>>) {
                     if auth != format!("Bearer {}", token()) {
                         (401, r#"{"error":"no valid token"}"#.to_owned())
                     } else if let Some(why) = f.busy.take() {
+                        f.broken = f.fail_after;
                         (409, serde_json::json!({ "error": why }).to_string())
                     } else {
                         f.state = asked["state"].as_str().unwrap().to_owned();
@@ -200,6 +205,23 @@ fn a_refusal_is_the_services_own_words_and_is_logged() {
         "refused by the service: HTTP 401: no valid token"
     );
     assert_eq!(fake.lock().unwrap().puts.last().unwrap().0, "");
+    // A refusal whose read again fails has no read-back: the state before
+    // is not said as read after.
+    let services = Services::new(std::slice::from_ref(&id))
+        .with_tokens(&[(id.clone(), token_file(&dir, 0o600))]);
+    {
+        let mut f = fake.lock().unwrap();
+        f.busy = Some("another change runs".into());
+        f.fail_after = true;
+    }
+    let out = services.set_state(&id, &ask("off"), "op@example.com", &changes);
+    assert!(!out.ok && !out.sent);
+    assert_eq!(out.state, None);
+    let e: api::ChangeEntry = serde_json::from_str(logged(&dir).lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (e.name_before.as_deref(), e.name_after.as_deref()),
+        (Some("on"), None)
+    );
 }
 
 #[test]
