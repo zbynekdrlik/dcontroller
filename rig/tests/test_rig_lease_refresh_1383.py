@@ -12,8 +12,9 @@ issue-281 refresher `rig_heartbeat_start` (scripts/lib/rig-heartbeat.sh), which 
 whole E2E and the av-soak, calls it on every beat.
 
 Every test runs the REAL bash libs against a tmp RIG_LEASE_DIR + CAMERA_BOX_RIG_HEARTBEAT: the live
-dev1 lease under /var/tmp/rig-lease is never read or written (an E2E or the av-soak may hold it
-while this runs). Tier-0: bash + python only, no cargo.
+dev1 lease (/var/tmp/rig-lease; /var/lib/rig-lease/lock from the step-2 cutover, dcontroller#259) is
+never read or written (an E2E or the av-soak may hold it while this runs). Tier-0: bash + python
+only, no cargo.
 """
 import json
 import os
