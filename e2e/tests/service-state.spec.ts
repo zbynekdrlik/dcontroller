@@ -175,9 +175,13 @@ test("a machine the operator named and placed keeps its place when its services 
     // one name, the services hanging from the device with them) and put
     // in a place in its panel.
     expect((await page.request.post("/api/machine", { data: { parts: [DEVICE, SERVICE.at], machine: NAMED } })).status()).toBe(200);
-    await page.goto(`/#map/machine/${NAMED}`);
+    await page.goto("/#map");
     await page.getByTestId("map-layer-video").click();
     await expect(frame(NAMED)).toBeVisible({ timeout: 40_000 });
+    // Its panel once the Map has it (a choice made before the first read
+    // finds no machine of that name and is let go).
+    await page.goto(`/#map/machine/${NAMED}`);
+    await expect(place(NAMED)).toBeVisible({ timeout: 30_000 });
     await place(NAMED).getByTestId("place-input").fill(DESK);
     await place(NAMED).getByTestId("place-save").click();
     await expect(place(NAMED).getByTestId("place-note")).toHaveText(`${NAMED}: in ${DESK}`);
