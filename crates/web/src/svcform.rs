@@ -224,7 +224,9 @@ pub(crate) fn members<'a>(
 /// What the schema gives a new object (#227): the object's own `default`
 /// with every leaf's `default` (else its one fixed value, a `const`) over
 /// it, an object inside built the same way; a leaf with neither is left
-/// out.
+/// out, and so is a key the operator does not set ([`not_set_here`]), even
+/// one the object's own `default` names (#267: vdisplay v0.1.46's retired
+/// `dante_channel`, whose `default: null` a new screen must not carry).
 fn defaults(root: &Value, node: &Value) -> Option<Value> {
     let (inner, _) = unnull(root, node);
     let own = inner.get("default").or_else(|| node.get("default"));
@@ -235,7 +237,9 @@ fn defaults(root: &Value, node: &Value) -> Option<Value> {
     {
         let mut all = own.and_then(Value::as_object).cloned().unwrap_or_default();
         for (k, child) in props {
-            if let Some(d) = defaults(root, child) {
+            if not_set_here(child) || not_set_here(unnull(root, child).0) {
+                all.remove(k);
+            } else if let Some(d) = defaults(root, child) {
                 all.insert(k.clone(), d);
             }
         }
@@ -276,8 +280,14 @@ fn one_value(node: &Value) -> Option<&Value> {
         })
 }
 
-fn read_only(node: &Value) -> bool {
-    node.get("readOnly") == Some(&Value::Bool(true))
+/// A key the operator does not set: `readOnly` (the service's own value)
+/// or `deprecated` (a retired key the service only tolerates, #267:
+/// vdisplay v0.1.46's `audio.dante_channel`, read only as null and never
+/// written back). It is no field, and a new item never carries it.
+fn not_set_here(node: &Value) -> bool {
+    ["readOnly", "deprecated"]
+        .iter()
+        .any(|k| node.get(*k) == Some(&Value::Bool(true)))
 }
 
 fn walk(
@@ -291,17 +301,17 @@ fn walk(
 ) {
     // The leaf's own title: the last of its label's.
     let own = label.rsplit(" › ").next().unwrap_or(label);
-    // A value the operator cannot change is no field (nor is any field of
-    // such an object): the config read keeps it and the save sends it back
-    // as it was read. `readOnly` beside a `$ref` is only on the node as
-    // written.
-    if read_only(node) {
+    // A value the operator cannot change, or a retired key, is no field
+    // (nor is any field of such an object): the config read keeps it and
+    // the save sends it back as it was read. `readOnly` or `deprecated`
+    // beside a `$ref` is only on the node as written.
+    if not_set_here(node) {
         return;
     }
     let (node, nullable) = unnull(root, node);
     // The one value or none (pydantic's `Optional[Literal]`) is a choice.
     let one = one_value(node);
-    if read_only(node) || (one.is_some() && !nullable) {
+    if not_set_here(node) || (one.is_some() && !nullable) {
         return;
     }
     if let Some((map, list)) = members(node, svc::get(config, path)) {
