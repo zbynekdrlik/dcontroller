@@ -1124,6 +1124,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/resend", post(resend::switch_route))
         .route("/api/addressing", post(netcfg::set_route))
         .route("/api/reboot", post(netcfg::reboot_route))
+        .route("/api/ports", post(netcfg::ports::route))
         .route("/api/setting", axum::routing::post(setting))
         .route("/api/changes", get(changes))
         .route("/api/multicast", axum::routing::post(multicast))
