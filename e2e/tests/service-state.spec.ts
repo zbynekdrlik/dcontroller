@@ -218,6 +218,36 @@ test("a machine the operator named and placed keeps its place when its services 
     await expect(frame(MACHINE)).toHaveAttribute("data-place", "");
     expect(await placeOf(MACHINE)).toBeNull();
     expect(await placeOf(NAMED)).toBeNull();
+
+    // Placed again under the operator's name (as before the word), its
+    // rows are joined to the services' word in their panels, one by one:
+    // the first asks for itself alone (the other still carries the name);
+    // the last gives that name up, so the place moves to the word in the
+    // same confirmed change, and the machine stands where it stood.
+    expect((await page.request.post("/api/place", { data: { device: NAMED, place: DESK } })).status()).toBe(200);
+    await expect(frame(MACHINE)).toHaveAttribute("data-place", DESK, { timeout: 30_000 });
+    const asked: string[] = [];
+    page.on("dialog", (d) => {
+      asked.push(d.message());
+      void d.accept();
+    });
+    const joinOf = (part: string) => page.locator(`[data-testid="machine-join"][data-part="${part}"]`);
+    const rows: [string, string, string | null][] = [
+      [DEVICE, `/#map/device/${DEVICE}`, DESK],
+      [SERVICE.at, `/#map/service/${encodeURIComponent(SERVICE.at)}`, null],
+    ];
+    for (const [part, hash, left] of rows) {
+      await page.goto(hash);
+      await expect(joinOf(part)).toHaveAttribute("data-held", MACHINE, { timeout: 30_000 });
+      await joinOf(part).getByTestId("machine-input").fill(MACHINE);
+      await joinOf(part).getByTestId("machine-set").click();
+      await expect(joinOf(part).getByTestId("machine-note")).toHaveText(`${part}: joined to ${MACHINE}`);
+      expect(asked[asked.length - 1]).toBe(`Join ${part} to the machine ${MACHINE}?`);
+      expect(await placeOf(NAMED)).toBe(left);
+    }
+    expect(asked.length).toBe(2);
+    expect(await placeOf(MACHINE)).toBe(DESK);
+    await expect(frame(MACHINE)).toHaveAttribute("data-place", DESK);
   } finally {
     // The store first (a take-out is never refused), so a slow read of the
     // double below can leave no join or place for later specs.
