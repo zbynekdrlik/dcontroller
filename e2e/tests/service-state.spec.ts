@@ -219,11 +219,13 @@ test("a machine the operator named and placed keeps its place when its services 
     expect(await placeOf(MACHINE)).toBeNull();
     expect(await placeOf(NAMED)).toBeNull();
   } finally {
+    // The store first (a take-out is never refused), so a slow read of the
+    // double below can leave no join or place for later specs.
     await fake("/_test/reset");
-    await expect.poll(async () => (await ours())?.machine ?? null, { timeout: 30_000 }).toBeNull();
     const parts = ((await places()).machines as { part: string }[]).map((j) => j.part);
     if (parts.length > 0) await page.request.post("/api/machine", { data: { parts, machine: "" } });
     for (const device of [NAMED, MACHINE]) await page.request.post("/api/place", { data: { device, place: "" } });
+    await expect.poll(async () => (await ours())?.machine ?? null, { timeout: 30_000 }).toBeNull();
   }
   expect(msgs).toEqual([]);
 });
