@@ -704,18 +704,18 @@ impl Sets {
 /// whether any join would move it.
 const NOBODY: &str = "\u{1}";
 
-/// A box name no part or join can have, unlike [`NOBODY`]: what [`held`]
-/// names a part for its probe with no name, so no join to its name and no
-/// service's word for it keeps it anywhere.
+/// A box name no part or join can have, distinct from [`NOBODY`]: what
+/// [`held`] names a part for its probe with no name, so no join to its
+/// name and no service's word for it keeps it anywhere.
 const NAMELESS: &str = "\u{2}";
 
 /// The named machine `part` is held by (#260, the join-name line): one it
 /// stands in, and still stands in whole with the part joined to any other
 /// name, and with neither its join nor its name (its address, its video
 /// node's host, the box it hangs from, another part's join to the
-/// machine's name, its services' word (its own, or by an address) keep it there; its own
-/// join, or carrying the name others are joined to or a service says,
-/// does not). Such a part takes no other machine name: joined to one, it
+/// machine's name, its services' word, its own or by an address, keep it
+/// there; its own join, or carrying the name others are joined to or a
+/// service says, does not). Such a part takes no other machine name: joined to one, it
 /// would stay and only rename the machine or give it a second name. `None`
 /// for a part in no machine, in a machine with no name of its own yet, or
 /// one a join would move out or that only its own join makes a machine (a
