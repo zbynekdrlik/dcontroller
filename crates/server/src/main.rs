@@ -184,7 +184,9 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         dcontroller::services::Services::new(
             &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
         )
-        .keep_drivers_in(dcontroller::services::drivers::beside(&cfg.history_db)),
+        .keep_drivers_in(dcontroller::services::drivers::beside(&cfg.history_db))
+        // The bearer token each one's switch sends (#260), by its file.
+        .with_tokens(&dcontroller::services::token_files(&cfg.services)),
     );
     dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
     // The switch ports (#215): only with `[switches]` in the config.

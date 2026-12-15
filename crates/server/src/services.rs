@@ -49,6 +49,14 @@ const ANSWER_TEXT: usize = 300;
 pub struct Entry {
     /// `host` or `host:port`.
     pub address: String,
+    /// The file holding the bearer token its `PUT /api/state` sends
+    /// (#260, contract v2 §5): an absolute path, a file others may not
+    /// read (`root:dcontroller 0640`), from the secret store. Read at each
+    /// switch; never logged, never sent to the browser. The services a
+    /// machine service lists send the token of the entry they were found
+    /// through (one rig token).
+    #[serde(default)]
+    pub token_file: Option<std::path::PathBuf>,
 }
 
 /// An address as `host:port` (port 80 when it names none); `Err` for one
@@ -82,7 +90,8 @@ pub fn host_of(id: &str) -> &str {
     id.rsplit_once(':').map_or(id, |(h, _)| h)
 }
 
-/// Checks the config's services: each a plain address, none twice.
+/// Checks the config's services: each a plain address, none twice, a
+/// token file an absolute path.
 pub fn check(entries: &[Entry]) -> Result<Vec<String>, String> {
     let mut ids: Vec<String> = Vec::new();
     for e in entries {
@@ -90,9 +99,20 @@ pub fn check(entries: &[Entry]) -> Result<Vec<String>, String> {
         if ids.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
             return Err(format!("service {id} is named twice in [[services]]"));
         }
+        if e.token_file.as_ref().is_some_and(|f| !f.is_absolute()) {
+            return Err(format!("service {id}: token_file is no absolute path"));
+        }
         ids.push(id);
     }
     Ok(ids)
+}
+
+/// The token file of each checked entry that names one, by its id.
+pub fn token_files(entries: &[Entry]) -> Vec<(String, std::path::PathBuf)> {
+    entries
+        .iter()
+        .filter_map(|e| Some((address(&e.address).ok()?, e.token_file.clone()?)))
+        .collect()
 }
 
 /// A status body as the API gives it; `Err` when it is no JSON object.
@@ -299,6 +319,36 @@ struct Slot {
     /// The driver last seen per letter of its tally lights (#246), kept on
     /// disk across restarts (`services/drivers.rs`).
     drivers: std::collections::BTreeMap<String, String>,
+    /// Who found it (#260, contract v2 §4): `None` for a service the box's
+    /// config names; else the machine service whose list named it.
+    found: Option<found::Found>,
+    /// The machine service whose `services` list names it now (a
+    /// configured service too): its machine's word for it.
+    listed_by: Option<String>,
+    /// The bearer token's file its switch sends (#260): its config
+    /// entry's, or the one of the entry it was found through.
+    token: Option<std::path::PathBuf>,
+}
+
+impl Slot {
+    /// A slot for `id`, not asked yet.
+    fn new(id: &str) -> Slot {
+        Slot {
+            service: svc::Service {
+                id: id.to_owned(),
+                host: host_of(id).to_owned(),
+                error: Some(svc::NOT_ASKED.to_owned()),
+                ..svc::Service::default()
+            },
+            at: None,
+            misses: 0,
+            started: None,
+            drivers: std::collections::BTreeMap::new(),
+            found: None,
+            listed_by: None,
+            token: None,
+        }
+    }
 }
 
 /// What every request to a service says it comes from (vdisplay logs it
@@ -325,6 +375,13 @@ pub struct Services {
     drivers_file: Option<std::path::PathBuf>,
     /// One write of that file at a time.
     writing_drivers: Mutex<()>,
+    /// Each machine service's list as last taken in (#260), by
+    /// `found::key`: a list taken again unchanged changes nothing and says
+    /// nothing in the log.
+    lists: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
+    /// When the venue's machine services were last asked
+    /// (`GET /api/machines`, #260).
+    machines_at: Mutex<Option<Instant>>,
 }
 
 impl std::fmt::Debug for Services {
@@ -344,22 +401,7 @@ impl Services {
     pub fn new(ids: &[String]) -> Self {
         let names = Names::default();
         Services {
-            slots: RwLock::new(
-                ids.iter()
-                    .map(|id| Slot {
-                        service: svc::Service {
-                            id: id.clone(),
-                            host: host_of(id).to_owned(),
-                            error: Some(svc::NOT_ASKED.to_owned()),
-                            ..svc::Service::default()
-                        },
-                        at: None,
-                        misses: 0,
-                        started: None,
-                        drivers: std::collections::BTreeMap::new(),
-                    })
-                    .collect(),
-            ),
+            slots: RwLock::new(ids.iter().map(|id| Slot::new(id)).collect()),
             agent: ureq::AgentBuilder::new()
                 .resolver(names.clone())
                 .user_agent(&user_agent())
@@ -370,7 +412,24 @@ impl Services {
             no_settings: Mutex::new(std::collections::BTreeSet::new()),
             drivers_file: None,
             writing_drivers: Mutex::new(()),
+            lists: Mutex::new(std::collections::BTreeMap::new()),
+            machines_at: Mutex::new(None),
         }
+    }
+
+    /// Each configured service's bearer token file (#260), by its id
+    /// ([`token_files`]): what its switch sends.
+    pub fn with_tokens(self, files: &[(String, std::path::PathBuf)]) -> Self {
+        {
+            let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
+            for s in slots.iter_mut() {
+                s.token = files
+                    .iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(&s.service.id))
+                    .map(|(_, f)| f.clone());
+            }
+        }
+        self
     }
 
     fn ids(&self) -> Vec<String> {
@@ -458,6 +517,7 @@ impl Services {
             );
             let changed = answered && remember(&mut s.drivers, &s.service.status);
             s.service.tally_drivers = s.drivers.clone();
+            s.service.listed_by.clone_from(&s.listed_by);
             let (now, why) = s.service.state();
             if was != now {
                 if now == "ok" {
@@ -491,13 +551,17 @@ impl Services {
             .unwrap_or_default()
     }
 
-    /// Asks every service once and takes the answers in.
+    /// Asks every service once and takes the answers in; then the
+    /// services the machine services list (#260, contract v2 §4), and
+    /// every [`found::MACHINES_EVERY`] the venue's other machine services.
     fn read_all(&self) {
         for id in self.ids() {
             let started = Instant::now();
             let read = self.status_now(&id);
             self.take_in(&id, started, read);
         }
+        self.find_listed();
+        self.find_machines();
     }
 
     /// `GET /api/services/{id}/config`: the config with its ETag, the
@@ -762,6 +826,7 @@ pub fn start(services: Arc<Services>, stop: Arc<AtomicBool>) {
 }
 
 pub mod drivers;
+pub mod found;
 pub mod tally;
 
 #[cfg(test)]

@@ -141,9 +141,31 @@ fn an_address_is_host_and_port_with_port_80_when_it_names_none() {
         assert!(address(bad).is_err(), "{bad:?} taken");
     }
     assert_eq!(host_of("cam2:8790"), "cam2");
-    let e = |a: &str| Entry { address: a.into() };
+    let e = |a: &str| Entry {
+        address: a.into(),
+        token_file: None,
+    };
     assert_eq!(check(&[e("a:1"), e("b")]).unwrap(), vec!["a:1", "b:80"]);
     assert!(check(&[e("a:80"), e("A")]).unwrap_err().contains("twice"));
+    // A token file (#260) is an absolute path, kept by the entry's id.
+    let with = |a: &str, f: &str| Entry {
+        address: a.into(),
+        token_file: Some(f.into()),
+    };
+    assert!(
+        check(&[with("a:1", "rig.token")])
+            .unwrap_err()
+            .contains("token_file")
+    );
+    let entries = [with("a", "/etc/dcontroller/rig.token"), e("b:2")];
+    assert!(check(&entries).is_ok());
+    assert_eq!(
+        token_files(&entries),
+        [(
+            "a:80".to_owned(),
+            std::path::PathBuf::from("/etc/dcontroller/rig.token")
+        )]
+    );
 }
 
 #[test]

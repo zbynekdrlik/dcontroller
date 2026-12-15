@@ -1,0 +1,266 @@
+//! A machine service's lists (#260, contract v2 §4) with stand-ins: a
+//! mediabox's machine service listing its capture (answers, off) and its
+//! vdisplay (nothing listens: down), and the venue's other machine
+//! services.
+
+use super::*;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::Mutex as StdMutex;
+
+/// An external network service's stand-in (a test double is allowed):
+/// each path's answer, changed while it runs.
+type Routes = Arc<StdMutex<BTreeMap<String, (u16, String)>>>;
+
+fn stand_in(routes: &[(&str, u16, &str)]) -> (String, Routes) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let map: Routes = Arc::new(StdMutex::new(
+        routes
+            .iter()
+            .map(|(p, c, b)| ((*p).to_owned(), (*c, (*b).to_owned())))
+            .collect(),
+    ));
+    let state = Arc::clone(&map);
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+            let mut len = 0usize;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                let h = h.trim_end();
+                if h.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; len];
+            r.read_exact(&mut body).unwrap();
+            let (code, text) = state
+                .lock()
+                .unwrap()
+                .get(&path)
+                .cloned()
+                .unwrap_or((404, r#"{"error":"not found"}"#.to_owned()));
+            let head = format!(
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                text.len()
+            );
+            let _ = c.write_all(head.as_bytes());
+            let _ = c.write_all(text.as_bytes());
+        }
+    });
+    (addr, map)
+}
+
+/// An address nothing listens on (a port bound, then let go).
+fn nobody() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().to_string()
+}
+
+fn machine_status(name: &str, listed: &[(&str, &str)]) -> String {
+    let services: Vec<Value> = listed
+        .iter()
+        .map(|(app, at)| {
+            serde_json::json!({"id": app, "app": app, "status_url": format!("http://{at}/api/status")})
+        })
+        .collect();
+    serde_json::json!({"app": "machine", "version": "0.1.0", "health": "ok", "contract": 2,
+        "machine": {"name": name, "addresses": ["127.0.0.1"]}, "state": "on",
+        "switchable": false, "services": services})
+    .to_string()
+}
+
+fn by_id(s: &[svc::Service], id: &str) -> svc::Service {
+    s.iter()
+        .find(|x| x.id == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("{id} not in {s:?}"))
+}
+
+#[test]
+fn a_listed_status_url_is_read_only_in_the_readers_own_shape() {
+    assert_eq!(
+        listed_id("http://10.77.9.67:8794/api/status"),
+        Ok("10.77.9.67:8794".to_owned())
+    );
+    assert_eq!(
+        listed_id("http://cam7/api/status"),
+        Ok("cam7:80".to_owned())
+    );
+    for bad in [
+        "https://10.77.9.67/api/status",
+        "http://10.77.9.67:8794/api/config",
+        "http://10.77.9.67:8794/status",
+        "http://user@10.77.9.67/x/api/status",
+        "10.77.9.67:8794",
+        "http:///api/status",
+    ] {
+        assert!(listed_id(bad).is_err(), "{bad}");
+    }
+    let (listed, bad) = services_listed(&serde_json::json!({"services": [
+        {"id": "capture", "app": "capture", "status_url": "http://10.77.9.67:8794/api/status"},
+        {"id": "again", "app": "capture", "status_url": "http://10.77.9.67:8794/api/status"},
+        {"id": "x", "app": "x", "status_url": "file:///etc/passwd"},
+        {"id": "y"}
+    ]}));
+    assert_eq!(
+        listed,
+        [("10.77.9.67:8794".to_owned(), Some("capture".to_owned()))]
+    );
+    assert_eq!(bad.len(), 2);
+    assert_eq!(
+        services_listed(&serde_json::json!({"app": "vdisplay"})).0,
+        []
+    );
+    assert!(machines_listed(&serde_json::json!({"machines": []})).is_err());
+}
+
+#[test]
+fn a_machine_service_brings_the_services_it_lists_also_one_that_is_off_or_down() {
+    let (capture, _) = stand_in(&[(
+        "/api/status",
+        200,
+        r#"{"app": "capture", "version": "1.8.21", "health": "ok", "contract": 2,
+            "machine": {"name": "cam7", "addresses": ["127.0.0.1"]}, "state": "off",
+            "switchable": true}"#,
+    )]);
+    let down = nobody();
+    let (machine, routes) = stand_in(&[]);
+    routes.lock().unwrap().insert(
+        "/api/status".into(),
+        (
+            200,
+            machine_status("cam7", &[("capture", &capture), ("vdisplay", &down)]),
+        ),
+    );
+    let token = std::path::PathBuf::from("/etc/dcontroller/rig.token");
+    let services = Services::new(std::slice::from_ref(&machine))
+        .with_tokens(&[(machine.clone(), token.clone())]);
+    services.read_all();
+    services.read_all();
+    let s = services.snapshot(Instant::now());
+    assert_eq!(s.len(), 3, "{s:?}");
+    // The capture answers (off); the vdisplay does not, and is shown all
+    // the same, by the app its machine service lists, with that service
+    // as its lister (its machine's word).
+    let cap = by_id(&s, &capture);
+    assert_eq!(
+        (cap.state.as_deref(), cap.listed_by.as_deref()),
+        (Some("off"), Some(machine.as_str()))
+    );
+    let vd = by_id(&s, &down);
+    assert_eq!(vd.app.as_deref(), Some("vdisplay"));
+    assert_eq!(vd.listed_by.as_deref(), Some(machine.as_str()));
+    assert!(vd.unreachable(), "{vd:?}");
+    // A service found sends the token of the entry it was found through.
+    for id in [&capture, &down] {
+        let slots = services.slots.read().unwrap();
+        let slot = slots.iter().find(|x| &x.service.id == id).unwrap();
+        assert_eq!(slot.token.as_ref(), Some(&token));
+    }
+    // Listed no more: not read any more.
+    routes.lock().unwrap().insert(
+        "/api/status".into(),
+        (200, machine_status("cam7", &[("capture", &capture)])),
+    );
+    services.read_all();
+    let s = services.snapshot(Instant::now());
+    assert_eq!(
+        s.iter().map(|x| x.id.clone()).collect::<Vec<_>>(),
+        [machine.clone(), capture.clone()]
+    );
+}
+
+#[test]
+fn a_configured_service_a_machine_service_lists_knows_its_lister_and_keeps_its_slot() {
+    let (hub, _) = stand_in(&[(
+        "/api/status",
+        200,
+        r#"{"app": "intercom-hub", "health": "ok"}"#,
+    )]);
+    let (machine, routes) = stand_in(&[]);
+    routes.lock().unwrap().insert(
+        "/api/status".into(),
+        (200, machine_status("strih-snv", &[("intercom-hub", &hub)])),
+    );
+    let services = Services::new(&[hub.clone(), machine.clone()]);
+    services.read_all();
+    services.read_all();
+    let s = services.snapshot(Instant::now());
+    assert_eq!(s.len(), 2);
+    assert_eq!(by_id(&s, &hub).listed_by.as_deref(), Some(machine.as_str()));
+    // Listed no more: the config still names it; its lister is gone.
+    routes.lock().unwrap().insert(
+        "/api/status".into(),
+        (200, machine_status("strih-snv", &[])),
+    );
+    services.read_all();
+    let s = services.snapshot(Instant::now());
+    assert_eq!(s.len(), 2);
+    assert_eq!(by_id(&s, &hub).listed_by, None);
+}
+
+#[test]
+fn the_venues_other_machine_services_are_found_through_one_and_bounded() {
+    // PP's mediabox: its machine service, and the one the box's config
+    // names knows it (`GET /api/machines`).
+    let (other_capture, _) = stand_in(&[(
+        "/api/status",
+        200,
+        r#"{"app": "capture", "health": "ok", "state": "on"}"#,
+    )]);
+    let (other, other_routes) = stand_in(&[]);
+    other_routes.lock().unwrap().insert(
+        "/api/status".into(),
+        (200, machine_status("cam3", &[("capture", &other_capture)])),
+    );
+    let (machine, routes) = stand_in(&[]);
+    {
+        let mut r = routes.lock().unwrap();
+        r.insert("/api/status".into(), (200, machine_status("cam7", &[])));
+        r.insert(
+            "/api/machines".into(),
+            (
+                200,
+                serde_json::json!([
+                    {"name": "cam7", "status_url": format!("http://{machine}/api/status")},
+                    {"name": "cam3", "status_url": format!("http://{other}/api/status")},
+                    {"name": "bad", "status_url": "http://10.0.0.9:80/api/config"}
+                ])
+                .to_string(),
+            ),
+        );
+    }
+    let services = Services::new(std::slice::from_ref(&machine));
+    // First round: the configured one answers, the machines list is read;
+    // the next rounds read the one found and what it lists.
+    for _ in 0..3 {
+        services.read_all();
+    }
+    let s = services.snapshot(Instant::now());
+    let ids: Vec<String> = s.iter().map(|x| x.id.clone()).collect();
+    assert_eq!(ids, [machine.clone(), other.clone(), other_capture.clone()]);
+    assert_eq!(by_id(&s, &other).machine.unwrap().name, "cam3");
+    assert_eq!(
+        by_id(&s, &other_capture).listed_by.as_deref(),
+        Some(other.as_str())
+    );
+    // Bounded: a list longer than the bound takes MAX_FOUND.
+    let many: Vec<(String, Option<String>)> = (0..MAX_FOUND + 10)
+        .map(|k| (format!("10.1.{}.{}:80", k / 200, k % 200 + 1), None))
+        .collect();
+    let services = Services::new(std::slice::from_ref(&machine));
+    services.take_list(&machine, List::Services, &many, &[]);
+    assert_eq!(services.snapshot(Instant::now()).len(), 1 + MAX_FOUND);
+}
