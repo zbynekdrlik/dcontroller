@@ -9,6 +9,10 @@ import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, newEntries, routed, scr
 // is named in its panel. Parts at one address are one machine by
 // themselves: a video node and the rig services at its host.
 const DEVICE = "dc-e2e-device";
+// A second Dante device at the test device's address (the real
+// `/api/devices` answer passed on with it): the two are one machine with
+// no name of its own yet.
+const TWIN = "dc-e2e-twin";
 const SERVICES = [SERVICE.at, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at];
 const PLACE = "E2E vans";
 
@@ -92,7 +96,10 @@ function kit(page: Page) {
     );
   const join = (part: string) => page.locator(`[data-testid="machine-join"][data-part="${part}"]`);
   const place = (machine: string) => page.locator(`[data-testid="place-edit"][data-device="${machine}"]`);
-  return { map, posted, changes, joins, placed, clear, frame, row, box, rows, join, place };
+  // One name's stored place, `null` for none.
+  const placeOf = async (name: string): Promise<string | null> =>
+    ((await page.request.get("/api/places").then((r) => r.json())).places as { device: string; place: string }[]).find((p) => p.device === name)?.place ?? null;
+  return { map, posted, changes, joins, placed, placeOf, clear, frame, row, box, rows, join, place };
 }
 
 test("parts joined to a machine stand in one frame as rows, in all three views; a machine is named; every change is asked and logged", async ({ page }) => {
@@ -385,10 +392,10 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
   expect(msgs).toEqual([]);
 });
 
-test("a part joined to a lone box's name is one machine with it; a machine keeps its place when its name is taken off or its last join is taken out", async ({ page }) => {
+test("a part joined to a lone box's name is one machine with it; a part its named machine holds takes no other name; a machine keeps its place when its name is taken off or its last join is taken out", async ({ page }) => {
   test.setTimeout(240_000);
   const msgs = watchConsole(page);
-  const { map, posted, changes, joins, placed, clear, frame, row, box, rows, join } = kit(page);
+  const { map, posted, changes, joins, placed, placeOf, clear, frame, row, box, rows, join } = kit(page);
 
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/#map");
@@ -444,11 +451,11 @@ test("a part joined to a lone box's name is one machine with it; a machine keeps
     await expect(box(VIDEO.cam)).toHaveAttribute("data-place", PLACE, { timeout: 30_000 });
     expect((await page.request.post("/api/place", { data: { device: VIDEO.cam, place: "" } })).status()).toBe(200);
 
-    // The last join of a machine taken out in a part's panel: the name
-    // goes with it, and the machine stands where it stood. The machine is
-    // the OBS node with the rig services at its host (the real `/api/video`
-    // answer passed on with that one host) and the test device they hang
-    // from: named by a join of the test device, placed, the join taken out.
+    // A part its named machine holds takes no other name (#260, the
+    // join-name line): the test device, a row of the OBS machine by the
+    // rig services at the node's host (the real `/api/video` answer passed
+    // on with that one host), is offered that machine alone, asks nothing
+    // for another name and says where the machine's name is set.
     await page.route("**/api/video", async (route) => {
       const response = await route.fetch();
       const json = await response.json();
@@ -457,12 +464,48 @@ test("a part joined to a lone box's name is one machine with it; a machine keeps
     });
     await page.goto(`/#map/device/${DEVICE}`);
     await expect(join(DEVICE)).toHaveAttribute("data-in", VIDEO.obs, { timeout: 40_000 });
+    await expect(join(DEVICE)).toHaveAttribute("data-held", VIDEO.obs);
+    await expect(join(DEVICE).locator('[data-testid="machine-names"] option')).toHaveCount(1);
+    await expect(join(DEVICE).locator('[data-testid="machine-names"] option')).toHaveAttribute("value", VIDEO.obs);
+    await expect(join(DEVICE).getByTestId("machine-rename")).toHaveAttribute("href", `#map/machine/${VIDEO.obs}`);
+    const sent = posted.length;
+    let dialogs = 0;
+    const count = () => void (dialogs += 1);
+    page.on("dialog", count);
+    await join(DEVICE).getByTestId("machine-input").fill("e2e-van");
+    await join(DEVICE).getByTestId("machine-set").click();
+    await expect(join(DEVICE).getByTestId("machine-note")).toHaveText(`${DEVICE} stays in the machine ${VIDEO.obs} whatever its join: rename the machine itself`);
+    page.off("dialog", count);
+    expect(dialogs).toBe(0);
+    expect(posted.length).toBe(sent);
+    expect(await joins()).toEqual([]);
+    await expect(frame(VIDEO.obs)).toBeVisible();
+    await page.unroute("**/api/video");
+    await expect(row(DEVICE)).toHaveCount(0, { timeout: 40_000 });
+
+    // The last join of a machine taken out in a part's panel: the name
+    // goes with it, and the machine stands where it stood. The machine is
+    // the test device and a twin at its address (the real `/api/devices`
+    // answer passed on with it), with the rig services that hang from the
+    // device: no name of its own (its address), so a join of the test
+    // device names it; placed; the join taken out.
+    await page.route("**/api/devices", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const me = json.devices.find((d: { name: string }) => d.name === DEVICE);
+      if (me) json.devices.push({ ...me, name: TWIN, channels: null, settings: null, info: null, clock: null, network: null, carriage: [] });
+      await route.fulfill({ response, json });
+    });
+    await page.goto(`/#map/device/${DEVICE}`);
+    await expect(join(DEVICE)).toHaveAttribute("data-in", routed.ip, { timeout: 40_000 });
+    await expect(join(DEVICE)).toHaveAttribute("data-held", "");
     await join(DEVICE).getByTestId("machine-input").fill("e2e-van");
     page.once("dialog", (d) => void d.accept());
     await join(DEVICE).getByTestId("machine-set").click();
     await expect(join(DEVICE)).toHaveAttribute("data-machine", "e2e-van");
-    // The machine had a name (its video node's): no name before is sent.
-    expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [DEVICE], machine: "e2e-van" });
+    // It had no name of its own: the address it went by is sent, so a
+    // place kept under it would follow.
+    expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [DEVICE], machine: "e2e-van", was: routed.ip });
     await expect(frame("e2e-van")).toBeVisible({ timeout: 30_000 });
     expect((await page.request.post("/api/place", { data: { device: "e2e-van", place: PLACE } })).status()).toBe(200);
     await expect(frame("e2e-van")).toHaveAttribute("data-place", PLACE, { timeout: 30_000 });
@@ -473,12 +516,13 @@ test("a part joined to a lone box's name is one machine with it; a machine keeps
     await join(DEVICE).getByTestId("machine-out").click();
     await expect(join(DEVICE)).toHaveAttribute("data-machine", "");
     expect(asked).toBe(`Take ${DEVICE} out of the machine e2e-van?`);
-    expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [VIDEO.obs, DEVICE, ...[...SERVICES].sort()], machine: "", was: "e2e-van" });
-    await expect(frame(VIDEO.obs)).toHaveAttribute("data-place", PLACE, { timeout: 30_000 });
-    await expect(join(DEVICE)).toHaveAttribute("data-in", VIDEO.obs);
+    expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [DEVICE, TWIN, ...[...SERVICES].sort()], machine: "", was: "e2e-van" });
+    await expect(frame(routed.ip)).toHaveAttribute("data-place", PLACE, { timeout: 30_000 });
+    await expect(join(DEVICE)).toHaveAttribute("data-in", routed.ip);
     expect(await joins()).toEqual([]);
-    expect(await placed()).toEqual({ [VIDEO.obs]: PLACE });
-    await page.unroute("**/api/video");
+    expect(await placed()).toEqual({});
+    expect(await placeOf(DEVICE)).toBe(PLACE);
+    await page.unroute("**/api/devices");
     await expect(row(DEVICE)).toHaveCount(0, { timeout: 40_000 });
 
     // Every change is in Changes; a part no join named is not one.
@@ -504,11 +548,14 @@ test("a part joined to a lone box's name is one machine with it; a machine keeps
     expect(posted.length).toBe(5);
     // The place that stayed with a part when the machine's name went.
     const kept = mine.filter((e) => e.what === "place" && e.message.startsWith("place kept with the part")).map((e) => `${e.rx_device}: ${e.message}`);
-    expect(kept.sort()).toEqual([`${VIDEO.cam}: place kept with the part (the machine's name ob-van taken off)`, `${VIDEO.obs}: place kept with the part (the machine's name e2e-van taken off)`].sort());
+    expect(kept.sort()).toEqual([`${VIDEO.cam}: place kept with the part (the machine's name ob-van taken off)`, `${DEVICE}: place kept with the part (the machine's name e2e-van taken off)`].sort());
   } finally {
     await page.unroute("**/api/video");
+    await page.unroute("**/api/devices");
     await clear();
     for (const device of ["e2e-van", "ob-van", VIDEO.cam, VIDEO.obs]) await page.request.post("/api/place", { data: { device, place: "" } });
+    // The test device's place only when this test gave it one.
+    if ((await placeOf(DEVICE)) === PLACE) await page.request.post("/api/place", { data: { device: DEVICE, place: "" } });
   }
   expect(await joins()).toEqual([]);
   expect(await placed()).toEqual({});
