@@ -370,7 +370,7 @@ svg.map .node.row.bad .dot { fill: var(--bad); }
 svg.map .node.row text.name { font-size: 12px; font-weight: 600; }
 svg.map .node.dim > * { opacity: 0.42; }
 /* A service switched off (#260, contract v2): dimmed, a hollow dot. */
-svg.map .node.row.off > text { opacity: 0.55; }
+svg.map .node.off > text { opacity: 0.55; }
 svg.map .node.row.off .dot { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 /* A machine's services in its panel (#260 step 3): state, switch, answer. */
 .svc-switches { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }

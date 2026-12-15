@@ -427,7 +427,11 @@ fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_sta
     vdisplay.error = Some("connection refused".into());
     vdisplay.age_s = None;
     vdisplay.listed_by = Some(machine.id.clone());
-    services.extend([machine, capture, vdisplay]);
+    // A service off that names no machine stands alone: dimmed as a row.
+    let mut lone = cam7("10.77.9.99:80", "player");
+    lone.host = "10.77.9.99".into();
+    lone.state = Some("off".into());
+    services.extend([machine, capture, vdisplay, lone]);
     let mut g = build(&d, None, Span::H1);
     super::super::with_video(&mut g, &snv_video(), Span::H1);
     crate::services::with_services(&mut g, &services, &d);
@@ -475,4 +479,8 @@ fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_sta
     assert!(!down.contains(" off\""), "{down}");
     let on = row_of("10.77.9.67:8893");
     assert!(!on.contains(" off\"") && !on.contains(">off<"), "{on}");
+    let lone = row_of("10.77.9.99:80");
+    assert!(lone.contains(r#"class="node service off"#), "{lone}");
+    let lone = super::super::service_node_of(&g, "10.77.9.99:80").unwrap();
+    assert!(machine_of(&g, lone).is_none());
 }
