@@ -767,9 +767,9 @@ fn what_hangs_from_a_part_alone_joined_to_a_name_is_a_row_of_that_machine() {
 fn a_device_alone_joined_to_a_name_with_what_hangs_from_it_is_held_by_nothing() {
     // iem-mixer joined to its PC's name with a service at its address
     // hanging from it: the machine is the two, but only the device's own
-    // join makes it one (taken out, both are boxes again). Neither is held:
-    // the device takes another name in its own field, with the name it had
-    // or without, and moves into strih-snv with its service.
+    // join makes it one (taken out, both are boxes again). The device is
+    // not held: it takes another name in its own field, with the name it
+    // had or without, and moves into strih-snv with its service.
     let mut parts = snv_lone();
     let iem = parts.iter().position(|p| p.name == "iem-mixer").unwrap();
     let mut svc = part("10.77.7.31:9000", Kind::Service, None, Some("10.77.7.31"));
@@ -777,7 +777,12 @@ fn a_device_alone_joined_to_a_name_with_what_hangs_from_it_is_held_by_nothing() 
     parts.push(svc);
     let joins = [join("iem-mixer", "iemmixer-snv")];
     assert_eq!(held(&parts, &joins, "iem-mixer"), None);
-    assert_eq!(held(&parts, &joins, "10.77.7.31:9000"), None);
+    // The service goes where the box it hangs from goes: held, as under a
+    // device of any named machine.
+    assert_eq!(
+        held(&parts, &joins, "10.77.7.31:9000").as_deref(),
+        Some("iemmixer-snv")
+    );
     for ok in [
         ask(&["iem-mixer"], "iem-pc", Some("iemmixer-snv")),
         ask(&["iem-mixer"], "iem-pc", None),
@@ -786,10 +791,15 @@ fn a_device_alone_joined_to_a_name_with_what_hangs_from_it_is_held_by_nothing() 
         assert_eq!(refused(&parts, &joins, &ok), None, "{ok:?}");
     }
     // The service joined alone to the PC's name brings the box it hangs
-    // from; it is held by nothing either.
+    // from: only its own join makes the machine, so it is held by nothing;
+    // the device is there by the service's join (another name on it would
+    // rename the machine: held).
     let by_service = [join("10.77.7.31:9000", "iemmixer-snv")];
     assert_eq!(held(&parts, &by_service, "10.77.7.31:9000"), None);
-    assert_eq!(held(&parts, &by_service, "iem-mixer"), None);
+    assert_eq!(
+        held(&parts, &by_service, "iem-mixer").as_deref(),
+        Some("iemmixer-snv")
+    );
     assert_eq!(
         refused(
             &parts,
