@@ -183,6 +183,113 @@ fn what_a_join_or_a_take_out_does_to_a_machines_name_is_asked_of_the_grouping() 
     }
     assert!(asked > 20, "{asked}");
 
+    // A part alone joined to a name is a machine of one row (#260, every
+    // PC reads as a PC). Named anew in its own field: the name it had goes
+    // with the join, so its place follows. Its join taken out: the machine
+    // is gone, so the request takes its name off (the row, the name it
+    // had), and a place kept under that name goes to the part.
+    let alone = [join(lone, "foh-card")];
+    let g = rig(&alone);
+    assert_eq!(standing_in(&g, lone), Some("foh-card"));
+    assert_eq!(
+        named_anew_by(&g, &alone, lone, "yamaha-pc"),
+        some("foh-card")
+    );
+    assert_eq!(named_anew_by(&g, &alone, lone, "STRIH-SNV"), None);
+    assert_eq!(
+        unnamed_by_out(&g, &alone, lone),
+        Some(Change {
+            was: "foh-card".into(),
+            rows: vec![lone.to_owned()],
+            after: Vec::new(),
+            kept: false,
+        })
+    );
+    // Not the last join to its name (a part off the Map carries it too):
+    // the part alone.
+    let shared = [join(lone, "foh-card"), join("not-listed", "foh-card")];
+    assert_eq!(unnamed_by_out(&rig(&shared), &shared, lone), None);
+    // Joined to its own name (case aside) in its field: no machine after
+    // either, so that join sends the name it had too, and the place kept
+    // under it goes to the part's own name (review of the "every PC" line:
+    // the place was left under a name no box goes by).
+    use crate::machine::join_request;
+    use dcontroller_api::{MachineSet, Places};
+    let store = |joins: &[MachineJoin]| Places {
+        machines: joins.to_vec(),
+        ..Places::default()
+    };
+    let own = "FOH-ABL-YAMAHA-ACCELERATOR";
+    assert_eq!(
+        join_request(&g, Some(&store(&alone)), lone, own),
+        MachineSet {
+            parts: vec![lone.to_owned()],
+            machine: own.to_owned(),
+            was: some("foh-card"),
+        }
+    );
+    // A machine of two boxes only by a join to the other's name (the card
+    // joined to the lone stream-snv node): the name it had is that box's
+    // own, whose place stays the box's. Its join to its own name sends no
+    // other name; its take-out names both rows, so the server keeps the
+    // place with the box that carries the name.
+    let carried = [join(lone, "stream-snv")];
+    let g = rig(&carried);
+    assert_eq!(standing_in(&g, lone), Some("stream-snv"));
+    assert_eq!(
+        join_request(&g, Some(&store(&carried)), lone, lone).was,
+        None
+    );
+    assert_eq!(
+        crate::machine::out_request(&g, Some(&store(&carried)), lone).parts,
+        ["stream-snv", lone]
+    );
+    // The card joined to the name of a box that stands in another machine
+    // by a join of its own (the Ableton PC's dlisten, joined to `abl2`):
+    // the card alone is the machine of that name. Whose place is kept
+    // under that name is asked of `machines::goes_by`, the one rule: while
+    // `abl2` has no place of its own it stands in its first placed row's,
+    // dlisten's, so the place is the PC's and the take-out sends no name
+    // to move; once `abl2` has its own, only the card's machine reads it,
+    // so the take-out carries it to the card.
+    let foreign = [join(lone, abl[0]), join(abl[0], "abl2")];
+    let placed = |places: &[(&str, &str)]| {
+        let mut g = rig(&foreign);
+        g.places = places
+            .iter()
+            .map(|(n, p)| ((*n).to_owned(), (*p).to_owned()))
+            .collect();
+        g
+    };
+    // With no place stored at all nobody keeps it: the name goes with the
+    // take-out (the server then has nothing to move).
+    let g = placed(&[]);
+    assert_eq!(
+        crate::machine::out_request(&g, Some(&store(&foreign)), lone).was,
+        some(abl[0])
+    );
+    let g = placed(&[(abl[0], "FOH")]);
+    assert_eq!(standing_in(&g, lone), Some(abl[0]));
+    assert_eq!(standing_in(&g, abl[0]), Some("abl2"));
+    assert_eq!(unnamed_by_out(&g, &foreign, lone), None);
+    assert_eq!(
+        crate::machine::out_request(&g, Some(&store(&foreign)), lone),
+        MachineSet {
+            parts: vec![lone.to_owned()],
+            machine: String::new(),
+            was: None,
+        }
+    );
+    let g = placed(&[(abl[0], "FOH"), ("abl2", "Regie")]);
+    assert_eq!(
+        crate::machine::out_request(&g, Some(&store(&foreign)), lone),
+        MachineSet {
+            parts: vec![lone.to_owned()],
+            machine: String::new(),
+            was: some(abl[0]),
+        }
+    );
+
     // The facts ride on every view's graph, and on a rig with no machine.
     assert_eq!(only(&g, Layer::Audio).parts, g.parts);
     let bare = Devices {

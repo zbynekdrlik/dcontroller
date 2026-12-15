@@ -31,7 +31,10 @@
 //!
 //! A service that hangs from a box (`under`: its host is a Dante device's
 //! address or a box's name) goes where that box goes: a row of its machine
-//! once the box is in one. A group of one part with no word is no machine.
+//! once the box is in one. A group of one part is a machine only when its
+//! part has a word or is joined to a name that is not its own (case aside:
+//! the one Dante device dcontroller knows of a PC, joined to the PC's name,
+//! #260 "every PC reads as a PC"); a lone part with neither stays a box.
 
 use crate::service::Service;
 use crate::{Device, Devices, MachineJoin, MachineSet, VideoReport};
@@ -76,7 +79,8 @@ pub struct Part {
     pub addresses: Vec<String>,
 }
 
-/// A machine: two or more parts, or one whose service names its machine.
+/// A machine: two or more parts, or one whose service names its machine or
+/// that is joined to a name not its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
     pub name: String,
@@ -115,6 +119,15 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
     // One NIC: a MAC in common.
     let one_nic = |a: &Part, b: &Part| a.macs.iter().any(|m| b.macs.contains(m));
     let word = words(parts);
+    // A part that is a machine even alone: its services name one, or it is
+    // joined to a name that is not its own (#260, every PC reads as a PC:
+    // the one Dante device dcontroller knows of a PC, joined to the PC's
+    // name). Joined to its own name it stays a box, as with no join.
+    let own = |i: usize| {
+        word[i].is_some() || join_of(i).is_some_and(|m| !m.eq_ignore_ascii_case(&parts[i].name))
+    };
+    // The set of `i` is a machine: two parts or more, or one of its own.
+    let in_machine = |sets: &Sets, i: usize| sets.size(i) > 1 || own(i);
     let mut sets = Sets::new(n);
     for a in 0..n {
         for b in a + 1..n {
@@ -169,11 +182,13 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
     };
     // Until nothing more joins (each turn joins two sets, so this ends).
     loop {
-        // What hangs from a box that is in a machine is in that machine;
+        // What hangs from a box that is in a machine is in that machine
+        // (one of one part too), and a box a part in a machine hangs from;
         // a part with its machine's word goes by that word alone.
         let hung = parts.iter().enumerate().find_map(|(i, part)| {
             let u = part.under.filter(|&u| u < n && word[i].is_none())?;
-            (sets.of(i) != sets.of(u) && (sets.size(i) > 1 || sets.size(u) > 1)).then_some((i, u))
+            (sets.of(i) != sets.of(u) && (in_machine(&sets, i) || in_machine(&sets, u)))
+                .then_some((i, u))
         });
         // One name, one machine: a group named as another (a part joined
         // to a machine's address; a join made before the machine's video
@@ -231,10 +246,10 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
         }
     }
     let mut machines = Vec::new();
-    for (first, its) in word.iter().enumerate() {
-        // A part alone is a machine only when its service names it.
-        let alone = sets.size(first) < 2 && its.is_none();
-        if sets.of(first) != first || alone {
+    for first in 0..n {
+        // A part alone is a machine only when its service names it or it
+        // is joined to a name not its own.
+        if sets.of(first) != first || !in_machine(&sets, first) {
             continue;
         }
         let all = members(&sets, first);
@@ -689,14 +704,22 @@ impl Sets {
 /// whether any join would move it.
 const NOBODY: &str = "\u{1}";
 
+/// A box name no part or join can have, distinct from [`NOBODY`]: what
+/// [`held`] names a part for its probe with no name, so no join to its
+/// name and no service's word for it keeps it anywhere.
+const NAMELESS: &str = "\u{2}";
+
 /// The named machine `part` is held by (#260, the join-name line): one it
 /// stands in, and still stands in whole with the part joined to any other
-/// name (its address, its video node's host, the box it hangs from, its
-/// services' word keep it there; its own join, or carrying the name the
-/// others are joined to, does not). Such a part takes no other machine
-/// name: joined to one, it would stay and only rename the machine or give
-/// it a second name. `None` for a part in no machine, in a machine with no
-/// name of its own yet, or one a join would move out.
+/// name, and with neither its join nor its name (its address, its video
+/// node's host, the box it hangs from, another part's join to the
+/// machine's name, its services' word, its own or by an address, keep it
+/// there; its own join, or carrying the name others are joined to or a
+/// service says, does not). Such a part takes no other machine name: joined to one, it
+/// would stay and only rename the machine or give it a second name. `None`
+/// for a part in no machine, in a machine with no name of its own yet, or
+/// one a join would move out or that only its own join makes a machine (a
+/// part alone joined to a PC's name, with what hangs from it).
 pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String> {
     let i = parts
         .iter()
@@ -706,21 +729,33 @@ pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String>
     if !machine.named {
         return None;
     }
-    // Joined to a name nobody has, every part of the machine is still in
-    // one machine with it.
-    let moved: Vec<MachineJoin> = joins
+    // The joins with the part's own taken out.
+    let others: Vec<MachineJoin> = joins
         .iter()
         .filter(|j| !j.part.eq_ignore_ascii_case(part))
+        .cloned()
+        .collect();
+    // Joined to a name nobody has (a machine even alone, with what hangs
+    // from it), and with no join and no name of its own (neither its own
+    // join nor the name it carries for others' joins or a service's word
+    // keeps it): every part of the machine is still in one machine with it
+    // both ways.
+    let moved: Vec<MachineJoin> = others
+        .iter()
         .cloned()
         .chain(std::iter::once(MachineJoin {
             part: parts[i].name.clone(),
             machine: NOBODY.to_owned(),
         }))
         .collect();
-    group(parts, &moved)
-        .iter()
-        .any(|m| machine.parts.iter().all(|p| m.parts.contains(p)))
-        .then(|| machine.name.clone())
+    let mut nameless = parts.to_vec();
+    nameless[i].name = NAMELESS.to_owned();
+    let whole = |parts: &[Part], joins: &[MachineJoin]| {
+        group(parts, joins)
+            .iter()
+            .any(|m| machine.parts.iter().all(|p| m.parts.contains(p)))
+    };
+    (whole(parts, &moved) && whole(&nameless, &others)).then(|| machine.name.clone())
 }
 
 /// Why `req` may not be stored (#260): a part it joins to another machine
@@ -758,9 +793,10 @@ pub fn refused(parts: &[Part], joins: &[MachineJoin], req: &MachineSet) -> Optio
 /// Why `req` would rename a named machine through one of its parts though
 /// none is held: after it, a part it joins still stands with parts of the
 /// machine that would stay without it (those not in its company when it
-/// is joined to a name nobody has: what moves with it by its address, and
-/// what hangs from it, moves), under another name (a name the machine already has a join to,
-/// from before its name was its own).
+/// is joined to a name nobody has: what moves with it by its address, what
+/// hangs from it and the box it hangs from, moves), under another name (a
+/// name the machine already has a join to, from before its name was its
+/// own).
 fn renamed_by(
     parts: &[Part],
     joins: &[MachineJoin],
@@ -784,24 +820,16 @@ fn renamed_by(
         group(parts, &all)
     };
     let (fresh, then) = (with(NOBODY), with(&req.machine));
-    let word = words(parts);
     now.iter()
         .filter(|m| m.named && !whole(m) && !same(&m.name, &req.machine))
         .find_map(|m| {
             let part = m.parts.iter().copied().find(|&i| asked(i))?;
-            let mut company: Vec<usize> = fresh
+            // Joined to a name nobody has, the part is a machine even alone
+            // (#260), so what hangs from it is in it: all of it moves.
+            let company: Vec<usize> = fresh
                 .iter()
                 .find(|f| f.parts.contains(&part))
                 .map_or_else(|| vec![part], |f| f.parts.clone());
-            // What hangs from it goes with it (group's hang rule needs a
-            // set of two, so a lone part's own are added here).
-            while let Some(i) = (0..parts.len()).find(|&i| {
-                !company.contains(&i)
-                    && word[i].is_none()
-                    && parts[i].under.is_some_and(|u| company.contains(&u))
-            }) {
-                company.push(i);
-            }
             let rest: Vec<usize> = m
                 .parts
                 .iter()

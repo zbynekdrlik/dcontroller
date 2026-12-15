@@ -145,14 +145,17 @@ pub fn name_request(
 /// machine the part stands in anew (`machines::named_anew_by`), also the
 /// name it had, so its place follows; so too when it gives up the name a
 /// machine its services name stands by for its place
-/// (`machines::place_given_up_by`, #260).
+/// (`machines::place_given_up_by`, #260), and when a join to its own name
+/// leaves its machine of one part as its take-out would
+/// (`machines::unnamed_by_own_name`).
 pub fn join_request(g: &Graph, places: Option<&Places>, part: &str, name: &str) -> MachineSet {
     let joins = places.map_or(&[][..], |p| p.machines.as_slice());
     MachineSet {
         parts: vec![part.to_owned()],
         machine: name.to_owned(),
         was: map::machines::named_anew_by(g, joins, part, name)
-            .or_else(|| map::machines::place_given_up_by(g, joins, part, Some(name))),
+            .or_else(|| map::machines::place_given_up_by(g, joins, part, Some(name)))
+            .or_else(|| map::machines::unnamed_by_own_name(g, joins, part, name)),
     }
 }
 
@@ -686,6 +689,99 @@ mod tests {
         assert!(join_asked(&g, Some(&places), "foh-abl-yamaha", "regie").is_ok());
         // With no name yet (no join), a join gives it its first.
         assert!(join_asked(&g, None, "band-asio-dante", "fohabl").is_ok());
+    }
+
+    #[test]
+    fn a_lone_part_joined_to_a_pcs_name_is_asked_alone_and_taken_out_with_the_name() {
+        use map::machines::{Kind, Part};
+        // SNV 15.12.2026: iem-mixer, the one Dante device dcontroller knows
+        // of PC iemmixer-snv; the Ableton PC's two devices at one address.
+        let dante = |name: &str, ip: &str| Part {
+            name: name.into(),
+            kind: Kind::Dante,
+            dante: Some(ip.into()),
+            host: None,
+            under: None,
+            listed: true,
+            macs: Vec::new(),
+            said: None,
+            addresses: Vec::new(),
+        };
+        let g = Graph {
+            parts: vec![
+                dante("ABLETON-FOH-dlisten", "10.77.7.30"),
+                dante("ABLETON-FOH-dsend", "10.77.7.30"),
+                dante("iem-mixer", "10.77.7.31"),
+            ],
+            ..Graph::default()
+        };
+        let one = |machine: &str, was: Option<&str>| MachineSet {
+            parts: names(&["iem-mixer"]),
+            machine: machine.into(),
+            was: was.map(str::to_owned),
+        };
+        // Joined to the PC's name: the part alone, nothing else to follow
+        // (it keeps its place, the machine stands in it).
+        assert_eq!(
+            join_asked(&g, None, "iem-mixer", "iemmixer-snv"),
+            Ok(one("iemmixer-snv", None))
+        );
+        let joined = Places {
+            machines: vec![MachineJoin {
+                part: "iem-mixer".into(),
+                machine: "iemmixer-snv".into(),
+            }],
+            ..Places::default()
+        };
+        // A machine of one part by its own join holds nothing: every name
+        // is offered, and named anew in its own field the name it had goes
+        // with it (its place follows).
+        assert_eq!(held(&g, Some(&joined), "iem-mixer"), None);
+        assert_eq!(
+            offered_to(&g, Some(&joined), "iem-mixer"),
+            offered(&g, Some(&joined))
+        );
+        assert_eq!(
+            join_asked(&g, Some(&joined), "iem-mixer", "iem-pc"),
+            Ok(one("iem-pc", Some("iemmixer-snv")))
+        );
+        // Joined into the Ableton PC by its address: asked, the part alone.
+        assert_eq!(
+            join_asked(&g, Some(&joined), "iem-mixer", "10.77.7.30"),
+            Ok(one("10.77.7.30", None))
+        );
+        // Taken out: the machine goes, so its name is taken off with the
+        // row (a place kept under it goes to the part). Joined to its own
+        // name in its field: the machine goes too, and the name it had goes
+        // with the join, so that place goes to the part's own name.
+        assert_eq!(
+            out_request(&g, Some(&joined), "iem-mixer"),
+            one("", Some("iemmixer-snv"))
+        );
+        assert_eq!(
+            join_asked(&g, Some(&joined), "iem-mixer", "IEM-MIXER"),
+            Ok(one("IEM-MIXER", Some("iemmixer-snv")))
+        );
+        // Its machine named in its own panel: the row, the name it had.
+        let node = |name: &str, kind: NodeKind, of: Option<usize>| map::Node {
+            of,
+            ..map::Node::new(name, kind, [String::new(), String::new()])
+        };
+        let drawn = Graph {
+            nodes: vec![
+                node("iemmixer-snv", NodeKind::Machine, None),
+                node("iem-mixer", NodeKind::Device, Some(0)),
+            ],
+            ..g.clone()
+        };
+        assert_eq!(
+            name_request(&drawn, Some(&joined), "iemmixer-snv", "iem-pc"),
+            Some(one("iem-pc", Some("iemmixer-snv")))
+        );
+        assert_eq!(
+            name_request(&drawn, Some(&joined), "iemmixer-snv", ""),
+            Some(one("", Some("iemmixer-snv")))
+        );
     }
 
     #[test]
