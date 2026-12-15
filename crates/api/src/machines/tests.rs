@@ -438,6 +438,15 @@ fn a_join_that_keeps_a_part_in_its_machine_under_another_name_is_refused() {
         Some("joined to Y, desk would rename the machine X")
     );
     assert_eq!(refused(&parts, &joins, &ask(&["desk"], "Z", None)), None);
+    // With a service hanging from the Dante side (it moves with it), the
+    // alias is still a rename: refused.
+    let mut hung = part("10.0.7.2:80", Kind::Service, None, Some("10.0.7.2"));
+    hung.under = Some(2);
+    let with_hung = [parts[0].clone(), parts[1].clone(), parts[2].clone(), hung];
+    assert_eq!(
+        refused(&with_hung, &joins, &ask(&["desk"], "Y", None)).as_deref(),
+        Some("joined to Y, desk would rename the machine X")
+    );
     // The machine renamed whole (every row, the name it had): allowed.
     assert_eq!(
         refused(

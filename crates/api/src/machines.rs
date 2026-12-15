@@ -654,8 +654,8 @@ pub fn refused(parts: &[Part], joins: &[MachineJoin], req: &MachineSet) -> Optio
 /// Why `req` would rename a named machine through one of its parts though
 /// none is held: after it, a part it joins still stands with parts of the
 /// machine that would stay without it (those not in its company when it
-/// is joined to a name nobody has: what moves with it by its address
-/// moves), under another name (a name the machine already has a join to,
+/// is joined to a name nobody has: what moves with it by its address, and
+/// what hangs from it, moves), under another name (a name the machine already has a join to,
 /// from before its name was its own).
 fn renamed_by(
     parts: &[Part],
