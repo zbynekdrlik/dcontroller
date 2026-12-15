@@ -574,14 +574,14 @@ function startVdisplay(at: string): Promise<Server> {
         else if (at === "PUT /api/config") {
           puts.push(raw);
           const body = JSON.parse(raw);
-          // vdisplay parses the body before it checks If-Match: a body
-          // naming Dante is refused (400) even when stale.
+          // vdisplay parses and checks the body before If-Match: a body
+          // naming Dante, or one that lost the config format the form
+          // never shows (`version`, const 2), is refused (400) even when
+          // stale.
           const refused = retired(body);
           if (refused) send(400, { error: refused });
-          else if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
-          // The config format the form never shows (`version`, const 2):
-          // a save that lost it is refused.
           else if (body.version !== 2) send(400, { error: "version: must be 2" });
+          else if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
           else {
             config = body;
             rev += 1;
