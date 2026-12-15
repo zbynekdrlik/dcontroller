@@ -404,6 +404,37 @@ mod tests {
         assert_eq!(rows, ["k1", "k2"]);
     }
 
+    /// The same one level down: an object that is not hidden itself but
+    /// holds only hidden keys (a v0.1.46 `audio` with nothing but the
+    /// retired `dante_channel`) makes no field, so it is no member either
+    /// (#267's second review).
+    #[test]
+    fn an_object_of_only_hidden_keys_splits_no_section_and_keeps_no_table_from_forming() {
+        let retired = json!({"type": "null", "readOnly": true, "deprecated": true});
+        let s = json!({"type": "object", "properties": {
+            "a": {"type": "number"},
+            "audio": {"type": "object", "properties": {"dante_channel": retired}},
+            "b": {"type": "number"}}});
+        let out = sections(&s, &Value::Null);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let Body::Fields(f) = &out[0].body else {
+            panic!("{out:?}")
+        };
+        assert_eq!(f.iter().map(Field::key).collect::<Vec<_>>(), ["a", "b"]);
+        let item = json!({"type": "object", "properties": {"level": {"type": "number"}}});
+        let g = json!({"type": "object", "properties": {"g": {"type": "object", "title": "G",
+            "properties": {"k1": item, "k2": item,
+                "meta": {"type": "object",
+                    "properties": {"n": {"type": "string", "deprecated": true}}}}}}});
+        let out = sections(&g, &Value::Null);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let Body::Table(t) = &out[0].body else {
+            panic!("{out:?}")
+        };
+        let rows: Vec<&str> = t.rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(rows, ["k1", "k2"]);
+    }
+
     #[test]
     fn items_that_differ_or_nest_are_no_table() {
         // Different fields: sections, not a table.
