@@ -398,8 +398,8 @@ mod tests {
         assert_eq!(sections(&flat, &Value::Null).len(), 1);
     }
 
-    /// vdisplay v0.1.42 (config v2, vstack#67): `screens` is a map of the
-    /// box's connectors, each a screen with objects inside.
+    /// vdisplay's config v2 (vstack#67; v0.1.46's schema, vstack#76): `screens`
+    /// is a map of the box's connectors, each a screen with objects inside.
     fn vdisplay_v2() -> (Value, Value) {
         let schema: Value = serde_json::from_str(include_str!(
             "../../../../e2e/fixtures/vdisplay-schema.json"
@@ -435,11 +435,11 @@ mod tests {
         let rows: Vec<&str> = t.rows.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(rows, ["HDMI-A-1", "HDMI-A-2", "HDMI-A-3"]);
         // A column per leaf, in the schema's order; each object inside the
-        // item named once above its columns.
+        // item named once above its columns. No Dante channel: v0.1.46
+        // retired it (`readOnly`, `deprecated`, vstack#76).
         assert_eq!(
             t.columns,
             [
-                "Dante channel",
                 "Gain",
                 "Device buffer",
                 "Limiter ceiling",
@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(
             t.heads,
             [
-                ("Sound".to_owned(), 7),
+                ("Sound".to_owned(), 6),
                 (String::new(), 1),
                 ("HDMI output".to_owned(), 2),
                 ("Picture".to_owned(), 2)
@@ -477,8 +477,8 @@ mod tests {
             ]
         );
         let third: Vec<String> = t.rows[2].cells.iter().map(Field::key).collect();
-        assert_eq!(third[7], "screens.HDMI-A-3.enabled");
-        assert_eq!(third[11], "screens.HDMI-A-3.video.ndi_source");
+        assert_eq!(third[6], "screens.HDMI-A-3.enabled");
+        assert_eq!(third[10], "screens.HDMI-A-3.video.ndi_source");
         // Every field is in the table but the box's CPU cores, in its own
         // section above.
         let n: usize = t.rows.iter().map(|r| r.cells.len()).sum();
