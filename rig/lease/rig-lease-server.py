@@ -32,7 +32,7 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           `X-Mirror-Age-S` = whole seconds since the mirror last received new rows;
                           404 while absent, unreadable or not trusted (rig_lease_trust). HEAD -> the
                           same status + headers, no body. Read from `--serve-dir` (default
-                          $RIG_LEASE_SERVE_DIR or /var/lib/rig-lease/serve,
+                          $RIG_LEASE_SERVE_DIR or /run/rig-lease/serve,
                           scripts/rig_serve_files.py) -- NEVER the lease dir, whose mere existence
                           means held=true. Without a serve dir (the old make_server() call shape)
                           the route is a plain 404.

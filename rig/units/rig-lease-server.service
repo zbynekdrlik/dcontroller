@@ -27,7 +27,7 @@ RestartSec=5
 # lease there as newlevel, this server runs as dcontroller. The code defaults to the same paths; they
 # are spelled out here so the unit says where it reads and writes.
 Environment=RIG_LEASE_DIR=/var/lib/rig-lease/lock
-Environment=RIG_LEASE_SERVE_DIR=/var/lib/rig-lease/serve
+Environment=RIG_LEASE_SERVE_DIR=/run/rig-lease/serve
 # The write routes' bearer token: a 0600 file of this account (rig/lease/rig_lease_write.py refuses
 # any other mode or owner), read per request, never printed.
 Environment=RIG_LEASE_TOKEN_FILE=%h/.secrets/rig-lease-token
