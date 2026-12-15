@@ -448,3 +448,29 @@ fn a_join_that_keeps_a_part_in_its_machine_under_another_name_is_refused() {
         None
     );
 }
+
+#[test]
+fn a_part_moved_to_another_machine_takes_what_hangs_from_it_and_renames_nothing() {
+    // The test device joined to the camera's name, an older service at the
+    // device's address hanging from it; a machine K of two Dante devices
+    // joined to K. The device joined to K goes there with its service: no
+    // rename of the camera's machine (review round 3).
+    let mut svc = part("10.0.7.2:80", Kind::Service, None, Some("10.0.7.2"));
+    svc.under = Some(1);
+    let parts = [
+        part("cam", Kind::Video, None, Some("10.0.9.9")),
+        part("device", Kind::Dante, Some("10.0.7.2"), None),
+        svc,
+        part("a", Kind::Dante, Some("10.0.7.5"), None),
+        part("b", Kind::Dante, Some("10.0.7.6"), None),
+    ];
+    let joins = [join("device", "cam"), join("a", "K"), join("b", "K")];
+    let m = group(&parts, &joins);
+    let cam = m.iter().find(|m| m.name == "cam").unwrap();
+    assert_eq!(cam.parts.len(), 3);
+    assert_eq!(refused(&parts, &joins, &ask(&["device"], "K", None)), None);
+    let moved = [join("device", "K"), join("a", "K"), join("b", "K")];
+    let k = group(&parts, &moved);
+    let k = k.iter().find(|m| m.name == "K").unwrap();
+    assert!(k.parts.contains(&2), "the service went with its device");
+}
