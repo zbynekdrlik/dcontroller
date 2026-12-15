@@ -52,14 +52,12 @@ SyslogIdentifier=rig-lease-server
 # touches them; it stays "no" so a later move of either into /var/tmp cannot silently put this server
 # in its own private copy (it would report held=false forever).
 #
-# Declared intent, not a verified sandbox: on 7.10.2026 (camera-box#1277 review, newlevel's user
-# manager) an UNPRIVILEGED user manager under dev1's kernel policy
-# (`kernel.apparmor_restrict_unprivileged_userns=1`, systemd 255, Ubuntu 24.04) could not create the
-# mount namespace ProtectHome/PrivateTmp need and skipped it silently. Re-check against the live kernel
-# before reading these lines as isolation.
+# No sandbox that needs a user namespace (ProtectHome=, PrivateUsers=, Protect*=, *Paths= ...): a user
+# manager can honour those only inside one, where the other lease account's files read as uid 65534
+# and rig_lease_trust refuses them (dcontroller#259 cutover, 15.12.2026: the marker CSV answered 404;
+# test_no_rig_unit_puts_its_service_in_a_user_namespace).
 NoNewPrivileges=yes
 PrivateTmp=no
-ProtectHome=read-only
 
 [Install]
 WantedBy=default.target
