@@ -1324,6 +1324,7 @@ fn run(
                     settings = ?r.settings,
                     clock = ?r.clock,
                     network = ?r.network,
+                    port_mode = ?r.port_mode,
                     flows = ?r.flows.as_ref().map(|f| f.as_ref().map(|(f, _)| f.flows.len())),
                     ms = started.elapsed().as_millis() as u64, "dante: channels read")
                 }

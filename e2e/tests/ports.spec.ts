@@ -54,6 +54,9 @@ test("a device's port mode shows in its panel; Set ports… sets the other, Rebo
       .poll(async () => (await device())?.port_mode ?? null, { timeout: 90_000 })
       .toEqual({ current: "redundant", configured: "redundant", reboot_needed: false });
     expect((await device()).network.length).toBe(2);
+    await expect
+      .poll(async () => (await devices()).find((d) => d.name === DEVICE)?.network?.length ?? 0, { timeout: 60_000 })
+      .toBe(1);
     expect((await devices()).find((d) => d.name === DEVICE).port_mode).toBeNull();
 
     await page.goto(`/#map/device/${PORTS}`);

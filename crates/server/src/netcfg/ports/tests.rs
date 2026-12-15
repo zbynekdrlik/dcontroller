@@ -216,6 +216,19 @@ fn the_reboot_applies_a_pending_port_mode_and_its_return_waits_for_it() {
         "not rebooted yet: it runs redundant"
     );
     assert!(!is_back(&Net::plain(rack()), MAC, &todo), "no mode read");
+    assert!(
+        !is_back(&read(Switched, Redundant), MAC, &todo),
+        "switched, but redundant waits again"
+    );
+    // Back running another mode than asked (taken back before the
+    // reboot): said so, never as the configuration still waiting.
+    let mut dev = Stand::of(vec![Ok(read(Redundant, Redundant))]);
+    let back = back_with(&mut dev, MAC, &pending, &todo, || false);
+    assert!(!back.ok);
+    assert_eq!(
+        back.message,
+        "back after the reboot, but not running what was configured"
+    );
     let mut dev = Stand::of(vec![
         Ok(pending.clone()),
         Err("no reply".into()),

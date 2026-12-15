@@ -125,13 +125,16 @@ pub fn reboot_question(device: &str, ports: &[NetPort], modes: Option<&PortModes
     )
 }
 
-/// Why a port mode set asks for a reboot, under its question.
-const REBOOT_TO_RUN: &str = "The device must reboot to run it.";
-
-/// The port-mode set's confirmation question: the device, the mode asked,
-/// and that it runs after the reboot.
-pub fn ports_question(device: &str, mode: PortMode) -> String {
-    format!("Set ports of {device} to {}?\n{REBOOT_TO_RUN}", mode.word())
+/// The port-mode set's confirmation question: the device and the mode
+/// asked, and that the device must reboot to run it, unless it runs it now
+/// (a pending mode taken back).
+pub fn ports_question(device: &str, mode: PortMode, current: PortMode) -> String {
+    let reboot = if mode == current {
+        ""
+    } else {
+        "\nThe device must reboot to run it."
+    };
+    format!("Set ports of {device} to {}?{reboot}", mode.word())
 }
 
 /// The dialog's fields.
@@ -281,7 +284,7 @@ pub fn SetPorts(device: String, modes: PortModes) -> impl IntoView {
         }
         let device = name.get_value();
         if !window()
-            .confirm_with_message(&ports_question(&device, mode))
+            .confirm_with_message(&ports_question(&device, mode, modes.current))
             .unwrap_or(false)
         {
             return;
@@ -599,8 +602,13 @@ mod tests {
         );
         // The set asks for the mode by name, and says the reboot runs it.
         assert_eq!(
-            ports_question("rack", PortMode::Switched),
+            ports_question("rack", PortMode::Switched, PortMode::Redundant),
             "Set ports of rack to switched?\nThe device must reboot to run it."
+        );
+        // A pending mode taken back: the mode it runs needs no reboot.
+        assert_eq!(
+            ports_question("rack", PortMode::Redundant, PortMode::Redundant),
+            "Set ports of rack to redundant?"
         );
     }
 
