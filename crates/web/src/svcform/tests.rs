@@ -799,6 +799,28 @@ fn a_deprecated_or_read_only_key_is_no_field_and_no_new_items_value() {
     assert_eq!(config, json!({"ports": {"A": {"gain": -3, "on": false}}}));
 }
 
+/// A key hidden only behind its `$ref` is still kept out of a new item,
+/// even where the item's own `default` names it, and taking it out keeps
+/// the other keys' order: the save's body and its change list follow it
+/// (#267's review).
+#[test]
+fn a_new_item_drops_a_key_hidden_behind_its_ref_and_keeps_the_others_order() {
+    let schema = json!({"type": "object", "properties": {"ports": {"type": "object",
+        "additionalProperties": {"type": "object",
+            "default": {"older": 5, "c": 3, "a": 1, "b": 2},
+            "properties": {
+                "older": {"$ref": "#/$defs/Old"},
+                "c": {"type": "number"},
+                "a": {"type": "number"},
+                "b": {"type": "number"}}},
+        "properties": {"A": {"$ref": "#/properties/ports/additionalProperties"}}}},
+        "$defs": {"Old": {"type": "integer", "deprecated": true}}});
+    let f = fields(&schema, &Value::Null);
+    let item = by(&f, "ports.A.a").item.as_ref().unwrap();
+    let keys: Vec<&String> = item.defaults.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["c", "a", "b"]);
+}
+
 /// A box still on vdisplay v0.1.43-v0.1.45 serves its own older schema:
 /// `audio.dante_channel` a text-or-none field "Dante channel", the key in
 /// every screen it writes. The form follows that box's schema, as it

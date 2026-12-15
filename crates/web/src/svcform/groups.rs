@@ -366,6 +366,38 @@ mod tests {
         assert_eq!(sound[1].label, "Sound › Gain");
     }
 
+    /// A key the operator does not set (`readOnly`, `deprecated`, #267) is
+    /// no part of the form: an object of them between two fields does not
+    /// split them into two sections, and one among a group's items does
+    /// not keep the group from being a table (#267's review).
+    #[test]
+    fn a_hidden_object_splits_no_section_and_keeps_no_table_from_forming() {
+        let s = json!({"type": "object", "properties": {
+            "a": {"type": "number"},
+            "gone": {"type": "object", "deprecated": true,
+                "properties": {"x": {"type": "number"}}},
+            "b": {"type": "number"}}});
+        let out = sections(&s, &Value::Null);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let Body::Fields(f) = &out[0].body else {
+            panic!("{out:?}")
+        };
+        assert_eq!(f.iter().map(Field::key).collect::<Vec<_>>(), ["a", "b"]);
+        let item = json!({"type": "object", "properties": {"level": {"type": "number"}}});
+        let g = json!({"type": "object", "properties": {"g": {"type": "object", "title": "G",
+            "properties": {"k1": item, "k2": item,
+                "meta": {"type": "object", "readOnly": true,
+                    "properties": {"n": {"type": "string"}}}}}}});
+        let out = sections(&g, &Value::Null);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].head, "G");
+        let Body::Table(t) = &out[0].body else {
+            panic!("{out:?}")
+        };
+        let rows: Vec<&str> = t.rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(rows, ["k1", "k2"]);
+    }
+
     #[test]
     fn items_that_differ_or_nest_are_no_table() {
         // Different fields: sections, not a table.
