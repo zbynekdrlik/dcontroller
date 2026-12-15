@@ -133,14 +133,22 @@ pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
             (Some(a), None) => a.clone(),
             _ => "service".to_owned(),
         };
+        // Contract v2 (#260): switched off, or not answering. An off one
+        // that is fine says "off" on its second line, as its row does.
+        let off = s.off() && !s.unreachable();
+        let (state, words) = s.state();
+        let second = if off && state == "ok" {
+            "off".to_owned()
+        } else {
+            words
+        };
         g.nodes.push(Node {
             health: Some(state_of(s)),
             app: s.app.clone(),
             of,
-            // Contract v2 (#260): switched off, or not answering.
-            off: s.off() && !s.unreachable(),
+            off,
             unreachable: s.unreachable(),
-            ..Node::new(s.id.clone(), NodeKind::Service, [app, s.state().1])
+            ..Node::new(s.id.clone(), NodeKind::Service, [app, second])
         });
     }
     for s in services {

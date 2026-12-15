@@ -481,6 +481,7 @@ fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_sta
     assert!(!on.contains(" off\"") && !on.contains(">off<"), "{on}");
     let lone = row_of("10.77.9.99:80");
     assert!(lone.contains(r#"class="node service off"#), "{lone}");
+    assert!(lone.contains(">off</text>"), "{lone}");
     let lone = super::super::service_node_of(&g, "10.77.9.99:80").unwrap();
     assert!(machine_of(&g, lone).is_none());
 }
