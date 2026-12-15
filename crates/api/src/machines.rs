@@ -10,19 +10,22 @@
 //! 0. the machine's own word, first (contract v2,
 //!    `docs/rig-service-contract.md` §2, §4): a service's `machine.name`
 //!    (for one a machine service lists that says none, the machine
-//!    service's); the Dante devices listed at its `machine.addresses` take
-//!    that word. A part with a word goes by it alone (its address and its
-//!    operator's join aside); a part with none is with it when it carries
-//!    that name or is joined to it. A service with a word is a machine
-//!    even alone, named by that word;
+//!    service's); the parts at its `machine.addresses` (a Dante device
+//!    listed there now, a video node or an older service whose host is
+//!    one) take that word. A part with a word goes by it alone (its
+//!    address and its operator's join aside); a part with none is with it
+//!    when it is joined to it, or carries that name while joined to no
+//!    other. A service with a word is a machine even alone, named by that
+//!    word;
 //! 1. Dante devices whose ARC address is one IP (one PC's Dante leg); an
 //!    absent device's address is where it was last listed, so it ties it
 //!    to another device only with the same MAC (another box may have the
 //!    address since);
 //! 2. a video node and every rig service whose host is the node's host;
 //! 3. the operator's joins (`/api/places` `machines`): every part joined
-//!    to one machine name, the part that carries that name itself, and
-//!    everything the links above tie to them. A name is a machine's
+//!    to one machine name, the part that carries that name itself (while
+//!    it is joined to no other), and everything the links above tie to
+//!    them. A name is a machine's
 //!    identity (its choice, its place, its drag): two groups under one
 //!    name are one machine.
 //!
@@ -522,17 +525,19 @@ pub fn host_of(d: &Devices, parts: &[Part], host: &str) -> Option<usize> {
 }
 
 /// The machine word each part follows (contract v2, #260): a rig service's
-/// own ([`Part::said`]); a Dante device listed now at an address a service
-/// says its machine has, that service's. `None` for a part with none.
+/// own ([`Part::said`]); a part at an address a service says its machine
+/// has (a Dante device listed there now, a video node or an older service
+/// whose host is one), that service's. `None` for a part with none.
 fn words(parts: &[Part]) -> Vec<Option<&str>> {
     parts
         .iter()
         .map(|p| {
             p.said.as_deref().or_else(|| {
-                let ip = p.dante.as_deref().filter(|_| p.listed)?;
+                let dante = p.dante.as_deref().filter(|_| p.listed);
+                let at = |a: &String| [dante, p.host.as_deref()].contains(&Some(a.as_str()));
                 parts
                     .iter()
-                    .find(|q| q.said.is_some() && q.addresses.iter().any(|a| a == ip))
+                    .find(|q| q.said.is_some() && q.addresses.iter().any(at))
                     .and_then(|q| q.said.as_deref())
             })
         })
@@ -626,7 +631,12 @@ pub fn refused(parts: &[Part], joins: &[MachineJoin], req: &MachineSet) -> Optio
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let asked = |name: &str| req.parts.iter().any(|p| same(p, name));
     let machines = group(parts, joins);
-    req.parts.iter().find_map(|part| {
+    // The machine's own rename: the name it had, every part of it.
+    let whole = |m: &Machine| {
+        req.was.as_deref().is_some_and(|w| same(w, &m.name))
+            && m.parts.iter().all(|&i| asked(&parts[i].name))
+    };
+    let first = req.parts.iter().find_map(|part| {
         let machine = held(parts, joins, part)?;
         if same(&machine, &req.machine) {
             return None;
@@ -636,11 +646,68 @@ pub fn refused(parts: &[Part], joins: &[MachineJoin], req: &MachineSet) -> Optio
         if m.is_some_and(|m| m.said) {
             return Some(said_words(part, &machine));
         }
-        // The machine's own rename: the name it had, every part of it.
-        let whole = req.was.as_deref().is_some_and(|w| same(w, &machine))
-            && m.is_some_and(|m| m.parts.iter().all(|&i| asked(&parts[i].name)));
-        (!whole).then(|| held_words(part, &machine))
-    })
+        (!m.is_some_and(whole)).then(|| held_words(part, &machine))
+    });
+    first.or_else(|| renamed_by(parts, joins, req, &machines, &whole))
+}
+
+/// Why `req` would rename a named machine through one of its parts though
+/// none is held: after it, a part it joins still stands with parts of the
+/// machine that would stay without it (those not in its company when it
+/// is joined to a name nobody has: what moves with it by its address
+/// moves), under another name (a name the machine already has a join to,
+/// from before its name was its own).
+fn renamed_by(
+    parts: &[Part],
+    joins: &[MachineJoin],
+    req: &MachineSet,
+    now: &[Machine],
+    whole: &dyn Fn(&Machine) -> bool,
+) -> Option<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let asked = |i: usize| req.parts.iter().any(|p| same(p, &parts[i].name));
+    // The joins with every part asked joined to `to`.
+    let with = |to: &str| -> Vec<Machine> {
+        let all: Vec<MachineJoin> = joins
+            .iter()
+            .filter(|j| !req.parts.iter().any(|p| same(p, &j.part)))
+            .cloned()
+            .chain(req.parts.iter().map(|p| MachineJoin {
+                part: p.clone(),
+                machine: to.to_owned(),
+            }))
+            .collect();
+        group(parts, &all)
+    };
+    let (fresh, then) = (with(NOBODY), with(&req.machine));
+    now.iter()
+        .filter(|m| m.named && !whole(m) && !same(&m.name, &req.machine))
+        .find_map(|m| {
+            let part = m.parts.iter().copied().find(|&i| asked(i))?;
+            let company: Vec<usize> = fresh
+                .iter()
+                .find(|f| f.parts.contains(&part))
+                .map_or_else(|| vec![part], |f| f.parts.clone());
+            let rest: Vec<usize> = m
+                .parts
+                .iter()
+                .copied()
+                .filter(|i| !company.contains(i))
+                .collect();
+            then.iter()
+                .find(|t| {
+                    t.parts.contains(&part)
+                        && rest.iter().any(|i| t.parts.contains(i))
+                        && !same(&t.name, &m.name)
+                })
+                .map(|_| renames_words(&parts[part].name, &m.name, &req.machine))
+        })
+}
+
+/// A refusal of [`refused`] for a join that would rename a machine through
+/// one of its parts: the name asked, the part, the machine.
+pub fn renames_words(part: &str, machine: &str, to: &str) -> String {
+    format!("joined to {to}, {part} would rename the machine {machine}")
 }
 
 /// A refusal of [`refused`] for a machine its services name (contract v2):
