@@ -764,6 +764,58 @@ fn what_hangs_from_a_part_alone_joined_to_a_name_is_a_row_of_that_machine() {
 }
 
 #[test]
+fn a_device_alone_joined_to_a_name_with_what_hangs_from_it_is_held_by_nothing() {
+    // iem-mixer joined to its PC's name with a service at its address
+    // hanging from it: the machine is the two, but only the device's own
+    // join makes it one (taken out, both are boxes again). Neither is held:
+    // the device takes another name in its own field, with the name it had
+    // or without, and moves into strih-snv with its service.
+    let mut parts = snv_lone();
+    let iem = parts.iter().position(|p| p.name == "iem-mixer").unwrap();
+    let mut svc = part("10.77.7.31:9000", Kind::Service, None, Some("10.77.7.31"));
+    svc.under = Some(iem);
+    parts.push(svc);
+    let joins = [join("iem-mixer", "iemmixer-snv")];
+    assert_eq!(held(&parts, &joins, "iem-mixer"), None);
+    assert_eq!(held(&parts, &joins, "10.77.7.31:9000"), None);
+    for ok in [
+        ask(&["iem-mixer"], "iem-pc", Some("iemmixer-snv")),
+        ask(&["iem-mixer"], "iem-pc", None),
+        ask(&["iem-mixer"], "strih-snv", None),
+    ] {
+        assert_eq!(refused(&parts, &joins, &ok), None, "{ok:?}");
+    }
+    // The service joined alone to the PC's name brings the box it hangs
+    // from; it is held by nothing either.
+    let by_service = [join("10.77.7.31:9000", "iemmixer-snv")];
+    assert_eq!(held(&parts, &by_service, "10.77.7.31:9000"), None);
+    assert_eq!(held(&parts, &by_service, "iem-mixer"), None);
+    assert_eq!(
+        refused(
+            &parts,
+            &by_service,
+            &ask(&["10.77.7.31:9000"], "strih-snv", None)
+        ),
+        None
+    );
+    // Both joined to the name: each is held by the other's join (the
+    // service brings its box, the device's join is what names it), so
+    // another name on one of them is a rename through a part: refused.
+    let both = [
+        join("iem-mixer", "iemmixer-snv"),
+        join("10.77.7.31:9000", "iemmixer-snv"),
+    ];
+    for p in ["iem-mixer", "10.77.7.31:9000"] {
+        assert_eq!(
+            held(&parts, &both, p).as_deref(),
+            Some("iemmixer-snv"),
+            "{p}"
+        );
+    }
+    assert!(refused(&parts, &both, &ask(&["iem-mixer"], "iem-pc", None)).is_some());
+}
+
+#[test]
 fn a_machine_of_one_part_by_its_own_join_holds_nothing_and_takes_any_change() {
     let parts = snv_lone();
     let joins = [join("iem-mixer", "iemmixer-snv")];

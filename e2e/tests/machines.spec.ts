@@ -648,6 +648,10 @@ test("every PC reads as a PC: a lone box joined to a new name in its panel is th
     page.once("dialog", (d) => void d.accept());
     await join(DEVICE).getByTestId("machine-set").click();
     await expect(join(DEVICE)).toHaveAttribute("data-machine", "e2e-pc");
+    // Only its own join makes it a machine: held by nothing, so its field
+    // takes any name.
+    await expect(join(DEVICE)).toHaveAttribute("data-in", "e2e-pc", { timeout: 30_000 });
+    await expect(join(DEVICE)).toHaveAttribute("data-held", "");
     await page.goto("/#map");
     await view(page, "audio");
     await expect(frame("e2e-pc")).toBeVisible({ timeout: 30_000 });

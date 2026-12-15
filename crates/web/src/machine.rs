@@ -748,10 +748,16 @@ mod tests {
             Ok(one("10.77.7.30", None))
         );
         // Taken out: the machine goes, so its name is taken off with the
-        // row (a place kept under it goes to the part).
+        // row (a place kept under it goes to the part). Joined to its own
+        // name in its field: the machine goes too, and the name it had goes
+        // with the join, so that place goes to the part's own name.
         assert_eq!(
             out_request(&g, Some(&joined), "iem-mixer"),
             one("", Some("iemmixer-snv"))
+        );
+        assert_eq!(
+            join_asked(&g, Some(&joined), "iem-mixer", "IEM-MIXER"),
+            Ok(one("IEM-MIXER", Some("iemmixer-snv")))
         );
         // Its machine named in its own panel: the row, the name it had.
         let node = |name: &str, kind: NodeKind, of: Option<usize>| map::Node {
