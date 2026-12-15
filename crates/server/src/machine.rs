@@ -31,8 +31,8 @@ pub struct Joined {
     /// The machine's place, kept across its name's change, when it had one.
     pub place: Option<Kept>,
     /// The parts joined to the machine's old name that the request did not
-    /// name (not on the Map now): they took its new name, or were taken
-    /// out with it.
+    /// name and that are not on the Map now: they took its new name, or
+    /// were taken out with it.
     pub also: Vec<String>,
 }
 
@@ -73,11 +73,28 @@ impl Store {
     /// they take the new name, or are taken out when the name is taken
     /// off; and the place kept under it moves to the new name, its name
     /// taken off, to its first part, so the machine stands where it stood.
+    /// No part is on the Map here: [`Store::set_machine_on`] says which.
     pub fn set_machine(
         &self,
         req: &api::MachineSet,
         at: i64,
         user: &str,
+    ) -> Result<Joined, String> {
+        self.set_machine_on(req, at, user, &[] as &[&str])
+    }
+
+    /// [`Store::set_machine`] with the parts on the Map now (`on_map`, by
+    /// name, case aside): a part on the Map still joined to the name the
+    /// machine had that the request does not name keeps its join (#260:
+    /// the confirm never asked for it; a row's join that gives up the name
+    /// its machine stands by names the row alone), only the parts off the
+    /// Map go with the name.
+    pub fn set_machine_on<S: AsRef<str>>(
+        &self,
+        req: &api::MachineSet,
+        at: i64,
+        user: &str,
+        on_map: &[S],
     ) -> Result<Joined, String> {
         let (parts, machine) = (&req.parts, req.machine.as_str());
         let mut db = self.conn();
@@ -109,7 +126,7 @@ impl Store {
         }
         let (place, also) = match req.was.as_deref() {
             Some(old) if old != machine => {
-                let also = others(&tx, old, req).map_err(|e| e.to_string())?;
+                let also = others(&tx, old, req, on_map).map_err(|e| e.to_string())?;
                 let place = keep_place(&tx, old, req).map_err(|e| e.to_string())?;
                 (place, also)
             }
@@ -125,25 +142,37 @@ impl Store {
 }
 
 /// A machine's name changes from `old`: the parts still joined to `old`
-/// go with it. They are not in the request (its parts are stored already),
-/// so not on the Map now: each takes the new name, or is taken out when
-/// the name is taken off. The same name spelled anew has none (its
-/// spelling was set with the request's parts). The parts, by name.
-fn others(tx: &Transaction<'_>, old: &str, req: &api::MachineSet) -> rusqlite::Result<Vec<String>> {
+/// that are not on the Map now (`on_map`) go with it; they are not in the
+/// request (its parts are stored already). Each takes the new name, or is
+/// taken out when the name is taken off. A part on the Map the request
+/// does not name keeps its join: the confirm never asked for it. The same
+/// name spelled anew has none (its spelling was set with the request's
+/// parts). The parts moved, by name.
+fn others<S: AsRef<str>>(
+    tx: &Transaction<'_>,
+    old: &str,
+    req: &api::MachineSet,
+    on_map: &[S],
+) -> rusqlite::Result<Vec<String>> {
     if req.machine.eq_ignore_ascii_case(old) {
         return Ok(Vec::new());
     }
     let parts: Vec<String> = tx
         .prepare("SELECT part FROM machine WHERE machine = ?1 ORDER BY part")?
         .query_map(params![old], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    if req.machine.is_empty() {
-        tx.execute("DELETE FROM machine WHERE machine = ?1", params![old])?;
-    } else {
-        tx.execute(
-            "UPDATE machine SET machine = ?1 WHERE machine = ?2",
-            params![req.machine, old],
-        )?;
+        .collect::<rusqlite::Result<Vec<String>>>()?
+        .into_iter()
+        .filter(|p| !on_map.iter().any(|m| m.as_ref().eq_ignore_ascii_case(p)))
+        .collect();
+    for part in &parts {
+        if req.machine.is_empty() {
+            tx.execute("DELETE FROM machine WHERE part = ?1", params![part])?;
+        } else {
+            tx.execute(
+                "UPDATE machine SET machine = ?1 WHERE part = ?2",
+                params![req.machine, part],
+            )?;
+        }
     }
     Ok(parts)
 }
@@ -364,22 +393,30 @@ pub fn entries(
         .collect()
 }
 
-/// Why `req` may not be stored (#260, `machines::refused`): a part it joins
-/// to another name is held by its named machine. The parts are read off
-/// what the box answers now (`/api/devices`, `/api/video`,
-/// `/api/services`), as the page's are. Blocking: the history DB.
-fn refusal(s: &Shared, req: &api::MachineSet) -> Result<Option<String>, String> {
-    if req.machine.is_empty() {
-        return Ok(None);
-    }
-    let joins = s.history.machines()?;
+/// The parts on the Map now, read off what the box answers
+/// (`/api/devices`, `/api/video`, `/api/services`), as the page's are.
+fn parts_now(s: &Shared) -> Vec<api::machines::Part> {
     let devices = crate::devices_now(s);
     let video = crate::video::report(&s.video, &s.history, history::unix_now())
         .map_err(|e| warn!(error = %e, "machine: video not read for the check"))
         .ok();
     let services = s.services.snapshot(std::time::Instant::now());
-    let parts = api::machines::parts_of(&devices, video.as_ref(), &services);
-    Ok(api::machines::refused(&parts, &joins, req))
+    api::machines::parts_of(&devices, video.as_ref(), &services)
+}
+
+/// Why `req` may not be stored (#260, `machines::refused`): a part it joins
+/// to another name is held by its named machine, by the same grouping the
+/// page draws on the parts on the Map now. Blocking: the history DB.
+fn refusal(
+    s: &Shared,
+    parts: &[api::machines::Part],
+    req: &api::MachineSet,
+) -> Result<Option<String>, String> {
+    if req.machine.is_empty() {
+        return Ok(None);
+    }
+    let joins = s.history.machines()?;
+    Ok(api::machines::refused(parts, &joins, req))
 }
 
 /// `POST /api/machine`: joins parts to a machine or takes them out (#260),
@@ -399,7 +436,8 @@ pub async fn machine_set(
         let at = history::unix_now();
         // A part its named machine holds takes no other name (#260): asked
         // of the same grouping the page draws, from what the box reads now.
-        if let Some(why) = refusal(&s, &req)? {
+        let parts = parts_now(&s);
+        if let Some(why) = refusal(&s, &parts, &req)? {
             warn!(user = %who, parts = ?req.parts, machine = %req.machine, was = ?req.was,
                 why = %why, "machine: refused");
             for entry in entries(&who, at, &req, &Err(format!("refused: {why}"))) {
@@ -411,7 +449,8 @@ pub async fn machine_set(
                 places,
             });
         }
-        let done = s.history.set_machine(&req, at, &who);
+        let on_map: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        let done = s.history.set_machine_on(&req, at, &who, &on_map);
         match &done {
             Ok(d) => info!(user = %who, parts = ?req.parts, machine = %req.machine,
                 was = ?req.was, before = ?d.before, also = ?d.also, place = ?d.place, "machine: joins set"),

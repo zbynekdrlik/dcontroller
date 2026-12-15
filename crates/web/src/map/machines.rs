@@ -504,39 +504,26 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
     (same(&mine.machine, &c.was) && last && !c.kept && together).then_some(c)
 }
 
-/// What `part`'s join to `to` (its take-out: `None`) gives up of the
-/// place of the machine it stands in (a machine its services name, #260):
-/// the name whose stored place it stands by (`Node.went_by`), when after
-/// the change it would go by another before its services' word, so the
-/// place would no longer be read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GivenUp {
-    /// The name given up: the request carries it as the name the machine
-    /// had (`was`), so the server moves the place along (to the word on a
-    /// join; to the part on a take-out, where a row before it with a place
-    /// of its own would still stand first) and moves every other part
-    /// still joined to it, logged as every place that follows a name.
-    pub name: String,
-    /// The other boxes on the Map still joined to that name (outside the
-    /// machine: a row joined to it keeps it; never a part its own services'
-    /// word holds): a join names them too, so the confirm asks for each,
-    /// and they take the word with the part, as a machine's parts do when
-    /// it is named anew. A take-out while one carries the name gives
-    /// nothing up (the place stays under it).
-    pub also: Vec<String>,
-}
-
-/// See [`GivenUp`]; `None` when nothing is given up: the machine has a
-/// place of its own or stands by a part's, after the change a machine
-/// still goes by the name (a row still carries it, or another machine that
-/// went by it too then stands there), or the part stands in no machine its
+/// The name whose stored place the machine `part` stands in stands by
+/// (`Node.went_by`, a machine its services name, #260) that `part`'s join
+/// to `to` (its take-out: `None`) gives up: after it that machine would go
+/// by another name before its services' word (its rows' last join to the
+/// name gone), so the place would no longer be read. The request then
+/// carries it as the name the machine had (`was`), and the server moves
+/// the place along (to the word on a join; to the part on a take-out, where
+/// a row before it with a place of its own from before would still stand
+/// first) inside the operator's confirmed, logged change. It moves no other
+/// part on the Map (`Store::set_machine_on`): a box outside the machine
+/// still joined to the name keeps its join. `None` when nothing is given
+/// up: the machine has a place of its own or stands by a part's, a row of
+/// it still carries the name, or the part stands in no machine its
 /// services name.
 pub fn place_given_up_by(
     g: &Graph,
     joins: &[MachineJoin],
     part: &str,
     to: Option<&str>,
-) -> Option<GivenUp> {
+) -> Option<String> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let m = (0..g.nodes.len())
         .filter(|&i| same(&g.nodes[i].name, part))
@@ -545,32 +532,15 @@ pub fn place_given_up_by(
     if !same(&super::placed_as(g, &g.nodes[m].name), name) {
         return None;
     }
+    let k = g.parts.iter().position(|p| same(&p.name, part))?;
     let then = joins_after(joins, part, to);
     let machines = group(&g.parts, &then);
-    // After it, a machine (this one, or another that went by the name too)
-    // still goes by the name: it keeps the place, nothing moves.
     let went = went_by(&g.parts, &then, &machines);
-    if went.iter().flatten().any(|w| same(w, name)) {
-        return None;
-    }
-    // A part its services' word holds stays in its machine whatever it is
-    // joined to (and a join of it elsewhere is refused): not asked for.
-    let held = |i: usize| machines.iter().any(|x| x.said && x.parts.contains(&i));
-    let also: Vec<String> = g
-        .parts
+    let after = machines
         .iter()
-        .enumerate()
-        .filter(|&(i, p)| !same(&p.name, part) && !held(i))
-        .filter(|(_, p)| {
-            then.iter()
-                .any(|j| same(&j.part, &p.name) && same(&j.machine, name))
-        })
-        .map(|(_, p)| p.name.clone())
-        .collect();
-    (to.is_some() || also.is_empty()).then(|| GivenUp {
-        name: name.to_owned(),
-        also,
-    })
+        .position(|x| x.parts.contains(&k))
+        .and_then(|i| went[i].as_deref());
+    (!after.is_some_and(|a| same(a, name))).then(|| name.to_owned())
 }
 
 /// The machine the part named `part` stands in on the Map, if any.
