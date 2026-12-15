@@ -507,11 +507,12 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
 /// The name whose stored place the machine `part` stands in stands by
 /// (`Node.went_by`, a machine its services name, #260) that `part`'s join
 /// to `to` (its take-out: `None`) gives up: the part stays in the machine
-/// that holds the rest of its rows, and after the change no machine
-/// holding any of its rows goes by that name before its services' word
-/// any more (their last join to the name gone), so the place would no
-/// longer be read. A part that leaves gives nothing up: the rows it leaves
-/// keep the name (all the rows are read, never the one). The request then
+/// of its services' word, and after the change no machine holding any of
+/// its rows goes by that name, as its own or before its services' word
+/// (their last join to the name gone), so the place would no longer be
+/// read. A part that leaves gives nothing up, alone or with the rows tied
+/// to it: what it leaves, or what it goes on to, keeps the name (all the
+/// rows are read, never the one). The request then
 /// carries it as the name the machine had (`was`), and the server moves
 /// the place along (to the word on a join; to the part on a take-out, where
 /// a row before it with a place of its own from before would still stand
@@ -545,15 +546,12 @@ pub fn place_given_up_by(
     let machines = group(&g.parts, &then);
     let went = went_by(&g.parts, &then, &machines);
     let holding = |i: usize| machines.iter().position(|x| x.parts.contains(&i));
-    let mine = holding(k)?;
-    let rest: Vec<usize> = rows.iter().copied().filter(|&i| i != k).collect();
-    if !rest.is_empty() && !rest.iter().any(|&i| holding(i) == Some(mine)) {
+    if !same(&machines[holding(k)?].name, &g.nodes[m].name) {
         return None;
     }
-    let kept = rows
-        .iter()
-        .filter_map(|&i| holding(i))
-        .any(|x| went[x].as_deref().is_some_and(|w| same(w, name)));
+    let kept = rows.iter().filter_map(|&i| holding(i)).any(|x| {
+        same(&machines[x].name, name) || went[x].as_deref().is_some_and(|w| same(w, name))
+    });
     (!kept).then(|| name.to_owned())
 }
 
