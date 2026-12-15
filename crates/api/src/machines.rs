@@ -121,9 +121,11 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
             // a part with none is with it when it carries that name or is
             // joined to it.
             if word[a].is_some() || word[b].is_some() {
-                let with = |m: &str, other: &Part, k: usize| {
-                    other.name.eq_ignore_ascii_case(m)
-                        || join_of(k).is_some_and(|j| j.eq_ignore_ascii_case(m))
+                // As rule 3: the part that carries the name, while it is
+                // joined to no other.
+                let with = |m: &str, other: &Part, k: usize| match join_of(k) {
+                    Some(j) => j.eq_ignore_ascii_case(m),
+                    None => other.name.eq_ignore_ascii_case(m),
                 };
                 let linked = match (word[a], word[b]) {
                     (Some(m), Some(k)) => m.eq_ignore_ascii_case(k),
@@ -573,12 +575,19 @@ impl Sets {
     }
 }
 
+/// A machine name no part or join can have (a box's name and a join's
+/// have no control character): what [`held`] joins a part to, to see
+/// whether any join would move it.
+const NOBODY: &str = "\u{1}";
+
 /// The named machine `part` is held by (#260, the join-name line): one it
-/// stands in that its own join does not keep there (its address, its
-/// video node's host, the box it hangs from keep it). Such a part takes no
-/// other machine name: joined to one, it would stay and only rename the
-/// machine or give it a second name. `None` for a part in no machine, in
-/// a machine with no name of its own yet, or there by its own join only.
+/// stands in, and still stands in whole with the part joined to any other
+/// name (its address, its video node's host, the box it hangs from, its
+/// services' word keep it there; its own join, or carrying the name the
+/// others are joined to, does not). Such a part takes no other machine
+/// name: joined to one, it would stay and only rename the machine or give
+/// it a second name. `None` for a part in no machine, in a machine with no
+/// name of its own yet, or one a join would move out.
 pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String> {
     let i = parts
         .iter()
@@ -588,14 +597,18 @@ pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String>
     if !machine.named {
         return None;
     }
-    // With its own join taken out, the machine is still one: every part of
-    // it in one machine then.
-    let rest: Vec<MachineJoin> = joins
+    // Joined to a name nobody has, every part of the machine is still in
+    // one machine with it.
+    let moved: Vec<MachineJoin> = joins
         .iter()
         .filter(|j| !j.part.eq_ignore_ascii_case(part))
         .cloned()
+        .chain(std::iter::once(MachineJoin {
+            part: parts[i].name.clone(),
+            machine: NOBODY.to_owned(),
+        }))
         .collect();
-    group(parts, &rest)
+    group(parts, &moved)
         .iter()
         .any(|m| machine.parts.iter().all(|p| m.parts.contains(p)))
         .then(|| machine.name.clone())
@@ -638,7 +651,7 @@ pub fn said_words(part: &str, machine: &str) -> String {
 
 /// A refusal of [`refused`] in words: the part and the machine holding it.
 pub fn held_words(part: &str, machine: &str) -> String {
-    format!("{part} stays in the machine {machine} whatever its join: rename the machine itself")
+    format!("{part} stays in the machine {machine} whatever its join")
 }
 
 #[cfg(test)]
