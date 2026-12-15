@@ -527,10 +527,18 @@ fn a_machine_its_services_name_went_by_the_operators_name_else_the_name_the_map_
     assert_eq!(went(&one, &[], "fohabl").as_deref(), Some("10.77.7.30"));
     let four = speaking(9250..9254);
     assert_eq!(went(&four, &[], "fohabl").as_deref(), Some("10.77.7.30"));
-    // The operator's name is the services' word, case aside: none.
+    // A part joined to the services' word (case aside; its panel offers
+    // only that name) names nothing it went by: the address the Map showed
+    // it by before stays, and the same once every operator's join is the
+    // word.
     assert_eq!(
-        went(&one, &[join("ABLETON-FOH-dsend", "FOHABL")], "fohabl"),
-        None
+        went(&one, &[join("ABLETON-FOH-dsend", "FOHABL")], "fohabl").as_deref(),
+        Some("10.77.7.30")
+    );
+    let all_word: Vec<MachineJoin> = named.iter().map(|j| join(&j.part, "fohabl")).collect();
+    assert_eq!(
+        went(&one, &all_word, "fohabl").as_deref(),
+        Some("10.77.7.30")
     );
     // strih-snv's tally says `strih`: it went by its video node's name; a
     // word that is that name went by nothing else.

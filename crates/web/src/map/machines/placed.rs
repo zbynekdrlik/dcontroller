@@ -179,6 +179,16 @@ fn a_machine_placed_by_its_address_keeps_that_place_when_its_services_name_it() 
     assert_eq!(drawn_in(&g, Layer::Audio, "fohabl"), "FOH");
     assert_eq!(drawn_in(&g, Layer::Video, "fohabl"), "FOH");
     assert_eq!(placed_as(&g, "fohabl"), "10.77.7.30");
+    // A part of it then joined to the services' word (its panel offers
+    // only that name; nothing moves a place): it still stands in FOH.
+    let g = rig(
+        &d,
+        &[abl(Some("fohabl"))],
+        &[join(ABL[0], "fohabl")],
+        &places,
+    );
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    assert_eq!(drawn_in(&g, Layer::Audio, "fohabl"), "FOH");
 }
 
 #[test]
