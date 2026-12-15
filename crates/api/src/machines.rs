@@ -478,8 +478,25 @@ impl Sets {
 /// machine or give it a second name. `None` for a part in no machine, in
 /// a machine with no name of its own yet, or there by its own join only.
 pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String> {
-    let _ = (parts, joins, part);
-    None
+    let i = parts
+        .iter()
+        .position(|p| p.name.eq_ignore_ascii_case(part))?;
+    let now = group(parts, joins);
+    let machine = now.iter().find(|m| m.parts.contains(&i))?;
+    if !machine.named {
+        return None;
+    }
+    // With its own join taken out, the machine is still one: every part of
+    // it in one machine then.
+    let rest: Vec<MachineJoin> = joins
+        .iter()
+        .filter(|j| !j.part.eq_ignore_ascii_case(part))
+        .cloned()
+        .collect();
+    group(parts, &rest)
+        .iter()
+        .any(|m| machine.parts.iter().all(|p| m.parts.contains(p)))
+        .then(|| machine.name.clone())
 }
 
 /// Why `req` may not be stored (#260): a part it joins to another machine
@@ -487,8 +504,25 @@ pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String>
 /// machine's own rename (every part of it, with the name it had: "Set
 /// name…"). `None` when it may.
 pub fn refused(parts: &[Part], joins: &[MachineJoin], req: &MachineSet) -> Option<String> {
-    let _ = (parts, joins, req);
-    None
+    if req.machine.is_empty() {
+        return None;
+    }
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let asked = |name: &str| req.parts.iter().any(|p| same(p, name));
+    let machines = group(parts, joins);
+    req.parts.iter().find_map(|part| {
+        let machine = held(parts, joins, part)?;
+        if same(&machine, &req.machine) {
+            return None;
+        }
+        // The machine's own rename: the name it had, every part of it.
+        let whole = req.was.as_deref().is_some_and(|w| same(w, &machine))
+            && machines
+                .iter()
+                .find(|m| same(&m.name, &machine))
+                .is_some_and(|m| m.parts.iter().all(|&i| asked(&parts[i].name)));
+        (!whole).then(|| held_words(part, &machine))
+    })
 }
 
 /// A refusal of [`refused`] in words: the part and the machine holding it.

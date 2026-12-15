@@ -5,7 +5,7 @@
 //! is asked first, stored on the box (`POST /api/machine`) and logged in
 //! Changes per part; the grouping itself is pure in `map/machines.rs`.
 
-use dcontroller_api::{MachineSet, Places};
+use dcontroller_api::{MachineReply, MachineSet, Places};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -14,6 +14,7 @@ use crate::mappage::MapCtl;
 
 const JOIN_HOVER: &str = "The machine (PC, mediabox, device) this part runs on: joined, it stands in that machine's box on the Map, with the machine's other parts.";
 const OUT_HOVER: &str = "Clears the join. A part at the machine's own address, or one that carries the machine's name, stays in its box all the same.";
+const HELD_HOVER: &str = "This part stays in its machine whatever its join (its address keeps it there): the machine's name is set on the machine.";
 const NAME_HOVER: &str = "The machine's name on the Map. Every part of it is joined to that name, so the machine stays one when an address changes; its place follows the name.";
 
 /// The confirm's question for joining `parts` (the part itself first) to
@@ -78,8 +79,17 @@ pub fn offered(g: &Graph, places: Option<&Places>) -> Vec<String> {
 /// named machine holds whatever its join (`machines::held`) is offered
 /// that machine alone; any other part every name [`offered`] lists.
 pub fn offered_to(g: &Graph, places: Option<&Places>, part: &str) -> Vec<String> {
-    let _ = part;
-    offered(g, places)
+    match held(g, places, part) {
+        Some(machine) => vec![machine],
+        None => offered(g, places),
+    }
+}
+
+/// The named machine that holds `part` whatever its join
+/// (`machines::held`), read off the whole rig's parts and the joins.
+pub fn held(g: &Graph, places: Option<&Places>, part: &str) -> Option<String> {
+    let joins = places.map_or(&[][..], |p| p.machines.as_slice());
+    dcontroller_api::machines::held(&g.parts, joins, part)
 }
 
 /// What joining `part` to `name` asks of the server ([`join_request`]),
@@ -91,7 +101,12 @@ pub fn join_asked(
     part: &str,
     name: &str,
 ) -> Result<MachineSet, String> {
-    Ok(join_request(g, places, part, name))
+    let req = join_request(g, places, part, name);
+    let joins = places.map_or(&[][..], |p| p.machines.as_slice());
+    match dcontroller_api::machines::refused(&g.parts, joins, &req) {
+        Some(why) => Err(why),
+        None => Ok(req),
+    }
 }
 
 /// What naming the machine `old` (on the Map `g`) `new` asks of the
@@ -171,7 +186,14 @@ async fn send(req: &MachineSet) -> Result<Places, String> {
             res.status()
         ));
     }
-    res.json().await.map_err(|e| e.to_string())
+    // A refusal (#260: a part its named machine holds) is the server's own
+    // words with `ok: false`, nothing stored.
+    let reply: MachineReply = res.json().await.map_err(|e| e.to_string())?;
+    if reply.ok {
+        Ok(reply.places)
+    } else {
+        Err(format!("not stored: {}", reply.message))
+    }
 }
 
 /// Asks, then stores `req`: its parts joined to its machine (empty: taken
@@ -234,18 +256,27 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
     let standing = Memo::new(move |_| {
         all.with(|g| map::machines::standing_in(g, &part.get_value()).map(str::to_owned))
     });
+    // The named machine that holds it whatever its join: offered alone,
+    // renamed only on the machine itself.
+    let held_by =
+        Memo::new(move |_| all.with(|g| m.places.with(|p| held(g, p.as_ref(), &part.get_value()))));
     let join = move |_| {
         let (p, name) = (part.get_value(), text.get_untracked().trim().to_owned());
         if name.is_empty() {
             return;
         }
         // The part alone: a machine is one by its name, so the join puts
-        // it with whatever carries that name on the Map.
-        let req = all.with_untracked(|g| {
+        // it with whatever carries that name on the Map. Another name on a
+        // part its machine holds is asked nothing (the server refuses it
+        // too): the note says where the name is set.
+        let asked = all.with_untracked(|g| {
             m.places
-                .with_untracked(|pl| join_request(g, pl.as_ref(), &p, &name))
+                .with_untracked(|pl| join_asked(g, pl.as_ref(), &p, &name))
         });
-        change(m, p, join_question(&req.parts, &req.machine), req, || {});
+        match asked {
+            Ok(req) => change(m, p, join_question(&req.parts, &req.machine), req, || {}),
+            Err(why) => m.machine_note.set(Some((p, why))),
+        }
     };
     let out = move |_| {
         let p = part.get_value();
@@ -259,7 +290,10 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
         change(m, p.clone(), out_question(&p, &name), req, || {});
     };
     let names = move || {
-        let offered = all.with(|g| m.places.with(|p| offered(g, p.as_ref())));
+        let offered = all.with(|g| {
+            m.places
+                .with(|p| offered_to(g, p.as_ref(), &part.get_value()))
+        });
         offered
             .into_iter()
             .map(|n| view! { <option value=n></option> })
@@ -274,7 +308,8 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
     view! {
         <div class="place" data-testid="machine-join" data-part=part.get_value()
             data-machine=move || joined.get().unwrap_or_default()
-            data-in=move || standing.get().unwrap_or_default()>
+            data-in=move || standing.get().unwrap_or_default()
+            data-held=move || held_by.get().unwrap_or_default()>
             <label for=input_id.clone() title=JOIN_HOVER>"Machine"</label>
             <input id=input_id list=list_id.clone() data-testid="machine-input" maxlength="40"
                 placeholder=move || standing.get().unwrap_or_else(|| "a machine's name".to_owned())
@@ -284,6 +319,11 @@ pub fn JoinEdit(part: String, all: Memo<Graph>) -> impl IntoView {
             <button class="act" data-testid="machine-set" title=JOIN_HOVER on:click=join>"Machine…"</button>
             {move || joined.get().map(|_| view! {
                 <button class="act" data-testid="machine-out" title=OUT_HOVER on:click=out>"Take out…"</button>
+            })}
+            // Held by its machine: its name is set on the machine.
+            {move || held_by.get().map(|name| view! {
+                <a class="act" data-testid="machine-rename" title=HELD_HOVER
+                    href=Sel::Machine { name }.hash()>"Set name…"</a>
             })}
             <span class="muted small" data-testid="machine-note">{note}</span>
         </div>

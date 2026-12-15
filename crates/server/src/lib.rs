@@ -373,26 +373,42 @@ async fn far_action(
 
 async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices> {
     let mut d = dante::snapshot(&s.dante);
-    // What was listed before and is not now (#122): its box stays on the
-    // Map. And what was renamed outside dcontroller with receivers left on
-    // the old name (#217): shown with a confirmed re-route, never moved by
-    // itself. One read of the remembered devices for both.
     let listed = d.devices.clone();
-    let store = std::sync::Arc::clone(&s.history);
-    (d.absent, d.renamed) = tokio::task::spawn_blocking(move || {
-        known::absent_and_renamed(&store, &listed, history::unix_now())
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(error = %e, "known devices: task failed");
-        (Vec::new(), Vec::new())
-    });
-    // Heard on another network instead (#188).
+    let shared = s.clone();
+    (d.absent, d.renamed) = tokio::task::spawn_blocking(move || remembered(&shared, &listed))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "known devices: task failed");
+            (Vec::new(), Vec::new())
+        });
+    axum::Json(d)
+}
+
+/// What the box remembers beside the devices listed now (`listed`): what
+/// was listed before and is not now (#122: its box stays on the Map), each
+/// marked where it is heard on another network instead (#188); and what
+/// was renamed outside dcontroller with receivers left on the old name
+/// (#217: shown with a confirmed re-route, never moved by itself). One
+/// read of the remembered devices for both. Blocking: the history DB.
+fn remembered(
+    s: &Shared,
+    listed: &[dcontroller_api::Device],
+) -> (Vec<dcontroller_api::Absent>, Vec<dcontroller_api::Renamed>) {
+    let (mut absent, renamed) = known::absent_and_renamed(&s.history, listed, history::unix_now());
     othernet::mark(
-        &mut d.absent,
+        &mut absent,
         &s.elsewhere.read().unwrap_or_else(|e| e.into_inner()),
     );
-    axum::Json(d)
+    (absent, renamed)
+}
+
+/// The devices as `GET /api/devices` gives them: those listed now and
+/// what the box remembers ([`remembered`]). Blocking: the history DB.
+pub fn devices_now(s: &Shared) -> dcontroller_api::Devices {
+    let mut d = dante::snapshot(&s.dante);
+    let listed = d.devices.clone();
+    (d.absent, d.renamed) = remembered(s, &listed);
+    d
 }
 
 /// `POST /api/forget`: a device that is gone for good leaves the Map, and
