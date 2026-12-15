@@ -483,7 +483,9 @@ pub fn named_anew_by(g: &Graph, joins: &[MachineJoin], part: &str, name: &str) -
 /// the name it had), so its place stays with a part. That is when the join
 /// is to the machine's name and is the last one to it (a part off the Map
 /// may carry it too), no other row has a join, and after it no machine
-/// goes by that name while its other rows are still one machine.
+/// goes by that name while its other rows are still one machine, or while
+/// none of its rows stands in a machine any more (a machine of one part by
+/// its join, #260, with what hangs from it: its place goes to the part).
 pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Change> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let mine = joins.iter().find(|j| same(&j.part, part))?;
@@ -497,7 +499,8 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
             .filter(|r| !same(r, part) && c.rows.iter().any(|x| same(x, r)))
             .count()
     };
-    let together = matches!(c.after.as_slice(), [(_, rows)] if others(rows) == others(&c.rows));
+    let together = c.after.is_empty()
+        || matches!(c.after.as_slice(), [(_, rows)] if others(rows) == others(&c.rows));
     (same(&mine.machine, &c.was) && last && !c.kept && together).then_some(c)
 }
 
