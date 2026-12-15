@@ -704,11 +704,17 @@ impl Sets {
 /// whether any join would move it.
 const NOBODY: &str = "\u{1}";
 
+/// A box name no part or join can have, unlike [`NOBODY`]: what [`held`]
+/// names a part for its probe with no name, so no join to its name and no
+/// service's word for it keeps it anywhere.
+const NAMELESS: &str = "\u{2}";
+
 /// The named machine `part` is held by (#260, the join-name line): one it
 /// stands in, and still stands in whole with the part joined to any other
-/// name, and with its join taken out (its address, its video node's host,
-/// the box it hangs from, another part's join, its services' word keep it
-/// there; its own join, or carrying the name the others are joined to,
+/// name, and with neither its join nor its name (its address, its video
+/// node's host, the box it hangs from, another part's join to the
+/// machine's name, its services' word (its own, or by an address) keep it there; its own
+/// join, or carrying the name others are joined to or a service says,
 /// does not). Such a part takes no other machine name: joined to one, it
 /// would stay and only rename the machine or give it a second name. `None`
 /// for a part in no machine, in a machine with no name of its own yet, or
@@ -730,8 +736,10 @@ pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String>
         .cloned()
         .collect();
     // Joined to a name nobody has (a machine even alone, with what hangs
-    // from it), or with no join (no machine by its own join): every part of
-    // the machine is still in one machine with it both ways.
+    // from it), and with no join and no name of its own (neither its own
+    // join nor the name it carries for others' joins or a service's word
+    // keeps it): every part of the machine is still in one machine with it
+    // both ways.
     let moved: Vec<MachineJoin> = others
         .iter()
         .cloned()
@@ -740,12 +748,14 @@ pub fn held(parts: &[Part], joins: &[MachineJoin], part: &str) -> Option<String>
             machine: NOBODY.to_owned(),
         }))
         .collect();
-    let whole = |joins: &[MachineJoin]| {
+    let mut nameless = parts.to_vec();
+    nameless[i].name = NAMELESS.to_owned();
+    let whole = |parts: &[Part], joins: &[MachineJoin]| {
         group(parts, joins)
             .iter()
             .any(|m| machine.parts.iter().all(|p| m.parts.contains(p)))
     };
-    (whole(&moved) && whole(&others)).then(|| machine.name.clone())
+    (whole(parts, &moved) && whole(&nameless, &others)).then(|| machine.name.clone())
 }
 
 /// Why `req` may not be stored (#260): a part it joins to another machine

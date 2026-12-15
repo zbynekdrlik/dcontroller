@@ -483,11 +483,12 @@ pub fn named_anew_by(g: &Graph, joins: &[MachineJoin], part: &str, name: &str) -
 /// the name it had), so its place stays with a part (the row that carries
 /// the name, else the first row). That is when the join is to the
 /// machine's name and is the last one to it (a part off the Map may carry
-/// it too), no other row has a join, the name is no box's own outside the
-/// machine (that box's place is its own), and after it no machine goes by
-/// that name while its other rows are still one machine, or while none of
-/// its rows stands in a machine any more (a machine of one part by its
-/// join, #260, with what hangs from it).
+/// it too), no other row has a join, no box outside the machine keeps that
+/// name's place (`machines::goes_by`, the one rule: a part named so alone,
+/// or in a machine that reads its place under that name), and after it no
+/// machine goes by that name while its other rows are still one machine,
+/// or while none of its rows stands in a machine any more (a machine of one
+/// part by its join, #260, with what hangs from it).
 pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Change> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let mine = joins.iter().find(|j| same(&j.part, part))?;
@@ -496,10 +497,12 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
     let last = !joins
         .iter()
         .any(|j| !same(&j.part, part) && (same(&j.machine, &c.was) || row(&j.part)));
-    let foreign = g
-        .parts
-        .iter()
-        .any(|p| same(&p.name, &c.was) && !row(&p.name));
+    let machines = group(&g.parts, joins);
+    let went = went_by(&g.parts, joins, &machines);
+    let placed = |n: &str| g.places.iter().any(|(d, _)| same(d, n));
+    let k = g.parts.iter().position(|p| same(&p.name, part))?;
+    let here = machines.iter().position(|m| m.parts.contains(&k));
+    let foreign = goes_by(&g.parts, &machines, &went, &placed, &c.was, here);
     let others = |rows: &[String]| rows.iter().filter(|r| !same(r, part) && row(r)).count();
     let together = c.after.is_empty()
         || matches!(c.after.as_slice(), [(_, rows)] if others(rows) == others(&c.rows));
