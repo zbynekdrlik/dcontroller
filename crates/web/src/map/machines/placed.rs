@@ -427,9 +427,10 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
     assert_eq!(standing(&g, "foh-snv"), Some("FOH"));
 
     // After the last row's change a box still goes by `foh-snv` as its own
-    // name, so the place is its: nothing is given up. Either two boxes left
-    // joined to it (the Yamaha card and a spare device: a machine of that
-    // name), or a device that carries the name itself, standing alone.
+    // name, so the place is its: nothing is given up. Either the boxes left
+    // joined to it (the Yamaha card and a spare device, with the device of
+    // that name: a machine of that name), or a device that carries the name
+    // itself, standing alone.
     let mut more = snv_devices();
     more.devices.push(at("foh-spare", "10.77.7.41", 2, &[]));
     more.devices.push(at("foh-snv", "10.77.7.40", 2, &[]));
@@ -460,4 +461,67 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
         let owner = g.nodes.iter().position(|n| n.name == "foh-snv").unwrap();
         assert_eq!(place_of(&g, owner), Some("FOH"), "{keeper}");
     }
+
+    // The device `foh-snv` with a second device at its Dante address (a PC
+    // with dlisten and dsend): after the change the two are a machine by
+    // that address, which stands in the place by its row `foh-snv`, so it
+    // is still read there: nothing is given up either.
+    let mut pc = snv_devices();
+    pc.devices.push(at("foh-snv", "10.77.7.40", 2, &[]));
+    pc.devices.push(at("foh-snv-dsend", "10.77.7.40", 2, &[]));
+    let mut last = joins.clone();
+    last[0] = join(ABL[0], "fohabl");
+    last[1] = join(ABL[1], "fohabl");
+    let g = rig(&pc, &control, &last, &places);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    assert_eq!(
+        join_asked(&g, Some(&store(&last)), ABL[2], "fohabl").map(|r| r.was),
+        Ok(None)
+    );
+    assert_eq!(out_request(&g, Some(&store(&last)), ABL[2]).was, None);
+    let mut joined = last.clone();
+    joined[2] = join(ABL[2], "fohabl");
+    let g = rig(&pc, &control, &joined, &places);
+    assert_eq!(standing(&g, "10.77.7.40"), Some("FOH"));
+
+    // A device called `foh-snv` that stays a row of the machine (at the
+    // PC's own Dante address) reads no place of its own: the last row's
+    // join gives the name up, and the machine keeps the place either way.
+    let mut row = snv_devices();
+    row.devices.push(at("foh-snv", "10.77.7.30", 2, &[]));
+    let g = rig(&row, &control, &last, &places);
+    assert!(rows(&g, "fohabl").iter().any(|r| r == "foh-snv"));
+    assert_eq!(
+        join_asked(&g, Some(&store(&last)), ABL[2], "fohabl").map(|r| r.was),
+        Ok(Some("foh-snv".to_owned()))
+    );
+}
+
+#[test]
+fn a_services_leg_named_like_the_name_it_went_by_takes_no_place() {
+    // A service elsewhere has a leg to `foh-snv` (an intercom client by an
+    // old host name): a small box of the leg's own, under its service,
+    // which reads no place of its own. It does not carry the name: the
+    // placed machine its services now name `fohabl` keeps FOH.
+    let d = snv_devices();
+    let joins: Vec<MachineJoin> = ABL.iter().map(|p| join(p, "foh-snv")).collect();
+    let mut hub = service("10.77.9.99:8790", None, &[]);
+    hub.host = "10.77.9.99".into();
+    hub.status = serde_json::json!({
+        "app": "intercom-hub",
+        "health": "ok",
+        "links": [{"id": "old", "to": "foh-snv", "kind": "vban", "direction": "both"}],
+    });
+    let g = rig(
+        &d,
+        &[abl(Some("fohabl")), hub],
+        &joins,
+        &[("foh-snv", "FOH")],
+    );
+    assert!(
+        g.nodes
+            .iter()
+            .any(|n| n.kind == super::super::NodeKind::Leg && n.name == "foh-snv")
+    );
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
 }
