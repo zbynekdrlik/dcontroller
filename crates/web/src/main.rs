@@ -23,6 +23,7 @@ mod drag;
 mod far;
 mod flows;
 mod hist;
+mod lamps;
 mod lat;
 mod machine;
 mod map;

@@ -4,7 +4,7 @@
 //! to what the leg reaches. Pure, so it is tested on the host.
 
 use dcontroller_api::Devices;
-use dcontroller_api::service::{Link, Service};
+use dcontroller_api::service::{Lamp, Link, Service};
 
 use crate::map::{self, Edge, Graph, LegLine, Node, NodeKind, Sel, State};
 
@@ -73,14 +73,25 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
 /// (one per name: two legs to one phone share it). Coloured by the leg's
 /// own health, an arrow per way; drawn like every other line, labelled with
 /// its latency when the service names it (#213) and no style of its kind:
-/// the kind leads its hover (#206, owner 7.12.2026).
+/// the kind leads its hover (#206, owner 7.12.2026). A tally lamp on a
+/// weak WiFi (#265, [`Lamp::weak`], its service answering) is at least
+/// warn, its signal in its words and on its label.
 fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
+    let lamps = s.lamps().unwrap_or_default();
     for l in s.links() {
         let to = match leg_target(g, services, from, &l.to) {
             Some(i) => i,
             None => own_box(g, from, &l),
         };
-        let state = word_state(l.state());
+        let weak = lamps
+            .iter()
+            .find(|x| x.id == l.id)
+            .and_then(Lamp::weak)
+            .map(crate::lamps::weak_words);
+        let state = match weak {
+            Some(_) => word_state(l.state()).max(State::Warn),
+            None => word_state(l.state()),
+        };
         g.edges.push(Edge {
             sel: Sel::Leg {
                 service: s.id.clone(),
@@ -100,9 +111,9 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
                 kind: l.kind.clone(),
                 arrows: l.arrows(),
             }),
-            words: None,
+            words: weak.clone(),
             more: String::new(),
-            trouble: None,
+            trouble: weak,
         });
     }
 }

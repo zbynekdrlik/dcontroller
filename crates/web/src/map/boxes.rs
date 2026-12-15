@@ -186,15 +186,16 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
     });
     // Two devices with its name (#169): said where its second line is.
     // Else its sources the drawing leaves out while off (#255), named in
-    // its hover, instead of their lines across the Map.
-    let third = match n.same_name {
-        Some(count) => format!(
+    // its hover, instead of their lines across the Map. Else a camera's
+    // tally light not on its cambox's USB (#265), its action in its hover.
+    let third = match (n.same_name, n.lamp) {
+        (Some(count), _) => format!(
             r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
             r.x + 12.0,
             r.y + 52.0,
             esc(&format!("same name: {count} devices"))
         ),
-        None if !n.hidden_sources.is_empty() => format!(
+        (None, _) if !n.hidden_sources.is_empty() => format!(
             r#"<text class="sub" data-testid="map-node-hidden" data-count="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
             n.hidden_sources.len(),
             r.x + 12.0,
@@ -202,7 +203,15 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
             esc(&show::hidden_hover(&n.hidden_sources)),
             esc(&show::hidden_words(n.hidden_sources.len()))
         ),
-        None => format!(
+        (None, Some(t)) => format!(
+            r#"<text class="sub warn" data-testid="map-node-lamp" data-lamp="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
+            t.key(),
+            r.x + 12.0,
+            r.y + 52.0,
+            esc(crate::lamps::LAMP_HOVER),
+            esc(t.words())
+        ),
+        (None, None) => format!(
             r#"<text class="sub" x="{:.1}" y="{:.1}">{}</text>"#,
             r.x + 12.0,
             r.y + 52.0,

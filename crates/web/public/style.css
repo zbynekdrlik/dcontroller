@@ -351,6 +351,7 @@ svg.map .node.missing > * { opacity: 0.55; }
 svg.map .node text { pointer-events: none; fill: var(--text); font-size: 13.5px; font-weight: 650; }
 svg.map .node text.sub { fill: var(--muted); font-size: 11px; font-weight: 400; }
 svg.map .node text.sub.bad { fill: var(--bad); font-weight: 700; }
+svg.map .node text.sub.warn { fill: var(--warn); font-weight: 700; }
 svg.map .node text.badge { fill: var(--muted); font-size: 10px; font-weight: 700; }
 svg.map .node text.badge.bad { fill: var(--bad); }
 svg.map .node text.badge.warn { fill: var(--warn); }

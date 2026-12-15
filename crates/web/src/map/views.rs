@@ -209,7 +209,8 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// with its word. A rig service's health as it says it; a device's or a
 /// video node's own trouble (a clock that is not good, its dsync clock,
 /// its capture, two devices with its name: bad; its outputs' quality,
-/// #245: warn or bad as its node judges it); an absent device is not on
+/// #245: warn or bad as its node judges it; a cambox camera's tally light
+/// not on its cambox's USB, #265: warn); an absent device is not on
 /// the network (dimmed, no colour). Its lines carry their own states. A
 /// machine's (#260) is its worst part's, with each part in trouble named
 /// (a service by its app, never by its address).
@@ -274,6 +275,10 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
             }
             if let Some((text, st)) = n.out.as_ref().filter(|o| o.1 >= State::Warn) {
                 trouble.push((*st, text.clone()));
+            }
+            // A camera's tally light not on its cambox's USB (#265).
+            if let Some(t) = n.lamp {
+                trouble.push((State::Warn, t.words().to_owned()));
             }
             match trouble.iter().map(|t| t.0).max() {
                 None => (State::Ok, "ok".to_owned()),
