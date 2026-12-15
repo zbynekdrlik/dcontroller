@@ -121,8 +121,8 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
             let (x, y) = (&parts[a], &parts[b]);
             // 0: the machine's own word first (contract v2, #260): a part
             // that has one goes by it alone, its address and its join aside;
-            // a part with none is with it when it carries that name or is
-            // joined to it.
+            // a part with none is with it when it is joined to it, or
+            // carries that name while joined to no other.
             if word[a].is_some() || word[b].is_some() {
                 // As rule 3: the part that carries the name, while it is
                 // joined to no other.
@@ -680,14 +680,24 @@ fn renamed_by(
         group(parts, &all)
     };
     let (fresh, then) = (with(NOBODY), with(&req.machine));
+    let word = words(parts);
     now.iter()
         .filter(|m| m.named && !whole(m) && !same(&m.name, &req.machine))
         .find_map(|m| {
             let part = m.parts.iter().copied().find(|&i| asked(i))?;
-            let company: Vec<usize> = fresh
+            let mut company: Vec<usize> = fresh
                 .iter()
                 .find(|f| f.parts.contains(&part))
                 .map_or_else(|| vec![part], |f| f.parts.clone());
+            // What hangs from it goes with it (group's hang rule needs a
+            // set of two, so a lone part's own are added here).
+            while let Some(i) = (0..parts.len()).find(|&i| {
+                !company.contains(&i)
+                    && word[i].is_none()
+                    && parts[i].under.is_some_and(|u| company.contains(&u))
+            }) {
+                company.push(i);
+            }
             let rest: Vec<usize> = m
                 .parts
                 .iter()
