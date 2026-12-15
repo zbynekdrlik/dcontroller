@@ -155,21 +155,24 @@ def test_markers_route_never_reads_the_lease_dir(tmp_path):
 
 def test_an_unreadable_markers_file_is_a_404_never_a_dropped_connection(tmp_path):
     serve = _serve_dir(tmp_path)
-    (serve / rsf.MARKERS_NAME).mkdir()  # a directory where the file should be: open() raises
+    (serve / rsf.MARKERS_NAME).mkdir()  # a directory where the file should be: read_mirror raises OSError
     with _Server(tmp_path / "lease", str(serve)) as s:
         status, _h, _b = s.request("GET", "/rig-qpsk-markers.csv")
     assert status == 404
 
 
-def test_a_markers_file_owned_by_another_user_is_never_served(tmp_path, monkeypatch):
-    """Only a file this user wrote is served: another account must not be able to plant one."""
+def test_a_markers_file_another_account_could_plant_is_never_served(tmp_path):
+    """dcontroller#259 step 2: the serve dir is shared with camera-box's mirror (another account), so
+    ownership alone no longer decides. A file of another account is served only from a dir no
+    outsider can write (rig_lease_trust, tested in test_rig_lease_shared_dir_259.py); a file anyone
+    may write is never served."""
     assert rsf.owned_by_me(os.stat(__file__)) is True
     fake = os.stat_result((0o100644, 0, 0, 1, os.geteuid() + 1, 0, 0, 0, 0, 0))
     assert rsf.owned_by_me(fake) is False
     f = tmp_path / rsf.MARKERS_NAME
     f.write_bytes(MARKERS_CSV)
     assert rsf.read_mirror(str(f), time.time()) is not None
-    monkeypatch.setattr(rsf, "owned_by_me", lambda st: False)
+    os.chmod(f, 0o666)
     assert rsf.read_mirror(str(f), time.time()) is None
 
 
@@ -178,12 +181,12 @@ def test_a_markers_file_owned_by_another_user_is_never_served(tmp_path, monkeypa
 # ---------------------------------------------------------------------------------------------
 
 
-def test_default_serve_dir_is_on_the_user_runtime_tmpfs(monkeypatch):
+def test_default_serve_dir_is_in_the_shared_lease_parent(monkeypatch):
+    """dcontroller#259 step 2: the account's runtime dir is 0700, so camera-box's mirror (another
+    account) could not write there; the serve dir sits beside the lockdir in /var/lib/rig-lease."""
     monkeypatch.delenv(rsf.SERVE_DIR_ENV, raising=False)
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/4242")
-    assert rsf.default_serve_dir() == "/run/user/4242/rig-lease-serve"
-    monkeypatch.delenv("XDG_RUNTIME_DIR")
-    assert rsf.default_serve_dir() == f"/run/user/{os.geteuid()}/rig-lease-serve"
+    assert rsf.default_serve_dir() == "/var/lib/rig-lease/serve"
 
 
 def test_default_serve_dir_is_not_inside_the_default_lease_dir(monkeypatch):
@@ -201,11 +204,11 @@ def test_serve_dir_env_override(monkeypatch, tmp_path):
 
 
 def test_one_lease_dir_default_for_the_server_and_the_writers(monkeypatch):
-    """An EMPTY RIG_LEASE_DIR means the default everywhere, as in scripts/lib/rig-lease.sh's
-    `${RIG_LEASE_DIR:-/var/tmp/rig-lease}` -- never a cwd-relative empty path."""
+    """An EMPTY RIG_LEASE_DIR means the default everywhere, as in rig/lib/rig-lease.sh's
+    `${RIG_LEASE_DIR:-/var/lib/rig-lease/lock}` -- never a cwd-relative empty path."""
     monkeypatch.setenv("RIG_LEASE_DIR", "")
-    assert srv_mod._default_lease_dir() == rsf.DEFAULT_LEASE_DIR == "/var/tmp/rig-lease"
-    assert rsf.default_lease_dir() == "/var/tmp/rig-lease"
+    assert srv_mod._default_lease_dir() == rsf.DEFAULT_LEASE_DIR == "/var/lib/rig-lease/lock"
+    assert rsf.default_lease_dir() == "/var/lib/rig-lease/lock"
 
 
 def test_serve_dir_problem_refuses_the_lease_dir_and_anything_inside_it(tmp_path):
@@ -224,11 +227,13 @@ def test_serve_dir_problem_refuses_a_dir_others_can_write(tmp_path):
     assert rsf.serve_dir_problem(str(d), str(tmp_path / "rig-lease")) is None
 
 
-def test_ensure_serve_dir_creates_a_private_dir(tmp_path):
+def test_ensure_serve_dir_creates_a_dir_no_outsider_can_write(tmp_path):
+    """dcontroller#259 step 2: no longer owner-only (the other lease account writes there through
+    the parent's ACL, test_rig_lease_shared_dir_259.py), but never anything for every account."""
     d = tmp_path / "a" / "rig-lease-serve"
     rsf.ensure_serve_dir(str(d), str(tmp_path / "rig-lease"))
     assert d.is_dir()
-    assert (d.stat().st_mode & 0o077) == 0
+    assert (d.stat().st_mode & 0o007) == 0
 
 
 def test_server_main_refuses_a_serve_dir_inside_the_lease_dir(tmp_path):

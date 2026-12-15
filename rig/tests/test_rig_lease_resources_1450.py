@@ -8,7 +8,7 @@ writes the resolved atom list into holder.json, so the :8890 view can tell a rea
 held (test_rig_lease_view_1450.py).
 
 These tests drive the REAL bash lib (scripts/lib/rig-lease.sh) and the REAL gate with the
-RIG_LEASE_DIR seam (never /var/tmp/rig-lease, a live run may hold it); every value goes to bash as an
+RIG_LEASE_DIR seam (never dev1's live lease dir, a live run may hold it); every value goes to bash as an
 ARGUMENT, never inside the script text.
 """
 from __future__ import annotations
