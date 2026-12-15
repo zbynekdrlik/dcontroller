@@ -386,3 +386,102 @@ fn in_no_place_set_a_machines_rows_stay_in_its_frame() {
     let phone = ic.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
     assert!(p.nodes[phone].x > f.x + f.w);
 }
+
+#[test]
+fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_stays_a_row() {
+    use dcontroller_api::service::{Service, ServiceMachine};
+    // SNV with contract v2: strih-snv's tally says its machine and the
+    // Dante side's address (the Dante devices join it by that word); a
+    // mediabox cam7 (borrowed from PP) by its machine service, its capture
+    // switched off and its vdisplay not answering (listed, says nothing).
+    let d = snv_devices();
+    let v2 = |s: &mut Service, name: &str, addresses: &[&str]| {
+        s.machine = Some(ServiceMachine {
+            name: name.into(),
+            addresses: addresses.iter().map(|a| (*a).to_owned()).collect(),
+        });
+        s.contract = Some(2);
+        s.state = Some("on".into());
+    };
+    let mut services = snv_services();
+    v2(
+        &mut services[1],
+        "strih-snv",
+        &["10.77.9.202", "10.77.7.115"],
+    );
+    let cam7 = |id: &str, app: &str| Service {
+        id: id.into(),
+        host: "10.77.9.67".into(),
+        app: Some(app.into()),
+        health: Some("ok".into()),
+        age_s: Some(1),
+        ..Service::default()
+    };
+    let mut machine = cam7("10.77.9.67:8893", "machine");
+    v2(&mut machine, "cam7", &["10.77.9.67"]);
+    let mut capture = cam7("10.77.9.67:8794", "capture");
+    v2(&mut capture, "cam7", &["10.77.9.67"]);
+    capture.state = Some("off".into());
+    capture.listed_by = Some(machine.id.clone());
+    let mut vdisplay = cam7("10.77.9.67:8795", "vdisplay");
+    vdisplay.error = Some("connection refused".into());
+    vdisplay.age_s = None;
+    vdisplay.listed_by = Some(machine.id.clone());
+    // A service off that names no machine stands alone: dimmed as a row.
+    let mut lone = cam7("10.77.9.99:80", "player");
+    lone.host = "10.77.9.99".into();
+    lone.state = Some("off".into());
+    services.extend([machine, capture, vdisplay, lone]);
+    let mut g = build(&d, None, Span::H1);
+    super::super::with_video(&mut g, &snv_video(), Span::H1);
+    crate::services::with_services(&mut g, &services, &d);
+    let g = with_machines(&g, &d, Some(&snv_video()), &services, &[]);
+    let names = |m: &str| -> Vec<String> {
+        let i = machine_node_of(&g, m).unwrap();
+        rows_of(&g, i)
+            .into_iter()
+            .map(|r| g.nodes[r].name.clone())
+            .collect()
+    };
+    // The word names strih-snv and brings its Dante side, with no join.
+    assert_eq!(
+        names("strih-snv"),
+        [
+            "strih-snv",
+            "strih-snv-intercom",
+            "strih-snv-obs",
+            "10.77.9.202:8790",
+            "10.77.9.202:9240"
+        ]
+    );
+    assert_eq!(
+        names("cam7"),
+        ["10.77.9.67:8794", "10.77.9.67:8795", "10.77.9.67:8893"]
+    );
+    // Drawn: the capture's row is off (dimmed, hollow dot, its words
+    // "off"), the vdisplay's says it does not answer, in red.
+    let v = only(&g, Layer::Video);
+    let drawing = svg(&v, &layout(&v), None);
+    let row_of = |id: &str| {
+        let at = drawing
+            .find(&format!(r#"data-node="{id}""#))
+            .unwrap_or_else(|| panic!("{id} not drawn"));
+        let start = drawing[..at].rfind("<g ").unwrap();
+        let end = start + drawing[start..].find("</g>").unwrap();
+        drawing[start..end].to_owned()
+    };
+    let capture = row_of("10.77.9.67:8794");
+    assert!(capture.contains(" off\""), "{capture}");
+    assert!(capture.contains(">off</text>"), "{capture}");
+    let down = row_of("10.77.9.67:8795");
+    assert!(down.contains(" bad"), "{down}");
+    assert!(down.contains(">unreachable</text>"), "{down}");
+    assert!(!down.contains(" off\""), "{down}");
+    let on = row_of("10.77.9.67:8893");
+    assert!(!on.contains(" off\"") && !on.contains(">off<"), "{on}");
+    let lone = row_of("10.77.9.99:80");
+    assert!(lone.contains(r#"class="node service off"#), "{lone}");
+    assert!(lone.contains(">off</text>"), "{lone}");
+    let lone = super::super::service_node_of(&g, "10.77.9.99:80").unwrap();
+    assert!(machine_of(&g, lone).is_none());
+}

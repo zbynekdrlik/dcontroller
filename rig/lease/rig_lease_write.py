@@ -64,9 +64,10 @@ look-ahead of min(expected_secs, 900), which slid forward on every beat). A came
 meets a holder whose release lies past its wait budget fails fast with the holder and the time.
 
 Auth: the bearer is compared (hmac.compare_digest) with the stripped content of a token file
-(`RIG_LEASE_TOKEN_FILE`, default ~/.config/camera-box/rig-lease-token). The file must be a regular
-file owned by this user with no group/other permission bits; anything else -- absent, empty, wrong
-mode -- refuses EVERY write (401). The token is read per request, so rotating it needs no restart.
+(`RIG_LEASE_TOKEN_FILE`, default ~/.secrets/rig-lease-token, dcontroller#259 step 2). The file must
+be a regular file owned by this user with no group/other permission bits; anything else -- absent,
+empty, wrong mode -- refuses EVERY write (401). The token is read per request, so rotating it needs
+no restart.
 """
 from __future__ import annotations
 
@@ -116,7 +117,7 @@ class Reply(Exception):
 
 def default_token_file() -> str:
     raw = os.environ.get("RIG_LEASE_TOKEN_FILE", "")
-    return raw or os.path.join(os.path.expanduser("~"), ".config", "camera-box", "rig-lease-token")
+    return raw or os.path.join(os.path.expanduser("~"), ".secrets", "rig-lease-token")
 
 
 def read_token(path: str) -> str | None:

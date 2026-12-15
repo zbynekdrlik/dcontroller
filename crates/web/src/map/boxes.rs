@@ -111,6 +111,9 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         NodeKind::Missing => " missing",
         NodeKind::Asio => " asio",
         NodeKind::Video => " video",
+        // Switched off (contract v2, #260) and standing alone (its status
+        // names no machine): dimmed as its row would be.
+        NodeKind::Service if n.off => " service off",
         NodeKind::Service => " service",
         NodeKind::Leg => " leg",
         NodeKind::Machine => " machine",

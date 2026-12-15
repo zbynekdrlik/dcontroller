@@ -1,0 +1,149 @@
+import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
+import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, newEntries } from "../env";
+
+// Rig-service contract v2 on the Map (#260 step 2c and 3,
+// `docs/rig-service-contract.md`): the rig service's test double, turned
+// to v2, says its machine (`e2e-rack`, the test device's address among its
+// addresses) and its state. The Map puts it, the test device at that
+// address and the services that hang from the device in one machine, named
+// by that word; a part of it takes no other name (the join-name line);
+// the machine's panel switches the service off and on (confirmed, sent
+// with the box's token, read back, logged) and shows a refusal in the
+// service's own words.
+const DEVICE = "dc-e2e-device";
+const MACHINE = SERVICE.machine;
+
+type Entry = { kind: string; what: string; rx_device: string; rx_label: string; name_before: string | null; name_asked: string | null; name_after: string | null; ok: boolean; user: string; message: string };
+type Service = { id: string; machine: { name: string } | null; state: string | null };
+
+function watchConsole(page: Page): string[] {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  return msgs;
+}
+
+test("a service that names its machine stands in it; it is switched off and on in the machine's panel, confirmed, read back and logged; a refusal is the service's own words", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs = watchConsole(page);
+  const fake = (path: string) => page.request.post(`http://${SERVICE.at}${path}`);
+  const services = async (): Promise<Service[]> => page.request.get("/api/services").then((r) => r.json());
+  const ours = async () => (await services()).find((s) => s.id === SERVICE.at);
+  const changes = async (): Promise<Entry[]> => page.request.get("/api/changes").then((r) => r.json());
+  const joins = async () => (await page.request.get("/api/places").then((r) => r.json())).machines;
+  const map = page.getByTestId("map");
+  const frame = map.locator(`.node.machine[data-machine="${MACHINE}"]`);
+  const row = (name: string) => map.locator(`.node.row[data-node="${name}"]`);
+  const join = page.locator(`[data-testid="machine-join"][data-part="${DEVICE}"]`);
+  const switchOf = (id: string) => page.locator(`[data-testid="svc-switch-row"][data-service="${id}"]`);
+  const sw = switchOf(SERVICE.at);
+  let asked = "";
+  let dialogs = 0;
+  page.on("dialog", (d) => {
+    dialogs += 1;
+    asked = d.message();
+    void d.accept();
+  });
+
+  expect((await fake("/_test/reset")).ok()).toBe(true);
+  expect(await joins()).toEqual([]);
+  const before = await changes();
+  try {
+    expect((await fake("/_test/v2?on=1")).ok()).toBe(true);
+    await expect.poll(async () => (await ours())?.machine?.name ?? null, { timeout: 30_000 }).toBe(MACHINE);
+
+    // Its word names the machine: the service, the test device at an
+    // address it lists and the services that hang from the device are its
+    // rows, with no join stored.
+    await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
+    await expect(frame).toBeVisible({ timeout: 40_000 });
+    for (const id of [SERVICE.at, DEVICE, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at]) {
+      await expect(row(id)).toHaveAttribute("data-drag", MACHINE);
+    }
+    expect(await joins()).toEqual([]);
+
+    // A part of it takes no other machine name: the server refuses it (a
+    // 200 with its reason, nothing stored, logged) and the page asks
+    // nothing.
+    const refused = await page.request.post("/api/machine", { data: { parts: [DEVICE], machine: "e2e-other" } });
+    expect(refused.status()).toBe(200);
+    const reply = await refused.json();
+    expect(reply.ok).toBe(false);
+    expect(reply.message).toBe(`${DEVICE} is in the machine ${MACHINE}, which its services name`);
+    expect(await joins()).toEqual([]);
+    await page.goto(`/#map/device/${DEVICE}`);
+    await expect(join).toHaveAttribute("data-held", MACHINE, { timeout: 30_000 });
+    await expect(join.locator('[data-testid="machine-names"] option')).toHaveCount(1);
+    await join.getByTestId("machine-input").fill("e2e-other");
+    await join.getByTestId("machine-set").click();
+    await expect(join.getByTestId("machine-note")).toHaveText(`${DEVICE} is in the machine ${MACHINE}, which its services name`);
+    expect(dialogs).toBe(0);
+    expect(await joins()).toEqual([]);
+
+    // The machine's panel: its name is its services' (not set here); its
+    // services with their state; only the one that takes a switch has one.
+    await page.goto(`/#map/machine/${MACHINE}`);
+    const name = page.getByTestId("machine-name");
+    await expect(name).toHaveAttribute("data-said", "true", { timeout: 30_000 });
+    await expect(name.getByTestId("machine-name-set")).toHaveCount(0);
+    await expect(name.getByTestId("machine-said")).toHaveText("named by its services");
+    await expect(sw).toHaveAttribute("data-state", "on");
+    await expect(sw.getByTestId("svc-switch")).toHaveText("Switch off…");
+    for (const id of [INTERCOM.at, VDISPLAY.at, NOSETTINGS.at]) {
+      await expect(switchOf(id)).toHaveAttribute("data-state", "on");
+      await expect(switchOf(id).getByTestId("svc-switch")).toHaveCount(0);
+    }
+
+    // Switched off: asked, read back, its row dimmed with a hollow dot,
+    // still in its machine; the service holds it.
+    await sw.getByTestId("svc-switch").click();
+    expect(asked).toBe(`Switch off e2e-display 1.2.3 on ${MACHINE}?`);
+    await expect(sw.getByTestId("svc-switch-note")).toHaveText("switched off, read back off");
+    await expect(sw).toHaveAttribute("data-state", "off", { timeout: 30_000 });
+    await expect(sw.getByTestId("svc-switch")).toHaveText("Switch on…");
+    await expect(row(SERVICE.at)).toHaveClass(/\boff\b/, { timeout: 30_000 });
+    await expect(row(SERVICE.at)).toHaveAttribute("data-drag", MACHINE);
+    expect(await row(SERVICE.at).locator("circle.dot").evaluate((c) => getComputedStyle(c).fill)).toBe("none");
+    expect((await (await page.request.get(`http://${SERVICE.at}/api/status`)).json()).state).toBe("off");
+
+    // A refusal (409) is the service's own words; nothing changes.
+    expect((await fake(`/_test/busy?error=${encodeURIComponent("e2e: another change runs")}`)).ok()).toBe(true);
+    await sw.getByTestId("svc-switch").click();
+    expect(asked).toBe(`Switch on e2e-display 1.2.3 on ${MACHINE}?`);
+    await expect(sw.getByTestId("svc-switch-note")).toHaveText("refused by the service: HTTP 409: e2e: another change runs");
+    await expect(sw).toHaveAttribute("data-state", "off");
+
+    // Switched on again.
+    await sw.getByTestId("svc-switch").click();
+    await expect(sw.getByTestId("svc-switch-note")).toHaveText("switched on, read back on");
+    await expect(sw).toHaveAttribute("data-state", "on", { timeout: 30_000 });
+    await expect(row(SERVICE.at)).not.toHaveClass(/\boff\b/, { timeout: 30_000 });
+
+    // Every switch is in Changes: who, the service and its machine, before,
+    // asked and read back (after the refusal: what it holds, read again).
+    // So is the refused join.
+    const mine = newEntries(before, await changes());
+    const switched = mine
+      .filter((e) => e.kind === "service" && e.what === "state" && e.rx_device === SERVICE.at)
+      .map((e) => `${e.rx_label}: ${e.name_before} > ${e.name_asked} > ${e.name_after} ${e.ok}`);
+    expect(switched.sort()).toEqual(
+      [
+        `e2e-display · ${MACHINE}: on > off > off true`,
+        `e2e-display · ${MACHINE}: off > on > off false`,
+        `e2e-display · ${MACHINE}: off > on > on true`,
+      ].sort(),
+    );
+    expect(mine.filter((e) => e.kind === "service" && e.what === "state").every((e) => e.user !== "")).toBe(true);
+    const join_refused = mine.filter((e) => e.kind === "place" && e.what === "machine" && e.rx_device === DEVICE);
+    expect(join_refused.map((e) => [e.ok, e.name_asked])).toEqual([[false, "e2e-other"]]);
+    expect(JSON.stringify(mine)).not.toContain(SERVICE.token);
+  } finally {
+    await fake("/_test/reset");
+    // Later specs meet the older service again.
+    await expect.poll(async () => (await ours())?.machine ?? null, { timeout: 30_000 }).toBeNull();
+  }
+  expect(msgs).toEqual([]);
+});

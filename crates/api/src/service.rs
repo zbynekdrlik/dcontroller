@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod v2;
+pub use v2::*;
+
 /// A leg's arrows (at the service's end, at the far end) as its way:
 /// `up`, `down`, `both`, or empty for none.
 pub fn way(arrows: (bool, bool)) -> &'static str {
@@ -22,8 +25,20 @@ pub fn way(arrows: (bool, bool)) -> &'static str {
 }
 
 /// The status fields the contract names; every other field of a status is
-/// the service's own and is shown as it is.
-pub const CONTRACT_FIELDS: [&str; 6] = ["app", "version", "run_id", "health", "problems", "links"];
+/// the service's own and is shown as it is. Version 2 (#260,
+/// `docs/rig-service-contract.md` §2-§3) adds the machine and on/off.
+pub const CONTRACT_FIELDS: [&str; 10] = [
+    "app",
+    "version",
+    "run_id",
+    "health",
+    "problems",
+    "links",
+    "contract",
+    "machine",
+    "state",
+    "switchable",
+];
 
 /// A status field as the service panel shows it (#213): a value, or an
 /// object as a small list of its fields, each a label and a value.
@@ -324,6 +339,23 @@ pub struct Service {
     /// still refuses a number. Empty for any other service.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tally_drivers: BTreeMap<String, String>,
+    /// The contract version its status says (`contract`, #260); `None` for
+    /// a service before version 2.
+    pub contract: Option<u64>,
+    /// The machine it says it runs on (contract v2 §2); `None` when its
+    /// status says none (an older service: grouped by its address or the
+    /// operator's join, §7).
+    pub machine: Option<ServiceMachine>,
+    /// `on` or `off` as its status says (contract v2 §3); `None` when it
+    /// says neither (an older service: on, never switched, §7).
+    pub state: Option<String>,
+    /// `false` when its status says it never takes `PUT /api/state`.
+    pub switchable: Option<bool>,
+    /// The machine service (`app: machine`, contract v2 §4) whose
+    /// `services` list names it, by id; `None` for a service only the
+    /// box's config names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listed_by: Option<String>,
 }
 
 /// What [`Service::state`] says before the reader asked it once.

@@ -1,5 +1,5 @@
 import { defineConfig } from "@playwright/test";
-import { rmSync, writeFileSync } from "node:fs";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { DSYNC, FAR, INTERCOM, NOSETTINGS, SERVICE, SWITCHES, TLS, VDISPLAY, VIDEO, root, routed, run } from "./env";
@@ -38,13 +38,17 @@ if (!process.env.TEST_WORKER_INDEX) {
   rmSync(TLS.store, { recursive: true, force: true });
   rmSync(TLS.caPem, { force: true });
   writeFileSync(TLS.tokenFile, `${TLS.token}\n`, { mode: 0o600 });
+  // The rig service's switch token (#260), as a box keeps it: others may
+  // not read it (`writeFileSync`'s mode is only a new file's, so set it).
+  writeFileSync(SERVICE.tokenFile, `${SERVICE.token}\n`);
+  chmodSync(SERVICE.tokenFile, 0o640);
 }
 writeFileSync(
   config,
   `bind = "127.0.0.1:${port}"\nweb_dir = "${resolve(root, "crates/web/dist")}"\ndante_interface = "${routed.iface}"\nchanges_log = "${changes}"\nhistory_db = "${history}"\ndsync_nodes = ["${DSYNC.up}", "${DSYNC.down}", "${DSYNC.old}", "${DSYNC.newer}"]\nvideo_nodes_url = "http://${VIDEO.list}/video-nodes.json"\nother_networks = ["e2e1"]\n` +
     `far_dir = "${resolve(run, "far")}"\nfar_control = ["${resolve(root, "e2e/far-ctl.sh")}", "{action}", "{sender}"]\n` +
     `[[far_bridges]]\nsender = "${FAR.sender}"\nsender_ip = "${FAR.senderIp}"\nstream = "${FAR.stream}"\nports = [4441, 8801, 4456]\nprocess_id = 1\nclock = "system"\n` +
-    `[[services]]\naddress = "${SERVICE.at}"\n[[services]]\naddress = "${INTERCOM.at}"\n[[services]]\naddress = "${VDISPLAY.at}"\n[[services]]\naddress = "${NOSETTINGS.at}"\n` +
+    `[[services]]\naddress = "${SERVICE.at}"\ntoken_file = "${SERVICE.tokenFile}"\n[[services]]\naddress = "${INTERCOM.at}"\n[[services]]\naddress = "${VDISPLAY.at}"\n[[services]]\naddress = "${NOSETTINGS.at}"\n` +
     // The switch ports (#215): the stand-in switches on e2e1.
     `[switches]\ncommunity = "${SWITCHES.community}"\ninterface = "e2e1"\n` +
     // The web UI's own TLS (#247): the ACME and Cloudflare doubles.

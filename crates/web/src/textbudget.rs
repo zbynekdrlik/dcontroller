@@ -52,6 +52,7 @@ mod tests {
         ("settings.rs", include_str!("settings.rs")),
         ("svcform.rs", include_str!("svcform.rs")),
         ("svcpanel.rs", include_str!("svcpanel.rs")),
+        ("svcswitch.rs", include_str!("svcswitch.rs")),
         ("switches.rs", include_str!("switches.rs")),
         ("swpage.rs", include_str!("swpage.rs")),
         ("tally.rs", include_str!("tally.rs")),
