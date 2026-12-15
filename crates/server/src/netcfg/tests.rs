@@ -37,35 +37,48 @@ fn fixed(at: &str) -> Addressing {
     }
 }
 
-/// A stand-in for the device: its reads in turn, what a set and a reboot
-/// answer, and what was asked.
-struct Stand {
-    reads: VecDeque<Result<Vec<NetInterface>, String>>,
-    set: Result<NetInterface, String>,
-    reboot: Result<(), String>,
-    sets: Vec<([u8; 6], NetPort, Addressing)>,
-    reboots: Vec<[u8; 6]>,
+/// A stand-in for the device: its reads in turn, what a set (of an
+/// addressing, of the port mode) and a reboot answer, and what was asked.
+pub(super) struct Stand {
+    pub reads: VecDeque<Result<Net, String>>,
+    pub set: Result<NetInterface, String>,
+    pub set_mode: Result<PortModes, String>,
+    pub reboot: Result<(), String>,
+    pub sets: Vec<([u8; 6], NetPort, Addressing)>,
+    pub mode_sets: Vec<([u8; 6], PortMode)>,
+    pub reboots: Vec<[u8; 6]>,
 }
 
 impl Stand {
+    /// Reads of interfaces with no port mode.
     fn new(reads: Vec<Result<Vec<NetInterface>, String>>) -> Stand {
+        Stand::of(reads.into_iter().map(|r| r.map(Net::plain)).collect())
+    }
+
+    pub(super) fn of(reads: Vec<Result<Net, String>>) -> Stand {
         Stand {
             reads: reads.into(),
             set: Err("no answer".into()),
+            set_mode: Err("no answer".into()),
             reboot: Ok(()),
             sets: Vec::new(),
+            mode_sets: Vec::new(),
             reboots: Vec::new(),
         }
     }
 }
 
 impl NetDevice for Stand {
-    fn read(&mut self) -> Result<Vec<NetInterface>, String> {
+    fn read(&mut self) -> Result<Net, String> {
         self.reads.pop_front().unwrap_or(Err("no reply".into()))
     }
     fn set(&mut self, mac: [u8; 6], port: NetPort, a: Addressing) -> Result<NetInterface, String> {
         self.sets.push((mac, port, a));
         self.set.clone()
+    }
+    fn set_mode(&mut self, mac: [u8; 6], mode: PortMode) -> Result<PortModes, String> {
+        self.mode_sets.push((mac, mode));
+        self.set_mode.clone()
     }
     fn reboot(&mut self, mac: [u8; 6]) -> Result<(), String> {
         self.reboots.push(mac);
@@ -258,7 +271,13 @@ fn a_reboot_is_sent_only_while_a_configuration_is_pending() {
     let (d, todo) = reboot_with(&mut dev);
     assert_eq!(dev.reboots, [MAC]);
     assert!(d.ok);
-    assert_eq!(todo, [(0, fixed("10.77.7.10"))]);
+    assert_eq!(
+        todo,
+        Todo {
+            ports: vec![(0, fixed("10.77.7.10"))],
+            mode: None
+        }
+    );
     assert_eq!(
         d.asked.as_deref(),
         Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1")
@@ -293,7 +312,13 @@ fn a_reboot_is_done_only_once_the_device_went_silent() {
         d.message,
         "done, the device went silent: it restarts, its audio stops until it is back"
     );
-    assert_eq!(todo, [(0, fixed("10.77.7.10"))]);
+    assert_eq!(
+        todo,
+        Todo {
+            ports: vec![(0, fixed("10.77.7.10"))],
+            mode: None
+        }
+    );
     // Sent, but not seen going silent within the wait: not confirmed (it
     // may still restart), not sent again, and no return to follow.
     let still = reboot_words(&InfoError::NotConfirmed {
@@ -353,7 +378,10 @@ fn reads(n: usize) -> impl FnMut() -> bool {
 
 #[test]
 fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
-    let todo = [(0, fixed("10.77.7.10"))];
+    let todo = Todo {
+        ports: vec![(0, fixed("10.77.7.10"))],
+        mode: None,
+    };
     let old = vec![port(
         MAC,
         "10.77.7.104",
@@ -376,16 +404,17 @@ fn the_return_is_the_device_running_what_was_configured_at_its_new_address() {
         None,
     )];
     let elsewhere = vec![port(MAC, "10.77.7.150", "255.255.255.0", false, None)];
-    assert!(is_back(&new, MAC, &todo));
-    assert!(!is_back(&old, MAC, &todo), "not rebooted yet");
+    let read = |l: &Vec<NetInterface>| Net::plain(l.clone());
+    assert!(is_back(&read(&new), MAC, &todo));
+    assert!(!is_back(&read(&old), MAC, &todo), "not rebooted yet");
     assert!(
-        !is_back(&other, MAC, &todo),
+        !is_back(&read(&other), MAC, &todo),
         "another device at the address"
     );
     let no = || Err::<Vec<NetInterface>, String>("no reply".into());
     let run = |seen: Vec<Result<Vec<NetInterface>, String>>, more: usize| {
         let mut dev = Stand::new(seen);
-        back_with(&mut dev, MAC, &old, &todo, reads(more))
+        back_with(&mut dev, MAC, &read(&old), &todo, reads(more))
     };
     // Still up, down for a while, then back as configured.
     let d = run(vec![Ok(old.clone()), no(), no(), Ok(new.clone())], 10);

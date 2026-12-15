@@ -23,12 +23,20 @@
 //!   until its interfaces run what was configured, and logs
 //!   `addressing`/`back` with what they run (or that it did not come back).
 //!
+//! - **Port mode** (`POST /api/ports`, #268, dstack v0.6.294 / dstack
+//!   issue 607): redundant or switched, read with the network info
+//!   ([`read_net`]: one ask, both parsed from its body) and set by
+//!   [`ports::set_with`]; it runs after the same reboot, which applies a
+//!   pending port mode as it applies a pending addressing ([`Todo`]), and
+//!   whose return waits for the mode to run. Logged `addressing`/`ports`.
+//!
 //! Never automatic: nothing is sent but on the dialog's button or the
 //! reboot's confirm. The flow runs over [`NetDevice`], so its rules are
-//! tested with a stand-in for the device (`netcfg/tests.rs`).
+//! tested with a stand-in for the device (`netcfg/tests.rs`,
+//! `netcfg/ports/tests.rs`).
 
 use std::collections::HashSet;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,13 +44,16 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use dcontroller_api as api;
 use dcontroller_api::netcfg as napi;
-use dstack::info::client::{self as info_client, Addressing, InfoError, NetInterface, NetPort};
+use dstack::info::client::{
+    self as info_client, Addressing, Ask, InfoError, NetInterface, NetPort, PortMode, PortModes,
+};
 use tracing::{info, warn};
 
 use crate::change::Changes;
 use crate::dante;
 use crate::history::unix_now;
 
+pub mod ports;
 #[cfg(test)]
 mod tests;
 
@@ -60,13 +71,64 @@ pub const REBOOT_WAIT: Duration = Duration::from_secs(25);
 pub const BACK_EVERY: Duration = Duration::from_secs(3);
 pub const BACK_WAIT: Duration = Duration::from_secs(180);
 
+/// One read of a device's network info: its interfaces and its port mode,
+/// both from one reply body ([`read_net`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Net {
+    pub list: Vec<NetInterface>,
+    /// `None`: the body carries no mode that reads.
+    pub modes: Option<PortModes>,
+}
+
+impl Net {
+    /// Interfaces with no port mode read.
+    pub fn plain(list: Vec<NetInterface>) -> Net {
+        Net { list, modes: None }
+    }
+
+    /// The port mode the device offers a choice of: read, and two
+    /// interfaces (dstack's own device carries a mode word with one
+    /// interface, where it means nothing).
+    pub fn offered(&self) -> Option<PortModes> {
+        self.modes.filter(|_| self.list.len() > 1)
+    }
+}
+
+/// The network info of the device at `device` (with the device id `id`,
+/// when given), asked from our interface at `iface`: one ask
+/// (`Ask::Network`), whose body dstack parses twice, for the interfaces
+/// (`parse_network`) and the port mode (`parse_port_mode`, v0.6.294). The
+/// errors are `network_info`'s.
+pub fn read_net(
+    iface: Ipv4Addr,
+    device: Ipv4Addr,
+    id: Option<[u8; 8]>,
+    wait: Duration,
+) -> Result<Net, InfoError> {
+    let sock = info_client::group_socket(iface).map_err(|e| InfoError::Io {
+        ask: Ask::Network,
+        kind: e.kind(),
+    })?;
+    let at = SocketAddrV4::new(device, dstack::info::REQUEST_PORT);
+    let body = info_client::ask(&sock, at, id, Ask::Network, wait)?;
+    let list =
+        info_client::parse_network(&body).ok_or(InfoError::Malformed { ask: Ask::Network })?;
+    Ok(Net {
+        list,
+        modes: info_client::parse_port_mode(&body),
+    })
+}
+
 /// The device as a set and a reboot reach it.
 pub trait NetDevice {
     /// Its network info now, at the address discovery lists for it.
-    fn read(&mut self) -> Result<Vec<NetInterface>, String>;
+    fn read(&mut self) -> Result<Net, String>;
     /// dstack's `set_addressing` to it: the interface read back, or what
     /// came back instead in words ([`info_words`]).
     fn set(&mut self, mac: [u8; 6], port: NetPort, a: Addressing) -> Result<NetInterface, String>;
+    /// dstack's `set_port_mode` to it: the modes read back, or what came
+    /// back instead in words ([`info_words`]).
+    fn set_mode(&mut self, mac: [u8; 6], mode: PortMode) -> Result<PortModes, String>;
     /// dstack's `reboot` of it: `Ok` once the device went silent; else
     /// what came of it in words ([`reboot_words`]).
     fn reboot(&mut self, mac: [u8; 6]) -> Result<(), String>;
@@ -81,15 +143,15 @@ pub struct Done {
     pub before: Option<String>,
     pub asked: Option<String>,
     pub after: Option<String>,
-    /// The interfaces read last, to answer with.
-    pub read: Option<Vec<NetInterface>>,
+    /// The network info read last, to answer with.
+    pub read: Option<Net>,
 }
 
 impl Done {
-    fn refused(message: String, read: Option<Vec<NetInterface>>) -> Done {
+    fn refused(message: String, read: Option<Net>) -> Done {
         Done {
             ok: false,
-            before: read.as_deref().map(words),
+            before: read.as_ref().map(net_words),
             message,
             asked: None,
             after: None,
@@ -202,6 +264,37 @@ pub fn words(list: &[NetInterface]) -> String {
         .join("; ")
 }
 
+/// dstack's port mode as the API carries it.
+pub fn mode_view(m: PortMode) -> napi::PortMode {
+    match m {
+        PortMode::Switched => napi::PortMode::Switched,
+        PortMode::Redundant => napi::PortMode::Redundant,
+    }
+}
+
+/// The API's port mode as dstack takes it.
+pub fn mode_of(m: napi::PortMode) -> PortMode {
+    match m {
+        napi::PortMode::Switched => PortMode::Switched,
+        napi::PortMode::Redundant => PortMode::Redundant,
+    }
+}
+
+/// dstack's port modes as the API carries them.
+pub fn modes_view(m: PortModes) -> napi::PortModes {
+    napi::PortModes::new(mode_view(m.current), mode_view(m.configured))
+}
+
+/// A read in words: its interfaces, then the port mode it offers
+/// (`ports redundant (next reboot: switched)`).
+pub fn net_words(net: &Net) -> String {
+    let list = words(&net.list);
+    match net.offered() {
+        Some(m) => format!("{list}; {}", modes_view(m).words()),
+        None => list,
+    }
+}
+
 /// Why a write came back as it did: dstack's refusal, or its checks
 /// before the send unanswered or unread (nothing sent: since v0.6.282 a
 /// static write first reads the device's board info, then the device
@@ -258,7 +351,7 @@ pub fn set_with(dev: &mut impl NetDevice, port: u8, a: Addressing) -> Done {
             );
         }
     };
-    let Some(primary) = before.first() else {
+    let Some(primary) = before.list.first() else {
         return Done::refused(
             "refused: the device lists no interface: nothing sent".to_owned(),
             Some(before),
@@ -286,9 +379,9 @@ pub fn set_with(dev: &mut impl NetDevice, port: u8, a: Addressing) -> Done {
     Done {
         ok,
         message,
-        before: Some(words(&before)),
+        before: Some(net_words(&before)),
         asked: Some(asked),
-        after: read.as_deref().map(words),
+        after: read.as_ref().map(net_words),
         read,
     }
 }
@@ -302,44 +395,76 @@ pub fn pending(list: &[NetInterface]) -> Vec<(usize, Addressing)> {
         .collect()
 }
 
-/// Reboots the device behind `dev` to apply its pending configuration:
-/// refused when nothing is pending (a reboot stops its audio for nothing).
-/// The pending configuration goes back for [`back_with`].
-pub fn reboot_with(dev: &mut impl NetDevice) -> (Done, Vec<(usize, Addressing)>) {
-    let list = match dev.read() {
-        Ok(l) => l,
+/// What a reboot applies: each interface's pending addressing and the
+/// pending port mode of a device that offers one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Todo {
+    pub ports: Vec<(usize, Addressing)>,
+    pub mode: Option<PortMode>,
+}
+
+impl Todo {
+    /// What a reboot of the device read as `net` applies.
+    pub fn of(net: &Net) -> Todo {
+        Todo {
+            ports: pending(&net.list),
+            mode: net
+                .offered()
+                .filter(PortModes::reboot_needed)
+                .map(|m| m.configured),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ports.is_empty() && self.mode.is_none()
+    }
+
+    /// In words: `primary static …; ports switched`.
+    pub fn words(&self) -> String {
+        self.ports
+            .iter()
+            .map(|(i, a)| {
+                format!(
+                    "{} {}",
+                    napi::port_name(u8::try_from(*i).unwrap_or(1)),
+                    view(*a).words()
+                )
+            })
+            .chain(self.mode.map(|m| format!("ports {}", mode_view(m).word())))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+/// Reboots the device behind `dev` to apply its pending configuration (an
+/// addressing, a port mode): refused when nothing is pending (a reboot
+/// stops its audio for nothing). What it applies goes back for
+/// [`back_with`].
+pub fn reboot_with(dev: &mut impl NetDevice) -> (Done, Todo) {
+    let net = match dev.read() {
+        Ok(n) => n,
         Err(e) => {
             let why = format!(
                 "refused: the device does not answer its network info ({e}): no reboot sent"
             );
-            return (Done::refused(why, None), Vec::new());
+            return (Done::refused(why, None), Todo::default());
         }
     };
-    let todo = pending(&list);
-    let Some(mac) = list.first().map(|p| p.mac) else {
+    let todo = Todo::of(&net);
+    let Some(mac) = net.list.first().map(|p| p.mac) else {
         return (
             Done::refused(
                 "refused: the device lists no interface: no reboot sent".to_owned(),
-                Some(list),
+                Some(net),
             ),
             todo,
         );
     };
     if todo.is_empty() {
         let why = "refused: nothing is configured for the next reboot: no reboot needed".to_owned();
-        return (Done::refused(why, Some(list)), todo);
+        return (Done::refused(why, Some(net)), todo);
     }
-    let asked = todo
-        .iter()
-        .map(|(i, a)| {
-            format!(
-                "{} {}",
-                napi::port_name(u8::try_from(*i).unwrap_or(1)),
-                view(*a).words()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
+    let asked = todo.words();
     let (ok, message) = match dev.reboot(mac) {
         Ok(()) => (
             true,
@@ -351,32 +476,40 @@ pub fn reboot_with(dev: &mut impl NetDevice) -> (Done, Vec<(usize, Addressing)>)
     let done = Done {
         ok,
         message,
-        before: Some(words(&list)),
+        before: Some(net_words(&net)),
         asked: Some(asked),
         after: None,
-        read: Some(list.clone()),
+        read: Some(net),
     };
-    (done, if ok { todo } else { Vec::new() })
+    (done, if ok { todo } else { Todo::default() })
 }
 
 /// The device is back from its reboot with `todo` applied: the same
 /// primary MAC, each interface running what was configured, nothing
-/// pending any more.
-pub fn is_back(list: &[NetInterface], mac: [u8; 6], todo: &[(usize, Addressing)]) -> bool {
+/// pending any more, and the port mode asked running.
+pub fn is_back(net: &Net, mac: [u8; 6], todo: &Todo) -> bool {
+    let list = &net.list;
     list.first().is_some_and(|p| p.mac == mac)
-        && todo.iter().all(|(i, a)| {
+        && todo.ports.iter().all(|(i, a)| {
             list.get(*i)
                 .is_some_and(|p| p.runs(*a) && !p.reboot_needed())
+        })
+        && todo.mode.is_none_or(|m| {
+            net.modes
+                .is_some_and(|x| x.current == m && !x.reboot_needed())
         })
 }
 
 /// Two reads of one device run the same: each interface's address, its
-/// mode and whether something waits for the reboot.
-fn runs_as(a: &[NetInterface], b: &[NetInterface]) -> bool {
-    let sig = |l: &[NetInterface]| -> Vec<(Ipv4Addr, bool, bool)> {
-        l.iter()
+/// mode and whether something waits for the reboot, and the port mode.
+fn runs_as(a: &Net, b: &Net) -> bool {
+    let sig = |n: &Net| -> (Vec<(Ipv4Addr, bool, bool)>, Option<PortModes>) {
+        let list = n
+            .list
+            .iter()
             .map(|p| (p.ip, p.is_static(), p.reboot_needed()))
-            .collect()
+            .collect();
+        (list, n.modes)
     };
     sig(a) == sig(b)
 }
@@ -391,22 +524,22 @@ fn runs_as(a: &[NetInterface], b: &[NetInterface]) -> bool {
 pub fn back_with(
     dev: &mut impl NetDevice,
     mac: [u8; 6],
-    before: &[NetInterface],
-    todo: &[(usize, Addressing)],
+    before: &Net,
+    todo: &Todo,
     mut again: impl FnMut() -> bool,
 ) -> Done {
     let last = loop {
         let last = dev.read();
-        if let Ok(list) = &last
-            && is_back(list, mac, todo)
+        if let Ok(net) = &last
+            && is_back(net, mac, todo)
         {
             return Done {
                 ok: true,
                 message: "back after the reboot, running what was configured".to_owned(),
                 before: None,
                 asked: None,
-                after: Some(words(list)),
-                read: Some(list.clone()),
+                after: Some(net_words(net)),
+                read: Some(net.clone()),
             };
         }
         if !again() {
@@ -432,7 +565,7 @@ pub fn back_with(
         message,
         before: None,
         asked: None,
-        after: read.as_deref().map(words),
+        after: read.as_ref().map(net_words),
         read,
     }
 }
@@ -455,10 +588,9 @@ impl Live<'_> {
 }
 
 impl NetDevice for Live<'_> {
-    fn read(&mut self) -> Result<Vec<NetInterface>, String> {
+    fn read(&mut self) -> Result<Net, String> {
         let (our, d) = self.target()?;
-        info_client::network_info(our, *d.arc.ip(), d.device_id, READ_WAIT)
-            .map_err(|e| e.to_string())
+        read_net(our, *d.arc.ip(), d.device_id, READ_WAIT).map_err(|e| e.to_string())
     }
 
     fn set(&mut self, mac: [u8; 6], port: NetPort, a: Addressing) -> Result<NetInterface, String> {
@@ -468,6 +600,14 @@ impl NetDevice for Live<'_> {
         let dstack = d.txt.contains_key(dstack::announce::VERSION_KEY);
         info_client::set_addressing(our, *d.arc.ip(), mac, port, a, SET_WAIT)
             .map_err(|e| dstack_note(info_words(&e), dstack, false))
+    }
+
+    fn set_mode(&mut self, mac: [u8; 6], mode: PortMode) -> Result<PortModes, String> {
+        let (our, d) = self
+            .target()
+            .map_err(|e| format!("refused: {e}: nothing sent"))?;
+        info_client::set_port_mode(our, *d.arc.ip(), mac, mode, SET_WAIT)
+            .map_err(|e| info_words(&e))
     }
 
     fn reboot(&mut self, mac: [u8; 6]) -> Result<(), String> {
@@ -543,7 +683,7 @@ fn reply(d: Done) -> napi::NetReply {
     api::SceneReply {
         ok: d.ok,
         message: d.message,
-        value: d.read.map(|l| dante::network_view(&l)),
+        value: d.read.map(|n| dante::network_view(&n.list)),
     }
 }
 
@@ -616,7 +756,7 @@ impl NetCfg {
         let device = listed_name(&s.dante, req.device.trim());
         info!(%user, %device, "addressing: reboot asked");
         let (done, todo) = if let Some(why) = self.reboot_refusal(&device) {
-            (Done::refused(why, None), Vec::new())
+            (Done::refused(why, None), Todo::default())
         } else {
             reboot_with(&mut Live {
                 dante: &s.dante,
@@ -629,7 +769,11 @@ impl NetCfg {
             warn!(%user, %device, message = %done.message, "addressing: reboot not done");
         }
         log(&s.changes, user, "reboot", &device, "", &done);
-        let mac = done.read.as_ref().and_then(|l| l.first()).map(|p| p.mac);
+        let mac = done
+            .read
+            .as_ref()
+            .and_then(|n| n.list.first())
+            .map(|p| p.mac);
         if let (true, Some(mac)) = (done.ok, mac) {
             // Held by the follower; dropped with it (or with the closure
             // when no thread starts).
@@ -659,8 +803,8 @@ pub fn follow(
     user: &str,
     device: &str,
     mac: [u8; 6],
-    before: &[NetInterface],
-    todo: &[(usize, Addressing)],
+    before: &Net,
+    todo: &Todo,
 ) {
     let deadline = Instant::now() + BACK_WAIT;
     let done = back_with(

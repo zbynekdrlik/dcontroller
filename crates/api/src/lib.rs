@@ -153,6 +153,10 @@ pub struct Device {
     /// before it or when it did not answer (`network_error` says why).
     pub network: Option<Vec<NetPort>>,
     pub network_error: Option<String>,
+    /// Its port mode, read with the network info (#268): `None` when that
+    /// read failed, its mode does not read, or it lists one interface.
+    #[serde(default)]
+    pub port_mode: Option<netcfg::PortModes>,
     /// Unix seconds of the last complete read.
     pub read_at: Option<u64>,
     /// The last read's error, when it failed (the previous read stays).
@@ -1570,6 +1574,10 @@ mod tests {
                     ..NetPort::default()
                 }]),
                 network_error: None,
+                port_mode: Some(netcfg::PortModes::new(
+                    netcfg::PortMode::Redundant,
+                    netcfg::PortMode::Switched,
+                )),
                 read_at: Some(1),
                 error: None,
                 carriage: vec![Carriage {
@@ -1596,6 +1604,8 @@ mod tests {
     fn a_device_from_before_the_flow_check_reads_with_no_checks() {
         let d: Device = serde_json::from_str(r#"{"name":"amp","address":"10.0.0.5:4440","manufacturer":null,"model":null,"channels":null,"settings":null,"info":null,"clock":null,"clock_error":null,"network":null,"network_error":null,"read_at":null,"error":null}"#).unwrap();
         assert!(d.carriage.is_empty());
+        // Nor a port mode (#268).
+        assert_eq!(d.port_mode, None);
     }
 
     #[test]
