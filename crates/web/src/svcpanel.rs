@@ -329,6 +329,8 @@ fn legs(s: &svc::Service, chosen: Option<&str>, only: bool) -> Option<impl IntoV
     if all.is_empty() {
         return None;
     }
+    // A weak tally lamp is warn here as on its line (#265).
+    let lamps = s.lamps().unwrap_or_default();
     let rows = all
         .into_iter()
         .map(|l| {
@@ -338,11 +340,17 @@ fn legs(s: &svc::Service, chosen: Option<&str>, only: bool) -> Option<impl IntoV
                 id: l.id.clone(),
             }
             .hash();
-            let state = l.state();
+            let (st, weak) = crate::services::leg_state(&lamps, &l);
+            let state = st.class();
             let chip = match state {
                 "unknown" => "chip none".to_owned(),
                 st => format!("chip {st}"),
             };
+            let problems = weak
+                .into_iter()
+                .chain(l.problems.iter().cloned())
+                .collect::<Vec<_>>()
+                .join("; ");
             let way = l.way();
             view! {
                 <tr class=if on { "sel" } else { "" } data-testid="svc-leg" data-leg=l.id.clone()
@@ -353,7 +361,7 @@ fn legs(s: &svc::Service, chosen: Option<&str>, only: bool) -> Option<impl IntoV
                     <td>{way}</td>
                     <td><span class=chip>{state}</span></td>
                     <td>{l.detail.clone()}</td>
-                    <td>{l.problems.join("; ")}</td>
+                    <td>{problems}</td>
                 </tr>
             }
         })

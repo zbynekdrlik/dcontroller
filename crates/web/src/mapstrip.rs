@@ -55,11 +55,22 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
         Some(Ok(v)) => map::encoder_troubles(v),
         _ => Vec::new(),
     });
+    // A camera's tally light not on its cambox's USB (#265): a box's
+    // trouble, so named after the encoders' and the quality's.
+    let lamps = m.video.with(|v| {
+        m.services.with(|s| match (v, s) {
+            (Some(Ok(v)), Some(Ok(s))) => crate::lamps::troubles(v, s),
+            _ => Vec::new(),
+        })
+    });
     let (class, sub) = connections_words(
         &hl,
-        &capture,
-        &encoders,
-        video_trouble.as_deref(),
+        &Troubles {
+            capture: &capture,
+            encoders: &encoders,
+            lamps: &lamps,
+            video: video_trouble.as_deref(),
+        },
         m.span.get(),
     );
     let value = format!("{} / {}", hl.clean, hl.measured);
@@ -115,18 +126,30 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
     .into_any()
 }
 
+/// What the connections tile says beside the lines' own health: the
+/// boxes' troubles and the video network's.
+pub struct Troubles<'a> {
+    /// Cameras losing frames at their capture (#124), by name.
+    pub capture: &'a [(String, u64)],
+    /// JPEG XS outputs a node judges warn or bad (#245).
+    pub encoders: &'a [(String, String, map::State)],
+    /// Cameras with a cambox whose tally light is not on its USB (#265).
+    pub lamps: &'a [(String, crate::lamps::Trouble)],
+    /// The video network not seen (#124).
+    pub video: Option<&'a str>,
+}
+
 /// The connections tile's class and words (#122, pure): the first
 /// trouble in this order wins — channels no live flow carries, audio lost,
 /// video frames lost, a camera losing frames at its capture, a JPEG XS
 /// output its node judges bad (the program encoder, #245), a video line
 /// its quality makes bad, the video network not seen, an output judged
-/// warn, a video line its quality makes warn, video frames duplicated or
-/// skipped — else ok; the lines not measured are said after.
+/// warn, a video line its quality makes warn, a cambox camera's tally
+/// light not on its USB (#265), video frames duplicated or skipped — else
+/// ok; the lines not measured are said after.
 pub fn connections_words(
     hl: &map::Health,
-    capture: &[(String, u64)],
-    encoders: &[(String, String, map::State)],
-    video_trouble: Option<&str>,
+    t: &Troubles,
     span: map::Span,
 ) -> (&'static str, String) {
     let more = |n: usize| match n {
@@ -160,25 +183,27 @@ pub fn connections_words(
                 more(hl.lost_video.len())
             ),
         )
-    } else if let Some((name, n)) = capture.first() {
+    } else if let Some((name, n)) = t.capture.first() {
         (
             "bad",
             format!(
                 "camera losing frames: {name} ({} lost at capture){}",
                 map::num(*n),
-                more(capture.len())
+                more(t.capture.len())
             ),
         )
-    } else if let Some(t) = map::encoder_words(encoders, map::State::Bad) {
-        ("bad", t)
-    } else if let Some(t) = map::quality_words(&hl.quality, map::State::Bad) {
-        ("bad", t)
-    } else if let Some(t) = video_trouble {
-        ("warn", t.to_owned())
-    } else if let Some(t) = map::encoder_words(encoders, map::State::Warn) {
-        ("warn", t)
-    } else if let Some(t) = map::quality_words(&hl.quality, map::State::Warn) {
-        ("warn", t)
+    } else if let Some(w) = map::encoder_words(t.encoders, map::State::Bad) {
+        ("bad", w)
+    } else if let Some(w) = map::quality_words(&hl.quality, map::State::Bad) {
+        ("bad", w)
+    } else if let Some(w) = t.video {
+        ("warn", w.to_owned())
+    } else if let Some(w) = map::encoder_words(t.encoders, map::State::Warn) {
+        ("warn", w)
+    } else if let Some(w) = map::quality_words(&hl.quality, map::State::Warn) {
+        ("warn", w)
+    } else if let Some(w) = crate::lamps::tile_words(t.lamps) {
+        ("warn", w)
     } else if hl.warn > 0 {
         (
             "warn",
@@ -254,11 +279,18 @@ mod tests {
             q("strih · program 2", State::Warn),
         ];
         let trouble = Some("video node not answering: cam9 (timed out)");
-        let words =
-            |hl: &Health,
-             capture: &[(String, u64)],
-             encoders: &[(String, String, State)],
-             t: Option<&str>| { connections_words(hl, capture, encoders, t, span) };
+        let words = |hl: &Health,
+                     capture: &[(String, u64)],
+                     encoders: &[(String, String, State)],
+                     t: Option<&str>| {
+            let troubles = Troubles {
+                capture,
+                encoders,
+                lamps: &[],
+                video: t,
+            };
+            connections_words(hl, &troubles, span)
+        };
         assert_eq!(
             words(&hl, &capture, &encoders, trouble),
             (
@@ -347,6 +379,75 @@ mod tests {
         assert_eq!(
             words(&Health::default(), &[], &[], None),
             ("ok", "nothing measured yet".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_cambox_cameras_tally_light_warns_after_the_quality_and_before_duplicates() {
+        use crate::lamps::Trouble;
+        use map::{Health, Span, State};
+        let span = Span::M5;
+        let lamps = [
+            ("cam3".to_owned(), Trouble::Wifi),
+            ("cam7".to_owned(), Trouble::Missing),
+        ];
+        let quality = vec![(
+            "cam2 → strih".to_owned(),
+            "quality now: cam2 → strih".to_owned(),
+            State::Warn,
+        )];
+        let mut hl = Health {
+            links: 4,
+            measured: 4,
+            clean: 4,
+            quality,
+            warn: 2,
+            ..Health::default()
+        };
+        let say = |hl: &Health, lamps: &[(String, Trouble)], capture: &[(String, u64)]| {
+            connections_words(
+                hl,
+                &Troubles {
+                    capture,
+                    encoders: &[],
+                    lamps,
+                    video: None,
+                },
+                span,
+            )
+        };
+        // A camera losing frames and a line's quality come first.
+        let capture = [("cam4".to_owned(), 3)];
+        assert_eq!(say(&hl, &lamps, &capture).0, "bad");
+        assert_eq!(
+            say(&hl, &lamps, &[]),
+            (
+                "warn",
+                "video cam2 → strih (quality now: cam2 → strih)".to_owned()
+            )
+        );
+        hl.quality.clear();
+        // Then the light, before frames duplicated or skipped.
+        assert_eq!(
+            say(&hl, &lamps, &[]),
+            (
+                "warn",
+                "tally light on WiFi: cam3 · no tally light: cam7".to_owned()
+            )
+        );
+        assert_eq!(
+            say(&hl, &lamps[1..], &[]),
+            ("warn", "no tally light: cam7".to_owned())
+        );
+        hl.warn = 0;
+        assert_eq!(
+            say(&hl, &lamps[1..], &[]),
+            ("warn", "no tally light: cam7".to_owned())
+        );
+        // None: the tile is ok again.
+        assert_eq!(
+            say(&hl, &[], &[]),
+            ("ok", "no late packets in the last 5 minutes".to_owned())
         );
     }
 }

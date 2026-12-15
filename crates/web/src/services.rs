@@ -4,7 +4,7 @@
 //! to what the leg reaches. Pure, so it is tested on the host.
 
 use dcontroller_api::Devices;
-use dcontroller_api::service::{Link, Service};
+use dcontroller_api::service::{Lamp, Link, Service};
 
 use crate::map::{self, Edge, Graph, LegLine, Node, NodeKind, Sel, State};
 
@@ -68,19 +68,33 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
         .filter(|&i| i != from)
 }
 
+/// A leg's state, on the Map and in its service's panel alike: its own
+/// health as the service says it; a tally lamp on a weak WiFi (#265,
+/// [`Lamp::weak`]; `lamps` is its service's [`Service::lamps`], none while
+/// it does not answer) at least warn, with its signal in its words.
+pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
+    let state = word_state(l.state());
+    match lamps.iter().find(|x| x.id == l.id).and_then(Lamp::weak) {
+        Some(dbm) => (state.max(State::Warn), Some(crate::lamps::weak_words(dbm))),
+        None => (state, None),
+    }
+}
+
 /// One service's legs into the graph: a line from its box (`from`) to what
 /// each reaches, else to a small box of the leg's own under the service
 /// (one per name: two legs to one phone share it). Coloured by the leg's
-/// own health, an arrow per way; drawn like every other line, labelled with
-/// its latency when the service names it (#213) and no style of its kind:
-/// the kind leads its hover (#206, owner 7.12.2026).
+/// state ([`leg_state`]), an arrow per way; drawn like every other line,
+/// labelled with its latency when the service names it (#213) and no style
+/// of its kind: the kind leads its hover (#206, owner 7.12.2026). A weak
+/// lamp's words are also its label (#265).
 fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
+    let lamps = s.lamps().unwrap_or_default();
     for l in s.links() {
         let to = match leg_target(g, services, from, &l.to) {
             Some(i) => i,
             None => own_box(g, from, &l),
         };
-        let state = word_state(l.state());
+        let (state, weak) = leg_state(&lamps, &l);
         g.edges.push(Edge {
             sel: Sel::Leg {
                 service: s.id.clone(),
@@ -100,9 +114,9 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
                 kind: l.kind.clone(),
                 arrows: l.arrows(),
             }),
-            words: None,
+            words: weak.clone(),
             more: String::new(),
-            trouble: None,
+            trouble: weak,
         });
     }
 }
