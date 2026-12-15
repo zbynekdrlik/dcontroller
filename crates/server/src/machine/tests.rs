@@ -624,3 +624,64 @@ fn a_name_has_one_place_its_case_aside() {
         [pair("other", "Stage"), pair("ob-van", "Stage")]
     );
 }
+
+#[test]
+fn a_name_given_up_moves_only_the_parts_off_the_map_and_its_place() {
+    // A placed `foh-snv` machine its service now names `fohabl` (#260): the
+    // last row still joined to `foh-snv` is joined to the word with
+    // `was: foh-snv`. A box on the Map still joined to `foh-snv` that the
+    // request does not name (the Yamaha card) keeps its join: the confirm
+    // never asked for it. One off the Map follows the name, as when a
+    // machine is named anew; the place goes to the word.
+    let rows = ["ableton-dlisten", "band-asio-dante"];
+    let on_map = ["ableton-dlisten", "band-asio-dante", "yamaha-card"];
+    let joined = |st: &Store| -> Vec<(String, String)> {
+        st.machines()
+            .unwrap()
+            .into_iter()
+            .map(|j| (j.part, j.machine))
+            .collect()
+    };
+    let st = Store::memory().unwrap();
+    set(&st, &rows[..1], "fohabl", 1);
+    set(&st, &rows[1..], "foh-snv", 1);
+    set(&st, &["yamaha-card", "old-laptop"], "foh-snv", 1);
+    st.set_place("foh-snv", "FOH", None).unwrap();
+    let req = named(&rows[1..], "fohabl", "foh-snv");
+    let done = st.set_machine_on(&req, 2, "owner", &on_map).unwrap();
+    assert_eq!(done.also, ["old-laptop"]);
+    assert_eq!(done.place.unwrap().under, "fohabl");
+    assert_eq!(places(&st), [pair("fohabl", "FOH")]);
+    let mut now = joined(&st);
+    now.sort();
+    assert_eq!(
+        now,
+        [
+            pair("ableton-dlisten", "fohabl"),
+            pair("band-asio-dante", "fohabl"),
+            pair("old-laptop", "fohabl"),
+            pair("yamaha-card", "foh-snv"),
+        ]
+    );
+
+    // Taken out instead: the place goes to the part, the card keeps its
+    // join, the one off the Map is taken out with the name.
+    let st = Store::memory().unwrap();
+    set(&st, &rows[..1], "fohabl", 1);
+    set(&st, &rows[1..], "foh-snv", 1);
+    set(&st, &["yamaha-card", "old-laptop"], "foh-snv", 1);
+    st.set_place("foh-snv", "FOH", None).unwrap();
+    let req = named(&rows[1..], "", "foh-snv");
+    let done = st.set_machine_on(&req, 2, "owner", &on_map).unwrap();
+    assert_eq!(done.also, ["old-laptop"]);
+    assert_eq!(places(&st), [pair("band-asio-dante", "FOH")]);
+    let mut now = joined(&st);
+    now.sort();
+    assert_eq!(
+        now,
+        [
+            pair("ableton-dlisten", "fohabl"),
+            pair("yamaha-card", "foh-snv"),
+        ]
+    );
+}

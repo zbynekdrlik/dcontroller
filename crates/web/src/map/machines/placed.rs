@@ -242,9 +242,10 @@ fn a_name_two_machines_went_by_keeps_its_place_for_the_first() {
     assert_eq!(placed_under(&g, "fohyam"), ["fohyam"]);
 
     // The Ableton PC's rows joined to its word one by one: the last one's
-    // join gives the name up to the Yamaha card's machine, which went by it
-    // too; nothing is moved (the card is its machine's, held by its word:
-    // a join naming it would be refused), and that machine stands there.
+    // join gives the name up, so it asks for the row alone with that name
+    // (the card stays its own machine's, its join untouched: the server
+    // moves no part on the Map the request does not name), and the place
+    // goes with the Ableton PC that stood there.
     use crate::machine::join_asked;
     use dcontroller_api::Places;
     let words = [abl(Some("fohabl")), yam(Some("fohyam"))];
@@ -257,11 +258,15 @@ fn a_name_two_machines_went_by_keeps_its_place_for_the_first() {
         ..Places::default()
     };
     let asked = join_asked(&g, Some(&store), ABL[2], "fohabl").unwrap();
-    assert_eq!((asked.parts, asked.was), (vec![ABL[2].to_owned()], None));
+    assert_eq!(
+        (asked.parts, asked.was.as_deref()),
+        (vec![ABL[2].to_owned()], Some("foh-snv"))
+    );
+    // As the server stores it: the place moved to `fohabl`.
     last[2] = join(ABL[2], "fohabl");
-    let g = rig(&d, &words, &last, &places);
-    assert_eq!(standing(&g, "fohabl"), None);
-    assert_eq!(standing(&g, "fohyam"), Some("FOH"));
+    let g = rig(&d, &words, &last, &[("fohabl", "FOH")]);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    assert_eq!(standing(&g, "fohyam"), None);
 }
 
 #[test]
@@ -330,25 +335,41 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
         ask(ABL[2], "", None)
     );
 
-    // Another box on the Map still joined to `foh-snv` (the Yamaha card,
-    // standing alone): the join names it too, so the confirm asks for it
-    // and it takes the word with the row, as a machine's parts do when it
-    // is named anew; a take-out gives no name up (the card still carries
-    // it), so it asks for the row alone and nothing more.
-    let card = "foh-abl-yamaha-accelerator";
-    let mut with_card = two.clone();
-    with_card.push(join(card, "foh-snv"));
-    let g = rig(&d, &words, &with_card, &places);
-    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
-    assert_eq!(
-        join_asked(&g, Some(&store(&with_card)), ABL[2], "fohabl"),
-        Ok(MachineSet {
-            parts: vec![ABL[2].to_owned(), card.to_owned()],
-            ..ask(ABL[2], "fohabl", Some("foh-snv"))
-        })
-    );
-    assert_eq!(
-        out_request(&g, Some(&store(&with_card)), ABL[2]),
-        ask(ABL[2], "", None)
-    );
+    // Another box on the Map still joined to `foh-snv`, outside the machine:
+    // the Yamaha card standing alone, or strih-snv's OBS Dante side, held in
+    // strih-snv by its address. Neither keeps the machine's place, so the
+    // last row's join or take-out still gives the name up and asks for the
+    // row alone: the server moves no part on the Map the request does not
+    // name (the card and the OBS side keep their joins), and the machine
+    // stands where it stood, as the server stores either.
+    for (other, also) in [
+        ("foh-abl-yamaha-accelerator", None),
+        (
+            "strih-snv-obs",
+            Some(join("strih-snv-intercom", "strih-snv")),
+        ),
+    ] {
+        let mut with = two.clone();
+        with.push(join(other, "foh-snv"));
+        with.extend(also);
+        let g = rig(&d, &words, &with, &places);
+        assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{other}");
+        assert_eq!(
+            join_asked(&g, Some(&store(&with)), ABL[2], "fohabl"),
+            Ok(ask(ABL[2], "fohabl", Some("foh-snv"))),
+            "{other}"
+        );
+        assert_eq!(
+            out_request(&g, Some(&store(&with)), ABL[2]),
+            ask(ABL[2], "", Some("foh-snv")),
+            "{other}"
+        );
+        let mut joined = with.clone();
+        joined[2] = join(ABL[2], "fohabl");
+        let g = rig(&d, &words, &joined, &[("fohabl", "FOH")]);
+        assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{other}");
+        let out: Vec<MachineJoin> = with.iter().filter(|j| j.part != ABL[2]).cloned().collect();
+        let g = rig(&d, &words, &out, &[(ABL[2], "FOH")]);
+        assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{other}");
+    }
 }
