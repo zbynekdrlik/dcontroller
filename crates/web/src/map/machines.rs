@@ -500,6 +500,47 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
     (same(&mine.machine, &c.was) && last && !c.kept && together).then_some(c)
 }
 
+/// The name whose stored place the machine `part` stands in stands by
+/// (`Node.went_by`, a machine its services name, #260) that `part`'s join
+/// to `to` (its take-out: `None`) gives up: the operator's last join to
+/// that name, so after it the machine would go by another before its
+/// services' word and the place would no longer be read. The request then
+/// carries it as the name the machine had (`was`), so the server moves the
+/// place along (to the word on a join, to the part on a take-out), logged
+/// as every place that follows a name.
+pub fn place_given_up_by(
+    g: &Graph,
+    joins: &[MachineJoin],
+    part: &str,
+    to: Option<&str>,
+) -> Option<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let m = (0..g.nodes.len())
+        .filter(|&i| same(&g.nodes[i].name, part))
+        .find_map(|i| machine_of(g, i))?;
+    let name = g.nodes[m].went_by.as_deref()?;
+    if !same(&super::placed_as(g, &g.nodes[m].name), name) {
+        return None;
+    }
+    let k = g.parts.iter().position(|p| same(&p.name, part))?;
+    let mut then: Vec<MachineJoin> = joins
+        .iter()
+        .filter(|j| !same(&j.part, part))
+        .cloned()
+        .collect();
+    then.extend(to.map(|to| MachineJoin {
+        part: part.to_owned(),
+        machine: to.to_owned(),
+    }));
+    let machines = group(&g.parts, &then);
+    let went = went_by(&g.parts, &then, &machines);
+    let after = machines
+        .iter()
+        .position(|x| x.parts.contains(&k))
+        .and_then(|i| went[i].as_deref());
+    (!after.is_some_and(|a| same(a, name))).then(|| name.to_owned())
+}
+
 /// The machine the part named `part` stands in on the Map, if any.
 pub fn standing_in<'a>(g: &'a Graph, part: &str) -> Option<&'a str> {
     (0..g.nodes.len())
