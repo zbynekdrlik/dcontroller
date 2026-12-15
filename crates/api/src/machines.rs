@@ -345,6 +345,25 @@ pub fn went_by(parts: &[Part], joins: &[MachineJoin], machines: &[Machine]) -> V
         .collect()
 }
 
+/// Whether a box goes by `name` as its own (#260), case aside: a machine
+/// called so other than `except`, or a part named so that stands outside
+/// the machine `except` (in another machine, or alone). Such a box keeps
+/// the place stored under that name: a machine that only went by it
+/// ([`went_by`]) never stands by that place, and a change of a join never
+/// gives that name up. One rule for both (the Map, `map/machines.rs`).
+pub fn goes_by(parts: &[Part], machines: &[Machine], name: &str, except: Option<usize>) -> bool {
+    let same = |n: &str| n.eq_ignore_ascii_case(name);
+    let inside = |i: usize| except.is_some_and(|m| machines[m].parts.contains(&i));
+    machines
+        .iter()
+        .enumerate()
+        .any(|(k, x)| Some(k) != except && same(&x.name))
+        || parts
+            .iter()
+            .enumerate()
+            .any(|(i, p)| !inside(i) && same(&p.name))
+}
+
 /// Whether a part of `members` that is on the network now is at `address`.
 fn listed_at(parts: &[Part], members: &[usize], address: &str) -> bool {
     members

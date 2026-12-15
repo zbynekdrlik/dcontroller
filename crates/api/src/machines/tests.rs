@@ -560,3 +560,25 @@ fn a_machine_its_services_name_went_by_the_operators_name_else_the_name_the_map_
     // A machine no service names: none.
     assert_eq!(went(&snv(), &named, "foh-snv"), None);
 }
+
+#[test]
+fn a_box_goes_by_a_name_as_a_machine_called_so_or_a_part_named_so_outside_the_machine() {
+    let mut parts = snv();
+    parts.push(part("foh-snv", Kind::Dante, Some("10.77.7.40"), None));
+    let m = group(&parts, &[]);
+    let at = |name: &str| m.iter().position(|x| x.name == name);
+    // strih-snv is a machine called so, whichever machine is asked from.
+    assert!(goes_by(&parts, &m, "STRIH-SNV", None));
+    assert!(goes_by(&parts, &m, "strih-snv", at("10.77.7.30")));
+    assert!(!goes_by(&parts, &m, "strih-snv", at("strih-snv")));
+    // The lone device foh-snv: a part named so, outside every machine.
+    assert!(goes_by(&parts, &m, "foh-snv", at("10.77.7.30")));
+    // A part named so inside the machine asked from does not count.
+    let mut inside = snv();
+    inside.push(part("foh-snv", Kind::Dante, Some("10.77.7.30"), None));
+    let m = group(&inside, &[]);
+    let abl = m.iter().position(|x| x.name == "10.77.7.30");
+    assert!(abl.is_some());
+    assert!(!goes_by(&inside, &m, "foh-snv", abl));
+    assert!(!goes_by(&inside, &m, "nobody", None));
+}
