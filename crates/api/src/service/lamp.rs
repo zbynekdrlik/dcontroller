@@ -11,6 +11,9 @@ use super::{DRIVEN_BY_CAMBOX, Service, takes_tally};
 
 /// The `kind` of a tally service's lamp link (strih-tally).
 pub const LAMP_KIND: &str = "tally";
+/// Who drives a light that says it runs on its own WiFi (strih-tally's
+/// `driven_by`, from a light's JOIN `src` other than `usb`).
+pub const DRIVEN_BY_WIFI: &str = "wifi";
 /// A light on WiFi below this signal is weak (#265, tally#1: at Poprad
 /// 12.12.2026 the lights at -75..-77 dBm dropped every 1-3 min, the one at
 /// -65 held; firmware v12 roams to a stronger AP below the same -70).
@@ -31,12 +34,21 @@ pub struct Lamp {
 }
 
 impl Lamp {
+    /// A cambox drives it over USB: a light on a cambox's USB says
+    /// `cambox`, and so does the cambox's bridge (`cam<N>-usb`).
+    pub fn on_cambox(&self) -> bool {
+        self.driven_by.as_deref() == Some(DRIVEN_BY_CAMBOX)
+    }
+
+    /// It says it runs on its WiFi (`driven_by: wifi`).
+    pub fn says_wifi(&self) -> bool {
+        self.driven_by.as_deref() == Some(DRIVEN_BY_WIFI)
+    }
+
     /// It runs on its WiFi: every lamp link a cambox does not drive (`wifi`,
-    /// or no driver said: an old light) reaches the service over WiFi; a
-    /// light on a cambox's USB says `cambox`, and so does the cambox's
-    /// bridge. The one rule for "on WiFi" (#265).
+    /// or no driver said: an old light) reaches the service over WiFi.
     pub fn on_wifi(&self) -> bool {
-        self.driven_by.as_deref() != Some(DRIVEN_BY_CAMBOX)
+        !self.on_cambox()
     }
 
     /// Its signal, when it runs on its WiFi ([`Lamp::on_wifi`]) and that is
@@ -214,6 +226,9 @@ mod tests {
         assert!(!lamp(Some("cambox"), None).on_wifi());
         assert!(lamp(Some("wifi"), None).on_wifi());
         assert!(lamp(None, None).on_wifi());
+        assert!(lamp(Some("cambox"), None).on_cambox());
+        assert!(lamp(Some("wifi"), None).says_wifi());
+        assert!(!lamp(None, None).says_wifi() && !lamp(None, None).on_cambox());
     }
 
     #[test]

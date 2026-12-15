@@ -27,7 +27,8 @@ pub const LAMP_HOVER: &str = "Plug the light into its cambox's USB; WiFi is for 
 /// What is wrong with a cambox camera's tally light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trouble {
-    /// A light for it is connected, none on its cambox's USB.
+    /// A light for it runs on WiFi: one says so, even beside one on its
+    /// cambox's USB; or only old lights that name no driver are there.
     Wifi,
     /// No light for it is connected.
     Missing,
@@ -54,13 +55,15 @@ impl Trouble {
 
 /// Every camera with a cambox in the node list (`v`, the layout on this
 /// box; one left out of the Map, #182, is none) whose lights are not all on
-/// its cambox, by its name as the list writes it, in the list's order: a
-/// lamp a tally service reports for it (its `to`, the case aside: the name
-/// the lamp's leg ends at) runs on WiFi ([`Lamp::on_wifi`]: `wifi`, or an
-/// old light that names no driver), even beside one on the cambox's USB
-/// (every light of such a camera runs on its USB, tally#1); or no lamp
-/// names it at all. Nothing while no tally service answers
-/// ([`Service::lamps`] `None`): unknown is no fault.
+/// its cambox, by its name as the list writes it, in the list's order (its
+/// lamps: those a tally service reports with its `to`, the case aside, the
+/// name the lamp's leg ends at): none at all ([`Trouble::Missing`]); one
+/// that says `wifi`, even beside one on the cambox's USB (every light of
+/// such a camera runs on its USB, tally#1); or only old lights that name no
+/// driver (they reach the service over WiFi, [`Lamp::on_wifi`]). An old
+/// light beside the cambox's own is unknown, no fault: it may be the one on
+/// the USB until the cambox updates it. Nothing while no tally service
+/// answers ([`Service::lamps`] `None`): unknown is no fault.
 pub fn troubles(v: &VideoReport, services: &[Service]) -> Vec<(String, Trouble)> {
     let known: Vec<Vec<Lamp>> = services.iter().filter_map(Service::lamps).collect();
     if known.is_empty() {
@@ -78,10 +81,12 @@ pub fn troubles(v: &VideoReport, services: &[Service]) -> Vec<(String, Trouble)>
                 .collect();
             if mine.is_empty() {
                 Some((n.name.clone(), Trouble::Missing))
-            } else if mine.iter().any(|l| l.on_wifi()) {
+            } else if mine.iter().any(|l| l.says_wifi()) {
                 Some((n.name.clone(), Trouble::Wifi))
-            } else {
+            } else if mine.iter().any(|l| l.on_cambox()) {
                 None
+            } else {
+                Some((n.name.clone(), Trouble::Wifi))
             }
         })
         .collect()
@@ -128,6 +133,20 @@ pub fn with_hover(n: &crate::map::Node, hover: String) -> String {
         Some(_) => format!("{hover}\n{LAMP_HOVER}"),
         None => hover,
     }
+}
+
+/// The hover of box `i`'s state in its panel (`map-state`): the action
+/// while its camera's light, or a light of one of its rows (a machine's
+/// head says its rows' troubles, #260), is not on its cambox; else none.
+pub fn state_hover(g: &Graph, i: usize) -> Option<&'static str> {
+    let rows = match g.nodes[i].kind {
+        NodeKind::Machine => crate::map::rows_of(g, i),
+        _ => Vec::new(),
+    };
+    std::iter::once(i)
+        .chain(rows)
+        .any(|b| g.nodes[b].lamp.is_some())
+        .then_some(LAMP_HOVER)
 }
 
 /// A lamp leg's words while its WiFi is weak ([`Lamp::weak`]): its panel
@@ -204,23 +223,24 @@ mod tests {
             [("cam3".to_owned(), Trouble::Wifi)],
             "cam3 on WiFi warns; cam7 on its cambox, cam4 left out"
         );
-        // Every light of a cambox camera runs on its USB: a second light on
-        // WiFi beside the one on the cambox (a hand light set to its
-        // number) warns too, and so does an old light naming no driver.
-        for second in [
-            lamp("ESP-HAND-7", "cam7", Some("wifi"), Some(-60)),
-            lamp("ESP-OLD-7", "cam7", None, None),
-        ] {
+        // Every light of a cambox camera runs on its USB: a second light that
+        // says WiFi beside the one on the cambox (a hand light set to its
+        // number) warns too.
+        let beside = |second: Value| {
             let s = tally(json!([
                 lamp("ESP-412110-3", "cam3", Some("cambox"), None),
                 lamp("CAM7-usb", "cam7", Some("cambox"), None),
                 second,
             ]));
-            assert_eq!(
-                troubles(&video(), &[s]),
-                [("cam7".to_owned(), Trouble::Wifi)]
-            );
-        }
+            troubles(&video(), &[s])
+        };
+        assert_eq!(
+            beside(lamp("ESP-HAND-7", "cam7", Some("wifi"), Some(-60))),
+            [("cam7".to_owned(), Trouble::Wifi)]
+        );
+        // An old light naming no driver beside the cambox's own may be the
+        // one on its USB until the cambox updates it: unknown, no fault.
+        assert_eq!(beside(lamp("ESP-OLD-7", "cam7", None, None)), []);
     }
 
     #[test]
@@ -334,7 +354,7 @@ mod tests {
             "{svg}"
         );
         assert!(svg.contains(">tally light on WiFi</text>"), "{svg}");
-        assert!(!svg.contains("<title>tally light"), "{svg}");
+        assert_eq!(svg.matches(&map::esc(LAMP_HOVER)).count(), 1, "{svg}");
         assert!(
             svg.contains(r##"data-node="cam7" data-place="" data-drag="cam7" data-top data-sel="#map/device/cam7"><title>cam7</title>"##),
             "{svg}"
@@ -368,6 +388,28 @@ mod tests {
             .as_deref(),
             Some("tally light on WiFi: cam3, cam5 · no tally light: cam2, cam7")
         );
+    }
+
+    #[test]
+    fn a_state_says_the_action_on_the_camera_and_on_its_machines_head() {
+        let mut g = graph(&[tally(json!([]))]);
+        let cam3 = map::video_node_of(&g, "cam3").unwrap();
+        let strih = map::video_node_of(&g, "strih").unwrap();
+        assert_eq!(state_hover(&g, cam3), Some(LAMP_HOVER));
+        assert_eq!(state_hover(&g, strih), None);
+        // cam3 a row of a machine: its head's state names the row's trouble,
+        // so it gives the action too; a machine of calm rows gives none.
+        let head = g.nodes.len();
+        g.nodes.push(map::Node::new(
+            "van",
+            NodeKind::Machine,
+            [String::new(), String::new()],
+        ));
+        g.nodes[cam3].of = Some(head);
+        assert_eq!(state_hover(&g, head), Some(LAMP_HOVER));
+        assert!(map::node_state(&g, head).1.contains("no tally light"));
+        g.nodes[cam3].lamp = None;
+        assert_eq!(state_hover(&g, head), None);
     }
 
     #[test]

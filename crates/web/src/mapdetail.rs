@@ -143,7 +143,7 @@ pub fn MapDetail(
         let ((class, text), hover) = match chosen_box() {
             Some(i) => all.with(|g| {
                 let (st, word) = map::node_state(g, i);
-                let hover = g.nodes[i].lamp.map(|_| crate::lamps::LAMP_HOVER);
+                let hover = crate::lamps::state_hover(g, i);
                 (box_chip(st, word), hover)
             }),
             None => (
