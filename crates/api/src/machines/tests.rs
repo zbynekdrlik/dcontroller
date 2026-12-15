@@ -80,8 +80,8 @@ fn a_part_held_by_its_named_machine_is_one_its_join_does_not_keep_there() {
     ] {
         assert_eq!(held(&parts, &joined, p), None, "{p}");
     }
-    // Named by one join: every part of it is held, the joined one too (its
-    // join taken out, the three stay one machine).
+    // Named by one join: every part of it is held, the joined one too
+    // (joined to any other name, the three stay one machine).
     let named = [join("ABLETON-FOH-dsend", "fohabl")];
     for p in [
         "ABLETON-FOH-dlisten",
@@ -397,6 +397,54 @@ fn a_machine_its_services_name_takes_no_other_name_from_here() {
     assert!(refused(&parts, &[], &ask(&all, "regie", Some("strih-snv"))).is_some());
     assert_eq!(
         refused(&parts, &[], &ask(&["strih-snv-obs"], "STRIH-SNV", None)),
+        None
+    );
+    // The video node and the older hub at 10.77.9.202, an address the
+    // OBS service says its machine has: they take its word too, so the
+    // node joined elsewhere stays and the machine keeps its name.
+    let regie = [join("strih-snv", "regie")];
+    let m = group(&parts, &regie);
+    let strih = m.iter().find(|m| m.name == "strih-snv").unwrap();
+    assert_eq!(strih.parts.len(), 5);
+    assert!(!m.iter().any(|m| m.name == "regie"));
+    for p in ["strih-snv", "10.77.9.202:8790"] {
+        assert_eq!(held(&parts, &[], p).as_deref(), Some("strih-snv"), "{p}");
+    }
+    assert_eq!(
+        refused(&parts, &[], &ask(&["strih-snv"], "regie", None)).as_deref(),
+        Some("strih-snv is in the machine strih-snv, which its services name")
+    );
+}
+
+#[test]
+fn a_join_that_keeps_a_part_in_its_machine_under_another_name_is_refused() {
+    // A machine named X by a join of its Dante side to its video node's
+    // name, with an older service at the node's host joined to Y (stored
+    // before the node was listed). The Dante side is there by its join
+    // only, so it is not held; but joined to Y it stays (with the service)
+    // and the machine would go by Y: refused, as a rename through a part.
+    // Joined to a name nobody uses it leaves: stored.
+    let parts = [
+        part("X", Kind::Video, None, Some("10.0.9.2")),
+        part("10.0.9.2:80", Kind::Service, None, Some("10.0.9.2")),
+        part("desk", Kind::Dante, Some("10.0.7.2"), None),
+    ];
+    let joins = [join("10.0.9.2:80", "Y"), join("desk", "X")];
+    let m = group(&parts, &joins);
+    assert_eq!((m.len(), m[0].name.as_str(), m[0].parts.len()), (1, "X", 3));
+    assert_eq!(held(&parts, &joins, "desk"), None);
+    assert_eq!(
+        refused(&parts, &joins, &ask(&["desk"], "Y", None)).as_deref(),
+        Some("joined to Y, desk would rename the machine X")
+    );
+    assert_eq!(refused(&parts, &joins, &ask(&["desk"], "Z", None)), None);
+    // The machine renamed whole (every row, the name it had): allowed.
+    assert_eq!(
+        refused(
+            &parts,
+            &joins,
+            &ask(&["X", "desk", "10.0.9.2:80"], "Y", Some("X"))
+        ),
         None
     );
 }
