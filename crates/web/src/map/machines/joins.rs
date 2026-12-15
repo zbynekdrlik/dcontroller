@@ -261,6 +261,13 @@ fn what_a_join_or_a_take_out_does_to_a_machines_name_is_asked_of_the_grouping() 
             .collect();
         g
     };
+    // With no place stored at all nobody keeps it: the name goes with the
+    // take-out (the server then has nothing to move).
+    let g = placed(&[]);
+    assert_eq!(
+        crate::machine::out_request(&g, Some(&store(&foreign)), lone).was,
+        some(abl[0])
+    );
     let g = placed(&[(abl[0], "FOH")]);
     assert_eq!(standing_in(&g, lone), Some(abl[0]));
     assert_eq!(standing_in(&g, abl[0]), Some("abl2"));
