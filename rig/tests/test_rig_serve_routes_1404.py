@@ -155,7 +155,7 @@ def test_markers_route_never_reads_the_lease_dir(tmp_path):
 
 def test_an_unreadable_markers_file_is_a_404_never_a_dropped_connection(tmp_path):
     serve = _serve_dir(tmp_path)
-    (serve / rsf.MARKERS_NAME).mkdir()  # a directory where the file should be: open() raises
+    (serve / rsf.MARKERS_NAME).mkdir()  # a directory where the file should be: read_mirror raises OSError
     with _Server(tmp_path / "lease", str(serve)) as s:
         status, _h, _b = s.request("GET", "/rig-qpsk-markers.csv")
     assert status == 404

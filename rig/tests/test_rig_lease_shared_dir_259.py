@@ -11,11 +11,14 @@ same ACL shape (a second uid named in it) and read back, for everything the writ
 second account may do.
 
 What only the live dev1 proves (no second uid without root here): the other account actually
-removing a lockdir this account made. airuleset did that on dev1 (a lockdir made by newlevel removed
-by dcontroller, airuleset#1485). The kernel check it relies on is the one asserted here: the other
-uid's ACL entry, capped by the mask, grants rwx on every dir and rw on every file.
+removing a lockdir this account made, with its files inside. airuleset showed only the empty case on
+dev1 (newlevel's empty `probe.lock` removed by dcontroller, airuleset#1485), which needs nothing but
+write on the parent; removing holder.json and heartbeat inside the other account's lockdir also needs
+the inherited mask, which is what is asserted here: the other uid's ACL entry, capped by the mask,
+grants rwx on every dir and rw on every file. The step-2 cutover's read-back proves the rest live.
 
-Every test points RIG_LEASE_DIR at its own temp dir; dev1's live lease is never touched.
+Every test points RIG_LEASE_DIR at its own temp dir (rig/tests/conftest.py also points the three
+lease variables at a temp dir for every test); dev1's live lease is never touched.
 """
 from __future__ import annotations
 
@@ -83,6 +86,10 @@ def _shared_parent(tmp_path):
     os.setxattr(parent, _ACCESS, _acl_blob(other))
     os.setxattr(parent, _DEFAULT, _acl_blob(other))
     return parent, other
+
+
+def _open_fds() -> int:
+    return len(os.listdir("/proc/self/fd"))
 
 
 def _env(lease_dir, **extra):
@@ -227,21 +234,52 @@ def test_the_side_files_never_give_their_lock_or_content_to_the_world(tmp_path):
         assert os.stat(p).st_mode & 0o007 == 0, p
 
 
+def test_outside_an_acl_dir_the_side_files_follow_the_writers_umask(tmp_path):
+    """0660 is the create mode, not a forced mode: outside a default ACL the umask still narrows it
+    (a 0077 writer keeps its queue and bookings to itself); inside one the ACL mask decides."""
+    lease = tmp_path / "rig-lease"
+    old = os.umask(0o077)
+    try:
+        rlq.beat(str(lease), "zbynekdrlik/camera-box", "run-3", "https://x/3", "full-path", now=NOW)
+        rlb.grant(str(lease), repo="zbynekdrlik/restreamer", max_hold_s=6000, reason="PR 451",
+                  valid_for_s=3600, now=NOW)
+    finally:
+        os.umask(old)
+    for p in (rlq.queue_path(str(lease)), rlq.queue_path(str(lease)) + ".lock",
+              rlb.bookings_path(str(lease)), rlb.bookings_path(str(lease)) + ".lock"):
+        assert os.stat(p).st_mode & 0o077 == 0, f"{p}: mode {os.stat(p).st_mode & 0o777:o}"
+
+
 # --- trust: what another account wrote -----------------------------------------------------------
 
 
-def test_a_dir_with_the_acl_mask_in_its_group_bits_is_trusted_whoever_made_it():
+def test_a_dir_shared_by_acl_is_trusted_whoever_of_the_lease_made_it():
     rlt = _trust()
     me, other, stranger = 1008, 1000, 1234
-    parent = _stat(0o40770, 0)  # root:root 0770 + ACL, as on dev1
-    assert rlt.dir_problem(_stat(0o40770, me), parent, me) is None
-    assert rlt.dir_problem(_stat(0o42770, other), parent, me) is None, "the creator may be the other account"
-    assert rlt.dir_problem(_stat(0o40755, 0), None, me) is None
-    assert rlt.dir_problem(_stat(0o40777, me), parent, me), "world-writable is refused, even this account's"
-    assert rlt.dir_problem(_stat(0o40777, other), parent, me)
-    assert rlt.dir_problem(_stat(0o40770, other), _stat(0o41777, 0), me), "inside sticky /var/tmp: anyone made it"
-    assert rlt.dir_problem(_stat(0o40770, other), _stat(0o40770, stranger), me), "a parent this account does not control"
-    assert rlt.dir_problem(_stat(0o100660, me), parent, me), "not a directory"
+    parent = _stat(0o40770, 0)  # root:root 0770 + a default ACL, as on dev1
+
+    def problem(st, parent_st, *, acl, parent_default_acl=True):
+        return rlt.dir_problem(st, parent_st, me, acl=acl, parent_default_acl=parent_default_acl)
+
+    # dev1: the group bits are the ACL mask
+    assert problem(_stat(0o40770, me), parent, acl=True) is None
+    assert problem(_stat(0o42770, other), parent, acl=True) is None, "the creator may be the other account"
+    assert problem(_stat(0o40770, 0), None, acl=True) is None, "the parent itself"
+    # no ACL: only the owner writes unless the group bits say otherwise
+    assert problem(_stat(0o40755, 0), None, acl=False) is None
+    assert problem(_stat(0o40700, me), parent, acl=False) is None
+    # refused
+    assert problem(_stat(0o40777, me), parent, acl=True), "world-writable is refused, even this account's"
+    assert problem(_stat(0o40777, other), parent, acl=True)
+    assert problem(_stat(0o40770, me), parent, acl=False), "a plain group: any member may write"
+    assert problem(_stat(0o42775, 0), None, acl=False), "/var/local root:staff 2775: any staff member"
+    assert problem(_stat(0o40755, other), parent, acl=False), "another account's own dir, not shared by ACL"
+    assert problem(_stat(0o40770, other), _stat(0o40755, 0), acl=True, parent_default_acl=False), \
+        "/home/<someone>: root owns /home but shares nothing by ACL"
+    assert problem(_stat(0o40770, other), _stat(0o41777, 0), acl=True), "inside sticky /var/tmp: anyone made it"
+    assert problem(_stat(0o40770, other), _stat(0o40770, stranger), acl=True), \
+        "a parent this account does not control"
+    assert problem(_stat(0o100660, me), parent, acl=True), "not a directory"
 
 
 def test_a_file_of_another_account_is_trusted_only_where_no_outsider_can_write():
@@ -255,18 +293,33 @@ def test_a_file_of_another_account_is_trusted_only_where_no_outsider_can_write()
     assert rlt.file_problem(_stat(0o010660, me), None, me), "a FIFO is not a regular file"
 
 
-def test_a_serve_dir_with_group_bits_is_accepted_and_a_world_writable_one_refused(tmp_path):
+def test_a_serve_dir_with_an_acl_mask_is_accepted_a_plain_group_or_world_writable_one_refused(tmp_path):
     lease = tmp_path / "rig-lease"
     d = tmp_path / "serve"
     d.mkdir()
     os.chmod(d, 0o770)
-    assert rsf.serve_dir_problem(str(d), str(lease)) is None
+    assert "group" in rsf.serve_dir_problem(str(d), str(lease)), "no ACL: the group bits are a real group"
+    os.setxattr(d, _ACCESS, _acl_blob(os.geteuid() + 1))
+    assert rsf.serve_dir_problem(str(d), str(lease)) is None, "with an ACL the group bits are its mask"
     os.chmod(d, 0o2770)
     assert rsf.serve_dir_problem(str(d), str(lease)) is None
     os.chmod(d, 0o777)
     assert "every account" in rsf.serve_dir_problem(str(d), str(lease))
     os.chmod(d, 0o1777)
     assert rsf.serve_dir_problem(str(d), str(lease)), "sticky does not make a world-writable dir trusted"
+
+
+def test_a_serve_dir_made_outside_the_shared_parent_stays_private(tmp_path):
+    """Without a default ACL above it nobody else needs the serve dir: it is made 0700, whatever the
+    writer's umask (0770 under umask 002 would be a plain group the check refuses)."""
+    d = tmp_path / "a" / "serve"
+    old = os.umask(0o002)
+    try:
+        rsf.ensure_serve_dir(str(d), str(tmp_path / "rig-lease"))
+    finally:
+        os.umask(old)
+    assert d.stat().st_mode & 0o077 == 0, f"mode {d.stat().st_mode & 0o777:o}"
+    assert rsf.serve_dir_problem(str(d), str(tmp_path / "rig-lease")) is None
 
 
 def test_the_serve_dir_made_in_the_shared_parent_passes_the_writers_check(tmp_path):
@@ -285,6 +338,39 @@ def test_a_world_writable_markers_file_is_never_served(tmp_path):
     assert rsf.read_mirror(str(f), time.time()) is not None
     os.chmod(f, 0o666)
     assert rsf.read_mirror(str(f), time.time()) is None
+
+
+def test_a_directory_in_place_of_the_markers_file_never_leaks_an_fd(tmp_path):
+    """The unattended server answers every such GET with a 404; a leaked fd per request would end
+    with no fd left for /rig-lease.json and the write routes."""
+    serve = tmp_path / "serve"
+    serve.mkdir(mode=0o700)
+    (serve / rsf.MARKERS_NAME).mkdir()
+    before = _open_fds()
+    for _ in range(30):
+        try:
+            rsf.read_mirror(str(serve / rsf.MARKERS_NAME), time.time())
+        except OSError:
+            pass  # the server's 404 path
+    assert _open_fds() == before
+
+
+def test_another_accounts_file_in_a_dir_not_shared_by_acl_is_never_trusted(tmp_path, monkeypatch):
+    """The refusal through the real code paths: seen from another uid, this account's files in a
+    plain temp dir (no ACL, a parent nobody shared) are another account's, and neither the served
+    marker file nor a side file is trusted."""
+    serve = tmp_path / "serve"
+    serve.mkdir(mode=0o700)
+    f = serve / rsf.MARKERS_NAME
+    f.write_bytes(b"index,frame_id,emit_ts_ns\n")
+    lease = tmp_path / "rig-lease"
+    rlq.beat(str(lease), "zbynekdrlik/camera-box", "run-3", "https://x/3", "full-path", now=NOW)
+    assert rsf.read_mirror(str(f), time.time()) is not None
+    assert [q["run_id"] for q in rlq.queue(str(lease), NOW)] == ["run-3"]
+    real = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: real + 1)
+    assert rsf.read_mirror(str(f), time.time()) is None
+    assert rlq.queue(str(lease), NOW) == []
 
 
 def test_a_planted_symlink_never_serves_its_target(tmp_path):
