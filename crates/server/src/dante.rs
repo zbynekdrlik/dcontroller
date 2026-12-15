@@ -66,6 +66,8 @@ struct Entry {
     clock: Option<Result<api::Clock, String>>,
     /// The last network read: the interfaces, or why there are none.
     network: Option<Result<Vec<api::NetPort>, String>>,
+    /// The port mode that read gave, when the device offers one (#268).
+    port_mode: Option<api::netcfg::PortModes>,
     read_at: Option<u64>,
     error: Option<String>,
     /// When the next read is due; `None` = now.
@@ -350,6 +352,7 @@ impl State {
                                 info: None,
                                 clock: None,
                                 network: None,
+                                port_mode: None,
                                 own_at: None,
                                 down: BTreeSet::new(),
                                 pending_status: Vec::new(),
@@ -510,6 +513,7 @@ impl State {
                 }
                 if r.network.is_some() {
                     e.network = r.network;
+                    e.port_mode = r.port_mode;
                 }
                 e.read_at = Some(unix);
                 e.error = None;
@@ -805,6 +809,7 @@ impl State {
                     clock_error: e.clock.clone().and_then(Result::err),
                     network: e.network.clone().and_then(Result::ok),
                     network_error: e.network.clone().and_then(Result::err),
+                    port_mode: e.port_mode,
                     read_at: e.read_at,
                     error: e.error.clone(),
                     carriage: self
@@ -859,6 +864,9 @@ pub struct Read {
     pub clock: Option<Result<api::Clock, String>>,
     /// `None`: not read this time (the last one stays).
     pub network: Option<Result<Vec<api::NetPort>, String>>,
+    /// The port mode read with `network` (#268): `None` when that read
+    /// failed, the mode does not read or the device offers no choice.
+    pub port_mode: Option<api::netcfg::PortModes>,
     /// Its TX flows and the list form that answered, when a listed
     /// receiver subscribes to it (#163); `None`: not read this time.
     pub flows: Option<Result<(Flows, ListForm), String>>,
@@ -883,11 +891,22 @@ pub fn network_view(ports: &[NetInterface]) -> Vec<api::NetPort> {
 }
 
 /// Asks `device` for its network interfaces from our address `our` (UDP
-/// 8700, read-only).
-pub fn read_network(our: Ipv4Addr, device: &Device) -> Result<Vec<api::NetPort>, String> {
-    info_client::network_info(our, *device.arc.ip(), device.device_id, INFO_WAIT)
-        .map(|n| network_view(&n))
-        .map_err(|e| e.to_string())
+/// 8700, read-only), and the port mode in the same reply (#268), when the
+/// device offers a choice of it.
+pub fn read_network(
+    our: Ipv4Addr,
+    device: &Device,
+) -> (
+    Result<Vec<api::NetPort>, String>,
+    Option<api::netcfg::PortModes>,
+) {
+    match crate::netcfg::read_net(our, *device.arc.ip(), device.device_id, INFO_WAIT) {
+        Ok(n) => (
+            Ok(network_view(&n.list)),
+            n.offered().map(crate::netcfg::modes_view),
+        ),
+        Err(e) => (Err(e.to_string()), None),
+    }
 }
 
 /// A clock id as a MAC.
@@ -1018,6 +1037,7 @@ pub fn read_device(c: &mut impl Call, name: &str) -> Result<Read, ReadError> {
         info: None,
         clock: None,
         network: None,
+        port_mode: None,
         flows: None,
     })
 }
@@ -1287,7 +1307,9 @@ fn run(
                         r.info = read_info(ip, &device, &mut udp);
                     }
                     r.clock = Some(read_clock(ip, &device));
-                    r.network = Some(read_network(ip, &device));
+                    let (network, port_mode) = read_network(ip, &device);
+                    r.network = Some(network);
+                    r.port_mode = port_mode;
                     if let Some(form) = want_flows {
                         r.flows = Some(
                             dstack::arc::flows::read_tx_flows(&mut udp, form)
@@ -1302,6 +1324,7 @@ fn run(
                     settings = ?r.settings,
                     clock = ?r.clock,
                     network = ?r.network,
+                    port_mode = ?r.port_mode,
                     flows = ?r.flows.as_ref().map(|f| f.as_ref().map(|(f, _)| f.flows.len())),
                     ms = started.elapsed().as_millis() as u64, "dante: channels read")
                 }
@@ -1433,6 +1456,7 @@ mod tests {
             info: None,
             clock: None,
             network: None,
+            port_mode: None,
             flows: None,
         }
     }
@@ -1555,6 +1579,7 @@ mod tests {
             info: None,
             clock: None,
             network: None,
+            port_mode: None,
             flows: None,
         };
         let now = Instant::now();
@@ -1638,6 +1663,42 @@ mod tests {
         let d = &s.view().devices[0];
         assert_eq!(d.network, None);
         assert_eq!(d.network_error.as_deref(), Some("no reply"));
+    }
+
+    #[test]
+    fn the_port_mode_comes_and_goes_with_the_network_read() {
+        // #268: read with the network info, kept while the network is not
+        // read, gone with a network read that failed.
+        use api::netcfg::{PortMode, PortModes};
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        s.apply(Change::Added(dev("Desk", 1)));
+        let now = Instant::now();
+        let modes = PortModes::new(PortMode::Redundant, PortMode::Switched);
+        let with = |network, port_mode| Read {
+            network,
+            port_mode,
+            ..read("Vox")
+        };
+        let ports = vec![api::NetPort::default(), api::NetPort::default()];
+        s.record(
+            &dev("Desk", 1),
+            Ok(with(Some(Ok(ports.clone())), Some(modes))),
+            now,
+            1,
+        );
+        assert_eq!(s.view().devices[0].port_mode, Some(modes));
+        s.record(&dev("Desk", 1), Ok(with(None, None)), now, 2);
+        assert_eq!(s.view().devices[0].port_mode, Some(modes));
+        s.record(
+            &dev("Desk", 1),
+            Ok(with(Some(Err("no reply".into())), None)),
+            now,
+            3,
+        );
+        assert_eq!(s.view().devices[0].port_mode, None);
+        // A read with no mode offered (one interface): none.
+        s.record(&dev("Desk", 1), Ok(with(Some(Ok(ports)), None)), now, 4);
+        assert_eq!(s.view().devices[0].port_mode, None);
     }
 
     fn status(ports: Vec<u16>, gm: [u8; 6]) -> ClockStatus {
@@ -2031,6 +2092,7 @@ mod tests {
                 info: None,
                 clock: None,
                 network: None,
+                port_mode: None,
                 flows: None,
             }),
             now,

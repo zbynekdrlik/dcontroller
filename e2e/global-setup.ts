@@ -433,12 +433,15 @@ function startNoSettings(at: string): Promise<Server> {
 }
 
 // vdisplay's test double (#197; config v2 since vstack v0.1.42, #227;
-// `cpus` since v0.1.43, #241): vdisplay's own schema and sources, a config
-// of two screens (HDMI-A-3 has none yet: a port never set) and no CPU
-// cores set, a status in v0.1.43's own shape (`screens` per connector,
-// `receivers`, `cpus` in force and `cpus_error`), an ETag per revision and
-// a PUT that takes If-Match (412 when stale). It keeps each request's
-// User-Agent for `GET /_test/agents`.
+// `cpus` since v0.1.43, #241; the Dante channel retired in v0.1.46, #267):
+// vdisplay v0.1.46's own schema and sources, a config of two screens
+// (HDMI-A-3 has none yet: a port never set) and no CPU cores set, a status
+// in its own shape (`screens` per connector, `receivers`, `cpus` in force
+// and `cpus_error`), an ETag per revision and a PUT that takes If-Match
+// (412 when stale). As v0.1.46 does, a PUT's `audio.dante_channel` is
+// taken only as null and never written back, and a `dante` sound source is
+// refused (400). It keeps each request's User-Agent for `GET
+// /_test/agents` and each PUT's body as sent for `GET /_test/puts`.
 function startVdisplay(at: string): Promise<Server> {
   // The schema as its file is, never through JSON.stringify: its float
   // defaults (`0.0`, `-1.0`) reach the page as vdisplay writes them.
@@ -448,7 +451,7 @@ function startVdisplay(at: string): Promise<Server> {
   const screen = (enabled: boolean, ndi: string | null) => ({
     enabled,
     video: { ndi_source: ndi, bandwidth: "full" },
-    audio: { source: "ndi", sync: "lowest_latency", dante_channel: null, pcm: "default", latency_ms: 60, gain_db: 0.0, limiter_ceiling_dbfs: -1.0 },
+    audio: { source: "ndi", sync: "lowest_latency", pcm: "default", latency_ms: 60, gain_db: 0.0, limiter_ceiling_dbfs: -1.0 },
     output: { card: "auto", mode: "auto" },
   });
   const first = () => ({
@@ -518,7 +521,20 @@ function startVdisplay(at: string): Promise<Server> {
   let config: any = first();
   let rev = 1;
   let agents: string[] = [];
+  let puts: string[] = [];
   const etag = () => `"vd${rev}"`;
+  // v0.1.46's refusal of a config naming Dante (vstack#76), as it words it;
+  // null otherwise, the retired key taken off (never written back).
+  const retired = (body: any): string | null => {
+    for (const s of Object.values<any>(body.screens ?? {})) {
+      const audio = s?.audio ?? {};
+      if (audio.source === "dante") return "config: unknown variant `dante`, expected `ndi` or `off`";
+      if ("dante_channel" in audio && audio.dante_channel !== null)
+        return "config: dante_channel: retired, only null is read (vstack#76: no Dante inside vdisplay, the sound on media boxes is dstack's dlisten)";
+      delete audio.dante_channel;
+    }
+    return null;
+  };
   const [host, port] = at.split(":");
   return new Promise((ok, fail) => {
     const server = createServer((req, res) => {
@@ -535,7 +551,7 @@ function startVdisplay(at: string): Promise<Server> {
           const { cpus, cpus_error } = cores(config);
           send(200, {
             app: "vdisplay",
-            version: "0.1.43",
+            version: "0.1.46",
             run_id: "e2e-vdisplay",
             health: cpus_error ? "warn" : "ok",
             problems: cpus_error ? [`cpus: ${cpus_error}`] : [],
@@ -556,20 +572,27 @@ function startVdisplay(at: string): Promise<Server> {
           res.end(schema);
         } else if (at === "GET /api/sources") send(200, sources);
         else if (at === "PUT /api/config") {
+          puts.push(raw);
           const body = JSON.parse(raw);
-          if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
-          // The config format the form never shows (`version`, const 2):
-          // a save that lost it is refused.
+          // vdisplay parses and checks the body before If-Match: a body
+          // naming Dante, or one that lost the config format the form
+          // never shows (`version`, const 2), is refused (400) even when
+          // stale.
+          const refused = retired(body);
+          if (refused) send(400, { error: refused });
           else if (body.version !== 2) send(400, { error: "version: must be 2" });
+          else if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
           else {
             config = body;
             rev += 1;
             send(200, config, true);
           }
         } else if (at === "GET /_test/agents") send(200, agents);
+        else if (at === "GET /_test/puts") send(200, puts);
         else if (at === "POST /_test/reset") {
           config = first();
           agents = [];
+          puts = [];
           rev += 1;
           send(200, { rev });
         } else send(404, { error: "not found" });

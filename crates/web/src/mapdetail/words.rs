@@ -159,14 +159,13 @@ pub(super) fn what(d: Detail) -> Option<String> {
             })
         }),
         map::Sel::Device { name } => {
-            // Its addressing per interface (#224).
+            // Its addressing per interface (#224) and port mode (#268).
             let addressing = d.ctl.devices.with(|x| match x {
                 Some(Ok(x)) => x
                     .devices
                     .iter()
                     .find(|v| hist::same_name(&v.name, &name))
-                    .and_then(|v| v.network.as_deref())
-                    .and_then(crate::netcfg::what),
+                    .and_then(|v| crate::netcfg::what(v.network.as_deref()?, v.port_mode.as_ref())),
                 _ => None,
             });
             d.all.with(|g| {

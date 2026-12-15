@@ -109,10 +109,23 @@ impl Walk<'_> {
         self.all.iter().find(|f| f.path == path)
     }
 
+    /// The member at `at` makes a field: it is one, or holds one.
+    fn has_field(&self, at: &[String]) -> bool {
+        self.all.iter().any(|f| f.path.starts_with(at))
+    }
+
     fn collect(&self, node: &Value, path: &[String], head: &str, out: &mut Vec<Section>) {
         let Some((map, list)) = object(self.root, node, self.config, path) else {
             return;
         };
+        // A member that makes no field is no member (#267: a key the
+        // operator does not set, `super::hidden`, or an object of only
+        // such keys): it splits no section and keeps no group of items
+        // from being a table.
+        let list: Vec<(String, &Value)> = list
+            .into_iter()
+            .filter(|(k, _)| self.has_field(&path_to(path, k)))
+            .collect();
         if !path.is_empty()
             && let Some(t) = self.table(map, &list, path)
         {
@@ -366,6 +379,69 @@ mod tests {
         assert_eq!(sound[1].label, "Sound › Gain");
     }
 
+    /// A key the operator does not set (`readOnly`, `deprecated`, #267) is
+    /// no part of the form: an object of them between two fields does not
+    /// split them into two sections, and one among a group's items does
+    /// not keep the group from being a table (#267's review).
+    #[test]
+    fn a_hidden_object_splits_no_section_and_keeps_no_table_from_forming() {
+        let s = json!({"type": "object", "properties": {
+            "a": {"type": "number"},
+            "gone": {"type": "object", "deprecated": true,
+                "properties": {"x": {"type": "number"}}},
+            "b": {"type": "number"}}});
+        let out = sections(&s, &Value::Null);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let Body::Fields(f) = &out[0].body else {
+            panic!("{out:?}")
+        };
+        assert_eq!(f.iter().map(Field::key).collect::<Vec<_>>(), ["a", "b"]);
+        let item = json!({"type": "object", "properties": {"level": {"type": "number"}}});
+        let g = json!({"type": "object", "properties": {"g": {"type": "object", "title": "G",
+            "properties": {"k1": item, "k2": item,
+                "meta": {"type": "object", "readOnly": true,
+                    "properties": {"n": {"type": "string"}}}}}}});
+        let out = sections(&g, &Value::Null);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].head, "G");
+        let Body::Table(t) = &out[0].body else {
+            panic!("{out:?}")
+        };
+        let rows: Vec<&str> = t.rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(rows, ["k1", "k2"]);
+    }
+
+    /// The same one level down: an object that is not hidden itself but
+    /// holds only hidden keys (a v0.1.46 `audio` with nothing but the
+    /// retired `dante_channel`) makes no field, so it is no member either
+    /// (#267's second review).
+    #[test]
+    fn an_object_of_only_hidden_keys_splits_no_section_and_keeps_no_table_from_forming() {
+        let retired = json!({"type": "null", "readOnly": true, "deprecated": true});
+        let s = json!({"type": "object", "properties": {
+            "a": {"type": "number"},
+            "audio": {"type": "object", "properties": {"dante_channel": retired}},
+            "b": {"type": "number"}}});
+        let out = sections(&s, &Value::Null);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let Body::Fields(f) = &out[0].body else {
+            panic!("{out:?}")
+        };
+        assert_eq!(f.iter().map(Field::key).collect::<Vec<_>>(), ["a", "b"]);
+        let item = json!({"type": "object", "properties": {"level": {"type": "number"}}});
+        let g = json!({"type": "object", "properties": {"g": {"type": "object", "title": "G",
+            "properties": {"k1": item, "k2": item,
+                "meta": {"type": "object",
+                    "properties": {"n": {"type": "string", "deprecated": true}}}}}}});
+        let out = sections(&g, &Value::Null);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let Body::Table(t) = &out[0].body else {
+            panic!("{out:?}")
+        };
+        let rows: Vec<&str> = t.rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(rows, ["k1", "k2"]);
+    }
+
     #[test]
     fn items_that_differ_or_nest_are_no_table() {
         // Different fields: sections, not a table.
@@ -398,8 +474,8 @@ mod tests {
         assert_eq!(sections(&flat, &Value::Null).len(), 1);
     }
 
-    /// vdisplay v0.1.42 (config v2, vstack#67): `screens` is a map of the
-    /// box's connectors, each a screen with objects inside.
+    /// vdisplay's config v2 (vstack#67; v0.1.46's schema, vstack#76): `screens`
+    /// is a map of the box's connectors, each a screen with objects inside.
     fn vdisplay_v2() -> (Value, Value) {
         let schema: Value = serde_json::from_str(include_str!(
             "../../../../e2e/fixtures/vdisplay-schema.json"
@@ -435,11 +511,11 @@ mod tests {
         let rows: Vec<&str> = t.rows.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(rows, ["HDMI-A-1", "HDMI-A-2", "HDMI-A-3"]);
         // A column per leaf, in the schema's order; each object inside the
-        // item named once above its columns.
+        // item named once above its columns. No Dante channel: v0.1.46
+        // retired it (`readOnly`, `deprecated`, vstack#76).
         assert_eq!(
             t.columns,
             [
-                "Dante channel",
                 "Gain",
                 "Device buffer",
                 "Limiter ceiling",
@@ -456,7 +532,7 @@ mod tests {
         assert_eq!(
             t.heads,
             [
-                ("Sound".to_owned(), 7),
+                ("Sound".to_owned(), 6),
                 (String::new(), 1),
                 ("HDMI output".to_owned(), 2),
                 ("Picture".to_owned(), 2)
@@ -477,8 +553,8 @@ mod tests {
             ]
         );
         let third: Vec<String> = t.rows[2].cells.iter().map(Field::key).collect();
-        assert_eq!(third[7], "screens.HDMI-A-3.enabled");
-        assert_eq!(third[11], "screens.HDMI-A-3.video.ndi_source");
+        assert_eq!(third[6], "screens.HDMI-A-3.enabled");
+        assert_eq!(third[10], "screens.HDMI-A-3.video.ndi_source");
         // Every field is in the table but the box's CPU cores, in its own
         // section above.
         let n: usize = t.rows.iter().map(|r| r.cells.len()).sum();

@@ -81,6 +81,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         // A device's addressing (#224): set on an interface, the reboot
         // that applies it, its return.
         ("addressing", "set") => format!("set IP of {} @ {}", e.rx_label, e.rx_device),
+        // Its port mode (#268).
+        ("addressing", "ports") => format!("set ports @ {}", e.rx_device),
         ("addressing", "reboot") => format!("reboot @ {}", e.rx_device),
         ("addressing", _) => format!("back after the reboot @ {}", e.rx_device),
         ("status", "mdns") => format!("mDNS sender {} ({})", e.rx_label, e.rx_device),
@@ -466,6 +468,42 @@ mod tests {
         );
         assert_eq!(value_text(&e.kind, &e.name_before), "always");
         assert_eq!(value_text(&e.kind, &e.name_after), "only when on");
+    }
+
+    #[test]
+    fn a_port_mode_entry_names_its_device_and_both_modes() {
+        // #268: the set, then the reboot and the return that run it.
+        let e = ChangeEntry {
+            kind: "addressing".into(),
+            what: "ports".into(),
+            rx_device: "stage-rack".into(),
+            name_before: Some("primary DHCP 10.77.7.106/24; ports redundant".into()),
+            name_asked: Some("ports switched".into()),
+            ..ChangeEntry::default()
+        };
+        let ix = chan::Index::default();
+        assert_eq!(change_target(&ix, &e), "set ports @ stage-rack");
+        assert_eq!(
+            changes::around(&change_target(&ix, &e), "stage-rack"),
+            Some(("set ports @ ", ""))
+        );
+        assert_eq!(
+            value_text(&e.kind, &e.name_before),
+            "primary DHCP 10.77.7.106/24; ports redundant"
+        );
+        let reboot = ChangeEntry {
+            what: "reboot".into(),
+            ..e.clone()
+        };
+        assert_eq!(change_target(&ix, &reboot), "reboot @ stage-rack");
+        let back = ChangeEntry {
+            what: "back".into(),
+            ..e
+        };
+        assert_eq!(
+            change_target(&ix, &back),
+            "back after the reboot @ stage-rack"
+        );
     }
 
     #[test]

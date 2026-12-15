@@ -434,17 +434,19 @@ fn a_nested_list_of_objects_takes_the_field_its_schema_names() {
     );
 }
 
-/// One vdisplay v0.1.42 screen as its config writes it (`ScreenConfig`).
+/// One vdisplay screen as its config writes it (`ScreenConfig`): v0.1.46
+/// writes no `dante_channel` (vstack#76, retired).
 fn screen(enabled: bool, ndi: Value, card: &str, mode: &str) -> Value {
-    json!({"audio": {"dante_channel": null, "gain_db": 0.0, "latency_ms": 60,
+    json!({"audio": {"gain_db": 0.0, "latency_ms": 60,
             "limiter_ceiling_dbfs": -1.0, "pcm": "default", "source": "ndi",
             "sync": "lowest_latency"},
         "enabled": enabled, "output": {"card": card, "mode": mode},
         "video": {"bandwidth": "full", "ndi_source": ndi}})
 }
 
-/// vdisplay's own answers at config v2 (vstack v0.1.42, vstack#67): `GET
-/// /api/schema` as the tag's release binary serves it, with a box's three
+/// vdisplay's own answers at config v2 (vstack#67; `cpus` since v0.1.43,
+/// vstack#51; `audio.dante_channel` retired in v0.1.46, vstack#76): `GET
+/// /api/schema` as the v0.1.46 release binary serves it, with a box's three
 /// HDMI connectors listed as `config_schema(connectors)` lists them, and
 /// `GET /api/sources` in its shape (an N100's card with HDMI-A-1..3, the
 /// third with no monitor, and a second card). The config has two screens:
@@ -483,19 +485,19 @@ fn a_maps_items_are_named_by_their_keys_and_carry_their_defaults() {
     let (schema, _, config) = v2();
     let f = fields(&schema, &config);
     // The box's CPU cores (v0.1.43, vstack#51), then three connectors of
-    // twelve fields; the config format is no field.
-    assert_eq!(f.len(), 37);
+    // eleven fields; the config format is no field, nor is the retired
+    // Dante channel (v0.1.46, vstack#76).
+    assert_eq!(f.len(), 34);
     assert_eq!(f[0].key(), "cpus");
     assert!(f[0].item.is_none());
     assert_eq!(
         items(&f),
         ["screens.HDMI-A-1", "screens.HDMI-A-2", "screens.HDMI-A-3"]
     );
-    let keys: Vec<String> = f[13..25].iter().map(Field::key).collect();
+    let keys: Vec<String> = f[12..23].iter().map(Field::key).collect();
     assert_eq!(
         keys,
         [
-            "screens.HDMI-A-2.audio.dante_channel",
             "screens.HDMI-A-2.audio.gain_db",
             "screens.HDMI-A-2.audio.latency_ms",
             "screens.HDMI-A-2.audio.limiter_ceiling_dbfs",
@@ -539,7 +541,7 @@ fn a_maps_other_keys_in_the_config_are_items_of_its_item_schema() {
     // its row, after the listed ones.
     config["screens"]["auto"] = screen(true, Value::Null, "auto", "auto");
     let f = fields(&schema, &config);
-    assert_eq!(f.len(), 49);
+    assert_eq!(f.len(), 45);
     assert_eq!(
         items(&f),
         [
@@ -718,6 +720,130 @@ fn an_absent_value_is_offered_as_an_empty_choice() {
         choices(card, cards, "auto"),
         ["auto", "/dev/dri/card0", "/dev/dri/card1"]
     );
+}
+
+/// vdisplay v0.1.46 (vstack#76, owner 15.12.2026: no Dante inside
+/// vdisplay): `audio.dante_channel` is `{"type": "null", "readOnly": true,
+/// "deprecated": true}` with no title, and the sound source is `ndi` or
+/// `off`. The form shows no Dante anywhere, and nothing it saves names one:
+/// a new screen carries no retired key, a source is never `dante`.
+#[test]
+fn vdisplays_retired_dante_channel_is_no_field_and_no_save_names_dante() {
+    let (schema, _, mut config) = v2();
+    let f = fields(&schema, &config);
+    assert!(
+        f.iter()
+            .all(|x| !x.key().contains("dante") && !x.label.contains("Dante")),
+        "{f:?}"
+    );
+    for k in ["HDMI-A-1", "HDMI-A-2", "HDMI-A-3"] {
+        let source = by(&f, &format!("screens.{k}.audio.source"));
+        assert_eq!(source.kind, Kind::Choice(vec![json!("ndi"), json!("off")]));
+        assert!(!source.nullable);
+    }
+    // A new screen is vdisplay's own new one (`Config::default()`): no
+    // retired key.
+    let third = by(&f, "screens.HDMI-A-3.audio.source");
+    assert_eq!(
+        third.item.as_ref().unwrap().defaults,
+        schema["properties"]["screens"]["default"]["auto"]
+    );
+    put(third, &mut config, json!("off"));
+    put(
+        by(&f, "screens.HDMI-A-1.audio.source"),
+        &mut config,
+        json!("off"),
+    );
+    let mut want = screen(true, Value::Null, "auto", "auto");
+    want["audio"]["source"] = json!("off");
+    assert_eq!(config["screens"]["HDMI-A-3"], want);
+    assert_eq!(config["screens"]["HDMI-A-1"], want);
+    // The whole config the save sends names no Dante.
+    assert!(!config.to_string().contains("dante"), "{config}");
+}
+
+/// A `deprecated` key (JSON Schema 2019-09) is no field, as a `readOnly`
+/// one is: a leaf or a whole object, as written or behind a `$ref`. A new
+/// item takes neither kind's value, even one its object's own `default`
+/// names: the service keeps or ignores such a key, so the form never
+/// writes one (vstack#76: v0.1.46 reads a retired `dante_channel` only as
+/// null and never writes it back).
+#[test]
+fn a_deprecated_or_read_only_key_is_no_field_and_no_new_items_value() {
+    let schema = json!({"type": "object", "properties": {
+        "old": {"type": ["string", "null"], "deprecated": true, "default": null},
+        "gone": {"type": "object", "deprecated": true,
+            "properties": {"a": {"type": "number"}}},
+        "via": {"$ref": "#/$defs/Old"},
+        "kept": {"type": "number", "deprecated": false},
+        "ports": {"type": "object",
+            "additionalProperties": {"type": "object",
+                "default": {"id": "x", "legacy": 1, "gain": -3},
+                "properties": {
+                    "id": {"type": "string", "readOnly": true, "default": "p"},
+                    "legacy": {"type": "integer", "deprecated": true, "default": 2},
+                    "on": {"type": "boolean", "default": true},
+                    "gain": {"type": "number"}}},
+            "properties": {"A": {"$ref": "#/properties/ports/additionalProperties"}}}},
+        "$defs": {"Old": {"type": "integer", "deprecated": true}}});
+    let f = fields(&schema, &Value::Null);
+    let keys: Vec<String> = f.iter().map(Field::key).collect();
+    assert_eq!(keys, ["kept", "ports.A.on", "ports.A.gain"]);
+    let on = by(&f, "ports.A.on");
+    assert_eq!(
+        on.item.as_ref().unwrap().defaults,
+        json!({"gain": -3, "on": true})
+    );
+    let mut config = json!({});
+    put(on, &mut config, json!(false));
+    assert_eq!(config, json!({"ports": {"A": {"gain": -3, "on": false}}}));
+}
+
+/// A key hidden only behind its `$ref` is still kept out of a new item,
+/// even where the item's own `default` names it, and taking it out keeps
+/// the other keys' order: the save's body and its change list follow it
+/// (#267's review).
+#[test]
+fn a_new_item_drops_a_key_hidden_behind_its_ref_and_keeps_the_others_order() {
+    let schema = json!({"type": "object", "properties": {"ports": {"type": "object",
+        "additionalProperties": {"type": "object",
+            "default": {"older": 5, "c": 3, "a": 1, "b": 2},
+            "properties": {
+                "older": {"$ref": "#/$defs/Old"},
+                "c": {"type": "number"},
+                "a": {"type": "number"},
+                "b": {"type": "number"}}},
+        "properties": {"A": {"$ref": "#/properties/ports/additionalProperties"}}}},
+        "$defs": {"Old": {"type": "integer", "deprecated": true}}});
+    let f = fields(&schema, &Value::Null);
+    let item = by(&f, "ports.A.a").item.as_ref().unwrap();
+    let keys: Vec<&String> = item.defaults.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["c", "a", "b"]);
+}
+
+/// A box still on vdisplay v0.1.43-v0.1.45 serves its own older schema:
+/// `audio.dante_channel` a text-or-none field "Dante channel", the key in
+/// every screen it writes. The form follows that box's schema, as it
+/// follows every service's (#197: no per-service code), and a new screen
+/// there is that box's own new one, the key at null.
+#[test]
+fn a_box_before_v0_1_46_keeps_its_own_older_screen() {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../../e2e/fixtures/vdisplay-0.1.43-schema.json"
+    ))
+    .unwrap();
+    let mut old = screen(true, Value::Null, "auto", "auto");
+    old["audio"]["dante_channel"] = Value::Null;
+    let config = json!({"version": 2, "screens": {"HDMI-A-1": old.clone()}});
+    let f = fields(&schema, &config);
+    assert_eq!(f.len(), 37);
+    let dante = by(&f, "screens.HDMI-A-1.audio.dante_channel");
+    assert_eq!(
+        (dante.title.as_str(), &dante.kind, dante.nullable),
+        ("Dante channel", &Kind::Text, true)
+    );
+    let third = by(&f, "screens.HDMI-A-3.audio.source");
+    assert_eq!(third.item.as_ref().unwrap().defaults, old);
 }
 
 /// vdisplay v0.1.43's CPU cores (vstack#51): a list of whole numbers or

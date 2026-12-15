@@ -67,6 +67,17 @@ What only the live dev1 proves: the other account really removing what this one 
 
 The marker file is on disk now (the runtime dir was tmpfs): the mirror's rewrites land on dev1's SSD.
 
+## The restreamer window (15.12.2026)
+
+ROZHODNUTÉ by the owner on camera-box#1580 (15.12.2026): restreamer holds the rig only 00:00-07:00 local time; camera-box's diff for its own copy is on #259 (comment 7743644244, camera-box `72cc1343c3`, not yet pushed when this was written). The same rule here, with one change of shape: the window table can be replaced by `RIG_LEASE_WINDOWS` (JSON), because this repo's tests start the server and the writers as processes a monkeypatch does not reach.
+
+| File | Changed |
+|---|---|
+| `rig/lease/rig_lease_booking.py` | `WINDOWS = {"zbynekdrlik/restreamer": (0, 7)}`, `WINDOW_TZ = "Europe/Bratislava"`; `windows()` (`RIG_LEASE_WINDOWS` when set; an unreadable value keeps the table and says so on stderr), `window_text`, `in_window` (the window's end on the day the hold started, so no hold spans two nights; the end is `opens + (to - from) h`, never `replace(hour=24)`); `admit` takes `start` (an extend passes its acquire) and admits without a booking only inside the ceiling AND the window; an ask records its `window` |
+| `rig/lease/rig_lease_write.py` | the 403 `booking_required` and `extend_not_granted` replies carry `window`; `_extend` passes the holder's `acquired_at` to `admit`; the route docs name the field |
+| `rig/tests/conftest.py` | every test runs with `RIG_LEASE_WINDOWS={}` (every hour open), so the tests that hold the rig as restreamer do not pass or fail by the clock |
+| `rig/tests/test_rig_lease_window_1580.py` | new (dcontroller's own): the table, holds inside and outside or past the window, other repos, a camera-box booking, an extend measured from its acquire, the 403s with the window through the write routes, an unreadable override, the tests' override |
+
 ## Ported from Rust
 
 camera-box tested the shell client from three Rust files that run only bash against it; their crate leaves for vstack (vstack#72), so they are ported to pytest in `rig/tests/test_rig_lease_harness_830.py`, one test per Rust test with the same assertions (11 tests):

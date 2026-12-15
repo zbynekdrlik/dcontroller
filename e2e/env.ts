@@ -152,12 +152,13 @@ export const INTERCOM = {
   phone: "phone-e2e",
 } as const;
 
-// vdisplay's shape (#197; config v2 since vstack v0.1.42, #227): a double
-// serving vdisplay's own schema and sources (`e2e/fixtures/vdisplay-*.json`,
-// the same files the unit tests read), its box under the test device's too.
-// A screen per HDMI connector; a screen's mode lists within its card and its
-// connector. `GET /_test/agents` gives the User-Agent of every request it
-// had; `POST /_test/reset` puts its first config back.
+// vdisplay's shape (#197; config v2 since vstack v0.1.42, #227; v0.1.46
+// since #267): a double serving vdisplay's own schema and sources
+// (`e2e/fixtures/vdisplay-*.json`, the same files the unit tests read), its
+// box under the test device's too. A screen per HDMI connector; a screen's
+// mode lists within its card and its connector. `GET /_test/agents` gives
+// the User-Agent of every request it had, `GET /_test/puts` every PUT body
+// as sent; `POST /_test/reset` puts its first config back.
 export const VDISPLAY = {
   at: `${routed.ip}:18792`,
 } as const;

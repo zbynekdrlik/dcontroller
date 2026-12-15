@@ -16,3 +16,11 @@ def _never_the_live_lease(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("RIG_LEASE_DIR", str(base / "lock"))
     monkeypatch.setenv("RIG_LEASE_SERVE_DIR", str(base / "serve"))
     monkeypatch.setenv("RIG_LEASE_TOKEN_FILE", str(base / "no-token"))
+
+
+@pytest.fixture(autouse=True)
+def _every_hour_open(monkeypatch):
+    """The owner's restreamer window (00:00-07:00 local, camera-box#1580) would make every test that
+    holds the rig as restreamer pass or fail by the clock, in this process and in every server or CLI a
+    test starts. So every test runs with no window; test_rig_lease_window_1580.py sets its own."""
+    monkeypatch.setenv("RIG_LEASE_WINDOWS", "{}")
