@@ -10,10 +10,10 @@
 //! into the graph as the box its parts hang from (`Node.of`), so a part
 //! keeps its lines and a drag moves the machine. Tested on the host.
 
-use dcontroller_api::machines::Machine;
 #[cfg(test)]
 use dcontroller_api::machines::name_of;
 pub use dcontroller_api::machines::{Kind, Part, group, parts_of};
+use dcontroller_api::machines::{Machine, went_by};
 use dcontroller_api::service::Service;
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
@@ -104,6 +104,7 @@ pub fn with_machines(
     if machines.is_empty() {
         return Graph { parts, ..g.clone() };
     }
+    let went = went_by(&parts, joins, &machines);
     // Each box's machine.
     let mut of_machine: Vec<Option<usize>> = vec![None; g.nodes.len()];
     for (m, machine) in machines.iter().enumerate() {
@@ -129,7 +130,7 @@ pub fn with_machines(
                 nodes.push(Node {
                     tx: rows.iter().map(|r| r.tx).sum(),
                     rx: rows.iter().map(|r| r.rx).sum(),
-                    went_by: went_by(g, &machines, &of_machine, m),
+                    went_by: stands_by(g, &machines, &went, &of_machine, m),
                     ..Node::new(
                         machines[m].name.clone(),
                         NodeKind::Machine,
@@ -167,28 +168,34 @@ pub fn with_machines(
     }
 }
 
-/// The name machine `m` went by before its services named it
-/// (`Machine.unsaid`), whose stored place it stands in while its own name
-/// has none (`places::placed_at`), as long as no other box of the rig and
-/// no other machine goes by that name: that one keeps the place stored
-/// under it. `of_machine` is each of `g`'s boxes' machine.
-fn went_by(
+/// The name machine `m` went by before its services named it (`went`,
+/// from `machines::went_by`), whose stored place it stands in while its own
+/// name has none (`places::placed_at`). Only one box stands by a name's
+/// place: none while another box of the rig or another machine goes by
+/// that name (that one keeps it), and a name two machines went by stays
+/// with the first (so a drawing that pins a place under its machine's name,
+/// `show::apply`, and a place taken away, `placed_under`, touch one
+/// machine). `of_machine` is each of `g`'s boxes' machine.
+fn stands_by(
     g: &Graph,
     machines: &[Machine],
+    went: &[Option<String>],
     of_machine: &[Option<usize>],
     m: usize,
 ) -> Option<String> {
-    let name = machines[m].unsaid.as_ref()?;
+    let name = went[m].as_ref()?;
+    let same = |n: &str| n.eq_ignore_ascii_case(name);
     let carried = g
         .nodes
         .iter()
         .zip(of_machine)
-        .any(|(n, of)| *of != Some(m) && n.name.eq_ignore_ascii_case(name));
+        .any(|(n, of)| *of != Some(m) && same(&n.name));
     let named = machines
         .iter()
         .enumerate()
-        .any(|(k, o)| k != m && o.name.eq_ignore_ascii_case(name));
-    (!carried && !named).then(|| name.clone())
+        .any(|(k, o)| k != m && same(&o.name));
+    let earlier = went[..m].iter().flatten().any(|w| same(w));
+    (!carried && !named && !earlier).then(|| name.clone())
 }
 
 /// A machine with no name of its own (its name is its address).

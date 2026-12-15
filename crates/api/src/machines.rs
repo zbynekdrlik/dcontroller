@@ -90,13 +90,6 @@ pub struct Machine {
     /// An operator's join of one of its parts to another name than its
     /// services' word: stored, not shown as its name (the panel notes it).
     pub stored: Option<String>,
-    /// For a machine its services name (`said`): the name it goes by
-    /// without their word ([`name_of`]'s own order: an operator's join, its
-    /// video node's, its address), when that is another, case aside. The
-    /// place stored under that name is the machine's until its services'
-    /// name has one (the Map, `map/places.rs`): nothing is moved in the
-    /// store when a service starts saying a name. `None` otherwise.
-    pub unsaid: Option<String>,
     /// Its parts (indices into the parts given), in [`Kind`]'s order, then
     /// by name.
     pub parts: Vec<usize>,
@@ -252,15 +245,11 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
             .filter_map(|&i| join_of(i))
             .find(|j| said && !j.eq_ignore_ascii_case(&name))
             .map(str::to_owned);
-        let unsaid = said
-            .then(|| name_here(parts, &all, &join_of).0)
-            .filter(|u| !u.eq_ignore_ascii_case(&name));
         machines.push(Machine {
             name,
             named,
             said,
             stored,
-            unsaid,
             addresses: addresses(parts, &all),
             parts: all,
         });
@@ -298,6 +287,50 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
     machines
 }
 
+/// The name each of `machines` (as [`group`] made them of `parts` and
+/// `joins`) went by before its services named it (contract v2, #260), for
+/// the Map to read the place stored under it while the machine's own name
+/// has none (`map/places.rs`; nothing is moved in the store when a service
+/// starts saying a name). For a machine its services name: the operator's
+/// name stored on one of its parts (`stored`), else the name of the
+/// machine its first row in one stands in with every service's word left
+/// out (its video node's, its address), as the Map showed it before. `None`
+/// when that is its name now (case aside), when none of its rows stands in
+/// a machine without the word, and for a machine no service names.
+pub fn went_by(parts: &[Part], joins: &[MachineJoin], machines: &[Machine]) -> Vec<Option<String>> {
+    if !machines.iter().any(|m| m.said) {
+        return vec![None; machines.len()];
+    }
+    let unsaid: Vec<Part> = parts
+        .iter()
+        .map(|p| Part {
+            said: None,
+            addresses: Vec::new(),
+            ..p.clone()
+        })
+        .collect();
+    let before = group(&unsaid, joins);
+    machines
+        .iter()
+        .map(|m| {
+            if !m.said {
+                return None;
+            }
+            m.stored
+                .clone()
+                .or_else(|| {
+                    m.parts.iter().find_map(|&p| {
+                        before
+                            .iter()
+                            .find(|b| b.parts.contains(&p))
+                            .map(|b| b.name.clone())
+                    })
+                })
+                .filter(|n| !n.eq_ignore_ascii_case(&m.name))
+        })
+        .collect()
+}
+
 /// Whether a part of `members` that is on the network now is at `address`.
 fn listed_at(parts: &[Part], members: &[usize], address: &str) -> bool {
     members
@@ -330,18 +363,6 @@ pub fn name_of<'a>(
     if let Some(name) = members.iter().find_map(|&i| parts[i].said.as_deref()) {
         return (name.to_owned(), true);
     }
-    name_here(parts, members, join_of)
-}
-
-/// The name dcontroller gives a machine, its services' word aside: the
-/// join's if one of its parts has one (the first in its order), else its
-/// video node's, else the address most of its parts share (`false`: no
-/// name of its own yet).
-fn name_here<'a>(
-    parts: &[Part],
-    members: &[usize],
-    join_of: &impl Fn(usize) -> Option<&'a str>,
-) -> (String, bool) {
     if let Some(name) = members.iter().find_map(|&i| join_of(i)) {
         return (name.to_owned(), true);
     }

@@ -485,40 +485,70 @@ fn a_part_moved_to_another_machine_takes_what_hangs_from_it_and_renames_nothing(
 }
 
 #[test]
-fn a_machine_its_services_name_knows_the_name_it_went_by_without_their_word() {
-    // The Ableton PC's service at 10.77.9.30 says `fohabl` and both of the
-    // PC's addresses: its three Dante devices take that word.
-    let mut said = part("10.77.9.30:9250", Kind::Service, None, Some("10.77.9.30"));
-    said.said = Some("fohabl".into());
-    said.addresses = vec!["10.77.9.30".into(), "10.77.7.30".into()];
-    let mut parts = snv();
-    for p in parts
-        .iter_mut()
-        .filter(|p| p.dante.as_deref() == Some("10.77.7.30"))
-    {
-        p.said = Some("fohabl".into());
-    }
-    parts.push(said);
-    let abl = |joins: &[MachineJoin]| {
-        let m = group(&parts, joins);
-        let m = m.into_iter().find(|m| m.name == "fohabl").unwrap();
-        assert_eq!(m.parts.len(), 4);
-        m.unsaid
+fn a_machine_its_services_name_went_by_the_operators_name_else_the_name_the_map_showed() {
+    // The Ableton PC's services at 10.77.9.30 say `fohabl` and both of the
+    // PC's addresses: its three Dante devices take that word by address.
+    let speaking = |ports: std::ops::Range<u16>| {
+        let mut parts = snv();
+        for port in ports {
+            let id = format!("10.77.9.30:{port}");
+            let mut s = part(&id, Kind::Service, None, Some("10.77.9.30"));
+            s.said = Some("fohabl".into());
+            s.addresses = vec!["10.77.9.30".into(), "10.77.7.30".into()];
+            parts.push(s);
+        }
+        parts
     };
+    let went = |parts: &[Part], joins: &[MachineJoin], name: &str| {
+        let m = group(parts, joins);
+        let k = m.iter().position(|m| m.name == name).unwrap();
+        went_by(parts, joins, &m).swap_remove(k)
+    };
+    let one = speaking(9250..9251);
+    let fohabl = group(&one, &[]);
+    let fohabl = fohabl.iter().find(|m| m.name == "fohabl").unwrap();
+    assert_eq!(fohabl.parts.len(), 4);
     // Named by the operator (every row joined, as "Set name…" stores it):
-    // that name. Not named yet: the address it went by.
+    // that name, also when one of its parts is joined to the word itself.
     let named = [
         join("ABLETON-FOH-dlisten", "foh-snv"),
         join("ABLETON-FOH-dsend", "foh-snv"),
         join("band-asio-dante", "foh-snv"),
     ];
-    assert_eq!(abl(&named).as_deref(), Some("foh-snv"));
-    assert_eq!(abl(&[]).as_deref(), Some("10.77.7.30"));
+    assert_eq!(went(&one, &named, "fohabl").as_deref(), Some("foh-snv"));
+    let mut word_first = named.clone();
+    word_first[0] = join("ABLETON-FOH-dlisten", "fohabl");
+    assert_eq!(
+        went(&one, &word_first, "fohabl").as_deref(),
+        Some("foh-snv")
+    );
+    // Not named yet: the address the Map showed it by, its Dante side's,
+    // however many of its services speak at its control address.
+    assert_eq!(went(&one, &[], "fohabl").as_deref(), Some("10.77.7.30"));
+    let four = speaking(9250..9254);
+    assert_eq!(went(&four, &[], "fohabl").as_deref(), Some("10.77.7.30"));
     // The operator's name is the services' word, case aside: none.
-    assert_eq!(abl(&[join("ABLETON-FOH-dsend", "FOHABL")]), None);
-    // A machine no service names goes by that name already: none.
-    let plain = group(&snv(), &named);
-    let foh = plain.iter().find(|m| m.name == "foh-snv").unwrap();
-    assert!(!foh.said);
-    assert_eq!(foh.unsaid, None);
+    assert_eq!(
+        went(&one, &[join("ABLETON-FOH-dsend", "FOHABL")], "fohabl"),
+        None
+    );
+    // strih-snv's tally says `strih`: it went by its video node's name; a
+    // word that is that name went by nothing else.
+    let tally = |word: &str| {
+        let mut parts = snv();
+        let s = parts
+            .iter_mut()
+            .find(|p| p.name == "10.77.9.202:9240")
+            .unwrap();
+        s.said = Some(word.into());
+        s.addresses = vec!["10.77.9.202".into()];
+        parts
+    };
+    assert_eq!(
+        went(&tally("strih"), &[], "strih").as_deref(),
+        Some("strih-snv")
+    );
+    assert_eq!(went(&tally("strih-snv"), &[], "strih-snv"), None);
+    // A machine no service names: none.
+    assert_eq!(went(&snv(), &named, "foh-snv"), None);
 }

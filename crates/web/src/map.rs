@@ -315,10 +315,11 @@ pub struct Node {
     /// service names it, #260): said so, still shown.
     pub unreachable: bool,
     /// A machine its services name (contract v2, #260): the name it went
-    /// by without their word (`Machine.unsaid`), whose stored place it
-    /// stands in while its own name has none. `None` for every other box,
-    /// and while another box of the rig goes by that name (that box keeps
-    /// its place).
+    /// by before their word (`machines::went_by`: the operator's name, else
+    /// its address or its video node's), whose stored place it stands in
+    /// while its own name has none. `None` for every other box, while
+    /// another box of the rig goes by that name (that box keeps its place),
+    /// and for a second machine that went by it (the first keeps it).
     pub went_by: Option<String>,
 }
 
