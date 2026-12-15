@@ -400,4 +400,29 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
         let g = rig(&d, &words, &joins, &places);
         assert_eq!(standing(&g, "fohabl"), Some("FOH"));
     }
+
+    // The service lists only its control address, so the Dante side takes
+    // no word and is in `fohabl` by one device's join to it; the other two
+    // devices, tied to it by their Dante address, still carry `foh-snv`.
+    // That device taken out or joined elsewhere leaves with them: they are
+    // a machine called `foh-snv` again, whose place it is. Nothing is given
+    // up (a name is given up only by a part that stays in the machine of
+    // the services' word).
+    let control = [service("10.77.9.30:9250", Some("fohabl"), &["10.77.9.30"])];
+    let mut split = joins.clone();
+    split[0] = join(ABL[0], "fohabl");
+    let g = rig(&d, &control, &split, &places);
+    assert_eq!(rows(&g, "fohabl").len(), 4);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    assert_eq!(
+        out_request(&g, Some(&store(&split)), ABL[0]),
+        ask(ABL[0], "", None)
+    );
+    assert_eq!(
+        join_asked(&g, Some(&store(&split)), ABL[0], "regie").map(|r| r.was),
+        Ok(None)
+    );
+    // As the server stores the take-out: `foh-snv` stands in FOH.
+    let g = rig(&d, &control, &split[1..], &places);
+    assert_eq!(standing(&g, "foh-snv"), Some("FOH"));
 }
