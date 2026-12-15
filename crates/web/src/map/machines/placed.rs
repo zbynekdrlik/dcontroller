@@ -525,3 +525,47 @@ fn a_services_leg_named_like_the_name_it_went_by_takes_no_place() {
     );
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
 }
+
+#[test]
+fn a_part_named_so_in_a_machine_that_reads_another_place_keeps_no_name() {
+    // A PC at 10.77.7.40 with two Dante devices, `dsend-foh` (placed in
+    // Stage, its first row) and `foh-snv`: their machine stands in Stage,
+    // so the place under `foh-snv` is read by nobody there. It stays the
+    // Ableton PC's, whose services now say `fohabl`, in the drawing and in
+    // what a row's change gives up. (A box keeps a name's place only when
+    // it reads it, as `placed_at` reads: its own name, the name it went by,
+    // then its first row that has one.)
+    use crate::machine::{join_asked, out_request};
+    use dcontroller_api::Places;
+    let mut d = snv_devices();
+    d.devices.push(at("dsend-foh", "10.77.7.40", 2, &[]));
+    d.devices.push(at("foh-snv", "10.77.7.40", 2, &[]));
+    let places = [("foh-snv", "FOH"), ("dsend-foh", "Stage")];
+    // Read side: the PC at .40 is a machine of its own (joined to `pc40`).
+    let mut joins: Vec<MachineJoin> = ABL.iter().map(|p| join(p, "foh-snv")).collect();
+    joins.push(join("foh-snv", "pc40"));
+    let g = rig(&d, &[abl(Some("fohabl"))], &joins, &places);
+    assert_eq!(standing(&g, "pc40"), Some("Stage"));
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    // Give-up side: the service lists only its control address; the device
+    // `foh-snv` is in the machine by the last row's join to its name. That
+    // row's join to the word leaves the PC at .40 in Stage: the name is
+    // given up, so the place goes along with `fohabl`.
+    let control = [service("10.77.9.30:9250", Some("fohabl"), &["10.77.9.30"])];
+    let mut last: Vec<MachineJoin> = ABL.iter().map(|p| join(p, "fohabl")).collect();
+    last[2] = join(ABL[2], "foh-snv");
+    let g = rig(&d, &control, &last, &places);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    let store = Places {
+        machines: last.clone(),
+        ..Places::default()
+    };
+    assert_eq!(
+        join_asked(&g, Some(&store), ABL[2], "fohabl").map(|r| r.was),
+        Ok(Some("foh-snv".to_owned()))
+    );
+    assert_eq!(
+        out_request(&g, Some(&store), ABL[2]).was.as_deref(),
+        Some("foh-snv")
+    );
+}
