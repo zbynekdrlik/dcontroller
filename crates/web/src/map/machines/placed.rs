@@ -241,3 +241,57 @@ fn a_name_two_machines_went_by_keeps_its_place_for_the_first() {
     assert_eq!(placed_under(&g, "fohabl"), ["foh-snv"]);
     assert_eq!(placed_under(&g, "fohyam"), ["fohyam"]);
 }
+
+#[test]
+fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
+    use crate::machine::{join_asked, out_request};
+    use dcontroller_api::{MachineSet, Places};
+    // The placed `foh-snv` machine its service names `fohabl`: each row's
+    // panel offers only `fohabl` and "Take out…". While another row still
+    // carries `foh-snv`, a row's change asks nothing more; the last one's
+    // gives that name up, so its request carries it (`was`) and the server
+    // moves the place along: to the word on a join, to the part on a
+    // take-out (logged, as every place that follows a name).
+    let d = snv_devices();
+    let words = [abl(Some("fohabl"))];
+    let joins: Vec<MachineJoin> = ABL.iter().map(|p| join(p, "foh-snv")).collect();
+    let places = [("foh-snv", "FOH")];
+    let store = |joins: &[MachineJoin]| Places {
+        machines: joins.to_vec(),
+        ..Places::default()
+    };
+    let ask = |part: &str, machine: &str, was: Option<&str>| MachineSet {
+        parts: vec![part.to_owned()],
+        machine: machine.to_owned(),
+        was: was.map(str::to_owned),
+    };
+    let g = rig(&d, &words, &joins, &places);
+    assert_eq!(
+        join_asked(&g, Some(&store(&joins)), ABL[0], "fohabl"),
+        Ok(ask(ABL[0], "fohabl", None))
+    );
+    assert_eq!(
+        out_request(&g, Some(&store(&joins)), ABL[0]),
+        ask(ABL[0], "", None)
+    );
+    // Two rows on the word, the last one still on `foh-snv`.
+    let mut two = joins.clone();
+    two[0] = join(ABL[0], "fohabl");
+    two[1] = join(ABL[1], "fohabl");
+    let g = rig(&d, &words, &two, &places);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    assert_eq!(
+        join_asked(&g, Some(&store(&two)), ABL[2], "fohabl"),
+        Ok(ask(ABL[2], "fohabl", Some("foh-snv")))
+    );
+    assert_eq!(
+        out_request(&g, Some(&store(&two)), ABL[2]),
+        ask(ABL[2], "", Some("foh-snv"))
+    );
+    // As the server stores either: the machine still stands in FOH.
+    let all_word: Vec<MachineJoin> = ABL.iter().map(|p| join(p, "fohabl")).collect();
+    let g = rig(&d, &words, &all_word, &[("fohabl", "FOH")]);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    let g = rig(&d, &words, &two[..2], &[(ABL[2], "FOH")]);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+}
