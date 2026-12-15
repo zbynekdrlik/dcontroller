@@ -337,19 +337,16 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
     );
 
     // Another box on the Map still joined to `foh-snv`, outside the machine:
-    // the Yamaha card standing alone, or strih-snv's OBS Dante side, held in
-    // strih-snv by its address. Neither keeps the machine's place, so the
-    // last row's join or take-out still gives the name up and asks for the
-    // row alone: the server moves no part on the Map the request does not
-    // name (the card and the OBS side keep their joins), and the machine
-    // stands where it stood, as the server stores either.
-    for (other, also) in [
-        ("foh-abl-yamaha-accelerator", None),
-        (
-            "strih-snv-obs",
-            Some(join("strih-snv-intercom", "strih-snv")),
-        ),
-    ] {
+    // strih-snv's OBS Dante side, held in strih-snv by its address. It does
+    // not keep the machine's place, so the last row's join or take-out
+    // still gives the name up and asks for the row alone: the server moves
+    // no part on the Map the request does not name (the OBS side keeps its
+    // join), and the machine stands where it stood, as the server stores
+    // either.
+    for (other, also) in [(
+        "strih-snv-obs",
+        Some(join("strih-snv-intercom", "strih-snv")),
+    )] {
         let mut with = two.clone();
         with.push(join(other, "foh-snv"));
         with.extend(also);
@@ -373,6 +370,35 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
         let g = rig(&d, &words, &out, &[(ABL[2], "FOH")]);
         assert_eq!(standing(&g, "fohabl"), Some("FOH"), "{other}");
     }
+
+    // The Yamaha card left alone joined to `foh-snv` (it is at no address
+    // the service names) is the machine of that name, of one row (#260,
+    // every PC reads as a PC), as two boxes joined to it would be: a
+    // machine called `foh-snv` keeps that name's place (`goes_by`). The
+    // PC of the word stands by none, and its rows' changes give nothing up.
+    let card = "foh-abl-yamaha-accelerator";
+    let mut with = two.clone();
+    with.push(join(card, "foh-snv"));
+    let g = rig(&d, &words, &with, &places);
+    assert_eq!(rows(&g, "foh-snv"), [card]);
+    assert_eq!(standing(&g, "foh-snv"), Some("FOH"));
+    assert_eq!(standing(&g, "fohabl"), None);
+    assert_eq!(
+        join_asked(&g, Some(&store(&with)), ABL[2], "fohabl"),
+        Ok(ask(ABL[2], "fohabl", None))
+    );
+    assert_eq!(
+        out_request(&g, Some(&store(&with)), ABL[2]),
+        ask(ABL[2], "", None)
+    );
+    // The card joined to the word too: it is a row of `fohabl`, no machine
+    // goes by `foh-snv` any more, and the PC stands by that name's place
+    // again (the operator's name stored on its last row).
+    let mut home = with.clone();
+    home[3] = join(card, "fohabl");
+    let g = rig(&d, &words, &home, &places);
+    assert!(rows(&g, "fohabl").iter().any(|r| r == card));
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
 
     // A box in the machine only by its join to the word (the Yamaha card
     // joined to `fohabl`) that leaves it, taken out or joined elsewhere:
