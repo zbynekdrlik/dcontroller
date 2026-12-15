@@ -293,9 +293,9 @@ fn not_set_here(node: &Value) -> bool {
 }
 
 /// `node` is a key the operator does not set ([`not_set_here`]), as
-/// written or behind its `$ref`, `allOf` or union with null: no field, no
-/// section of the form ([`groups`]) and never in a new item.
-pub(crate) fn hidden(root: &Value, node: &Value) -> bool {
+/// written or behind its `$ref`, `allOf` or union with null: no field (so
+/// no member of the form's sections, [`groups`]) and never in a new item.
+fn hidden(root: &Value, node: &Value) -> bool {
     not_set_here(node) || not_set_here(unnull(root, node).0)
 }
 

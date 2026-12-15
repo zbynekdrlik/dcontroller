@@ -14,7 +14,7 @@
 use dcontroller_api::service as svc;
 use serde_json::Value;
 
-use super::{Field, fields, hidden, members, text, unnull};
+use super::{Field, fields, members, text, unnull};
 
 /// One part of the form, in the schema's order.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,20 +57,14 @@ pub struct Row {
     pub cells: Vec<Field>,
 }
 
-/// An object node's members (`super::members`) with the config there, but
-/// those the operator does not set (`super::hidden`, #267): they make no
-/// field, so they neither split the fields around them into two sections
-/// nor keep a group of items from being a table.
+/// An object node's members (`super::members`) with the config there.
 fn object<'a>(
     root: &'a Value,
     node: &'a Value,
     config: &Value,
     path: &[String],
 ) -> Option<(bool, Vec<(String, &'a Value)>)> {
-    members(unnull(root, node).0, svc::get(config, path)).map(|(map, list)| {
-        let shown = list.into_iter().filter(|(_, n)| !hidden(root, n));
-        (map, shown.collect())
-    })
+    members(unnull(root, node).0, svc::get(config, path))
 }
 
 /// A node's title, else `key`.
@@ -115,10 +109,23 @@ impl Walk<'_> {
         self.all.iter().find(|f| f.path == path)
     }
 
+    /// The member at `at` makes a field: it is one, or holds one.
+    fn has_field(&self, at: &[String]) -> bool {
+        self.all.iter().any(|f| f.path.starts_with(at))
+    }
+
     fn collect(&self, node: &Value, path: &[String], head: &str, out: &mut Vec<Section>) {
         let Some((map, list)) = object(self.root, node, self.config, path) else {
             return;
         };
+        // A member that makes no field is no member (#267: a key the
+        // operator does not set, `super::hidden`, or an object of only
+        // such keys): it splits no section and keeps no group of items
+        // from being a table.
+        let list: Vec<(String, &Value)> = list
+            .into_iter()
+            .filter(|(k, _)| self.has_field(&path_to(path, k)))
+            .collect();
         if !path.is_empty()
             && let Some(t) = self.table(map, &list, path)
         {
