@@ -123,8 +123,8 @@ test("a service that names its machine stands in it; it is switched off and on i
     await expect(row(SERVICE.at)).not.toHaveClass(/\boff\b/, { timeout: 30_000 });
 
     // Every switch is in Changes: who, the service and its machine, before,
-    // asked and read back; the refusal with no read-back. So is the
-    // refused join.
+    // asked and read back (after the refusal: what it holds, read again).
+    // So is the refused join.
     const mine = newEntries(before, await changes());
     const switched = mine
       .filter((e) => e.kind === "service" && e.what === "state" && e.rx_device === SERVICE.at)
@@ -132,7 +132,7 @@ test("a service that names its machine stands in it; it is switched off and on i
     expect(switched.sort()).toEqual(
       [
         `e2e-display · ${MACHINE}: on > off > off true`,
-        `e2e-display · ${MACHINE}: off > on > null false`,
+        `e2e-display · ${MACHINE}: off > on > off false`,
         `e2e-display · ${MACHINE}: off > on > on true`,
       ].sort(),
     );

@@ -164,7 +164,9 @@ impl Services {
             },
             name_before: before,
             name_asked: Some(asked.to_owned()),
-            name_after: if out.sent { out.state.clone() } else { None },
+            // What it holds after the try: read back, or read again after a
+            // refusal (none when nothing was read).
+            name_after: out.state.clone(),
             ok: out.ok,
             message: out.message.clone(),
             ..api::ChangeEntry::default()
@@ -238,8 +240,12 @@ impl Services {
                 ..svc::StateReply::default()
             };
         }
-        // The 202's body is the status read back; else it is asked again.
-        let back = parse(id, &answer.body).or_else(|_| self.status_now(id));
+        // The 202's body is the status read back; else (no status, or one
+        // that says no state) it is asked again.
+        let back = parse(id, &answer.body)
+            .ok()
+            .filter(|s| s.state.is_some())
+            .map_or_else(|| self.status_now(id), Ok);
         let state = match back {
             Ok(s) => {
                 let st = s.state.clone();

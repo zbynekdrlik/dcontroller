@@ -137,9 +137,18 @@ fn an_address_is_host_and_port_with_port_80_when_it_names_none() {
         "cam2:0",
         "cam2:x",
         "a:b:1",
+        // Nothing that makes the URL another request (#260).
+        "10.0.0.5?x:80",
+        "10.0.0.5#x",
+        "user@10.0.0.5:80",
+        "cam2%2f:80",
     ] {
         assert!(address(bad).is_err(), "{bad:?} taken");
     }
+    assert_eq!(
+        address("mediabox-besiedka_snv.lan").unwrap(),
+        "mediabox-besiedka_snv.lan:80"
+    );
     assert_eq!(host_of("cam2:8790"), "cam2");
     let e = |a: &str| Entry {
         address: a.into(),
@@ -234,6 +243,15 @@ fn a_v2_status_reads_its_machine_its_state_and_whether_it_takes_a_switch() {
         (odd.machine, odd.state, odd.switchable, odd.contract),
         (None, None, None, None)
     );
+    // A name no join could carry (too long, a control character) is none.
+    for name in ["x".repeat(41), "cam\u{7}".to_owned()] {
+        let body = serde_json::json!({"health": "ok", "machine": {"name": name, "addresses": []}});
+        assert_eq!(
+            parse("a:1", &body.to_string()).unwrap().machine,
+            None,
+            "{name:?}"
+        );
+    }
     let says_no = parse(
         "a:1",
         r#"{"health": "ok", "state": "on", "switchable": false}"#,

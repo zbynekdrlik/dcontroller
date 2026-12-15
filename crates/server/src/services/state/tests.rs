@@ -189,7 +189,8 @@ fn a_refusal_is_the_services_own_words_and_is_logged() {
     assert_eq!(out.state.as_deref(), Some("on"));
     let e: api::ChangeEntry = serde_json::from_str(logged(&dir).lines().last().unwrap()).unwrap();
     assert!(!e.ok);
-    assert_eq!(e.name_after, None);
+    // What it holds after the refusal, read again.
+    assert_eq!(e.name_after.as_deref(), Some("on"));
     assert_eq!(e.message, out.message);
     // Without a token file the service refuses it (401), in its words.
     let services = Services::new(std::slice::from_ref(&id));

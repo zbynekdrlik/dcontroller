@@ -103,6 +103,9 @@ fn a_listed_status_url_is_read_only_in_the_readers_own_shape() {
         "http://10.77.9.67:8794/api/config",
         "http://10.77.9.67:8794/status",
         "http://user@10.77.9.67/x/api/status",
+        "http://user@10.77.9.67/api/status",
+        "http://10.0.0.5?x:80/api/status",
+        "http://10.0.0.5#x/api/status",
         "10.77.9.67:8794",
         "http:///api/status",
     ] {
@@ -263,4 +266,68 @@ fn the_venues_other_machine_services_are_found_through_one_and_bounded() {
     let services = Services::new(std::slice::from_ref(&machine));
     services.take_list(&machine, List::Services, &many, &[]);
     assert_eq!(services.snapshot(Instant::now()).len(), 1 + MAX_FOUND);
+}
+
+#[test]
+fn a_slot_one_list_drops_comes_back_through_another_that_still_names_it() {
+    // Two machine services both list one service; the one that found it
+    // lists it no more: dropped, then taken in again from the other's list
+    // (every list is taken in again after a drop), its lister the other.
+    let (a, b) = ("10.0.0.1:8893".to_owned(), "10.0.0.2:8893".to_owned());
+    let services = Services::new(&[a.clone(), b.clone()]);
+    let shared = vec![("10.0.0.3:80".to_owned(), Some("tally".to_owned()))];
+    services.take_list(&a, List::Services, &shared, &[]);
+    services.take_list(&b, List::Services, &shared, &[]);
+    services.take_list(&a, List::Services, &[], &[]);
+    // The other list again, unchanged: no longer skipped after the drop.
+    services.take_list(&b, List::Services, &shared, &[]);
+    let s = services.snapshot(Instant::now());
+    assert_eq!(
+        by_id(&s, "10.0.0.3:80").listed_by.as_deref(),
+        Some(b.as_str())
+    );
+}
+
+#[test]
+fn a_listed_service_gets_the_token_only_at_its_machine_and_one_that_is_down_is_asked_less() {
+    let token = std::path::PathBuf::from("/etc/dcontroller/rig.token");
+    let machine = "10.77.9.67:8893".to_owned();
+    let services = Services::new(std::slice::from_ref(&machine))
+        .with_tokens(&[(machine.clone(), token.clone())]);
+    // Its machine says its addresses (the stand-in's status, kept as read).
+    let status = r#"{"app": "machine", "health": "ok", "contract": 2,
+        "machine": {"name": "cam7", "addresses": ["10.77.9.67", "10.77.7.67"]}}"#;
+    services.keep(&machine, Instant::now(), parse(&machine, status).unwrap());
+    let listed = vec![
+        ("10.77.9.67:8794".to_owned(), None),
+        ("10.77.7.67:8795".to_owned(), None),
+        ("10.9.9.9:80".to_owned(), None),
+    ];
+    services.take_list(&machine, List::Services, &listed, &[]);
+    let token_of = |id: &str| {
+        services
+            .slots
+            .read()
+            .unwrap()
+            .iter()
+            .find(|s| s.service.id == id)
+            .and_then(|s| s.token.clone())
+    };
+    // Its host, an address its machine says it has: the token; another
+    // host: none.
+    assert_eq!(token_of("10.77.9.67:8794"), Some(token.clone()));
+    assert_eq!(token_of("10.77.7.67:8795"), Some(token));
+    assert_eq!(token_of("10.9.9.9:80"), None);
+    // A found service that stopped answering is asked only every
+    // DOWN_EVERY; a configured one every round.
+    let now = Instant::now();
+    {
+        let mut slots = services.slots.write().unwrap();
+        for s in slots.iter_mut() {
+            s.misses = MISSES;
+            s.started = Some(now);
+        }
+    }
+    assert_eq!(services.due(now), std::slice::from_ref(&machine));
+    assert_eq!(services.due(now + DOWN_EVERY).len(), 4);
 }

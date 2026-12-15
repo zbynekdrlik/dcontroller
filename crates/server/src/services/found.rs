@@ -16,6 +16,8 @@ use super::*;
 pub const MACHINES_EVERY: Duration = Duration::from_secs(30);
 /// The most services found through machine services, beside the config's.
 pub const MAX_FOUND: usize = 64;
+/// How often a found service that stopped answering is asked again.
+pub const DOWN_EVERY: Duration = Duration::from_secs(15);
 
 /// Which list of which machine service named a slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +108,25 @@ pub fn machines_listed(body: &Value) -> Result<(Vec<String>, Vec<String>), Strin
 }
 
 impl Services {
+    /// The services to ask this round, in their order: every one, except
+    /// a found one that stopped answering ([`MISSES`] in a row), asked only
+    /// every [`DOWN_EVERY`]: a switched-off mediabox's services would
+    /// otherwise hold every round up by their waits.
+    pub(super) fn due(&self, now: Instant) -> Vec<String> {
+        self.slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|s| {
+                s.found.is_none()
+                    || s.misses < MISSES
+                    || s.started
+                        .is_none_or(|t| now.saturating_duration_since(t) >= DOWN_EVERY)
+            })
+            .map(|s| s.service.id.clone())
+            .collect()
+    }
+
     /// Takes in the `services` list of every machine service that answers.
     pub(super) fn find_listed(&self) {
         let lists: Vec<(String, Value)> = self
@@ -218,22 +239,44 @@ impl Services {
             }
             gone.extend(more);
         }
-        if !gone.is_empty() {
+        let dropped = !gone.is_empty();
+        if dropped {
             slots.retain(|s| !gone.iter().any(|g| same(g, &s.service.id)));
-            let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
+            for s in slots.iter_mut() {
+                if s.listed_by
+                    .as_deref()
+                    .is_some_and(|l| gone.iter().any(|g| same(g, l)))
+                {
+                    s.listed_by = None;
+                    s.service.listed_by = None;
+                }
+            }
             for id in &gone {
                 info!(service = %id, by = %by, "services: listed no more, not read");
-                lists.remove(&key(id, List::Services));
-                lists.remove(&key(id, List::Machines));
             }
         }
-        // Newly listed.
-        let token = slots
+        // Newly listed. A service its machine service lists gets the token
+        // of the entry that service was found through only at that machine
+        // (its host, or an address it says the machine has); a machine
+        // service of the venue's list gets it (one rig token).
+        let lister = slots.iter().find(|s| same(&s.service.id, by));
+        let token = lister.and_then(|s| s.token.clone());
+        let at_lister = |id: &str| {
+            let host = host_of(id);
+            lister.is_some_and(|l| {
+                same(host_of(&l.service.id), host)
+                    || l.service
+                        .machine
+                        .as_ref()
+                        .is_some_and(|m| m.addresses.iter().any(|a| same(a, host)))
+            })
+        };
+        let given: Vec<bool> = listed
             .iter()
-            .find(|s| same(&s.service.id, by))
-            .and_then(|s| s.token.clone());
+            .map(|(id, _)| list == List::Machines || at_lister(id))
+            .collect();
         let mut found = slots.iter().filter(|s| s.found.is_some()).count();
-        for (id, app) in listed {
+        for ((id, app), give) in listed.iter().zip(given) {
             if let Some(s) = slots.iter_mut().find(|s| same(&s.service.id, id)) {
                 if list == List::Services && s.listed_by.is_none() {
                     s.listed_by = Some(by.to_owned());
@@ -250,7 +293,11 @@ impl Services {
                 by: by.to_owned(),
                 list,
             });
-            slot.token.clone_from(&token);
+            if give {
+                slot.token.clone_from(&token);
+            } else if token.is_some() {
+                info!(service = %id, by = %by, "services: found at another host than its machine's, no token given");
+            }
             if list == List::Services {
                 slot.listed_by = Some(by.to_owned());
                 slot.service.listed_by = Some(by.to_owned());
@@ -260,6 +307,13 @@ impl Services {
             info!(service = %id, by = %by, list = ?list, app = ?app, "services: found, read from now");
             slots.push(slot);
             found += 1;
+        }
+        drop(slots);
+        // Something dropped: every list is taken in again on its next read,
+        // so a slot another list still names (or one left out at the bound)
+        // comes back.
+        if dropped {
+            self.lists.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
     }
 }

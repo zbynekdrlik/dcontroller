@@ -60,7 +60,10 @@ pub struct Entry {
 }
 
 /// An address as `host:port` (port 80 when it names none); `Err` for one
-/// that is no plain `host[:port]`.
+/// that is no plain `host[:port]`. The host is an IPv4 address or a name of
+/// letters, digits, `.`, `-` and `_`: nothing that could make the URL built
+/// from it another request (a `?`, `#`, `@`; #260, a machine service's
+/// listed `status_url` becomes such an address).
 pub fn address(entry: &str) -> Result<String, String> {
     let a = entry.trim();
     if a.is_empty() {
@@ -71,17 +74,23 @@ pub fn address(entry: &str) -> Result<String, String> {
             "service address {a:?} is no host[:port] (no scheme, no path)"
         ));
     }
+    let plain = |host: &str| {
+        !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
     match a.rsplit_once(':') {
         Some((host, port)) => {
-            let ok =
-                !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok_and(|p| p > 0);
+            let ok = plain(host) && port.parse::<u16>().is_ok_and(|p| p > 0);
             if ok {
                 Ok(a.to_owned())
             } else {
                 Err(format!("service address {a:?} is no host[:port]"))
             }
         }
-        None => Ok(format!("{a}:{PORT}")),
+        None if plain(a) => Ok(format!("{a}:{PORT}")),
+        None => Err(format!("service address {a:?} is no host[:port]")),
     }
 }
 
@@ -134,8 +143,13 @@ pub fn parse(id: &str, body: &str) -> Result<svc::Service, String> {
     // it runs on, its state, whether it takes a switch. A field of the
     // wrong shape reads as missing (an older service, §7).
     let machine = o.get("machine").and_then(Value::as_object).and_then(|m| {
+        // A machine's name as a join's (#260): plain text, at most
+        // `MACHINE_LEN` characters, so its place can be kept.
         let name = m.get("name")?.as_str()?.trim();
-        (!name.is_empty()).then(|| svc::ServiceMachine {
+        let plain = !name.is_empty()
+            && name.chars().count() <= api::MACHINE_LEN
+            && !name.chars().any(char::is_control);
+        plain.then(|| svc::ServiceMachine {
             name: name.to_owned(),
             addresses: m
                 .get("addresses")
@@ -560,7 +574,7 @@ impl Services {
     /// services the machine services list (#260, contract v2 §4), and
     /// every [`found::MACHINES_EVERY`] the venue's other machine services.
     fn read_all(&self) {
-        for id in self.ids() {
+        for id in self.due(Instant::now()) {
             let started = Instant::now();
             let read = self.status_now(&id);
             self.take_in(&id, started, read);
