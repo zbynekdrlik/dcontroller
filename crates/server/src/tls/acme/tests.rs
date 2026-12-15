@@ -250,13 +250,17 @@ async fn a_record_of_a_cut_off_attempt_is_removed_after_the_cut() {
     let dir = tempfile::tempdir().unwrap();
     let (mut acme, cf_api, _ca) = setup(dir.path(), true).await;
     // The record is written, then the propagation wait outlasts the attempt.
-    acme.propagation = Duration::from_secs(10);
-    acme.attempt_limit = Duration::from_millis(500);
+    // The limit must cover every step before the record (account, order,
+    // zone lookup, the write) on a loaded machine: 500 ms did not once
+    // (15.12.2026, the record not yet written at the cut), so the limit is
+    // seconds and the propagation wait far longer, never a race.
+    acme.propagation = Duration::from_secs(3600);
+    acme.attempt_limit = Duration::from_secs(3);
     let (state, https, _) = self_signed_start();
     assert_eq!(acme.renew(&https, &state).await, Err(FIRST_RETRY));
     assert_eq!(
         state.snapshot(now_secs()).error.as_deref(),
-        Some("the attempt did not end within 500ms")
+        Some("the attempt did not end within 3s")
     );
     let cf_state = cf_api.lock().unwrap();
     assert!(
