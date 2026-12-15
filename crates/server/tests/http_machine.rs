@@ -292,3 +292,64 @@ async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_re
         refused[0].message
     );
 }
+
+#[tokio::test]
+async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
+    // A machine its services name (`cam7`) whose operator's name was
+    // `foh-snv` (#260): the request that gives that name up (`was`) names
+    // one part. The server reads which parts are on the Map now: the v2
+    // stand-in is (its services' read), its old alias join to `foh-snv`
+    // stays; a part off the Map follows the name, as when a machine is
+    // named anew; the place goes to the new name.
+    let capture = v2_service("cam7");
+    let mut shared = off();
+    let services = std::sync::Arc::new(dcontroller::services::Services::new(&[capture.clone()]));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    dcontroller::services::start(
+        std::sync::Arc::clone(&services),
+        std::sync::Arc::clone(&stop),
+    );
+    shared.services = std::sync::Arc::clone(&services);
+    let said = || {
+        services
+            .snapshot(std::time::Instant::now())
+            .iter()
+            .any(|s| s.machine.is_some())
+    };
+    for _ in 0..100 {
+        if said() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(said(), "the stand-in was not read");
+    let stored = dcontroller_api::MachineSet {
+        parts: vec![capture.clone(), "old-laptop".into(), "row-x".into()],
+        machine: "foh-snv".into(),
+        was: None,
+    };
+    shared.history.set_machine(&stored, 1, "owner").unwrap();
+    shared.history.set_place("foh-snv", "FOH", None).unwrap();
+    let (status, text) = post_as_op(
+        shared.clone(),
+        "/api/machine",
+        r#"{"parts":["row-x"],"machine":"cam7","was":"foh-snv"}"#,
+    )
+    .await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+    assert!(r.ok, "{text}");
+    assert_eq!(r.places.machine_of("row-x"), Some("cam7"));
+    assert_eq!(r.places.machine_of("old-laptop"), Some("cam7"));
+    assert_eq!(r.places.machine_of(&capture), Some("foh-snv"));
+    let at = |name: &str| {
+        r.places
+            .places
+            .iter()
+            .find(|p| p.device == name)
+            .map(|p| p.place.clone())
+    };
+    assert_eq!(at("cam7").as_deref(), Some("FOH"));
+    assert_eq!(at("foh-snv"), None);
+}

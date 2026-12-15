@@ -398,7 +398,7 @@ pub fn entries(
 fn parts_now(s: &Shared) -> Vec<api::machines::Part> {
     let devices = crate::devices_now(s);
     let video = crate::video::report(&s.video, &s.history, history::unix_now())
-        .map_err(|e| warn!(error = %e, "machine: video not read for the check"))
+        .map_err(|e| warn!(error = %e, "machine: video not read for the parts on the Map"))
         .ok();
     let services = s.services.snapshot(std::time::Instant::now());
     api::machines::parts_of(&devices, video.as_ref(), &services)
@@ -436,7 +436,13 @@ pub async fn machine_set(
         let at = history::unix_now();
         // A part its named machine holds takes no other name (#260): asked
         // of the same grouping the page draws, from what the box reads now.
-        let parts = parts_now(&s);
+        // Read only when asked of: a join's refusal, or which parts still
+        // joined to the name it had (`was`) are on the Map.
+        let parts = if req.machine.is_empty() && req.was.is_none() {
+            Vec::new()
+        } else {
+            parts_now(&s)
+        };
         if let Some(why) = refusal(&s, &parts, &req)? {
             warn!(user = %who, parts = ?req.parts, machine = %req.machine, was = ?req.was,
                 why = %why, "machine: refused");
