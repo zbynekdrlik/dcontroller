@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod lamp;
 mod v2;
+pub use lamp::*;
 pub use v2::*;
 
 /// A leg's arrows (at the service's end, at the far end) as its way:
