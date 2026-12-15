@@ -52,8 +52,15 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     await expect.poll(lamps, { timeout: 30_000, intervals: [1_000] }).toBe("cam5:wifi,cam2:cambox,cam8:null");
 
     // The rest of the rig quiet (#206's way: the real answer passed on):
-    // no frames lost and every quality ok, so the camera's box and the
-    // strip say only its light.
+    // no frames lost and every quality ok, no Dante or bridge figures
+    // (earlier specs leave late packets and underruns in the window, which
+    // the connections tile names first), so the camera's box and the strip
+    // say only its light.
+    await page.route("**/api/links", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, links: [], bridges: [] } });
+    });
     await page.route("**/api/video", async (route) => {
       const response = await route.fetch();
       const json = await response.json();
