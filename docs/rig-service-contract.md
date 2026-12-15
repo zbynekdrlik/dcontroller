@@ -51,7 +51,7 @@ Where a service takes them from:
 
 dcontroller groups services into machines by `machine.name`, never by a pattern in a name. Two services that give one name are one machine on the Map.
 
-A Dante device that a service makes (a dstack device, an OBS Dante input) joins its machine through `machine.addresses`.
+Whatever dcontroller reads at one of `machine.addresses` joins that machine: a Dante device (a dstack device, an OBS Dante input), a video node at that host, an older service matched by its host. So one service's word brings the machine's other parts with it.
 
 ## 3. On and off (new)
 
