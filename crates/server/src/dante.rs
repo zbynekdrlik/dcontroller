@@ -892,7 +892,7 @@ pub fn network_view(ports: &[NetInterface]) -> Vec<api::NetPort> {
 
 /// Asks `device` for its network interfaces from our address `our` (UDP
 /// 8700, read-only), and the port mode in the same reply (#268), when the
-/// device offers a choice of it.
+/// device offers the choice (its board info, `netcfg::offered`).
 pub fn read_network(
     our: Ipv4Addr,
     device: &Device,
@@ -903,7 +903,7 @@ pub fn read_network(
     match crate::netcfg::read_net(our, *device.arc.ip(), device.device_id, INFO_WAIT) {
         Ok(n) => (
             Ok(network_view(&n.list)),
-            n.offered().map(crate::netcfg::modes_view),
+            n.modes.map(crate::netcfg::modes_view),
         ),
         Err(e) => (Err(e.to_string()), None),
     }
@@ -1696,7 +1696,7 @@ mod tests {
             3,
         );
         assert_eq!(s.view().devices[0].port_mode, None);
-        // A read with no mode offered (one interface): none.
+        // A read with no mode offered (the board info's): none.
         s.record(&dev("Desk", 1), Ok(with(Some(Ok(ports)), None)), now, 4);
         assert_eq!(s.view().devices[0].port_mode, None);
     }

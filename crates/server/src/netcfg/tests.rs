@@ -548,3 +548,48 @@ fn a_device_whose_return_is_followed_takes_no_set_and_no_reboot_until_it_is_done
             .all(|e| e.name_asked.as_deref() == Some("primary DHCP"))
     );
 }
+
+#[test]
+fn a_port_mode_is_kept_only_where_the_board_info_offers_the_choice() {
+    // dstack v0.6.297 (dstack issue 607): the board info's primary
+    // capabilities (u32 at 0x14) carry 0x2000 on a device that offers the
+    // choice, as Dante Controller's "Dante Redundancy" box reads it.
+    let board = |caps: u32| {
+        let mut b = vec![0u8; 200];
+        b[0x14..0x18].copy_from_slice(&caps.to_be_bytes());
+        b
+    };
+    let switched = PortModes {
+        current: PortMode::Switched,
+        configured: PortMode::Switched,
+    };
+    // The TEAC ML-32D (0x2000 set): kept, whatever it lists.
+    assert_eq!(
+        offered(Some(switched), || Ok(board(0x0000_6218))),
+        Ok(Some(switched))
+    );
+    // The Sennheiser EW-DX EM 2 reports a mode and offers none; dstack's
+    // own device (0x00001218) neither.
+    for caps in [0x0000_1218, 0x0000_4000] {
+        assert_eq!(offered(Some(switched), || Ok(board(caps))), Ok(None));
+    }
+    // No mode reported: the board info is not asked.
+    assert_eq!(
+        offered(None, || -> Result<Vec<u8>, InfoError> {
+            panic!("board info asked")
+        }),
+        Ok(None)
+    );
+    // A board info that does not answer or read: an error, said by the
+    // caller (the interfaces stay).
+    let late = InfoError::Timeout {
+        ask: info_client::Ask::Board,
+    };
+    assert_eq!(offered(Some(switched), || Err(late)), Err(late));
+    assert_eq!(
+        offered(Some(switched), || Ok(vec![0u8; 0x14])),
+        Err(InfoError::Malformed {
+            ask: info_client::Ask::Board
+        })
+    );
+}

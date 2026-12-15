@@ -23,10 +23,11 @@
 //!   until its interfaces run what was configured, and logs
 //!   `addressing`/`back` with what they run (or that it did not come back).
 //!
-//! - **Port mode** (`POST /api/ports`, #268, dstack v0.6.294 / dstack
-//!   issue 607): redundant or switched, read with the network info
-//!   ([`read_net`]: one ask, both parsed from its body) and set by
-//!   [`ports::set_with`]; it runs after the same reboot, which applies a
+//! - **Port mode** (`POST /api/ports`, #268, dstack v0.6.294, v0.6.297 /
+//!   dstack issue 607): redundant or switched, read with the network info
+//!   ([`read_net`]: both parsed from its body), shown only where the
+//!   board info says the device offers the choice ([`offered`]), and set
+//!   by [`ports::set_with`]; it runs after the same reboot, which applies a
 //!   pending port mode as it applies a pending addressing ([`Todo`]), and
 //!   whose return waits for the mode to run. Logged `addressing`/`ports`.
 //!
@@ -76,7 +77,9 @@ pub const BACK_WAIT: Duration = Duration::from_secs(180);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Net {
     pub list: Vec<NetInterface>,
-    /// `None`: the body carries no mode that reads.
+    /// The port mode of a device that offers the choice ([`offered`]);
+    /// `None`: it offers none, or its mode or board info does not read.
+    /// Never the interface count: a switched device lists one (#268).
     pub modes: Option<PortModes>,
 }
 
@@ -85,20 +88,17 @@ impl Net {
     pub fn plain(list: Vec<NetInterface>) -> Net {
         Net { list, modes: None }
     }
-
-    /// The port mode the device offers a choice of: read, and two
-    /// interfaces (dstack's own device carries a mode word with one
-    /// interface, where it means nothing).
-    pub fn offered(&self) -> Option<PortModes> {
-        self.modes.filter(|_| self.list.len() > 1)
-    }
 }
 
 /// The network info of the device at `device` (with the device id `id`,
 /// when given), asked from our interface at `iface`: one ask
 /// (`Ask::Network`), whose body dstack parses twice, for the interfaces
-/// (`parse_network`) and the port mode (`parse_port_mode`, v0.6.294). The
-/// errors are `network_info`'s.
+/// (`parse_network`) and the port mode (`parse_port_mode`); then, only for
+/// a body that reports a mode, the board info on the same socket for
+/// whether the device offers the choice ([`offered`], dstack v0.6.297:
+/// the TEAC ML-32D does, the Sennheiser EW-DX EM 2 reports a mode and does
+/// not). The errors are the network info's; a board info that does not
+/// answer or read leaves the mode out (logged), never the interfaces.
 pub fn read_net(
     iface: Ipv4Addr,
     device: Ipv4Addr,
@@ -113,10 +113,32 @@ pub fn read_net(
     let body = info_client::ask(&sock, at, id, Ask::Network, wait)?;
     let list =
         info_client::parse_network(&body).ok_or(InfoError::Malformed { ask: Ask::Network })?;
-    Ok(Net {
-        list,
-        modes: info_client::parse_port_mode(&body),
+    let modes = offered(info_client::parse_port_mode(&body), || {
+        info_client::ask(&sock, at, id, Ask::Board, wait)
     })
+    .unwrap_or_else(|e| {
+        warn!(%device, error = %e, "addressing: board info not read: port mode left out");
+        None
+    });
+    Ok(Net { list, modes })
+}
+
+/// The port mode `reported` in a network-info body, kept where the
+/// device's board info (asked through `board`, only when a mode is
+/// reported) carries dstack's switch redundancy capability: Dante
+/// Controller's "Dante Redundancy" choice (dstack v0.6.297, dstack issue
+/// 607). `Ok(None)`: no mode reported, or the device does not offer it;
+/// an error: the board info did not answer or does not read.
+pub fn offered(
+    reported: Option<PortModes>,
+    board: impl FnOnce() -> Result<Vec<u8>, InfoError>,
+) -> Result<Option<PortModes>, InfoError> {
+    let Some(modes) = reported else {
+        return Ok(None);
+    };
+    let caps = info_client::parse_capabilities(&board()?)
+        .ok_or(InfoError::Malformed { ask: Ask::Board })?;
+    Ok(caps.switch_redundancy().then_some(modes))
 }
 
 /// The device as a set and a reboot reach it.
@@ -289,7 +311,7 @@ pub fn modes_view(m: PortModes) -> napi::PortModes {
 /// (`ports redundant (next reboot: switched)`).
 pub fn net_words(net: &Net) -> String {
     let list = words(&net.list);
-    match net.offered() {
+    match net.modes {
         Some(m) => format!("{list}; {}", modes_view(m).words()),
         None => list,
     }
@@ -409,7 +431,7 @@ impl Todo {
         Todo {
             ports: pending(&net.list),
             mode: net
-                .offered()
+                .modes
                 .filter(PortModes::reboot_needed)
                 .map(|m| m.configured),
         }
