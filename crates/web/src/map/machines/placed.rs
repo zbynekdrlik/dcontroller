@@ -294,4 +294,39 @@ fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
     let g = rig(&d, &words, &two[..2], &[(ABL[2], "FOH")]);
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+
+    // A machine with a place of its own stands by none other: nothing more.
+    let own = [("foh-snv", "FOH"), ("fohabl", "Regie")];
+    let g = rig(&d, &words, &two, &own);
+    assert_eq!(standing(&g, "fohabl"), Some("Regie"));
+    assert_eq!(
+        join_asked(&g, Some(&store(&two)), ABL[2], "fohabl"),
+        Ok(ask(ABL[2], "fohabl", None))
+    );
+    assert_eq!(
+        out_request(&g, Some(&store(&two)), ABL[2]),
+        ask(ABL[2], "", None)
+    );
+
+    // Another box on the Map still joined to `foh-snv` (the Yamaha card,
+    // standing alone): the join names it too, so the confirm asks for it
+    // and it takes the word with the row, as a machine's parts do when it
+    // is named anew; a take-out gives no name up (the card still carries
+    // it), so it asks for the row alone and nothing more.
+    let card = "foh-abl-yamaha-accelerator";
+    let mut with_card = two.clone();
+    with_card.push(join(card, "foh-snv"));
+    let g = rig(&d, &words, &with_card, &places);
+    assert_eq!(standing(&g, "fohabl"), Some("FOH"));
+    assert_eq!(
+        join_asked(&g, Some(&store(&with_card)), ABL[2], "fohabl"),
+        Ok(MachineSet {
+            parts: vec![ABL[2].to_owned(), card.to_owned()],
+            ..ask(ABL[2], "fohabl", Some("foh-snv"))
+        })
+    );
+    assert_eq!(
+        out_request(&g, Some(&store(&with_card)), ABL[2]),
+        ask(ABL[2], "", None)
+    );
 }
