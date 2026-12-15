@@ -568,9 +568,10 @@ fn a_port_mode_is_kept_only_where_the_board_info_offers_the_choice() {
         offered(Some(switched), || Ok(board(0x0000_6218))),
         Ok(Some(switched))
     );
-    // The Sennheiser EW-DX EM 2 reports a mode and offers none; dstack's
-    // own device (0x00001218) neither.
-    for caps in [0x0000_1218, 0x0000_4000] {
+    // Not offered: dstack's own device (0x00001218), a board with the
+    // static addressing bit alone (0x4000, as the AIC128-D's; the
+    // Sennheiser EW-DX EM 2 reports a mode and lacks both bits).
+    for caps in [0x0000_1218, 0x0000_4000, 0] {
         assert_eq!(offered(Some(switched), || Ok(board(caps))), Ok(None));
     }
     // No mode reported: the board info is not asked.

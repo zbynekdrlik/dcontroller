@@ -511,9 +511,15 @@ impl State {
                 if r.clock.is_some() {
                     e.clock = r.clock;
                 }
-                if r.network.is_some() {
-                    e.network = r.network;
-                    e.port_mode = r.port_mode;
+                if let Some(network) = r.network {
+                    // A failed network read takes the mode with it; a
+                    // board info not read keeps the last one.
+                    match (&network, r.port_mode) {
+                        (Err(_), _) => e.port_mode = None,
+                        (Ok(_), Some(m)) => e.port_mode = m,
+                        (Ok(_), None) => {}
+                    }
+                    e.network = Some(network);
                 }
                 e.read_at = Some(unix);
                 e.error = None;
@@ -864,9 +870,11 @@ pub struct Read {
     pub clock: Option<Result<api::Clock, String>>,
     /// `None`: not read this time (the last one stays).
     pub network: Option<Result<Vec<api::NetPort>, String>>,
-    /// The port mode read with `network` (#268): `None` when that read
-    /// failed, the mode does not read or the device offers no choice.
-    pub port_mode: Option<api::netcfg::PortModes>,
+    /// The port mode read with `network` (#268): `Some(None)` when that
+    /// read failed, the mode does not read or the device offers no choice;
+    /// `None`: not known this time (its board info did not read: the last
+    /// stays).
+    pub port_mode: Option<Option<api::netcfg::PortModes>>,
     /// Its TX flows and the list form that answered, when a listed
     /// receiver subscribes to it (#163); `None`: not read this time.
     pub flows: Option<Result<(Flows, ListForm), String>>,
@@ -891,21 +899,24 @@ pub fn network_view(ports: &[NetInterface]) -> Vec<api::NetPort> {
 }
 
 /// Asks `device` for its network interfaces from our address `our` (UDP
-/// 8700, read-only), and the port mode in the same reply (#268), when the
-/// device offers the choice (its board info, `netcfg::offered`).
+/// 8700, read-only), and its port mode (#268) from the same reply where
+/// the device offers the choice (its board info, `netcfg::read_net`):
+/// `None` when the board info did not read (not known: `Read::port_mode`).
 pub fn read_network(
     our: Ipv4Addr,
     device: &Device,
 ) -> (
     Result<Vec<api::NetPort>, String>,
-    Option<api::netcfg::PortModes>,
+    Option<Option<api::netcfg::PortModes>>,
 ) {
     match crate::netcfg::read_net(our, *device.arc.ip(), device.device_id, INFO_WAIT) {
         Ok(n) => (
             Ok(network_view(&n.list)),
-            n.modes.map(crate::netcfg::modes_view),
+            n.unread
+                .is_none()
+                .then(|| n.modes.map(crate::netcfg::modes_view)),
         ),
-        Err(e) => (Err(e.to_string()), None),
+        Err(e) => (Err(e.to_string()), Some(None)),
     }
 }
 
@@ -1682,22 +1693,41 @@ mod tests {
         let ports = vec![api::NetPort::default(), api::NetPort::default()];
         s.record(
             &dev("Desk", 1),
-            Ok(with(Some(Ok(ports.clone())), Some(modes))),
+            Ok(with(Some(Ok(ports.clone())), Some(Some(modes)))),
             now,
             1,
         );
         assert_eq!(s.view().devices[0].port_mode, Some(modes));
         s.record(&dev("Desk", 1), Ok(with(None, None)), now, 2);
         assert_eq!(s.view().devices[0].port_mode, Some(modes));
+        // The network read, its board info not read: the mode stays.
         s.record(
             &dev("Desk", 1),
-            Ok(with(Some(Err("no reply".into())), None)),
+            Ok(with(Some(Ok(ports.clone())), None)),
             now,
             3,
         );
+        assert_eq!(s.view().devices[0].port_mode, Some(modes));
+        s.record(
+            &dev("Desk", 1),
+            Ok(with(Some(Err("no reply".into())), Some(None))),
+            now,
+            4,
+        );
         assert_eq!(s.view().devices[0].port_mode, None);
         // A read with no mode offered (the board info's): none.
-        s.record(&dev("Desk", 1), Ok(with(Some(Ok(ports)), None)), now, 4);
+        s.record(
+            &dev("Desk", 1),
+            Ok(with(Some(Ok(ports.clone())), Some(Some(modes)))),
+            now,
+            5,
+        );
+        s.record(
+            &dev("Desk", 1),
+            Ok(with(Some(Ok(ports)), Some(None))),
+            now,
+            6,
+        );
         assert_eq!(s.view().devices[0].port_mode, None);
     }
 

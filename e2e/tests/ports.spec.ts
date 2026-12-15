@@ -164,6 +164,12 @@ test("a device's port mode shows in its panel; Set ports… sets the other, Rebo
       .poll(async () => (await logged()).filter((e) => e.what === "back" && e.ok).length, { timeout: 60_000 })
       .toBe(2);
     expect((await logged()).find((e) => e.what === "back").name_after).toMatch(/; ports redundant$/);
+    // Changes lists the newest first: this set and this reboot.
+    const backSet = (await logged()).find((e) => e.what === "ports");
+    expect(backSet).toMatchObject({ user: "local", ok: true, name_asked: "ports redundant" });
+    expect(backSet.name_before).toMatch(/; ports switched$/);
+    expect(backSet.name_after).toMatch(/; ports switched \(next reboot: redundant\)$/);
+    expect((await logged()).find((e) => e.what === "reboot")).toMatchObject({ user: "local", ok: true, name_asked: "ports redundant" });
     await expect(what).toContainText("Ports: redundant", { timeout: 60_000 });
     await expect(what).not.toContainText("reboot needed");
     await expect(set).toHaveAttribute("data-value", "switched");

@@ -42,6 +42,7 @@ fn read(current: PortMode, configured: PortMode) -> Net {
     Net {
         list: rack(),
         modes: Some(modes(current, configured)),
+        unread: None,
     }
 }
 
@@ -126,10 +127,16 @@ fn a_set_the_device_cannot_take_is_refused_with_nothing_sent() {
         refused(vec![Err("no reply".into())]),
         "refused: the device does not answer its network info (no reply): nothing sent"
     );
-    // A mode word dstack does not read (a bit not known, no descriptor).
+    // No choice offered (its board info), or a mode word dstack does not
+    // read (a bit not known, no descriptor).
     assert_eq!(
         refused(vec![Ok(Net::plain(rack()))]),
-        "refused: the device's port mode does not read: nothing sent"
+        "refused: the device offers no port mode that reads: nothing sent"
+    );
+    // Its board info not read: not known, never "offers none".
+    assert_eq!(
+        refused(vec![Ok(unread())]),
+        "refused: the device's board info does not read (info Board: no reply within the wait), so its port mode is not known: nothing sent"
     );
     assert_eq!(
         refused(vec![Ok(Net::plain(Vec::new()))]),
@@ -144,7 +151,53 @@ fn switched_rack(configured: PortMode) -> Net {
     Net {
         list: rack()[..1].to_vec(),
         modes: Some(modes(Switched, configured)),
+        unread: None,
     }
+}
+
+/// The rack read with its board info not answering.
+fn unread() -> Net {
+    Net {
+        list: rack(),
+        modes: None,
+        unread: Some("info Board: no reply within the wait".into()),
+    }
+}
+
+#[test]
+fn a_board_info_not_read_leaves_the_port_mode_not_known() {
+    assert_eq!(
+        net_words(&unread()),
+        "primary DHCP 10.77.7.106/24; secondary DHCP 172.31.17.18/24; ports not known (board info: info Board: no reply within the wait)"
+    );
+    assert_eq!(
+        api_reply(Done::refused(String::new(), Some(unread()))).value,
+        None
+    );
+    // No reboot: whether a mode waits is not known.
+    let mut dev = Stand::of(vec![Ok(unread())]);
+    let (d, todo) = reboot_with(&mut dev);
+    assert!(dev.reboots.is_empty());
+    assert!(!d.ok && todo.is_empty());
+    assert_eq!(
+        d.message,
+        "refused: the device's board info does not read (info Board: no reply within the wait), so whether a port mode waits is not known: no reboot sent"
+    );
+    // Back from a reboot for a mode, its board info not read: said so,
+    // never "not running what was configured".
+    let pending = read(Redundant, Switched);
+    let todo = Todo {
+        ports: Vec::new(),
+        mode: Some(Switched),
+    };
+    assert!(!is_back(&unread(), MAC, &todo));
+    let mut dev = Stand::of(vec![Ok(unread())]);
+    let back = back_with(&mut dev, MAC, &pending, &todo, || false);
+    assert!(!back.ok);
+    assert_eq!(
+        back.message,
+        "back after the reboot, but its port mode is not known (its board info does not read)"
+    );
 }
 
 #[test]
