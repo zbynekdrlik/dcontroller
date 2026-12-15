@@ -105,6 +105,7 @@ pub fn with_machines(
         return Graph { parts, ..g.clone() };
     }
     let went = went_by(&parts, joins, &machines);
+    let placed = |n: &str| g.places.iter().any(|(d, _)| d.eq_ignore_ascii_case(n));
     // Each box's machine.
     let mut of_machine: Vec<Option<usize>> = vec![None; g.nodes.len()];
     for (m, machine) in machines.iter().enumerate() {
@@ -130,7 +131,7 @@ pub fn with_machines(
                 nodes.push(Node {
                     tx: rows.iter().map(|r| r.tx).sum(),
                     rx: rows.iter().map(|r| r.rx).sum(),
-                    went_by: stands_by(&parts, &machines, &went, m),
+                    went_by: stands_by(&parts, &machines, &went, &placed, m),
                     ..Node::new(
                         machines[m].name.clone(),
                         NodeKind::Machine,
@@ -171,17 +172,19 @@ pub fn with_machines(
 /// The name machine `m` went by before its services named it (`went`,
 /// from `machines::went_by`), whose stored place it stands in while its own
 /// name has none (`places::placed_at`). Only one box stands by a name's
-/// place: none while another box goes by that name as its own
-/// (`machines::goes_by`: a machine called so, a part outside this machine
-/// named so; a box that is no part, a leg's or an ASIO side's, reads no
-/// place of its own and counts for nothing), and a name two machines went
-/// by stays with the first (so a drawing that pins a place under its
-/// machine's name, `show::apply`, and a place taken away, `placed_under`,
-/// touch one machine).
+/// place: none while another box keeps that name's place
+/// (`machines::goes_by`: a machine called so, a part named so alone or in
+/// a machine that reads its place under that name; a box that is no part,
+/// a leg's or an ASIO side's, reads no place of its own and counts for
+/// nothing), and a name two machines went by stays with the first (so a
+/// drawing that pins a place under its machine's name, `show::apply`, and
+/// a place taken away, `placed_under`, touch one machine). `placed` says
+/// whether a name has a stored place.
 fn stands_by(
     parts: &[Part],
     machines: &[Machine],
     went: &[Option<String>],
+    placed: &dyn Fn(&str) -> bool,
     m: usize,
 ) -> Option<String> {
     let name = went[m].as_ref()?;
@@ -189,7 +192,7 @@ fn stands_by(
         .iter()
         .flatten()
         .any(|w| w.eq_ignore_ascii_case(name));
-    (!goes_by(parts, machines, name, Some(m)) && !earlier).then(|| name.clone())
+    (!goes_by(parts, machines, went, placed, name, Some(m)) && !earlier).then(|| name.clone())
 }
 
 /// A machine with no name of its own (its name is its address).
@@ -503,7 +506,8 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
 /// to `to` (its take-out: `None`) gives up: the part stays in the machine
 /// of its services' word, and after the change no box goes by that name as
 /// its own (`machines::goes_by` outside that machine: a machine called so,
-/// a part named so) and no machine holding any of its rows went by it
+/// a part named so alone or in a machine that reads that place) and no
+/// machine holding any of its rows went by it
 /// (their last join to the name gone). A part that leaves gives nothing up, alone
 /// or with the rows tied to it: what it leaves, or what it goes on to,
 /// keeps the name (all the rows are read, never the one). The request then
@@ -545,7 +549,8 @@ pub fn place_given_up_by(
     // Who reads the place under the name after the change: a box that goes
     // by it as its own (`goes_by`, outside the word's machine the part
     // stays in), or the machine of these rows by the name it went by.
-    let owned = goes_by(&g.parts, &machines, name, holding(k));
+    let placed = |n: &str| g.places.iter().any(|(d, _)| d.eq_ignore_ascii_case(n));
+    let owned = goes_by(&g.parts, &machines, &went, &placed, name, holding(k));
     let read = rows
         .iter()
         .filter_map(|&i| holding(i))

@@ -345,23 +345,50 @@ pub fn went_by(parts: &[Part], joins: &[MachineJoin], machines: &[Machine]) -> V
         .collect()
 }
 
-/// Whether a box goes by `name` as its own (#260), case aside: a machine
-/// called so other than `except`, or a part named so that stands outside
-/// the machine `except` (in another machine, or alone). Such a box keeps
-/// the place stored under that name: a machine that only went by it
-/// ([`went_by`]) never stands by that place, and a change of a join never
-/// gives that name up. One rule for both (the Map, `map/machines.rs`).
-pub fn goes_by(parts: &[Part], machines: &[Machine], name: &str, except: Option<usize>) -> bool {
+/// Whether a box keeps the place stored under `name` (#260), case aside,
+/// apart from the machine `except`: a machine called so; a part named so
+/// standing alone; or a part named so in another machine that reads its
+/// place under that name, as the Map reads one (`map/places.rs`): its own
+/// name, else the name it went by (`went`, by machine), else its first row
+/// that has a place (`placed` says whether a name has one). A machine that
+/// only went by the name does not keep it from another, and a change of a
+/// join never gives up a name a box keeps. One rule for the Map's read and
+/// its give-up (`map/machines.rs` `stands_by`, `place_given_up_by`).
+pub fn goes_by(
+    parts: &[Part],
+    machines: &[Machine],
+    went: &[Option<String>],
+    placed: &dyn Fn(&str) -> bool,
+    name: &str,
+    except: Option<usize>,
+) -> bool {
     let same = |n: &str| n.eq_ignore_ascii_case(name);
-    let inside = |i: usize| except.is_some_and(|m| machines[m].parts.contains(&i));
+    let holder = |i: usize| machines.iter().position(|x| x.parts.contains(&i));
+    // The name machine `x` reads its place under, as the Map does.
+    let reads = |x: usize| -> Option<&str> {
+        let m = &machines[x];
+        if placed(&m.name) {
+            return Some(m.name.as_str());
+        }
+        if let Some(w) = went.get(x).and_then(|w| w.as_deref()).filter(|w| placed(w)) {
+            return Some(w);
+        }
+        m.parts
+            .iter()
+            .map(|&i| parts[i].name.as_str())
+            .find(|n| placed(n))
+    };
     machines
         .iter()
         .enumerate()
         .any(|(k, x)| Some(k) != except && same(&x.name))
-        || parts
-            .iter()
-            .enumerate()
-            .any(|(i, p)| !inside(i) && same(&p.name))
+        || parts.iter().enumerate().any(|(i, p)| {
+            same(&p.name)
+                && match holder(i) {
+                    None => true,
+                    Some(x) => Some(x) != except && reads(x).is_some_and(same),
+                }
+        })
 }
 
 /// Whether a part of `members` that is on the network now is at `address`.
