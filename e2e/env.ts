@@ -128,10 +128,19 @@ export const FAR = {
 // stands a test double in for it (`global-setup.ts`). It listens on the
 // test device's address, so its box stands under that device's on the Map.
 // `/_test/touch` stands in for another client's save (the ETag moves),
-// `/_test/reset` puts its first config back.
+// `/_test/reset` puts its first config back. Contract v2 (#260) only while
+// `POST /_test/v2?on=1`: its status then says its machine (`machine`, the
+// test device's address among its addresses) and its state, and `PUT
+// /api/state` switches it with the bearer token in `tokenFile` (the box
+// config's `token_file`; a low-entropy test value, never a real one);
+// `POST /_test/busy?error=<words>` makes the next switch a 409 with them.
+// `/_test/reset` puts it back to an older service, on.
 export const SERVICE = {
   at: `${routed.ip}:18790`,
   device: "dc-e2e-device",
+  machine: "e2e-rack",
+  token: "e2e-".padEnd(24, "s"),
+  tokenFile: resolve(run, "service.token"),
 } as const;
 
 // An intercom hub under the same contract (#198): status only (no config,
