@@ -110,6 +110,29 @@ pub fn parse(id: &str, body: &str) -> Result<svc::Service, String> {
         Some(Value::Array(a)) => a.iter().map(svc::text).collect(),
         _ => Vec::new(),
     };
+    // Contract v2 (#260, `docs/rig-service-contract.md` §2-§3): the machine
+    // it runs on, its state, whether it takes a switch. A field of the
+    // wrong shape reads as missing (an older service, §7).
+    let machine = o.get("machine").and_then(Value::as_object).and_then(|m| {
+        let name = m.get("name")?.as_str()?.trim();
+        (!name.is_empty()).then(|| svc::ServiceMachine {
+            name: name.to_owned(),
+            addresses: m
+                .get("addresses")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str()?.trim().parse::<std::net::Ipv4Addr>().ok())
+                .filter(|a| !a.is_loopback() && !a.is_link_local() && !a.is_unspecified())
+                .map(|a| a.to_string())
+                .collect(),
+        })
+    });
+    let state = o
+        .get("state")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "on" | "off"))
+        .map(str::to_owned);
     Ok(svc::Service {
         id: id.to_owned(),
         host: host_of(id).to_owned(),
@@ -122,6 +145,11 @@ pub fn parse(id: &str, body: &str) -> Result<svc::Service, String> {
         age_s: Some(0),
         error: None,
         tally_drivers: std::collections::BTreeMap::new(),
+        contract: o.get("contract").and_then(Value::as_u64),
+        machine,
+        state,
+        switchable: o.get("switchable").and_then(Value::as_bool),
+        listed_by: None,
     })
 }
 

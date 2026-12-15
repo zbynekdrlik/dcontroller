@@ -164,6 +164,60 @@ fn a_status_reads_the_contracts_fields_and_keeps_the_rest() {
     assert!(parse("cam:8790", "[1]").is_err());
     // A bare answer is an answer, with no health of its own.
     assert_eq!(parse("cam:8790", "{}").unwrap().state().0, "unknown");
+    // An older service says nothing of contract v2 (§7).
+    let old = parse("cam:8790", STATUS).unwrap();
+    assert_eq!(
+        (old.contract, old.machine, old.state, old.switchable),
+        (None, None, None, None)
+    );
+}
+
+#[test]
+fn a_v2_status_reads_its_machine_its_state_and_whether_it_takes_a_switch() {
+    // A mediabox service under contract v2 (`docs/rig-service-contract.md`
+    // §2-§3): its machine from `/etc/mediabox/machine.json`, switched off.
+    let s = parse(
+        "10.77.9.67:8794",
+        r#"{"app": "capture", "version": "1.8.21", "run_id": "c7", "health": "ok",
+            "problems": [], "contract": 2,
+            "machine": {"name": "cam7", "addresses": ["10.77.9.67", "10.77.7.67",
+                "127.0.0.1", "169.254.3.4", "fe80::1", "not an address", 7]},
+            "state": "off", "switchable": true, "fps": 0}"#,
+    )
+    .unwrap();
+    assert_eq!(s.contract, Some(2));
+    // Loopback, link-local and anything not IPv4 left out.
+    assert_eq!(
+        s.machine,
+        Some(svc::ServiceMachine {
+            name: "cam7".into(),
+            addresses: vec!["10.77.9.67".into(), "10.77.7.67".into()],
+        })
+    );
+    assert_eq!(
+        (s.state.as_deref(), s.switchable),
+        (Some("off"), Some(true))
+    );
+    assert!(s.off() && s.switchable());
+    // A field of the wrong shape reads as missing: no machine without a
+    // name, a state that is no word of the contract, a switchable that is
+    // no boolean.
+    let odd = parse(
+        "a:1",
+        r#"{"health": "ok", "machine": {"name": " ", "addresses": ["10.0.0.1"]},
+            "state": "standby", "switchable": "no", "contract": "2"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (odd.machine, odd.state, odd.switchable, odd.contract),
+        (None, None, None, None)
+    );
+    let says_no = parse(
+        "a:1",
+        r#"{"health": "ok", "state": "on", "switchable": false}"#,
+    )
+    .unwrap();
+    assert!(!says_no.switchable());
 }
 
 #[test]

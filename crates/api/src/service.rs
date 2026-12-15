@@ -22,8 +22,53 @@ pub fn way(arrows: (bool, bool)) -> &'static str {
 }
 
 /// The status fields the contract names; every other field of a status is
-/// the service's own and is shown as it is.
-pub const CONTRACT_FIELDS: [&str; 6] = ["app", "version", "run_id", "health", "problems", "links"];
+/// the service's own and is shown as it is. Version 2 (#260,
+/// `docs/rig-service-contract.md` §2-§3) adds the machine and on/off.
+pub const CONTRACT_FIELDS: [&str; 10] = [
+    "app",
+    "version",
+    "run_id",
+    "health",
+    "problems",
+    "links",
+    "contract",
+    "machine",
+    "state",
+    "switchable",
+];
+
+/// The machine a service says it runs on (contract v2 §2, #260): its rig
+/// name (the one the rig uses everywhere, not the OS hostname when the two
+/// differ) and every IPv4 address it has on the rig's networks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceMachine {
+    pub name: String,
+    pub addresses: Vec<String>,
+}
+
+/// `POST /api/services/{id}/state` (#260 step 3): the state asked, `on` or
+/// `off`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StateSet {
+    pub state: String,
+}
+
+/// Its answer: `ok` once the service reads back the state asked; `ok:
+/// false` with the service's own words for a refusal (400, 409), or with
+/// what was read, never an HTTP error the browser would log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StateReply {
+    pub ok: bool,
+    /// The `PUT /api/state` went out and the service took it (a 2xx).
+    pub sent: bool,
+    pub message: String,
+    /// The state as read back after the change (or as read before, when
+    /// nothing was sent); `None` when none was read.
+    pub state: Option<String>,
+}
 
 /// A status field as the service panel shows it (#213): a value, or an
 /// object as a small list of its fields, each a label and a value.
@@ -324,7 +369,27 @@ pub struct Service {
     /// still refuses a number. Empty for any other service.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tally_drivers: BTreeMap<String, String>,
+    /// The contract version its status says (`contract`, #260); `None` for
+    /// a service before version 2.
+    pub contract: Option<u64>,
+    /// The machine it says it runs on (contract v2 §2); `None` when its
+    /// status says none (an older service: grouped by its address or the
+    /// operator's join, §7).
+    pub machine: Option<ServiceMachine>,
+    /// `on` or `off` as its status says (contract v2 §3); `None` when it
+    /// says neither (an older service: on, never switched, §7).
+    pub state: Option<String>,
+    /// `false` when its status says it never takes `PUT /api/state`.
+    pub switchable: Option<bool>,
+    /// The machine service (`app: machine`, contract v2 §4) whose
+    /// `services` list names it, by id; `None` for a service only the
+    /// box's config names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listed_by: Option<String>,
 }
+
+/// A machine service's app (contract v2 §4).
+pub const MACHINE_APP: &str = "machine";
 
 /// What [`Service::state`] says before the reader asked it once.
 pub const NOT_ASKED: &str = "not asked yet";
@@ -356,6 +421,23 @@ impl Service {
     /// Its name on the Map: the app it says it is, else its id.
     pub fn name(&self) -> String {
         self.app.clone().unwrap_or_else(|| self.id.clone())
+    }
+
+    /// It is switched off (its status says `state: off`, contract v2 §3).
+    pub fn off(&self) -> bool {
+        self.state.as_deref() == Some("off")
+    }
+
+    /// dcontroller may switch it (contract v2 §3, §7): its status says its
+    /// state, `on` or `off`, and not `switchable: false`.
+    pub fn switchable(&self) -> bool {
+        matches!(self.state.as_deref(), Some("on" | "off")) && self.switchable != Some(false)
+    }
+
+    /// It was asked and does not answer (its config entry or its machine
+    /// service names it): shown as unreachable, never dropped (§7).
+    pub fn unreachable(&self) -> bool {
+        self.error.is_some() && self.state().0 == "bad"
     }
 
     /// The legs its status reports (#198), in its order. An entry with no
@@ -785,6 +867,50 @@ mod tests {
             ..Service::default()
         };
         assert_eq!(fresh.state().0, "unknown");
+    }
+
+    #[test]
+    fn a_v2_service_is_switched_only_with_a_state_and_never_when_it_says_not() {
+        let s = |state: Option<&str>, switchable: Option<bool>| Service {
+            state: state.map(Into::into),
+            switchable,
+            age_s: Some(1),
+            health: Some("ok".into()),
+            ..Service::default()
+        };
+        assert!(s(Some("on"), None).switchable());
+        assert!(s(Some("off"), Some(true)).switchable());
+        assert!(s(Some("off"), None).off());
+        // An older service (no state): on, never switched (§7); one that
+        // says it takes no switch; a state that is no word of the contract.
+        assert!(!s(None, None).switchable());
+        assert!(!s(None, None).off());
+        assert!(!s(Some("on"), Some(false)).switchable());
+        assert!(!s(Some("standby"), None).switchable());
+        // Unreachable: asked and no answer; never before the first ask.
+        let mut down = s(Some("on"), None);
+        down.error = Some("connection refused".into());
+        assert!(down.unreachable());
+        let fresh = Service {
+            error: Some(NOT_ASKED.into()),
+            ..Service::default()
+        };
+        assert!(!fresh.unreachable());
+        assert!(!s(Some("on"), None).unreachable());
+        // Its v2 fields are the contract's, not shown as its own.
+        let v2 = Service {
+            status: json!({"app": "capture", "health": "ok", "contract": 2,
+                "machine": {"name": "cam7", "addresses": ["10.77.9.67"]},
+                "state": "off", "switchable": true, "fps": 0}),
+            ..Service::default()
+        };
+        assert_eq!(
+            v2.own_fields(),
+            vec![("fps".to_owned(), Shown::Value("0".to_owned()))]
+        );
+        // The API's answer: an older server's has none of them.
+        let old: Service = serde_json::from_str(r#"{"id":"a:1","host":"a"}"#).unwrap();
+        assert_eq!((old.machine, old.state, old.listed_by), (None, None, None));
     }
 
     #[test]
