@@ -324,8 +324,19 @@ jobs:
           answer 9999 31848
           answer 9999 31879
           if answer 9999 31880; then echo "a port past the dstack range accepted on the Dante NIC"; exit 1; fi
-          # Any user sends on the leg: the generic filter names no user.
-          sudo -u nobody python3 -I -c 'import socket;s=socket.socket(2,2);s.bind(("10.98.7.2",0));s.sendto(b"x",("10.98.7.9",9))'
+          # Out on the leg (dstack v0.6.295, dstack issue 609, owner
+          # 15.12.2026: only Dante traffic on the Dante VLAN): any user
+          # sends to a Dante port (the filter names no user), a Dante port
+          # answers an asker's ephemeral port; UDP to any other port is
+          # refused by the filter (EPERM), never sent.
+          out() {  # out <source port> <port>
+            sudo -u nobody python3 -I -c 'import socket,sys;s=socket.socket(2,2);s.bind(("10.98.7.2",int(sys.argv[1])));s.sendto(b"x",("10.98.7.9",int(sys.argv[2])))' "$1" "$2" 2>&1
+          }
+          out 0 4440
+          out 0 8700
+          out 8700 40000
+          if said=$(out 0 9); then echo "UDP out to a non-Dante port passed the Dante NIC"; exit 1; fi
+          grep -q PermissionError <<<"$said"
       - name: Dante NIC guard runs on a VLAN interface
         run: |
           set -euo pipefail

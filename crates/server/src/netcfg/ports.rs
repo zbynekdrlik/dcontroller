@@ -1,10 +1,12 @@
 //! A Dante device's port mode, set from the Map panel (#268, dstack
-//! v0.6.294 / dstack issue 607): Dante Controller's Switch Configuration,
-//! redundant (the secondary a network of its own) or switched (the
-//! secondary one more port of the primary's network). All protocol work is
-//! dstack's (`info::client::set_port_mode`: it reads the device first,
-//! refuses another device at the address or a mode word it does not know,
-//! writes once and confirms the configured mode by reading back); this is
+//! v0.6.294, v0.6.297 / dstack issue 607): Dante Controller's Switch
+//! Configuration, redundant (the secondary a network of its own) or
+//! switched (the secondary one more port of the primary's network). All
+//! protocol work is dstack's (`info::client::set_port_mode`: it reads the
+//! board info first and refuses a device that does not offer the choice,
+//! then reads the device and refuses another device at the address or a
+//! mode word it does not know, writes once and confirms the configured
+//! mode by reading back); this is
 //! the confirmed, logged action around it, as [`super::set_with`] is for
 //! the addressing.
 //!
@@ -30,9 +32,11 @@ pub fn asked_words(mode: PortMode) -> String {
 
 /// Sets the port mode `mode` on the device behind `dev`: its network info
 /// read fresh (the log's before, its primary MAC), refused with nothing
-/// sent when it does not answer, lists one interface (no choice) or its
-/// mode does not read; no write when it is configured so already; else
-/// dstack's `set_port_mode` and the device read back.
+/// sent when it does not answer, lists no interface, or offers no mode
+/// that reads (its board info's, [`super::offered`]: a switched device
+/// lists one interface and still offers the choice); no write when it is
+/// configured so already; else dstack's `set_port_mode` (which reads the
+/// board info itself too) and the device read back.
 pub fn set_with(dev: &mut impl NetDevice, mode: PortMode) -> Done {
     let asked = asked_words(mode);
     let refused = |why: &str, read| Done {
@@ -51,11 +55,14 @@ pub fn set_with(dev: &mut impl NetDevice, mode: PortMode) -> Done {
     let Some(mac) = before.list.first().map(|p| p.mac) else {
         return refused("the device lists no interface", Some(before));
     };
-    if before.list.len() < 2 {
-        return refused("the device has one interface, no port mode", Some(before));
-    }
     let Some(now) = before.modes else {
-        return refused("the device's port mode does not read", Some(before));
+        let why = match &before.unread {
+            Some(e) => format!(
+                "the device's board info does not read ({e}), so its port mode is not known"
+            ),
+            None => "the device offers no port mode that reads".to_owned(),
+        };
+        return refused(&why, Some(before));
     };
     if now.configured == mode {
         let words = net_words(&before);
@@ -139,11 +146,7 @@ fn api_reply(d: Done) -> napi::PortsReply {
     dcontroller_api::SceneReply {
         ok: d.ok,
         message: d.message,
-        value: d
-            .read
-            .as_ref()
-            .and_then(super::Net::offered)
-            .map(super::modes_view),
+        value: d.read.as_ref().and_then(|n| n.modes).map(super::modes_view),
     }
 }
 

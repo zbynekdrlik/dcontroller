@@ -23,10 +23,11 @@
 //!   until its interfaces run what was configured, and logs
 //!   `addressing`/`back` with what they run (or that it did not come back).
 //!
-//! - **Port mode** (`POST /api/ports`, #268, dstack v0.6.294 / dstack
-//!   issue 607): redundant or switched, read with the network info
-//!   ([`read_net`]: one ask, both parsed from its body) and set by
-//!   [`ports::set_with`]; it runs after the same reboot, which applies a
+//! - **Port mode** (`POST /api/ports`, #268, dstack v0.6.294, v0.6.297 /
+//!   dstack issue 607): redundant or switched, read with the network info
+//!   ([`read_net`]: both parsed from its body), shown only where the
+//!   board info says the device offers the choice ([`offered`]), and set
+//!   by [`ports::set_with`]; it runs after the same reboot, which applies a
 //!   pending port mode as it applies a pending addressing ([`Todo`]), and
 //!   whose return waits for the mode to run. Logged `addressing`/`ports`.
 //!
@@ -59,7 +60,8 @@ mod tests;
 
 /// How long a set waits for the device to show its write.
 pub const SET_WAIT: Duration = Duration::from_secs(5);
-/// How long one read of the network info waits.
+/// How long one read of the network info waits, the board info's ask
+/// ([`read_net`]) included.
 pub const READ_WAIT: Duration = Duration::from_millis(1500);
 /// How long dstack's `reboot` may take: its check of the device, the
 /// reboot, then reads until the device stops answering (dstack v0.6.280,
@@ -71,40 +73,50 @@ pub const REBOOT_WAIT: Duration = Duration::from_secs(25);
 pub const BACK_EVERY: Duration = Duration::from_secs(3);
 pub const BACK_WAIT: Duration = Duration::from_secs(180);
 
-/// One read of a device's network info: its interfaces and its port mode,
-/// both from one reply body ([`read_net`]).
+/// One read of a device's network info: its interfaces and its port mode
+/// from the reply body, whether the device offers it from its board info
+/// ([`read_net`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Net {
     pub list: Vec<NetInterface>,
-    /// `None`: the body carries no mode that reads.
+    /// The port mode of a device that offers the choice ([`offered`]);
+    /// `None`: it offers none, its mode does not read, or `unread`.
+    /// Never the interface count: a switched device lists one (#268).
     pub modes: Option<PortModes>,
+    /// The board info of a device that reports a mode did not answer or
+    /// read (its error): whether it offers the choice is not known, which
+    /// is never "it offers none".
+    pub unread: Option<String>,
 }
 
 impl Net {
     /// Interfaces with no port mode read.
     pub fn plain(list: Vec<NetInterface>) -> Net {
-        Net { list, modes: None }
-    }
-
-    /// The port mode the device offers a choice of: read, and two
-    /// interfaces (dstack's own device carries a mode word with one
-    /// interface, where it means nothing).
-    pub fn offered(&self) -> Option<PortModes> {
-        self.modes.filter(|_| self.list.len() > 1)
+        Net {
+            list,
+            ..Net::default()
+        }
     }
 }
 
 /// The network info of the device at `device` (with the device id `id`,
 /// when given), asked from our interface at `iface`: one ask
 /// (`Ask::Network`), whose body dstack parses twice, for the interfaces
-/// (`parse_network`) and the port mode (`parse_port_mode`, v0.6.294). The
-/// errors are `network_info`'s.
+/// (`parse_network`) and the port mode (`parse_port_mode`); then, only for
+/// a body that reports a mode, the board info on the same socket for
+/// whether the device offers the choice ([`offered`], dstack v0.6.297:
+/// the TEAC ML-32D does, the Sennheiser EW-DX EM 2 reports a mode and does
+/// not). One `wait` covers both asks, as dstack's own `port_mode`. The
+/// errors are the network info's; a board info that does not answer or
+/// read leaves the mode unknown (`Net::unread`, logged), never the
+/// interfaces.
 pub fn read_net(
     iface: Ipv4Addr,
     device: Ipv4Addr,
     id: Option<[u8; 8]>,
     wait: Duration,
 ) -> Result<Net, InfoError> {
+    let deadline = Instant::now() + wait;
     let sock = info_client::group_socket(iface).map_err(|e| InfoError::Io {
         ask: Ask::Network,
         kind: e.kind(),
@@ -113,10 +125,52 @@ pub fn read_net(
     let body = info_client::ask(&sock, at, id, Ask::Network, wait)?;
     let list =
         info_client::parse_network(&body).ok_or(InfoError::Malformed { ask: Ask::Network })?;
+    let reported = info_client::parse_port_mode(&body);
+    let left = deadline.saturating_duration_since(Instant::now());
+    let asked = if reported.is_some() && left.is_zero() {
+        // dstack's ask would time out at once, unsent.
+        Err("not asked: the network info's answer took the whole wait".to_owned())
+    } else {
+        offered(reported, || {
+            info_client::ask(&sock, at, id, Ask::Board, left)
+        })
+        .map_err(|e| e.to_string())
+    };
+    let (modes, unread) = match asked {
+        Ok(m) => (m, None),
+        Err(e) => {
+            warn!(%device, error = %e, "addressing: board info not read: port mode not known");
+            (None, Some(e))
+        }
+    };
     Ok(Net {
         list,
-        modes: info_client::parse_port_mode(&body),
+        modes,
+        unread,
     })
+}
+
+/// The port mode `reported` in a network-info body, kept where the
+/// device's board info (asked through `board`, only when a mode is
+/// reported) carries dstack's switch redundancy capability: Dante
+/// Controller's "Dante Redundancy" choice (dstack v0.6.297, dstack issue
+/// 607). `Ok(None)`: no mode reported, or the device does not offer it;
+/// an error: the board info did not answer or does not read. The board
+/// info is asked only where a mode is reported (the TEAC and the EW-DX EM
+/// 2 of the five devices dstack checked against Dante Controller), so a
+/// device that offered the choice and reported no mode (none known) would
+/// show none here, where dstack's `port_mode` says `Malformed`; its
+/// `set_port_mode` refuses such a device unsent either way.
+pub fn offered(
+    reported: Option<PortModes>,
+    board: impl FnOnce() -> Result<Vec<u8>, InfoError>,
+) -> Result<Option<PortModes>, InfoError> {
+    let Some(modes) = reported else {
+        return Ok(None);
+    };
+    let caps = info_client::parse_capabilities(&board()?)
+        .ok_or(InfoError::Malformed { ask: Ask::Board })?;
+    Ok(caps.switch_redundancy().then_some(modes))
 }
 
 /// The device as a set and a reboot reach it.
@@ -286,12 +340,14 @@ pub fn modes_view(m: PortModes) -> napi::PortModes {
 }
 
 /// A read in words: its interfaces, then the port mode it offers
-/// (`ports redundant (next reboot: switched)`).
+/// (`ports redundant (next reboot: switched)`), or that it is not known
+/// (`ports not known (board info: …)`, [`Net::unread`]).
 pub fn net_words(net: &Net) -> String {
     let list = words(&net.list);
-    match net.offered() {
-        Some(m) => format!("{list}; {}", modes_view(m).words()),
-        None => list,
+    match (net.modes, &net.unread) {
+        (Some(m), _) => format!("{list}; {}", modes_view(m).words()),
+        (None, Some(e)) => format!("{list}; ports not known (board info: {e})"),
+        (None, None) => list,
     }
 }
 
@@ -409,7 +465,7 @@ impl Todo {
         Todo {
             ports: pending(&net.list),
             mode: net
-                .offered()
+                .modes
                 .filter(PortModes::reboot_needed)
                 .map(|m| m.configured),
         }
@@ -461,10 +517,22 @@ pub fn reboot_with(dev: &mut impl NetDevice) -> (Done, Todo) {
         );
     };
     if todo.is_empty() {
-        let why = "refused: nothing is configured for the next reboot: no reboot needed".to_owned();
+        let why = match &net.unread {
+            Some(e) => format!(
+                "refused: the device's board info does not read ({e}), so whether a port mode waits is not known: no reboot sent"
+            ),
+            None => {
+                "refused: nothing is configured for the next reboot: no reboot needed".to_owned()
+            }
+        };
         return (Done::refused(why, Some(net)), todo);
     }
-    let asked = todo.words();
+    // A board info not read: a pending port mode, if any, is not known
+    // (the reboot applies it all the same).
+    let asked = match &net.unread {
+        Some(_) => format!("{}; ports not known", todo.words()),
+        None => todo.words(),
+    };
     let (ok, message) = match dev.reboot(mac) {
         Ok(()) => (
             true,
@@ -488,15 +556,21 @@ pub fn reboot_with(dev: &mut impl NetDevice) -> (Done, Todo) {
 /// primary MAC, each interface running what was configured, nothing
 /// pending any more, and the port mode asked running.
 pub fn is_back(net: &Net, mac: [u8; 6], todo: &Todo) -> bool {
+    runs_ports(net, mac, todo)
+        && todo.mode.is_none_or(|m| {
+            net.modes
+                .is_some_and(|x| x.current == m && !x.reboot_needed())
+        })
+}
+
+/// The device read as `net` is the one with the primary MAC `mac` and each
+/// of its interfaces runs what `todo` configured for it, nothing pending.
+fn runs_ports(net: &Net, mac: [u8; 6], todo: &Todo) -> bool {
     let list = &net.list;
     list.first().is_some_and(|p| p.mac == mac)
         && todo.ports.iter().all(|(i, a)| {
             list.get(*i)
                 .is_some_and(|p| p.runs(*a) && !p.reboot_needed())
-        })
-        && todo.mode.is_none_or(|m| {
-            net.modes
-                .is_some_and(|x| x.current == m && !x.reboot_needed())
         })
 }
 
@@ -550,6 +624,11 @@ pub fn back_with(
         Err(_) => (
             "not back after the reboot: the device does not answer".to_owned(),
             None,
+        ),
+        Ok(l) if todo.mode.is_some() && l.unread.is_some() && runs_ports(&l, mac, todo) => (
+            "back after the reboot, but its port mode is not known (its board info does not read)"
+                .to_owned(),
+            Some(l),
         ),
         Ok(l) if runs_as(before, &l) => (
             "not back as configured: it runs what it ran before the reboot, the configuration still waits".to_owned(),

@@ -548,3 +548,100 @@ fn a_device_whose_return_is_followed_takes_no_set_and_no_reboot_until_it_is_done
             .all(|e| e.name_asked.as_deref() == Some("primary DHCP"))
     );
 }
+
+#[test]
+fn a_port_mode_is_kept_only_where_the_board_info_offers_the_choice() {
+    // dstack v0.6.297 (dstack issue 607): the board info's primary
+    // capabilities (u32 at 0x14) carry 0x2000 on a device that offers the
+    // choice, as Dante Controller's "Dante Redundancy" box reads it.
+    let board = |caps: u32| {
+        let mut b = vec![0u8; 200];
+        b[0x14..0x18].copy_from_slice(&caps.to_be_bytes());
+        b
+    };
+    let switched = PortModes {
+        current: PortMode::Switched,
+        configured: PortMode::Switched,
+    };
+    // The TEAC ML-32D (0x2000 set): kept, whatever it lists.
+    assert_eq!(
+        offered(Some(switched), || Ok(board(0x0000_6218))),
+        Ok(Some(switched))
+    );
+    // Not offered: dstack's own device (0x00001218), a board with the
+    // static addressing bit alone (0x4000, as the AIC128-D's; the
+    // Sennheiser EW-DX EM 2 reports a mode and lacks both bits).
+    for caps in [0x0000_1218, 0x0000_4000, 0] {
+        assert_eq!(offered(Some(switched), || Ok(board(caps))), Ok(None));
+    }
+    // No mode reported: the board info is not asked.
+    assert_eq!(
+        offered(None, || -> Result<Vec<u8>, InfoError> {
+            panic!("board info asked")
+        }),
+        Ok(None)
+    );
+    // A board info that does not answer or read: an error, said by the
+    // caller (the interfaces stay).
+    let late = InfoError::Timeout {
+        ask: info_client::Ask::Board,
+    };
+    assert_eq!(offered(Some(switched), || Err(late)), Err(late));
+    assert_eq!(
+        offered(Some(switched), || Ok(vec![0u8; 0x14])),
+        Err(InfoError::Malformed {
+            ask: info_client::Ask::Board
+        })
+    );
+}
+
+#[test]
+fn a_reboot_whose_port_mode_is_not_known_says_so_and_its_return_checks_the_addressing() {
+    // An addressing waits; the board info of a device that reports a mode
+    // does not read: the reboot goes (it applies what waits), its asked
+    // says the mode is not known.
+    let pending = Net {
+        list: vec![port(
+            MAC,
+            "10.77.7.104",
+            "255.255.255.0",
+            false,
+            Some(fixed("10.77.7.10")),
+        )],
+        modes: None,
+        unread: Some("info Board: no reply within the wait".into()),
+    };
+    let mut dev = Stand::of(vec![Ok(pending.clone())]);
+    let (d, todo) = reboot_with(&mut dev);
+    assert_eq!(dev.reboots, [MAC]);
+    assert!(d.ok);
+    assert_eq!(
+        d.asked.as_deref(),
+        Some("primary static 10.77.7.10/24 · gw 10.77.7.1 · DNS 10.77.7.1; ports not known")
+    );
+    // Back with a mode asked and the board info unread: "its port mode is
+    // not known" only once the addressing runs, else as any other read.
+    let todo = Todo {
+        ports: todo.ports,
+        mode: Some(PortMode::Switched),
+    };
+    let unread = |list| Net {
+        list,
+        modes: None,
+        unread: Some("info Board: no reply within the wait".into()),
+    };
+    let running = unread(vec![port(MAC, "10.77.7.10", "255.255.255.0", true, None)]);
+    let mut dev = Stand::of(vec![Ok(running)]);
+    let back = back_with(&mut dev, MAC, &pending, &todo, || false);
+    assert_eq!(
+        back.message,
+        "back after the reboot, but its port mode is not known (its board info does not read)"
+    );
+    let other = unread(vec![port(MAC, "10.77.7.99", "255.255.255.0", true, None)]);
+    let mut dev = Stand::of(vec![Ok(other)]);
+    let back = back_with(&mut dev, MAC, &pending, &todo, || false);
+    assert_eq!(
+        back.message,
+        "back after the reboot, but not running what was configured"
+    );
+}
