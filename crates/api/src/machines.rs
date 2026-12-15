@@ -90,6 +90,13 @@ pub struct Machine {
     /// An operator's join of one of its parts to another name than its
     /// services' word: stored, not shown as its name (the panel notes it).
     pub stored: Option<String>,
+    /// For a machine its services name (`said`): the name it goes by
+    /// without their word ([`name_of`]'s own order: an operator's join, its
+    /// video node's, its address), when that is another, case aside. The
+    /// place stored under that name is the machine's until its services'
+    /// name has one (the Map, `map/places.rs`): nothing is moved in the
+    /// store when a service starts saying a name. `None` otherwise.
+    pub unsaid: Option<String>,
     /// Its parts (indices into the parts given), in [`Kind`]'s order, then
     /// by name.
     pub parts: Vec<usize>,
@@ -245,11 +252,15 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
             .filter_map(|&i| join_of(i))
             .find(|j| said && !j.eq_ignore_ascii_case(&name))
             .map(str::to_owned);
+        let unsaid = said
+            .then(|| name_here(parts, &all, &join_of).0)
+            .filter(|u| !u.eq_ignore_ascii_case(&name));
         machines.push(Machine {
             name,
             named,
             said,
             stored,
+            unsaid,
             addresses: addresses(parts, &all),
             parts: all,
         });
@@ -319,6 +330,18 @@ pub fn name_of<'a>(
     if let Some(name) = members.iter().find_map(|&i| parts[i].said.as_deref()) {
         return (name.to_owned(), true);
     }
+    name_here(parts, members, join_of)
+}
+
+/// The name dcontroller gives a machine, its services' word aside: the
+/// join's if one of its parts has one (the first in its order), else its
+/// video node's, else the address most of its parts share (`false`: no
+/// name of its own yet).
+fn name_here<'a>(
+    parts: &[Part],
+    members: &[usize],
+    join_of: &impl Fn(usize) -> Option<&'a str>,
+) -> (String, bool) {
     if let Some(name) = members.iter().find_map(|&i| join_of(i)) {
         return (name.to_owned(), true);
     }

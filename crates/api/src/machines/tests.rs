@@ -483,3 +483,42 @@ fn a_part_moved_to_another_machine_takes_what_hangs_from_it_and_renames_nothing(
     let k = k.iter().find(|m| m.name == "K").unwrap();
     assert!(k.parts.contains(&2), "the service went with its device");
 }
+
+#[test]
+fn a_machine_its_services_name_knows_the_name_it_went_by_without_their_word() {
+    // The Ableton PC's service at 10.77.9.30 says `fohabl` and both of the
+    // PC's addresses: its three Dante devices take that word.
+    let mut said = part("10.77.9.30:9250", Kind::Service, None, Some("10.77.9.30"));
+    said.said = Some("fohabl".into());
+    said.addresses = vec!["10.77.9.30".into(), "10.77.7.30".into()];
+    let mut parts = snv();
+    for p in parts
+        .iter_mut()
+        .filter(|p| p.dante.as_deref() == Some("10.77.7.30"))
+    {
+        p.said = Some("fohabl".into());
+    }
+    parts.push(said);
+    let abl = |joins: &[MachineJoin]| {
+        let m = group(&parts, joins);
+        let m = m.into_iter().find(|m| m.name == "fohabl").unwrap();
+        assert_eq!(m.parts.len(), 4);
+        m.unsaid
+    };
+    // Named by the operator (every row joined, as "Set name…" stores it):
+    // that name. Not named yet: the address it went by.
+    let named = [
+        join("ABLETON-FOH-dlisten", "foh-snv"),
+        join("ABLETON-FOH-dsend", "foh-snv"),
+        join("band-asio-dante", "foh-snv"),
+    ];
+    assert_eq!(abl(&named).as_deref(), Some("foh-snv"));
+    assert_eq!(abl(&[]).as_deref(), Some("10.77.7.30"));
+    // The operator's name is the services' word, case aside: none.
+    assert_eq!(abl(&[join("ABLETON-FOH-dsend", "FOHABL")]), None);
+    // A machine no service names goes by that name already: none.
+    let plain = group(&snv(), &named);
+    let foh = plain.iter().find(|m| m.name == "foh-snv").unwrap();
+    assert!(!foh.said);
+    assert_eq!(foh.unsaid, None);
+}

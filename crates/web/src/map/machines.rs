@@ -10,6 +10,7 @@
 //! into the graph as the box its parts hang from (`Node.of`), so a part
 //! keeps its lines and a drag moves the machine. Tested on the host.
 
+use dcontroller_api::machines::Machine;
 #[cfg(test)]
 use dcontroller_api::machines::name_of;
 pub use dcontroller_api::machines::{Kind, Part, group, parts_of};
@@ -128,6 +129,7 @@ pub fn with_machines(
                 nodes.push(Node {
                     tx: rows.iter().map(|r| r.tx).sum(),
                     rx: rows.iter().map(|r| r.rx).sum(),
+                    went_by: went_by(g, &machines, &of_machine, m),
                     ..Node::new(
                         machines[m].name.clone(),
                         NodeKind::Machine,
@@ -163,6 +165,30 @@ pub fn with_machines(
         places: g.places.clone(),
         parts,
     }
+}
+
+/// The name machine `m` went by before its services named it
+/// (`Machine.unsaid`), whose stored place it stands in while its own name
+/// has none (`places::placed_at`), as long as no other box of the rig and
+/// no other machine goes by that name: that one keeps the place stored
+/// under it. `of_machine` is each of `g`'s boxes' machine.
+fn went_by(
+    g: &Graph,
+    machines: &[Machine],
+    of_machine: &[Option<usize>],
+    m: usize,
+) -> Option<String> {
+    let name = machines[m].unsaid.as_ref()?;
+    let carried = g
+        .nodes
+        .iter()
+        .zip(of_machine)
+        .any(|(n, of)| *of != Some(m) && n.name.eq_ignore_ascii_case(name));
+    let named = machines
+        .iter()
+        .enumerate()
+        .any(|(k, o)| k != m && o.name.eq_ignore_ascii_case(name));
+    (!carried && !named).then(|| name.clone())
 }
 
 /// A machine with no name of its own (its name is its address).
