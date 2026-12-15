@@ -280,7 +280,9 @@ pub(super) fn actions(d: Detail) -> AnyView {
         // its name.
         map::Sel::Machine { name } => view! {
             {place}
-            <crate::machine::NameEdit name=name all=d.all/>
+            <crate::machine::NameEdit name=name.clone() all=d.all/>
+            // Its services, each switched on or off here (#260 step 3).
+            <crate::svcswitch::Switches machine=name all=d.all/>
         }
         .into_any(),
         map::Sel::Leg { service, .. } => view! {

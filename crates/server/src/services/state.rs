@@ -1,0 +1,270 @@
+//! Switching a rig service on or off (#260 step 3,
+//! `docs/rig-service-contract.md` §3, §5): `POST
+//! /api/services/{id}/state` {state} → the status read now (it must say
+//! its state, and not `switchable: false`) → `PUT /api/state` on the
+//! service with the bearer token of its `[[services]]` entry → the status
+//! read back (the 202's body, else asked again) → a `service` change in
+//! Changes (who, machine, service, state before, asked, read back). One
+//! switch at a time. A refusal (400, 409 `{"error"}`) reaches the page in
+//! the service's own words as `ok: false`, never as an HTTP error the
+//! browser would log. The token is read from its file at each switch and
+//! goes only into the request's `Authorization` header: never logged,
+//! never in an answer.
+
+use std::path::Path;
+
+use super::*;
+
+/// How long a switch's `PUT` waits: switching a service off may take its
+/// devices down first.
+pub const STATE_WAIT: Duration = Duration::from_secs(10);
+/// The longest token accepted.
+pub const MAX_TOKEN_LEN: usize = 256;
+
+/// A bearer token from a `token_file`. Its `Debug` never shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Token(String);
+
+impl Token {
+    /// The value, for the `Authorization` header only.
+    fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
+/// The token in `path`: one line of at most [`MAX_TOKEN_LEN`] printable
+/// characters, no space, in a file others may not read (`root:dcontroller
+/// 0640`). An error names the file, never its content.
+pub fn load_token(path: &Path) -> Result<Token, String> {
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("token file {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o007 != 0 {
+            return Err(format!(
+                "token file {} may be read by others (keep it root:dcontroller 0640)",
+                path.display()
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("token file {}: {e}", path.display()))?;
+    let token = text.trim();
+    if token.is_empty()
+        || token.len() > MAX_TOKEN_LEN
+        || !token.chars().all(|c| c.is_ascii_graphic())
+    {
+        return Err(format!(
+            "token file {} holds no token (one line of 1 to {MAX_TOKEN_LEN} printable characters)",
+            path.display()
+        ));
+    }
+    Ok(Token(token.to_owned()))
+}
+
+/// What the switch's answer says, from the state asked and the one read
+/// back.
+pub fn done_words(asked: &str, back: Option<&str>) -> (bool, String) {
+    match back {
+        Some(b) if b == asked => (true, format!("switched {asked}, read back {b}")),
+        Some(b) => (false, format!("sent; read back {b}, not {asked}")),
+        None => (false, "sent; its state not read back".to_owned()),
+    }
+}
+
+impl Services {
+    /// The machine `s` runs on, as its status says, else as the machine
+    /// service that lists it says; empty when neither says.
+    fn machine_of(&self, s: &svc::Service) -> String {
+        if let Some(m) = &s.machine {
+            return m.name.clone();
+        }
+        let Some(by) = s.listed_by.as_deref() else {
+            return String::new();
+        };
+        self.slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|x| x.service.id.eq_ignore_ascii_case(by))
+            .and_then(|x| x.service.machine.as_ref().map(|m| m.name.clone()))
+            .unwrap_or_default()
+    }
+
+    /// `id`'s token file, if its slot has one.
+    fn token_of(&self, id: &str) -> Option<std::path::PathBuf> {
+        self.slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.service.id == id)
+            .and_then(|s| s.token.clone())
+    }
+
+    /// `POST /api/services/{id}/state`: switches `id` to `req.state`, reads
+    /// it back and logs the change (module doc).
+    pub fn set_state(
+        &self,
+        id: &str,
+        req: &svc::StateSet,
+        user: &str,
+        changes: &crate::change::Changes,
+    ) -> svc::StateReply {
+        let Some(id) = self.known(id) else {
+            return svc::StateReply {
+                message: format!("{id} is not a service read here"),
+                ..svc::StateReply::default()
+            };
+        };
+        let asked = req.state.as_str();
+        if !matches!(asked, "on" | "off") {
+            return svc::StateReply {
+                message: format!("a state is on or off, not {asked:?}"),
+                ..svc::StateReply::default()
+            };
+        }
+        let _one = self.switching.lock().unwrap_or_else(|e| e.into_inner());
+        let started = Instant::now();
+        let (out, before, app, machine) = match self.status_now(&id) {
+            Err(e) => (
+                svc::StateReply {
+                    message: format!("not sent: its status not read: {e}"),
+                    ..svc::StateReply::default()
+                },
+                None,
+                String::new(),
+                String::new(),
+            ),
+            Ok(now) => {
+                let (app, machine) = (now.name(), self.machine_of(&now));
+                let before = now.state.clone();
+                self.keep(&id, started, now.clone());
+                (self.switch(&id, &now, asked), before, app, machine)
+            }
+        };
+        changes.log_made(&api::ChangeEntry {
+            at: u64::try_from(crate::history::unix_now()).unwrap_or(0),
+            user: user.to_owned(),
+            kind: "service".to_owned(),
+            what: "state".to_owned(),
+            rx_device: id.clone(),
+            rx_label: if machine.is_empty() {
+                app
+            } else {
+                format!("{app} · {machine}")
+            },
+            name_before: before,
+            name_asked: Some(asked.to_owned()),
+            name_after: if out.sent { out.state.clone() } else { None },
+            ok: out.ok,
+            message: out.message.clone(),
+            ..api::ChangeEntry::default()
+        });
+        out
+    }
+
+    /// The switch itself, `now` being its status read just before: refused
+    /// unsent when it takes none, the `PUT`, and the read-back.
+    fn switch(&self, id: &str, now: &svc::Service, asked: &str) -> svc::StateReply {
+        let unsent = |message: String| svc::StateReply {
+            message,
+            state: now.state.clone(),
+            ..svc::StateReply::default()
+        };
+        if !now.switchable() {
+            let why = if now.state.is_none() {
+                "its status says no state (an older service: always on)"
+            } else {
+                "its status says switchable: false"
+            };
+            info!(service = %id, why = %why, "service: no switch sent");
+            return unsent(format!("not sent: {why}"));
+        }
+        let token = match self.token_of(id).map(|f| load_token(&f)).transpose() {
+            Ok(t) => t,
+            Err(e) => {
+                warn!(service = %id, error = %e, "service: no switch sent");
+                return unsent(format!("not sent: {e}"));
+            }
+        };
+        let bearer = token.map(|t| format!("Bearer {}", t.expose()));
+        let headers: Vec<(&str, &str)> = bearer
+            .as_deref()
+            .map(|b| ("Authorization", b))
+            .into_iter()
+            .collect();
+        let body = serde_json::json!({ "state": asked }).to_string();
+        let started = Instant::now();
+        info!(service = %id, from = ?now.state, asked = %asked, token = bearer.is_some(), "service: switching");
+        let put = send(
+            &self.agent,
+            "PUT",
+            &format!("http://{id}/api/state"),
+            STATE_WAIT,
+            &headers,
+            Some(&body),
+        );
+        let answer = match put {
+            Err(e) => {
+                warn!(service = %id, error = %e, "service: switch not sent");
+                return unsent(format!("not sent: {e}"));
+            }
+            Ok(a) => a,
+        };
+        if !(200..300).contains(&answer.code) {
+            let why = refusal(&answer);
+            warn!(service = %id, asked = %asked, why = %why, "service: switch refused");
+            // What it holds now, read again.
+            let state = match self.status_now(id) {
+                Ok(s) => {
+                    let st = s.state.clone();
+                    self.keep(id, started, s);
+                    st
+                }
+                Err(_) => now.state.clone(),
+            };
+            return svc::StateReply {
+                message: format!("refused by the service: {why}"),
+                state,
+                ..svc::StateReply::default()
+            };
+        }
+        // The 202's body is the status read back; else it is asked again.
+        let back = parse(id, &answer.body).or_else(|_| self.status_now(id));
+        let state = match back {
+            Ok(s) => {
+                let st = s.state.clone();
+                self.keep(id, started, s);
+                st
+            }
+            Err(e) => {
+                warn!(service = %id, error = %e, "service: switched, not read back");
+                None
+            }
+        };
+        let (ok, message) = done_words(asked, state.as_deref());
+        if ok {
+            info!(service = %id, state = %asked, "service: switched and read back");
+        } else {
+            warn!(service = %id, asked = %asked, back = ?state, "service: switched, read back otherwise");
+        }
+        svc::StateReply {
+            ok,
+            sent: true,
+            message,
+            state,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

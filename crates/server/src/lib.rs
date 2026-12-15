@@ -296,6 +296,25 @@ async fn service_tally(
         })
 }
 
+/// `POST /api/services/{id}/state`: a confirmed switch on or off, sent
+/// with the entry's token, read back and logged (#260 step 3). A refusal
+/// is `ok: false` in the service's own words.
+async fn service_state(
+    State(s): State<Shared>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::Json(req): axum::Json<dcontroller_api::service::StateSet>,
+) -> Result<axum::Json<dcontroller_api::service::StateReply>, StatusCode> {
+    let who = user(&headers);
+    tokio::task::spawn_blocking(move || s.services.set_state(&id, &req, &who, &s.changes))
+        .await
+        .map(axum::Json)
+        .map_err(|e| {
+            tracing::error!(error = %e, "service state: task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
 /// The far bridges' part of the config and their samples (#190).
 #[derive(Debug, Default)]
 pub struct FarSetup {
@@ -1145,6 +1164,10 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route(
             "/api/services/{id}/tally",
             axum::routing::post(service_tally),
+        )
+        .route(
+            "/api/services/{id}/state",
+            axum::routing::post(service_state),
         )
         .route("/api/scenes", get(scene_list))
         .route("/api/scenes/last", get(scene_last))

@@ -69,6 +69,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         // A part's join to a machine (#260): the machine before and after.
         ("place", "machine") => format!("machine on the Map @ {}", e.rx_device),
         ("place", _) => format!("place on the Map @ {}", e.rx_device),
+        // A service switched on or off (#260): its app and machine.
+        ("service", "state") => format!("on/off of {} @ {}", e.rx_label, e.rx_device),
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
         // A tally light's number (#246): its letter, its service.
         ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
@@ -486,6 +488,27 @@ mod tests {
             Some(("machine on the Map @ ", ""))
         );
         assert_eq!(value_text(&e.kind, &e.name_after), "strih-snv");
+    }
+
+    #[test]
+    fn a_service_switch_entry_names_the_service_its_machine_and_the_states() {
+        // #260 step 3: the service's app and machine, before / asked /
+        // read back as on or off; a refusal has no read-back.
+        let e = ChangeEntry {
+            kind: "service".into(),
+            what: "state".into(),
+            rx_device: "10.77.9.67:8794".into(),
+            rx_label: "capture · cam7".into(),
+            name_before: Some("on".into()),
+            name_asked: Some("off".into()),
+            name_after: Some("off".into()),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(
+            change_target(&chan::Index::default(), &e),
+            "on/off of capture · cam7 @ 10.77.9.67:8794"
+        );
+        assert_eq!(value_text(&e.kind, &e.name_after), "off");
     }
 
     #[test]

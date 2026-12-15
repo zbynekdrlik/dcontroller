@@ -48,6 +48,7 @@ mod services;
 mod settings;
 mod svcform;
 mod svcpanel;
+mod svcswitch;
 mod switches;
 mod swpage;
 mod tally;
@@ -148,6 +149,8 @@ fn App() -> impl IntoView {
     provide_context(svcpanel::SvcCtl::new());
     // A tally service's change dialog and last answer (#246).
     provide_context(tally::TallyCtl::new());
+    // A service's switch on or off and its last answer (#260).
+    provide_context(svcswitch::SwitchCtl::new());
     // The routing matrix takes each connection's state from the same read.
     provide_context(LinkStates(Memo::new(move |_| {
         mp.links

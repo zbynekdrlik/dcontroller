@@ -236,19 +236,20 @@ fn transport(t: &ureq::Transport) -> String {
     )
 }
 
-/// Sends one request; any HTTP status is an [`Answer`], only a request that
-/// got none is `Err`.
+/// Sends one request with `headers` (`If-Match`, a switch's
+/// `Authorization`: never logged); any HTTP status is an [`Answer`], only a
+/// request that got none is `Err`.
 fn send(
     agent: &ureq::Agent,
     method: &str,
     url: &str,
     wait: Duration,
-    if_match: Option<&str>,
+    headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Result<Answer, String> {
     let mut req = agent.request(method, url).timeout(wait);
-    if let Some(tag) = if_match {
-        req = req.set("If-Match", tag);
+    for (k, v) in headers {
+        req = req.set(k, v);
     }
     let got = match body {
         Some(b) => req.set("Content-Type", "application/json").send_string(b),
@@ -375,6 +376,9 @@ pub struct Services {
     drivers_file: Option<std::path::PathBuf>,
     /// One write of that file at a time.
     writing_drivers: Mutex<()>,
+    /// Switches on or off (#260), one at a time: their own lock, never a
+    /// config save's.
+    switching: Mutex<()>,
     /// Each machine service's list as last taken in (#260), by
     /// `found::key`: a list taken again unchanged changes nothing and says
     /// nothing in the log.
@@ -414,6 +418,7 @@ impl Services {
             writing_drivers: Mutex::new(()),
             lists: Mutex::new(std::collections::BTreeMap::new()),
             machines_at: Mutex::new(None),
+            switching: Mutex::new(()),
         }
     }
 
@@ -467,7 +472,7 @@ impl Services {
             "GET",
             &format!("http://{id}{path}"),
             wait,
-            None,
+            &[],
             None,
         );
         if r.is_err() {
@@ -726,7 +731,7 @@ impl Services {
             "PUT",
             &format!("http://{id}/api/config"),
             CONFIG_WAIT,
-            Some(&req.etag),
+            &[("If-Match", &req.etag)],
             Some(&body),
         );
         let refusal_text = match put {
@@ -827,6 +832,7 @@ pub fn start(services: Arc<Services>, stop: Arc<AtomicBool>) {
 
 pub mod drivers;
 pub mod found;
+pub mod state;
 pub mod tally;
 
 #[cfg(test)]
