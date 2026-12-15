@@ -821,10 +821,7 @@ pub fn video_window(c: &dcontroller_api::VideoConn, span: Span) -> (u64, u64, u6
 /// Where a video connection comes from: its source, or for an input
 /// without a named source the input's name (else its kind).
 pub fn video_from(c: &dcontroller_api::VideoConn) -> &str {
-    [&c.source, &c.sink_input, &c.kind]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .map_or("video", String::as_str)
+    c.from_name()
 }
 
 /// The video network into the graph (#124 phase 1): a box per video node
@@ -865,12 +862,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .push(Node::new(name, NodeKind::Video, [what, String::new()]));
         g.nodes.len() - 1
     };
-    for c in v
-        .connections
-        .iter()
-        .filter(|c| c.direction == "in" && c.kind != "dante")
-        .filter(kept)
-    {
+    // The lines it draws are the API's `drawn` ones: the machines'
+    // grouping reads its video boxes off the same (#260).
+    for c in v.drawn() {
         let from = node(g, video_from(c));
         let to = node(g, &c.sink);
         let (state, words) = video_line_state(c, span);
@@ -952,7 +946,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
 
 /// `name` is left out of the Map (#182), the case aside.
 pub fn left_out(v: &dcontroller_api::VideoReport, name: &str) -> bool {
-    v.left_out.iter().any(|x| x.eq_ignore_ascii_case(name))
+    v.left_out(name)
 }
 
 /// What keeps the video network from being seen (#124): its node list not

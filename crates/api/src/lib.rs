@@ -793,6 +793,25 @@ pub struct VideoReport {
     pub left_out: Vec<String>,
 }
 
+impl VideoReport {
+    /// `name` is left out of the Map (#182), the case aside.
+    pub fn left_out(&self, name: &str) -> bool {
+        self.left_out.iter().any(|x| x.eq_ignore_ascii_case(name))
+    }
+
+    /// The `in` connections the Map draws as video lines: no Dante audio,
+    /// none with an end left out (#182).
+    pub fn drawn(&self) -> impl Iterator<Item = &VideoConn> {
+        self.connections.iter().filter(|c| {
+            c.direction == "in"
+                && c.kind != "dante"
+                && ![c.node.as_str(), c.from_name(), c.sink.as_str()]
+                    .iter()
+                    .any(|n| self.left_out(n))
+        })
+    }
+}
+
 /// `POST /api/video/leave-out` (#182): a video node leaves the Map
 /// (`out`), or comes back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -892,6 +911,17 @@ pub struct VideoConn {
     /// What its node finds wrong in the window; empty when nothing.
     #[serde(default)]
     pub quality_problems: Vec<String>,
+}
+
+impl VideoConn {
+    /// Where it comes from: its source, or for an input without a named
+    /// source the input's name (else its kind).
+    pub fn from_name(&self) -> &str {
+        [&self.source, &self.sink_input, &self.kind]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .map_or("video", String::as_str)
+    }
 }
 
 /// A JPEG XS link's quality as its node judges its newest 5 s window

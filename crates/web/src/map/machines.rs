@@ -12,7 +12,7 @@
 
 #[cfg(test)]
 use dcontroller_api::machines::name_of;
-pub use dcontroller_api::machines::{Kind, Part, group};
+pub use dcontroller_api::machines::{Kind, Part, group, parts_of};
 use dcontroller_api::service::Service;
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
@@ -44,92 +44,47 @@ pub(super) fn frame(x: f64, y: f64, w: f64, rows: usize) -> (Rect, Vec<Rect>) {
     (Rect { x, y, w, h }, each)
 }
 
-/// The IP of an ARC address (`10.77.7.30:4440`); `None` when it has none.
-fn ip_of(address: &str) -> Option<String> {
-    let ip = address.rsplit_once(':').map_or(address, |(ip, _)| ip);
-    (!ip.is_empty()).then(|| ip.to_owned())
-}
-
 /// The parts of `g` (a Dante device, an absent one, a video node, a rig
 /// service; never an ASIO side or a leg's own box) with their facts, and
-/// each part's box in `g`.
+/// each part's box in `g`. The parts are the API's
+/// (`dcontroller_api::machines::parts_of`, the server reads the same);
+/// one with no box in `g` is left out.
 pub fn facts(
     g: &Graph,
     d: &Devices,
     video: Option<&VideoReport>,
     services: &[Service],
 ) -> (Vec<Part>, Vec<usize>) {
-    let some = |t: &str| (!t.is_empty()).then(|| t.to_owned());
-    let node_host = |name: &str| {
-        video?
-            .nodes
-            .iter()
-            .find(|n| n.name.eq_ignore_ascii_case(name))
-            .map(|n| n.host.as_deref().and_then(some))
+    let all = parts_of(d, video, services);
+    let box_of = |p: &Part| {
+        g.nodes.iter().position(|n| {
+            let kind = match p.kind {
+                Kind::Service => n.kind == NodeKind::Service,
+                Kind::Dante | Kind::Video => matches!(
+                    n.kind,
+                    NodeKind::Device | NodeKind::Missing | NodeKind::Video
+                ),
+            };
+            kind && n.name.eq_ignore_ascii_case(&p.name)
+        })
     };
+    // Each part's index among those kept.
+    let mut kept: Vec<Option<usize>> = Vec::with_capacity(all.len());
     let mut at: Vec<usize> = Vec::new();
-    let mut parts: Vec<Part> = Vec::new();
-    for (i, n) in g.nodes.iter().enumerate() {
-        let part = match n.kind {
-            NodeKind::Device | NodeKind::Missing => {
-                let named = |x: &&dcontroller_api::Device| x.name.eq_ignore_ascii_case(&n.name);
-                let listed = d.devices.iter().find(named);
-                // Its last record, for one that is off the network.
-                let record = listed.or_else(|| d.absent.iter().map(|a| &a.device).find(named));
-                // One name, one box (#124): a Dante device that is a video
-                // node too is the node's box, with both its sides.
-                let node = node_host(&n.name);
-                Part {
-                    name: n.name.clone(),
-                    kind: if node.is_some() {
-                        Kind::Video
-                    } else {
-                        Kind::Dante
-                    },
-                    dante: record.and_then(|x| ip_of(&x.address)),
-                    host: node.flatten(),
-                    under: None,
-                    listed: listed.is_some(),
-                    macs: record
-                        .and_then(|x| x.network.as_ref())
-                        .into_iter()
-                        .flatten()
-                        .filter(|p| !p.mac.is_empty())
-                        .map(|p| p.mac.to_lowercase())
-                        .collect(),
-                }
-            }
-            NodeKind::Video => Part {
-                name: n.name.clone(),
-                kind: Kind::Video,
-                dante: None,
-                host: node_host(&n.name).flatten(),
-                under: None,
-                listed: true,
-                macs: Vec::new(),
-            },
-            NodeKind::Service => Part {
-                name: n.name.clone(),
-                kind: Kind::Service,
-                dante: None,
-                host: services
-                    .iter()
-                    .find(|s| s.id.eq_ignore_ascii_case(&n.name))
-                    .and_then(|s| some(&s.host)),
-                // The box it hangs from, once that is known as a part.
-                under: n.of,
-                listed: true,
-                macs: Vec::new(),
-            },
-            NodeKind::Asio | NodeKind::Leg | NodeKind::Machine => continue,
-        };
-        at.push(i);
-        parts.push(part);
+    for p in &all {
+        let b = box_of(p);
+        kept.push(b.map(|_| at.len()));
+        at.extend(b);
     }
-    // `under` named a box of `g`: now the part that box is.
-    for p in &mut parts {
-        p.under = p.under.and_then(|b| at.iter().position(|&i| i == b));
-    }
+    let parts = all
+        .iter()
+        .zip(&kept)
+        .filter(|(_, k)| k.is_some())
+        .map(|(p, _)| Part {
+            under: p.under.and_then(|u| kept[u]),
+            ..p.clone()
+        })
+        .collect();
     (parts, at)
 }
 

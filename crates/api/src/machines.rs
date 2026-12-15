@@ -22,7 +22,8 @@
 //! address or a box's name) goes where that box goes: a row of its machine
 //! once the box is in one. A group of one part is no machine.
 
-use crate::MachineJoin;
+use crate::service::Service;
+use crate::{Device, Devices, MachineJoin, VideoReport};
 
 /// What a part is, in the order a machine lists its parts (its rows, and
 /// the part whose place it takes while it has none of its own): its video
@@ -303,6 +304,141 @@ fn addresses(parts: &[Part], members: &[usize]) -> String {
     .filter(|t| !t.is_empty())
     .collect::<Vec<_>>()
     .join(" · ")
+}
+
+/// The parts the API's answers make, the boxes the Map draws them as: each
+/// listed Dante device (in `/api/devices` order), each absent one no listed
+/// device has the name of, each source a receiver is subscribed to that is
+/// neither (not on the network, no record), each end of a video line the
+/// Map draws ([`VideoReport::drawn`]) that is none of those, and each rig
+/// service. A Dante device that is a video node too is the node's part
+/// (#124: one name, one box), with both its sides. A service hangs from the
+/// box of its host ([`host_of`]). The page (`map::machines::facts`) and the
+/// server (`machine.rs`, what a join may do) read the parts here, so both
+/// group one rig the same way.
+pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) -> Vec<Part> {
+    let some = |t: &str| (!t.is_empty()).then(|| t.to_owned());
+    // A video node's host: `Some(None)` for a node with none known.
+    let node_host = |name: &str| {
+        video?
+            .nodes
+            .iter()
+            .find(|n| n.name.eq_ignore_ascii_case(name))
+            .map(|n| n.host.as_deref().and_then(some))
+    };
+    let has = |parts: &[Part], name: &str| parts.iter().any(|p| p.name.eq_ignore_ascii_case(name));
+    // A Dante box: a device listed now, remembered, or only named by a
+    // subscription (no record).
+    let dante = |name: &str, record: Option<&Device>, listed: bool| {
+        let node = node_host(name);
+        Part {
+            name: name.to_owned(),
+            kind: if node.is_some() {
+                Kind::Video
+            } else {
+                Kind::Dante
+            },
+            dante: record.and_then(|x| ip_of(&x.address)),
+            host: node.flatten(),
+            under: None,
+            listed,
+            macs: record
+                .and_then(|x| x.network.as_ref())
+                .into_iter()
+                .flatten()
+                .filter(|p| !p.mac.is_empty())
+                .map(|p| p.mac.to_lowercase())
+                .collect(),
+        }
+    };
+    let mut parts: Vec<Part> = d
+        .devices
+        .iter()
+        .map(|x| dante(&x.name, Some(x), true))
+        .collect();
+    let mut gone: Vec<&Device> = Vec::new();
+    for a in &d.absent {
+        if !has(&parts, &a.device.name) {
+            parts.push(dante(&a.device.name, Some(&a.device), false));
+            gone.push(&a.device);
+        }
+    }
+    for receiver in d.devices.iter().chain(gone) {
+        let sources = receiver
+            .channels
+            .iter()
+            .flat_map(|c| &c.rx)
+            .filter_map(|r| r.source.as_ref());
+        for s in sources {
+            if !has(&parts, &s.device) {
+                parts.push(dante(&s.device, None, false));
+            }
+        }
+    }
+    for c in video.iter().flat_map(|v| v.drawn()) {
+        for name in [c.from_name(), c.sink.as_str()] {
+            if !has(&parts, name) {
+                parts.push(Part {
+                    name: name.to_owned(),
+                    kind: Kind::Video,
+                    dante: None,
+                    host: node_host(name).flatten(),
+                    under: None,
+                    listed: true,
+                    macs: Vec::new(),
+                });
+            }
+        }
+    }
+    let boxes = parts.len();
+    for s in services {
+        let under = host_of(d, &parts[..boxes], &s.host);
+        parts.push(Part {
+            name: s.id.clone(),
+            kind: Kind::Service,
+            dante: None,
+            host: some(&s.host),
+            under,
+            listed: true,
+            macs: Vec::new(),
+        });
+    }
+    parts
+}
+
+/// The part a service at `host` hangs from (the Map's `services::host_box`
+/// rule): the first Dante device listed now or video box whose name is the
+/// host (a host's first label counts as its name: `cam2.lan` is `cam2`),
+/// or a listed Dante device whose ARC address is that IP. Never a device
+/// that is not on the network.
+pub fn host_of(d: &Devices, parts: &[Part], host: &str) -> Option<usize> {
+    let short = host.split('.').next().unwrap_or(host);
+    // A host given as an IP is no name: `10.0.0.5` is not `10`.
+    let is_ip = host.parse::<std::net::IpAddr>().is_ok();
+    let named = |name: &str| {
+        name.eq_ignore_ascii_case(host) || (!is_ip && name.eq_ignore_ascii_case(short))
+    };
+    let at_ip = |name: &str| {
+        d.devices.iter().any(|dev| {
+            dev.name.eq_ignore_ascii_case(name)
+                && dev
+                    .address
+                    .rsplit_once(':')
+                    .map_or(dev.address.as_str(), |(ip, _)| ip)
+                    == host
+        })
+    };
+    // A device off the network (absent, or only a subscription's source)
+    // is no host's box, nor is another service.
+    parts
+        .iter()
+        .position(|p| p.kind != Kind::Service && p.listed && (named(&p.name) || at_ip(&p.name)))
+}
+
+/// The IP of an ARC address (`10.77.7.30:4440`); `None` when it has none.
+fn ip_of(address: &str) -> Option<String> {
+    let ip = address.rsplit_once(':').map_or(address, |(ip, _)| ip);
+    (!ip.is_empty()).then(|| ip.to_owned())
 }
 
 /// Disjoint sets of parts: each set is named by its smallest member.

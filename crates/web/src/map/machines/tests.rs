@@ -440,6 +440,46 @@ fn a_service_that_hangs_from_a_box_goes_where_that_box_goes() {
     assert_eq!(m.nodes[hub].of, None);
 }
 
+#[test]
+fn the_parts_the_server_reads_are_the_boxes_the_map_draws() {
+    // The server groups `parts_of` the API's answers (what a join may do);
+    // the page the same parts, each at its box. On both rigs every part
+    // has its box, of its kind, and a service hangs from the box the Map
+    // hangs it from (`services::host_box`).
+    let d = snv_devices();
+    let rigs = [
+        rig_facts(),
+        (snv_boxes(&d), d.clone(), snv_video(), snv_services()),
+    ];
+    for (g, d, v, s) in rigs {
+        let all = parts_of(&d, Some(&v), &s);
+        let (parts, at) = facts(&g, &d, Some(&v), &s);
+        assert_eq!(parts, all);
+        for (p, &i) in parts.iter().zip(&at) {
+            assert!(g.nodes[i].name.eq_ignore_ascii_case(&p.name));
+            assert_eq!(
+                p.kind == Kind::Service,
+                g.nodes[i].kind == NodeKind::Service
+            );
+            if p.kind == Kind::Service {
+                assert_eq!(p.under.map(|u| at[u]), g.nodes[i].of, "{}", p.name);
+            }
+        }
+        // Every box that can be a part is one.
+        let boxes = g
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.kind,
+                    NodeKind::Device | NodeKind::Missing | NodeKind::Video | NodeKind::Service
+                )
+            })
+            .count();
+        assert_eq!(parts.len(), boxes);
+    }
+}
+
 /// `d` with the MAC of its one interface.
 pub(super) fn with_mac(mut d: dcontroller_api::Device, mac: &str) -> dcontroller_api::Device {
     d.network = Some(vec![dcontroller_api::NetPort {
