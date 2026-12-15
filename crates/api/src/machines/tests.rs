@@ -483,3 +483,163 @@ fn a_part_moved_to_another_machine_takes_what_hangs_from_it_and_renames_nothing(
     let k = k.iter().find(|m| m.name == "K").unwrap();
     assert!(k.parts.contains(&2), "the service went with its device");
 }
+
+#[test]
+fn a_machine_its_services_name_went_by_the_operators_name_else_the_name_the_map_showed() {
+    // The Ableton PC's services at 10.77.9.30 say `fohabl` and both of the
+    // PC's addresses: its three Dante devices take that word by address.
+    let speaking = |ports: std::ops::Range<u16>| {
+        let mut parts = snv();
+        for port in ports {
+            let id = format!("10.77.9.30:{port}");
+            let mut s = part(&id, Kind::Service, None, Some("10.77.9.30"));
+            s.said = Some("fohabl".into());
+            s.addresses = vec!["10.77.9.30".into(), "10.77.7.30".into()];
+            parts.push(s);
+        }
+        parts
+    };
+    let went = |parts: &[Part], joins: &[MachineJoin], name: &str| {
+        let m = group(parts, joins);
+        let k = m.iter().position(|m| m.name == name).unwrap();
+        went_by(parts, joins, &m).swap_remove(k)
+    };
+    let one = speaking(9250..9251);
+    let fohabl = group(&one, &[]);
+    let fohabl = fohabl.iter().find(|m| m.name == "fohabl").unwrap();
+    assert_eq!(fohabl.parts.len(), 4);
+    // Named by the operator (every row joined, as "Set name…" stores it):
+    // that name, also when one of its parts is joined to the word itself.
+    let named = [
+        join("ABLETON-FOH-dlisten", "foh-snv"),
+        join("ABLETON-FOH-dsend", "foh-snv"),
+        join("band-asio-dante", "foh-snv"),
+    ];
+    assert_eq!(went(&one, &named, "fohabl").as_deref(), Some("foh-snv"));
+    let mut word_first = named.clone();
+    word_first[0] = join("ABLETON-FOH-dlisten", "fohabl");
+    assert_eq!(
+        went(&one, &word_first, "fohabl").as_deref(),
+        Some("foh-snv")
+    );
+    // Not named yet: the address the Map showed it by, its Dante side's,
+    // however many of its services speak at its control address.
+    assert_eq!(went(&one, &[], "fohabl").as_deref(), Some("10.77.7.30"));
+    let four = speaking(9250..9254);
+    assert_eq!(went(&four, &[], "fohabl").as_deref(), Some("10.77.7.30"));
+    // A part joined to the services' word (case aside; its panel offers
+    // only that name) names nothing it went by: the address the Map showed
+    // it by before stays, and the same once every operator's join is the
+    // word.
+    assert_eq!(
+        went(&one, &[join("ABLETON-FOH-dsend", "FOHABL")], "fohabl").as_deref(),
+        Some("10.77.7.30")
+    );
+    let all_word: Vec<MachineJoin> = named.iter().map(|j| join(&j.part, "fohabl")).collect();
+    assert_eq!(
+        went(&one, &all_word, "fohabl").as_deref(),
+        Some("10.77.7.30")
+    );
+    // strih-snv's tally says `strih`: it went by its video node's name; a
+    // word that is that name went by nothing else.
+    let tally = |word: &str| {
+        let mut parts = snv();
+        let s = parts
+            .iter_mut()
+            .find(|p| p.name == "10.77.9.202:9240")
+            .unwrap();
+        s.said = Some(word.into());
+        s.addresses = vec!["10.77.9.202".into()];
+        parts
+    };
+    assert_eq!(
+        went(&tally("strih"), &[], "strih").as_deref(),
+        Some("strih-snv")
+    );
+    assert_eq!(went(&tally("strih-snv"), &[], "strih-snv"), None);
+    // A machine no service names: none.
+    assert_eq!(went(&snv(), &named, "foh-snv"), None);
+}
+
+#[test]
+fn a_box_keeps_a_names_place_as_a_machine_called_so_or_a_part_named_so_that_reads_it() {
+    let mut parts = snv();
+    parts.push(part("foh-snv", Kind::Dante, Some("10.77.7.40"), None));
+    let m = group(&parts, &[]);
+    let none = vec![None; m.len()];
+    let every = |_: &str| true;
+    let at = |m: &[Machine], name: &str| m.iter().position(|x| x.name == name);
+    // strih-snv is a machine called so, whichever machine is asked from.
+    assert!(goes_by(&parts, &m, &none, &every, "STRIH-SNV", None));
+    assert!(goes_by(
+        &parts,
+        &m,
+        &none,
+        &every,
+        "strih-snv",
+        at(&m, "10.77.7.30")
+    ));
+    assert!(!goes_by(
+        &parts,
+        &m,
+        &none,
+        &every,
+        "strih-snv",
+        at(&m, "strih-snv")
+    ));
+    // The lone device foh-snv: a part named so, standing alone.
+    assert!(goes_by(
+        &parts,
+        &m,
+        &none,
+        &every,
+        "foh-snv",
+        at(&m, "10.77.7.30")
+    ));
+    // A part named so inside the machine asked from does not count.
+    let mut inside = snv();
+    inside.push(part("foh-snv", Kind::Dante, Some("10.77.7.30"), None));
+    let mi = group(&inside, &[]);
+    let abl = at(&mi, "10.77.7.30");
+    assert!(abl.is_some());
+    let none_i = vec![None; mi.len()];
+    assert!(!goes_by(&inside, &mi, &none_i, &every, "foh-snv", abl));
+    assert!(!goes_by(&inside, &mi, &none_i, &every, "nobody", None));
+    // In another machine (a PC at .40 with dsend-foh): it keeps the name's
+    // place only while that machine reads its place under it (no place of
+    // its own, none under the name it went by, no earlier row with one).
+    let mut pc = snv();
+    pc.push(part("dsend-foh", Kind::Dante, Some("10.77.7.40"), None));
+    pc.push(part("foh-snv", Kind::Dante, Some("10.77.7.40"), None));
+    let mp = group(&pc, &[]);
+    let none_p = vec![None; mp.len()];
+    let abl = at(&mp, "10.77.7.30");
+    let placed = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        move |n: &str| names.iter().any(|x| x.eq_ignore_ascii_case(n))
+    };
+    assert!(goes_by(
+        &pc,
+        &mp,
+        &none_p,
+        &placed(&["foh-snv"]),
+        "foh-snv",
+        abl
+    ));
+    for other in [["foh-snv", "dsend-foh"], ["foh-snv", "10.77.7.40"]] {
+        let reads_other = placed(&other);
+        assert!(
+            !goes_by(&pc, &mp, &none_p, &reads_other, "foh-snv", abl),
+            "{other:?}"
+        );
+    }
+    let pc40 = at(&mp, "10.77.7.40").unwrap();
+    let mut went = none_p.clone();
+    went[pc40] = Some("old-pc".to_owned());
+    let old = placed(&["foh-snv", "old-pc"]);
+    assert!(!goes_by(&pc, &mp, &went, &old, "foh-snv", abl));
+    // The name it went by has no place: it reads its first placed row's,
+    // `foh-snv`, so it keeps that name's place.
+    let unplaced = placed(&["foh-snv"]);
+    assert!(goes_by(&pc, &mp, &went, &unplaced, "foh-snv", abl));
+}

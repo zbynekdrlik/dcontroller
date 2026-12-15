@@ -1,23 +1,29 @@
 //! Where a box stands (#122, #260): a place belongs to a name, and a
-//! machine with none of its own stands in its first part's. Pure: read off
-//! the graph's `places` (name, place).
+//! machine with none of its own stands in the one kept under the name it
+//! went by before its services named it, else in its first part's. Pure:
+//! read off the graph's `places` (name, place); nothing here writes one.
 
 use super::{Graph, NodeKind, machine_node_of, root, rows_of};
 
 /// Where box `i`'s place is kept in `g.places`: under its own name. A
-/// machine (#260) with no place of its own takes the place of its first
-/// part that has one, in its rows' order (its video node, its Dante
-/// devices by name, its services).
+/// machine (#260) with no place of its own takes the place kept under the
+/// name it went by before its services named it (`Node.went_by`: the
+/// operator's name for it, or its address, so contract v2's word drops no
+/// placed machine to "no place set"), else the place of its first part
+/// that has one, in its rows' order (its video node, its Dante devices by
+/// name, its services).
 pub(crate) fn placed_at(g: &Graph, i: usize) -> Option<usize> {
     let n = &g.nodes[i];
     if n.kind != NodeKind::Machine {
         return place_at(g, &n.name);
     }
-    place_at(g, &n.name).or_else(|| {
-        rows_of(g, i)
-            .into_iter()
-            .find_map(|r| place_at(g, &g.nodes[r].name))
-    })
+    place_at(g, &n.name)
+        .or_else(|| n.went_by.as_deref().and_then(|w| place_at(g, w)))
+        .or_else(|| {
+            rows_of(g, i)
+                .into_iter()
+                .find_map(|r| place_at(g, &g.nodes[r].name))
+        })
 }
 
 /// Where the place of the name `name` is kept in `g.places`. A name
@@ -32,17 +38,24 @@ fn place_at(g: &Graph, name: &str) -> Option<usize> {
 }
 
 /// The names whose stored place the box called `name` stands by: its own.
-/// For a machine (#260) also each of its parts' that has one (it takes the
-/// first's while it has none of its own): taking a machine's place away
-/// takes all of them, or it would stay where the next one puts it.
+/// For a machine (#260) also the name it went by before its services named
+/// it and each of its parts' that has one (it takes the first of them
+/// while it has none of its own): taking a machine's place away takes all
+/// of them, or it would stay where the next one puts it.
 pub fn placed_under(g: &Graph, name: &str) -> Vec<String> {
     let Some(i) = machine_node_of(g, name) else {
         return vec![name.to_owned()];
     };
+    let went_by = g.nodes[i].went_by.as_deref();
     let mut all: Vec<String> = g
         .places
         .iter()
         .filter(|(d, _)| d.eq_ignore_ascii_case(name))
+        .chain(
+            g.places
+                .iter()
+                .filter(|(d, _)| went_by.is_some_and(|w| d.eq_ignore_ascii_case(w))),
+        )
         .map(|(d, _)| d.clone())
         .collect();
     for r in rows_of(g, i) {
@@ -59,8 +72,9 @@ pub fn placed_under(g: &Graph, name: &str) -> Vec<String> {
 }
 
 /// The name the box called `name` is placed under (#260): a machine that
-/// stands by a part's place is kept there under that part's name, so a
-/// box dropped before it lands before it. Every other box: its own name.
+/// stands by another name's place (the one it went by, or a part's) is
+/// kept there under that name, so a box dropped before it lands before
+/// it. Every other box: its own name.
 pub fn placed_as(g: &Graph, name: &str) -> String {
     machine_node_of(g, name)
         .and_then(|m| placed_at(g, m))

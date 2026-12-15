@@ -13,10 +13,11 @@
 #[cfg(test)]
 use dcontroller_api::machines::name_of;
 pub use dcontroller_api::machines::{Kind, Part, group, parts_of};
+use dcontroller_api::machines::{Machine, goes_by, went_by};
 use dcontroller_api::service::Service;
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
-use super::views::{machine_of, node_state};
+use super::views::{machine_of, node_state, rows_of};
 use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, short, show};
 
 /// The second line of a machine with no name of its own: it carries its
@@ -103,6 +104,8 @@ pub fn with_machines(
     if machines.is_empty() {
         return Graph { parts, ..g.clone() };
     }
+    let went = went_by(&parts, joins, &machines);
+    let placed = |n: &str| g.places.iter().any(|(d, _)| d.eq_ignore_ascii_case(n));
     // Each box's machine.
     let mut of_machine: Vec<Option<usize>> = vec![None; g.nodes.len()];
     for (m, machine) in machines.iter().enumerate() {
@@ -128,6 +131,7 @@ pub fn with_machines(
                 nodes.push(Node {
                     tx: rows.iter().map(|r| r.tx).sum(),
                     rx: rows.iter().map(|r| r.rx).sum(),
+                    went_by: stands_by(&parts, &machines, &went, &placed, m),
                     ..Node::new(
                         machines[m].name.clone(),
                         NodeKind::Machine,
@@ -163,6 +167,32 @@ pub fn with_machines(
         places: g.places.clone(),
         parts,
     }
+}
+
+/// The name machine `m` went by before its services named it (`went`,
+/// from `machines::went_by`), whose stored place it stands in while its own
+/// name has none (`places::placed_at`). Only one box stands by a name's
+/// place: none while another box keeps that name's place
+/// (`machines::goes_by`: a machine called so, a part named so alone or in
+/// a machine that reads its place under that name; a box that is no part,
+/// a leg's or an ASIO side's, reads no place of its own and counts for
+/// nothing), and a name two machines went by stays with the first (so a
+/// drawing that pins a place under its machine's name, `show::apply`, and
+/// a place taken away, `placed_under`, touch one machine). `placed` says
+/// whether a name has a stored place.
+fn stands_by(
+    parts: &[Part],
+    machines: &[Machine],
+    went: &[Option<String>],
+    placed: &dyn Fn(&str) -> bool,
+    m: usize,
+) -> Option<String> {
+    let name = went[m].as_ref()?;
+    let earlier = went[..m]
+        .iter()
+        .flatten()
+        .any(|w| w.eq_ignore_ascii_case(name));
+    (!goes_by(parts, machines, went, placed, name, Some(m)) && !earlier).then(|| name.clone())
 }
 
 /// A machine with no name of its own (its name is its address).
@@ -398,18 +428,7 @@ pub fn after_join(
             .iter()
             .any(|&i| parts[i].name.eq_ignore_ascii_case(part))
     })?;
-    let mut then: Vec<MachineJoin> = joins
-        .iter()
-        .filter(|j| !j.part.eq_ignore_ascii_case(part))
-        .cloned()
-        .collect();
-    if let Some(name) = to {
-        then.push(MachineJoin {
-            part: part.to_owned(),
-            machine: name.to_owned(),
-        });
-    }
-    let then = group(parts, &then);
+    let then = group(parts, &joins_after(joins, part, to));
     Some(Change {
         was: machine.name.clone(),
         rows: names(&machine.parts),
@@ -422,6 +441,21 @@ pub fn after_join(
             .iter()
             .any(|m| m.name.eq_ignore_ascii_case(&machine.name)),
     })
+}
+
+/// The joins as they are after `part` is joined to `to` (`None`: its join
+/// taken out).
+fn joins_after(joins: &[MachineJoin], part: &str, to: Option<&str>) -> Vec<MachineJoin> {
+    let mut then: Vec<MachineJoin> = joins
+        .iter()
+        .filter(|j| !j.part.eq_ignore_ascii_case(part))
+        .cloned()
+        .collect();
+    then.extend(to.map(|to| MachineJoin {
+        part: part.to_owned(),
+        machine: to.to_owned(),
+    }));
+    then
 }
 
 /// The name the machine `part` stands in has now, when `part`'s join to
@@ -467,6 +501,63 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
     (same(&mine.machine, &c.was) && last && !c.kept && together).then_some(c)
 }
 
+/// The name whose stored place the machine `part` stands in stands by
+/// (`Node.went_by`, a machine its services name, #260) that `part`'s join
+/// to `to` (its take-out: `None`) gives up: the part stays in the machine
+/// of its services' word, and after the change no box goes by that name as
+/// its own (`machines::goes_by` outside that machine: a machine called so,
+/// a part named so alone or in a machine that reads that place) and no
+/// machine holding any of its rows went by it
+/// (their last join to the name gone). A part that leaves gives nothing up, alone
+/// or with the rows tied to it: what it leaves, or what it goes on to,
+/// keeps the name (all the rows are read, never the one). The request then
+/// carries it as the name the machine had (`was`), and the server moves
+/// the place along (to the word on a join; to the part on a take-out, where
+/// a row before it with a place of its own from before would still stand
+/// first) inside the operator's confirmed, logged change. It moves no other
+/// part on the Map (`Store::set_machine_on`): a box outside the machine
+/// still joined to the name keeps its join. `None` when nothing is given
+/// up: the machine has a place of its own or stands by a part's, or the
+/// part stands in no machine its services name.
+pub fn place_given_up_by(
+    g: &Graph,
+    joins: &[MachineJoin],
+    part: &str,
+    to: Option<&str>,
+) -> Option<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let m = (0..g.nodes.len())
+        .filter(|&i| same(&g.nodes[i].name, part))
+        .find_map(|i| machine_of(g, i))?;
+    let name = g.nodes[m].went_by.as_deref()?;
+    if !same(&super::placed_as(g, &g.nodes[m].name), name) {
+        return None;
+    }
+    let at = |n: &str| g.parts.iter().position(|p| same(&p.name, n));
+    let k = at(part)?;
+    let rows: Vec<usize> = rows_of(g, m)
+        .into_iter()
+        .filter_map(|r| at(&g.nodes[r].name))
+        .collect();
+    let then = joins_after(joins, part, to);
+    let machines = group(&g.parts, &then);
+    let went = went_by(&g.parts, &then, &machines);
+    let holding = |i: usize| machines.iter().position(|x| x.parts.contains(&i));
+    if !same(&machines[holding(k)?].name, &g.nodes[m].name) {
+        return None;
+    }
+    // Who reads the place under the name after the change: a box that goes
+    // by it as its own (`goes_by`, outside the word's machine the part
+    // stays in), or the machine of these rows by the name it went by.
+    let placed = |n: &str| g.places.iter().any(|(d, _)| d.eq_ignore_ascii_case(n));
+    let owned = goes_by(&g.parts, &machines, &went, &placed, name, holding(k));
+    let read = rows
+        .iter()
+        .filter_map(|&i| holding(i))
+        .any(|x| went[x].as_deref().is_some_and(|w| same(w, name)));
+    (!owned && !read).then(|| name.to_owned())
+}
+
 /// The machine the part named `part` stands in on the Map, if any.
 pub fn standing_in<'a>(g: &'a Graph, part: &str) -> Option<&'a str> {
     (0..g.nodes.len())
@@ -479,5 +570,7 @@ pub fn standing_in<'a>(g: &'a Graph, part: &str) -> Option<&'a str> {
 mod drawn;
 #[cfg(test)]
 mod joins;
+#[cfg(test)]
+mod placed;
 #[cfg(test)]
 mod tests;
