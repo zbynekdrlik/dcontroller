@@ -507,12 +507,13 @@ pub fn unnamed_by_out(g: &Graph, joins: &[MachineJoin], part: &str) -> Option<Ch
 /// The name whose stored place the machine `part` stands in stands by
 /// (`Node.went_by`, a machine its services name, #260) that `part`'s join
 /// to `to` (its take-out: `None`) gives up: the part stays in the machine
-/// of its services' word, and after the change no machine holding any of
-/// its rows goes by that name, as its own or before its services' word
-/// (their last join to the name gone), so the place would no longer be
-/// read. A part that leaves gives nothing up, alone or with the rows tied
-/// to it: what it leaves, or what it goes on to, keeps the name (all the
-/// rows are read, never the one). The request then
+/// of its services' word, and after the change nothing reads the place
+/// under that name any more: no box goes by it as its own name (a machine
+/// called so, a part standing alone that carries it) and no machine
+/// holding any of its rows goes by it before its services' word (their
+/// last join to the name gone). A part that leaves gives nothing up, alone
+/// or with the rows tied to it: what it leaves, or what it goes on to,
+/// keeps the name (all the rows are read, never the one). The request then
 /// carries it as the name the machine had (`was`), and the server moves
 /// the place along (to the word on a join; to the part on a take-out, where
 /// a row before it with a place of its own from before would still stand
@@ -549,10 +550,16 @@ pub fn place_given_up_by(
     if !same(&machines[holding(k)?].name, &g.nodes[m].name) {
         return None;
     }
-    let kept = rows.iter().filter_map(|&i| holding(i)).any(|x| {
-        same(&machines[x].name, name) || went[x].as_deref().is_some_and(|w| same(w, name))
-    });
-    (!kept).then(|| name.to_owned())
+    // Who reads the place under the name after the change: a box that goes
+    // by it (a machine called so, a part standing alone that carries it),
+    // or the machine of these rows by the name it went by.
+    let owned = machines.iter().any(|x| same(&x.name, name))
+        || (0..g.parts.len()).any(|i| holding(i).is_none() && same(&g.parts[i].name, name));
+    let read = rows
+        .iter()
+        .filter_map(|&i| holding(i))
+        .any(|x| went[x].as_deref().is_some_and(|w| same(w, name)));
+    (!owned && !read).then(|| name.to_owned())
 }
 
 /// The machine the part named `part` stands in on the Map, if any.
