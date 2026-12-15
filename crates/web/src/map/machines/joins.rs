@@ -183,6 +183,33 @@ fn what_a_join_or_a_take_out_does_to_a_machines_name_is_asked_of_the_grouping() 
     }
     assert!(asked > 20, "{asked}");
 
+    // A part alone joined to a name is a machine of one row (#260, every
+    // PC reads as a PC). Named anew in its own field: the name it had goes
+    // with the join, so its place follows. Its join taken out: the machine
+    // is gone, so the request takes its name off (the row, the name it
+    // had), and a place kept under that name goes to the part.
+    let alone = [join(lone, "foh-card")];
+    let g = rig(&alone);
+    assert_eq!(standing_in(&g, lone), Some("foh-card"));
+    assert_eq!(
+        named_anew_by(&g, &alone, lone, "yamaha-pc"),
+        some("foh-card")
+    );
+    assert_eq!(named_anew_by(&g, &alone, lone, "STRIH-SNV"), None);
+    assert_eq!(
+        unnamed_by_out(&g, &alone, lone),
+        Some(Change {
+            was: "foh-card".into(),
+            rows: vec![lone.to_owned()],
+            after: Vec::new(),
+            kept: false,
+        })
+    );
+    // Not the last join to its name (a part off the Map carries it too):
+    // the part alone.
+    let shared = [join(lone, "foh-card"), join("not-listed", "foh-card")];
+    assert_eq!(unnamed_by_out(&rig(&shared), &shared, lone), None);
+
     // The facts ride on every view's graph, and on a rig with no machine.
     assert_eq!(only(&g, Layer::Audio).parts, g.parts);
     let bare = Devices {

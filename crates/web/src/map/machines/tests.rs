@@ -237,11 +237,28 @@ fn a_join_makes_the_two_sides_of_a_pc_one_machine_and_names_one() {
 }
 
 #[test]
-fn one_part_is_no_machine_and_a_name_that_looks_alike_joins_nothing() {
-    // A join of a part that stands alone makes no machine: nothing to
-    // group it with.
+fn one_part_is_a_machine_only_by_a_name_of_its_own_and_a_name_that_looks_alike_joins_nothing() {
+    // A part that stands alone joined to a machine's name is that machine,
+    // of one row (#260, every PC reads as a PC): the Yamaha card joined to
+    // "fohabl" while the Ableton PC goes by its address.
     let m = snv(&[join("foh-abl-yamaha-accelerator", "fohabl")]);
-    assert_eq!(names(&m), ["10.77.7.115", "10.77.7.30", "strih-snv"]);
+    assert_eq!(
+        names(&m),
+        ["10.77.7.115", "10.77.7.30", "fohabl", "strih-snv"]
+    );
+    let card = of(&m, "fohabl");
+    assert!(card.1, "named by its join");
+    assert_eq!(card.2, ["foh-abl-yamaha-accelerator"]);
+    assert_eq!(card.3, "Dante 10.77.7.10");
+    // Joined to its own name (case aside), or with no join: no machine.
+    for own in ["foh-abl-yamaha-accelerator", "FOH-ABL-YAMAHA-ACCELERATOR"] {
+        let m = snv(&[join("foh-abl-yamaha-accelerator", own)]);
+        assert_eq!(
+            names(&m),
+            ["10.77.7.115", "10.77.7.30", "strih-snv"],
+            "{own}"
+        );
+    }
     // Names that share a prefix, at two addresses: never grouped.
     let d = Devices {
         devices: vec![
