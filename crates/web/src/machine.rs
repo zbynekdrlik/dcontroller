@@ -145,14 +145,22 @@ pub fn name_request(
 /// machine the part stands in anew (`machines::named_anew_by`), also the
 /// name it had, so its place follows; so too when it gives up the name a
 /// machine its services name stands by for its place
-/// (`machines::place_given_up_by`, #260).
+/// (`machines::place_given_up_by`, #260), with the other boxes still
+/// joined to that name, so the confirm names them.
 pub fn join_request(g: &Graph, places: Option<&Places>, part: &str, name: &str) -> MachineSet {
     let joins = places.map_or(&[][..], |p| p.machines.as_slice());
+    let mut parts = vec![part.to_owned()];
+    let was = match map::machines::named_anew_by(g, joins, part, name) {
+        Some(was) => Some(was),
+        None => map::machines::place_given_up_by(g, joins, part, Some(name)).map(|given| {
+            parts.extend(given.also);
+            given.name
+        }),
+    };
     MachineSet {
-        parts: vec![part.to_owned()],
+        parts,
         machine: name.to_owned(),
-        was: map::machines::named_anew_by(g, joins, part, name)
-            .or_else(|| map::machines::place_given_up_by(g, joins, part, Some(name))),
+        was,
     }
 }
 
@@ -174,7 +182,7 @@ pub fn out_request(g: &Graph, places: Option<&Places>, part: &str) -> MachineSet
         None => MachineSet {
             parts: vec![part.to_owned()],
             machine: String::new(),
-            was: map::machines::place_given_up_by(g, joins, part, None),
+            was: map::machines::place_given_up_by(g, joins, part, None).map(|given| given.name),
         },
     }
 }

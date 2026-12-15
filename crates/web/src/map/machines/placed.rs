@@ -240,6 +240,28 @@ fn a_name_two_machines_went_by_keeps_its_place_for_the_first() {
     }
     assert_eq!(placed_under(&g, "fohabl"), ["foh-snv"]);
     assert_eq!(placed_under(&g, "fohyam"), ["fohyam"]);
+
+    // The Ableton PC's rows joined to its word one by one: the last one's
+    // join gives the name up to the Yamaha card's machine, which went by it
+    // too; nothing is moved (the card is its machine's, held by its word:
+    // a join naming it would be refused), and that machine stands there.
+    use crate::machine::join_asked;
+    use dcontroller_api::Places;
+    let words = [abl(Some("fohabl")), yam(Some("fohyam"))];
+    let mut last = joins.clone();
+    last[0] = join(ABL[0], "fohabl");
+    last[1] = join(ABL[1], "fohabl");
+    let g = rig(&d, &words, &last, &places);
+    let store = Places {
+        machines: last.clone(),
+        ..Places::default()
+    };
+    let asked = join_asked(&g, Some(&store), ABL[2], "fohabl").unwrap();
+    assert_eq!((asked.parts, asked.was), (vec![ABL[2].to_owned()], None));
+    last[2] = join(ABL[2], "fohabl");
+    let g = rig(&d, &words, &last, &places);
+    assert_eq!(standing(&g, "fohabl"), None);
+    assert_eq!(standing(&g, "fohyam"), Some("FOH"));
 }
 
 #[test]
