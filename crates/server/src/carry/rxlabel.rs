@@ -108,7 +108,9 @@ impl Store {
             changed.push((name, n));
         }
         tx.commit().map_err(e)?;
-        info!(%device, channel, %label, ?changed, "rx label: the scene rows took the new label");
+        if !changed.is_empty() {
+            info!(%device, channel, %label, ?changed, "rx label: the scene rows took the new label");
+        }
         Ok(changed)
     }
 }

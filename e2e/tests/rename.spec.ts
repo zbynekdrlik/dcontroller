@@ -103,7 +103,7 @@ test.describe("renames", () => {
       if ((await labels(page)).rx[2] !== "Spare 3") {
         await post("/api/rename", { device: DEVICE, target: { rx: 3 }, name: "Spare 3" });
       }
-      await post("/api/scenes/delete", { name: SCENE });
+      await page.request.post("/api/scenes/delete", { data: { name: SCENE } });
     }
     expect(console_msgs).toEqual([]);
   });
