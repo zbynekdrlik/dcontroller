@@ -250,6 +250,17 @@ pub fn plan(
     })
 }
 
+/// The request a run plans again with, live, from the plan the operator
+/// confirmed.
+pub fn ask_again(confirmed: &api::ChannelPlan) -> api::ChannelRename {
+    api::ChannelRename {
+        device: confirmed.device.clone(),
+        channel: confirmed.channel,
+        name: confirmed.name.clone(),
+        was: confirmed.renamed.then(|| confirmed.label.clone()),
+    }
+}
+
 /// Why the live plan is not the one the operator confirmed (`None`: the
 /// same rename, rows, scenes, receivers off the network and what names the
 /// new label already; states move).
@@ -441,13 +452,7 @@ impl Carry {
         info!(%user, device = %confirmed.device, channel = confirmed.channel,
             label = %confirmed.label, name = %confirmed.name, renamed = confirmed.renamed,
             rows = confirmed.subscriptions.len(), "carry: channel asked");
-        let ask = api::ChannelRename {
-            device: confirmed.device.clone(),
-            channel: confirmed.channel,
-            name: confirmed.name.clone(),
-            was: confirmed.renamed.then(|| confirmed.label.clone()),
-        };
-        let live = self.plan_channel(store, dante, &ask)?;
+        let live = self.plan_channel(store, dante, &ask_again(confirmed))?;
         if let Some(why) = changed_since(confirmed, &live) {
             warn!(%user, device = %live.device, channel = live.channel, %why,
                 "carry: channel refused, the plan moved");
