@@ -647,6 +647,12 @@ fn bad(m: String) -> SceneError {
 }
 
 impl Scenes {
+    /// The switch lock, held by a carried rename for its run (#164): it
+    /// moves scene rows, so a switch, save, delete, rename or arrival waits.
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The rows a save of `req.devices` would hold, read live. Refused
     /// when the name is taken or a receiver does not answer.
     pub fn draft(

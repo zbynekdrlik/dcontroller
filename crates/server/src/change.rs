@@ -402,6 +402,22 @@ impl Changes {
                 channel: None,
             };
         }
+        if let (api::RenameTarget::Tx(c), Some(name)) = (req.target, &req.name) {
+            // A bare TX label rename leaves its receivers and scene rows on
+            // the old label (#164); only a reset to the default (which only
+            // the device knows) is sent bare.
+            let message = format!(
+                "a TX label is renamed with its subscriptions and scene rows carried along: \
+                 POST /api/rename/channel/plan, then /api/rename/channel ({} TX {c} to {name:?})",
+                req.device
+            );
+            warn!(%user, device = %req.device, channel = c, %message, "rename: refused before sending");
+            return api::ChangeResult {
+                ok: false,
+                message,
+                channel: None,
+            };
+        }
         let target = dante::State::target(
             &dante.read().unwrap_or_else(|e| e.into_inner()),
             &req.device,

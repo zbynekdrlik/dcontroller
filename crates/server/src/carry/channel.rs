@@ -1,0 +1,473 @@
+//! A TX channel rename that carries its receivers and scene rows along
+//! (#164, design comment 7769779671): a receiver subscribes by
+//! `<TX label>@<device>`, and a saved scene row stores that same pair, so a
+//! bare label rename leaves both on the old label.
+//!
+//! `POST /api/rename/channel/plan` reads every listed receiver and the
+//! device's TX labels live and lists what would change: the receiver
+//! channels subscribed to `<label>@<device>` (case-blind, as Dante
+//! matches), the receivers not on the network that name it, and each saved
+//! scene's rows naming it. On the operator's confirm, `POST
+//! /api/rename/channel` plans again live, refuses when that differs, and
+//! runs the device rename's steps over the label ([`super::run::run`]):
+//! rename (read back), re-subscribe, read back until the connected ones are
+//! connected again, move the scene rows. The first failed step puts the old
+//! label back; the receivers follow the label the channel then reads back.
+//!
+//! `was` (a label renamed earlier, e.g. by a reset to Dante's default):
+//! when the channel reads the new label already, no rename is sent; the
+//! live receivers and the scene rows naming `was` move to it.
+
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, AtomicU16};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use dcontroller_api as api;
+use dstack::arc::client::{REPLY_TIMEOUT, Udp};
+use dstack::arc::control;
+use dstack::ctl::Requests;
+use dstack::device::valid_channel_name;
+use dstack::discover::Device;
+use rusqlite::params;
+use tracing::{info, warn};
+
+use super::{Carry, Subject, live_receivers, run_live};
+use crate::change::Changes;
+use crate::dante::Shared;
+use crate::history::{Store, unix_now};
+use crate::scenes::Scenes;
+
+#[cfg(test)]
+mod tests;
+
+/// Reads the TX channels (numbers and labels) of `device` over ARC from our
+/// address `ip` now.
+pub fn read_tx_at(ip: Ipv4Addr, device: &Device) -> Result<Vec<api::TxChannel>, String> {
+    let seq = AtomicU16::new(1);
+    let requests = Requests::default();
+    let stop = AtomicBool::new(false);
+    let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
+        .map_err(|e| format!("socket: {e}"))?;
+    let labels = control::labels(&mut udp).map_err(|e| format!("read: {e}"))?;
+    Ok(labels
+        .tx
+        .into_iter()
+        .map(|(channel, label)| api::TxChannel { channel, label })
+        .collect())
+}
+
+/// Whether `s` names `label` at `device` (both case aside, as Dante).
+fn names(s: &api::Source, device: &str, label: &str) -> bool {
+    s.device.eq_ignore_ascii_case(device) && s.channel.eq_ignore_ascii_case(label)
+}
+
+/// Every listed receiver channel subscribed to `label` at `device`.
+pub fn subscribed_to(listed: &[api::Device], device: &str, label: &str) -> Vec<api::Carried> {
+    listed
+        .iter()
+        .flat_map(|d| {
+            d.channels.iter().flat_map(|c| &c.rx).filter_map(|r| {
+                r.source
+                    .as_ref()
+                    .filter(|s| names(s, device, label))
+                    .map(|s| api::Carried {
+                        rx_device: d.name.clone(),
+                        rx_channel: r.channel,
+                        rx_label: r.label.clone(),
+                        channel: s.channel.clone(),
+                        state: r.state.clone(),
+                    })
+            })
+        })
+        .collect()
+}
+
+/// How many of `scene`'s rows name `label` at `device` as their source.
+pub fn scene_rows(scene: &api::Scene, device: &str, label: &str) -> usize {
+    scene
+        .rows
+        .iter()
+        .filter(|r| r.source.as_ref().is_some_and(|s| names(s, device, label)))
+        .count()
+}
+
+/// Every row of `scene` whose source is `old` at `device` takes `new`;
+/// how many.
+pub fn rename_in_scene(scene: &mut api::Scene, device: &str, old: &str, new: &str) -> usize {
+    let mut n = 0;
+    for s in scene.rows.iter_mut().filter_map(|r| r.source.as_mut()) {
+        if names(s, device, old) {
+            new.clone_into(&mut s.channel);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// `device n · label`, as every page says a channel.
+fn on(device: &str, channel: u16, label: &str) -> String {
+    api::chan::on(device, channel, label)
+}
+
+/// The plan of renaming TX channel `req.channel` of `req.device` to
+/// `req.name`, from `devices` (every listed receiver read just now, the
+/// renamed device's TX labels too, and the remembered ones in `absent`)
+/// and the saved scenes. Refused when the name is not one Dante takes or
+/// is another TX channel's of the device, when the channel reads neither
+/// its label to rename nor (with `was`) the new one, or a listed device
+/// did not answer its read.
+pub fn plan(
+    devices: &api::Devices,
+    scenes: &[api::Scene],
+    req: &api::ChannelRename,
+) -> Result<api::ChannelPlan, String> {
+    let (device, n, name) = (req.device.trim(), req.channel, req.name.trim());
+    let was = req.was.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    let Some(dev) = devices
+        .devices
+        .iter()
+        .find(|d| d.name.eq_ignore_ascii_case(device))
+    else {
+        return Err(format!(
+            "{device} is not listed (discovery off or device gone)"
+        ));
+    };
+    if let Some(twins) = devices
+        .same_names
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(device))
+    {
+        return Err(format!(
+            "{} devices answer as {} ({}): which receiver hears which one is not known; nothing changed",
+            twins.devices.len(),
+            dev.name,
+            twins.addresses()
+        ));
+    }
+    for (what, label) in [("", Some(name)), ("was ", was)] {
+        if let Some(l) = label.filter(|l| !valid_channel_name(l)) {
+            return Err(format!(
+                "not a Dante channel name: {what}{l:?} (1 to 31 characters, none of = . @)"
+            ));
+        }
+    }
+    let unread: Vec<&str> = devices
+        .devices
+        .iter()
+        .filter(|d| d.channels.is_none())
+        .map(|d| d.name.as_str())
+        .collect();
+    if !unread.is_empty() {
+        return Err(format!(
+            "not read just now: {}; nothing changed, ask again",
+            unread.join(", ")
+        ));
+    }
+    let tx = dev.channels.as_ref().map_or(&[][..], |c| &c.tx[..]);
+    let Some(now) = tx.iter().find(|t| t.channel == n) else {
+        return Err(format!("{} has no TX channel {n}", dev.name));
+    };
+    let other = |label: &str| {
+        tx.iter()
+            .find(|t| t.channel != n && t.label.eq_ignore_ascii_case(label))
+    };
+    if let Some(t) = other(name) {
+        return Err(format!(
+            "{name:?} is the label of {} already (Dante matches labels case aside)",
+            on(&dev.name, t.channel, &t.label)
+        ));
+    }
+    let (label, renamed) = match was {
+        Some(w) if w == name => return Err(format!("was and the new label are one: {name:?}")),
+        // Dante matches labels case aside: `Lead` reads as `LEAD` asked.
+        Some(w) if now.label.eq_ignore_ascii_case(name) => {
+            if let Some(t) = other(w) {
+                return Err(format!(
+                    "{w:?} is the label of {} now: its receivers hear that channel",
+                    on(&dev.name, t.channel, &t.label)
+                ));
+            }
+            (w.to_owned(), true)
+        }
+        Some(w) if !now.label.eq_ignore_ascii_case(w) => {
+            return Err(format!(
+                "{} reads neither {name:?} nor {w:?}",
+                on(&dev.name, n, &now.label)
+            ));
+        }
+        None if now.label == name => {
+            return Err(format!("{name:?} is its label already"));
+        }
+        _ => (now.label.clone(), false),
+    };
+    let not_carried = devices
+        .absent
+        .iter()
+        .flat_map(|a| {
+            a.device
+                .channels
+                .iter()
+                .flat_map(|c| &c.rx)
+                .filter(|r| r.source.as_ref().is_some_and(|s| names(s, device, &label)))
+                .map(|r| on(&a.device.name, r.channel, &r.label))
+        })
+        .collect();
+    let scenes = scenes
+        .iter()
+        .map(|s| api::SceneRefs {
+            name: s.name.clone(),
+            refs: scene_rows(s, device, &label),
+        })
+        .filter(|s| s.refs > 0)
+        .collect();
+    Ok(api::ChannelPlan {
+        device: dev.name.clone(),
+        channel: n,
+        subscriptions: subscribed_to(&devices.devices, device, &label),
+        label,
+        name: name.to_owned(),
+        renamed,
+        not_carried,
+        scenes,
+    })
+}
+
+/// Why the live plan is not the one the operator confirmed (`None`: the
+/// same rename, rows, scenes and receivers off the network; states move).
+pub fn changed_since(confirmed: &api::ChannelPlan, live: &api::ChannelPlan) -> Option<String> {
+    if !confirmed.device.eq_ignore_ascii_case(&live.device)
+        || confirmed.channel != live.channel
+        || confirmed.name != live.name
+    {
+        return Some("another rename than the plan".into());
+    }
+    if confirmed.label != live.label || confirmed.renamed != live.renamed {
+        return Some(format!(
+            "{} reads another label since the plan",
+            on(&live.device, live.channel, &live.label)
+        ));
+    }
+    let rows = |p: &api::ChannelPlan| {
+        let mut v: Vec<(String, u16, String)> = p
+            .subscriptions
+            .iter()
+            .map(|r| {
+                (
+                    r.rx_device.to_ascii_lowercase(),
+                    r.rx_channel,
+                    r.channel.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    if rows(confirmed) != rows(live) {
+        return Some(format!(
+            "the subscriptions to {} changed since the plan ({} now, {} planned)",
+            on(&live.device, live.channel, &live.label),
+            live.subscriptions.len(),
+            confirmed.subscriptions.len()
+        ));
+    }
+    let scenes = |p: &api::ChannelPlan| {
+        let mut v: Vec<(String, usize)> = p
+            .scenes
+            .iter()
+            .map(|s| (s.name.to_ascii_lowercase(), s.refs))
+            .collect();
+        v.sort();
+        v
+    };
+    if scenes(confirmed) != scenes(live) {
+        return Some("the scene rows naming it changed since the plan".into());
+    }
+    if confirmed.not_carried != live.not_carried {
+        return Some("the receivers off the network naming it changed since the plan".into());
+    }
+    None
+}
+
+impl Store {
+    /// Every saved scene's rows naming `old` at `device` take `new`, all or
+    /// nothing; the scenes moved and how many rows each.
+    pub fn carry_label(
+        &self,
+        device: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<Vec<(String, usize)>, String> {
+        let e = |err: rusqlite::Error| err.to_string();
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(e)?;
+        let bodies: Vec<(String, String)> = {
+            let mut q = tx.prepare("SELECT name, body FROM scene").map_err(e)?;
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(e)?
+                .collect::<Result<_, _>>()
+                .map_err(e)?
+        };
+        let mut moved = Vec::new();
+        for (name, body) in bodies {
+            let mut scene = match serde_json::from_str::<api::Scene>(&body) {
+                Ok(s) => s,
+                Err(err) => {
+                    warn!(scene = %name, error = %err, "carry: a stored scene does not parse, left as it is");
+                    continue;
+                }
+            };
+            let n = rename_in_scene(&mut scene, device, old, new);
+            if n == 0 {
+                continue;
+            }
+            let body = serde_json::to_string(&scene).map_err(|err| err.to_string())?;
+            tx.execute(
+                "UPDATE scene SET body = ?2 WHERE name = ?1",
+                params![name, body],
+            )
+            .map_err(e)?;
+            moved.push((name, n));
+        }
+        tx.commit().map_err(e)?;
+        info!(%device, %old, %new, ?moved, "carry: the scene rows moved to the new label");
+        Ok(moved)
+    }
+}
+
+/// The scene rows moved, for the step and the log: `scene rows snv 2,
+/// mixed 2`, or `none`.
+pub fn moved_text(moved: &[(String, usize)]) -> String {
+    if moved.is_empty() {
+        return "scene rows none".into();
+    }
+    let each: Vec<String> = moved.iter().map(|(s, n)| format!("{s} {n}")).collect();
+    format!("scene rows {}", each.join(", "))
+}
+
+impl Carry {
+    /// Plans a TX channel rename from the live state: every listed device
+    /// that has RX channels (or was not read yet) is read now, and the
+    /// renamed device's TX labels.
+    pub fn plan_channel(
+        &self,
+        store: &Store,
+        dante: &Shared,
+        req: &api::ChannelRename,
+    ) -> Result<api::ChannelPlan, String> {
+        let (mut devices, unread) = live_receivers(dante);
+        let refuse = |m: String| {
+            warn!(device = %req.device, channel = req.channel, name = %req.name, was = ?req.was,
+                unread = ?unread, message = %m, "carry: channel plan refused");
+            m
+        };
+        // Its TX labels read now (a device that did not answer its RX read
+        // stays unread: the plan refuses it).
+        if let Some((name, c)) = devices
+            .devices
+            .iter_mut()
+            .filter(|d| d.name.eq_ignore_ascii_case(req.device.trim()))
+            .find_map(|d| d.channels.as_mut().map(|c| (d.name.clone(), c)))
+        {
+            let target = dante
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .target(&name);
+            c.tx = match target {
+                Some((ip, dev)) => read_tx_at(ip, &dev),
+                None => Err("not listed".into()),
+            }
+            .map_err(|e| format!("{name}'s TX labels not read just now: {e}; nothing changed"))
+            .map_err(refuse)?;
+        }
+        devices.absent = crate::known::absent(store, &devices.devices, unix_now());
+        let scenes = store
+            .scenes()
+            .map_err(|e| format!("scenes not read: {e}"))
+            .map_err(refuse)?;
+        let p = plan(&devices, &scenes, req).map_err(refuse)?;
+        info!(device = %p.device, channel = p.channel, label = %p.label, name = %p.name,
+            renamed = p.renamed, rows = p.subscriptions.len(), not_carried = p.not_carried.len(),
+            scenes = ?p.scenes, "carry: channel planned");
+        Ok(p)
+    }
+
+    /// Runs the TX channel rename the operator confirmed, after planning
+    /// again live: a plan that moved since is refused (`Err`, nothing
+    /// changed).
+    pub fn run_channel(
+        &self,
+        store: &Store,
+        scenes: &Scenes,
+        changes: &Changes,
+        dante: &Shared,
+        user: &str,
+        confirmed: &api::ChannelPlan,
+    ) -> Result<api::RenameResult, String> {
+        let _one = self.one(scenes);
+        info!(%user, device = %confirmed.device, channel = confirmed.channel,
+            label = %confirmed.label, name = %confirmed.name, renamed = confirmed.renamed,
+            rows = confirmed.subscriptions.len(), "carry: channel asked");
+        let ask = api::ChannelRename {
+            device: confirmed.device.clone(),
+            channel: confirmed.channel,
+            name: confirmed.name.clone(),
+            was: confirmed.renamed.then(|| confirmed.label.clone()),
+        };
+        let live = self.plan_channel(store, dante, &ask)?;
+        if let Some(why) = changed_since(confirmed, &live) {
+            warn!(%user, device = %live.device, channel = live.channel, %why,
+                "carry: channel refused, the plan moved");
+            return Err(format!("{why}: look at it again; nothing changed"));
+        }
+        let mut due: Vec<String> = live
+            .subscriptions
+            .iter()
+            .map(|r| r.rx_device.clone())
+            .collect();
+        due.push(live.device.clone());
+        let what = Subject::Tx {
+            device: live.device.clone(),
+            channel: live.channel,
+        };
+        Ok(run_live(dante, changes, user, what, &live, &due, || {
+            store
+                .carry_label(&live.device, &live.label, &live.name)
+                .map(|m| moved_text(&m))
+        }))
+    }
+}
+
+/// `POST /api/rename/channel/plan`: what the TX channel rename would
+/// change, read live.
+pub async fn plan_route(
+    State(s): State<crate::Shared>,
+    axum::Json(req): axum::Json<api::ChannelRename>,
+) -> Result<axum::Json<api::RenameReply<api::ChannelPlan>>, StatusCode> {
+    tokio::task::spawn_blocking(move || s.carry.plan_channel(&s.history, &s.dante, &req))
+        .await
+        .map(|r| axum::Json(api::RenameReply::from(r)))
+        .map_err(|e| {
+            tracing::error!(error = %e, "carry channel plan: task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
+/// `POST /api/rename/channel`: runs the plan the operator confirmed.
+pub async fn run_route(
+    State(s): State<crate::Shared>,
+    headers: axum::http::HeaderMap,
+    axum::Json(req): axum::Json<api::ChannelPlan>,
+) -> Result<axum::Json<api::RenameReply<api::RenameResult>>, StatusCode> {
+    let who = crate::user(&headers);
+    tokio::task::spawn_blocking(move || {
+        s.carry
+            .run_channel(&s.history, &s.scenes, &s.changes, &s.dante, &who, &req)
+    })
+    .await
+    .map(|r| axum::Json(api::RenameReply::from(r)))
+    .map_err(|e| {
+        tracing::error!(error = %e, "carry channel run: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
