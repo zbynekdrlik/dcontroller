@@ -80,7 +80,18 @@ test("a far sender's bridge starts, plays, warns on loss and stops from the Netw
     // The stall starts at 4 s: its hold comes well before the run's end.
     await expect.poll(async () => (await far()).total.holds - before.holds, { timeout: 8_000 }).toBeGreaterThan(0);
     await expect(row.getByTestId("far-state")).toContainText("held", { timeout: 5_000 });
-    await expect(row.getByTestId("far-minute")).toContainText("1 held");
+    // The row names the minute's holds as the bridge counts them. Every
+    // pause past the buffer is one (dstack-far `receive.rs`: the sender
+    // back after a stall): a runner that also stalls the sender once more
+    // counts two (main CI run 49745650004: "0 / 0 / 0 / 0 · 2 held", nothing
+    // late or concealed), so the count is the bridge's, never a fixed 1.
+    await expect
+      .poll(async () => {
+        const held = (await far()).minute.holds;
+        const cell = (await row.getByTestId("far-minute").textContent()) ?? "";
+        return held > 0 && cell.includes(`· ${held} held`);
+      }, { timeout: 15_000 })
+      .toBe(true);
     // The burst plays out of the grown buffer (800 ms) before it is read.
     await page.waitForTimeout(2_500);
     const mid = await far();
