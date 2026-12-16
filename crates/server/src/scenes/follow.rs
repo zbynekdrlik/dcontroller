@@ -391,16 +391,34 @@ impl super::Scenes {
             let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
             follow_step(store, &mut f, &now, settled)?
         };
-        let (Some(scene), Some(target)) = (scene, target) else {
+        let (Some(_), Some(target)) = (scene, target) else {
+            return Ok(());
+        };
+        self.arrivals(store, &target, &due, |scene, device| {
+            self.arrival(store, changes, dante, scene, &target, device, &by);
+        })
+    }
+
+    /// Runs `arrive` for each receiver of `due` in turn, each with the
+    /// switch lock held and the scene it sets; stops once the last switch
+    /// is no longer `target`'s.
+    pub fn arrivals(
+        &self,
+        store: &Store,
+        target: &Target,
+        due: &[String],
+        mut arrive: impl FnMut(&api::Scene, &str),
+    ) -> Result<(), String> {
+        let Some(scene) = store.scene(&target.name)? else {
             return Ok(());
         };
         for device in due {
             let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            if !still_target(store, &target)? {
+            if !still_target(store, target)? {
                 info!(name = %target.name, %device, "scene follow: switched since, the arrival is left to the new target");
                 return Ok(());
             }
-            self.arrival(store, changes, dante, &scene, &target, &device, &by);
+            arrive(&scene, device);
         }
         Ok(())
     }
