@@ -388,6 +388,17 @@ impl Changes {
     /// Runs one confirmed rename by `user`: reads the name, sends the new
     /// one, reads it back, logs it and makes the device due for a fresh read.
     pub fn rename(&self, dante: &Shared, user: &str, req: &api::Rename) -> api::ChangeResult {
+        self.rename_read(dante, user, req).0
+    }
+
+    /// As [`Changes::rename`], with the name or label read back after it
+    /// (`None`: refused before sending, or not read).
+    pub fn rename_read(
+        &self,
+        dante: &Shared,
+        user: &str,
+        req: &api::Rename,
+    ) -> (api::ChangeResult, Option<String>) {
         if matches!(req.target, api::RenameTarget::Device) {
             // A bare device rename leaves every receiver of it unresolved (#164).
             let message = format!(
@@ -396,11 +407,12 @@ impl Changes {
                 req.device
             );
             warn!(%user, device = %req.device, %message, "rename: refused before sending");
-            return api::ChangeResult {
+            let r = api::ChangeResult {
                 ok: false,
                 message,
                 channel: None,
             };
+            return (r, None);
         }
         if let (api::RenameTarget::Tx(c), Some(name)) = (req.target, &req.name) {
             // A bare TX label rename leaves its receivers and scene rows on
@@ -412,17 +424,18 @@ impl Changes {
                 req.device
             );
             warn!(%user, device = %req.device, channel = c, %message, "rename: refused before sending");
-            return api::ChangeResult {
+            let r = api::ChangeResult {
                 ok: false,
                 message,
                 channel: None,
             };
+            return (r, None);
         }
         let target = dante::State::target(
             &dante.read().unwrap_or_else(|e| e.into_inner()),
             &req.device,
         );
-        self.rename_to(dante, user, req, target).0
+        self.rename_to(dante, user, req, target)
     }
 
     /// As [`Changes::rename`], sent to the device's ARC at `target` (as

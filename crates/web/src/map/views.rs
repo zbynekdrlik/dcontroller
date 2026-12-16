@@ -221,7 +221,11 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
         return (State::Bad, UNREACHABLE.to_owned());
     }
     if let Some(h) = n.health {
-        // Its own word; its problems are its panel's figures and list.
+        // A leg's own box in trouble says why (its leg's words); any other
+        // box its own word, its problems being its panel's figures and list.
+        if n.kind == NodeKind::Leg && !n.lines[0].is_empty() {
+            return (h, n.lines[0].clone());
+        }
         return (h, h.class().to_owned());
     }
     match n.kind {

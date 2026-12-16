@@ -61,6 +61,11 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
             e.rx_device
         ),
         ("rename", "tx") => format!("rename TX {} @ {}", e.rx_channel, e.rx_device),
+        // An RX label renamed: the saved scenes' rows of it take it (#164).
+        ("rename", "scene rx label") => format!(
+            "scene rows of RX {} @ {} take its label",
+            e.rx_channel, e.rx_device
+        ),
         ("rename", _) => format!("rename RX {} @ {}", e.rx_channel, e.rx_device),
         ("setting", w) => format!("{} @ {}", w.replace('_', " "), e.rx_device),
         ("multicast", "delete") => format!(
@@ -608,6 +613,12 @@ mod tests {
         assert_eq!(change_target(&ix, &e), "rename TX 2 @ mics, carried along");
         e.what = "restore tx".into();
         assert_eq!(change_target(&ix, &e), "put back TX 2 @ mics");
+        // An RX label's scene rows (#164).
+        e.what = "scene rx label".into();
+        assert_eq!(
+            change_target(&ix, &e),
+            "scene rows of RX 2 @ mics take its label"
+        );
         e.rx_channel = 0;
         e.what = "device".into();
         assert_eq!(change_target(&ix, &e), "rename device mics");

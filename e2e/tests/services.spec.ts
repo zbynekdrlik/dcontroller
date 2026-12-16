@@ -264,9 +264,14 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     expect(await colour("phone")).not.toBe(ok);
     expect(await colour("desk")).toBe(ok);
     await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms\nno packets for 4 s");
-    // A leg in trouble: its colour says it; its label stays its latency
-    // (it names no loss), one style.
+    // A leg in trouble: its colour says it, and its label says why in the
+    // hub's own words after its latency (owner 16.12.2026), one style.
     await expect(map.locator("g.lbl")).toHaveCount(2);
+    await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`)).toContainText("no packets for 4 s");
+    // What it reaches in a box of its own is down with it and says why.
+    const phoneBox = map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`);
+    await expect(phoneBox).toHaveClass(/\bbad\b/);
+    await expect(phoneBox.getByTestId("map-node-leg-down")).toHaveText("no packets for 4 s");
     expect(await dashes()).toEqual(["none"]);
     // The hub's own box is its own word: no trouble colour.
     await expect(box).not.toHaveClass(/\b(warn|bad)\b/);
@@ -282,7 +287,8 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(row).toContainText("no packets for 4 s");
     await expect(detail.getByTestId("svc-leg")).toHaveCount(1);
     await expect(detail.getByTestId("svc-form")).toHaveCount(0);
-    await expect(detail.getByTestId("map-state")).toHaveText("bad");
+    // Its state says why, in the hub's words (owner 16.12.2026).
+    await expect(detail.getByTestId("map-state")).toHaveText("no packets for 4 s");
     await expect(edge("phone")).toHaveClass(/\bsel\b/);
     // Its service's panel: every leg, the hub's own fields and settings.
     await detail.getByTestId("map-act-service").click();

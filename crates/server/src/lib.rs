@@ -915,13 +915,24 @@ async fn rename(
     axum::Json(req): axum::Json<dcontroller_api::Rename>,
 ) -> Result<axum::Json<dcontroller_api::ChangeResult>, StatusCode> {
     let who = user(&headers);
-    tokio::task::spawn_blocking(move || s.changes.rename(&s.dante, &who, &req))
-        .await
-        .map(axum::Json)
-        .map_err(|e| {
-            tracing::error!(error = %e, "rename: task failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::task::spawn_blocking(move || {
+        // Only an RX label has scene rows to change: a scene switch reads
+        // them, so the label and its rows change between two switches.
+        let _switch =
+            matches!(req.target, dcontroller_api::RenameTarget::Rx(_)).then(|| s.scenes.hold());
+        let (mut r, after) = s.changes.rename_read(&s.dante, &who, &req);
+        if let (true, dcontroller_api::RenameTarget::Rx(c), Some(label)) = (r.ok, req.target, after)
+        {
+            carry::rxlabel::follow(&s.history, &s.changes, &who, &req.device, c, &label, &mut r);
+        }
+        r
+    })
+    .await
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "rename: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 async fn setting(

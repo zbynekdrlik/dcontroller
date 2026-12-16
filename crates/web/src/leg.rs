@@ -6,13 +6,13 @@
 use dcontroller_api::Devices;
 
 /// A box's words for an open leg (≤ 20 characters, `machines::said`).
-pub const OPEN: &str = "Dante leg open";
+pub const OPEN: &str = "Dante firewall off";
 
 /// The panel's words for a check that could not be made.
-pub const UNKNOWN: &str = "Dante leg not known";
+pub const UNKNOWN: &str = "Dante firewall unchecked";
 
 /// What an open leg means, in the box's and the tile's hover.
-pub const LEG_HOVER: &str = "its PC's Dante-leg filter does not work: traffic of any program can leave on the Dante network (dstack#609)";
+pub const LEG_HOVER: &str = "this PC's firewall does not keep other programs' traffic off the Dante network, so it can disturb Dante audio; its Dante-leg filter file needs updating (dstack#609)";
 
 /// Whether a device's word (`/api/devices` `leg_filter`) is the alarm.
 pub fn open(leg_filter: Option<&str>) -> bool {
@@ -50,8 +50,8 @@ pub fn open_devices(d: &Devices) -> Vec<&str> {
 /// The Network tile's words for `n` open legs (`n` > 0).
 pub fn tile_words(n: usize) -> String {
     match n {
-        1 => "1 Dante leg open".to_owned(),
-        n => format!("{n} Dante legs open"),
+        1 => "1 Dante firewall off".to_owned(),
+        n => format!("{n} Dante firewalls off"),
     }
 }
 
@@ -86,7 +86,7 @@ mod tests {
         assert_eq!(with_hover(same.clone(), false), same);
         let h = with_hover(same, true);
         assert!(
-            h.starts_with("desk (same name: 2 devices) (Dante leg open: "),
+            h.starts_with("desk (same name: 2 devices) (Dante firewall off: "),
             "{h}"
         );
         assert!(h.contains(LEG_HOVER));
@@ -104,8 +104,8 @@ mod tests {
             ..Devices::default()
         };
         assert_eq!(open_devices(&d), ["a", "d"]);
-        assert_eq!(tile_words(1), "1 Dante leg open");
-        assert_eq!(tile_words(2), "2 Dante legs open");
+        assert_eq!(tile_words(1), "1 Dante firewall off");
+        assert_eq!(tile_words(2), "2 Dante firewalls off");
     }
 
     #[test]
@@ -118,7 +118,7 @@ mod tests {
         // The headline says it (the sub shows only on hover), the sub names
         // the device.
         assert_eq!(net.class, "bad");
-        assert_eq!(net.value, "1 Dante leg open");
+        assert_eq!(net.value, "1 Dante firewall off");
         assert!(net.sub.starts_with("listen · "), "{}", net.sub);
         assert_eq!(net.href, "#map/device/listen");
         // Not known is no alarm.

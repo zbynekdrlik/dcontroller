@@ -41,6 +41,7 @@ use crate::scenes::Scenes;
 
 pub mod channel;
 pub mod run;
+pub mod rxlabel;
 pub mod store;
 #[cfg(test)]
 mod tests;

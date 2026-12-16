@@ -76,8 +76,37 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
     let state = word_state(l.state());
     match lamps.iter().find(|x| x.id == l.id).and_then(Lamp::weak) {
         Some(dbm) => (state.max(State::Warn), Some(crate::lamps::weak_words(dbm))),
+        // A leg in trouble says why in the service's own words (owner
+        // 16.12.2026: a red line with only its latency said nothing).
+        None if state >= State::Warn => (state, l.problems.first().cloned()),
         None => (state, None),
     }
+}
+
+/// Every service's legs in trouble with their words, worst first, for the
+/// strip's connections tile: (the leg's end, its words, its state).
+pub fn leg_troubles(services: &[Service]) -> Vec<(String, String, State)> {
+    let mut out: Vec<(String, String, State)> = services
+        .iter()
+        .flat_map(|s| {
+            let lamps = s.lamps().unwrap_or_default();
+            s.links()
+                .into_iter()
+                .filter_map(move |l| {
+                    let (state, words) = leg_state(&lamps, &l);
+                    (state >= State::Warn).then(|| {
+                        (
+                            l.to.clone(),
+                            words.unwrap_or_else(|| l.state().to_owned()),
+                            state,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    out.sort_by_key(|l| std::cmp::Reverse(l.2));
+    out
 }
 
 /// One service's legs into the graph: a line from its box (`from`) to what
@@ -90,11 +119,26 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
 fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
     let lamps = s.lamps().unwrap_or_default();
     for l in s.links() {
-        let to = match leg_target(g, services, from, &l.to) {
-            Some(i) => i,
-            None => own_box(g, from, &l),
+        let (to, own) = match leg_target(g, services, from, &l.to) {
+            Some(i) => (i, false),
+            None => (own_box(g, from, &l), true),
         };
         let (state, weak) = leg_state(&lamps, &l);
+        if own && state >= State::Warn {
+            // What the leg reaches has a box of its own (a sound card, a
+            // screen): it is down with its leg, in its words (owner
+            // 16.12.2026: "aby to bolo vidiet ze to zariadenie je down").
+            // Two legs to one name share the box: the worst wins, and at
+            // the same state a leg's words beat a bare state word.
+            let n = &mut g.nodes[to];
+            let bare = n.lines[0] == state.class();
+            if n.health.is_none_or(|h| h < state)
+                || (n.health == Some(state) && bare && weak.is_some())
+            {
+                n.health = Some(state);
+                n.lines[0] = weak.clone().unwrap_or_else(|| state.class().to_owned());
+            }
+        }
         g.edges.push(Edge {
             sel: Sel::Leg {
                 service: s.id.clone(),
@@ -441,6 +485,37 @@ mod tests {
     }
 
     #[test]
+    fn a_legs_own_box_is_down_only_with_a_leg_in_trouble_and_a_shared_one_takes_the_worst_words() {
+        let (mut g, d) = graph();
+        let links = serde_json::json!([
+            {"id": "screen", "to": "tv", "kind": "hdmi", "direction": "down", "health": "ok",
+                "problems": ["stale"]},
+            {"id": "a", "to": "card", "kind": "alsa", "direction": "both", "health": "bad"},
+            {"id": "b", "to": "card", "kind": "alsa", "direction": "both", "health": "bad",
+                "problems": ["card MGXU is not on the box"]},
+            {"id": "c", "to": "card", "kind": "alsa", "direction": "both", "health": "warn",
+                "problems": ["late"]}
+        ]);
+        let mut h = hub(links);
+        h.id = "10.0.7.99:8790".into();
+        h.host = "10.0.7.99".into();
+        with_services(&mut g, &[h], &d);
+        let node = |name: &str| g.nodes.iter().find(|n| n.name == name).unwrap();
+        // An ok leg's box: no state, no words, whatever its leg lists.
+        assert_eq!(node("tv").health, None);
+        assert_eq!(node("tv").lines[0], "");
+        // The shared box: the worst state, the words of the bad leg that
+        // has them (not the first one's bare word, not the warn's).
+        assert_eq!(node("card").health, Some(State::Bad));
+        assert_eq!(node("card").lines[0], "card MGXU is not on the box");
+        let card = g.nodes.iter().position(|n| n.name == "card").unwrap();
+        assert_eq!(
+            map::node_state(&g, card),
+            (State::Bad, "card MGXU is not on the box".to_owned())
+        );
+    }
+
+    #[test]
     fn the_intercom_view_keeps_the_intercom_its_legs_and_what_they_reach() {
         let (mut g, d) = graph();
         let links = serde_json::json!([
@@ -468,8 +543,8 @@ mod tests {
             assert!(v.nodes.iter().all(|n| n.kind != NodeKind::Leg), "{layer:?}");
         }
         // Drawn like any line (#206): its colour, its arrow at the hub's end,
-        // its hover with its kind first; no style or label of its kind, even
-        // in trouble; the phone's box chooses its leg.
+        // its hover with its kind first; no style of its kind; the phone's
+        // box chooses its leg.
         let p = map::layout(&ic);
         assert!(p.nodes[phone].y > p.nodes[1].y, "the phone under its hub");
         assert_eq!(p.nodes[phone].x, p.nodes[1].x);
@@ -486,7 +561,30 @@ mod tests {
             svg.contains("<title>webrtc\nopus 32 kbit/s\nno packets for 4 s</title>"),
             "{svg}"
         );
-        assert!(!svg.contains("leg-") && !svg.contains("lbl"), "{svg}");
+        // No style of its kind; in trouble its label says why in the
+        // service's words (owner 16.12.2026), in the trouble's colour.
+        assert!(
+            !svg.contains("leg-webrtc") && !svg.contains("leg-vban"),
+            "{svg}"
+        );
+        // What the bad leg reaches, in a box of its own, is down with it
+        // and says why (owner 16.12.2026).
+        assert!(
+            svg.contains(r#"<g class="node leg bad" data-testid="map-node" data-node="phone-ana""#),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r#"data-testid="map-node-leg-down""#)
+                && svg.contains(r#">no packets for 4 s</text>"#)
+                && svg.contains("<title>phone-ana: no packets for 4 s</title>"),
+            "{svg}"
+        );
+        // The ok leg's box (cambox2 is a video node here) stays as it was.
+        assert_eq!(svg.matches("map-node-leg-down").count(), 1, "{svg}");
+        assert!(
+            svg.contains(r#"<tspan class="trouble bad">no packets for 4 s</tspan>"#),
+            "{svg}"
+        );
         assert!(
             svg.contains(r#"data-direction="both"><path class="line""#)
                 && svg.contains(
@@ -495,7 +593,7 @@ mod tests {
             "{svg}"
         );
         assert!(
-            svg.contains(r##"<g class="node leg" data-testid="map-node" data-node="phone-ana" data-edge="#map/leg/10.0.7.99%3A8790/ana""##),
+            svg.contains(r##"<g class="node leg bad" data-testid="map-node" data-node="phone-ana" data-edge="#map/leg/10.0.7.99%3A8790/ana""##),
             "{svg}"
         );
         // A leg chosen is in the Intercom view, and only there; it names no
@@ -610,5 +708,44 @@ mod tests {
         assert_eq!(Sel::from_hash(&sel.hash()), Some(sel.clone()));
         assert_eq!(sel.device(), None);
         assert_eq!(map::Layer::of(&sel), None);
+    }
+}
+
+#[cfg(test)]
+mod leg_words {
+    use super::*;
+
+    fn link(id: &str, health: &str, problems: &[&str]) -> Link {
+        Link {
+            id: id.into(),
+            to: id.into(),
+            kind: "alsa".into(),
+            direction: "both".into(),
+            health: Some(health.into()),
+            problems: problems.iter().map(|p| (*p).to_owned()).collect(),
+            detail: String::new(),
+            latency_us: None,
+        }
+    }
+
+    #[test]
+    fn a_leg_in_trouble_says_its_first_problem_an_ok_leg_says_nothing() {
+        let bad = link("cutters", "bad", &["card MGXU is not on the box", "second"]);
+        assert_eq!(
+            leg_state(&[], &bad),
+            (State::Bad, Some("card MGXU is not on the box".to_owned()))
+        );
+        let warn = link("phone", "warn", &["late"]);
+        assert_eq!(
+            leg_state(&[], &warn),
+            (State::Warn, Some("late".to_owned()))
+        );
+        // Trouble with no words of the service's: no words.
+        assert_eq!(leg_state(&[], &link("x", "bad", &[])), (State::Bad, None));
+        // A healthy leg says nothing, whatever it lists.
+        assert_eq!(
+            leg_state(&[], &link("desk", "ok", &["stale"])),
+            (State::Ok, None)
+        );
     }
 }
