@@ -27,6 +27,32 @@ pub fn rows(p: &ChannelPlan) -> Vec<String> {
         .collect()
 }
 
+/// The head of the receivers on the new label already: `Already on
+/// “LEAD” (2)`.
+pub fn joining_head(p: &ChannelPlan) -> String {
+    format!(
+        "Already on \u{201c}{}\u{201d} ({})",
+        p.name,
+        p.joining.len()
+    )
+}
+
+/// Each receiver channel on the new label already, with its source:
+/// `zvukar 1 · Solo ← rack 1 · LEAD (pending now)`. Nothing is sent to it.
+pub fn joining_rows(p: &ChannelPlan) -> Vec<String> {
+    let to = chan::on(&p.device, p.channel, &p.name);
+    p.joining
+        .iter()
+        .map(|r| {
+            format!(
+                "{} \u{2190} {to}{}",
+                chan::on(&r.rx_device, r.rx_channel, &r.rx_label),
+                super::state_now(r)
+            )
+        })
+        .collect()
+}
+
 /// A run's answer as the result line says it.
 pub fn outcome(p: &ChannelPlan, r: Result<RenameReply<RenameResult>, String>) -> ChangeResult {
     super::outcome_with(r, "label", |res| {
@@ -89,6 +115,25 @@ mod tests {
         assert_eq!(
             super::super::refs_text(&plan().scenes),
             "snv (2), mixed (1)"
+        );
+        // Nothing on the new label already: no rows.
+        assert_eq!(joining_rows(&plan()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_receivers_on_the_new_label_already_are_listed_apart() {
+        let mut p = plan();
+        p.joining = vec![Carried {
+            rx_device: "zvukar".into(),
+            rx_channel: 1,
+            rx_label: "Solo".into(),
+            channel: "lead".into(),
+            state: Some("pending".into()),
+        }];
+        assert_eq!(joining_head(&p), "Already on “LEAD” (1)");
+        assert_eq!(
+            joining_rows(&p),
+            vec!["zvukar 1 · Solo ← rack 1 · LEAD (pending now)".to_string()]
         );
     }
 

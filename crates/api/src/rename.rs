@@ -154,6 +154,13 @@ pub struct ChannelPlan {
     pub not_carried: Vec<String>,
     /// The saved scenes with rows naming it, and how many rows.
     pub scenes: Vec<SceneRefs>,
+    /// Receiver channels subscribed to `name` at the device already (left
+    /// unresolved by an earlier rename away from that label): they hear
+    /// the channel once it is renamed. Nothing is sent to them, nor put
+    /// back.
+    pub joining: Vec<Carried>,
+    /// The saved scenes with rows naming `name` at the device already.
+    pub joining_scenes: Vec<SceneRefs>,
 }
 
 /// A device renamed outside dcontroller (Dante Controller, a far

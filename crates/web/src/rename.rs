@@ -21,6 +21,9 @@ mod channel;
 /// What "Reset to default" of a TX label does to its subscriptions.
 const RESET_HOVER: &str = "Resets the label only: the subscriptions on it stop until changed";
 
+/// The receivers on a TX label's new name already.
+const JOINING_HOVER: &str = "Subscribed to the new label already: they hear this channel once it is renamed; nothing is sent to them";
+
 /// A rename the user asked for, waiting in the rename dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenameAsk {
@@ -496,6 +499,7 @@ fn plan_view(
         title,
         rows: plan_rows(&ix, p),
         off: p.not_carried.clone(),
+        joining: None,
         table,
     };
     carry_view(shown, busy, close, back, run)
@@ -510,11 +514,21 @@ fn channel_plan_view(
     back: impl Fn() + Copy + 'static,
     run: impl Fn() + Copy + 'static,
 ) -> impl IntoView {
+    let mut table = vec![("Scenes", "rename-plan-scenes", refs_text(&p.scenes))];
+    if !p.joining_scenes.is_empty() {
+        table.push((
+            "Scenes on it already",
+            "rename-plan-joining-scenes",
+            refs_text(&p.joining_scenes),
+        ));
+    }
     let shown = Shown {
         title: channel::title(p),
         rows: channel::rows(p),
         off: p.not_carried.clone(),
-        table: vec![("Scenes", "rename-plan-scenes", refs_text(&p.scenes))],
+        joining: Some((channel::joining_head(p), channel::joining_rows(p)))
+            .filter(|(_, rows)| !rows.is_empty()),
+        table,
     };
     carry_view(shown, busy, close, back, run)
 }
@@ -526,6 +540,8 @@ struct Shown {
     title: String,
     rows: Vec<String>,
     off: Vec<String>,
+    /// A TX label's receivers on the new label already: their head and rows.
+    joining: Option<(String, Vec<String>)>,
     table: Vec<(&'static str, &'static str, String)>,
 }
 
@@ -541,8 +557,19 @@ fn carry_view(
         title,
         rows,
         off,
+        joining,
         table,
     } = shown;
+    let joining = joining.map(|(head, rows)| {
+        view! {
+            <h4 title=JOINING_HOVER>{head}</h4>
+            <ul class="plan" data-testid="rename-plan-joining">
+                {rows.into_iter()
+                    .map(|l| view! { <li data-testid="rename-plan-join">{l}</li> })
+                    .collect_view()}
+            </ul>
+        }
+    });
     let count = rows.len();
     let off = (!off.is_empty()).then(|| {
         view! {
@@ -571,6 +598,7 @@ fn carry_view(
                             .into_any()
                     }}
                 </ul>
+                {joining}
                 {off}
                 <table class="settings" data-testid="rename-plan">{table}</table>
                 <div class="buttons">

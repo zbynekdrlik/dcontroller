@@ -7,7 +7,9 @@
 //! device's TX labels live and lists what would change: the receiver
 //! channels subscribed to `<label>@<device>` (case-blind, as Dante
 //! matches), the receivers not on the network that name it, and each saved
-//! scene's rows naming it. On the operator's confirm, `POST
+//! scene's rows naming it; apart, what names the new label already
+//! (`joining`: left on it by an earlier rename away from it), which hears
+//! the channel once it is renamed and is never sent to nor put back. On the operator's confirm, `POST
 //! /api/rename/channel` plans again live, refuses when that differs, and
 //! runs the device rename's steps over the label ([`super::run::run`]):
 //! rename (read back), re-subscribe, read back until the connected ones are
@@ -213,28 +215,41 @@ pub fn plan(
                 .map(|r| on(&a.device.name, r.channel, &r.label))
         })
         .collect();
-    let scenes = scenes
-        .iter()
-        .map(|s| api::SceneRefs {
-            name: s.name.clone(),
-            refs: scene_rows(s, device, &label),
-        })
-        .filter(|s| s.refs > 0)
-        .collect();
+    let refs = |l: &str| -> Vec<api::SceneRefs> {
+        scenes
+            .iter()
+            .map(|s| api::SceneRefs {
+                name: s.name.clone(),
+                refs: scene_rows(s, device, l),
+            })
+            .filter(|s| s.refs > 0)
+            .collect()
+    };
+    // What names the new label already (a case-only rename's rows name
+    // both: they are carried, not joining).
+    let apart = !label.eq_ignore_ascii_case(name);
+    let (joining, joining_scenes) = if apart {
+        (subscribed_to(&devices.devices, device, name), refs(name))
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Ok(api::ChannelPlan {
         device: dev.name.clone(),
         channel: n,
         subscriptions: subscribed_to(&devices.devices, device, &label),
+        scenes: refs(&label),
         label,
         name: name.to_owned(),
         renamed,
         not_carried,
-        scenes,
+        joining,
+        joining_scenes,
     })
 }
 
 /// Why the live plan is not the one the operator confirmed (`None`: the
-/// same rename, rows, scenes and receivers off the network; states move).
+/// same rename, rows, scenes, receivers off the network and what names the
+/// new label already; states move).
 pub fn changed_since(confirmed: &api::ChannelPlan, live: &api::ChannelPlan) -> Option<String> {
     if !confirmed.device.eq_ignore_ascii_case(&live.device)
         || confirmed.channel != live.channel
@@ -248,9 +263,8 @@ pub fn changed_since(confirmed: &api::ChannelPlan, live: &api::ChannelPlan) -> O
             on(&live.device, live.channel, &live.label)
         ));
     }
-    let rows = |p: &api::ChannelPlan| {
-        let mut v: Vec<(String, u16, String)> = p
-            .subscriptions
+    let rows = |rows: &[api::Carried]| {
+        let mut v: Vec<(String, u16, String)> = rows
             .iter()
             .map(|r| {
                 (
@@ -263,7 +277,7 @@ pub fn changed_since(confirmed: &api::ChannelPlan, live: &api::ChannelPlan) -> O
         v.sort();
         v
     };
-    if rows(confirmed) != rows(live) {
+    if rows(&confirmed.subscriptions) != rows(&live.subscriptions) {
         return Some(format!(
             "the subscriptions to {} changed since the plan ({} now, {} planned)",
             on(&live.device, live.channel, &live.label),
@@ -271,17 +285,29 @@ pub fn changed_since(confirmed: &api::ChannelPlan, live: &api::ChannelPlan) -> O
             confirmed.subscriptions.len()
         ));
     }
-    let scenes = |p: &api::ChannelPlan| {
-        let mut v: Vec<(String, usize)> = p
-            .scenes
+    let scenes = |scenes: &[api::SceneRefs]| {
+        let mut v: Vec<(String, usize)> = scenes
             .iter()
             .map(|s| (s.name.to_ascii_lowercase(), s.refs))
             .collect();
         v.sort();
         v
     };
-    if scenes(confirmed) != scenes(live) {
+    if scenes(&confirmed.scenes) != scenes(&live.scenes) {
         return Some("the scene rows naming it changed since the plan".into());
+    }
+    let new = on(&live.device, live.channel, &live.name);
+    if rows(&confirmed.joining) != rows(&live.joining) {
+        return Some(format!(
+            "the subscriptions already on {new} changed since the plan ({} now, {} planned)",
+            live.joining.len(),
+            confirmed.joining.len()
+        ));
+    }
+    if scenes(&confirmed.joining_scenes) != scenes(&live.joining_scenes) {
+        return Some(format!(
+            "the scene rows already naming {new} changed since the plan"
+        ));
     }
     if confirmed.not_carried != live.not_carried {
         return Some("the receivers off the network naming it changed since the plan".into());
@@ -388,7 +414,8 @@ impl Carry {
         let p = plan(&devices, &scenes, req).map_err(refuse)?;
         info!(device = %p.device, channel = p.channel, label = %p.label, name = %p.name,
             renamed = p.renamed, rows = p.subscriptions.len(), not_carried = p.not_carried.len(),
-            scenes = ?p.scenes, "carry: channel planned");
+            scenes = ?p.scenes, joining = p.joining.len(), joining_scenes = ?p.joining_scenes,
+            "carry: channel planned");
         Ok(p)
     }
 
