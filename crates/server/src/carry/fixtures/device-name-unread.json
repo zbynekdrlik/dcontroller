@@ -1,0 +1,54 @@
+{
+  "name": "wireless-mics",
+  "ok": false,
+  "restored": true,
+  "kept_new": false,
+  "steps": [
+    {
+      "what": "rename",
+      "ok": true,
+      "message": "done, read back from the device: wireless-mics"
+    },
+    {
+      "what": "subscription",
+      "ok": true,
+      "message": "band 6 · Vocal mic: Vocal mic at wireless-mics"
+    },
+    {
+      "what": "subscription",
+      "ok": true,
+      "message": "band 7 · Hand mic: Hand mic at wireless-mics"
+    },
+    {
+      "what": "subscription",
+      "ok": true,
+      "message": "foh 1 · Hand 1: Hand mic at wireless-mics"
+    },
+    {
+      "what": "subscription",
+      "ok": true,
+      "message": "mics 1 · Loop: Vocal mic at wireless-mics"
+    },
+    {
+      "what": "read back",
+      "ok": true,
+      "message": "4 subscription(s) at wireless-mics"
+    },
+    {
+      "what": "store",
+      "ok": false,
+      "message": "the stored names did not move: disk full"
+    },
+    {
+      "what": "restore name",
+      "ok": false,
+      "message": "device refused: no"
+    },
+    {
+      "what": "restore read back",
+      "ok": false,
+      "message": "name not read: the subscriptions are left as they are, the device was wireless-mics when last read"
+    }
+  ],
+  "rows": []
+}

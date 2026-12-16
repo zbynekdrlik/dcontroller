@@ -800,28 +800,17 @@ mod tests {
             outcome(&plan(), reply(true, "", Some(moved))).message,
             "stopped at subscription: foh 1 · Hand 1: device refused: busy; not put back, the device stays wireless-mics: device refused: no; place STAGE; scenes mixed; 2 subscription(s) at wireless-mics, the name was not put back"
         );
-        // Its name not read: no "stays", the server's own words.
-        let unknown = RenameResult {
-            name: "wireless-mics".into(),
-            ok: false,
-            restored: true,
-            steps: vec![
-                step("rename", true, "done"),
-                step("store", false, "the stored names did not move: disk full"),
-                step("restore name", false, "not read back: timeout"),
-                step(
-                    "restore read back",
-                    false,
-                    "name not read: the subscriptions are left as they are, the device was wireless-mics when last read",
-                ),
-            ],
-            ..RenameResult::default()
-        };
+        // Its name not read: no "stays", the server's own words (the result
+        // its unit test produces, not a text built here).
+        let unknown: RenameResult = serde_json::from_str(include_str!(
+            "../../server/src/carry/fixtures/device-name-unread.json"
+        ))
+        .unwrap();
         let m = outcome(&plan(), reply(true, "", Some(unknown))).message;
         assert!(!m.contains("stays"), "{m}");
-        assert!(
-            m.ends_with("; put back only in part, the device is wireless-mics: not read back: timeout; name not read: the subscriptions are left as they are, the device was wireless-mics when last read"),
-            "{m}"
+        assert_eq!(
+            m,
+            "stopped at store: the stored names did not move: disk full; put back only in part, the device is wireless-mics: device refused: no; name not read: the subscriptions are left as they are, the device was wireless-mics when last read"
         );
     }
 }

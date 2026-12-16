@@ -317,6 +317,8 @@ struct Net {
     refuse_back: bool,
     /// The label a rename reads back instead of the real one.
     rename_reads: Option<Option<String>>,
+    /// Its label does not read on its own either.
+    name_unread: bool,
     refuse_subscribe: Vec<(String, u16)>,
     calls: Vec<String>,
 }
@@ -338,6 +340,7 @@ impl Net {
             refuse_rename: false,
             refuse_back: false,
             rename_reads: None,
+            name_unread: false,
             refuse_subscribe: Vec::new(),
             calls: Vec::new(),
         }
@@ -446,7 +449,7 @@ impl Dante for Net {
 
     fn name(&mut self, _current: &str) -> Option<String> {
         self.calls.push("name".into());
-        Some(self.label.clone())
+        (!self.name_unread).then(|| self.label.clone())
     }
 
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
@@ -839,4 +842,29 @@ fn a_was_plan_whose_channel_reads_the_new_label_in_another_case_sends_the_rename
     );
     assert_eq!(net.source("band", 6), Some((FIRST.into(), DEV.into())));
     assert_eq!(n.get(), 1, "the scene rows did not move");
+}
+
+#[test]
+fn a_label_restore_that_cannot_read_the_label_says_so_in_the_labels_words() {
+    // The rename back is refused and reads back nothing, or another label.
+    for (reads, said) in [
+        (
+            None,
+            "name not read: the subscriptions are left as they are, the label was LEAD when last read",
+        ),
+        (
+            Some("other"),
+            "the label reads back as other: the subscriptions are left as they are",
+        ),
+    ] {
+        let mut net = Net::new();
+        net.refuse_back = true;
+        net.refuse_subscribe = vec![("foh".into(), 1)];
+        let p = net.plan("LEAD", None);
+        net.rename_reads = Some(reads.map(Into::into));
+        net.name_unread = true;
+        let r = run(&mut net, &p, 3, || Ok(String::new()));
+        assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+        assert_eq!(r.steps.last().unwrap().message, said, "{reads:?}");
+    }
 }
