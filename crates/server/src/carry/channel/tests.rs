@@ -906,3 +906,17 @@ fn a_confirmed_plan_of_every_shape_plans_again_the_same() {
         assert_eq!(changed_since(&confirmed, &live), None, "{shape}");
     }
 }
+
+#[test]
+fn nothing_joins_a_label_the_channel_reads_already() {
+    // The rack's TX 1 reads the new label (exactly, or in another case)
+    // while `was`'s rows are carried: what names `LEAD` hears TX 1 already.
+    for labels in [["LEAD", "Hand mic"], ["lead", "Hand mic"]] {
+        let (mut s, sc) = with_joiner();
+        s.devices[0].channels.as_mut().unwrap().tx = tx(&labels);
+        let p = plan(&s, &sc, &ask(1, "LEAD", Some("Vocal mic"))).unwrap();
+        assert_eq!(p.joining, vec![], "{labels:?}");
+        assert_eq!(p.joining_scenes, vec![], "{labels:?}");
+        assert_eq!(p.subscriptions.len(), 3, "{labels:?}");
+    }
+}
