@@ -291,12 +291,24 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
         Tile {
             id: "tile-network",
             title: "Network".to_owned(),
-            value: format!("{nread} links"),
-            sub: match (legs.len(), slow) {
-                (0, 0) => "every link at full speed".to_owned(),
-                (0, s) => format!("{s} slow or down"),
-                (l, 0) => crate::leg::tile_words(l),
-                (l, s) => format!("{} · {s} slow or down", crate::leg::tile_words(l)),
+            // An open leg is the tile's headline (its sub shows only on
+            // hover), the devices named under it.
+            value: if legs.is_empty() {
+                format!("{nread} links")
+            } else {
+                crate::leg::tile_words(legs.len())
+            },
+            sub: {
+                let links = if slow > 0 {
+                    format!("{slow} slow or down")
+                } else {
+                    "every link at full speed".to_owned()
+                };
+                if legs.is_empty() {
+                    links
+                } else {
+                    format!("{} · {nread} links, {links}", legs.join(", "))
+                }
             },
             class: if !legs.is_empty() {
                 "bad"
