@@ -23,7 +23,7 @@ function query(id: number): Buffer {
   return Buffer.concat([head, name, Buffer.from([0, 0, 1, 0, 1])]);
 }
 
-test("an mDNS flood on the Dante leg raises an alarm naming its source, and its end clears it", async ({ page }) => {
+test("an mDNS flood on the Dante network raises an alarm naming its source, and its end clears it", async ({ page }) => {
   test.setTimeout(330_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
@@ -46,7 +46,7 @@ test("an mDNS flood on the Dante leg raises an alarm naming its source, and its 
     // The alarm, on every page, names the source and the devices there.
     const alarm = page.getByTestId("mdns-alarm");
     await expect(alarm).toBeVisible({ timeout: 150_000 });
-    await expect(alarm).toContainText(`mDNS flood on the Dante leg: ${routed.ip} (`);
+    await expect(alarm).toContainText(`mDNS flood on the Dante network: ${routed.ip} (`);
     await expect(alarm).toContainText(DEVICE);
     await expect(alarm).toContainText("this server");
     await expect(alarm).toContainText("over the cap of 50/s");

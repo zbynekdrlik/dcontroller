@@ -9,7 +9,7 @@ import { test, expect, type ConsoleMessage } from "@playwright/test";
 // read of the key is unit-tested (`dante::tests`).
 const DEVICE = "dc-e2e-device";
 
-test("a PC's Dante leg open: its box red, the Network tile, the panel; not known only in the panel", async ({ page }) => {
+test("a PC's Dante firewall off: its box red, the Network tile, the panel; unchecked only in the panel", async ({ page }) => {
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -33,9 +33,9 @@ test("a PC's Dante leg open: its box red, the Network tile, the panel; not known
   });
   await page.goto("/#map");
   const box = page.locator(`g.node[data-node="${DEVICE}"]:not(.row):not(.machine)`);
-  await expect(box.getByTestId("map-node-leg")).toHaveText("Dante leg open", { timeout: 30_000 });
+  await expect(box.getByTestId("map-node-leg")).toHaveText("Dante firewall off", { timeout: 30_000 });
   await expect(box).toHaveClass(/\bbad\b/);
-  await expect(box.locator(":scope > title")).toContainText("Dante-leg filter does not work");
+  await expect(box.locator(":scope > title")).toContainText("firewall does not keep other programs' traffic off the Dante network");
 
   // The strip's Network tile shows (bad) and opens the device.
   const tile = page.getByTestId("map-tiles-top").getByTestId("tile-network");
@@ -43,7 +43,7 @@ test("a PC's Dante leg open: its box red, the Network tile, the panel; not known
   await expect(tile).toHaveClass(/\bbad\b/);
   // The headline, not the hover-only sub (live SNV 16.12.2026: a red
   // "18 links" said nothing).
-  await expect(tile.locator(".tile-value")).toHaveText("1 Dante leg open");
+  await expect(tile.locator(".tile-value")).toHaveText("1 Dante firewall off");
   await expect(tile.locator(".tile-sub")).toContainText(DEVICE);
   await expect(tile).toHaveAttribute("href", `#map/device/${DEVICE}`);
   // The strip shows a tile only while it is in trouble: one appearing
@@ -52,22 +52,22 @@ test("a PC's Dante leg open: its box red, the Network tile, the panel; not known
   // the element itself.
   await tile.dispatchEvent("click");
   await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
-  await expect(page.getByTestId("map-state")).toContainText("Dante leg open");
-  await expect(page.getByTestId("map-what")).toContainText("Dante leg open");
+  await expect(page.getByTestId("map-state")).toContainText("Dante firewall off");
+  await expect(page.getByTestId("map-what")).toContainText("Dante firewall off");
 
   // Not known: no alarm on the box or in the strip, said in the panel.
   word = "unknown";
   await page.reload();
-  await expect(page.getByTestId("map-what")).toContainText("Dante leg not known", { timeout: 30_000 });
+  await expect(page.getByTestId("map-what")).toContainText("Dante firewall unchecked", { timeout: 30_000 });
   await expect(box.getByTestId("map-node-leg")).toHaveCount(0);
   // The box may be in trouble for its own reasons (the namespace's dsync
   // stand-in): only the leg's words are checked, never its colour alone.
-  await expect(page.getByTestId("map-state")).not.toContainText("Dante leg");
+  await expect(page.getByTestId("map-state")).not.toContainText("Dante firewall");
   await expect(box.locator(":scope > title")).not.toContainText("Dante-leg filter");
   // The Network tile may show for another device's link (a full run's
   // earlier specs): only the leg's words are checked.
   await expect(page.getByTestId("map-what")).toBeVisible();
-  await expect(page.getByTestId("map-tiles-top")).not.toContainText("Dante leg");
+  await expect(page.getByTestId("map-tiles-top")).not.toContainText("Dante firewall");
   await page.unroute("**/api/devices");
   expect(msgs).toEqual([]);
 });

@@ -1,4 +1,4 @@
-//! The mDNS senders on the Dante leg (dcontroller #86, dstack #289): the
+//! The mDNS senders on the Dante network (dcontroller #86, dstack #289): the
 //! rates on the Network page and the alarm on every page while a source
 //! sends over the cap. Beside it the two alarms of dcontroller #93: a host
 //! that refreshes Dante records every 96 s (dstack #319) and a dstack peer
@@ -24,7 +24,7 @@ pub fn alarm(m: &Mdns) -> Option<String> {
     }
     let who: Vec<String> = over.iter().map(sender_text).collect();
     Some(format!(
-        "mDNS flood on the Dante leg: {} over the cap of {}/s",
+        "mDNS flood on the Dante network: {} over the cap of {}/s",
         who.join(", "),
         m.cap_per_s
     ))
@@ -116,18 +116,18 @@ pub fn summary(m: &Mdns) -> (String, bool) {
     match (&m.minute, m.running) {
         (Some(min), _) => (
             format!(
-                "mDNS on the Dante leg, last minute: {:.1}/s from all senders · cap {}/s a sender",
+                "mDNS on the Dante network, last minute: {:.1}/s from all senders · cap {}/s a sender",
                 min.per_s, m.cap_per_s
             ),
             !min.over_cap.is_empty(),
         ),
         (None, true) => (
-            "mDNS on the Dante leg: counting, the first minute is not over yet".to_owned(),
+            "mDNS on the Dante network: counting, the first minute is not over yet".to_owned(),
             false,
         ),
         (None, false) => (
             format!(
-                "mDNS on the Dante leg: not counted ({})",
+                "mDNS on the Dante network: not counted ({})",
                 m.error.as_deref().unwrap_or("not started")
             ),
             true,
@@ -294,7 +294,7 @@ mod tests {
             ]))
             .as_deref(),
             Some(
-                "mDNS flood on the Dante leg: 10.0.0.7 (mixer) 80.5/s, 10.0.0.9 60.0/s over the cap of 50/s"
+                "mDNS flood on the Dante network: 10.0.0.7 (mixer) 80.5/s, 10.0.0.9 60.0/s over the cap of 50/s"
             )
         );
     }
@@ -379,7 +379,7 @@ mod tests {
         let (line, warn) = summary(&mdns(Vec::new()));
         assert_eq!(
             line,
-            "mDNS on the Dante leg, last minute: 85.5/s from all senders · cap 50/s a sender"
+            "mDNS on the Dante network, last minute: 85.5/s from all senders · cap 50/s a sender"
         );
         assert!(!warn);
         assert!(summary(&mdns(vec![sender("10.0.0.7", &[], 80.0)])).1);
@@ -389,7 +389,7 @@ mod tests {
         };
         assert_eq!(
             summary(&first).0,
-            "mDNS on the Dante leg: counting, the first minute is not over yet"
+            "mDNS on the Dante network: counting, the first minute is not over yet"
         );
         assert!(!summary(&first).1);
         let off = Mdns {
@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(
             summary(&off),
             (
-                "mDNS on the Dante leg: not counted (no Dante address)".to_owned(),
+                "mDNS on the Dante network: not counted (no Dante address)".to_owned(),
                 true
             )
         );
