@@ -182,7 +182,9 @@ pub fn plan(
     }
     let (label, renamed) = match was {
         Some(w) if w == name => return Err(format!("was and the new label are one: {name:?}")),
-        // Dante matches labels case aside: `Lead` reads as `LEAD` asked.
+        // It reads the new label (exactly: renamed earlier, nothing to
+        // send; in another case: the case-only rename is sent) while the
+        // rows name `was`.
         Some(w) if now.label.eq_ignore_ascii_case(name) => {
             if let Some(t) = other(w) {
                 return Err(format!(
@@ -190,7 +192,7 @@ pub fn plan(
                     on(&dev.name, t.channel, &t.label)
                 ));
             }
-            (w.to_owned(), true)
+            (w.to_owned(), now.label == name)
         }
         Some(w) if !now.label.eq_ignore_ascii_case(w) => {
             return Err(format!(
@@ -239,6 +241,7 @@ pub fn plan(
         subscriptions: subscribed_to(&devices.devices, device, &label),
         scenes: refs(&label),
         label,
+        reads: now.label.clone(),
         name: name.to_owned(),
         renamed,
         not_carried,
@@ -257,7 +260,10 @@ pub fn changed_since(confirmed: &api::ChannelPlan, live: &api::ChannelPlan) -> O
     {
         return Some("another rename than the plan".into());
     }
-    if confirmed.label != live.label || confirmed.renamed != live.renamed {
+    if confirmed.label != live.label
+        || confirmed.reads != live.reads
+        || confirmed.renamed != live.renamed
+    {
         return Some(format!(
             "{} reads another label since the plan",
             on(&live.device, live.channel, &live.label)

@@ -142,6 +142,10 @@ pub struct ChannelPlan {
     /// The label the receivers and the scene rows name now: the channel's,
     /// or the `was` asked.
     pub label: String,
+    /// The label the channel reads when planned: the rename starts from it
+    /// and a restore puts it back (`label`, unless `was` names an earlier
+    /// one).
+    pub reads: String,
     pub name: String,
     /// The channel reads `name` already (renamed earlier): no rename is
     /// sent, none is put back.

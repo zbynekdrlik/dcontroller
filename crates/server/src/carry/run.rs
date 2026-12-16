@@ -15,6 +15,12 @@ use tracing::{info, warn};
 pub trait Carrying {
     /// The name the rows name now (the device's, or the channel's label).
     fn old_name(&self) -> &str;
+    /// The name the renamed thing has when the run begins: the rename
+    /// starts from it and a restore puts it back. The rows' name, except a
+    /// TX label whose rows name an earlier one (`was`).
+    fn reads(&self) -> &str {
+        self.old_name()
+    }
     /// The name asked for.
     fn new_name(&self) -> &str;
     /// The device renamed, or whose channel is renamed: its own rows (it
@@ -86,6 +92,9 @@ impl Carrying for api::ChannelPlan {
     }
     fn stored(&self) -> &'static str {
         "the scene rows"
+    }
+    fn reads(&self) -> &str {
+        &self.reads
     }
     fn renamed(&self) -> bool {
         self.renamed
@@ -283,7 +292,7 @@ fn carry_row(
 /// Whether `n` is the name `want`: case aside, unless the rename changes
 /// only the case (then exactly).
 fn is_name(plan: &impl Carrying, n: &str, want: &str) -> bool {
-    if plan.old_name().eq_ignore_ascii_case(plan.new_name()) {
+    if plan.reads().eq_ignore_ascii_case(plan.new_name()) {
         n == want
     } else {
         n.eq_ignore_ascii_case(want)
@@ -378,7 +387,7 @@ fn restore(
     let back = if plan.renamed() {
         None
     } else {
-        let (r, back) = d.rename(plan.new_name(), plan.old_name());
+        let (r, back) = d.rename(plan.new_name(), plan.reads());
         steps.push(step("restore name", r.ok, r.message));
         back
     };
@@ -393,7 +402,8 @@ fn restore(
         ));
         return unchanged(last.to_owned());
     };
-    let back_home = is_name(plan, &name, plan.old_name());
+    // Renamed earlier, the name it read is the new one: never "back".
+    let back_home = !plan.renamed() && is_name(plan, &name, plan.reads());
     if back_home {
         put_back(d, plan, sent, steps);
     } else if is_name(plan, &name, plan.new_name()) {
@@ -476,7 +486,7 @@ pub fn run(
         };
         (r, Some(plan.new_name().to_owned()))
     } else {
-        d.rename(plan.old_name(), plan.new_name())
+        d.rename(plan.reads(), plan.new_name())
     };
     steps.push(step("rename", r.ok, r.message.clone()));
     // The name last read: the new one once the rename is done; the old one
@@ -484,7 +494,7 @@ pub fn run(
     let last = match (&back, r.ok) {
         (Some(n), _) => n.clone(),
         (None, true) => plan.new_name().to_owned(),
-        (None, false) => plan.old_name().to_owned(),
+        (None, false) => plan.reads().to_owned(),
     };
     let result =
         |name: String, ok: bool, restored: bool, kept_new: bool, steps, rows| api::RenameResult {
@@ -498,11 +508,11 @@ pub fn run(
     if !r.ok
         && back
             .as_deref()
-            .is_some_and(|n| is_name(plan, n, plan.old_name()))
+            .is_some_and(|n| is_name(plan, n, plan.reads()))
     {
         // Refused, and the name read back is the old one: nothing changed.
         return result(
-            plan.old_name().to_owned(),
+            plan.reads().to_owned(),
             false,
             false,
             false,
