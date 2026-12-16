@@ -1,0 +1,59 @@
+import { test, expect, type ConsoleMessage } from "@playwright/test";
+
+// dcontroller #272 (dstack v0.6.298, dstack#609): a device's ARC record says
+// `dstack_leg_filter=open` while its PC's Dante-leg filter does not work,
+// `unknown` while the check could not be made. The namespace's devices run
+// on loopback, which has no leg, so none says it: the server's real
+// `/api/devices` answer is passed on with the test device's `leg_filter` set
+// (e2e.md: a figure the quiet namespace never produces). The server's own
+// read of the key is unit-tested (`dante::tests`).
+const DEVICE = "dc-e2e-device";
+
+test("a PC's Dante leg open: its box red, the Network tile, the panel; not known only in the panel", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+
+  // The server's real answer carries the field: nothing to say on loopback.
+  await expect
+    .poll(async () => {
+      const d = ((await (await page.request.get("/api/devices")).json()).devices as any[]).find((x) => x.name === DEVICE);
+      return d ? ("leg_filter" in d ? d.leg_filter : "missing") : "not listed";
+    }, { timeout: 60_000 })
+    .toBeNull();
+
+  let word = "open";
+  await page.route("**/api/devices", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.devices.find((d: { name: string }) => d.name === DEVICE).leg_filter = word;
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/#map");
+  const box = page.locator(`g.node[data-node="${DEVICE}"]:not(.row):not(.machine)`);
+  await expect(box.getByTestId("map-node-leg")).toHaveText("Dante leg open", { timeout: 30_000 });
+  await expect(box).toHaveClass(/\bbad\b/);
+  await expect(box.locator(":scope > title")).toContainText("Dante-leg filter does not work");
+
+  // The strip's Network tile shows (bad) and opens the device.
+  const tile = page.getByTestId("map-tiles-top").getByTestId("tile-network");
+  await expect(tile).toBeVisible();
+  await expect(tile).toHaveClass(/\bbad\b/);
+  await expect(tile).toContainText("1 Dante leg open");
+  await tile.click();
+  await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
+  await expect(page.getByTestId("map-state")).toContainText("Dante leg open");
+  await expect(page.getByTestId("map-what")).toContainText("Dante leg open");
+
+  // Not known: no alarm on the box or in the strip, said in the panel.
+  word = "unknown";
+  await page.reload();
+  await expect(page.getByTestId("map-what")).toContainText("Dante leg not known", { timeout: 30_000 });
+  await expect(box.getByTestId("map-node-leg")).toHaveCount(0);
+  await expect(box).not.toHaveClass(/\bbad\b/);
+  await expect(page.getByTestId("map-tiles-top").getByTestId("tile-network")).toHaveCount(0);
+  await page.unroute("**/api/devices");
+  expect(msgs).toEqual([]);
+});

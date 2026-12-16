@@ -25,6 +25,7 @@ mod flows;
 mod hist;
 mod lamps;
 mod lat;
+mod leg;
 mod machine;
 mod map;
 mod mapdetail;

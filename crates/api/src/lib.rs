@@ -157,6 +157,13 @@ pub struct Device {
     /// read failed, its mode does not read, or it lists one interface.
     #[serde(default)]
     pub port_mode: Option<netcfg::PortModes>,
+    /// Its PC's Dante-leg filter as its ARC record says (#272, dstack
+    /// v0.6.298 `dstack_leg_filter`): `open` (a datagram to a non-Dante
+    /// port left the leg: the alarm) or `unknown` (the check could not be
+    /// made); `None` while filtered, not checked, or a device that does not
+    /// say.
+    #[serde(default)]
+    pub leg_filter: Option<String>,
     /// Unix seconds of the last complete read.
     pub read_at: Option<u64>,
     /// The last read's error, when it failed (the previous read stays).
@@ -1578,6 +1585,7 @@ mod tests {
                     netcfg::PortMode::Redundant,
                     netcfg::PortMode::Switched,
                 )),
+                leg_filter: Some("open".into()),
                 read_at: Some(1),
                 error: None,
                 carriage: vec![Carriage {

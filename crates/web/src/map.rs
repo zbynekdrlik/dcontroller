@@ -325,6 +325,9 @@ pub struct Node {
     /// USB (#265, `lamps::with_lamps`): a warn of its own state. `None` for
     /// every other box, and while no tally service answers.
     pub lamp: Option<crate::lamps::Trouble>,
+    /// A Dante device whose PC's Dante-leg filter reads open (#272,
+    /// `leg::open`): a bad of its own state, said on its box.
+    pub leg_open: bool,
 }
 
 impl Node {
@@ -351,6 +354,7 @@ impl Node {
             unreachable: false,
             went_by: None,
             lamp: None,
+            leg_open: false,
         }
     }
 }
@@ -1065,6 +1069,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             badge,
             tx,
             rx,
+            leg_open: crate::leg::open(dev.leg_filter.as_deref()),
             ..Node::new(
                 dev.name.clone(),
                 NodeKind::Device,
@@ -4232,5 +4237,38 @@ mod tests {
         assert!(!s.contains(" quiet"));
         assert_eq!(num(1_234_567), "1 234 567");
         assert_eq!(num(12), "12");
+    }
+
+    #[test]
+    fn an_open_dante_leg_is_its_box_and_its_machines_trouble() {
+        // #272 (dstack v0.6.298): `leg_filter` "open" is a bad of the box's
+        // own; "unknown" is no trouble (its panel says it).
+        let mut open = testkit::dev("listen", 0, &[Some("desk")]);
+        open.leg_filter = Some("open".into());
+        let mut unknown = testkit::dev("player", 2, &[]);
+        unknown.leg_filter = Some("unknown".into());
+        let d = Devices {
+            devices: vec![testkit::dev("desk", 2, &[]), open, unknown],
+            ..Devices::default()
+        };
+        let g = build(&d, None, Span::default());
+        let at = |n: &str| node_of(&g, n).unwrap();
+        assert_eq!(
+            node_state(&g, at("listen")),
+            (State::Bad, crate::leg::OPEN.to_owned())
+        );
+        assert!(in_trouble(&g, at("listen")));
+        assert_eq!(node_state(&g, at("player")).0, State::Ok);
+        assert!(!in_trouble(&g, at("player")));
+        assert_eq!(node_state(&g, at("desk")).0, State::Ok);
+        // A machine's row with an open leg makes the machine red, said by
+        // the row (#260: every kind of row through node_state).
+        let mut g = testkit::machine_rig();
+        let row = node_of(&g, "bridge").unwrap();
+        g.nodes[row].leg_open = true;
+        let m = views::machine_node_of(&g, "daw").unwrap();
+        let (state, words) = node_state(&g, m);
+        assert_eq!(state, State::Bad);
+        assert!(words.contains(crate::leg::OPEN), "{words}");
     }
 }

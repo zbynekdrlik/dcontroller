@@ -234,6 +234,9 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
     let (_, nwarn) = net::summary(&nrow);
     let slow = nrow.iter().filter(|r| r.warn).count();
     let nread = nrow.iter().filter(|r| r.primary.is_some()).count();
+    // A PC's Dante-leg filter open (#272): the tile's alarm, a link to
+    // the first such device.
+    let legs = crate::leg::open_devices(d);
     [
         Tile {
             id: "tile-devices",
@@ -289,13 +292,28 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
             id: "tile-network",
             title: "Network".to_owned(),
             value: format!("{nread} links"),
-            sub: if slow > 0 {
-                format!("{slow} slow or down")
-            } else {
-                "every link at full speed".to_owned()
+            sub: match (legs.len(), slow) {
+                (0, 0) => "every link at full speed".to_owned(),
+                (0, s) => format!("{s} slow or down"),
+                (l, 0) => crate::leg::tile_words(l),
+                (l, s) => format!("{} · {s} slow or down", crate::leg::tile_words(l)),
             },
-            class: if nwarn { "warn" } else { "ok" },
-            href: "#network".to_owned(),
+            class: if !legs.is_empty() {
+                "bad"
+            } else if nwarn {
+                "warn"
+            } else {
+                "ok"
+            },
+            href: legs.first().map_or_else(
+                || "#network".to_owned(),
+                |name| {
+                    map::Sel::Device {
+                        name: (*name).to_owned(),
+                    }
+                    .hash()
+                },
+            ),
         },
     ]
 }

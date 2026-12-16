@@ -816,6 +816,7 @@ impl State {
                     network: e.network.clone().and_then(Result::ok),
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
+                    leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
                     read_at: e.read_at,
                     error: e.error.clone(),
                     carriage: self
@@ -1292,6 +1293,12 @@ fn run(
                         info!(device = %d.name, arc = %d.arc, "dante: device changed")
                     }
                     Change::Removed(n) => info!(device = %n, "dante: device removed"),
+                }
+                // Its PC's Dante-leg filter, as its record says (#272).
+                if let Change::Added(d) | Change::Changed(d) = &change
+                    && let Some(v) = d.leg_filter()
+                {
+                    warn!(device = %d.name, arc = %d.arc, leg_filter = v.word(), "dante: the device's Dante leg is not filtered (dstack_leg_filter)");
                 }
                 write(state).apply(change);
                 continue; // take every queued change before reading
@@ -2298,5 +2305,40 @@ mod tests {
         assert_ne!(state.as_deref(), Some("connected"), "{text}");
         rx.status = 0x77;
         assert_eq!(status_text(&rx), Some(("0x77".to_owned(), None)));
+    }
+
+    #[test]
+    fn a_devices_leg_filter_comes_from_its_arc_record() {
+        // dstack v0.6.298 (#272, dstack#609): the ARC TXT says
+        // `dstack_leg_filter` only while a checked leg is not filtered.
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let with = |name: &str, last: u8, word: Option<&str>| {
+            let mut d = dev(name, last);
+            if let Some(w) = word {
+                d.txt
+                    .insert(dstack::announce::LEG_FILTER_KEY.into(), w.into());
+            }
+            d
+        };
+        s.apply(Change::Added(with("open", 1, Some("open"))));
+        s.apply(Change::Added(with("unknown", 2, Some("unknown"))));
+        s.apply(Change::Added(with("filtered", 3, None)));
+        // A value no device announces says nothing.
+        s.apply(Change::Added(with("odd", 4, Some("filtered"))));
+        let of = |s: &State, n: &str| {
+            s.view()
+                .devices
+                .into_iter()
+                .find(|d| d.name == n)
+                .unwrap()
+                .leg_filter
+        };
+        assert_eq!(of(&s, "open").as_deref(), Some("open"));
+        assert_eq!(of(&s, "unknown").as_deref(), Some("unknown"));
+        assert_eq!(of(&s, "filtered"), None);
+        assert_eq!(of(&s, "odd"), None);
+        // Filtered again: the key goes, and the word with it.
+        s.apply(Change::Changed(with("open", 1, None)));
+        assert_eq!(of(&s, "open"), None);
     }
 }

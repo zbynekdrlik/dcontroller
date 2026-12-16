@@ -268,6 +268,10 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
             if let Some(count) = n.same_name {
                 trouble.push((State::Bad, format!("same name: {count} devices")));
             }
+            // Its PC's Dante-leg filter reads open (#272).
+            if n.leg_open {
+                trouble.push((State::Bad, crate::leg::OPEN.to_owned()));
+            }
             for (text, good) in [&n.badge, &n.dsync, &n.capture].into_iter().flatten() {
                 if !good {
                     trouble.push((State::Bad, text.clone()));

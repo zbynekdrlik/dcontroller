@@ -168,6 +168,15 @@ pub(super) fn what(d: Detail) -> Option<String> {
                     .and_then(|v| crate::netcfg::what(v.network.as_deref()?, v.port_mode.as_ref())),
                 _ => None,
             });
+            // Its PC's Dante-leg filter, open or not known (#272).
+            let leg = d.ctl.devices.with(|x| match x {
+                Some(Ok(x)) => x
+                    .devices
+                    .iter()
+                    .find(|v| hist::same_name(&v.name, &name))
+                    .and_then(|v| crate::leg::panel_words(v.leg_filter.as_deref())),
+                _ => None,
+            });
             d.all.with(|g| {
                 map::node_of(g, &name)
                     .or_else(|| map::video_node_of(g, &name))
@@ -181,6 +190,7 @@ pub(super) fn what(d: Detail) -> Option<String> {
                             node.capture.as_ref().map(|b| b.0.as_str()),
                             node.out.as_ref().map(|b| b.0.as_str()),
                             addressing.as_deref(),
+                            leg,
                         ]
                         .into_iter()
                         .flatten()
