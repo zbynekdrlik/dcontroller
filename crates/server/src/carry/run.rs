@@ -34,6 +34,8 @@ pub trait Carrying {
     fn said(&self, name: &str) -> String;
     /// What the stored move covers, as a failed roll forward says it.
     fn stored(&self) -> &'static str;
+    /// What is renamed, as a restore says it: `the device`, `the label`.
+    fn what(&self) -> &'static str;
     /// It is called the new name already (renamed earlier): no rename is
     /// sent, and none back.
     fn renamed(&self) -> bool {
@@ -66,6 +68,9 @@ impl Carrying for api::RenamePlan {
     fn stored(&self) -> &'static str {
         "place, scenes and history"
     }
+    fn what(&self) -> &'static str {
+        "the device"
+    }
 }
 
 impl Carrying for api::ChannelPlan {
@@ -92,6 +97,9 @@ impl Carrying for api::ChannelPlan {
     }
     fn stored(&self) -> &'static str {
         "the scene rows"
+    }
+    fn what(&self) -> &'static str {
+        "the label"
     }
     fn reads(&self) -> &str {
         &self.reads
@@ -396,8 +404,8 @@ fn restore(
             "restore read back",
             false,
             format!(
-                "name not read: the subscriptions are left as they are, it was {} when last read",
-                plan.said(last)
+                "name not read: the subscriptions are left as they are, {} was {last} when last read",
+                plan.what()
             ),
         ));
         return unchanged(last.to_owned());
@@ -413,8 +421,8 @@ fn restore(
             "restore read back",
             false,
             format!(
-                "it reads back as {}: the subscriptions are left as they are",
-                plan.said(&name)
+                "{} reads back as {name}: the subscriptions are left as they are",
+                plan.what()
             ),
         ));
         return unchanged(name);
