@@ -868,3 +868,41 @@ fn a_label_restore_that_cannot_read_the_label_says_so_in_the_labels_words() {
         assert_eq!(r.steps.last().unwrap().message, said, "{reads:?}");
     }
 }
+
+#[test]
+fn a_confirmed_plan_of_every_shape_plans_again_the_same() {
+    // The run plans again live with `ask_again` of the confirmed plan and
+    // refuses unless `changed_since` finds nothing: for an unchanged
+    // network every shape of plan must come back the same.
+    let reading = |labels: &[&str]| {
+        let mut s = site();
+        s.devices[0].channels.as_mut().unwrap().tx = tx(labels);
+        s
+    };
+    let shapes: Vec<(&str, api::Devices, api::ChannelRename)> = vec![
+        ("plain", site(), ask(1, "LEAD", None)),
+        ("case only", site(), ask(1, "VOCAL MIC", None)),
+        (
+            "was naming the label it reads",
+            site(),
+            ask(1, "LEAD", Some("vocal mic")),
+        ),
+        (
+            "was, read exactly",
+            reading(&["LEAD", "Hand mic"]),
+            ask(1, "LEAD", Some("Vocal mic")),
+        ),
+        (
+            "was, read in another case",
+            reading(&["lead", "Hand mic"]),
+            ask(1, "LEAD", Some("Vocal mic")),
+        ),
+    ];
+    for (shape, devices, req) in shapes {
+        let confirmed = plan(&devices, &scenes(), &req).unwrap();
+        let live = plan(&devices, &scenes(), &ask_again(&confirmed))
+            .unwrap_or_else(|e| panic!("{shape}: {e}"));
+        assert_eq!(live, confirmed, "{shape}");
+        assert_eq!(changed_since(&confirmed, &live), None, "{shape}");
+    }
+}
