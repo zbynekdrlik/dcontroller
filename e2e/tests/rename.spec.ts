@@ -279,7 +279,9 @@ test.describe("renames", () => {
 
   // #164: a TX label rename carries a receiver subscribed to it (a second
   // dstack device listens to the test device's Talkback) and a saved
-  // scene's row naming it to the new label; and back.
+  // scene's row naming it to the new label; a receiver already on the new
+  // label (left there unresolved) is listed apart, sent nothing, and hears
+  // the channel once it is renamed; and back.
   test("a TX channel rename carries its listener and scene row along, and back", async ({ page }) => {
     test.setTimeout(300_000);
     const LISTENER = "dc-e2e-listener";
@@ -290,10 +292,16 @@ test.describe("renames", () => {
     const post = (path: string, data: unknown) => page.request.post(path, { data }).then((r) => r.json());
     const device = async (name: string) =>
       (await api("/api/devices")).devices.find((d: { name: string }) => d.name === name);
-    const listenerIn = async () => {
-      const r = (await device(LISTENER))?.channels?.rx?.find((c: { channel: number }) => c.channel === 1);
+    const listenerIn = async (ch = 1) => {
+      const r = (await device(LISTENER))?.channels?.rx?.find((c: { channel: number }) => c.channel === ch);
       return r?.source ? `${r.source.channel}@${r.source.device} ${r.state}` : "none";
     };
+    // The subscription changes logged for the listener's RX 2.
+    const sentTo2 = async () =>
+      (await api("/api/changes")).filter(
+        (e: { kind: string; rx_device: string; rx_channel: number }) =>
+          e.kind === "subscription" && e.rx_device === LISTENER && e.rx_channel === 2,
+      ).length;
     const label3 = async () => (await device(DEVICE))?.channels?.tx?.find((t: { channel: number }) => t.channel === 3)?.label;
     const sceneRow = async () =>
       (await api("/api/scenes"))
@@ -326,6 +334,9 @@ test.describe("renames", () => {
       await expect.poll(async () => (await device(LISTENER))?.channels?.rx?.length ?? 0, { timeout: 60_000 }).toBe(2);
       expect((await post("/api/subscription", { rx_device: LISTENER, rx_channel: 1, source: { channel: OLD, device: DEVICE } })).ok).toBe(true);
       await expect.poll(listenerIn, { timeout: 60_000 }).toBe(`${OLD}@${DEVICE} connected`);
+      // RX 2 on the new label already: nothing at the test device has it yet.
+      expect((await post("/api/subscription", { rx_device: LISTENER, rx_channel: 2, source: { channel: NEW, device: DEVICE } })).ok).toBe(true);
+      await expect.poll(() => listenerIn(2), { timeout: 30_000 }).toMatch(new RegExp(`^${NEW}@${DEVICE} `));
       const draft = await post("/api/scenes/draft", { name: SCENE, devices: [LISTENER] });
       expect(draft.ok, draft.message).toBe(true);
       const saved = await post("/api/scenes/save", { name: SCENE, devices: [LISTENER], rows: draft.value.rows });
@@ -348,6 +359,14 @@ test.describe("renames", () => {
       await expect(page.getByTestId("rename-plan-sub")).toHaveText([`${LISTENER} 1 · In L ← ${DEVICE} 3 · ${NEW}`]);
       await expect(page.getByTestId("rename-plan-scenes")).toHaveText(`${SCENE} (1)`);
       await expect(page.getByTestId("rename-plan-off")).toHaveCount(0);
+      // Apart: RX 2 already on the new label, and the scene's row naming it.
+      await expect(page.getByTestId("rename-plan-joining").locator("xpath=preceding-sibling::h4[1]")).toHaveText(
+        `Already on “${NEW}” (1)`,
+      );
+      await expect(page.getByTestId("rename-plan-join")).toHaveCount(1);
+      await expect(page.getByTestId("rename-plan-join")).toContainText(`${LISTENER} 2 · In R ← ${DEVICE} 3 · ${NEW}`);
+      await expect(page.getByTestId("rename-plan-joining-scenes")).toHaveText(`${SCENE} (1)`);
+      const sentBefore = await sentTo2();
 
       // Confirmed: renamed, the listener follows, read back connected.
       await page.getByTestId("rename-carry-confirm").click();
@@ -364,6 +383,9 @@ test.describe("renames", () => {
       // Through the API: the label, the listener and the scene row.
       expect(await label3()).toBe(NEW);
       await expect.poll(listenerIn, { timeout: 30_000 }).toBe(`${NEW}@${DEVICE} connected`);
+      // RX 2 was sent nothing and hears the renamed channel now.
+      expect(await sentTo2()).toBe(sentBefore);
+      await expect.poll(() => listenerIn(2), { timeout: 60_000 }).toBe(`${NEW}@${DEVICE} connected`);
       expect(await sceneRow()).toEqual({ channel: NEW, device: DEVICE });
       const log = (await api("/api/changes")).filter((e: { kind: string }) => e.kind !== "status");
       const entry = log.find((e: { kind: string; what: string }) => e.kind === "rename" && e.what === "carry tx");
@@ -379,8 +401,8 @@ test.describe("renames", () => {
       expect(entry.message).toContain(`scene rows ${SCENE} 1`);
       expect(
         log.some(
-          (e: { kind: string; rx_device: string; requested: { channel: string; device: string } | null; ok: boolean }) =>
-            e.kind === "subscription" && e.rx_device === LISTENER && e.requested?.channel === NEW && e.ok,
+          (e: { kind: string; rx_device: string; rx_channel: number; requested: { channel: string; device: string } | null; ok: boolean }) =>
+            e.kind === "subscription" && e.rx_device === LISTENER && e.rx_channel === 1 && e.requested?.channel === NEW && e.ok,
         ),
       ).toBe(true);
       await nav(page, "changes");
@@ -397,7 +419,7 @@ test.describe("renames", () => {
     } finally {
       // Whatever happened, the test device's TX 3 gets its label back.
       if ((await label3()) === NEW) await carry(NEW, OLD).catch(() => {});
-      await post("/api/subscription", { rx_device: LISTENER, rx_channel: 1, source: null }).catch(() => {});
+      for (const ch of [1, 2]) await post("/api/subscription", { rx_device: LISTENER, rx_channel: ch, source: null }).catch(() => {});
       await post("/api/scenes/delete", { name: SCENE }).catch(() => {});
       if (child.exitCode === null && child.pid !== undefined) {
         const exited = new Promise((x) => child.once("exit", x));
