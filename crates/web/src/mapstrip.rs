@@ -63,12 +63,19 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
             _ => Vec::new(),
         })
     });
+    // A rig service's leg in trouble, in the service's words (owner
+    // 16.12.2026: the intercom's sound card not on its PC said nothing).
+    let legs = m.services.with(|s| match s {
+        Some(Ok(s)) => crate::services::leg_troubles(s),
+        _ => Vec::new(),
+    });
     let (class, sub) = connections_words(
         &hl,
         &Troubles {
             capture: &capture,
             encoders: &encoders,
             lamps: &lamps,
+            legs: &legs,
             video: video_trouble.as_deref(),
         },
         m.span.get(),
@@ -135,8 +142,21 @@ pub struct Troubles<'a> {
     pub encoders: &'a [(String, String, map::State)],
     /// Cameras with a cambox whose tally light is not on its USB (#265).
     pub lamps: &'a [(String, crate::lamps::Trouble)],
+    /// Rig services' legs in trouble, worst first: (end, words, state).
+    pub legs: &'a [(String, String, map::State)],
     /// The video network not seen (#124).
     pub video: Option<&'a str>,
+}
+
+/// The tile's words for the legs of `state` in `legs` (worst first): the
+/// first one's end and its words, `and N more`; `None` when there is none.
+fn leg_words(legs: &[(String, String, map::State)], state: map::State) -> Option<String> {
+    let of: Vec<&(String, String, map::State)> = legs.iter().filter(|l| l.2 == state).collect();
+    let (to, words, _) = of.first()?;
+    Some(match of.len() {
+        1 => format!("{to}: {words}"),
+        n => format!("{to}: {words} and {} more", n - 1),
+    })
 }
 
 /// The connections tile's class and words (#122, pure): the first
@@ -196,6 +216,8 @@ pub fn connections_words(
         ("bad", w)
     } else if let Some(w) = map::quality_words(&hl.quality, map::State::Bad) {
         ("bad", w)
+    } else if let Some(w) = leg_words(t.legs, map::State::Bad) {
+        ("bad", w)
     } else if let Some(w) = t.video {
         ("warn", w.to_owned())
     } else if let Some(w) = map::encoder_words(t.encoders, map::State::Warn) {
@@ -203,6 +225,8 @@ pub fn connections_words(
     } else if let Some(w) = map::quality_words(&hl.quality, map::State::Warn) {
         ("warn", w)
     } else if let Some(w) = crate::lamps::tile_words(t.lamps) {
+        ("warn", w)
+    } else if let Some(w) = leg_words(t.legs, map::State::Warn) {
         ("warn", w)
     } else if hl.warn > 0 {
         (
@@ -253,6 +277,62 @@ mod tests {
     }
 
     #[test]
+    fn a_legs_trouble_is_said_in_its_services_words_bad_before_the_video_network_warn_after_the_lamps()
+     {
+        use map::{Health, Span, State};
+        let hl = Health {
+            links: 2,
+            measured: 2,
+            clean: 2,
+            ..Health::default()
+        };
+        let legs = vec![
+            (
+                "cutters".to_owned(),
+                "card MGXU is not on the box".to_owned(),
+                State::Bad,
+            ),
+            (
+                "vestibule".to_owned(),
+                "HDMI HDMI-1: the connector has no readable EDID".to_owned(),
+                State::Bad,
+            ),
+            ("phone".to_owned(), "weak signal".to_owned(), State::Warn),
+        ];
+        let lamps = vec![("cam2".to_owned(), crate::lamps::Trouble::Missing)];
+        let say = |legs: &[(String, String, State)],
+                   lamps: &[(String, crate::lamps::Trouble)],
+                   video: Option<&str>| {
+            connections_words(
+                &hl,
+                &Troubles {
+                    capture: &[],
+                    encoders: &[],
+                    lamps,
+                    legs,
+                    video,
+                },
+                Span::M5,
+            )
+        };
+        assert_eq!(
+            say(&legs, &lamps, Some("video node not answering: cam9")),
+            (
+                "bad",
+                "cutters: card MGXU is not on the box and 1 more".to_owned()
+            )
+        );
+        // The warn leg comes after a camera's tally light.
+        assert_eq!(say(&legs[2..], &lamps, None).0, "warn");
+        assert!(say(&legs[2..], &lamps, None).1.contains("cam2"));
+        assert_eq!(
+            say(&legs[2..], &[], None),
+            ("warn", "phone: weak signal".to_owned())
+        );
+        assert_eq!(say(&[], &[], None).0, "ok");
+    }
+
+    #[test]
     fn the_connections_tile_says_the_first_trouble_in_its_order() {
         use map::{Health, Span, State};
         let span = Span::M5;
@@ -287,6 +367,7 @@ mod tests {
                 capture,
                 encoders,
                 lamps: &[],
+                legs: &[],
                 video: t,
             };
             connections_words(hl, &troubles, span)
@@ -411,6 +492,7 @@ mod tests {
                     capture,
                     encoders: &[],
                     lamps,
+                    legs: &[],
                     video: None,
                 },
                 span,

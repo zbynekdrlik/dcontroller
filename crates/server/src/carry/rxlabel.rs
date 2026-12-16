@@ -32,8 +32,9 @@ pub fn relabel_in_scene(scene: &mut api::Scene, device: &str, channel: u16, labe
 
 /// After RX `channel` of `device` read back `label` from a rename: its
 /// scene rows take the label, logged as their own `scene rx label` entry,
-/// and the answer `r` says so. Rows that kept the old label make the
-/// answer not ok (the rename itself is done, and said so).
+/// and the answer `r` says so. Rows that kept the old label stay a failed
+/// entry of their own; the answer stays ok, since the device took the
+/// label (its "Not changed:" would say otherwise).
 pub fn follow(
     store: &Store,
     changes: &Changes,
@@ -66,7 +67,6 @@ pub fn follow(
         ..api::ChangeEntry::default()
     });
     r.message = format!("{}; {message}", r.message);
-    r.ok = ok;
 }
 
 impl Store {

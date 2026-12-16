@@ -95,16 +95,14 @@ test.describe("renames", () => {
       const row = page.locator('[data-testid="change-row"]:not([data-kind="status"])').first();
       await expect(row).toContainText(`scene rows of RX 3 @ ${DEVICE} take its label`);
 
-      await nav(page, "routing");
-      await matrix.locator(`[data-testid="rx-channel-head"][data-name="${DEVICE}/Guest Mic"]`).click();
-      await rename(page, "Spare 3");
-      expect(await rowLabel()).toBe("Spare 3");
-
-      // A reset: the rows take the default as the device reads it back.
+      // A reset from "Guest Mic": the rows take the default as the device
+      // reads it back (the test device's is its configured "Spare 3").
       const reset = await post("/api/rename", { device: DEVICE, target: { rx: 3 }, name: null });
       expect(reset.ok, reset.message).toBe(true);
       const byDefault = (await labels(page)).rx[2];
+      expect(byDefault).not.toBe("Guest Mic");
       expect(reset.message).toContain(`read back from the device: ${byDefault}`);
+      expect(reset.message).toContain(`scene rows ${SCENE} 1`);
       expect(await rowLabel()).toBe(byDefault);
     } finally {
       if ((await labels(page)).rx[2] !== "Spare 3") {

@@ -264,9 +264,10 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     expect(await colour("phone")).not.toBe(ok);
     expect(await colour("desk")).toBe(ok);
     await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms\nno packets for 4 s");
-    // A leg in trouble: its colour says it; its label stays its latency
-    // (it names no loss), one style.
+    // A leg in trouble: its colour says it, and its label says why in the
+    // hub's own words after its latency (owner 16.12.2026), one style.
     await expect(map.locator("g.lbl")).toHaveCount(2);
+    await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`)).toContainText("no packets for 4 s");
     expect(await dashes()).toEqual(["none"]);
     // The hub's own box is its own word: no trouble colour.
     await expect(box).not.toHaveClass(/\b(warn|bad)\b/);
