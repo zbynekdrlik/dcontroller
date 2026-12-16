@@ -374,7 +374,7 @@ fn log(
         };
     changes.log_made(&entry(
         carried,
-        plan.old_name(),
+        plan.reads(),
         plan.new_name(),
         r.ok,
         message,
@@ -391,13 +391,7 @@ fn log(
             .map(|s| format!("{}: {}", s.what, s.message))
             .collect::<Vec<_>>()
             .join("; ");
-        changes.log_made(&entry(
-            restored,
-            plan.new_name(),
-            plan.old_name(),
-            ok,
-            message,
-        ));
+        changes.log_made(&entry(restored, plan.new_name(), plan.reads(), ok, message));
     }
 }
 

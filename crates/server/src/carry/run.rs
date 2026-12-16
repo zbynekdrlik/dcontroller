@@ -445,7 +445,9 @@ fn restore(
         .collect();
     let rows = settle(d, plan, &touched, to, reads);
     let ok = rows.iter().all(|r| r.ok);
-    let to = plan.said(to);
+    // Said by the name it has again: the one it read when the run began
+    // (the rows were checked against the name they named).
+    let to = plan.said(if back_home { plan.reads() } else { to });
     steps.push(step(
         "restore read back",
         ok,
@@ -479,8 +481,9 @@ pub fn run(
 ) -> api::RenameResult {
     let mut steps = Vec::new();
     let mut sent = Vec::new();
-    info!(device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
-        rows = plan.rows().len(), renamed = plan.renamed(), "carry: run");
+    info!(device = %plan.device(), old = %plan.said(plan.old_name()), reads = %plan.reads(),
+        new = %plan.said(plan.new_name()), rows = plan.rows().len(), renamed = plan.renamed(),
+        "carry: run");
     let (r, back) = if plan.renamed() {
         // Renamed earlier: only what still names the old one moves.
         let r = api::ChangeResult {
