@@ -36,7 +36,6 @@ test("a PC's Dante leg open: its box red, the Network tile, the panel; not known
   await expect(box.getByTestId("map-node-leg")).toHaveText("Dante leg open", { timeout: 30_000 });
   await expect(box).toHaveClass(/\bbad\b/);
   await expect(box.locator(":scope > title")).toContainText("Dante-leg filter does not work");
-  await expect(page.getByTestId("map-tiles-top")).toBeVisible();
 
   // The strip's Network tile shows (bad) and opens the device.
   const tile = page.getByTestId("map-tiles-top").getByTestId("tile-network");
@@ -57,7 +56,10 @@ test("a PC's Dante leg open: its box red, the Network tile, the panel; not known
   // stand-in): only the leg's words are checked, never its colour alone.
   await expect(page.getByTestId("map-state")).not.toContainText("Dante leg");
   await expect(box.locator(":scope > title")).not.toContainText("Dante-leg filter");
-  await expect(page.getByTestId("map-tiles-top").getByTestId("tile-network")).toHaveCount(0);
+  // The Network tile may show for another device's link (a full run's
+  // earlier specs): only the leg's words are checked.
+  await expect(page.getByTestId("map-what")).toBeVisible();
+  await expect(page.getByTestId("map-tiles-top")).not.toContainText("Dante leg");
   await page.unroute("**/api/devices");
   expect(msgs).toEqual([]);
 });
