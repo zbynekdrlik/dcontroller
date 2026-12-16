@@ -246,16 +246,13 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         esc(place),
         esc(&crate::lamps::with_hover(
             n,
-            match (n.same_name, n.leg_open) {
-                (Some(count), _) => format!("{} (same name: {count} devices)", n.name),
-                (None, true) => format!(
-                    "{} ({}: {})",
-                    n.name,
-                    crate::leg::OPEN,
-                    crate::leg::LEG_HOVER
-                ),
-                (None, false) => n.name.clone(),
-            }
+            crate::leg::with_hover(
+                match n.same_name {
+                    Some(count) => format!("{} (same name: {count} devices)", n.name),
+                    None => n.name.clone(),
+                },
+                n.leg_open
+            )
         )),
         r.x,
         r.y,

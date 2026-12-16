@@ -1295,10 +1295,16 @@ fn run(
                     Change::Removed(n) => info!(device = %n, "dante: device removed"),
                 }
                 // Its PC's Dante-leg filter, as its record says (#272).
-                if let Change::Added(d) | Change::Changed(d) = &change
-                    && let Some(v) = d.leg_filter()
-                {
-                    warn!(device = %d.name, arc = %d.arc, leg_filter = v.word(), "dante: the device's Dante leg is not filtered (dstack_leg_filter)");
+                if let Change::Added(d) | Change::Changed(d) = &change {
+                    match d.leg_filter() {
+                        Some(dstack::host::leg_filter::Verdict::Open) => {
+                            warn!(device = %d.name, arc = %d.arc, "dante: the device's PC has no working Dante-leg filter (dstack_leg_filter=open)")
+                        }
+                        Some(v) => {
+                            info!(device = %d.name, arc = %d.arc, leg_filter = v.word(), "dante: the device's PC could not check its Dante-leg filter")
+                        }
+                        None => {}
+                    }
                 }
                 write(state).apply(change);
                 continue; // take every queued change before reading

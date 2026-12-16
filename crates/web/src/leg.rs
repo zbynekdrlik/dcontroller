@@ -28,6 +28,16 @@ pub fn panel_words(leg_filter: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// A box's hover `base` with an open leg's meaning after it, whatever
+/// else the box says (a second name, a tally light).
+pub fn with_hover(base: String, open: bool) -> String {
+    if open {
+        format!("{base} ({OPEN}: {LEG_HOVER})")
+    } else {
+        base
+    }
+}
+
 /// The devices whose leg is open, by name, in the list's order.
 pub fn open_devices(d: &Devices) -> Vec<&str> {
     d.devices
@@ -68,6 +78,18 @@ mod tests {
         assert_eq!(panel_words(Some("filtered")), None);
         assert_eq!(panel_words(None), None);
         assert!(OPEN.len() <= 20);
+    }
+
+    #[test]
+    fn the_hover_says_an_open_leg_beside_anything_else() {
+        let same = "desk (same name: 2 devices)".to_owned();
+        assert_eq!(with_hover(same.clone(), false), same);
+        let h = with_hover(same, true);
+        assert!(
+            h.starts_with("desk (same name: 2 devices) (Dante leg open: "),
+            "{h}"
+        );
+        assert!(h.contains(LEG_HOVER));
     }
 
     #[test]
