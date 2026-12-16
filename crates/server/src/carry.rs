@@ -351,6 +351,14 @@ fn log(
         (Some(f), false) => format!("stopped at {f}"),
         (None, false) => "stopped".into(),
     };
+    // A `was` run: the rows named another label than the channel read; the
+    // entry keeps it (a run whose channel read `name` already says `LEAD`
+    // twice otherwise).
+    let message = if plan.old_name() == plan.reads() {
+        message
+    } else {
+        format!("rows named {}; {message}", plan.old_name())
+    };
     let entry =
         |what: &str, before: &str, asked: &str, ok: bool, message: String| api::ChangeEntry {
             at: u64::try_from(unix_now()).unwrap_or(0),
