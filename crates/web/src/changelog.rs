@@ -42,6 +42,12 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("rename", "device") => format!("rename device {}", e.rx_device),
         ("rename", "carry") => format!("rename device {}, carried along", e.rx_device),
         ("rename", "restore") => format!("put back device {}", e.rx_device),
+        // A TX label carried along (#164): its receivers and scene rows.
+        ("rename", "carry tx") => format!(
+            "rename TX {} @ {}, carried along",
+            e.rx_channel, e.rx_device
+        ),
+        ("rename", "restore tx") => format!("put back TX {} @ {}", e.rx_channel, e.rx_device),
         // A rename seen (#217): the place and the history followed it.
         ("rename", "follow") => format!(
             "place and history of {} follow its new name {}",
@@ -596,6 +602,13 @@ mod tests {
         assert_eq!(change_target(&ix, &e), "rename device mics, carried along");
         e.what = "restore".into();
         assert_eq!(change_target(&ix, &e), "put back device mics");
+        // A TX label carried along (#164).
+        e.what = "carry tx".into();
+        e.rx_channel = 2;
+        assert_eq!(change_target(&ix, &e), "rename TX 2 @ mics, carried along");
+        e.what = "restore tx".into();
+        assert_eq!(change_target(&ix, &e), "put back TX 2 @ mics");
+        e.rx_channel = 0;
         e.what = "device".into();
         assert_eq!(change_target(&ix, &e), "rename device mics");
         // A rename seen (#217): the place and the history followed it.
