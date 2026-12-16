@@ -734,3 +734,76 @@ fn the_scene_rows_move_only_for_that_device_and_label() {
     // Nothing more names it: a second move moves nothing.
     assert_eq!(st.carry_label(DEV, "Vocal mic", "LEAD").unwrap(), vec![]);
 }
+
+/// The rack's TX 1 is renamed to `LEAD`; `zvukar` was left on
+/// `lead@stage-rack` by an earlier rename away from it, and a scene keeps
+/// that row.
+fn with_joiner() -> (api::Devices, Vec<api::Scene>) {
+    let mut s = site();
+    s.devices.push(dev(
+        "zvukar",
+        vec![],
+        vec![rx(1, "Solo", src("lead", DEV), Some("pending"))],
+    ));
+    let mut sc = scenes();
+    sc.push(scene("pp2", vec![srow("zvukar", 1, src("LEAD", DEV))]));
+    (s, sc)
+}
+
+#[test]
+fn a_plan_lists_the_receivers_and_scene_rows_already_on_the_new_label() {
+    let (s, sc) = with_joiner();
+    let p = plan(&s, &sc, &ask(1, "LEAD", None)).unwrap();
+    // They hear TX 1 once it is renamed: listed apart, never sent.
+    assert_eq!(rows_of(&p).len(), 3);
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(
+        v["joining"],
+        serde_json::json!([{
+            "rx_device": "zvukar",
+            "rx_channel": 1,
+            "rx_label": "Solo",
+            "channel": "lead",
+            "state": "pending"
+        }])
+    );
+    assert_eq!(
+        v["joining_scenes"],
+        serde_json::json!([{ "name": "pp2", "refs": 1 }])
+    );
+    // A receiver or a scene row that came onto the new label since the
+    // plan moves the plan.
+    let confirmed = plan(&site(), &sc, &ask(1, "LEAD", None)).unwrap();
+    assert!(
+        changed_since(&confirmed, &p).is_some_and(|m| m.contains("already")),
+        "{:?}",
+        changed_since(&confirmed, &p)
+    );
+    let confirmed = plan(&s, &scenes(), &ask(1, "LEAD", None)).unwrap();
+    assert!(
+        changed_since(&confirmed, &p).is_some_and(|m| m.contains("already")),
+        "{:?}",
+        changed_since(&confirmed, &p)
+    );
+}
+
+#[test]
+fn a_receiver_already_on_the_new_label_is_never_sent_nor_put_back() {
+    for refuse in [false, true] {
+        let mut net = Net::new();
+        net.rx
+            .insert("zvukar".into(), vec![rx(1, "Solo", src("LEAD", DEV), None)]);
+        if refuse {
+            net.refuse_subscribe = vec![("foh".into(), 1)];
+        }
+        let p = net.plan("LEAD", None);
+        let r = run(&mut net, &p, 20, || Ok(String::new()));
+        assert_eq!(r.ok, !refuse, "{r:?}");
+        assert!(
+            !net.calls.iter().any(|c| c.starts_with("subscribe zvukar")),
+            "{:?}",
+            net.calls
+        );
+        assert_eq!(net.source("zvukar", 1), Some(("LEAD".into(), DEV.into())));
+    }
+}
