@@ -196,6 +196,14 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
             r.y + 52.0,
             esc(&format!("same name: {count} devices"))
         ),
+        // Its PC's Dante-leg filter reads open (#272), the meaning in the
+        // box's hover.
+        (None, _) if n.leg_open => format!(
+            r#"<text class="sub bad" data-testid="map-node-leg" x="{:.1}" y="{:.1}">{}</text>"#,
+            r.x + 12.0,
+            r.y + 52.0,
+            esc(crate::leg::OPEN)
+        ),
         (None, _) if !n.hidden_sources.is_empty() => format!(
             r#"<text class="sub" data-testid="map-node-hidden" data-count="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
             n.hidden_sources.len(),
@@ -238,10 +246,13 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         esc(place),
         esc(&crate::lamps::with_hover(
             n,
-            match n.same_name {
-                Some(count) => format!("{} (same name: {count} devices)", n.name),
-                None => n.name.clone(),
-            }
+            crate::leg::with_hover(
+                match n.same_name {
+                    Some(count) => format!("{} (same name: {count} devices)", n.name),
+                    None => n.name.clone(),
+                },
+                n.leg_open
+            )
         )),
         r.x,
         r.y,
