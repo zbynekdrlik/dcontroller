@@ -128,8 +128,13 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
             // What the leg reaches has a box of its own (a sound card, a
             // screen): it is down with its leg, in its words (owner
             // 16.12.2026: "aby to bolo vidiet ze to zariadenie je down").
+            // Two legs to one name share the box: the worst wins, and at
+            // the same state a leg's words beat a bare state word.
             let n = &mut g.nodes[to];
-            if n.health.is_none_or(|h| h < state) {
+            let bare = n.lines[0] == state.class();
+            if n.health.is_none_or(|h| h < state)
+                || (n.health == Some(state) && bare && weak.is_some())
+            {
                 n.health = Some(state);
                 n.lines[0] = weak.clone().unwrap_or_else(|| state.class().to_owned());
             }
@@ -477,6 +482,37 @@ mod tests {
         other.app = Some("vdisplay".into());
         with_services(&mut g2, &[other], &d2);
         assert!(map::only(&g2, map::Layer::Intercom).edges.is_empty());
+    }
+
+    #[test]
+    fn a_legs_own_box_is_down_only_with_a_leg_in_trouble_and_a_shared_one_takes_the_worst_words() {
+        let (mut g, d) = graph();
+        let links = serde_json::json!([
+            {"id": "screen", "to": "tv", "kind": "hdmi", "direction": "down", "health": "ok",
+                "problems": ["stale"]},
+            {"id": "a", "to": "card", "kind": "alsa", "direction": "both", "health": "bad"},
+            {"id": "b", "to": "card", "kind": "alsa", "direction": "both", "health": "bad",
+                "problems": ["card MGXU is not on the box"]},
+            {"id": "c", "to": "card", "kind": "alsa", "direction": "both", "health": "warn",
+                "problems": ["late"]}
+        ]);
+        let mut h = hub(links);
+        h.id = "10.0.7.99:8790".into();
+        h.host = "10.0.7.99".into();
+        with_services(&mut g, &[h], &d);
+        let node = |name: &str| g.nodes.iter().find(|n| n.name == name).unwrap();
+        // An ok leg's box: no state, no words, whatever its leg lists.
+        assert_eq!(node("tv").health, None);
+        assert_eq!(node("tv").lines[0], "");
+        // The shared box: the worst state, the words of the bad leg that
+        // has them (not the first one's bare word, not the warn's).
+        assert_eq!(node("card").health, Some(State::Bad));
+        assert_eq!(node("card").lines[0], "card MGXU is not on the box");
+        let card = g.nodes.iter().position(|n| n.name == "card").unwrap();
+        assert_eq!(
+            map::node_state(&g, card),
+            (State::Bad, "card MGXU is not on the box".to_owned())
+        );
     }
 
     #[test]
