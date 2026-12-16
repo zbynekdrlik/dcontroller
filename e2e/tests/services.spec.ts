@@ -287,7 +287,8 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(row).toContainText("no packets for 4 s");
     await expect(detail.getByTestId("svc-leg")).toHaveCount(1);
     await expect(detail.getByTestId("svc-form")).toHaveCount(0);
-    await expect(detail.getByTestId("map-state")).toHaveText("bad");
+    // Its state says why, in the hub's words (owner 16.12.2026).
+    await expect(detail.getByTestId("map-state")).toHaveText("no packets for 4 s");
     await expect(edge("phone")).toHaveClass(/\bsel\b/);
     // Its service's panel: every leg, the hub's own fields and settings.
     await detail.getByTestId("map-act-service").click();
