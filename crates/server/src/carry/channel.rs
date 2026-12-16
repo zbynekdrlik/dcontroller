@@ -227,9 +227,10 @@ pub fn plan(
             .filter(|s| s.refs > 0)
             .collect()
     };
-    // What names the new label already (a case-only rename's rows name
-    // both: they are carried, not joining).
-    let apart = !label.eq_ignore_ascii_case(name);
+    // What names the new label already and hears the channel only once it
+    // is renamed: none while the channel reads it (case aside), and a
+    // case-only rename's rows name both labels (carried, not joining).
+    let apart = !now.label.eq_ignore_ascii_case(name);
     let (joining, joining_scenes) = if apart {
         (subscribed_to(&devices.devices, device, name), refs(name))
     } else {
