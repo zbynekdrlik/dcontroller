@@ -90,13 +90,33 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
             .map_or(String::new(), |e| {
                 format!(r#" data-edge="{}""#, esc(&e.sel.hash()))
             });
+        // In trouble (owner 16.12.2026: a sound card not on its PC) its
+        // frame takes the trouble's colour and its second line says why.
+        let (state, down) = match m.states[i] {
+            State::Warn | State::Bad if !n.lines[0].is_empty() => (
+                format!(" {}", m.states[i].class()),
+                format!(
+                    r#"<text class="sub {}" data-testid="map-node-leg-down" x="{:.1}" y="{:.1}">{}</text>"#,
+                    m.states[i].class(),
+                    r.x + 12.0,
+                    r.y + 38.0,
+                    esc(&short(&n.lines[0], 28)),
+                ),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        let hover = if n.lines[0].is_empty() {
+            n.name.clone()
+        } else {
+            format!("{}: {}", n.name, n.lines[0])
+        };
         return format!(
-            r#"<g class="node leg{}{}" data-testid="map-node" data-node="{}"{leg} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text></g>"#,
+            r#"<g class="node leg{state}{}{}" data-testid="map-node" data-node="{}"{leg} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text>{down}</g>"#,
             if m.ends.contains(&i) { " rel" } else { "" },
             if m.hit(n) { " hit" } else { "" },
             esc(&n.name),
             esc(place),
-            esc(&n.name),
+            esc(&hover),
             r.x,
             r.y,
             r.w,

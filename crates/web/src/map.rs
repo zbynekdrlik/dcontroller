@@ -1939,7 +1939,8 @@ pub fn layout(g: &Graph) -> Placed {
                     if g.nodes[k].kind == NodeKind::Asio {
                         y += ASIO_GAP - GAP;
                     }
-                    let h = if g.nodes[k].kind == NodeKind::Leg {
+                    // A leg's own box has a second line only in trouble.
+                    let h = if g.nodes[k].kind == NodeKind::Leg && g.nodes[k].lines[0].is_empty() {
                         LEG_H
                     } else {
                         BOX_H

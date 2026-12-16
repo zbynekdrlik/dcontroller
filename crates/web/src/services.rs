@@ -119,11 +119,21 @@ pub fn leg_troubles(services: &[Service]) -> Vec<(String, String, State)> {
 fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
     let lamps = s.lamps().unwrap_or_default();
     for l in s.links() {
-        let to = match leg_target(g, services, from, &l.to) {
-            Some(i) => i,
-            None => own_box(g, from, &l),
+        let (to, own) = match leg_target(g, services, from, &l.to) {
+            Some(i) => (i, false),
+            None => (own_box(g, from, &l), true),
         };
         let (state, weak) = leg_state(&lamps, &l);
+        if own && state >= State::Warn {
+            // What the leg reaches has a box of its own (a sound card, a
+            // screen): it is down with its leg, in its words (owner
+            // 16.12.2026: "aby to bolo vidiet ze to zariadenie je down").
+            let n = &mut g.nodes[to];
+            if n.health.is_none_or(|h| h < state) {
+                n.health = Some(state);
+                n.lines[0] = weak.clone().unwrap_or_else(|| state.class().to_owned());
+            }
+        }
         g.edges.push(Edge {
             sel: Sel::Leg {
                 service: s.id.clone(),
@@ -517,7 +527,24 @@ mod tests {
         );
         // No style of its kind; in trouble its label says why in the
         // service's words (owner 16.12.2026), in the trouble's colour.
-        assert!(!svg.contains("leg-"), "{svg}");
+        assert!(
+            !svg.contains("leg-webrtc") && !svg.contains("leg-vban"),
+            "{svg}"
+        );
+        // What the bad leg reaches, in a box of its own, is down with it
+        // and says why (owner 16.12.2026).
+        assert!(
+            svg.contains(r#"<g class="node leg bad" data-testid="map-node" data-node="phone-ana""#),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r#"data-testid="map-node-leg-down""#)
+                && svg.contains(r#">no packets for 4 s</text>"#)
+                && svg.contains("<title>phone-ana: no packets for 4 s</title>"),
+            "{svg}"
+        );
+        // The ok leg's box (cambox2 is a video node here) stays as it was.
+        assert_eq!(svg.matches("map-node-leg-down").count(), 1, "{svg}");
         assert!(
             svg.contains(r#"<tspan class="trouble bad">no packets for 4 s</tspan>"#),
             "{svg}"
@@ -530,7 +557,7 @@ mod tests {
             "{svg}"
         );
         assert!(
-            svg.contains(r##"<g class="node leg" data-testid="map-node" data-node="phone-ana" data-edge="#map/leg/10.0.7.99%3A8790/ana""##),
+            svg.contains(r##"<g class="node leg bad" data-testid="map-node" data-node="phone-ana" data-edge="#map/leg/10.0.7.99%3A8790/ana""##),
             "{svg}"
         );
         // A leg chosen is in the Intercom view, and only there; it names no

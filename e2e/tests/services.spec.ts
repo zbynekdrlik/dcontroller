@@ -268,6 +268,10 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     // hub's own words after its latency (owner 16.12.2026), one style.
     await expect(map.locator("g.lbl")).toHaveCount(2);
     await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`)).toContainText("no packets for 4 s");
+    // What it reaches in a box of its own is down with it and says why.
+    const phoneBox = map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`);
+    await expect(phoneBox).toHaveClass(/\bbad\b/);
+    await expect(phoneBox.getByTestId("map-node-leg-down")).toHaveText("no packets for 4 s");
     expect(await dashes()).toEqual(["none"]);
     // The hub's own box is its own word: no trouble colour.
     await expect(box).not.toHaveClass(/\b(warn|bad)\b/);
