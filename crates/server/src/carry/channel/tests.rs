@@ -920,3 +920,43 @@ fn nothing_joins_a_label_the_channel_reads_already() {
         assert_eq!(p.subscriptions.len(), 3, "{labels:?}");
     }
 }
+
+#[test]
+fn a_case_only_was_run_says_the_label_it_renamed_from_and_put_back() {
+    // TX 1 reads `lead`; `LEAD` is asked with `was` `Vocal mic`: the rename
+    // goes lead -> LEAD and its restore LEAD -> lead, whatever the rows named.
+    let mut net = Net::new();
+    net.label = "lead".into();
+    net.refuse_subscribe = vec![("foh".into(), 1)];
+    let p = net.plan("LEAD", Some(FIRST));
+    let r = run(&mut net, &p, 20, || Ok(String::new()));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!(
+        r.steps.last().unwrap().message,
+        "3 subscription(s) back at stage-rack 1 · lead"
+    );
+    let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let changes = Changes::new(file.to_path_buf());
+    let what = super::super::Subject::Tx {
+        device: DEV.into(),
+        channel: 1,
+    };
+    super::super::log(&changes, "op", &what, &p, &r);
+    let log = changes.list().unwrap();
+    let said = |w: &str| {
+        let e = log.iter().find(|e| e.what == w).unwrap();
+        (
+            e.rx_label.clone(),
+            e.name_before.clone(),
+            e.name_asked.clone(),
+        )
+    };
+    assert_eq!(
+        said("carry tx"),
+        ("lead".into(), Some("lead".into()), Some("LEAD".into()))
+    );
+    assert_eq!(
+        said("restore tx"),
+        ("LEAD".into(), Some("LEAD".into()), Some("lead".into()))
+    );
+}
