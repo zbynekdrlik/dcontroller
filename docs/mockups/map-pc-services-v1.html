@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<title>dcontroller #280 — PC box so službami, návrh v1</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0f17; --surface: #111827; --surface-2: #162032; --surface-3: #1d2a40;
+  --border: #23314a; --text: #e6ebf5; --muted: #8b97ad; --accent: #5b9dff;
+  --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --off: #8b97ad;
+  font-family: Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-size: 15px;
+}
+body { background: var(--bg); color: var(--text); margin: 0; padding: 28px 36px 60px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 36px 0 10px; color: var(--text); }
+.lead { color: var(--muted); margin: 0 0 18px; max-width: 980px; }
+.cols { display: flex; gap: 40px; flex-wrap: wrap; align-items: flex-start; }
+.col h3 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+.note { color: var(--muted); font-size: 13px; max-width: 420px; margin: 10px 0 0; line-height: 1.45; }
+ul.rules { max-width: 980px; line-height: 1.6; padding-left: 20px; }
+ul.rules b { color: var(--text); }
+
+/* today's box, as it looks on PP 16.12.2026 */
+.today { width: 255px; border: 2px solid var(--warn); border-radius: 10px; background: var(--surface); padding: 10px 0 6px; }
+.today .head { font-weight: 700; font-size: 17px; padding: 0 14px 6px; }
+.today .r { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-top: 1px solid var(--border); color: var(--muted); font-weight: 600; }
+.today .r.bright { color: var(--text); }
+.today .r .d { width: 7px; height: 7px; border-radius: 50%; background: #4b5568; flex: none; }
+.today .r .d.w { background: #8a6d22; }
+.today .r .w { margin-left: auto; font-size: 12px; color: #8a6d22; }
+.today .r.dimw { color: #6b6150; }
+
+/* the proposal */
+.pc { width: 360px; border: 2px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.pc.ok { border-color: var(--border); }
+.pc.warn { border-color: var(--warn); }
+.pc.bad { border-color: var(--bad); }
+.pc.off { border-style: dashed; }
+.pc .head { padding: 10px 14px 8px; display: grid; grid-template-columns: 1fr auto; row-gap: 2px; }
+.pc .name { font-weight: 700; font-size: 17px; }
+.pc .sum { font-size: 13px; font-weight: 700; align-self: center; }
+.pc .sum.ok { color: var(--ok); } .pc .sum.warn { color: var(--warn); } .pc .sum.bad { color: var(--bad); } .pc .sum.off { color: var(--off); }
+.pc .addr { grid-column: 1 / 3; color: var(--muted); font-size: 12.5px; }
+.svc { border-top: 1px solid var(--border); padding: 7px 14px 7px; }
+.line { display: flex; align-items: baseline; gap: 8px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; transform: translateY(1px); }
+.dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+.dot.off { background: transparent; border: 2px solid var(--off); width: 6px; height: 6px; }
+.sname { font-weight: 650; }
+.ver { color: var(--muted); font-size: 12.5px; }
+.state { margin-left: auto; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.state.ok { color: var(--ok); } .state.warn { color: var(--warn); } .state.bad { color: var(--bad); } .state.off { color: var(--off); }
+.why { font-size: 12.5px; margin: 2px 0 0 17px; }
+.why.warn { color: var(--warn); } .why.bad { color: var(--bad); }
+.part { display: flex; align-items: baseline; gap: 8px; margin: 4px 0 0 17px; font-size: 13.5px; }
+.part .kind { color: var(--muted); font-size: 12px; }
+.part .dot { width: 7px; height: 7px; }
+.more { margin: 4px 0 0 17px; color: var(--muted); font-size: 12.5px; }
+.tabs { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin: 0 0 10px; }
+.tabs span { padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.tabs span.on { background: var(--surface-3); color: var(--text); }
+.legend { display: flex; gap: 22px; flex-wrap: wrap; font-size: 13.5px; margin: 6px 0 0; }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+</style>
+</head>
+<body>
+
+<h1>PC box so službami — návrh v1 (dcontroller #280)</h1>
+<p class="lead">Príklad je strih-pp na PP tak, ako je dnes 16.12.2026. Vľavo je dnešný vzhľad, vpravo návrh. Na mape sú texty po anglicky, poznámky k návrhu po slovensky.</p>
+
+<h2>1. Dnes a návrh</h2>
+<div class="cols">
+  <div class="col">
+    <h3>Dnes (pohľad Intercom)</h3>
+    <div class="today">
+      <div class="head">strih-pp</div>
+      <div class="r"><span class="d"></span>video · obs</div>
+      <div class="r"><span class="d"></span>strih-pp-intercom</div>
+      <div class="r"><span class="d"></span>strih-pp-obs</div>
+      <div class="r dimw"><span class="d w"></span>bkshading 0.2.32 <span class="w">warn</span></div>
+      <div class="r bright"><span class="d"></span>intercom-hub 1.9.63</div>
+      <div class="r"><span class="d"></span>strih-tally sha256:3bc61…</div>
+    </div>
+    <p class="note">Sivé riadky sú tie, ktoré do zvoleného pohľadu nepatria. Žltý rámik je od služby, ktorá je sivá. Zvuková karta a TV intercomu sú samostatné boxy mimo PC a o chybe hovorí iba „warn“.</p>
+  </div>
+
+  <div class="col">
+    <h3>Návrh (v každom pohľade rovnaký)</h3>
+    <div class="pc bad">
+      <div class="head">
+        <span class="name">strih-pp</span><span class="sum bad">2 problems</span>
+        <span class="addr">10.77.8.202 · Dante 10.77.7.103</span>
+      </div>
+      <div class="svc">
+        <div class="line"><span class="dot ok"></span><span class="sname">obs</span><span class="ver">0.4.86</span><span class="state ok">ok</span></div>
+        <div class="part"><span class="dot ok"></span>Dante strih-pp-obs <span class="kind">2 RX</span></div>
+      </div>
+      <div class="svc">
+        <div class="line"><span class="dot bad"></span><span class="sname">intercom-hub</span><span class="ver">1.9.63</span><span class="state bad">2 parts down</span></div>
+        <div class="part"><span class="dot ok"></span>Dante strih-pp-intercom <span class="kind">2 RX · 2 TX</span></div>
+        <div class="part"><span class="dot bad"></span>cutters <span class="kind">USB sound card</span><span class="state bad">not connected</span></div>
+        <div class="part"><span class="dot bad"></span>vestibule <span class="kind">HDMI screen</span><span class="state bad">no screen</span></div>
+        <div class="more">cam1–cam7, lv1: 8 intercom links ok</div>
+      </div>
+      <div class="svc">
+        <div class="line"><span class="dot warn"></span><span class="sname">bkshading</span><span class="ver">0.2.32</span><span class="state warn">waiting</span></div>
+        <div class="why warn">colour check waits for the cameras to switch on</div>
+      </div>
+      <div class="svc">
+        <div class="line"><span class="dot ok"></span><span class="sname">strih-tally</span><span class="ver">0.1.1</span><span class="state ok">ok</span></div>
+      </div>
+    </div>
+    <p class="note">Rámik má farbu najhoršieho riadku a v hlavičke je počet problémov. Každý riadok má farebnú bodku a pri chybe aj dôvod slovami služby. Zvuková karta, TV a Dante zariadenie sú časti služby vnútri PC.</p>
+  </div>
+</div>
+
+<h2>2. Pravidlá</h2>
+<ul class="rules">
+  <li><b>Jedna farba = jeden význam, všade:</b> zelená je v poriadku, žltá varovanie, červená chyba. Sivý (dutý krúžok) je iba vypnutý alebo neodpovedá a vždy s tým slovom. Iná sivá nie je.</li>
+  <li><b>Rámik PC</b> má farbu najhoršieho riadku. Hlavička povie „ok“ alebo počet problémov.</li>
+  <li><b>Služba v chybe</b> má pod sebou riadok s dôvodom slovami služby, nie iba „warn“ či „bad“.</li>
+  <li><b>Časti služby</b> sú v PC pod svojou službou: Dante zariadenie, zvuková karta, TV, kamera na USB. Každá má svoj stav a pri chybe svoj dôvod. Ak je ich veľa a sú v poriadku, ukáže sa iba jeden riadok s počtom.</li>
+  <li><b>Audio / Video / Intercom</b> mení iba čiary, ktoré sú vidieť (Dante, video, intercom spoje). Boxy a riadky sa nemenia, nič nezošedne.</li>
+  <li><b>Čiara</b> vedie z riadku, ktorému patrí. Napríklad Dante čiara ide z riadku „Dante strih-pp-obs“.</li>
+</ul>
+
+<h2>3. Prepínač pohľadov — box ostáva rovnaký</h2>
+<div class="cols">
+  <div class="col">
+    <div class="tabs"><span class="on">Audio</span><span>Video</span><span>Intercom</span></div>
+    <p class="note">Ukážu sa Dante čiary z riadkov „Dante …“. PC box je rovnaký ako hore.</p>
+  </div>
+  <div class="col">
+    <div class="tabs"><span>Audio</span><span class="on">Video</span><span>Intercom</span></div>
+    <p class="note">Ukážu sa video čiary (kamery → obs, program → stream). PC box je rovnaký.</p>
+  </div>
+  <div class="col">
+    <div class="tabs"><span>Audio</span><span>Video</span><span class="on">Intercom</span></div>
+    <p class="note">Ukážu sa intercom spoje z riadku „intercom-hub“ ku kamerám a lv1. Zvuková karta a TV sú v PC boxe.</p>
+  </div>
+</div>
+
+<h2>4. Ostatné stavy</h2>
+<div class="cols">
+  <div class="pc ok">
+    <div class="head"><span class="name">stream-pp</span><span class="sum ok">ok</span><span class="addr">10.77.8.204 · Dante 10.77.7.100</span></div>
+    <div class="svc">
+      <div class="line"><span class="dot ok"></span><span class="sname">obs</span><span class="ver">0.4.86</span><span class="state ok">ok</span></div>
+      <div class="part"><span class="dot ok"></span>Dante stream-pp-obs <span class="kind">2 RX</span></div>
+    </div>
+  </div>
+  <div class="pc warn">
+    <div class="head"><span class="name">mbc-snv</span><span class="sum warn">1 problem</span><span class="addr">10.77.9.24 · Dante 10.77.7.24</span></div>
+    <div class="svc">
+      <div class="line"><span class="dot ok"></span><span class="sname">dasio</span><span class="ver">0.9.12</span><span class="state ok">ok</span></div>
+      <div class="part"><span class="dot ok"></span>Dante mbc-snv <span class="kind">39 RX · 32 TX</span></div>
+    </div>
+    <div class="svc">
+      <div class="line"><span class="dot off"></span><span class="sname">dlisten</span><span class="ver">0.6.298</span><span class="state off">off</span></div>
+    </div>
+    <div class="svc">
+      <div class="line"><span class="dot warn"></span><span class="sname">Dante firewall</span><span class="state warn">off</span></div>
+      <div class="why warn">other programs' traffic can reach the Dante network</div>
+    </div>
+  </div>
+  <div class="pc bad off">
+    <div class="head"><span class="name">resolume-pp</span><span class="sum bad">not answering</span><span class="addr">10.77.8.210</span></div>
+    <div class="svc">
+      <div class="line"><span class="dot off"></span><span class="sname">vdisplay</span><span class="ver">0.1.46</span><span class="state off">not answering</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="legend">
+  <span><span class="dot ok"></span>ok</span>
+  <span><span class="dot warn"></span>warning</span>
+  <span><span class="dot bad"></span>fault</span>
+  <span><span class="dot off"></span>off / not answering</span>
+</div>
+
+</body>
+</html>
