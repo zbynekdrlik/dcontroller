@@ -251,13 +251,15 @@ pub fn plan(
 }
 
 /// The request a run plans again with, live, from the plan the operator
-/// confirmed.
+/// confirmed: with `was` whenever the plan was made with one (the rows'
+/// label is not the one the channel read, or it read the new one).
 pub fn ask_again(confirmed: &api::ChannelPlan) -> api::ChannelRename {
+    let was = confirmed.renamed || confirmed.label != confirmed.reads;
     api::ChannelRename {
         device: confirmed.device.clone(),
         channel: confirmed.channel,
         name: confirmed.name.clone(),
-        was: confirmed.renamed.then(|| confirmed.label.clone()),
+        was: was.then(|| confirmed.label.clone()),
     }
 }
 
