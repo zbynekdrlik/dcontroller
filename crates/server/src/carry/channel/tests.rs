@@ -960,3 +960,24 @@ fn a_case_only_was_run_says_the_label_it_renamed_from_and_put_back() {
         ("LEAD".into(), Some("LEAD".into()), Some("lead".into()))
     );
 }
+
+#[test]
+fn an_exact_was_runs_entry_names_the_label_the_rows_came_from() {
+    // TX 1 reads `LEAD` already and the rows still name `Vocal mic`: the
+    // run's own entry says so, not `LEAD -> LEAD` alone.
+    let mut net = Net::new();
+    net.label = "LEAD".into();
+    let p = net.plan("LEAD", Some(FIRST));
+    let r = run(&mut net, &p, 20, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let changes = Changes::new(file.to_path_buf());
+    let what = super::super::Subject::Tx {
+        device: DEV.into(),
+        channel: 1,
+    };
+    super::super::log(&changes, "op", &what, &p, &r);
+    let log = changes.list().unwrap();
+    let e = log.iter().find(|e| e.what == "carry tx").unwrap();
+    assert!(e.message.contains("Vocal mic"), "{e:?}");
+}
