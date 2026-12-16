@@ -253,12 +253,13 @@ fn a_plan_with_was_moves_what_names_the_old_label_when_the_channel_reads_the_new
             .unwrap_err()
             .starts_with("was and the new label are one")
     );
-    // The new label read in another case is the new label (Dante matches
-    // labels case aside): nothing to rename, the old one's rows move.
+    // The new label read in another case: the case-only rename is sent
+    // (only an exact read skips it), and `was`'s rows are carried as usual.
     let mut lower = site();
     lower.devices[0].channels.as_mut().unwrap().tx = tx(&["lead", "Hand mic"]);
     let p = plan(&lower, &scenes(), &ask(1, "LEAD", Some("Vocal mic"))).unwrap();
-    assert!(p.renamed);
+    assert!(!p.renamed);
+    assert_eq!((p.label.as_str(), p.name.as_str()), ("Vocal mic", "LEAD"));
     assert_eq!(p.subscriptions.len(), 3);
     // `was` naming the label it still reads: an ordinary rename.
     let p = plan(&site(), &scenes(), &ask(1, "LEAD", Some("vocal mic"))).unwrap();
@@ -806,4 +807,36 @@ fn a_receiver_already_on_the_new_label_is_never_sent_nor_put_back() {
         );
         assert_eq!(net.source("zvukar", 1), Some(("LEAD".into(), DEV.into())));
     }
+}
+
+#[test]
+fn a_was_plan_whose_channel_reads_the_new_label_in_another_case_sends_the_rename() {
+    let mut net = Net::new();
+    net.label = "lead".into();
+    let p = net.plan("LEAD", Some(FIRST));
+    let n = Cell::new(0);
+    let r = run(&mut net, &p, 20, stored(&n));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.name, "LEAD");
+    assert_eq!(net.label, "LEAD");
+    assert_eq!(net.sent()[0], "rename lead -> LEAD");
+    assert!(at(&net, "LEAD"));
+    assert_eq!(n.get(), 1);
+    // A failed step puts back the label the channel read, not `was`; the
+    // rows sent go back to `was` as they were.
+    let mut net = Net::new();
+    net.label = "lead".into();
+    net.refuse_subscribe = vec![("foh".into(), 1)];
+    let p = net.plan("LEAD", Some(FIRST));
+    let r = run(&mut net, &p, 20, stored(&n));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!(r.name, "lead");
+    assert_eq!(net.label, "lead");
+    assert!(
+        net.sent().contains(&"rename LEAD -> lead"),
+        "{:?}",
+        net.sent()
+    );
+    assert_eq!(net.source("band", 6), Some((FIRST.into(), DEV.into())));
+    assert_eq!(n.get(), 1, "the scene rows did not move");
 }
