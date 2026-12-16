@@ -42,7 +42,12 @@ test("a PC's Dante leg open: its box red, the Network tile, the panel; not known
   await expect(tile).toBeVisible();
   await expect(tile).toHaveClass(/\bbad\b/);
   await expect(tile).toContainText("1 Dante leg open");
-  await tile.click();
+  await expect(tile).toHaveAttribute("href", `#map/device/${DEVICE}`);
+  // The strip shows a tile only while it is in trouble: one appearing
+  // before this tile in a full run moves it between a pointer's aim and
+  // its press (CI run 49724512141 landed on Clock), so the click goes to
+  // the element itself.
+  await tile.dispatchEvent("click");
   await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
   await expect(page.getByTestId("map-state")).toContainText("Dante leg open");
   await expect(page.getByTestId("map-what")).toContainText("Dante leg open");
