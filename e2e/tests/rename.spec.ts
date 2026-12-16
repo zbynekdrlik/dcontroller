@@ -70,6 +70,44 @@ test.describe("renames", () => {
     expect(console_msgs).toEqual([]);
   });
 
+  // #164: a saved scene keeps each receiver channel's label; a rename's
+  // label goes into the rows of that channel (its preview compares them).
+  test("an RX label rename takes the saved scene rows of its channel along, and back", async ({ page }) => {
+    const SCENE = "e2e rx label";
+    const post = (path: string, data: unknown) => page.request.post(path, { data }).then((r) => r.json());
+    const rowLabel = async () =>
+      (await page.request.get("/api/scenes").then((r) => r.json()))
+        .find((s: { name: string }) => s.name === SCENE)
+        ?.rows.find((r: { rx_device: string; rx_channel: number }) => r.rx_device === DEVICE && r.rx_channel === 3)?.rx_label;
+    const matrix = await openMatrix(page);
+    const draft = await post("/api/scenes/draft", { name: SCENE, devices: [DEVICE] });
+    expect(draft.ok, draft.message).toBe(true);
+    const saved = await post("/api/scenes/save", { name: SCENE, devices: [DEVICE], rows: draft.value.rows });
+    expect(saved.ok, saved.message).toBe(true);
+    try {
+      expect(await rowLabel()).toBe("Spare 3");
+      await matrix.locator(`[data-testid="rx-channel-head"][data-name="${DEVICE}/Spare 3"]`).click();
+      await rename(page, "Guest Mic");
+      await expect(page.getByTestId("change-result")).toContainText(`scene rows ${SCENE} 1`);
+      expect(await rowLabel()).toBe("Guest Mic");
+
+      await nav(page, "changes");
+      const row = page.locator('[data-testid="change-row"]:not([data-kind="status"])').first();
+      await expect(row).toContainText(`scene rows of RX 3 @ ${DEVICE} take its label`);
+
+      await nav(page, "routing");
+      await matrix.locator(`[data-testid="rx-channel-head"][data-name="${DEVICE}/Guest Mic"]`).click();
+      await rename(page, "Spare 3");
+      expect(await rowLabel()).toBe("Spare 3");
+    } finally {
+      if ((await labels(page)).rx[2] !== "Spare 3") {
+        await post("/api/rename", { device: DEVICE, target: { rx: 3 }, name: "Spare 3" });
+      }
+      await post("/api/scenes/delete", { name: SCENE });
+    }
+    expect(console_msgs).toEqual([]);
+  });
+
   // #164: a TX label is carried along: the dialog lists its subscriptions,
   // asks the plan on Next and sends nothing on Cancel or Back.
   test("a TX channel rename lists its subscriptions and plans first; cancel sends nothing", async ({ page }) => {
