@@ -99,6 +99,13 @@ test.describe("renames", () => {
       await matrix.locator(`[data-testid="rx-channel-head"][data-name="${DEVICE}/Guest Mic"]`).click();
       await rename(page, "Spare 3");
       expect(await rowLabel()).toBe("Spare 3");
+
+      // A reset: the rows take the default as the device reads it back.
+      const reset = await post("/api/rename", { device: DEVICE, target: { rx: 3 }, name: null });
+      expect(reset.ok, reset.message).toBe(true);
+      const byDefault = (await labels(page)).rx[2];
+      expect(reset.message).toContain(`read back from the device: ${byDefault}`);
+      expect(await rowLabel()).toBe(byDefault);
     } finally {
       if ((await labels(page)).rx[2] !== "Spare 3") {
         await post("/api/rename", { device: DEVICE, target: { rx: 3 }, name: "Spare 3" });
