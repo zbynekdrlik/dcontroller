@@ -1272,3 +1272,35 @@ fn a_rename_seen_moves_the_place_and_the_history_and_leaves_the_scenes_and_the_l
             .is_empty()
     );
 }
+
+/// What a run says when the device's name does not read back after a
+/// failed step, as the page reads it (`web/src/rename.rs` builds its result
+/// line from this same file).
+const NAME_UNREAD: &str = include_str!("fixtures/device-name-unread.json");
+
+#[test]
+fn a_device_restore_whose_name_does_not_read_says_so_in_the_devices_words() {
+    let mut net = Net::new();
+    net.refuse_back = true;
+    net.rename_reads = Some(None);
+    net.name_unread = true;
+    let p = net.plan();
+    let r = run(&mut net, &p, 3, || Err("disk full".into()));
+    let said: api::RenameResult = serde_json::from_str(NAME_UNREAD).unwrap();
+    assert_eq!(r, said);
+}
+
+#[test]
+fn a_device_that_reads_back_as_another_name_is_said_in_the_devices_words() {
+    let mut net = Net::new();
+    net.refuse_back = true;
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan();
+    net.rename_reads = Some(Some("other".into()));
+    net.name_unread = true;
+    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    assert_eq!(
+        r.steps.last().unwrap().message,
+        "the device reads back as other: the subscriptions are left as they are"
+    );
+}

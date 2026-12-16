@@ -1,6 +1,7 @@
 //! Unit tests of the scenes' pure parts and their store.
 use super::*;
 
+mod arrivals;
 mod read_back;
 mod renamed;
 

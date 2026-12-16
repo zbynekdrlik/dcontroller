@@ -1,6 +1,7 @@
 //! A device rename that carries along everything that names the device
 //! (#164): the receivers subscribed to it, its place on the Map, the saved
-//! scenes that name it and the history kept under its name.
+//! scenes that name it and the history kept under its name. A TX channel
+//! rename carries its receivers and scene rows the same way.
 
 use serde::{Deserialize, Serialize};
 
@@ -94,7 +95,8 @@ pub struct RenameStep {
     pub message: String,
 }
 
-/// `POST /api/rename/device`'s result.
+/// `POST /api/rename/device`'s and `POST /api/rename/channel`'s result
+/// (`name`: the device's name, or the TX channel's label).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenameResult {
@@ -110,6 +112,60 @@ pub struct RenameResult {
     /// Each carried subscription as read back at the end (`asked`: the
     /// source it should have now).
     pub rows: Vec<ApplyRow>,
+}
+
+/// `POST /api/rename/channel/plan`: what renaming TX channel `channel` of
+/// `device` to `name` would change, read live. `was`: a label the channel
+/// had before (renamed earlier): when the channel reads `name` already, no
+/// rename is sent and the receivers and scene rows naming `was` move.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChannelRename {
+    pub device: String,
+    /// From 1.
+    pub channel: u16,
+    pub name: String,
+    pub was: Option<String>,
+}
+
+/// `POST /api/rename/channel/plan`'s answer, and the body of `POST
+/// /api/rename/channel`: the plan the operator confirmed. A receiver
+/// subscribes by `<TX label>@<device>`, so every receiver channel and
+/// scene row naming `label` at `device` moves to `name`. A run whose live
+/// state now gives another plan is refused, nothing changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChannelPlan {
+    pub device: String,
+    /// The TX channel, from 1.
+    pub channel: u16,
+    /// The label the receivers and the scene rows name now: the channel's,
+    /// or the `was` asked.
+    pub label: String,
+    /// The label the channel reads when planned: the rename starts from it
+    /// and a restore puts it back (`label`, unless `was` names an earlier
+    /// one).
+    pub reads: String,
+    pub name: String,
+    /// The channel reads `name` already (renamed earlier): no rename is
+    /// sent, none is put back.
+    pub renamed: bool,
+    /// Each receiver channel subscribed to `label` at the device (`channel`
+    /// is the label as the receiver names it).
+    pub subscriptions: Vec<Carried>,
+    /// Receivers not on the network whose last read names it, as
+    /// `rx 3 · Label`: they cannot be re-subscribed now.
+    pub not_carried: Vec<String>,
+    /// The saved scenes with rows naming it, and how many rows.
+    pub scenes: Vec<SceneRefs>,
+    /// Receiver channels subscribed to `name` at the device already (left
+    /// unresolved by an earlier rename away from that label): they hear
+    /// the channel once it is renamed. None while the channel reads `name`
+    /// already (case aside): they hear it now. Nothing is sent to them, nor
+    /// put back.
+    pub joining: Vec<Carried>,
+    /// The saved scenes with rows naming `name` at the device already.
+    pub joining_scenes: Vec<SceneRefs>,
 }
 
 /// A device renamed outside dcontroller (Dante Controller, a far

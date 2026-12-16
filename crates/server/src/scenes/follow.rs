@@ -391,16 +391,41 @@ impl super::Scenes {
             let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
             follow_step(store, &mut f, &now, settled)?
         };
-        let (Some(scene), Some(target)) = (scene, target) else {
+        let (Some(_), Some(target)) = (scene, target) else {
             return Ok(());
         };
+        self.arrivals(store, &target, &due, |scene, device| {
+            self.arrival(store, changes, dante, scene, &target, device, &by);
+        })
+    }
+
+    /// Runs `arrive` for each receiver of `due` in turn, each with the
+    /// switch lock held and the scene as stored once it holds it (#164: a
+    /// carried rename between two arrivals moved its rows); stops once the
+    /// last switch is no longer `target`'s. A receiver the scene no longer
+    /// names (carried to a new name) has no arrival under the old one.
+    pub fn arrivals(
+        &self,
+        store: &Store,
+        target: &Target,
+        due: &[String],
+        mut arrive: impl FnMut(&api::Scene, &str),
+    ) -> Result<(), String> {
         for device in due {
             let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-            if !still_target(store, &target)? {
+            if !still_target(store, target)? {
                 info!(name = %target.name, %device, "scene follow: switched since, the arrival is left to the new target");
                 return Ok(());
             }
-            self.arrival(store, changes, dante, &scene, &target, &device, &by);
+            let Some(scene) = store.scene(&target.name)? else {
+                info!(name = %target.name, %device, "scene follow: the scene is gone, no arrival");
+                return Ok(());
+            };
+            if !scene.devices.iter().any(|d| d.eq_ignore_ascii_case(device)) {
+                info!(name = %target.name, %device, "scene follow: no longer a receiver of the scene (renamed since), no arrival under this name");
+                continue;
+            }
+            arrive(&scene, device);
         }
         Ok(())
     }

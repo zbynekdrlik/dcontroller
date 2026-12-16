@@ -1118,6 +1118,8 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/rename", axum::routing::post(rename))
         .route("/api/rename/device/plan", post(carry::plan_route))
         .route("/api/rename/device", post(carry::run_route))
+        .route("/api/rename/channel/plan", post(carry::channel::plan_route))
+        .route("/api/rename/channel", post(carry::channel::run_route))
         .route("/api/reroute", post(reroute::reroute_route))
         .route("/api/far/plan", post(reroute::far_plan_route))
         .route("/api/far/reroute", post(reroute::far_reroute_route))
