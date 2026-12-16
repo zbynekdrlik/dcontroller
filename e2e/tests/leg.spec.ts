@@ -41,7 +41,10 @@ test("a PC's Dante leg open: its box red, the Network tile, the panel; not known
   const tile = page.getByTestId("map-tiles-top").getByTestId("tile-network");
   await expect(tile).toBeVisible();
   await expect(tile).toHaveClass(/\bbad\b/);
-  await expect(tile).toContainText("1 Dante leg open");
+  // The headline, not the hover-only sub (live SNV 16.12.2026: a red
+  // "18 links" said nothing).
+  await expect(tile.locator(".tile-value")).toHaveText("1 Dante leg open");
+  await expect(tile.locator(".tile-sub")).toContainText(DEVICE);
   await expect(tile).toHaveAttribute("href", `#map/device/${DEVICE}`);
   // The strip shows a tile only while it is in trouble: one appearing
   // before this tile in a full run moves it between a pointer's aim and
