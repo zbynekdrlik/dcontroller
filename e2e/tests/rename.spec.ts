@@ -453,29 +453,22 @@ test.describe("renames", () => {
         `rename TX 3 @ ${DEVICE}, carried along`,
       );
 
-      // And back, through the API: the listener and the scene row return.
-      const r = await carry(NEW, OLD);
-      expect(r.name).toBe(OLD);
-      expect(r.rows.every((x: { ok: boolean }) => x.ok)).toBe(true);
-      await expect.poll(listenerIn, { timeout: 30_000 }).toBe(`${OLD}@${DEVICE} connected`);
-      expect(await sceneRow()).toEqual({ channel: OLD, device: DEVICE });
-
-      // A reset to the default carries them too (#164): the plan cannot
-      // know the default, the run reads it back and moves the listener and
-      // the scene row to it. A fresh page: the matrix keeps its opened
-      // devices across a hash change, and a click would close them.
+      // Back by a reset to the default (#164): the test device's default
+      // TX 3 label is "Talkback" (its config). The plan cannot know it; the
+      // run reads it back and carries both listener channels (RX 2 joined
+      // above) and both scene rows to it.
       await page.goto("/#routing");
+      // A fresh page: the matrix keeps its opened devices across a hash
+      // change, and a click would close them.
       await page.reload();
       await expect(matrix.locator(`[data-testid="rx-device"][data-name="${LISTENER}"]`)).toBeVisible({ timeout: 30_000 });
       await matrix.locator(`[data-testid="rx-device"][data-name="${LISTENER}"]`).click();
       await matrix.locator(`[data-testid="tx-device"][data-name="${DEVICE}"]`).click();
-      await matrix.locator(`[data-testid="tx-channel-head"][data-name="${DEVICE}/${OLD}"]`).click();
+      await matrix.locator(`[data-testid="tx-channel-head"][data-name="${DEVICE}/${NEW}"]`).click();
       await page.getByTestId("rename-reset").click();
-      await expect(page.getByTestId("rename-title")).toHaveText(`Reset TX 3 “${OLD}” of ${DEVICE} to its default?`, {
+      await expect(page.getByTestId("rename-title")).toHaveText(`Reset TX 3 “${NEW}” of ${DEVICE} to its default?`, {
         timeout: 30_000,
       });
-      // Both listener channels are on it now (RX 2 joined it above), and
-      // both scene rows.
       await expect(page.getByTestId("rename-plan-sub")).toHaveText([
         `${LISTENER} 1 · In L ← ${DEVICE} 3 · (its default)`,
         `${LISTENER} 2 · In R ← ${DEVICE} 3 · (its default)`,
@@ -483,25 +476,26 @@ test.describe("renames", () => {
       await expect(page.getByTestId("rename-plan-scenes")).toHaveText(`${SCENE} (2)`);
       await page.getByTestId("rename-carry-confirm").click();
       await expect(page.getByTestId("change-result")).toHaveText(
-        new RegExp(`^Done: ${DEVICE} 3 · ${OLD} is \\S.* now: 2 subscription\\(s\\) read back, scene rows ${SCENE} \\(2\\)$`),
+        `Done: ${DEVICE} 3 · ${NEW} is ${OLD} now: 2 subscription(s) read back, scene rows ${SCENE} (2)`,
         { timeout: 90_000 },
       );
-      // The device list reads the new label on its next read.
-      await expect.poll(label3, { timeout: 30_000 }).not.toBe(OLD);
-      const byDefault = await label3();
-      expect(byDefault, String(byDefault)).toBeTruthy();
-      await expect.poll(listenerIn, { timeout: 30_000 }).toBe(`${byDefault}@${DEVICE} connected`);
-      await expect.poll(() => listenerIn(2), { timeout: 30_000 }).toBe(`${byDefault}@${DEVICE} connected`);
-      expect(await sceneRow()).toEqual({ channel: byDefault, device: DEVICE });
-      const resetLog = (await api("/api/changes")).filter((e: { kind: string }) => e.kind === "rename");
-      // The reset itself, logged as every rename, then the carry.
-      expect(resetLog.some((e: { what: string; name_before: string; name_after: string; ok: boolean }) =>
-        e.name_before === OLD && e.name_after === byDefault && e.ok)).toBe(true);
-      // Back to its name, carried.
-      const back = await carry(byDefault as string, OLD);
-      expect(back.name).toBe(OLD);
+      await expect.poll(label3, { timeout: 30_000 }).toBe(OLD);
       await expect.poll(listenerIn, { timeout: 30_000 }).toBe(`${OLD}@${DEVICE} connected`);
+      await expect.poll(() => listenerIn(2), { timeout: 30_000 }).toBe(`${OLD}@${DEVICE} connected`);
       expect(await sceneRow()).toEqual({ channel: OLD, device: DEVICE });
+      // The reset itself is logged as every rename: asked no name.
+      const resets = (await api("/api/changes")).filter(
+        (e: { kind: string; name_before: string; name_asked: string | null; name_after: string; ok: boolean }) =>
+          e.kind === "rename" && e.name_before === NEW && e.name_asked === null && e.name_after === OLD && e.ok,
+      );
+      expect(resets.length).toBeGreaterThan(0);
+      // A reset of a channel at its default already: nothing to carry.
+      const again = await post("/api/rename/channel/plan", { device: DEVICE, channel: 3, name: "", reset: true });
+      expect(again.ok, again.message).toBe(true);
+      const same = await post("/api/rename/channel", again.value);
+      expect(same.ok, same.message).toBe(true);
+      expect(same.value.name).toBe(OLD);
+      expect(same.value.steps.map((x: { what: string }) => x.what)).toEqual(["reset"]);
     } finally {
       // Whatever happened, the test device's TX 3 gets its label back.
       const at = await label3();
