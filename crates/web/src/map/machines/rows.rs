@@ -229,6 +229,14 @@ pub fn row_state(g: &Graph, i: usize) -> (State, String) {
     state_of(g, i, machine_of(g, i).is_none())
 }
 
+/// A name's order key: its letters, then its trailing number as a
+/// number (`cam2` before `cam10`).
+fn natural(n: &str) -> (String, u64, String) {
+    let digits = n.len() - n.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (head, num) = n.split_at(n.len() - digits);
+    (head.to_lowercase(), num.parse().unwrap_or(0), n.to_owned())
+}
+
 /// Names in runs: `cam1, cam2, cam3, lv1` → `cam1–cam3, lv1`.
 pub fn runs(names: &[String]) -> String {
     let split = |s: &str| -> Option<(String, u64)> {
@@ -281,6 +289,8 @@ fn legs_lines(g: &Graph, s: usize) -> Vec<(State, String)> {
             _ => g.nodes[e.to].name.clone(),
         })
         .collect();
+    let mut fine = fine;
+    fine.sort_by_key(|n| natural(n));
     if !fine.is_empty() {
         let link = if fine.len() == 1 { "link" } else { "links" };
         let kind = if is_intercom(g.nodes[s].app.as_deref()) {
@@ -340,11 +350,12 @@ pub fn entries(g: &Graph, m: usize) -> Vec<Entry> {
                 });
             }
         }
+        // Its own leg boxes: a part down says why under its row.
         for l in own_legs(g, r) {
             out.push(Entry {
                 node: l,
                 sub: true,
-                under: Vec::new(),
+                under: reason(g, l).into_iter().collect(),
             });
         }
     }
@@ -489,6 +500,37 @@ mod tests {
     use super::super::super::testkit::machine_rig;
     use super::super::super::{Graph, Layer, machine_node_of, only, service_node_of};
     use super::*;
+
+    #[test]
+    fn a_leg_box_down_says_why_under_its_row_and_fine_legs_are_sorted() {
+        let mut full = machine_rig();
+        let phone = full
+            .nodes
+            .iter()
+            .position(|n| n.name == "phone-ana")
+            .unwrap();
+        full.nodes[phone].health = Some(State::Bad);
+        full.nodes[phone].lines[0] = "card MGXU is not on the box".into();
+        for e in full.edges.iter_mut().filter(|e| e.to == phone) {
+            e.state = State::Bad;
+        }
+        settle(&mut full);
+        let g = only(&full, Layer::Audio);
+        let rows = drawn(&g);
+        let at = rows.iter().find(|r| r.0 == "phone-ana").unwrap();
+        assert_eq!(at.2, ["card MGXU is not on the box"]);
+        // Its name keeps its room: no words at its right.
+        let s = super::super::super::svg(&g, &super::super::super::layout(&g), None);
+        assert!(s.contains(">phone-ana</text>"), "{s}");
+        let mut names = vec![
+            "dsg".to_owned(),
+            "cam10".into(),
+            "cam2".into(),
+            "cam1".into(),
+        ];
+        names.sort_by_key(|n| natural(n));
+        assert_eq!(names, ["cam1", "cam2", "cam10", "dsg"]);
+    }
 
     #[test]
     fn names_in_a_row_are_said_as_runs() {

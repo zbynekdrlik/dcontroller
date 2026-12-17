@@ -379,8 +379,9 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         ((r.w - 32.0 - words) / char_px) as usize
     };
     let right = match n.kind {
-        // A Dante device in trouble: its words are the line under it.
-        NodeKind::Device if state >= State::Warn => String::new(),
+        // A Dante device or a leg's own box in trouble: its words are the
+        // line under it.
+        NodeKind::Device | NodeKind::Leg if state >= State::Warn => String::new(),
         NodeKind::Device if word.is_empty() => {
             let ch: Vec<String> = [(n.rx, "RX"), (n.tx, "TX")]
                 .into_iter()
