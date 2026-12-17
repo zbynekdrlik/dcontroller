@@ -48,34 +48,6 @@ pub struct Devices {
     /// confirmed re-route; nothing moves by itself.
     #[serde(default)]
     pub renamed: Vec<Renamed>,
-    /// The dstack version every device is judged by (#277): the latest
-    /// release, or this build's own dstack while none was read.
-    #[serde(default)]
-    pub dstack_latest: Option<DstackLatest>,
-}
-
-/// The dstack version devices are judged by (#277).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DstackLatest {
-    pub version: String,
-    /// `release` (dstack's latest GitHub release) or `pin` (the dstack
-    /// this dcontroller is built with).
-    pub from: String,
-}
-
-impl DstackLatest {
-    /// Whether `version` is older than this one; `None` when either does
-    /// not read as a version.
-    pub fn behind(&self, version: &str) -> Option<bool> {
-        let n = |v: &str| -> Option<Vec<u64>> {
-            v.trim()
-                .trim_start_matches('v')
-                .split('.')
-                .map(|p| p.parse().ok())
-                .collect()
-        };
-        Some(n(version)? < n(&self.version)?)
-    }
 }
 
 /// Two or more devices answering under one Dante name at once (#169).
@@ -196,6 +168,10 @@ pub struct Device {
     /// `None` on other makers' devices.
     #[serde(default)]
     pub dstack: Option<String>,
+    /// The dstack the rig's pin names for it (#277, `[[dstack_pins]]`);
+    /// `None` when no pin names its model: its version is not judged.
+    #[serde(default)]
+    pub dstack_pin: Option<String>,
     /// Unix seconds of the last complete read.
     pub read_at: Option<u64>,
     /// The last read's error, when it failed (the previous read stays).
@@ -1182,7 +1158,19 @@ pub struct ClockNode {
     pub ready: bool,
     pub follower: Option<Follower>,
     pub service: Option<ServicePoll>,
+    /// For how long its clock is not at its best for one cause
+    /// ([`ClockNode::unwell`]), ms, as the server saw it read after read;
+    /// `None` while it is.
+    #[serde(default)]
+    pub unwell_ms: Option<u64>,
 }
+
+/// A clock locked and still settling is said once it lasts this long: after
+/// a PC's start it takes a few minutes (#277).
+const SETTLING_MS: u64 = 600_000;
+/// The PC's dsync service unusable for a device that runs on it is said
+/// once it lasts this long: one lost reply is no fault (#277).
+const LOST_POLL_MS: u64 = 10_000;
 
 /// dsync's follower inside a device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1219,13 +1207,54 @@ pub struct ServicePoll {
 }
 
 impl ClockNode {
+    /// Why the clock is not at its best, `None` while it is: what
+    /// [`ClockNode::unwell_ms`] counts, from the first read of one cause.
+    /// The service's unusable polls are one cause, whatever each says.
+    pub fn unwell(&self) -> Option<&'static str> {
+        if !self.ready {
+            return Some("not ready");
+        }
+        match (self.source.as_str(), &self.follower, &self.service) {
+            ("follower", Some(f), _) if f.holdover => Some("holdover"),
+            ("follower", Some(f), _) if !f.locked => Some("not locked"),
+            ("follower", Some(f), _) if !f.settled => Some("not settled"),
+            ("follower", Some(_), _) => None,
+            ("service", _, Some(s)) if s.poll == "usable" && s.locked && !s.holdover => None,
+            ("service", _, Some(_)) => Some("service"),
+            _ => Some("source"),
+        }
+    }
+
+    /// Its clock's word on the Map (at most 20 characters), by its cause.
+    pub fn word(&self) -> &'static str {
+        if self.health().0 == "ok" {
+            return "dsync locked";
+        }
+        if !self.ready {
+            return "dsync no time";
+        }
+        match (self.source.as_str(), &self.follower, &self.service) {
+            ("follower", Some(f), _) if f.holdover => "dsync: no PTP",
+            ("follower", Some(f), _) if !f.locked => "dsync not locked",
+            ("follower", Some(_), _) => "dsync not settled",
+            ("service", _, Some(s)) if s.poll == "no reply" => "dsync not answering",
+            ("service", _, Some(s)) if !s.locked || s.poll == "not locked" => "dsync not locked",
+            ("service", _, Some(_)) => "dsync not ready",
+            ("system", ..) => "dsync: no PTP",
+            _ => "dsync no time",
+        }
+    }
+
     /// Whether the device's clock is good (`ok`), limps (`warn`) or has no
-    /// usable time (`bad`), and why, in words. Plain reading of what the
-    /// device says: no thresholds of our own.
+    /// usable time (`bad`), and why, in words. A plain reading of what the
+    /// device says; what passes by itself ([`SETTLING_MS`],
+    /// [`LOST_POLL_MS`]) is no fault until it lasts. The words carry no
+    /// number: each change of them is a line of the server's log.
     pub fn health(&self) -> (&'static str, String) {
         if !self.ready {
             return ("bad", "its media clock has no time yet".to_owned());
         }
+        let lasts = |ms: u64| self.unwell_ms.is_some_and(|u| u >= ms);
         match self.source.as_str() {
             "follower" => match &self.follower {
                 Some(f) if f.holdover => (
@@ -1233,7 +1262,12 @@ impl ClockNode {
                     "in holdover: no PTP heard, running on its own".to_owned(),
                 ),
                 Some(f) if !f.locked => ("bad", "follower not locked".to_owned()),
-                Some(f) if !f.settled => ("warn", "follower locked, not settled yet".to_owned()),
+                Some(f) if !f.settled && lasts(SETTLING_MS) => {
+                    ("warn", "locked, not settled for ten minutes".to_owned())
+                }
+                // Its last error still pulled in (minutes after a PC's
+                // start): it plays as it should.
+                Some(f) if !f.settled => ("ok", "locked, settling".to_owned()),
                 Some(_) => ("ok", "locked".to_owned()),
                 None => ("bad", "on its follower, which gives no figures".to_owned()),
             },
@@ -1241,7 +1275,15 @@ impl ClockNode {
                 Some(s) if s.poll == "usable" && s.locked && !s.holdover => {
                     ("ok", "locked through the PC's dsync service".to_owned())
                 }
-                Some(s) if s.holdover => ("warn", "the service poll is in holdover".to_owned()),
+                // dstack calls every unusable poll a holdover.
+                Some(s) if s.holdover && !lasts(LOST_POLL_MS) => (
+                    "ok",
+                    "on the PC's dsync service, its last poll not usable".to_owned(),
+                ),
+                Some(s) if s.holdover && s.poll == "no reply" => {
+                    ("bad", "the PC's dsync service does not answer".to_owned())
+                }
+                Some(s) if s.holdover => ("warn", format!("dsync service: {}", s.poll)),
                 Some(s) if s.poll == "usable" => {
                     ("bad", "the dsync service is not locked".to_owned())
                 }
@@ -1526,6 +1568,54 @@ mod tests {
         );
     }
 
+    /// A clock node as the server gives it.
+    fn clock_json(v: serde_json::Value) -> ClockNode {
+        let mut whole = serde_json::to_value(ClockNode::default()).unwrap();
+        let o = whole.as_object_mut().unwrap();
+        o.insert("ready".into(), true.into());
+        for (k, x) in v.as_object().unwrap() {
+            o.insert(k.clone(), x.clone());
+        }
+        serde_json::from_value(whole).unwrap()
+    }
+
+    #[test]
+    fn a_clock_fault_is_said_once_it_lasts_and_by_its_own_cause() {
+        // On the PC's dsync service dstack calls any unusable poll a
+        // holdover, one lost reply too (#277 review).
+        let service = |poll: &str, unwell_ms: u64| {
+            clock_json(serde_json::json!({
+                "source": "service", "unwell_ms": unwell_ms,
+                "service": {"poll": poll, "reply_age_ms": 1500, "locked": true,
+                    "settled": true, "holdover": true, "holdovers": 1, "freq_ppb": 0,
+                    "grandmaster": null},
+            }))
+            .health()
+        };
+        assert_eq!(service("no reply", 2_000).0, "ok");
+        assert_eq!(
+            service("no reply", 15_000),
+            ("bad", "the PC's dsync service does not answer".to_owned())
+        );
+        assert_eq!(
+            service("not locked", 15_000),
+            ("warn", "dsync service: not locked".to_owned())
+        );
+        // Locked and never settling is a fault after ten minutes.
+        let settling = |unwell_ms: u64| {
+            clock_json(serde_json::json!({
+                "source": "follower", "unwell_ms": unwell_ms,
+                "follower": {"locked": true, "settled": false, "holdover": false,
+                    "waiting": null, "grandmaster": null, "holdovers": 0, "freq_ppb": 0,
+                    "error_p90_ns": 90_000},
+            }))
+            .health()
+            .0
+        };
+        assert_eq!(settling(60_000), "ok");
+        assert_eq!(settling(700_000), "warn");
+    }
+
     #[test]
     fn a_clock_nodes_health_reads_what_the_device_says() {
         let follower = |locked, settled, holdover| ClockNode {
@@ -1543,7 +1633,12 @@ mod tests {
             follower(true, true, false).health(),
             ("ok", "locked".to_owned())
         );
-        assert_eq!(follower(true, false, false).health().0, "warn");
+        // Locked, still pulling in after a PC's start: it plays as it
+        // should (#277).
+        assert_eq!(
+            follower(true, false, false).health(),
+            ("ok", "locked, settling".to_owned())
+        );
         assert_eq!(
             follower(false, false, false).health(),
             ("bad", "follower not locked".to_owned())
@@ -1664,10 +1759,6 @@ mod tests {
                     state: Some("pending".into()),
                 }],
             }],
-            dstack_latest: Some(DstackLatest {
-                version: "0.6.299".into(),
-                from: "release".into(),
-            }),
             devices: vec![Device {
                 name: "stage-box".into(),
                 seen_at: 1_700_000_100,
@@ -1718,6 +1809,7 @@ mod tests {
                 )),
                 leg_filter: Some("open".into()),
                 dstack: Some("0.6.298".into()),
+                dstack_pin: Some("0.6.298".into()),
                 read_at: Some(1),
                 error: None,
                 carriage: vec![Carriage {

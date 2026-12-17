@@ -34,7 +34,7 @@ pub fn off() -> dcontroller::Shared {
         resend_switch: std::sync::Arc::default(),
         netcfg: std::sync::Arc::default(),
         tls: None,
-        dstack_release: std::sync::Arc::default(),
+        dstack_pins: std::sync::Arc::default(),
     }
 }
 

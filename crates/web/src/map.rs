@@ -274,7 +274,7 @@ pub struct Node {
     pub badge: Option<(String, bool)>,
     /// Its own dsync clock (the device's follower or its PC's service,
     /// #124): the word and whether it is good; `None` when it gives none.
-    pub dsync: Option<(String, bool)>,
+    pub dsync: Option<(String, State)>,
     /// A camera's own loss at its capture (#124): the word and whether it
     /// is clean; `None` for a box that counts none.
     pub capture: Option<(String, bool)>,
@@ -325,9 +325,9 @@ pub struct Node {
     /// `leg::open`): a bad of its own state, said on its box.
     pub leg_open: bool,
     /// A dstack device's version (#277), and its words when it is behind
-    /// the latest release: an amber trouble of its own (`dstackver::of`).
+    /// the rig's pin: an amber trouble of its own (`dstackver::of`).
     pub dstack: Option<String>,
-    pub dstack_behind: Option<String>,
+    pub dstack_off: Option<String>,
     /// What a PC box says of its services' legs (#280), read once on the
     /// whole graph so every view's frame is the same
     /// (`machines::rows::settle`): a Dante device's service, by name
@@ -364,7 +364,7 @@ impl Node {
             lamp: None,
             leg_open: false,
             dstack: None,
-            dstack_behind: None,
+            dstack_off: None,
             lead: None,
             leg_lines: Vec::new(),
             leg: None,
@@ -672,10 +672,13 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
             .nodes
             .iter()
             .find(|x| x.device.eq_ignore_ascii_case(&n.name))
-            .map(|x| match x.health().0 {
-                "ok" => ("dsync locked".to_owned(), true),
-                "warn" => ("dsync limping".to_owned(), false),
-                _ => ("dsync no time".to_owned(), false),
+            .map(|x| {
+                let state = match x.health().0 {
+                    "ok" => State::Ok,
+                    "warn" => State::Warn,
+                    _ => State::Bad,
+                };
+                (x.word().to_owned(), state)
             });
     }
 }
@@ -1131,14 +1134,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 (format!("clock {}", c.sync), false)
             }
         });
-        let (dstack, dstack_behind) = crate::dstackver::of(d, dev);
+        let (dstack, dstack_off) = crate::dstackver::of(dev);
         g.nodes.push(Node {
             badge,
             tx,
             rx,
             leg_open: crate::leg::open(dev.leg_filter.as_deref()),
             dstack,
-            dstack_behind,
+            dstack_off,
             ..Node::new(
                 dev.name.clone(),
                 NodeKind::Device,
@@ -3449,7 +3452,7 @@ mod tests {
             },
         );
         let n = g.nodes.iter().find(|n| n.name == name).unwrap();
-        assert_eq!(n.dsync, Some(("dsync locked".to_owned(), true)));
+        assert_eq!(n.dsync, Some(("dsync locked".to_owned(), State::Ok)));
         assert!(
             g.nodes
                 .iter()
@@ -3471,7 +3474,115 @@ mod tests {
             },
         );
         let n = g.nodes.iter().find(|n| n.name == name).unwrap();
-        assert_eq!(n.dsync, Some(("dsync no time".to_owned(), false)));
+        assert_eq!(n.dsync, Some(("dsync no time".to_owned(), State::Bad)));
+    }
+
+    /// A device's dsync clock follower, ready, locked to PTP.
+    fn follower(device: &str, settled: bool, holdover: bool) -> dcontroller_api::ClockNode {
+        dcontroller_api::ClockNode {
+            device: device.into(),
+            ready: true,
+            source: "follower".into(),
+            follower: Some(dcontroller_api::Follower {
+                locked: true,
+                settled,
+                holdover,
+                ..dcontroller_api::Follower::default()
+            }),
+            ..dcontroller_api::ClockNode::default()
+        }
+    }
+
+    #[test]
+    fn a_locked_clock_still_settling_is_fine_and_one_without_ptp_is_amber() {
+        // SNV 17.12.2026 15:59 (#277): mbc and the FOH PC had just started,
+        // their clocks locked and settling, and the Map turned them red and
+        // green in turn.
+        let d = Devices {
+            devices: vec![testkit::dev("mbc", 2, &[]), testkit::dev("band", 2, &[])],
+            ..Devices::default()
+        };
+        let mut g = build(&d, None, Span::default());
+        with_dsync(
+            &mut g,
+            &dcontroller_api::Clocks {
+                nodes: vec![follower("mbc", false, false), follower("band", true, true)],
+                ..dcontroller_api::Clocks::default()
+            },
+        );
+        let state = |n: &str| node_state(&g, node_of(&g, n).unwrap()).0;
+        assert_eq!(state("mbc"), State::Ok);
+        // On its own, no PTP heard: it plays on, amber, never red.
+        assert_eq!(state("band"), State::Warn);
+    }
+
+    #[test]
+    fn a_clock_on_the_pcs_service_never_says_no_ptp() {
+        // #277 review: its service's trouble is not "no PTP heard".
+        let d = Devices {
+            devices: vec![
+                testkit::dev("stopped", 2, &[]),
+                testkit::dev("loose", 2, &[]),
+            ],
+            ..Devices::default()
+        };
+        let node = |device: &str, poll: &str| dcontroller_api::ClockNode {
+            device: device.into(),
+            ready: true,
+            source: "service".into(),
+            service: Some(dcontroller_api::ServicePoll {
+                poll: poll.into(),
+                locked: false,
+                ..dcontroller_api::ServicePoll::default()
+            }),
+            ..dcontroller_api::ClockNode::default()
+        };
+        // After an anchor dstack calls each of them a holdover: the same
+        // words once it lasts.
+        for (poll, word, state) in [
+            ("no reply", "dsync not answering", "bad"),
+            ("not locked", "dsync not locked", "warn"),
+            ("step near", "dsync not ready", "warn"),
+        ] {
+            let mut n = node("pc", poll);
+            n.service.as_mut().unwrap().holdover = true;
+            n.service.as_mut().unwrap().locked = poll != "not locked";
+            n.unwell_ms = Some(60_000);
+            assert_eq!((n.word(), n.health().0), (word, state), "{poll}");
+        }
+        let mut g = build(&d, None, Span::default());
+        with_dsync(
+            &mut g,
+            &dcontroller_api::Clocks {
+                nodes: vec![node("stopped", "no reply"), node("loose", "usable")],
+                ..dcontroller_api::Clocks::default()
+            },
+        );
+        let said = |n: &str| node_state(&g, node_of(&g, n).unwrap());
+        assert_eq!(
+            said("stopped"),
+            (State::Bad, "dsync not answering".to_owned())
+        );
+        assert_eq!(said("loose"), (State::Bad, "dsync not locked".to_owned()));
+    }
+
+    #[test]
+    fn a_device_on_its_rig_pin_is_fine_whatever_dstack_released_since() {
+        // SNV 17.12.2026 (#277): OBS runs the dstack its rig pin names
+        // (0.6.298) while dstack's latest release was 0.6.305.
+        let d: Devices = serde_json::from_value(serde_json::json!({
+            "enabled": true, "interface": null, "error": null,
+            "dstack_latest": {"version": "0.6.305", "from": "release"},
+            "devices": [
+                {"name": "on-pin", "address": "10.0.0.1:4440", "dstack": "0.6.298", "dstack_pin": "0.6.298"},
+                {"name": "no-pin", "address": "10.0.0.2:4440", "dstack": "0.6.301"},
+            ],
+        }))
+        .unwrap();
+        let g = build(&d, None, Span::default());
+        for n in ["on-pin", "no-pin"] {
+            assert_eq!(node_state(&g, node_of(&g, n).unwrap()).0, State::Ok, "{n}");
+        }
     }
 
     #[test]
@@ -4407,26 +4518,24 @@ mod tests {
     }
 
     #[test]
-    fn a_device_behind_the_latest_dstack_is_amber_and_says_both_versions() {
-        // #277: `dstack` against `dstack_latest`; another maker's device and
-        // a device on the latest say nothing.
+    fn a_device_off_its_pinned_dstack_is_amber_and_says_both_versions() {
+        // #277: `dstack` against `dstack_pin`; another maker's device and
+        // a device on its pin say nothing.
         let mut old = testkit::dev("listen", 0, &[Some("desk")]);
         old.dstack = Some("0.6.280".into());
+        old.dstack_pin = Some("0.6.299".into());
         let mut new = testkit::dev("desk", 2, &[]);
         new.dstack = Some("0.6.299".into());
+        new.dstack_pin = Some("0.6.299".into());
         let d = Devices {
             devices: vec![new, old, testkit::dev("ptp", 2, &[])],
-            dstack_latest: Some(dcontroller_api::DstackLatest {
-                version: "0.6.299".into(),
-                from: "release".into(),
-            }),
             ..Devices::default()
         };
         let g = build(&d, None, Span::default());
         let at = |n: &str| node_of(&g, n).unwrap();
         assert_eq!(
             node_state(&g, at("listen")),
-            (State::Warn, "dstack 0.6.280, latest 0.6.299".to_owned())
+            (State::Warn, "dstack 0.6.280, pinned 0.6.299".to_owned())
         );
         assert_eq!(node_state(&g, at("desk")).0, State::Ok);
         assert_eq!(node_state(&g, at("ptp")).0, State::Ok);
@@ -4437,16 +4546,16 @@ mod tests {
         let mut m = testkit::machine_rig();
         let row = node_of(&m, "bridge").unwrap();
         m.nodes[row].dstack = Some("0.6.280".into());
-        m.nodes[row].dstack_behind = Some("dstack 0.6.280, latest 0.6.299".into());
+        m.nodes[row].dstack_off = Some("dstack 0.6.280, pinned 0.6.299".into());
         let a = only(&m, Layer::Audio);
         let s = svg(&a, &layout(&a), None);
         assert!(s.contains(r#"<tspan class="ver"> 0.6.280</tspan>"#), "{s}");
         // The line under the row, cut to the frame; the hover whole.
         assert!(
-            s.contains(r#"data-testid="map-row-why""#) && s.contains(">dstack 0.6.280, latest"),
+            s.contains(r#"data-testid="map-row-why""#) && s.contains(">dstack 0.6.280, pinned"),
             "{s}"
         );
-        assert!(s.contains("dstack 0.6.280, latest 0.6.299</title>"), "{s}");
+        assert!(s.contains("dstack 0.6.280, pinned 0.6.299</title>"), "{s}");
         let daw = views::machine_node_of(&a, "daw").unwrap();
         assert_eq!(
             machines::rows::summary(&a, daw),

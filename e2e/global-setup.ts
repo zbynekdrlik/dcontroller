@@ -3,8 +3,25 @@ import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, INTERCOM, NOSETTINGS, QUALITY, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
+import { DSYNC, INTERCOM, NOSETTINGS, PIN, QUALITY, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
 import { startSwitches } from "./fake-switch";
+
+// The rig's pin file (#277), in the shape of camera-box's `*-release.pin`.
+function startPin(): Promise<Server> {
+  const [host, port] = PIN.at.split(":");
+  return new Promise((ok, fail) => {
+    const server = createServer((req, res) => {
+      if (req.url !== PIN.path) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`# a stand-in pin\nE2E_RELEASE_TAG=v1.0.0\n${PIN.key}=v${PIN.version}\n`);
+    });
+    server.once("error", fail);
+    server.listen(Number(port), host, () => ok(server));
+  });
+}
 
 // The stand-in dsync service node: its status, as dsync's contract names
 // the fields (the ones it says are no health, `offset_ns` and `settled`,
@@ -789,6 +806,7 @@ export default async function globalSetup() {
     await startDsync(DSYNC.old, null),
     await startDsync(DSYNC.newer, 2),
   ];
+  const pin = await startPin();
   const video = await startVideo();
   const service = await startService(SERVICE.at);
   const intercom = await startIntercom(INTERCOM.at);
@@ -797,7 +815,7 @@ export default async function globalSetup() {
   const switches = await startSwitches();
   return async () => {
     await switches();
-    for (const s of [...dsync, ...video, service, intercom, vdisplay, nosettings]) await new Promise((done) => s.close(done));
+    for (const s of [...dsync, pin, ...video, service, intercom, vdisplay, nosettings]) await new Promise((done) => s.close(done));
     for (const [c, what] of [
       [child, "dstack-dev"],
       [bridge, "bridge_device"],

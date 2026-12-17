@@ -290,10 +290,13 @@ pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
             if n.leg_open && firewall {
                 trouble.push((State::Bad, crate::leg::OPEN.to_owned()));
             }
-            for (text, good) in [&n.badge, &n.dsync, &n.capture].into_iter().flatten() {
+            for (text, good) in [&n.badge, &n.capture].into_iter().flatten() {
                 if !good {
                     trouble.push((State::Bad, text.clone()));
                 }
+            }
+            if let Some((text, st)) = n.dsync.as_ref().filter(|d| d.1 >= State::Warn) {
+                trouble.push((*st, text.clone()));
             }
             if let Some((text, st)) = n.out.as_ref().filter(|o| o.1 >= State::Warn) {
                 trouble.push((*st, text.clone()));
@@ -302,8 +305,8 @@ pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
             if let Some(t) = n.lamp {
                 trouble.push((State::Warn, t.words().to_owned()));
             }
-            // Behind the latest dstack release (#277).
-            if let Some(w) = &n.dstack_behind {
+            // Off the dstack the rig's pin names (#277).
+            if let Some(w) = &n.dstack_off {
                 trouble.push((State::Warn, w.clone()));
             }
             match trouble.iter().map(|t| t.0).max() {

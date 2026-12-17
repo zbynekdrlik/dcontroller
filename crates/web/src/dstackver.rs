@@ -1,91 +1,84 @@
-//! Which dstack each Dante device runs, against the latest release (#277,
-//! dstack#616): a device behind it is an amber trouble of its box (its
-//! row in a PC box) and the Network tile names them; other makers' devices
-//! show nothing. The latest comes from the server (`/api/devices`
-//! `dstack_latest`: the release, or the server's own dstack while none was
-//! read). Pure.
+//! Which dstack each Dante device runs, against the version the rig's pin
+//! names for it (#277): a device off its pin, older or newer, is an amber
+//! trouble of its box (its row in a PC box) and the Network tile names it.
+//! A device no pin names shows its version and is not judged, another
+//! maker's device shows nothing. Never judged by dstack's latest release:
+//! the rig runs pinned builds, and a release turned every one of them
+//! amber (owner, 17.12.2026). Pure.
 
 use dcontroller_api::{Device, Devices};
 
-/// A device's dstack version and, when it is behind the latest, the words
-/// its box says: `dstack 0.6.280, latest 0.6.299`.
-pub fn of(d: &Devices, dev: &Device) -> (Option<String>, Option<String>) {
+/// A device's dstack version and, when it is not the pinned one, the words
+/// its box says: `dstack 0.6.280, pinned 0.6.298`.
+pub fn of(dev: &Device) -> (Option<String>, Option<String>) {
     let Some(v) = dev.dstack.as_deref() else {
         return (None, None);
     };
-    let behind = d
-        .dstack_latest
-        .as_ref()
-        .filter(|l| l.behind(v) == Some(true))
-        .map(|l| format!("dstack {v}, latest {}", l.version));
-    (Some(v.to_owned()), behind)
+    let off = dev
+        .dstack_pin
+        .as_deref()
+        .filter(|pin| *pin != v)
+        .map(|pin| format!("dstack {v}, pinned {pin}"));
+    (Some(v.to_owned()), off)
 }
 
-/// The listed devices behind the latest, by name, in the list's order.
-pub fn behind(d: &Devices) -> Vec<&str> {
+/// The listed devices off their pin, by name, in the list's order.
+pub fn off_pin(d: &Devices) -> Vec<&str> {
     d.devices
         .iter()
-        .filter(|x| of(d, x).1.is_some())
+        .filter(|x| of(x).1.is_some())
         .map(|x| x.name.as_str())
         .collect()
 }
 
-/// The Network tile's words for `n` devices behind (`n` > 0).
-pub fn tile_words(n: usize, d: &Devices) -> String {
-    let latest = d
-        .dstack_latest
-        .as_ref()
-        .map_or(String::new(), |l| format!(" {}", l.version));
+/// The Network tile's words for `n` devices off their pin (`n` > 0).
+pub fn tile_words(n: usize) -> String {
     match n {
-        1 => format!("1 device behind dstack{latest}"),
-        n => format!("{n} devices behind dstack{latest}"),
+        1 => "1 device off its pinned dstack".to_owned(),
+        n => format!("{n} devices off their pinned dstack"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::DstackLatest;
 
-    fn rig(latest: Option<&str>) -> Devices {
-        let dev = |name: &str, v: Option<&str>| Device {
+    fn dev(name: &str, v: Option<&str>, pin: Option<&str>) -> Device {
+        Device {
             name: name.into(),
             dstack: v.map(str::to_owned),
+            dstack_pin: pin.map(str::to_owned),
             ..Device::default()
-        };
-        Devices {
-            devices: vec![
-                dev("presenter-listen-pp", Some("0.6.280")),
-                dev("dsg", Some("0.6.299")),
-                dev("dante-ptp", None),
-                dev("odd", Some("new")),
-            ],
-            dstack_latest: latest.map(|v| DstackLatest {
-                version: v.into(),
-                from: "release".into(),
-            }),
-            ..Devices::default()
         }
     }
 
     #[test]
-    fn a_device_behind_the_latest_says_both_versions_and_others_say_nothing() {
-        let d = rig(Some("0.6.299"));
+    fn only_a_device_off_its_pin_says_both_versions() {
+        let pin = Some("0.6.298");
+        let d = Devices {
+            devices: vec![
+                dev("old", Some("0.6.280"), pin),
+                dev("on-pin", Some("0.6.298"), pin),
+                dev("newer", Some("0.6.305"), pin),
+                dev("no-pin", Some("0.6.301"), None),
+                dev("ptp", None, None),
+            ],
+            ..Devices::default()
+        };
+        let said = |i: usize| of(&d.devices[i]);
         assert_eq!(
-            of(&d, &d.devices[0]),
+            said(0),
             (
                 Some("0.6.280".into()),
-                Some("dstack 0.6.280, latest 0.6.299".into())
+                Some("dstack 0.6.280, pinned 0.6.298".into())
             )
         );
-        assert_eq!(of(&d, &d.devices[1]), (Some("0.6.299".into()), None));
-        // Another maker's device; a version that does not read.
-        assert_eq!(of(&d, &d.devices[2]), (None, None));
-        assert_eq!(of(&d, &d.devices[3]), (Some("new".into()), None));
-        assert_eq!(behind(&d), ["presenter-listen-pp"]);
-        assert_eq!(tile_words(1, &d), "1 device behind dstack 0.6.299");
-        assert_eq!(tile_words(3, &d), "3 devices behind dstack 0.6.299");
-        // No latest known (an older server): nothing is behind.
-        assert!(behind(&rig(None)).is_empty());
+        assert_eq!(said(1), (Some("0.6.298".into()), None));
+        assert_eq!(said(2).1.as_deref(), Some("dstack 0.6.305, pinned 0.6.298"));
+        assert_eq!(said(3), (Some("0.6.301".into()), None));
+        assert_eq!(said(4), (None, None));
+        assert_eq!(off_pin(&d), ["old", "newer"]);
+        assert_eq!(tile_words(1), "1 device off its pinned dstack");
+        assert_eq!(tile_words(2), "2 devices off their pinned dstack");
     }
 }

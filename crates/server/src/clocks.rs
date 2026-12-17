@@ -96,7 +96,27 @@ pub fn node(device: &str, f: &ClockFigures) -> api::ClockNode {
             freq_ppb: x.freq_ppb,
             grandmaster: x.grandmaster.map(mac),
         }),
+        unwell_ms: None,
     }
+}
+
+/// A read this long after the one before it says nothing of the time
+/// between them: twice what [`MISSES`] missed asks take, well below
+/// [`RETRY_QUIET`].
+const GAP: Duration = Duration::from_secs(2 * READ_EVERY.as_secs() * (MISSES as u64 + 1));
+
+/// For how long `new` is not at its best for its cause: since the first
+/// read that said it (`before`: the read before it, and how long ago),
+/// `None` while it is. Another cause, or a gap in the reads, starts anew.
+fn unwell(new: &api::ClockNode, before: Option<(&api::ClockNode, Duration)>) -> Option<u64> {
+    let cause = new.unwell()?;
+    let so_far = before
+        .filter(|(b, ago)| b.unwell() == Some(cause) && *ago <= GAP)
+        .and_then(|(b, ago)| {
+            let ago = u64::try_from(ago.as_millis()).unwrap_or(u64::MAX);
+            b.unwell_ms.map(|ms| ms.saturating_add(ago))
+        });
+    Some(so_far.unwrap_or(0))
 }
 
 /// Every device read within [`STALE_S`], by name, each with its read's age.
@@ -162,9 +182,10 @@ fn heard_from(latest: &Latest, device: &str, heard: Heard<ClockFigures>) {
                 info!(%device, source = ?f.source, ready = f.ready,
                     "clocks: device answers its clock figures");
             }
-            let new = node(device, &f);
+            let mut new = node(device, &f);
             let mut map = latest.write().unwrap_or_else(|e| e.into_inner());
             let key = device.to_ascii_lowercase();
+            new.unwell_ms = unwell(&new, map.get(&key).map(|(n, at)| (n, at.elapsed())));
             // A change of health is worth a line: it is the event.
             let before = map.get(&key).map(|(n, _)| n.health());
             if before.as_ref().is_some_and(|b| *b != new.health()) {
@@ -241,6 +262,45 @@ mod tests {
         let n = node("pc", &on_service);
         assert_eq!(n.source, "service");
         assert_eq!(n.health(), ("bad", "dsync service: no reply".to_owned()));
+    }
+
+    #[test]
+    fn how_long_a_clock_is_not_at_its_best_is_counted_from_its_first_such_read() {
+        let mut unsettled = figures();
+        unsettled.follower.as_mut().unwrap().settled = false;
+        let well = node("dsg", &figures());
+        let mut n = node("dsg", &unsettled);
+        let two = Duration::from_secs(2);
+        assert_eq!(unwell(&well, None), None);
+        // The first read that says it, after a good one or as the first.
+        assert_eq!(unwell(&n, None), Some(0));
+        assert_eq!(unwell(&n, Some((&well, two))), Some(0));
+        n.unwell_ms = Some(4_000);
+        assert_eq!(unwell(&n, Some((&n, two))), Some(6_000));
+        // Well again: nothing left of it.
+        assert_eq!(unwell(&well, Some((&n, two))), None);
+    }
+
+    #[test]
+    fn the_count_starts_again_with_another_cause_and_after_a_gap_in_the_reads() {
+        let two = Duration::from_secs(2);
+        let with = |settled: bool, holdover: bool| {
+            let mut f = figures();
+            let x = f.follower.as_mut().unwrap();
+            (x.settled, x.holdover) = (settled, holdover);
+            node("dsg", &f)
+        };
+        // The PTP leader was off for 20 minutes and is back: the clock
+        // locks and settles, no fault from the minutes before.
+        let mut alone = with(true, true);
+        alone.unwell_ms = Some(1_200_000);
+        let settling = with(false, false);
+        assert_eq!(unwell(&settling, Some((&alone, two))), Some(0));
+        // Not read for five minutes: what it was before says nothing of
+        // the time between.
+        let mut before = with(false, false);
+        before.unwell_ms = Some(4_000);
+        assert_eq!(unwell(&settling, Some((&before, RETRY_QUIET))), Some(0));
     }
 
     #[test]

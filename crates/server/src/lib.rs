@@ -123,6 +123,11 @@ pub struct Config {
     /// nothing of the proxy is installed or touched.
     #[serde(default)]
     pub sni: Option<sni::Config>,
+    /// The rig's pin files that name a dstack version (#277),
+    /// `[[dstack_pins]] model, url, key`: a device of that model running
+    /// another version is said on the Map. Site facts: in the box's config.
+    #[serde(default)]
+    pub dstack_pins: Vec<dstackver::Entry>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -143,6 +148,7 @@ impl Config {
         let cfg: Self = toml::from_str(text)?;
         far::check(&cfg.far_bridges, &cfg.far_control).map_err(anyhow::Error::msg)?;
         services::check(&cfg.services).map_err(anyhow::Error::msg)?;
+        dstackver::check(&cfg.dstack_pins).map_err(anyhow::Error::msg)?;
         if let Some(sw) = &cfg.switches {
             switches::check(sw, cfg.dante_interface.as_deref()).map_err(anyhow::Error::msg)?;
         }
@@ -236,8 +242,8 @@ pub struct Shared {
     pub netcfg: std::sync::Arc<netcfg::NetCfg>,
     /// The certificate's state with `[tls]` (#247).
     pub tls: Option<std::sync::Arc<tls::State>>,
-    /// dstack's latest release as last read (#277).
-    pub dstack_release: dstackver::Latest,
+    /// The dstack the rig's pins name, per device model (#277).
+    pub dstack_pins: dstackver::Pins,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -403,12 +409,12 @@ async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices
             tracing::error!(error = %e, "known devices: task failed");
             (Vec::new(), Vec::new())
         });
-    d.dstack_latest = Some(dstackver::judge(
-        s.dstack_release
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_deref(),
-    ));
+    {
+        let pins = s.dstack_pins.read().unwrap_or_else(|e| e.into_inner());
+        for x in &mut d.devices {
+            x.dstack_pin = dstackver::pin_of(&pins, x.model.as_deref());
+        }
+    }
     axum::Json(d)
 }
 

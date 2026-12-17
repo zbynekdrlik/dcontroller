@@ -192,7 +192,7 @@ pub fn dsync_summary(c: &Clocks) -> (String, bool) {
     }
     let mut line = format!("dsync: {good} of {} locked", c.nodes.len());
     if limping > 0 {
-        line.push_str(&format!(" · {limping} limping"));
+        line.push_str(&format!(" · {limping} with a warning"));
     }
     if !bad.is_empty() {
         line.push_str(&format!(" · no usable time: {}", bad.join(", ")));
@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(
             dsync_summary(&c),
             (
-                "dsync: 2 of 4 locked · 1 limping · no usable time: lost".to_owned(),
+                "dsync: 2 of 4 locked · 1 with a warning · no usable time: lost".to_owned(),
                 true
             )
         );

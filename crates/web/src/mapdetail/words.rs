@@ -182,9 +182,9 @@ pub(super) fn what(d: Detail) -> Option<String> {
                     .or_else(|| map::video_node_of(g, &name))
                     .map_or_else(String::new, |n| {
                         let node = &g.nodes[n];
-                        // Its dstack (#277): behind the latest in words.
+                        // Its dstack (#277): off its pin in words.
                         let dstack = node
-                            .dstack_behind
+                            .dstack_off
                             .clone()
                             .or_else(|| node.dstack.as_ref().map(|v| format!("dstack {v}")));
                         let words: Vec<&str> = [
