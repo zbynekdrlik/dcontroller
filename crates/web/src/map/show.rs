@@ -104,13 +104,10 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
         None => false,
     };
     // A box goes with the box it hangs from, at any depth (an ASIO side
-    // with its bridge). A machine (#260) goes when none of its rows of
-    // this view is left: a part left out is no row, and a frame of other
-    // views' rows only would stand for nothing here.
-    let emptied = |m: usize| {
-        g.nodes[m].kind == NodeKind::Machine
-            && rows_of(g, m).into_iter().all(|r| g.nodes[r].dim || gone(r))
-    };
+    // with its bridge). A machine (#260) goes when none of its rows is
+    // left: a part left out is no row.
+    let emptied =
+        |m: usize| g.nodes[m].kind == NodeKind::Machine && rows_of(g, m).into_iter().all(gone);
     let left_out = |i: usize| {
         let mut at = Some(i);
         // A loop in `of` (none is built) stops after as many steps as boxes.

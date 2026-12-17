@@ -791,6 +791,8 @@ impl State {
             absent: Vec::new(),
             same_names: self.same_names.clone(),
             renamed: Vec::new(),
+            // Filled by the server (`dstackver`).
+            dstack_latest: None,
             devices: self
                 .devices
                 .values()
@@ -817,6 +819,7 @@ impl State {
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
                     leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
+                    dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
                     read_at: e.read_at,
                     error: e.error.clone(),
                     carriage: self
@@ -2346,5 +2349,28 @@ mod tests {
         // Filtered again: the key goes, and the word with it.
         s.apply(Change::Changed(with("open", 1, None)));
         assert_eq!(of(&s, "open"), None);
+    }
+
+    #[test]
+    fn a_devices_dstack_version_comes_from_its_arc_record() {
+        // #277: `dstack_vers` as the record says it; none on another
+        // maker's device.
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let mut ours = dev("ours", 1);
+        ours.txt
+            .insert(dstack::announce::VERSION_KEY.into(), "0.6.280".into());
+        s.apply(Change::Added(ours));
+        s.apply(Change::Added(dev("theirs", 2)));
+        let of = |n: &str| {
+            s.view()
+                .devices
+                .into_iter()
+                .find(|d| d.name == n)
+                .unwrap()
+                .dstack
+        };
+        assert_eq!(of("ours").as_deref(), Some("0.6.280"));
+        assert_eq!(of("theirs"), None);
+        assert_eq!(s.view().dstack_latest, None, "the server fills it");
     }
 }

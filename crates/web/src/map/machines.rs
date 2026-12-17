@@ -17,32 +17,58 @@ use dcontroller_api::machines::{Machine, goes_by, went_by};
 use dcontroller_api::service::Service;
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
-use super::views::{machine_of, node_state, rows_of};
+use super::views::{machine_of, rows_of};
 use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, short, show};
 
 /// The second line of a machine with no name of its own: it carries its
 /// shared address until the operator names it.
 pub const NO_NAME: &str = "no name set";
 
-/// A machine's frame: its head (the machine's name), a row per part, and
-/// the room under the last row.
-const HEAD_H: f64 = 28.0;
-pub const ROW_H: f64 = 22.0;
+/// A machine's frame (#280): its head (its name and what it says, its
+/// addresses), its rows (each with its lines of words), its notes, and
+/// the room under the last.
+const HEAD_H: f64 = 40.0;
+pub use rows::ROW_H;
 const PAD_H: f64 = 5.0;
+/// How far a part stands in under its service.
+pub const SUB_X: f64 = 14.0;
 
-/// A machine's frame at (`x`, `y`), `w` wide, and the rect of each of its
-/// `rows`: every part keeps a rect of its own, so its lines end at its row.
-pub(super) fn frame(x: f64, y: f64, w: f64, rows: usize) -> (Rect, Vec<Rect>) {
-    let h = HEAD_H + rows as f64 * ROW_H + PAD_H;
-    let each = (0..rows)
-        .map(|r| Rect {
+/// Machine `m`'s frame at (`x`, `y`), `w` wide, and each row's box with
+/// its rect (its name line: its lines end there; a part under its service
+/// stands in by [`SUB_X`]).
+pub(super) fn frame(g: &Graph, m: usize, x: f64, y: f64, w: f64) -> (Rect, Vec<(usize, Rect)>) {
+    let mut at = y + HEAD_H;
+    let mut each = Vec::new();
+    for e in rows::entries(g, m) {
+        let (dx, h) = if e.sub {
+            (SUB_X, rows::SUB_H)
+        } else {
+            (0.0, ROW_H)
+        };
+        each.push((
+            e.node,
+            Rect {
+                x: x + dx,
+                y: at,
+                w: w - dx,
+                h,
+            },
+        ));
+        at += e.height();
+    }
+    at += rows::notes(g, m)
+        .iter()
+        .map(rows::Note::height)
+        .sum::<f64>();
+    (
+        Rect {
             x,
-            y: y + HEAD_H + r as f64 * ROW_H,
+            y,
             w,
-            h: ROW_H,
-        })
-        .collect();
-    (Rect { x, y, w, h }, each)
+            h: at - y + PAD_H,
+        },
+        each,
+    )
 }
 
 /// The parts of `g` (a Dante device, an absent one, a video node, a rig
@@ -161,12 +187,15 @@ pub fn with_machines(
             ..e.clone()
         })
         .collect();
-    Graph {
+    let mut out = Graph {
         nodes,
         edges,
         places: g.places.clone(),
         parts,
-    }
+    };
+    // What each frame says of its services' legs, on the whole graph.
+    rows::settle(&mut out);
+    out
 }
 
 /// The name machine `m` went by before its services named it (`went`,
@@ -200,11 +229,8 @@ pub fn unnamed(n: &Node) -> bool {
     n.kind == NodeKind::Machine && n.lines[1] == NO_NAME
 }
 
-/// What a row holds: its name's characters with no words beside it and
-/// their room in px (the row's width without the dot and the edges), its
-/// words' characters at most and a word character's width in px.
-const NAME: usize = 25;
-const NAME_PX: f64 = 163.0;
+/// What a row holds at its right: its words' characters at most and a
+/// word character's width in px.
 const WORDS: usize = 20;
 const WORD_PX: f64 = 5.7;
 
@@ -262,7 +288,7 @@ pub fn row(g: &Graph, i: usize) -> Row {
             part_name(n).to_owned()
         };
     let hidden = n.hidden_sources.len();
-    let (state, trouble) = node_state(g, i);
+    let (state, trouble) = rows::row_state(g, i);
     if state >= State::Warn {
         return Row {
             label,
@@ -300,84 +326,163 @@ pub fn row(g: &Graph, i: usize) -> Row {
     }
 }
 
-/// A machine's head or one of its rows as SVG (#260), at `r`: box `i` of
-/// `g`. `marks` are the class words every box carries (its own trouble,
-/// chosen or an end of what is, calm, found), `data` the attributes the
-/// page reads off every box (its place, the name a drag moves, what a
-/// click chooses).
+/// A machine's head or one of its rows as SVG (#260; #280's look), at
+/// `r`: box `i` of `g`. `marks` are the class words every box carries (its
+/// own trouble, chosen or an end of what is, calm, found), `data` the
+/// attributes the page reads off every box (its place, the name a drag
+/// moves, what a click chooses).
 pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
     let n = &g.nodes[i];
     if n.kind == NodeKind::Machine {
-        // Its head: its name (its address in the muted colour until it is
-        // named); a click on it chooses the machine.
-        let unnamed = unnamed(n);
-        return format!(
-            r#"<g class="node machine{marks}" data-testid="map-node" data-node="{}" data-machine="{}"{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name{}" x="{:.1}" y="{:.1}">{}</text></g>"#,
-            esc(&n.name),
-            esc(&n.name),
-            esc(&format!(
-                "{} · {}",
-                n.name,
-                if unnamed { &n.lines[1] } else { &n.lines[0] }
-            )),
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            if unnamed { " unnamed" } else { "" },
-            r.x + 12.0,
-            r.y + 19.0,
-            esc(&short(&n.name, 24)),
-        );
+        return head(g, i, r, marks, data);
     }
-    // A row: the part's name and only what is notable; a click chooses the
-    // part, a drag moves its machine.
+    let m = machine_of(g, i).or_else(|| rows::framed(g, i));
+    let entry = m.and_then(|m| rows::entries(g, m).into_iter().find(|e| e.node == i));
+    let sub = entry.as_ref().is_some_and(|e| e.sub);
+    // A row: its dot, its name (a service's app, then its version
+    // muted), its word at the right; its lines of words under it. A
+    // click chooses the part, a drag moves its machine.
     let row = row(g, i);
+    let (word, state) = rows::row_word(g, i);
     let kind = match n.kind {
         NodeKind::Missing => " missing",
         NodeKind::Video => " video",
         NodeKind::Service => " service",
+        NodeKind::Leg => " leg",
         _ => "",
     };
-    // A service's row carries its id, as its box does.
     let service = if n.kind == NodeKind::Service {
         format!(r#" data-service="{}""#, esc(&n.name))
     } else {
         String::new()
     };
-    let said = said(&row);
-    // What the name may take beside its words.
-    let room = match said.chars().count() {
-        0 => NAME,
-        w => (((NAME_PX - w as f64 * WORD_PX - 8.0) / (NAME_PX / NAME as f64)) as usize).max(6),
+    // Grey only off or not answering, always with its word (#280).
+    let dot = if n.unreachable || n.off || n.kind == NodeKind::Missing {
+        "off"
+    } else {
+        match state {
+            State::Warn | State::Bad => state.class(),
+            State::Ok => "ok",
+            State::Unknown => "off",
+        }
     };
-    let colour = match row.state {
-        State::Warn | State::Bad => format!(" {}", row.state.class()),
-        State::Ok | State::Unknown => String::new(),
+    let (name, version) = label(g, i, &row.label, sub);
+    // What stands at the right: its word, or a Dante device's channels
+    // (left out when the name needs their room: its hover says them); a
+    // mark for its sources left out (#255) stays.
+    let char_px = if sub { SUB_CHAR_PX } else { NAME_CHAR_PX };
+    let fits = |right: &str| {
+        let words = match right.chars().count().min(WORDS) {
+            0 => 0.0,
+            w => w as f64 * WORD_PX + 8.0,
+        };
+        ((r.w - 32.0 - words) / char_px) as usize
     };
-    let (x, y) = (r.x + r.w - 8.0, r.y + 15.0);
-    let words = if said.is_empty() {
-        String::new()
-    } else if row.hidden > 0 {
+    let right = match n.kind {
+        // A Dante device in trouble: its words are the line under it.
+        NodeKind::Device if state >= State::Warn => String::new(),
+        NodeKind::Device if word.is_empty() => {
+            let ch: Vec<String> = [(n.rx, "RX"), (n.tx, "TX")]
+                .into_iter()
+                .filter(|(k, _)| *k > 0)
+                .map(|(k, w)| format!("{k} {w}"))
+                .collect();
+            let ch = ch.join(" · ");
+            if name.chars().count() <= fits(&ch) {
+                ch
+            } else {
+                String::new()
+            }
+        }
+        _ => word.clone(),
+    };
+    let right = match row.hidden {
+        0 => right,
+        k if right.is_empty() => format!("+{k} off"),
+        k => format!("{right} +{k} off"),
+    };
+    let tone = match (dot, state) {
+        ("off", _) => " off",
+        (_, State::Warn | State::Bad) => {
+            if state == State::Warn {
+                " warn"
+            } else {
+                " bad"
+            }
+        }
+        (_, State::Ok)
+            if !right.is_empty() && matches!(n.kind, NodeKind::Service | NodeKind::Video) =>
+        {
+            " ok"
+        }
+        _ => "",
+    };
+    let right_x = r.x + r.w - 8.0;
+    let mid = r.y + r.h / 2.0;
+    let base = mid + 4.0;
+    let testid = if row.hidden > 0 {
         format!(
-            r#"<text class="badge{colour}" data-testid="map-node-hidden" data-count="{}" x="{x:.1}" y="{y:.1}" text-anchor="end"><title>{}</title>{}</text>"#,
-            row.hidden,
-            esc(&show::hidden_hover(&n.hidden_sources)),
-            esc(&said)
+            r#" data-testid="map-node-hidden" data-count="{}""#,
+            row.hidden
         )
     } else {
+        r#" data-testid="map-row-words""#.to_owned()
+    };
+    let hidden_hover = if row.hidden > 0 {
         format!(
-            r#"<text class="badge{colour}" data-testid="map-row-words" x="{x:.1}" y="{y:.1}" text-anchor="end">{}</text>"#,
-            esc(&said)
+            "<title>{}</title>",
+            esc(&show::hidden_hover(&n.hidden_sources))
+        )
+    } else {
+        String::new()
+    };
+    let right_svg = if right.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<text class="badge{tone}"{testid} x="{right_x:.1}" y="{base:.1}" text-anchor="end">{hidden_hover}{}</text>"#,
+            esc(&said(&Row {
+                words: right.clone(),
+                ..row.clone()
+            }))
         )
     };
+    // The name takes what the word leaves.
+    let name_room = fits(&right).max(6);
+    let shown = short(&name, name_room);
+    let version_svg = match version {
+        Some(v) if shown.chars().count() + 1 + v.chars().count() <= name_room => {
+            format!(r#"<tspan class="ver"> {}</tspan>"#, esc(&v))
+        }
+        _ => String::new(),
+    };
+    // Its lines of words, inside the row (dimmed with it); cut to the
+    // frame's width, the row's hover says them whole.
+    let unders: Vec<&rows::Under> = entry.iter().flat_map(|e| e.under.iter()).collect();
+    let under_room = (((r.w - 32.0) / UNDER_CHAR_PX) as usize).max(8);
+    let mut under = String::new();
+    for (k, u) in unders.iter().enumerate() {
+        let y = r.y + r.h + k as f64 * rows::UNDER_H + 10.0;
+        under.push_str(&format!(
+            r#"<text class="why {}" data-testid="map-row-why" x="{:.1}" y="{y:.1}">{}</text>"#,
+            u.state.class(),
+            r.x + 24.0,
+            esc(&short(&u.text, under_room))
+        ));
+    }
     let hover: Vec<&str> = [n.name.as_str(), n.lines[0].as_str(), row.words.as_str()]
         .into_iter()
+        .chain(
+            unders
+                .iter()
+                .map(|u| u.text.as_str())
+                .filter(|t| !row.words.contains(t)),
+        )
         .filter(|t| !t.is_empty())
         .collect();
     format!(
-        r#"<g class="node{kind} row{marks}{}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot" cx="{:.1}" cy="{:.1}" r="3.5"/><text class="name" x="{:.1}" y="{:.1}">{}</text>{words}</g>"#,
-        if n.dim { " dim" } else { "" },
+        r#"<g class="node{kind} row{}{marks}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot {dot}" cx="{:.1}" cy="{mid:.1}" r="{}"/><text class="name" x="{:.1}" y="{base:.1}">{}{version_svg}</text>{right_svg}{under}</g>"#,
+        if sub { " sub" } else { "" },
         if n.off { " off" } else { "" },
         esc(&n.name),
         esc(&crate::lamps::with_hover(n, hover.join(" · "))),
@@ -389,10 +494,105 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         r.y,
         r.w - 2.0,
         r.x + 13.0,
-        r.y + r.h / 2.0,
+        if sub { 3.0 } else { 3.5 },
         r.x + 24.0,
-        r.y + 15.0,
-        esc(&short(&row.label, room)),
+        esc(&shown),
+    )
+}
+
+/// A character's width in a line of words under a row (10.5 px); the
+/// row's hover says the line whole.
+const UNDER_CHAR_PX: f64 = 5.6;
+/// A name character's width in a row (12 px) and in a part's row under
+/// its service (11 px).
+const NAME_CHAR_PX: f64 = 6.6;
+const SUB_CHAR_PX: f64 = 6.0;
+
+/// A row's name and its version (muted, after it): a service by its app
+/// and version, a video node by its kind (`obs`), a Dante device under its
+/// service as `Dante <name>`, every other part by its name.
+fn label(g: &Graph, i: usize, label: &str, sub: bool) -> (String, Option<String>) {
+    let n = &g.nodes[i];
+    match n.kind {
+        NodeKind::Service => match (&n.app, n.lines[0].split_once(' ')) {
+            (Some(app), Some((_, v))) if n.lines[0].starts_with(app.as_str()) => {
+                (app.clone(), Some(v.to_owned()))
+            }
+            _ => (label.to_owned(), None),
+        },
+        NodeKind::Video => match label.strip_prefix("video · ") {
+            Some(kind) => (kind.to_owned(), None),
+            None => (label.to_owned(), None),
+        },
+        // Its dstack version muted after it (#277).
+        NodeKind::Device | NodeKind::Missing if sub => {
+            (format!("Dante {}", n.name), n.dstack.clone())
+        }
+        NodeKind::Device => (label.to_owned(), n.dstack.clone()),
+        _ => (label.to_owned(), None),
+    }
+}
+
+/// A machine's head (#280): its name, what it says at the right (`ok`, `N
+/// problems`, `not answering`), its addresses under them, and its notes
+/// at the frame's foot. A click on it chooses the machine.
+fn head(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
+    let n = &g.nodes[i];
+    let unnamed = unnamed(n);
+    let (sum, tone) = rows::summary(g, i);
+    let notes = rows::notes(g, i);
+    let mut foot = String::new();
+    let mut y = r.y + r.h - 5.0 - notes.iter().map(rows::Note::height).sum::<f64>();
+    for note in &notes {
+        foot.push_str(&format!(
+            r#"<g data-testid="map-machine-note"><path class="sep" d="M{:.1},{y:.1} h{:.0}"/><circle class="dot {c}" cx="{:.1}" cy="{:.1}" r="3.5"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="badge {c}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text><text class="why {c}" x="{:.1}" y="{:.1}">{}</text></g>"#,
+            r.x + 1.0,
+            r.w - 2.0,
+            r.x + 13.0,
+            y + rows::ROW_H / 2.0,
+            r.x + 24.0,
+            y + rows::ROW_H / 2.0 + 4.0,
+            esc(note.title),
+            r.x + r.w - 8.0,
+            y + rows::ROW_H / 2.0 + 4.0,
+            esc(note.word),
+            r.x + 24.0,
+            y + rows::ROW_H + 10.0,
+            esc(&short(note.why, (((r.w - 32.0) / UNDER_CHAR_PX) as usize).max(8))),
+            c = note.state.class(),
+        ));
+        y += note.height();
+    }
+    format!(
+        r#"<g class="node machine{marks}" data-testid="map-node" data-node="{}" data-machine="{}"{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name{}" x="{:.1}" y="{:.1}">{}</text><text class="sum {tone}" data-testid="map-machine-sum" x="{:.1}" y="{:.1}" text-anchor="end">{}</text><text class="addr" x="{:.1}" y="{:.1}">{}</text>{foot}</g>"#,
+        esc(&n.name),
+        esc(&n.name),
+        esc(&format!(
+            "{} · {}{}",
+            n.name,
+            if unnamed { &n.lines[1] } else { &n.lines[0] },
+            notes
+                .iter()
+                .map(|x| format!(" · {} {}: {}", x.title, x.word, x.why))
+                .collect::<String>()
+        )),
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        if unnamed { " unnamed" } else { "" },
+        r.x + 12.0,
+        r.y + 19.0,
+        esc(&short(
+            &n.name,
+            24usize.saturating_sub(sum.chars().count() / 2 + 1).max(10)
+        )),
+        r.x + r.w - 10.0,
+        r.y + 19.0,
+        esc(&sum),
+        r.x + 12.0,
+        r.y + 33.0,
+        esc(&short(&n.lines[0], 36)),
     )
 }
 
@@ -600,5 +800,6 @@ mod drawn;
 mod joins;
 #[cfg(test)]
 mod placed;
+pub mod rows;
 #[cfg(test)]
 mod tests;

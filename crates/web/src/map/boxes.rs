@@ -57,7 +57,10 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
     // A machine's frame and its rows (#260), with the same marks as
     // every box: its own trouble, chosen or an end of what is chosen,
     // calm, found.
-    if n.kind == NodeKind::Machine || machine_of(g, i).is_some() {
+    if n.kind == NodeKind::Machine
+        || machine_of(g, i).is_some()
+        || machines::rows::framed(g, i).is_some()
+    {
         let marks = format!(
             "{}{}{}{}",
             match m.states[i] {

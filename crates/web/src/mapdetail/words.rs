@@ -182,9 +182,15 @@ pub(super) fn what(d: Detail) -> Option<String> {
                     .or_else(|| map::video_node_of(g, &name))
                     .map_or_else(String::new, |n| {
                         let node = &g.nodes[n];
+                        // Its dstack (#277): behind the latest in words.
+                        let dstack = node
+                            .dstack_behind
+                            .clone()
+                            .or_else(|| node.dstack.as_ref().map(|v| format!("dstack {v}")));
                         let words: Vec<&str> = [
                             Some(node.lines[0].as_str()),
                             Some(node.lines[1].as_str()),
+                            dstack.as_deref(),
                             node.badge.as_ref().map(|b| b.0.as_str()),
                             node.dsync.as_ref().map(|b| b.0.as_str()),
                             node.capture.as_ref().map(|b| b.0.as_str()),

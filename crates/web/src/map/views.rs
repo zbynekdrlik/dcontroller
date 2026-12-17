@@ -56,10 +56,8 @@ pub fn is_intercom(app: Option<&str>) -> bool {
 /// the bridges' ways; Video the video nodes and every rig service that is
 /// no intercom, with the video lines and those services' legs; Intercom
 /// the [`INTERCOM`] services and their legs. A box attached to one the
-/// view does not show stands alone there. A machine (#260) stands in a
-/// view when one of its parts does (its own view's, or a line's end): then
-/// all its parts stand in its frame, those the view would not show by
-/// themselves dimmed ([`super::Node::dim`]).
+/// view does not show stands alone there. A machine (#260) stands in
+/// every view with all its rows (#280).
 pub fn only(g: &Graph, layer: Layer) -> Graph {
     let intercom =
         |i: usize| g.nodes[i].kind == NodeKind::Service && is_intercom(g.nodes[i].app.as_deref());
@@ -93,30 +91,21 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
                     .any(|e| keep_edge(e) && (e.from == i || e.to == i))
         })
         .collect();
-    // A machine with a part in the view: its frame and every part, the
-    // parts of another view dimmed.
-    let mut dim = vec![false; g.nodes.len()];
+    // Every machine stands in every view, whole (#280, owner 17.12.2026:
+    // a view changes only the lines drawn, never a box or a row): its
+    // frame, every row, the boxes of its services' own legs.
     for m in (0..g.nodes.len()).filter(|&m| g.nodes[m].kind == NodeKind::Machine) {
-        let rows = rows_of(g, m);
-        if !rows.iter().any(|&r| keep[r]) {
-            continue;
-        }
         keep[m] = true;
-        for r in rows {
-            dim[r] = !keep[r];
+        for r in rows_of(g, m) {
             keep[r] = true;
         }
     }
-    let mut out = sub(g, &keep, keep_edge);
-    // `sub` keeps the boxes in their order.
-    for (n, i) in out
-        .nodes
-        .iter_mut()
-        .zip((0..g.nodes.len()).filter(|&i| keep[i]))
-    {
-        n.dim = dim[i];
+    for (i, k) in keep.iter_mut().enumerate() {
+        if super::machines::rows::framed(g, i).is_some() {
+            *k = true;
+        }
     }
-    out
+    sub(g, &keep, keep_edge)
 }
 
 /// The machine box `i` is a row of (#260): the box it hangs from, when
@@ -215,6 +204,12 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// machine's (#260) is its worst part's, with each part in trouble named
 /// (a service by its app, never by its address).
 pub fn node_state(g: &Graph, i: usize) -> (State, String) {
+    state_of(g, i, true)
+}
+
+/// [`node_state`], with or without the box's Dante firewall (a PC box
+/// says it as its own note, #280).
+pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
     let n = &g.nodes[i];
     // A rig service that does not answer is said so (#260): its row stays.
     if n.unreachable {
@@ -232,11 +227,29 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
         NodeKind::Missing => (State::Unknown, n.lines[0].clone()),
         NodeKind::Leg => (State::Unknown, "reached by a leg".to_owned()),
         NodeKind::Machine => {
+            // Each row as its frame says it (#280): a service with its own
+            // parts down is in their trouble, a firewall that is off is the
+            // machine's note, not its device's.
+            use super::machines::rows;
             let rows: Vec<(usize, (State, String))> = rows_of(g, i)
                 .into_iter()
-                .map(|r| (r, node_state(g, r)))
+                .map(|r| {
+                    let (word, st) = rows::row_word(g, r);
+                    let (own, words) = rows::row_state(g, r);
+                    let words = if st > own { word } else { words };
+                    (r, (st.max(own), words))
+                })
                 .collect();
-            match rows.iter().map(|r| r.1.0).max() {
+            let notes: Vec<(State, String)> = rows::notes(g, i)
+                .iter()
+                .map(|n| (n.state, format!("{} {}", n.title, n.word)))
+                .collect();
+            let worst = rows
+                .iter()
+                .map(|r| r.1.0)
+                .chain(notes.iter().map(|n| n.0))
+                .max();
+            match worst {
                 Some(worst) if worst >= State::Warn => (
                     worst,
                     rows.iter()
@@ -244,6 +257,7 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
                         .map(|(r, (_, words))| {
                             format!("{}: {words}", super::machines::part_name(&g.nodes[*r]))
                         })
+                        .chain(notes.iter().map(|n| n.1.clone()))
                         .collect::<Vec<_>>()
                         .join(" · "),
                 ),
@@ -273,7 +287,7 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
                 trouble.push((State::Bad, format!("same name: {count} devices")));
             }
             // Its PC's Dante-leg filter reads open (#272).
-            if n.leg_open {
+            if n.leg_open && firewall {
                 trouble.push((State::Bad, crate::leg::OPEN.to_owned()));
             }
             for (text, good) in [&n.badge, &n.dsync, &n.capture].into_iter().flatten() {
@@ -287,6 +301,10 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
             // A camera's tally light not on its cambox's USB (#265).
             if let Some(t) = n.lamp {
                 trouble.push((State::Warn, t.words().to_owned()));
+            }
+            // Behind the latest dstack release (#277).
+            if let Some(w) = &n.dstack_behind {
+                trouble.push((State::Warn, w.clone()));
             }
             match trouble.iter().map(|t| t.0).max() {
                 None => (State::Ok, "ok".to_owned()),
@@ -307,11 +325,23 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
 /// its lines in `g` is amber or red. The one rule for "Problems only"'s
 /// calm boxes and for a device set "only on a problem" (#255).
 pub fn in_trouble(g: &Graph, i: usize) -> bool {
-    // A machine (#260): one of its parts, or a part's line.
+    use super::machines::rows;
+    // A machine (#260): one of its parts, or a part's line, or its own
+    // note (#280).
     if g.nodes[i].kind == NodeKind::Machine {
-        return rows_of(g, i).into_iter().any(|r| in_trouble(g, r));
+        return rows_of(g, i).into_iter().any(|r| in_trouble(g, r))
+            || !rows::notes(g, i).is_empty();
     }
-    node_state(g, i).0 >= State::Warn
+    // A row or a part in a frame as its frame says it (#280: its parts
+    // down, its service's legs into it, read on the whole graph), so a
+    // view that does not draw those legs still sees the trouble.
+    let own = if machine_of(g, i).is_some() || rows::framed(g, i).is_some() {
+        rows::shown_state(g, i)
+    } else {
+        node_state(g, i).0
+    };
+    own >= State::Warn
+        || g.nodes[i].leg_lines.iter().any(|l| l.0 >= State::Warn)
         || g.edges
             .iter()
             .any(|e| (e.from == i || e.to == i) && e.state >= State::Warn)
@@ -356,10 +386,13 @@ pub fn node_sel(g: &Graph, i: usize) -> Option<Sel> {
             device: g.nodes[b].name.clone(),
         }),
         NodeKind::Service => Some(Sel::Service { id: n.name.clone() }),
+        // Its leg; inside a frame (#280) in a view that does not draw the
+        // leg, the leg the whole graph gave it.
         NodeKind::Leg => g
             .edges
             .iter()
             .find(|e| e.to == i && e.leg.is_some())
-            .map(|e| e.sel.clone()),
+            .map(|e| e.sel.clone())
+            .or_else(|| n.leg.as_ref().map(|l| l.0.clone())),
     }
 }

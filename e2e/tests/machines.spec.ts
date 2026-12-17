@@ -14,6 +14,9 @@ const DEVICE = "dc-e2e-device";
 // no name of its own yet.
 const TWIN = "dc-e2e-twin";
 const SERVICES = [SERVICE.at, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at];
+// The services in their order with the test device right under the hub:
+// a leg of the hub names it, so it stands as the hub's part (#280).
+const underHub = (services: string[]) => services.flatMap((id) => (id === INTERCOM.at ? [id, DEVICE] : [id]));
 const PLACE = "E2E vans";
 
 type Entry = { kind: string; what: string; rx_device: string; name_before: string | null; name_after: string | null; ok: boolean; user: string; message: string };
@@ -86,9 +89,10 @@ function kit(page: Page) {
   const frame = (name: string) => map.locator(`.node.machine[data-machine="${name}"]`);
   const row = (name: string) => map.locator(`.node.row[data-node="${name}"]`);
   const box = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]:not(.row):not(.machine)`);
-  // The rows of the frames drawn, top to bottom: each part's name.
+  // The rows of the frames drawn, top to bottom: each part's name (a
+  // leg's own box inside its service's frame, #280, is no part).
   const rows = async () =>
-    map.locator(".node.row").evaluateAll((all) =>
+    map.locator(".node.row:not(.leg)").evaluateAll((all) =>
       all
         .map((n) => ({ name: n.getAttribute("data-node"), y: (n.querySelector("rect") as SVGRectElement).getBBox().y }))
         .sort((a, b) => a.y - b.y)
@@ -244,26 +248,43 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
     await expect(place("ob-van").getByTestId("place-input")).toHaveValue(PLACE);
     expect(await placed()).toEqual({ "ob-van": PLACE });
 
-    // The three views. Video: both parts are its own. Intercom: the
-    // camera ends a leg of the hub, the OBS box is another view's (dimmed).
-    // Audio: no part of it there, no frame.
-    await expect(row(VIDEO.cam)).not.toHaveClass(/\bdim\b/);
-    await expect(row(VIDEO.obs)).not.toHaveClass(/\bdim\b/);
-    await view(page, "intercom");
-    await expect(frame("ob-van")).toBeVisible();
-    expect((await rows()).filter((n) => n === VIDEO.cam || n === VIDEO.obs)).toEqual([VIDEO.cam, VIDEO.obs]);
-    await expect(row(VIDEO.cam)).not.toHaveClass(/\bdim\b/);
-    await expect(row(VIDEO.obs)).toHaveClass(/\bdim\b/);
-    await view(page, "audio");
-    await expect(box(DEVICE)).toBeVisible();
-    await expect(map.locator(".node.machine")).toHaveCount(0);
-    // A dimmed row chosen: the page shows the view that has it.
+    // The three views (#280, owner 17.12.2026): the same frame with the
+    // same rows in each, nothing dimmed; a view changes only the lines.
+    // Its head says the same in each: the stand-in camera has no tally
+    // light (amber) and loses frames at its capture from its fourth read
+    // on (red): one problem, its row.
+    const sum = frame("ob-van").getByTestId("map-machine-sum");
+    await expect(sum).toHaveText("1 problem");
+    // The frame's height and its lines of words: the same in every view.
+    const shape = async () =>
+      frame("ob-van").evaluate((g) => ({
+        h: Math.round((g.querySelector("rect") as SVGRectElement).getBBox().height),
+        why: [...document.querySelectorAll('[data-testid="map-row-why"]')].length,
+      }));
+    let first: { h: number; why: number } | null = null;
+    for (const layer of ["video", "intercom", "audio"] as View[]) {
+      await view(page, layer);
+      await expect(frame("ob-van")).toBeVisible();
+      expect((await rows()).filter((n) => n === VIDEO.cam || n === VIDEO.obs)).toEqual([VIDEO.cam, VIDEO.obs]);
+      const now = await shape();
+      first ??= now;
+      expect(now, layer).toEqual(first);
+      await expect(sum).toHaveText("1 problem");
+      await expect(row(VIDEO.cam).locator("circle.dot")).toHaveClass(/\b(warn|bad)\b/);
+      await expect(row(VIDEO.obs).locator("circle.dot")).toHaveClass(/\bok\b/);
+    }
+    // The camera's lost frames: its row red, its words under it, the head
+    // counting it.
+    await expect(row(VIDEO.cam).locator("circle.dot")).toHaveClass(/\bbad\b/, { timeout: 60_000 });
+    await expect(sum).toHaveText("1 problem");
+    await expect(sum).toHaveClass(/\bbad\b/);
+    // A row chosen on any view: chosen there, the view stays.
     await view(page, "intercom");
     await scrollTo(row(VIDEO.obs));
-    const dimmed = await pointOf(row(VIDEO.obs), 0.5);
-    await page.mouse.click(dimmed.x, dimmed.y);
+    const at = await pointOf(row(VIDEO.obs), 0.5);
+    await page.mouse.click(at.x, at.y);
     await expect(page).toHaveURL(new RegExp(`#map/device/${VIDEO.obs}$`));
-    await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("map-layer-intercom")).toHaveAttribute("aria-pressed", "true");
     await expect(row(VIDEO.obs)).toHaveClass(/\bsel\b/);
 
     // Parts at one address are one machine with no join: the OBS node at
@@ -277,7 +298,7 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
       await route.fulfill({ response, json });
     });
     await expect(row(NOSETTINGS.at)).toBeVisible({ timeout: 40_000 });
-    expect(await rows()).toEqual([VIDEO.cam, VIDEO.obs, DEVICE, ...[...SERVICES].sort()]);
+    expect(await rows()).toEqual([VIDEO.cam, VIDEO.obs, ...underHub([...SERVICES].sort())]);
     for (const id of SERVICES) {
       await expect(row(id)).toHaveAttribute("data-service", id);
       await expect(row(id)).toHaveAttribute("data-drag", "ob-van");
@@ -285,17 +306,38 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
       await expect(box(id)).toHaveCount(0);
     }
     await expect(row(INTERCOM.at).locator("text.name")).toContainText("intercom");
-    // On the Video view the hub (the Intercom view's) and the Dante device
-    // (the Audio view's) are dimmed rows.
-    await expect(row(INTERCOM.at)).toHaveClass(/\bdim\b/);
-    await expect(row(DEVICE)).toHaveClass(/\bdim\b/);
-    await expect(row(VDISPLAY.at)).not.toHaveClass(/\bdim\b/);
-    // Audio: the machine stands there now, for its Dante device.
+    // The hub's Dante device under it, by its name with "Dante" (#280);
+    // the hub's own leg box (the phone) inside the frame, no line to it.
+    await expect(row(DEVICE)).toHaveClass(/\bsub\b/);
+    await expect(row(DEVICE).locator("text.name")).toHaveText(new RegExp(`^Dante ${DEVICE}`));
+    await expect(map.locator('.node.leg.row[data-node="phone-e2e"]')).toHaveClass(/\bsub\b/);
+    await expect(map.locator('g.edge[data-to="phone-e2e"]')).toHaveCount(0);
+    // The frame with its services: the same height and the same lines of
+    // words in every view (#280 review: the hub's legs line came only on
+    // the Intercom view), counted inside this frame's rect.
+    const framed = async () =>
+      frame("ob-van").evaluate((g) => {
+        const f = (g.querySelector("rect") as SVGRectElement).getBBox();
+        const inside = [...document.querySelectorAll('[data-testid="map-row-why"]')].filter((t) => {
+          const b = (t as SVGTextElement).getBBox();
+          return b.y >= f.y && b.y <= f.y + f.height;
+        });
+        return { h: Math.round(f.height), why: inside.map((t) => t.textContent) };
+      });
+    const seen: { h: number; why: (string | null)[] }[] = [];
+    for (const layer of ["intercom", "video", "audio"] as View[]) {
+      await view(page, layer);
+      await expect(frame("ob-van")).toBeVisible();
+      seen.push(await framed());
+    }
+    expect(seen[1], "video").toEqual(seen[0]);
+    expect(seen[2], "audio").toEqual(seen[0]);
+    expect(seen[0].why.some((t) => /intercom link/.test(t ?? "")), JSON.stringify(seen[0])).toBe(true);
+    // Audio: the same frame.
     await page.goto("/#map");
     await view(page, "audio");
     await expect(frame("ob-van")).toBeVisible();
-    await expect(row(DEVICE)).not.toHaveClass(/\bdim\b/);
-    await expect(row(VIDEO.obs)).toHaveClass(/\bdim\b/);
+    await expect(row(VIDEO.obs)).toBeVisible();
     await expect(box(DEVICE)).toHaveCount(0);
     // Its panel lists every part with its state.
     await page.goto("/#map/machine/ob-van");
@@ -342,7 +384,7 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
     expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [DEVICE], machine: "ob-van" });
     await expect(row(DEVICE)).toHaveClass(/\bsel\b/, { timeout: 30_000 });
     await expect(row(DEVICE)).toHaveAttribute("data-drag", "ob-van");
-    expect(await rows()).toEqual([VIDEO.cam, VIDEO.obs, DEVICE, ...[...SERVICES].sort()]);
+    expect(await rows()).toEqual([VIDEO.cam, VIDEO.obs, ...underHub([...SERVICES].sort())]);
     page.once("dialog", (d) => void d.accept());
     await join(DEVICE).getByTestId("machine-out").click();
     await expect(join(DEVICE)).toHaveAttribute("data-machine", "");
@@ -424,7 +466,7 @@ test("a part joined to a lone box's name is one machine with it; a part its name
     await expect(frame(VIDEO.cam)).toBeVisible({ timeout: 30_000 });
     await expect(map.locator(".node.machine")).toHaveCount(1);
     await expect(row(DEVICE)).toHaveAttribute("data-drag", VIDEO.cam);
-    expect(await rows()).toEqual([VIDEO.cam, DEVICE, ...[...SERVICES].sort()]);
+    expect(await rows()).toEqual([VIDEO.cam, ...underHub([...SERVICES].sort())]);
     await expect(join(DEVICE)).toHaveAttribute("data-in", VIDEO.cam);
     expect(await joins()).toEqual([{ part: DEVICE, machine: VIDEO.cam }]);
     page.once("dialog", (d) => void d.accept());
@@ -452,6 +494,9 @@ test("a part joined to a lone box's name is one machine with it; a part its name
     expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [VIDEO.cam, VIDEO.obs], machine: "", was: "ob-van" });
     expect(await joins()).toEqual([]);
     expect(await placed()).toEqual({ [VIDEO.cam]: PLACE });
+    // A machine stands in every view (#280), so its choice left the page
+    // on the view it opened on: the camera alone is the Video view's.
+    await view(page, "video");
     await expect(box(VIDEO.cam)).toHaveAttribute("data-place", PLACE, { timeout: 30_000 });
     expect((await page.request.post("/api/place", { data: { device: VIDEO.cam, place: "" } })).status()).toBe(200);
 
@@ -642,7 +687,7 @@ test("every PC reads as a PC: a lone box joined to a new name in its panel is th
 
     // The test device, the one Dante box of its PC, joined the same way on
     // the Audio view: the machine of that name, the device its row and the
-    // rig services that hang from it its rows too (dimmed: other views').
+    // rig services that hang from it its rows too.
     await page.goto(`/#map/device/${DEVICE}`);
     await join(DEVICE).getByTestId("machine-input").fill("e2e-pc");
     page.once("dialog", (d) => void d.accept());
@@ -655,9 +700,7 @@ test("every PC reads as a PC: a lone box joined to a new name in its panel is th
     await page.goto("/#map");
     await view(page, "audio");
     await expect(frame("e2e-pc")).toBeVisible({ timeout: 30_000 });
-    expect(await rows()).toEqual([DEVICE, ...[...SERVICES].sort()]);
-    await expect(row(DEVICE)).not.toHaveClass(/\bdim\b/);
-    for (const id of SERVICES) await expect(row(id)).toHaveClass(/\bdim\b/);
+    expect(await rows()).toEqual(underHub([...SERVICES].sort()));
     await expect(box(DEVICE)).toHaveCount(0);
     await page.goto(`/#map/device/${DEVICE}`);
     page.once("dialog", (d) => void d.accept());

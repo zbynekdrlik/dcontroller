@@ -304,12 +304,8 @@ pub struct Node {
     /// TX and RX channel counts (the column of a device with no connection).
     pub tx: usize,
     pub rx: usize,
-    /// A machine's row whose part belongs to another view than the one
-    /// shown (#260): drawn dimmed. Set by [`only`]; `false` in the whole
-    /// rig's graph and for every box that is no row.
-    pub dim: bool,
-    /// A rig service switched off (contract v2 §3, #260): its row is
-    /// dimmed with a hollow dot, still in its machine.
+    /// A rig service switched off (contract v2 §3, #260): its row has a
+    /// hollow dot and says "off", still in its machine (#280).
     pub off: bool,
     /// A rig service that does not answer (its config entry or its machine
     /// service names it, #260): said so, still shown.
@@ -328,6 +324,19 @@ pub struct Node {
     /// A Dante device whose PC's Dante-leg filter reads open (#272,
     /// `leg::open`): a bad of its own state, said on its box.
     pub leg_open: bool,
+    /// A dstack device's version (#277), and its words when it is behind
+    /// the latest release: an amber trouble of its own (`dstackver::of`).
+    pub dstack: Option<String>,
+    pub dstack_behind: Option<String>,
+    /// What a PC box says of its services' legs (#280), read once on the
+    /// whole graph so every view's frame is the same
+    /// (`machines::rows::settle`): a Dante device's service, by name
+    /// (it stands under it); a service's lines about its legs to other
+    /// boxes, and a device's about its service's legs into it in trouble;
+    /// a leg's own box's leg and state.
+    pub lead: Option<String>,
+    pub leg_lines: Vec<(State, String)>,
+    pub leg: Option<(Sel, State)>,
 }
 
 impl Node {
@@ -349,12 +358,16 @@ impl Node {
             of: None,
             tx: 0,
             rx: 0,
-            dim: false,
             off: false,
             unreachable: false,
             went_by: None,
             lamp: None,
             leg_open: false,
+            dstack: None,
+            dstack_behind: None,
+            lead: None,
+            leg_lines: Vec::new(),
+            leg: None,
         }
     }
 }
@@ -998,7 +1011,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         let (lost, _, _) = video_window(c, span);
         if lost > 0 {
             let to = node(g, &c.sink);
-            g.nodes[to].lines[1] = format!("Dante audio: {} lost", num(lost));
+            // `rx_holes`: samples OBS read before their packet came, so
+            // silence reached it there (obs `dante-input status`, #279).
+            g.nodes[to].lines[1] = format!("Dante audio: {} samples lost", num(lost));
         }
     }
     // A camera's own loss at its capture on its box (#124), a node's
@@ -1116,11 +1131,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 (format!("clock {}", c.sync), false)
             }
         });
+        let (dstack, dstack_behind) = crate::dstackver::of(d, dev);
         g.nodes.push(Node {
             badge,
             tx,
             rx,
             leg_open: crate::leg::open(dev.leg_filter.as_deref()),
+            dstack,
+            dstack_behind,
             ..Node::new(
                 dev.name.clone(),
                 NodeKind::Device,
@@ -1546,24 +1564,23 @@ pub fn has(g: &Graph, sel: &Sel) -> bool {
         Sel::Service { id } => service_node_of(g, id).is_some(),
         Sel::Asio { device } => asio_node_of(g, device).is_some(),
         Sel::Machine { name } => machine_node_of(g, name).is_some(),
+        // A leg to its own box inside a frame (#280): the box stands in
+        // every view, chosen as its leg.
+        Sel::Leg { .. } => {
+            edge_of(g, sel).is_some()
+                || g.nodes
+                    .iter()
+                    .any(|n| n.leg.as_ref().is_some_and(|l| l.0.same(sel)))
+        }
         _ => edge_of(g, sel).is_some(),
     }
 }
 
-/// Whether the view `g` shows what `sel` names as its own (#260). A
-/// machine's row of another view stands in the frame there too, dimmed:
-/// the view has it ([`has`]) without being its view. The page shows a
-/// chosen thing in the first view that has it bright.
+/// Whether the view `g` shows what `sel` names (#260). Since #280 every
+/// machine stands whole in every view, so a part is bright wherever it is
+/// drawn: the same as [`has`].
 pub fn bright(g: &Graph, sel: &Sel) -> bool {
-    let own = |i: usize| !g.nodes[i].dim;
-    match sel {
-        Sel::Device { name } => [node_of(g, name), video_node_of(g, name)]
-            .into_iter()
-            .flatten()
-            .any(own),
-        Sel::Service { id } => service_node_of(g, id).is_some_and(own),
-        _ => has(g, sel),
-    }
+    has(g, sel)
 }
 
 /// A device's connections: into it, out of it, and inside it (a bridge's
@@ -1849,7 +1866,9 @@ fn sides_of(
             }
         });
     }
-    if !subcols::across(e) {
+    // A leg to a part of its service inside its frame (#280): no line,
+    // no port on a side.
+    if !subcols::across(e) || machines::rows::hidden_leg(g, e) {
         return None;
     }
     Some(match cols[e.from].cmp(&cols[e.to]) {
@@ -1975,15 +1994,21 @@ pub fn layout(g: &Graph) -> Placed {
                         // end at its row); what hangs from a row (a
                         // bridge's ASIO side, a leg's own box) stands under
                         // the frame, in the rows' order.
-                        let rows = rows_of(g, k);
-                        let (frame, each) = machines::frame(lxs[c], y, BOX_W, rows.len());
+                        // Its rows and their parts (#280) stand inside it,
+                        // a leg's own box too.
+                        let (frame, each) = machines::frame(g, k, lxs[c], y, BOX_W);
                         rects[k] = frame;
-                        for (&row, r) in rows.iter().zip(each) {
+                        for &(row, r) in &each {
                             rects[row] = r;
                         }
                         y += frame.h + GAP;
-                        for &row in rows.iter().rev() {
-                            todo.extend(attached(row).into_iter().rev());
+                        for &(row, _) in each.iter().rev() {
+                            todo.extend(
+                                attached(row)
+                                    .into_iter()
+                                    .filter(|&a| machines::rows::framed(g, a).is_none())
+                                    .rev(),
+                            );
                         }
                         continue;
                     }
@@ -2365,6 +2390,11 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     let mut lbls = String::new();
     for k in order {
         let (e, geo) = (&g.edges[k], &p.edges[k]);
+        // A leg to a part of its service inside its frame (#280): the
+        // part is a row under it, no line.
+        if machines::rows::hidden_leg(g, e) {
+            continue;
+        }
         let class = e.state.class();
         let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
         let hash = esc(&e.sel.hash());
@@ -2405,7 +2435,9 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     }
     s.push_str(&lbls);
     let marks = boxes::Marks {
-        states: (0..g.nodes.len()).map(|i| node_state(g, i).0).collect(),
+        states: (0..g.nodes.len())
+            .map(|i| machines::rows::shown_state(g, i))
+            .collect(),
         chosen: device,
         ends,
         problems: show.problems,
@@ -2499,7 +2531,7 @@ mod tests {
         assert_eq!(names, ["CG-obs", "strih"]);
         assert_eq!(g.edges.len(), 1);
         assert!(matches!(&g.edges[0].sel, Sel::Video { id } if id == "n"));
-        assert_eq!(g.nodes[1].lines[1], "Dante audio: 40 768 lost");
+        assert_eq!(g.nodes[1].lines[1], "Dante audio: 40 768 samples lost");
         // No loss: nothing said.
         let v = VideoReport {
             connections: vec![conn("d", "dante", "dante-input", 0)],
@@ -4375,6 +4407,54 @@ mod tests {
     }
 
     #[test]
+    fn a_device_behind_the_latest_dstack_is_amber_and_says_both_versions() {
+        // #277: `dstack` against `dstack_latest`; another maker's device and
+        // a device on the latest say nothing.
+        let mut old = testkit::dev("listen", 0, &[Some("desk")]);
+        old.dstack = Some("0.6.280".into());
+        let mut new = testkit::dev("desk", 2, &[]);
+        new.dstack = Some("0.6.299".into());
+        let d = Devices {
+            devices: vec![new, old, testkit::dev("ptp", 2, &[])],
+            dstack_latest: Some(dcontroller_api::DstackLatest {
+                version: "0.6.299".into(),
+                from: "release".into(),
+            }),
+            ..Devices::default()
+        };
+        let g = build(&d, None, Span::default());
+        let at = |n: &str| node_of(&g, n).unwrap();
+        assert_eq!(
+            node_state(&g, at("listen")),
+            (State::Warn, "dstack 0.6.280, latest 0.6.299".to_owned())
+        );
+        assert_eq!(node_state(&g, at("desk")).0, State::Ok);
+        assert_eq!(node_state(&g, at("ptp")).0, State::Ok);
+        assert_eq!(g.nodes[at("desk")].dstack.as_deref(), Some("0.6.299"));
+        assert_eq!(g.nodes[at("ptp")].dstack, None);
+        // As a machine's row (#280): its version muted after its name, its
+        // words the line under it, the head's one problem amber.
+        let mut m = testkit::machine_rig();
+        let row = node_of(&m, "bridge").unwrap();
+        m.nodes[row].dstack = Some("0.6.280".into());
+        m.nodes[row].dstack_behind = Some("dstack 0.6.280, latest 0.6.299".into());
+        let a = only(&m, Layer::Audio);
+        let s = svg(&a, &layout(&a), None);
+        assert!(s.contains(r#"<tspan class="ver"> 0.6.280</tspan>"#), "{s}");
+        // The line under the row, cut to the frame; the hover whole.
+        assert!(
+            s.contains(r#"data-testid="map-row-why""#) && s.contains(">dstack 0.6.280, latest"),
+            "{s}"
+        );
+        assert!(s.contains("dstack 0.6.280, latest 0.6.299</title>"), "{s}");
+        let daw = views::machine_node_of(&a, "daw").unwrap();
+        assert_eq!(
+            machines::rows::summary(&a, daw),
+            ("1 problem".to_owned(), "warn")
+        );
+    }
+
+    #[test]
     fn an_open_dante_leg_is_its_box_and_its_machines_trouble() {
         // #272 (dstack v0.6.298): `leg_filter` "open" is a bad of the box's
         // own; "unknown" is no trouble (its panel says it).
@@ -4396,14 +4476,33 @@ mod tests {
         assert_eq!(node_state(&g, at("player")).0, State::Ok);
         assert!(!in_trouble(&g, at("player")));
         assert_eq!(node_state(&g, at("desk")).0, State::Ok);
-        // A machine's row with an open leg makes the machine red, said by
-        // the row (#260: every kind of row through node_state).
+        // In a machine (#280, mockup v1 approved 17.12.2026) the open leg
+        // is the machine's own note, amber: "Dante firewall · off" with its
+        // reason at the frame's foot; its device's row stays as it is.
         let mut g = testkit::machine_rig();
         let row = node_of(&g, "bridge").unwrap();
         g.nodes[row].leg_open = true;
         let m = views::machine_node_of(&g, "daw").unwrap();
         let (state, words) = node_state(&g, m);
-        assert_eq!(state, State::Bad);
-        assert!(words.contains(crate::leg::OPEN), "{words}");
+        assert_eq!(state, State::Warn);
+        assert_eq!(words, crate::leg::OPEN);
+        assert_eq!(machines::rows::row_state(&g, row).0, State::Ok);
+        let a = only(&g, Layer::Audio);
+        let s = svg(&a, &layout(&a), None);
+        assert!(s.contains(r#"data-testid="map-machine-note""#), "{s}");
+        assert!(
+            s.contains(">other programs' traffic can …</text>")
+                && s.contains("Dante firewall off: other programs' traffic can reach the Dante network</title>"),
+            "{s}"
+        );
+        assert!(
+            s.contains(r#"<g class="node row" data-testid="map-node" data-node="bridge""#),
+            "{s}"
+        );
+        assert!(
+            s.contains(r#"<text class="sum warn" data-testid="map-machine-sum""#)
+                && s.contains(">1 problem</text>"),
+            "{s}"
+        );
     }
 }

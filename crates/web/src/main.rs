@@ -20,6 +20,7 @@ mod changes;
 mod clock;
 mod devlist;
 mod drag;
+mod dstackver;
 mod far;
 mod flows;
 mod hist;
@@ -2902,6 +2903,7 @@ mod tests {
             absent: Vec::new(),
             same_names: Vec::new(),
             renamed: Vec::new(),
+            dstack_latest: None,
         }
     }
 

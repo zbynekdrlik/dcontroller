@@ -857,11 +857,13 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
         s.contains(r#"<text class="badge bad" data-testid="map-node-hidden" data-count="1""#),
         "{s}"
     );
-    // Drawn in the words' room: the trouble is cut, its mark stays whole
-    // (the row's hover says it all).
-    assert!(s.contains(
-        "<title>gone: not on the network · not drawn</title>clock unlock… +1 off</text>"
-    ));
+    // Drawn (#280): a Dante device's trouble is the line under its row,
+    // its mark at the right whole.
+    assert!(
+        s.contains("<title>gone: not on the network · not drawn</title>+1 off</text>"),
+        "{s}"
+    );
+    assert!(s.contains(">clock unlocked</text>"), "{s}");
     assert!(s.contains("clock unlocked +1 off</title>"), "{s}");
     let long = Row {
         label: "desk".into(),
