@@ -101,8 +101,9 @@ pub fn node(device: &str, f: &ClockFigures) -> api::ClockNode {
 }
 
 /// A read this long after the one before it says nothing of the time
-/// between them.
-const GAP: Duration = Duration::from_secs(READ_EVERY.as_secs() * (MISSES as u64 + 1));
+/// between them: twice what [`MISSES`] missed asks take, well below
+/// [`RETRY_QUIET`].
+const GAP: Duration = Duration::from_secs(2 * READ_EVERY.as_secs() * (MISSES as u64 + 1));
 
 /// For how long `new` is not at its best for its cause: since the first
 /// read that said it (`before`: the read before it, and how long ago),
