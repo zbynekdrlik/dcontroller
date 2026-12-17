@@ -1543,7 +1543,12 @@ mod tests {
             follower(true, true, false).health(),
             ("ok", "locked".to_owned())
         );
-        assert_eq!(follower(true, false, false).health().0, "warn");
+        // Locked, still pulling in after a PC's start: it plays as it
+        // should (#277).
+        assert_eq!(
+            follower(true, false, false).health(),
+            ("ok", "locked, settling".to_owned())
+        );
         assert_eq!(
             follower(false, false, false).health(),
             ("bad", "follower not locked".to_owned())
