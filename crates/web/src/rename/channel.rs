@@ -5,16 +5,31 @@ use dcontroller_api::{ChangeResult, ChannelPlan, RenameReply, RenameResult, chan
 
 /// The plan's title: `Rename TX 3 “Talkback” of desk to “TB”?`.
 pub fn title(p: &ChannelPlan) -> String {
+    if p.reset {
+        return format!(
+            "Reset TX {} \u{201c}{}\u{201d} of {} to its default?",
+            p.channel, p.label, p.device
+        );
+    }
     format!(
         "Rename TX {} \u{201c}{}\u{201d} of {} to \u{201c}{}\u{201d}?",
         p.channel, p.label, p.device, p.name
     )
 }
 
+/// The label the rows will name: the new one, or for a reset (#164) the
+/// device's default, known once it is read back.
+fn new_label(p: &ChannelPlan) -> &str {
+    if p.reset { DEFAULT } else { &p.name }
+}
+
+/// How a reset's plan says the label it does not know yet.
+pub const DEFAULT: &str = "(its default)";
+
 /// Each receiver channel as the dialog lists it, with the source it will
 /// have: `band 6 · Vocal ← rack 1 · LEAD`.
 pub fn rows(p: &ChannelPlan) -> Vec<String> {
-    let to = chan::on(&p.device, p.channel, &p.name);
+    let to = chan::on(&p.device, p.channel, new_label(p));
     p.subscriptions
         .iter()
         .map(|r| {
@@ -100,6 +115,20 @@ mod tests {
             ],
             ..ChannelPlan::default()
         }
+    }
+
+    #[test]
+    fn a_reset_plan_says_the_default_it_does_not_know_yet() {
+        let p = ChannelPlan {
+            reset: true,
+            name: String::new(),
+            ..plan()
+        };
+        assert_eq!(title(&p), "Reset TX 1 “Vocal mic” of rack to its default?");
+        assert_eq!(
+            rows(&p)[0],
+            "band 6 · Vocal ← rack 1 · (its default)".to_string()
+        );
     }
 
     #[test]

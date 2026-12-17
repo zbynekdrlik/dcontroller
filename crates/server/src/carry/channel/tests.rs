@@ -135,6 +135,14 @@ fn ask(n: u16, name: &str, was: Option<&str>) -> api::ChannelRename {
         channel: n,
         name: name.into(),
         was: was.map(Into::into),
+        reset: false,
+    }
+}
+
+fn reset(n: u16) -> api::ChannelRename {
+    api::ChannelRename {
+        reset: true,
+        ..ask(n, "", None)
     }
 }
 
@@ -176,6 +184,66 @@ fn the_plan_lists_the_receivers_and_scene_rows_naming_the_label_case_aside() {
             refs: 2
         }]
     );
+}
+
+#[test]
+fn a_reset_plan_lists_the_same_receivers_and_scene_rows_with_no_new_label() {
+    // #164: the default is the device's, known after the reset.
+    let p = plan(&site(), &scenes(), &reset(1)).unwrap();
+    assert!(p.reset && !p.renamed);
+    assert_eq!(
+        (p.label.as_str(), p.reads.as_str(), p.name.as_str()),
+        ("Vocal mic", "Vocal mic", "")
+    );
+    assert_eq!(
+        rows_of(&p),
+        vec![
+            (DEV, 1, "Vocal mic"),
+            ("band", 6, "Vocal mic"),
+            ("foh", 1, "VOCAL MIC"),
+        ]
+    );
+    assert_eq!(
+        p.scenes,
+        plan(&site(), &scenes(), &ask(1, "X", None)).unwrap().scenes
+    );
+    // Nothing can join a label not known yet.
+    assert!(p.joining.is_empty() && p.joining_scenes.is_empty());
+    // A reset names no label and no was.
+    assert!(
+        plan(
+            &site(),
+            &scenes(),
+            &api::ChannelRename {
+                name: "X".into(),
+                ..reset(1)
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        plan(
+            &site(),
+            &scenes(),
+            &api::ChannelRename {
+                was: Some("Old".into()),
+                ..reset(1)
+            }
+        )
+        .is_err()
+    );
+    // Asked again from the confirmed plan: a reset again, the same plan.
+    assert_eq!(ask_again(&p), reset(1));
+    assert_eq!(
+        changed_since(&p, &plan(&site(), &scenes(), &reset(1)).unwrap()),
+        None
+    );
+    // A reset confirmed is not a rename to an empty label, nor the reverse.
+    let renamed = api::ChannelPlan {
+        reset: false,
+        ..p.clone()
+    };
+    assert!(changed_since(&renamed, &p).is_some());
 }
 
 #[test]

@@ -19,7 +19,7 @@ use crate::{Ctl, fetch_devices};
 mod channel;
 
 /// What "Reset to default" of a TX label does to its subscriptions.
-const RESET_HOVER: &str = "Resets the label only: the subscriptions on it stop until changed";
+const RESET_HOVER: &str = "Reads every receiver now and lists what the reset changes: they follow the device's default label";
 
 /// The receivers on a TX label's new name already.
 const JOINING_HOVER: &str = "Subscribed to the new label already: they hear this channel once it is renamed; nothing is sent to them";
@@ -311,11 +311,16 @@ pub fn RenameDialog() -> impl IntoView {
             channel: None,
         }));
     };
-    let ask_plan = move || {
+    // `reset`: a TX label back to the device's default, carried (#164).
+    let ask_plan = move |reset: bool| {
         let Some(a) = ctl.renaming.get_untracked() else {
             return;
         };
-        let new = name.get_untracked().trim().to_owned();
+        let new = if reset {
+            String::new()
+        } else {
+            name.get_untracked().trim().to_owned()
+        };
         ctl.busy.set(true);
         spawn_local(async move {
             if let RenameTarget::Tx(channel) = a.target {
@@ -324,6 +329,7 @@ pub fn RenameDialog() -> impl IntoView {
                     channel,
                     name: new,
                     was: None,
+                    reset,
                 };
                 match crate::scenes::post_json::<_, RenameReply<ChannelPlan>>(
                     "/api/rename/channel/plan",
@@ -430,16 +436,18 @@ pub fn RenameDialog() -> impl IntoView {
                             <button data-testid="rename-cancel" disabled=busy
                                 on:click=move |_| close()>"Cancel"</button>
                             {(!device).then(|| view! {
+                                // A TX label's reset is planned and carried
+                                // (#164); an RX label's is a bare reset.
                                 <button data-testid="rename-reset" disabled=busy
                                     title=carried.then_some(RESET_HOVER)
-                                    on:click=move |_| send(None)>"Reset to default"</button>
+                                    on:click=move |_| if carried { ask_plan(true) } else { send(None) }>"Reset to default"</button>
                             })}
                             {if carried {
                                 view! {
                                     <button class="primary" data-testid="rename-plan"
                                         title="Reads every receiver now and lists what the rename changes"
                                         disabled=move || busy || name.get().trim().is_empty() || name.get().trim() == current
-                                        on:click=move |_| ask_plan()>
+                                        on:click=move |_| ask_plan(false)>
                                         {if busy { "Reading…" } else { "Next" }}
                                     </button>
                                 }.into_any()
