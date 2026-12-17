@@ -1442,6 +1442,14 @@ mod tests {
         };
         assert_eq!(delta_jxs(Some(&none), &now).1, Some(all));
         assert_eq!(delta_jxs(Some(&now), &none).1, None);
+        // A reconnect moves `counters_since` alone: the node's sums go on
+        // through it, so they are not counted again.
+        let again = Counters::of("r1", &conn(&RESEND.replace("s1", "s2")));
+        assert_eq!(
+            delta_jxs(Some(&now), &again),
+            (0, Some(api::VideoResend::default()))
+        );
+        assert_eq!(delta(Some(&now), &again), (0, 0, 0));
         // A missing key or one of the wrong type: not published, and the
         // rest of the read stands.
         for body in [
