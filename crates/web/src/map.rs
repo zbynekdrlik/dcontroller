@@ -999,7 +999,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         let (lost, _, _) = video_window(c, span);
         if lost > 0 {
             let to = node(g, &c.sink);
-            g.nodes[to].lines[1] = format!("Dante audio: {} lost", num(lost));
+            // `rx_holes`: samples OBS read before their packet came, so
+            // silence reached it there (obs `dante-input status`, #279).
+            g.nodes[to].lines[1] = format!("Dante audio: {} samples lost", num(lost));
         }
     }
     // A camera's own loss at its capture on its box (#124), a node's
@@ -2507,7 +2509,7 @@ mod tests {
         assert_eq!(names, ["CG-obs", "strih"]);
         assert_eq!(g.edges.len(), 1);
         assert!(matches!(&g.edges[0].sel, Sel::Video { id } if id == "n"));
-        assert_eq!(g.nodes[1].lines[1], "Dante audio: 40 768 lost");
+        assert_eq!(g.nodes[1].lines[1], "Dante audio: 40 768 samples lost");
         // No loss: nothing said.
         let v = VideoReport {
             connections: vec![conn("d", "dante", "dante-input", 0)],
