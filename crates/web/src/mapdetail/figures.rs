@@ -346,8 +346,8 @@ fn video_resend(
             .for_each(|x| r += x);
         let range = "in this range".to_owned();
         view! {
-            {tile_titled("map-video-asked", "Asked again".to_owned(), map::num(r.asked_packets + r.asked_slices),
-                format!("{} packets · {} whole slices", map::num(r.asked_packets), map::num(r.asked_slices)), false, ASKED_HOVER.to_owned())}
+            {tile_titled("map-video-asked", "Asked again".to_owned(), format!("{} + {}", map::num(r.asked_packets), map::num(r.asked_slices)),
+                format!("packets + whole slices {range}"), false, ASKED_HOVER.to_owned())}
             {tile_titled("map-video-recovered", "Recovered".to_owned(), map::num(r.recovered),
                 format!("packets {range}"), false, SAVED_HOVER.to_owned())}
             {tile_titled("map-video-too-late", "Too late".to_owned(), map::num(r.too_late),

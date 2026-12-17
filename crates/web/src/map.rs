@@ -941,8 +941,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         };
         let resend = resend.map_or_else(String::new, |r| {
             format!(
-                " · resend asked {}, recovered {}, too late {}",
-                num(r.asked_packets + r.asked_slices),
+                " · resend: asked {} packets and {} slices, recovered {} packets, too late {} slices",
+                num(r.asked_packets),
+                num(r.asked_slices),
                 num(r.recovered),
                 num(r.too_late)
             )
@@ -2906,8 +2907,9 @@ mod tests {
         assert_eq!(e.lost.as_deref(), Some("14 damaged"));
         assert_eq!(e.state, State::Bad);
         assert!(
-            e.title
-                .contains("resend asked 25, recovered 1 280, too late 7"),
+            e.title.contains(
+                "resend: asked 20 packets and 5 slices, recovered 1 280 packets, too late 7 slices"
+            ),
             "{}",
             e.title
         );

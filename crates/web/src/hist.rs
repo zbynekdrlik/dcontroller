@@ -280,8 +280,11 @@ pub(crate) struct ChartResend {
     pub(crate) missing: Vec<u64>,
     #[serde(rename = "missingName")]
     pub(crate) missing_name: &'static str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) asked: Vec<u64>,
+    #[serde(rename = "recoveredName")]
+    pub(crate) recovered_name: &'static str,
+    /// What was asked again in each bucket, in words (empty: nothing).
+    #[serde(rename = "askedText", skip_serializing_if = "Vec::is_empty")]
+    pub(crate) asked_text: Vec<String>,
 }
 
 /// The chart's data for `dcChart.latency`, in ms: per source device its
@@ -381,8 +384,9 @@ fn chart_json_for(h: &History, height: u32, one_link: bool) -> String {
         resend: h.resend.first().filter(|_| one_link).map(|r| ChartResend {
             recovered: r.recovered.clone(),
             missing: r.missing.clone(),
+            recovered_name: "recovered",
             missing_name: "still missing",
-            asked: Vec::new(),
+            asked_text: Vec::new(),
         }),
     };
     serde_json::to_string(&chart).unwrap_or_else(|_| "{}".into())
@@ -643,8 +647,19 @@ pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: 
             ChartResend {
                 recovered: each(|r| r.recovered),
                 missing: each(|r| r.too_late),
-                missing_name: "too late",
-                asked: each(|r| r.asked_packets + r.asked_slices),
+                recovered_name: "packets recovered",
+                missing_name: "slices too late",
+                asked_text: v
+                    .points
+                    .iter()
+                    .map(|p| match p.resend {
+                        Some(r) if r.asked_packets + r.asked_slices > 0 => format!(
+                            "asked again {} packets, {} slices",
+                            r.asked_packets, r.asked_slices
+                        ),
+                        _ => String::new(),
+                    })
+                    .collect(),
             }
         }),
     };
@@ -775,7 +790,8 @@ mod tests {
         assert_eq!(
             j["resend"],
             serde_json::json!({"recovered": [0, 4], "missing": [0, 1],
-                "missingName": "too late", "asked": [0, 7]})
+                "recoveredName": "packets recovered", "missingName": "slices too late",
+                "askedText": ["", "asked again 5 packets, 2 slices"]})
         );
     }
 

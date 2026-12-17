@@ -111,7 +111,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(lineLabel).toHaveAttribute("data-state", "bad");
   // Its bpp after its latency (#245); red, the worse of its frames lost and
   // its node's "warn"; its hover the node's own line and problem.
-  await expect(lineLabel.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ [1-9][\d ]* · [1-9][\d ]* damaged$/);
+  await expect(lineLabel.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ \d[\d ]* · [1-9][\d ]* damaged$/);
   await expect(line.locator("title")).toContainText(` · ${QUALITY.detail} · ${QUALITY.problem}`);
   // A line is the receiver's view: the cambox's outputs draw no line and no
   // box of their own (none named after an address or after nothing).
@@ -144,8 +144,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(fig("lost").locator(".k")).toHaveText("Damaged pictures");
   await expect(fig("lost").locator(".s")).toContainText(/[1-9][\d ]* slices lost$/);
   await expect(fig("reserve").locator(".v")).toHaveText("70 ms");
-  await expect(fig("asked").locator(".v")).toHaveText(/^[1-9][\d ]*$/);
-  await expect(fig("asked").locator(".s")).toHaveText(/^[1-9][\d ]* packets · [1-9][\d ]* whole slices$/);
+  await expect(fig("asked").locator(".v")).toHaveText(/^[1-9][\d ]* \+ [1-9][\d ]*$/);
+  await expect(fig("asked").locator(".s")).toHaveText("packets + whole slices in this range");
   await expect(fig("recovered").locator(".v")).toHaveText(/^[1-9][\d ]*$/);
   await expect(fig("too-late").locator(".v")).toHaveText(/^[1-9][\d ]*$/);
   await expect(fig("too-late")).toHaveClass(/\bbad\b/);
@@ -235,19 +235,19 @@ test("the Map opens on the last 5 minutes: a line that lost frames earlier in th
   const label = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
   // Green in the 5 minutes: its label is its latency and bpp, nothing lost.
   await expect(line).toHaveAttribute("data-state", "ok", { timeout: 40_000 });
-  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ [1-9][\d ]*$/);
+  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ \d[\d ]*$/);
 
   // 1 h picked: the same line is red, its label says what it lost.
   await range(3600).click();
   await expect(range(3600)).toHaveClass(/\bon\b/);
   await expect(line).toHaveAttribute("data-state", "bad");
-  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ [1-9][\d ]* · 7 damaged$/);
+  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ \d[\d ]* · 7 damaged$/);
   await expect(page.locator(".legend")).toContainText("frames damaged or lost in the last hour");
 
   // Back to 5 min: green again.
   await range(300).click();
   await expect(line).toHaveAttribute("data-state", "ok");
-  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ [1-9][\d ]*$/);
+  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ \d[\d ]*$/);
   expect(msgs).toEqual([]);
 });
 
@@ -306,7 +306,7 @@ test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its
   // and why, in amber.
   await expect(line).toHaveAttribute("data-state", "warn", { timeout: 40_000 });
   await expect(label).toHaveAttribute("data-state", "warn");
-  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ [1-9][\d ]* · 25 fps$/);
+  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ \d[\d ]* · 25 fps$/);
   await expect(label.locator("tspan.trouble.warn")).toHaveText(" · 25 fps");
   await expect(line.locator("title")).toContainText(` · ${QUALITY.detail} · ${QUALITY.problem}`);
 

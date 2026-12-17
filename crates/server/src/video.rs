@@ -379,6 +379,18 @@ impl Counters {
             resend: c.resend(),
         }
     }
+
+    /// Kept as the next read's base: a read without resend counts keeps
+    /// the run's last ones, so their return adds only what is new.
+    fn keeping(self, before: Option<&Counters>) -> Self {
+        let last = before
+            .filter(|b| b.run_id == self.run_id)
+            .and_then(|b| b.resend);
+        Counters {
+            resend: self.resend.or(last),
+            ..self
+        }
+    }
 }
 
 /// What `now` added since `before`: frames lost (damaged pictures too),
@@ -392,21 +404,31 @@ pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
     let fresh = b.run_id != now.run_id || b.since != now.since;
     let d = |a: u64, z: u64| if fresh || z < a { z } else { z - a };
     (
-        d(b.lost, now.lost) + d(b.concealed, now.concealed),
+        d(b.lost, now.lost) + summed(b, now, b.concealed, now.concealed),
         d(b.duplicated, now.duplicated),
         d(b.skipped, now.skipped),
     )
 }
 
+/// What a JPEG XS sum grew by from `a` to `z`: its node keeps it through a
+/// reconnect (only `counters_since` moves), so it starts over with a new
+/// run or when it fell.
+fn summed(before: &Counters, now: &Counters, a: u64, z: u64) -> u64 {
+    if before.run_id != now.run_id || z < a {
+        z
+    } else {
+        z - a
+    }
+}
+
 /// The lost slices and the resend counts `now` added since `before`
-/// (#281), by [`delta`]'s rules. Counts a node starts to publish within a
+/// (#281), each by [`summed`]. Counts a node starts to publish within a
 /// run count from zero; a read that carries none is `None`, never 0.
 pub fn delta_jxs(before: Option<&Counters>, now: &Counters) -> (u64, Option<api::VideoResend>) {
     let Some(b) = before else {
         return (0, now.resend.map(|_| api::VideoResend::default()));
     };
-    let fresh = b.run_id != now.run_id || b.since != now.since;
-    let d = |a: u64, z: u64| if fresh || z < a { z } else { z - a };
+    let d = |a: u64, z: u64| summed(b, now, a, z);
     let was = b.resend.unwrap_or_default();
     (
         d(b.slices, now.slices),
@@ -625,6 +647,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         let now = Counters::of(&r.run_id, &c);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
+                        let now = now.keeping(counters.get(&c.id));
                         counters.insert(c.id.clone(), now);
                         let p = api::VideoPoint {
                             t,
@@ -1442,6 +1465,12 @@ mod tests {
         };
         assert_eq!(delta_jxs(Some(&none), &now).1, Some(all));
         assert_eq!(delta_jxs(Some(&now), &none).1, None);
+        // Counts gone for one read and back: only what is new.
+        let kept = none.clone().keeping(Some(&now));
+        assert_eq!(
+            delta_jxs(Some(&kept), &now).1,
+            Some(api::VideoResend::default())
+        );
         // A reconnect moves `counters_since` alone: the node's sums go on
         // through it, so they are not counted again.
         let again = Counters::of("r1", &conn(&RESEND.replace("s1", "s2")));
