@@ -43,7 +43,7 @@ fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, Str
         ),
         (map::State::Bad, Kind::Video) => (
             "chip bad",
-            format!("frames lost in the last {}", span.words()),
+            format!("frames damaged or lost in the last {}", span.words()),
         ),
         (map::State::Bad, Kind::Bridge) => (
             "chip bad",
@@ -57,7 +57,7 @@ fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, Str
         (map::State::Ok | map::State::Warn, Kind::Dante) => {
             ("chip ok", "no late packets".to_owned())
         }
-        (map::State::Ok, Kind::Video) => ("chip ok", "no frames lost".to_owned()),
+        (map::State::Ok, Kind::Video) => ("chip ok", "no frames damaged or lost".to_owned()),
         (map::State::Ok | map::State::Warn, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
         (map::State::Unknown, Kind::Leg) => ("chip none", "unknown".to_owned()),
         (map::State::Unknown, _) => ("chip none", "not measured".to_owned()),
@@ -291,7 +291,7 @@ mod tests {
             let words = span.words();
             for (kind, said) in [
                 (Kind::Dante, "late packets"),
-                (Kind::Video, "frames lost"),
+                (Kind::Video, "frames damaged or lost"),
                 (Kind::Bridge, "underruns"),
             ] {
                 assert_eq!(

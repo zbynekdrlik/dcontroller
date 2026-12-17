@@ -128,7 +128,7 @@
     ctx.font = `600 ${11 * px}px system-ui, sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
-    ctx.fillText(`recovered · still missing, most ${most}`, left + 4 * px, bottom - band - 2 * px);
+    ctx.fillText(`recovered · ${r.missingName || "still missing"}, most ${most}`, left + 4 * px, bottom - band - 2 * px);
     const w = barWidth(u, d, 0.4, 4);
     for (const m of marks) {
       const x = u.valToPos(m.t, "x", true);
@@ -232,7 +232,8 @@
           let text = fmt(v);
           if (src.late[i]) text += ` · ${(src.lateText && src.lateText[i]) || `${src.late[i]} late`}`;
           const r = k === 0 && now.resend;
-          if (r && (r.recovered[i] || r.missing[i])) text += ` · ${r.recovered[i] || 0} recovered · ${r.missing[i] || 0} still missing`;
+          if (r && r.asked && r.asked[i]) text += ` · ${r.asked[i]} asked again`;
+          if (r && (r.recovered[i] || r.missing[i])) text += ` · ${r.recovered[i] || 0} recovered · ${r.missing[i] || 0} ${r.missingName || "still missing"}`;
           return text;
         },
       });

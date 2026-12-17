@@ -198,7 +198,7 @@ pub fn connections_words(
         (
             "bad",
             format!(
-                "losing video: {name} ({} frames lost){}",
+                "losing video: {name} ({} frames damaged or lost){}",
                 map::num(*n),
                 more(hl.lost_video.len())
             ),
@@ -390,7 +390,7 @@ mod tests {
         hl.lost.clear();
         assert_eq!(
             words(&hl, &capture, &encoders, trouble).1,
-            "losing video: cam1 → strih (4 frames lost) · 1 not measured"
+            "losing video: cam1 → strih (4 frames damaged or lost) · 1 not measured"
         );
         hl.lost_video.clear();
         assert_eq!(

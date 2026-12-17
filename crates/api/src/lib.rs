@@ -867,7 +867,9 @@ pub struct VideoCapture {
 }
 
 /// One video connection: a source into a sink, as the node that reports it
-/// counts it. Frames lost count concealed slices too (a loss as well).
+/// counts it. `lost_*` are pictures: a JPEG XS link's damaged ones (at
+/// least one slice concealed), another link's frames lost; the slices a
+/// JPEG XS link lost are `slices` (#281).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoConn {
     /// camera-box's id, stable across reads.
@@ -922,6 +924,39 @@ pub struct VideoConn {
     /// What its node finds wrong in the window; empty when nothing.
     #[serde(default)]
     pub quality_problems: Vec<String>,
+    /// A JPEG XS link's lost slices (parts of a picture, #281) in the Map's
+    /// windows: 5 minutes, 1, 3 and 6 hours.
+    #[serde(default)]
+    pub slices: [u64; 4],
+    /// The reserve its receiver waits for a resend, ms (0: off); `None`
+    /// while its node publishes none.
+    #[serde(default)]
+    pub resend_hold_ms: Option<u64>,
+    /// What its resend did in the same windows; `None` while its node
+    /// publishes no resend counts (never 0 then).
+    #[serde(default)]
+    pub resend: Option<[VideoResend; 4]>,
+}
+
+/// What a JPEG XS link's resend did (#281, camera-box issue 1553): what
+/// its receiver asked for a first time (packets, and whole slices whose
+/// packets it cannot count), the packets that then came in time, and the
+/// slices still missing at the deadline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoResend {
+    pub asked_packets: u64,
+    pub asked_slices: u64,
+    pub recovered: u64,
+    pub too_late: u64,
+}
+
+impl std::ops::AddAssign for VideoResend {
+    fn add_assign(&mut self, o: Self) {
+        self.asked_packets += o.asked_packets;
+        self.asked_slices += o.asked_slices;
+        self.recovered += o.recovered;
+        self.too_late += o.too_late;
+    }
 }
 
 impl VideoConn {
@@ -976,8 +1011,9 @@ pub struct VideoHistory {
 }
 
 /// One stored read of a video connection: its latency then and the frames
-/// lost (concealed slices included), duplicated and skipped since the read
-/// before.
+/// lost (a JPEG XS link's damaged pictures), duplicated and skipped since
+/// the read before, with its lost slices and its resend's counts (#281;
+/// `None`: not published).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoPoint {
     pub t: i64,
@@ -985,6 +1021,10 @@ pub struct VideoPoint {
     pub lost: u64,
     pub duplicated: u64,
     pub skipped: u64,
+    #[serde(default)]
+    pub slices: u64,
+    #[serde(default)]
+    pub resend: Option<VideoResend>,
 }
 
 /// The newest video read contract this dcontroller reads (camera-box#1540).

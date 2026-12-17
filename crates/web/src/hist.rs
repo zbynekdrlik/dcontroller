@@ -269,7 +269,19 @@ pub(crate) struct Chart<'a> {
     /// One connection's resend bars (#219): recovered and still missing
     /// per bucket, in a band of their own.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) resend: Option<&'a dcontroller_api::resend::ResendSeries>,
+    pub(crate) resend: Option<ChartResend>,
+}
+
+/// A connection's resend bars: green what came again in time, red what did
+/// not (`missing_name`), what was asked under the cursor when counted.
+#[derive(Serialize)]
+pub(crate) struct ChartResend {
+    pub(crate) recovered: Vec<u64>,
+    pub(crate) missing: Vec<u64>,
+    #[serde(rename = "missingName")]
+    pub(crate) missing_name: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) asked: Vec<u64>,
 }
 
 /// The chart's data for `dcChart.latency`, in ms: per source device its
@@ -366,7 +378,12 @@ fn chart_json_for(h: &History, height: u32, one_link: bool) -> String {
         sources,
         thresholds,
         height,
-        resend: if one_link { h.resend.first() } else { None },
+        resend: h.resend.first().filter(|_| one_link).map(|r| ChartResend {
+            recovered: r.recovered.clone(),
+            missing: r.missing.clone(),
+            missing_name: "still missing",
+            asked: Vec::new(),
+        }),
     };
     serde_json::to_string(&chart).unwrap_or_else(|_| "{}".into())
 }
@@ -579,8 +596,9 @@ pub fn spark_path(values: &[Option<u32>], w: f64, h: f64, top: u32) -> String {
     out.trim_end().to_owned()
 }
 
-/// A video connection's chart (#124 phase 1): its latency, ms, and a red
-/// bar at the bottom for the frames lost, duplicated or skipped then.
+/// A video connection's chart (#124 phase 1): its latency, ms, a red bar
+/// for the frames damaged or lost, duplicated or skipped then, and a JPEG
+/// XS link's resend in a band of its own (#281).
 pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: u32) -> String {
     let t: Vec<i64> = v.points.iter().map(|p| p.t).collect();
     let chart = Chart {
@@ -603,7 +621,7 @@ pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: 
                         String::new()
                     } else {
                         format!(
-                            "lost {} · duplicated {} · skipped {}",
+                            "damaged or lost {} · duplicated {} · skipped {}",
                             p.lost, p.duplicated, p.skipped
                         )
                     }
@@ -611,11 +629,24 @@ pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: 
                 .collect(),
         }],
         thresholds: Vec::new(),
-        late_name: "frames lost, duplicated or skipped",
+        late_name: "frames damaged or lost, duplicated or skipped",
         axis: "latency, ms",
         floor: 0.0,
         height,
-        resend: None,
+        resend: v.points.iter().any(|p| p.resend.is_some()).then(|| {
+            let each = |f: fn(dcontroller_api::VideoResend) -> u64| {
+                v.points
+                    .iter()
+                    .map(|p| p.resend.map_or(0, f))
+                    .collect::<Vec<_>>()
+            };
+            ChartResend {
+                recovered: each(|r| r.recovered),
+                missing: each(|r| r.too_late),
+                missing_name: "too late",
+                asked: each(|r| r.asked_packets + r.asked_slices),
+            }
+        }),
     };
     serde_json::to_string(&chart).unwrap_or_else(|_| "{}".into())
 }
@@ -683,6 +714,7 @@ mod tests {
             lost,
             duplicated: dup,
             skipped: skip,
+            ..VideoPoint::default()
         };
         let v = VideoHistory {
             conn: "c".into(),
@@ -703,16 +735,47 @@ mod tests {
             serde_json::json!([41.0, 43.5, null])
         );
         assert_eq!(j["sources"][0]["late"], serde_json::json!([0, 3, 3]));
-        assert_eq!(j["lateName"], "frames lost, duplicated or skipped");
+        assert_eq!(
+            j["lateName"],
+            "frames damaged or lost, duplicated or skipped"
+        );
+        // No resend published: no band.
+        assert!(j.get("resend").is_none());
         // Under the cursor each count apart, the owner's question (5.12):
         // how many frames lost, how many copies.
         assert_eq!(
             j["sources"][0]["lateText"],
             serde_json::json!([
                 "",
-                "lost 2 · duplicated 1 · skipped 0",
-                "lost 0 · duplicated 0 · skipped 3"
+                "damaged or lost 2 · duplicated 1 · skipped 0",
+                "damaged or lost 0 · duplicated 0 · skipped 3"
             ])
+        );
+    }
+
+    #[test]
+    fn a_video_connections_chart_has_its_resend_in_a_band_of_its_own() {
+        use dcontroller_api::{VideoHistory, VideoPoint, VideoResend};
+        let p = |t, resend| VideoPoint {
+            t,
+            resend,
+            ..VideoPoint::default()
+        };
+        let r = VideoResend {
+            asked_packets: 5,
+            asked_slices: 2,
+            recovered: 4,
+            too_late: 1,
+        };
+        let v = VideoHistory {
+            points: vec![p(10, None), p(20, Some(r))],
+            ..VideoHistory::default()
+        };
+        let j: serde_json::Value = serde_json::from_str(&video_chart_json(&v, "x", 220)).unwrap();
+        assert_eq!(
+            j["resend"],
+            serde_json::json!({"recovered": [0, 4], "missing": [0, 1],
+                "missingName": "too late", "asked": [0, 7]})
         );
     }
 

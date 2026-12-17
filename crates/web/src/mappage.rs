@@ -791,8 +791,8 @@ pub fn MapPage() -> impl IntoView {
                         {move || (m.layer.get() == map::Layer::Video).then(|| view! {
                             <span title="Frames duplicated or skipped in the window: nothing lost yet. Or quality now: a JPEG XS link its node judges warn in its newest 5 s."><i class="warn"></i>"duplicated or skipped"</span>
                         })}
-                        <span title="Late packets (underruns for a bridge): audio lost. On the Video view: frames lost in the window, or quality now: a JPEG XS link its node judges bad in its newest 5 s."><i class="bad"></i>{move || match m.layer.get() {
-                            map::Layer::Video => format!("frames lost in the last {}", m.span.get().words()),
+                        <span title="Late packets (underruns for a bridge): audio lost. On the Video view: frames damaged or lost in the window, or quality now: a JPEG XS link its node judges bad in its newest 5 s."><i class="bad"></i>{move || match m.layer.get() {
+                            map::Layer::Video => format!("frames damaged or lost in the last {}", m.span.get().words()),
                             _ => format!("lost in the last {}", m.span.get().words()),
                         }}</span>
                         <span><i class="unknown"></i>"not measured"</span>

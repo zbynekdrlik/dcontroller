@@ -843,6 +843,32 @@ pub fn video_window(c: &dcontroller_api::VideoConn, span: Span) -> (u64, u64, u6
     }
 }
 
+/// The place of the Map's window `span` in a link's per-window counts.
+fn video_slot(span: Span) -> usize {
+    Span::ALL.iter().position(|s| *s == span).unwrap_or(0)
+}
+
+/// What a JPEG XS link's resend did in the window (#281); `None` while
+/// its node publishes none.
+pub fn video_resend(
+    c: &dcontroller_api::VideoConn,
+    span: Span,
+) -> Option<dcontroller_api::VideoResend> {
+    c.resend.map(|r| r[video_slot(span)])
+}
+
+/// A JPEG XS link's lost slices in the window (#281).
+pub fn video_slices(c: &dcontroller_api::VideoConn, span: Span) -> u64 {
+    c.slices[video_slot(span)]
+}
+
+/// What a loss on a video line is: a JPEG XS link's pictures are damaged
+/// (shown with a slice of the one before), another link's frames lost.
+pub fn video_loss(c: &dcontroller_api::VideoConn, n: u64) -> String {
+    let what = if c.kind == "jxs" { "damaged" } else { "lost" };
+    format!("{} {what}", num(n))
+}
+
 /// Where a video connection comes from: its source, or for an input
 /// without a named source the input's name (else its kind).
 pub fn video_from(c: &dcontroller_api::VideoConn) -> &str {
@@ -897,7 +923,30 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         // Its latency when its node gives one (#213); its bpp after it on
         // the Map's label only (#245).
         let label = c.latency_ms.map_or_else(String::new, trimmed);
-        let more = bpp_text(c);
+        let resend = video_resend(c, span);
+        // Then what its resend recovered, while it has a reserve (#281, as
+        // a Dante line's, #219).
+        let saved = resend
+            .filter(|_| c.resend_hold_ms.is_some_and(|h| h > 0))
+            .map(|r| format!("\u{21bb} {}", num(r.recovered)));
+        let more = [Some(bpp_text(c)), saved]
+            .into_iter()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let slices = match video_slices(c, span) {
+            0 => String::new(),
+            n => format!(" · {} slices lost", num(n)),
+        };
+        let resend = resend.map_or_else(String::new, |r| {
+            format!(
+                " · resend asked {}, recovered {}, too late {}",
+                num(r.asked_packets + r.asked_slices),
+                num(r.recovered),
+                num(r.too_late)
+            )
+        });
         // What is wrong: frames lost, else its quality's trouble while the
         // quality alone makes its state (#213: a line in trouble says why).
         let trouble = (lost == 0 && words.is_some()).then(|| quality_short(c));
@@ -919,18 +968,19 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             to,
             state,
             label: label.clone(),
-            lost: (lost > 0).then(|| format!("{lost} lost")),
+            lost: (lost > 0).then(|| video_loss(c, lost)),
             uncarried: 0,
             leg: None,
             words,
             more,
             trouble,
             title: format!(
-                "{} → {} · {} {} · latency {latency} · frames lost {lost}, duplicated {dup}, skipped {skip} in the last {}{quality}",
+                "{} → {} · {} {} · latency {latency} · frames {}, duplicated {dup}, skipped {skip}{slices}{resend} in the last {}{quality}",
                 video_from(c),
                 c.sink,
                 c.kind,
                 c.sink_input,
+                video_loss(c, lost),
                 span.words()
             ),
             weight: (lost, u32::try_from(dup + skip).unwrap_or(u32::MAX)),
@@ -2781,7 +2831,7 @@ mod tests {
         };
         assert_eq!(
             (e("a").state, e("a").label.as_str(), e("a").lost.as_deref()),
-            (State::Bad, "41 ms", Some("2 lost"))
+            (State::Bad, "41 ms", Some("2 damaged"))
         );
         assert_eq!(e("b").state, State::Warn);
         assert_eq!(g.nodes[e("b").to].kind, NodeKind::Device);
@@ -2816,6 +2866,76 @@ mod tests {
         // A video line is drawn like every line (#213): no look of its kind.
         assert!(!s.contains(r#" video" data-testid="map-edge""#));
         assert!(s.contains(r#"class="node video"#));
+    }
+
+    #[test]
+    fn a_jpeg_xs_line_says_what_its_resend_recovered_and_its_damaged_pictures() {
+        use dcontroller_api::{VideoConn, VideoReport, VideoResend};
+        let r = |recovered, too_late| VideoResend {
+            asked_packets: 20,
+            asked_slices: 5,
+            recovered,
+            too_late,
+        };
+        let on = VideoConn {
+            id: "jxs:a".into(),
+            node: "stream".into(),
+            source: "strih".into(),
+            sink: "stream".into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            latency_ms: Some(163.0),
+            bpp: Some(8.0),
+            lost_5m: 14,
+            slices: [401, 500, 500, 500],
+            resend_hold_ms: Some(70),
+            resend: Some([r(1280, 7), r(9000, 8), r(9000, 8), r(9000, 8)]),
+            ..VideoConn::default()
+        };
+        let edge = |c: VideoConn, span| {
+            let mut g = Graph::default();
+            let v = VideoReport {
+                connections: vec![c],
+                ..VideoReport::default()
+            };
+            with_video(&mut g, &v, span);
+            g.edges.remove(0)
+        };
+        let e = edge(on.clone(), Span::M5);
+        assert_eq!(e.shown(), "163 ms · 8 bpp · \u{21bb} 1 280");
+        assert_eq!(e.lost.as_deref(), Some("14 damaged"));
+        assert_eq!(e.state, State::Bad);
+        assert!(
+            e.title
+                .contains("resend asked 25, recovered 1 280, too late 7"),
+            "{}",
+            e.title
+        );
+        assert!(e.title.contains("401 slices lost"), "{}", e.title);
+        // It follows the Map's window.
+        let hour = edge(on.clone(), Span::H1);
+        assert_eq!(hour.shown(), "163 ms · 8 bpp · \u{21bb} 9 000");
+        // Slices alone are no damaged picture.
+        assert_eq!((hour.lost, hour.state), (None, State::Ok));
+        // No reserve: no mark. Not published: neither mark nor words.
+        let off = edge(
+            VideoConn {
+                resend_hold_ms: Some(0),
+                ..on.clone()
+            },
+            Span::M5,
+        );
+        assert_eq!(off.shown(), "163 ms · 8 bpp");
+        let old = edge(
+            VideoConn {
+                resend_hold_ms: None,
+                resend: None,
+                ..on
+            },
+            Span::M5,
+        );
+        assert_eq!(old.shown(), "163 ms · 8 bpp");
+        assert!(!old.title.contains("resend"), "{}", old.title);
     }
 
     #[test]
@@ -3020,7 +3140,10 @@ mod tests {
             look("warn"),
             (State::Warn, "36 ms", "4.5 bpp", Some("25 fps"))
         );
-        assert_eq!(look("lost"), (State::Bad, "36 ms", "4 bpp", Some("3 lost")));
+        assert_eq!(
+            look("lost"),
+            (State::Bad, "36 ms", "4 bpp", Some("3 damaged"))
+        );
         assert_eq!(look("old"), (State::Ok, "36 ms", "", None));
         assert_eq!(look("nolat"), (State::Bad, "", "4 bpp", Some("no frames")));
         assert_eq!(
@@ -3030,7 +3153,7 @@ mod tests {
         assert_eq!(look("zero"), (State::Ok, "36 ms", "", None));
         assert_eq!(
             (e("lost").lost.as_deref(), e("lost").trouble.as_deref()),
-            (Some("3 lost"), None)
+            (Some("3 damaged"), None)
         );
         assert_eq!(e("warn").shown(), "36 ms · 4.5 bpp");
         assert_eq!(e("nolat").shown(), "4 bpp");
@@ -3088,7 +3211,7 @@ mod tests {
             "{s}"
         );
         assert!(
-            s.contains(r#">36 ms · 4 bpp<tspan class="lost"> · 3 lost</tspan><"#),
+            s.contains(r#">36 ms · 4 bpp<tspan class="lost"> · 3 damaged</tspan><"#),
             "{s}"
         );
         assert!(
