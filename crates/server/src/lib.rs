@@ -6,6 +6,7 @@ pub mod carry;
 pub mod change;
 pub mod clocks;
 pub mod dante;
+pub mod dstackver;
 pub mod dsync;
 pub mod far;
 pub mod flows;
@@ -235,6 +236,8 @@ pub struct Shared {
     pub netcfg: std::sync::Arc<netcfg::NetCfg>,
     /// The certificate's state with `[tls]` (#247).
     pub tls: Option<std::sync::Arc<tls::State>>,
+    /// dstack's latest release as last read (#277).
+    pub dstack_release: dstackver::Latest,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -400,6 +403,12 @@ async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices
             tracing::error!(error = %e, "known devices: task failed");
             (Vec::new(), Vec::new())
         });
+    d.dstack_latest = Some(dstackver::judge(
+        s.dstack_release
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref(),
+    ));
     axum::Json(d)
 }
 

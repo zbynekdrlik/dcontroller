@@ -262,7 +262,7 @@ pub fn entries(g: &Graph, m: usize) -> Vec<Entry> {
                 out.push(Entry {
                     node: d,
                     sub: true,
-                    under: Vec::new(),
+                    under: reason(g, d).into_iter().collect(),
                 });
             }
         }
@@ -360,8 +360,11 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
             );
         }
     }
-    if !matches!(n.kind, NodeKind::Service | NodeKind::Video) {
-        // A device, a leg's own box: its trouble's words, else nothing.
+    if !matches!(
+        n.kind,
+        NodeKind::Service | NodeKind::Video | NodeKind::Device
+    ) {
+        // A leg's own box: its trouble's words, else nothing.
         return (
             if state >= State::Warn {
                 words
@@ -374,6 +377,8 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     match state {
         State::Warn => ("warning".to_owned(), state),
         State::Bad => ("fault".to_owned(), state),
+        // A Dante device that is fine: nothing (its channels stand there).
+        _ if n.kind == NodeKind::Device => (String::new(), State::Ok),
         _ => ("ok".to_owned(), State::Ok),
     }
 }

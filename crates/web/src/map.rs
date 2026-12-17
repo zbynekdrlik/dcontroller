@@ -324,6 +324,10 @@ pub struct Node {
     /// A Dante device whose PC's Dante-leg filter reads open (#272,
     /// `leg::open`): a bad of its own state, said on its box.
     pub leg_open: bool,
+    /// A dstack device's version (#277), and its words when it is behind
+    /// the latest release: an amber trouble of its own (`dstackver::of`).
+    pub dstack: Option<String>,
+    pub dstack_behind: Option<String>,
 }
 
 impl Node {
@@ -350,6 +354,8 @@ impl Node {
             went_by: None,
             lamp: None,
             leg_open: false,
+            dstack: None,
+            dstack_behind: None,
         }
     }
 }
@@ -1111,11 +1117,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 (format!("clock {}", c.sync), false)
             }
         });
+        let (dstack, dstack_behind) = crate::dstackver::of(d, dev);
         g.nodes.push(Node {
             badge,
             tx,
             rx,
             leg_open: crate::leg::open(dev.leg_filter.as_deref()),
+            dstack,
+            dstack_behind,
             ..Node::new(
                 dev.name.clone(),
                 NodeKind::Device,
@@ -4371,6 +4380,49 @@ mod tests {
         assert!(!s.contains(" quiet"));
         assert_eq!(num(1_234_567), "1 234 567");
         assert_eq!(num(12), "12");
+    }
+
+    #[test]
+    fn a_device_behind_the_latest_dstack_is_amber_and_says_both_versions() {
+        // #277: `dstack` against `dstack_latest`; another maker's device and
+        // a device on the latest say nothing.
+        let mut old = testkit::dev("listen", 0, &[Some("desk")]);
+        old.dstack = Some("0.6.280".into());
+        let mut new = testkit::dev("desk", 2, &[]);
+        new.dstack = Some("0.6.299".into());
+        let d = Devices {
+            devices: vec![new, old, testkit::dev("ptp", 2, &[])],
+            dstack_latest: Some(dcontroller_api::DstackLatest {
+                version: "0.6.299".into(),
+                from: "release".into(),
+            }),
+            ..Devices::default()
+        };
+        let g = build(&d, None, Span::default());
+        let at = |n: &str| node_of(&g, n).unwrap();
+        assert_eq!(
+            node_state(&g, at("listen")),
+            (State::Warn, "dstack 0.6.280, latest 0.6.299".to_owned())
+        );
+        assert_eq!(node_state(&g, at("desk")).0, State::Ok);
+        assert_eq!(node_state(&g, at("ptp")).0, State::Ok);
+        assert_eq!(g.nodes[at("desk")].dstack.as_deref(), Some("0.6.299"));
+        assert_eq!(g.nodes[at("ptp")].dstack, None);
+        // As a machine's row (#280): its version muted after its name, its
+        // words the line under it, the head's one problem amber.
+        let mut m = testkit::machine_rig();
+        let row = node_of(&m, "bridge").unwrap();
+        m.nodes[row].dstack = Some("0.6.280".into());
+        m.nodes[row].dstack_behind = Some("dstack 0.6.280, latest 0.6.299".into());
+        let a = only(&m, Layer::Audio);
+        let s = svg(&a, &layout(&a), None);
+        assert!(s.contains(r#"<tspan class="ver"> 0.6.280</tspan>"#), "{s}");
+        assert!(s.contains(">dstack 0.6.280, latest 0.6.299</text>"), "{s}");
+        let daw = views::machine_node_of(&a, "daw").unwrap();
+        assert_eq!(
+            machines::rows::summary(&a, daw),
+            ("1 problem".to_owned(), "warn")
+        );
     }
 
     #[test]

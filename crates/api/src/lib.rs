@@ -48,6 +48,34 @@ pub struct Devices {
     /// confirmed re-route; nothing moves by itself.
     #[serde(default)]
     pub renamed: Vec<Renamed>,
+    /// The dstack version every device is judged by (#277): the latest
+    /// release, or this build's own dstack while none was read.
+    #[serde(default)]
+    pub dstack_latest: Option<DstackLatest>,
+}
+
+/// The dstack version devices are judged by (#277).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DstackLatest {
+    pub version: String,
+    /// `release` (dstack's latest GitHub release) or `pin` (the dstack
+    /// this dcontroller is built with).
+    pub from: String,
+}
+
+impl DstackLatest {
+    /// Whether `version` is older than this one; `None` when either does
+    /// not read as a version.
+    pub fn behind(&self, version: &str) -> Option<bool> {
+        let n = |v: &str| -> Option<Vec<u64>> {
+            v.trim()
+                .trim_start_matches('v')
+                .split('.')
+                .map(|p| p.parse().ok())
+                .collect()
+        };
+        Some(n(version)? < n(&self.version)?)
+    }
 }
 
 /// Two or more devices answering under one Dante name at once (#169).
@@ -164,6 +192,10 @@ pub struct Device {
     /// say.
     #[serde(default)]
     pub leg_filter: Option<String>,
+    /// The dstack it runs, as its ARC record says (`dstack_vers`, #277);
+    /// `None` on other makers' devices.
+    #[serde(default)]
+    pub dstack: Option<String>,
     /// Unix seconds of the last complete read.
     pub read_at: Option<u64>,
     /// The last read's error, when it failed (the previous read stays).
@@ -1632,6 +1664,10 @@ mod tests {
                     state: Some("pending".into()),
                 }],
             }],
+            dstack_latest: Some(DstackLatest {
+                version: "0.6.299".into(),
+                from: "release".into(),
+            }),
             devices: vec![Device {
                 name: "stage-box".into(),
                 seen_at: 1_700_000_100,
@@ -1681,6 +1717,7 @@ mod tests {
                     netcfg::PortMode::Switched,
                 )),
                 leg_filter: Some("open".into()),
+                dstack: Some("0.6.298".into()),
                 read_at: Some(1),
                 error: None,
                 carriage: vec![Carriage {

@@ -465,6 +465,9 @@ test("a part joined to a lone box's name is one machine with it; a part its name
     expect(JSON.parse(posted[posted.length - 1])).toEqual({ parts: [VIDEO.cam, VIDEO.obs], machine: "", was: "ob-van" });
     expect(await joins()).toEqual([]);
     expect(await placed()).toEqual({ [VIDEO.cam]: PLACE });
+    // A machine stands in every view (#280), so its choice left the page
+    // on the view it opened on: the camera alone is the Video view's.
+    await view(page, "video");
     await expect(box(VIDEO.cam)).toHaveAttribute("data-place", PLACE, { timeout: 30_000 });
     expect((await page.request.post("/api/place", { data: { device: VIDEO.cam, place: "" } })).status()).toBe(200);
 

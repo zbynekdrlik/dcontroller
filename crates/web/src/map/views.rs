@@ -300,6 +300,10 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
             if let Some(t) = n.lamp {
                 trouble.push((State::Warn, t.words().to_owned()));
             }
+            // Behind the latest dstack release (#277).
+            if let Some(w) = &n.dstack_behind {
+                trouble.push((State::Warn, w.clone()));
+            }
             match trouble.iter().map(|t| t.0).max() {
                 None => (State::Ok, "ok".to_owned()),
                 Some(worst) => (

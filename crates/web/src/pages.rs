@@ -237,6 +237,9 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
     // A PC's Dante-leg filter open (#272): the tile's alarm, a link to
     // the first such device.
     let legs = crate::leg::open_devices(d);
+    // Devices behind the latest dstack release (#277): amber, after an
+    // open leg.
+    let old = crate::dstackver::behind(d);
     [
         Tile {
             id: "tile-devices",
@@ -293,10 +296,12 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
             title: "Network".to_owned(),
             // An open leg is the tile's headline (its sub shows only on
             // hover), the devices named under it.
-            value: if legs.is_empty() {
-                format!("{nread} links")
-            } else {
+            value: if !legs.is_empty() {
                 crate::leg::tile_words(legs.len())
+            } else if !old.is_empty() {
+                crate::dstackver::tile_words(old.len(), d)
+            } else {
+                format!("{nread} links")
             },
             sub: {
                 let links = if slow > 0 {
@@ -304,20 +309,32 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
                 } else {
                     "every link at full speed".to_owned()
                 };
-                if legs.is_empty() {
-                    links
-                } else {
-                    format!("{} · {nread} links, {links}", legs.join(", "))
+                let behind = (!old.is_empty()).then(|| {
+                    format!(
+                        "{}: {}",
+                        crate::dstackver::tile_words(old.len(), d),
+                        old.join(", ")
+                    )
+                });
+                let named = match (legs.is_empty(), behind) {
+                    (true, None) => None,
+                    (true, Some(b)) => Some(b),
+                    (false, None) => Some(legs.join(", ")),
+                    (false, Some(b)) => Some(format!("{} · {b}", legs.join(", "))),
+                };
+                match named {
+                    None => links,
+                    Some(n) => format!("{n} · {nread} links, {links}"),
                 }
             },
             class: if !legs.is_empty() {
                 "bad"
-            } else if nwarn {
+            } else if nwarn || !old.is_empty() {
                 "warn"
             } else {
                 "ok"
             },
-            href: legs.first().map_or_else(
+            href: legs.first().or(old.first()).map_or_else(
                 || "#network".to_owned(),
                 |name| {
                     map::Sel::Device {

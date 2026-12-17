@@ -376,6 +376,8 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         ((r.w - 32.0 - words) / char_px) as usize
     };
     let right = match n.kind {
+        // A Dante device in trouble: its words are the line under it.
+        NodeKind::Device if state >= State::Warn => String::new(),
         NodeKind::Device if word.is_empty() => {
             let ch: Vec<String> = [(n.rx, "RX"), (n.tx, "TX")]
                 .into_iter()
@@ -510,7 +512,11 @@ fn label(g: &Graph, i: usize, label: &str, sub: bool) -> (String, Option<String>
             Some(kind) => (kind.to_owned(), None),
             None => (label.to_owned(), None),
         },
-        NodeKind::Device | NodeKind::Missing if sub => (format!("Dante {}", n.name), None),
+        // Its dstack version muted after it (#277).
+        NodeKind::Device | NodeKind::Missing if sub => {
+            (format!("Dante {}", n.name), n.dstack.clone())
+        }
+        NodeKind::Device => (label.to_owned(), n.dstack.clone()),
         _ => (label.to_owned(), None),
     }
 }
