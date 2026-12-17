@@ -1504,6 +1504,54 @@ mod tests {
         );
     }
 
+    /// A clock node as the server gives it.
+    fn clock_json(v: serde_json::Value) -> ClockNode {
+        let mut whole = serde_json::to_value(ClockNode::default()).unwrap();
+        let o = whole.as_object_mut().unwrap();
+        o.insert("ready".into(), true.into());
+        for (k, x) in v.as_object().unwrap() {
+            o.insert(k.clone(), x.clone());
+        }
+        serde_json::from_value(whole).unwrap()
+    }
+
+    #[test]
+    fn a_clock_fault_is_said_once_it_lasts_and_by_its_own_cause() {
+        // On the PC's dsync service dstack calls any unusable poll a
+        // holdover, one lost reply too (#277 review).
+        let service = |poll: &str, unwell_ms: u64| {
+            clock_json(serde_json::json!({
+                "source": "service", "unwell_ms": unwell_ms,
+                "service": {"poll": poll, "reply_age_ms": 1500, "locked": true,
+                    "settled": true, "holdover": true, "holdovers": 1, "freq_ppb": 0,
+                    "grandmaster": null},
+            }))
+            .health()
+        };
+        assert_eq!(service("no reply", 2_000).0, "ok");
+        assert_eq!(
+            service("no reply", 15_000),
+            ("bad", "the PC's dsync service does not answer".to_owned())
+        );
+        assert_eq!(
+            service("not locked", 15_000),
+            ("warn", "dsync service: not locked".to_owned())
+        );
+        // Locked and never settling is a fault after ten minutes.
+        let settling = |unwell_ms: u64| {
+            clock_json(serde_json::json!({
+                "source": "follower", "unwell_ms": unwell_ms,
+                "follower": {"locked": true, "settled": false, "holdover": false,
+                    "waiting": null, "grandmaster": null, "holdovers": 0, "freq_ppb": 0,
+                    "error_p90_ns": 90_000},
+            }))
+            .health()
+            .0
+        };
+        assert_eq!(settling(60_000), "ok");
+        assert_eq!(settling(700_000), "warn");
+    }
+
     #[test]
     fn a_clock_nodes_health_reads_what_the_device_says() {
         let follower = |locked, settled, holdover| ClockNode {

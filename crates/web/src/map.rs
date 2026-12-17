@@ -3515,6 +3515,43 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_on_the_pcs_service_never_says_no_ptp() {
+        // #277 review: its service's trouble is not "no PTP heard".
+        let d = Devices {
+            devices: vec![
+                testkit::dev("stopped", 2, &[]),
+                testkit::dev("loose", 2, &[]),
+            ],
+            ..Devices::default()
+        };
+        let node = |device: &str, poll: &str| dcontroller_api::ClockNode {
+            device: device.into(),
+            ready: true,
+            source: "service".into(),
+            service: Some(dcontroller_api::ServicePoll {
+                poll: poll.into(),
+                locked: false,
+                ..dcontroller_api::ServicePoll::default()
+            }),
+            ..dcontroller_api::ClockNode::default()
+        };
+        let mut g = build(&d, None, Span::default());
+        with_dsync(
+            &mut g,
+            &dcontroller_api::Clocks {
+                nodes: vec![node("stopped", "no reply"), node("loose", "usable")],
+                ..dcontroller_api::Clocks::default()
+            },
+        );
+        let said = |n: &str| node_state(&g, node_of(&g, n).unwrap());
+        assert_eq!(
+            said("stopped"),
+            (State::Bad, "dsync not answering".to_owned())
+        );
+        assert_eq!(said("loose"), (State::Bad, "dsync not locked".to_owned()));
+    }
+
+    #[test]
     fn a_device_on_its_rig_pin_is_fine_whatever_dstack_released_since() {
         // SNV 17.12.2026 (#277): OBS runs the dstack its rig pin names
         // (0.6.298) while dstack's latest release was 0.6.305.

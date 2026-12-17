@@ -211,15 +211,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_read_keeps_the_last_pin_and_a_moved_pin_is_taken() {
+    async fn a_failed_read_keeps_the_last_pin_a_moved_one_is_taken_and_one_gone_is_dropped() {
+        use axum::http::StatusCode;
         use axum::routing::get;
-        let served = Arc::new(RwLock::new(Some(PIN.to_owned())));
+        let served = Arc::new(RwLock::new(Ok(PIN.to_owned())));
         let body = Arc::clone(&served);
         let app = axum::Router::new().route(
             "/obs.pin",
             get(move || {
                 let body = body.read().unwrap().clone();
-                async move { body.ok_or(axum::http::StatusCode::NOT_FOUND) }
+                async move { body }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -231,11 +232,23 @@ mod tests {
         let pin = |p: &Pins| pin_of(&p.read().unwrap(), Some("dante-input"));
         assert!(round(&client, &entries, &pins).await);
         assert_eq!(pin(&pins).as_deref(), Some("0.6.298"));
-        *served.write().unwrap() = None;
+        *served.write().unwrap() = Err(StatusCode::BAD_GATEWAY);
         assert!(!round(&client, &entries, &pins).await);
         assert_eq!(pin(&pins).as_deref(), Some("0.6.298"));
-        *served.write().unwrap() = Some(PIN.replace("0.6.298", "0.6.305"));
+        *served.write().unwrap() = Ok(PIN.replace("0.6.298", "0.6.305"));
         assert!(round(&client, &entries, &pins).await);
         assert_eq!(pin(&pins).as_deref(), Some("0.6.305"));
+        // The file answers and names no such pin any more (its key renamed,
+        // the file moved): the old value would judge a moved rig wrongly.
+        for gone in [
+            Ok(PIN.replace("OBS_RELEASE_DSTACK_VERSION", "OBS_DSTACK")),
+            Err(StatusCode::NOT_FOUND),
+        ] {
+            *served.write().unwrap() = Ok(PIN.to_owned());
+            assert!(round(&client, &entries, &pins).await);
+            *served.write().unwrap() = gone;
+            assert!(!round(&client, &entries, &pins).await);
+            assert_eq!(pin(&pins), None);
+        }
     }
 }
