@@ -380,8 +380,12 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
     };
     let right = match n.kind {
         // A Dante device or a leg's own box in trouble: its words are the
-        // line under it.
-        NodeKind::Device | NodeKind::Leg if state >= State::Warn => String::new(),
+        // line under it; with no line to say it, its state's word stays.
+        NodeKind::Device | NodeKind::Leg
+            if state >= State::Warn && entry.as_ref().is_some_and(|e| !e.under.is_empty()) =>
+        {
+            String::new()
+        }
         NodeKind::Device if word.is_empty() => {
             let ch: Vec<String> = [(n.rx, "RX"), (n.tx, "TX")]
                 .into_iter()

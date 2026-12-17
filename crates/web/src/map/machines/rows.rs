@@ -437,10 +437,13 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     if n.kind == NodeKind::Leg {
         // A leg's own box: its leg's state, its words in trouble.
         let state = n.leg.as_ref().map_or(State::Unknown, |l| l.1);
-        let words = if state >= State::Warn {
-            n.lines[0].clone()
-        } else {
-            String::new()
+        // A bare state word is said as every row's (`fault`, `warning`).
+        let bare = n.lines[0].is_empty() || n.lines[0] == state.class();
+        let words = match state {
+            State::Bad if bare => "fault".to_owned(),
+            State::Warn if bare => "warning".to_owned(),
+            State::Bad | State::Warn => n.lines[0].clone(),
+            _ => String::new(),
         };
         return (words, state);
     }
@@ -543,6 +546,32 @@ mod tests {
         ];
         names.sort_by_key(|n| natural(n));
         assert_eq!(names, ["cam1", "cam2", "cam10", "dsg"]);
+    }
+
+    #[test]
+    fn a_leg_box_down_with_no_reason_keeps_its_word_at_the_right() {
+        // Its service names no detail: `services::with_legs` leaves the
+        // bare state word. No line under it, so the word must stay.
+        let mut full = machine_rig();
+        let phone = full
+            .nodes
+            .iter()
+            .position(|n| n.name == "phone-ana")
+            .unwrap();
+        full.nodes[phone].health = Some(State::Bad);
+        full.nodes[phone].lines[0] = "bad".into();
+        for e in full.edges.iter_mut().filter(|e| e.to == phone) {
+            e.state = State::Bad;
+        }
+        settle(&mut full);
+        let g = only(&full, Layer::Audio);
+        let rows = drawn(&g);
+        let at = rows.iter().find(|r| r.0 == "phone-ana").unwrap();
+        assert!(at.2.is_empty(), "{rows:?}");
+        let s = super::super::super::svg(&g, &super::super::super::layout(&g), None);
+        let i = s.find(r#"data-node="phone-ana""#).unwrap();
+        let row = &s[i..i + s[i..].find("</g>").unwrap()];
+        assert!(row.contains(">fault</text>"), "{row}");
     }
 
     #[test]

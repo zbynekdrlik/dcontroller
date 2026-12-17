@@ -652,17 +652,20 @@ fn reset_then_plan(
     };
     let (sent, back) = changes.rename_to(dante, user, &req, target.clone());
     // Its TX labels after the reset, a few tries apart (one missed
-    // answer must not leave the rows behind).
+    // answer must not leave the rows behind); none for a reset that changed
+    // nothing: the scenes' switch lock is held meanwhile.
+    let applied = back
+        .as_deref()
+        .is_some_and(|b| !b.trim().is_empty() && !b.trim().eq_ignore_ascii_case(&planned.label));
     let mut tx = Err("not listed".to_owned());
-    for _ in 0..TX_TRIES {
-        tx = match &target {
-            Some((ip, dev)) => read_tx_at(*ip, dev),
-            None => break,
-        };
-        if tx.is_ok() {
-            break;
+    if let (true, Some((ip, dev))) = (applied, &target) {
+        for left in (0..TX_TRIES).rev() {
+            tx = read_tx_at(*ip, dev);
+            if tx.is_ok() || left == 0 {
+                break;
+            }
+            std::thread::sleep(crate::scenes::SETTLE_EVERY);
         }
-        std::thread::sleep(crate::scenes::SETTLE_EVERY);
     }
     let next = after_reset(
         planned,
