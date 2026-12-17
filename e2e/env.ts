@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 export const root = resolve(__dirname, "..");
@@ -39,6 +39,17 @@ export const DSYNC = {
 // the input is `warn` with one problem (`QUALITY`), its program output
 // (`pgm`: an `out`, its sink the OBS node itself, no source, no Map line;
 // its quality is the OBS box's badge) is `ok`.
+// The rig's pin file (#277): camera-box's `*-release.pin` shape, naming
+// the dstack every stand-in device runs (the server's own pinned tag), so
+// the test device (its `model`) is on its pin.
+export const PIN = {
+  at: "127.0.0.1:18892",
+  path: "/e2e-release.pin",
+  key: "E2E_RELEASE_DSTACK_VERSION",
+  model: "test-box",
+  version: /^dstack = .*tag = "v([0-9.]+)"/m.exec(readFileSync(resolve(root, "crates/server/Cargo.toml"), "utf8"))![1],
+} as const;
+
 export const VIDEO = {
   list: "127.0.0.1:18895",
   nodes: "127.0.0.1:18894",

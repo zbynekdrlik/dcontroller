@@ -212,9 +212,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&resend),
         Arc::clone(&stop),
     );
-    // dstack's latest release, every device's version judged by it (#277).
-    let dstack_release = dcontroller::dstackver::Latest::default();
-    dcontroller::dstackver::start(Arc::clone(&dstack_release), Arc::clone(&stop));
+    // The rig's pinned dstack versions, read from their pin files (#277).
+    let dstack_pins = dcontroller::dstackver::Pins::default();
+    dcontroller::dstackver::start(
+        cfg.dstack_pins.clone(),
+        Arc::clone(&dstack_pins),
+        Arc::clone(&stop),
+    );
     // The web UI's own TLS on the rig LAN (#247): only with `[tls]`.
     let tls_state = cfg
         .tls
@@ -240,7 +244,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         scenes,
         carry,
         reroute: Arc::default(),
-        dstack_release,
+        dstack_pins,
     };
     let router = app(&cfg.web_dir, shared);
     // The same router on the TLS listeners (each request marked by its

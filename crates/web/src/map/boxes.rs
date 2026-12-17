@@ -168,10 +168,14 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
             esc(text)
         )
     });
-    let dsync = n.dsync.as_ref().map_or(String::new(), |(text, good)| {
+    let dsync = n.dsync.as_ref().map_or(String::new(), |(text, st)| {
         format!(
             r#"<text class="badge{}" data-testid="map-node-dsync" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-            if *good { "" } else { " bad" },
+            match st {
+                State::Bad => " bad",
+                State::Warn => " warn",
+                _ => "",
+            },
             r.x + r.w - 10.0,
             r.y + 52.0,
             esc(text)

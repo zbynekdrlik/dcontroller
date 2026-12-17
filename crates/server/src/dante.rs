@@ -791,8 +791,6 @@ impl State {
             absent: Vec::new(),
             same_names: self.same_names.clone(),
             renamed: Vec::new(),
-            // Filled by the server (`dstackver`).
-            dstack_latest: None,
             devices: self
                 .devices
                 .values()
@@ -820,6 +818,8 @@ impl State {
                     port_mode: e.port_mode,
                     leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
                     dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
+                    // Filled by the server (`dstackver`).
+                    dstack_pin: None,
                     read_at: e.read_at,
                     error: e.error.clone(),
                     carriage: self
@@ -2371,6 +2371,5 @@ mod tests {
         };
         assert_eq!(of("ours").as_deref(), Some("0.6.280"));
         assert_eq!(of("theirs"), None);
-        assert_eq!(s.view().dstack_latest, None, "the server fills it");
     }
 }

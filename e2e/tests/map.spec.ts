@@ -55,7 +55,7 @@ test("the map is the start page: every device a box, every connection a line, a 
   // #124: a dstack device's box carries its own dsync clock next to the
   // Dante PTP word, as the device says it (/api/clocks).
   await expect(map.locator(`[data-testid="map-node"][data-node="${DEVICE}"] [data-testid="map-node-dsync"]`)).toHaveText(
-    /^dsync (locked|limping|no time)$/,
+    /^dsync(: no PTP| locked| no time)$/,
     { timeout: 30_000 },
   );
 

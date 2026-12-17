@@ -237,9 +237,9 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
     // A PC's Dante-leg filter open (#272): the tile's alarm, a link to
     // the first such device.
     let legs = crate::leg::open_devices(d);
-    // Devices behind the latest dstack release (#277): amber, after an
+    // Devices off the dstack the rig's pin names (#277): amber, after an
     // open leg.
-    let old = crate::dstackver::behind(d);
+    let old = crate::dstackver::off_pin(d);
     [
         Tile {
             id: "tile-devices",
@@ -299,7 +299,7 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
             value: if !legs.is_empty() {
                 crate::leg::tile_words(legs.len())
             } else if !old.is_empty() {
-                crate::dstackver::tile_words(old.len(), d)
+                crate::dstackver::tile_words(old.len())
             } else {
                 format!("{nread} links")
             },
@@ -309,14 +309,14 @@ pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>)
                 } else {
                     "every link at full speed".to_owned()
                 };
-                let behind = (!old.is_empty()).then(|| {
+                let off = (!old.is_empty()).then(|| {
                     format!(
                         "{}: {}",
-                        crate::dstackver::tile_words(old.len(), d),
+                        crate::dstackver::tile_words(old.len()),
                         old.join(", ")
                     )
                 });
-                let named = match (legs.is_empty(), behind) {
+                let named = match (legs.is_empty(), off) {
                     (true, None) => None,
                     (true, Some(b)) => Some(b),
                     (false, None) => Some(legs.join(", ")),

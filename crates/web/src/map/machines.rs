@@ -511,6 +511,10 @@ const UNDER_CHAR_PX: f64 = 5.6;
 /// A name character's width in a row (12 px) and in a part's row under
 /// its service (11 px).
 const NAME_CHAR_PX: f64 = 6.6;
+/// A character's width in the head's name (13 px bold) and in its word
+/// (12 px bold).
+const HEAD_CHAR_PX: f64 = 7.8;
+const SUM_CHAR_PX: f64 = 7.0;
 const SUB_CHAR_PX: f64 = 6.0;
 
 /// A row's name and its version (muted, after it): a service by its app
@@ -588,9 +592,11 @@ fn head(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
         if unnamed { " unnamed" } else { "" },
         r.x + 12.0,
         r.y + 19.0,
+        // The name takes what the word beside it leaves.
         esc(&short(
             &n.name,
-            24usize.saturating_sub(sum.chars().count() / 2 + 1).max(10)
+            (((r.w - 28.0 - sum.chars().count() as f64 * SUM_CHAR_PX) / HEAD_CHAR_PX) as usize)
+                .max(8)
         )),
         r.x + r.w - 10.0,
         r.y + 19.0,

@@ -48,34 +48,6 @@ pub struct Devices {
     /// confirmed re-route; nothing moves by itself.
     #[serde(default)]
     pub renamed: Vec<Renamed>,
-    /// The dstack version every device is judged by (#277): the latest
-    /// release, or this build's own dstack while none was read.
-    #[serde(default)]
-    pub dstack_latest: Option<DstackLatest>,
-}
-
-/// The dstack version devices are judged by (#277).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DstackLatest {
-    pub version: String,
-    /// `release` (dstack's latest GitHub release) or `pin` (the dstack
-    /// this dcontroller is built with).
-    pub from: String,
-}
-
-impl DstackLatest {
-    /// Whether `version` is older than this one; `None` when either does
-    /// not read as a version.
-    pub fn behind(&self, version: &str) -> Option<bool> {
-        let n = |v: &str| -> Option<Vec<u64>> {
-            v.trim()
-                .trim_start_matches('v')
-                .split('.')
-                .map(|p| p.parse().ok())
-                .collect()
-        };
-        Some(n(version)? < n(&self.version)?)
-    }
 }
 
 /// Two or more devices answering under one Dante name at once (#169).
@@ -196,6 +168,10 @@ pub struct Device {
     /// `None` on other makers' devices.
     #[serde(default)]
     pub dstack: Option<String>,
+    /// The dstack the rig's pin names for it (#277, `[[dstack_pins]]`);
+    /// `None` when no pin names its model: its version is not judged.
+    #[serde(default)]
+    pub dstack_pin: Option<String>,
     /// Unix seconds of the last complete read.
     pub read_at: Option<u64>,
     /// The last read's error, when it failed (the previous read stays).
@@ -1233,7 +1209,9 @@ impl ClockNode {
                     "in holdover: no PTP heard, running on its own".to_owned(),
                 ),
                 Some(f) if !f.locked => ("bad", "follower not locked".to_owned()),
-                Some(f) if !f.settled => ("warn", "follower locked, not settled yet".to_owned()),
+                // Locked, its last error still pulled in (minutes after a
+                // PC's start, #277): it plays as it should.
+                Some(f) if !f.settled => ("ok", "locked, settling".to_owned()),
                 Some(_) => ("ok", "locked".to_owned()),
                 None => ("bad", "on its follower, which gives no figures".to_owned()),
             },
@@ -1669,10 +1647,6 @@ mod tests {
                     state: Some("pending".into()),
                 }],
             }],
-            dstack_latest: Some(DstackLatest {
-                version: "0.6.299".into(),
-                from: "release".into(),
-            }),
             devices: vec![Device {
                 name: "stage-box".into(),
                 seen_at: 1_700_000_100,
@@ -1723,6 +1697,7 @@ mod tests {
                 )),
                 leg_filter: Some("open".into()),
                 dstack: Some("0.6.298".into()),
+                dstack_pin: Some("0.6.298".into()),
                 read_at: Some(1),
                 error: None,
                 carriage: vec![Carriage {

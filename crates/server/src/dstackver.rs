@@ -1,121 +1,153 @@
-//! Which dstack each Dante device runs, against the latest dstack release
-//! (#277, dstack#616: seven versions on one rig and nothing showed it).
-//! A device's version is its ARC record's `dstack_vers`; the latest is
-//! dstack's GitHub `releases/latest`, read every [`EVERY`] and kept, with
-//! the dstack this dcontroller is built with as its floor: with GitHub out
-//! of reach the box still judges by its own pin, never by nothing.
+//! Which dstack each Dante device runs, against the version pinned for it
+//! in the rig (#277). The rig runs pinned apps, not the latest releases:
+//! camera-box's pin files name the dstack of the OBS and intercom builds
+//! it installs. Each `[[dstack_pins]]` of the box's config names one such
+//! file, the key to read in it and the model of the devices it pins. The
+//! file itself is read (every [`EVERY`]), never a copy of its value, and
+//! the last good value is kept. A device no pin names is not judged.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use dcontroller_api::DstackLatest;
+use serde::Deserialize;
 use tracing::{info, warn};
 
 use crate::tls::http_client::HttpClient;
 
-/// How often the latest release is read.
-pub const EVERY: Duration = Duration::from_secs(6 * 3600);
-/// After a failed read, the next try.
-const RETRY: Duration = Duration::from_secs(15 * 60);
-/// dstack's latest release.
-const URL: &str = "https://api.github.com/repos/zbynekdrlik/dstack/releases/latest";
+/// How often the pin files are read.
+const EVERY: Duration = Duration::from_secs(15 * 60);
+/// After a round with a failed read, the next one.
+const RETRY: Duration = Duration::from_secs(60);
 
-/// The latest release's version as last read; `None` before a good read.
-pub type Latest = Arc<RwLock<Option<String>>>;
-
-/// The dstack version this dcontroller is built with: the `tag` of its
-/// `dstack` dependency, without the `v`.
-pub fn pinned() -> String {
-    pin_in(include_str!("../Cargo.toml")).unwrap_or_default()
+/// One `[[dstack_pins]]` entry.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    /// The devices it pins: their model, as `/api/devices` says it
+    /// (`dante-input`, `intercom-hub`), case aside.
+    pub model: String,
+    /// The pin file: `https://…` (or `http://` on loopback), lines
+    /// `KEY=value`.
+    pub url: String,
+    /// The line to read: `OBS_RELEASE_DSTACK_VERSION`.
+    pub key: String,
 }
 
-/// The `dstack` dependency's tag in a `Cargo.toml`'s text.
-fn pin_in(toml: &str) -> Option<String> {
-    let line = toml
-        .lines()
-        .find(|l| l.trim_start().starts_with("dstack = "))?;
-    let tag = line.split("tag = \"").nth(1)?.split('"').next()?;
-    Some(tag.trim_start_matches('v').to_owned())
-}
+/// Each pinned model (lower case) and the dstack version its pin names, as
+/// last read; a model whose file was never read is not in it.
+pub type Pins = Arc<RwLock<BTreeMap<String, String>>>;
 
-/// A version's numbers (`0.6.298` → `[0, 6, 298]`); `None` for anything
-/// else.
-pub fn numbers(v: &str) -> Option<Vec<u64>> {
-    let v = v.trim().trim_start_matches('v');
-    let parts: Option<Vec<u64>> = v.split('.').map(|p| p.parse().ok()).collect();
-    parts.filter(|p| !p.is_empty())
-}
-
-/// The version every device is judged by: the newer of the release read
-/// (`release`) and this build's pin.
-pub fn judge(release: Option<&str>) -> DstackLatest {
-    let pin = pinned();
-    match release.filter(|r| numbers(r).is_some()) {
-        Some(r) if numbers(r) >= numbers(&pin) => DstackLatest {
-            version: r.trim_start_matches('v').to_owned(),
-            from: "release".to_owned(),
-        },
-        _ => DstackLatest {
-            version: pin,
-            from: "pin".to_owned(),
-        },
+/// Checks the config's entries.
+pub fn check(entries: &[Entry]) -> Result<(), String> {
+    let mut seen: Vec<String> = Vec::new();
+    for e in entries {
+        let model = e.model.trim().to_lowercase();
+        if model.is_empty() || e.key.trim().is_empty() {
+            return Err("[[dstack_pins]] needs a model and a key".into());
+        }
+        if !crate::tls::url_allowed(&e.url) {
+            return Err(format!(
+                "[[dstack_pins]] url {:?}: https, or http on loopback",
+                e.url
+            ));
+        }
+        if seen.contains(&model) {
+            return Err(format!("[[dstack_pins]] names the model {model:?} twice"));
+        }
+        seen.push(model);
     }
+    Ok(())
 }
 
-/// Reads the latest release every [`EVERY`] (after a failure every
-/// [`RETRY`]) until `stop`.
-pub fn start(latest: Latest, stop: Arc<AtomicBool>) {
+/// The pin of a device of `model`, when one is read.
+pub fn pin_of(pins: &BTreeMap<String, String>, model: Option<&str>) -> Option<String> {
+    pins.get(&model?.trim().to_lowercase()).cloned()
+}
+
+/// The version on the `key=` line of a pin file, without its `v`.
+fn value_in(text: &str, key: &str) -> Result<String, String> {
+    let mut found = text.lines().filter_map(|l| {
+        let (k, v) = l.trim().split_once('=')?;
+        (k.trim() == key).then(|| v.trim().to_owned())
+    });
+    let value = found.next().ok_or_else(|| format!("no line {key}="))?;
+    if found.next().is_some() {
+        return Err(format!("{key} stands there twice"));
+    }
+    let version = value.trim_start_matches('v');
+    let numbers = version
+        .split('.')
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if !numbers {
+        return Err(format!("{key}={value:?} is no version"));
+    }
+    Ok(version.to_owned())
+}
+
+/// One read of an entry's pin file.
+async fn read(client: &HttpClient, e: &Entry) -> Result<String, String> {
+    let reply = client.get(&e.url).await.map_err(|e| format!("{e:#}"))?;
+    if reply.status != 200 {
+        return Err(format!("HTTP {}: {}", reply.status, reply.snippet()));
+    }
+    value_in(&String::from_utf8_lossy(&reply.body), e.key.trim())
+}
+
+/// Reads every entry's pin file every [`EVERY`] until `stop`; nothing
+/// without entries.
+pub fn start(entries: Vec<Entry>, pins: Pins, stop: Arc<AtomicBool>) {
+    if entries.is_empty() {
+        info!("dstack pins: none in the config, no device's version is judged");
+        return;
+    }
     tokio::spawn(async move {
         let client = match HttpClient::new() {
             Ok(c) => c,
             Err(e) => {
-                warn!(error = %format!("{e:#}"), "dstack release: no HTTPS client, judging by this build's dstack only");
+                warn!(error = %format!("{e:#}"), "dstack pins: no HTTPS client, no device's version is judged");
                 return;
             }
         };
         while !stop.load(Ordering::Relaxed) {
-            let wait = match read(&client).await {
-                Ok(version) => {
-                    let was = latest
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .replace(version.clone());
-                    if was.as_deref() != Some(version.as_str()) {
-                        info!(latest = %version, pinned = %pinned(), "dstack release: latest read");
-                    }
-                    EVERY
-                }
-                Err(e) => {
-                    warn!(error = %e, pinned = %pinned(), "dstack release: the latest did not read, judging by the last read or this build's dstack");
-                    RETRY
-                }
+            let wait = if round(&client, &entries, &pins).await {
+                EVERY
+            } else {
+                RETRY
             };
             sleep(wait, &stop).await;
         }
     });
 }
 
-/// One read of the latest release's tag.
-async fn read(client: &HttpClient) -> Result<String, String> {
-    let reply = client.get(URL).await.map_err(|e| format!("{e:#}"))?;
-    if reply.status != 200 {
-        return Err(format!("{URL}: HTTP {}: {}", reply.status, reply.snippet()));
+/// Reads every entry once; whether all were read. A failed read keeps the
+/// last good value.
+async fn round(client: &HttpClient, entries: &[Entry], pins: &Pins) -> bool {
+    let mut all = true;
+    for e in entries {
+        let model = e.model.trim().to_lowercase();
+        match read(client, e).await {
+            Ok(version) => {
+                let was = pins
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(model.clone(), version.clone());
+                if was.as_deref() != Some(version.as_str()) {
+                    info!(%model, pin = %version, was = ?was, url = %e.url, "dstack pins: read");
+                }
+            }
+            Err(error) => {
+                all = false;
+                let kept = pin_of(
+                    &pins.read().unwrap_or_else(|e| e.into_inner()),
+                    Some(&model),
+                );
+                warn!(%model, key = %e.key, url = %e.url, %error, ?kept, "dstack pins: not read, the last one stays");
+            }
+        }
     }
-    tag_of(&reply.body)
-}
-
-/// The version in a `releases/latest` answer.
-fn tag_of(body: &[u8]) -> Result<String, String> {
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| format!("not JSON: {e}"))?;
-    let tag = v
-        .get("tag_name")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("no tag_name")?;
-    numbers(tag)
-        .map(|_| tag.trim_start_matches('v').to_owned())
-        .ok_or_else(|| format!("tag_name {tag:?} is no version"))
+    all
 }
 
 /// Sleeps `d`, waking every second to see `stop`.
@@ -132,59 +164,78 @@ async fn sleep(d: Duration, stop: &AtomicBool) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_pin_is_the_dstack_dependencys_tag() {
-        assert_eq!(
-            pin_in("[dependencies]\ndstack = { git = \"https://x\", tag = \"v0.6.298\" }\n"),
-            Some("0.6.298".to_owned())
-        );
-        // dstack-far is not the dstack line.
-        assert_eq!(
-            pin_in("dstack-far = { git = \"x\", tag = \"v1.0.0\" }\n"),
-            None
-        );
-        // This build's own pin reads as a version.
-        assert!(numbers(&pinned()).is_some(), "{}", pinned());
+    const PIN: &str =
+        "# the OBS build\nOBS_RELEASE_TAG=v0.4.87\nOBS_RELEASE_DSTACK_VERSION=v0.6.298\n";
+
+    fn entry(model: &str, url: &str) -> Entry {
+        Entry {
+            model: model.into(),
+            url: url.into(),
+            key: "OBS_RELEASE_DSTACK_VERSION".into(),
+        }
     }
 
     #[test]
-    fn versions_compare_by_their_numbers() {
-        assert!(numbers("0.6.280") < numbers("0.6.298"));
-        assert!(numbers("0.6.298") < numbers("0.6.1000"));
-        assert!(numbers("v0.7.0") > numbers("0.6.299"));
-        assert_eq!(numbers("new"), None);
-        assert_eq!(numbers(""), None);
+    fn a_pin_files_line_gives_its_version() {
+        assert_eq!(
+            value_in(PIN, "OBS_RELEASE_DSTACK_VERSION"),
+            Ok("0.6.298".into())
+        );
+        // No such line, the key twice, a value that is no version.
+        assert!(value_in(PIN, "INTERCOM_RELEASE_DSTACK_VERSION").is_err());
+        assert!(value_in("A=v1.2\nA=v1.3\n", "A").is_err());
+        for bad in ["A=latest", "A=", "A=v1..2"] {
+            assert!(value_in(bad, "A").is_err(), "{bad}");
+        }
     }
 
     #[test]
-    fn the_latest_is_the_newer_of_the_release_and_the_pin() {
-        let pin = pinned();
-        assert_eq!(
-            judge(None),
-            DstackLatest {
-                version: pin.clone(),
-                from: "pin".into()
-            }
-        );
-        assert_eq!(judge(Some("0.0.1")).from, "pin");
-        assert_eq!(judge(Some("garbage")).from, "pin");
-        assert_eq!(
-            judge(Some("v99.0.0")),
-            DstackLatest {
-                version: "99.0.0".into(),
-                from: "release".into()
-            }
-        );
+    fn the_config_names_each_model_once_at_an_https_file() {
+        let https = "https://example.org/obs.pin";
+        assert_eq!(check(&[]), Ok(()));
+        assert_eq!(check(&[entry("dante-input", https)]), Ok(()));
+        assert!(check(&[entry("dante-input", "http://example.org/obs.pin")]).is_err());
+        assert!(check(&[entry(" ", https)]).is_err());
+        assert!(check(&[entry("dante-input", https), entry("Dante-Input", https)]).is_err());
     }
 
     #[test]
-    fn a_release_answer_gives_its_tag() {
+    fn only_a_device_of_a_pinned_model_has_a_pin() {
+        let pins = BTreeMap::from([("dante-input".to_owned(), "0.6.298".to_owned())]);
         assert_eq!(
-            tag_of(br#"{"tag_name":"v0.6.299","name":"x"}"#),
-            Ok("0.6.299".into())
+            pin_of(&pins, Some("Dante-Input")).as_deref(),
+            Some("0.6.298")
         );
-        assert!(tag_of(br#"{"name":"x"}"#).is_err());
-        assert!(tag_of(br#"{"tag_name":"latest"}"#).is_err());
-        assert!(tag_of(b"<html>").is_err());
+        assert_eq!(pin_of(&pins, Some("dasio")), None);
+        assert_eq!(pin_of(&pins, None), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_the_last_pin_and_a_moved_pin_is_taken() {
+        use axum::routing::get;
+        let served = Arc::new(RwLock::new(Some(PIN.to_owned())));
+        let body = Arc::clone(&served);
+        let app = axum::Router::new().route(
+            "/obs.pin",
+            get(move || {
+                let body = body.read().unwrap().clone();
+                async move { body.ok_or(axum::http::StatusCode::NOT_FOUND) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/obs.pin", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpClient::new().unwrap();
+        let entries = [entry("dante-input", &url)];
+        let pins = Pins::default();
+        let pin = |p: &Pins| pin_of(&p.read().unwrap(), Some("dante-input"));
+        assert!(round(&client, &entries, &pins).await);
+        assert_eq!(pin(&pins).as_deref(), Some("0.6.298"));
+        *served.write().unwrap() = None;
+        assert!(!round(&client, &entries, &pins).await);
+        assert_eq!(pin(&pins).as_deref(), Some("0.6.298"));
+        *served.write().unwrap() = Some(PIN.replace("0.6.298", "0.6.305"));
+        assert!(round(&client, &entries, &pins).await);
+        assert_eq!(pin(&pins).as_deref(), Some("0.6.305"));
     }
 }

@@ -618,7 +618,6 @@ mod tests {
             absent: Vec::new(),
             same_names: Vec::new(),
             renamed: Vec::new(),
-            dstack_latest: None,
             enabled: true,
             interface: Some("eth1".into()),
             error: None,
