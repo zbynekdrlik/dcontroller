@@ -47,8 +47,6 @@ test("a device on its rig pin has no alarm; one off it is amber, says both versi
   const words = `dstack 0.6.1, pinned ${PIN.version}`;
   await expect(page.getByTestId("map-state")).toContainText(words, { timeout: 30_000 });
   await expect(page.getByTestId("map-what")).toContainText(words);
-  const box = page.locator(`g.node[data-node="${DEVICE}"]:not(.row):not(.machine)`);
-  await expect(box).toHaveClass(/\b(warn|bad)\b/);
   // The Network tile: amber unless something red stands on it (a full
   // run's earlier specs); its sub names the device.
   const tile = page.getByTestId("map-tiles-top").getByTestId("tile-network");

@@ -1158,7 +1158,19 @@ pub struct ClockNode {
     pub ready: bool,
     pub follower: Option<Follower>,
     pub service: Option<ServicePoll>,
+    /// For how long its clock is not at its best (not settled, in holdover,
+    /// its service's poll not usable), ms, as the server saw it read after
+    /// read; `None` while it is.
+    #[serde(default)]
+    pub unwell_ms: Option<u64>,
 }
+
+/// A clock locked and still settling is said once it lasts this long: after
+/// a PC's start it takes a few minutes (#277).
+const SETTLING_MS: u64 = 600_000;
+/// The PC's dsync service unusable for a device that runs on it is said
+/// once it lasts this long: one lost reply is no fault (#277).
+const LOST_POLL_MS: u64 = 10_000;
 
 /// dsync's follower inside a device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1195,13 +1207,53 @@ pub struct ServicePoll {
 }
 
 impl ClockNode {
+    /// Whether the clock is at its best: what [`ClockNode::unwell_ms`]
+    /// counts from.
+    pub fn well(&self) -> bool {
+        self.ready
+            && match self.source.as_str() {
+                "follower" => self
+                    .follower
+                    .as_ref()
+                    .is_some_and(|f| f.locked && f.settled && !f.holdover),
+                "service" => self
+                    .service
+                    .as_ref()
+                    .is_some_and(|s| s.poll == "usable" && s.locked && !s.holdover),
+                _ => false,
+            }
+    }
+
+    /// Its clock's word on the Map (at most 20 characters), by its cause.
+    pub fn word(&self) -> &'static str {
+        if self.health().0 == "ok" {
+            return "dsync locked";
+        }
+        if !self.ready {
+            return "dsync no time";
+        }
+        match (self.source.as_str(), &self.follower, &self.service) {
+            ("follower", Some(f), _) if f.holdover => "dsync: no PTP",
+            ("follower", Some(f), _) if !f.locked => "dsync not locked",
+            ("follower", Some(_), _) => "dsync not settled",
+            ("service", _, Some(s)) if s.poll == "no reply" => "dsync not answering",
+            ("service", _, Some(s)) if !s.locked || s.poll == "not locked" => "dsync not locked",
+            ("service", _, Some(_)) => "dsync not ready",
+            ("system", ..) => "dsync: no PTP",
+            _ => "dsync no time",
+        }
+    }
+
     /// Whether the device's clock is good (`ok`), limps (`warn`) or has no
-    /// usable time (`bad`), and why, in words. Plain reading of what the
-    /// device says: no thresholds of our own.
+    /// usable time (`bad`), and why, in words. A plain reading of what the
+    /// device says; what passes by itself ([`SETTLING_MS`],
+    /// [`LOST_POLL_MS`]) is no fault until it lasts. The words carry no
+    /// number: each change of them is a line of the server's log.
     pub fn health(&self) -> (&'static str, String) {
         if !self.ready {
             return ("bad", "its media clock has no time yet".to_owned());
         }
+        let lasts = |ms: u64| self.unwell_ms.is_some_and(|u| u >= ms);
         match self.source.as_str() {
             "follower" => match &self.follower {
                 Some(f) if f.holdover => (
@@ -1209,8 +1261,11 @@ impl ClockNode {
                     "in holdover: no PTP heard, running on its own".to_owned(),
                 ),
                 Some(f) if !f.locked => ("bad", "follower not locked".to_owned()),
-                // Locked, its last error still pulled in (minutes after a
-                // PC's start, #277): it plays as it should.
+                Some(f) if !f.settled && lasts(SETTLING_MS) => {
+                    ("warn", "locked, not settled for ten minutes".to_owned())
+                }
+                // Its last error still pulled in (minutes after a PC's
+                // start): it plays as it should.
                 Some(f) if !f.settled => ("ok", "locked, settling".to_owned()),
                 Some(_) => ("ok", "locked".to_owned()),
                 None => ("bad", "on its follower, which gives no figures".to_owned()),
@@ -1219,7 +1274,15 @@ impl ClockNode {
                 Some(s) if s.poll == "usable" && s.locked && !s.holdover => {
                     ("ok", "locked through the PC's dsync service".to_owned())
                 }
-                Some(s) if s.holdover => ("warn", "the service poll is in holdover".to_owned()),
+                // dstack calls every unusable poll a holdover.
+                Some(s) if s.holdover && !lasts(LOST_POLL_MS) => (
+                    "ok",
+                    "on the PC's dsync service, its last poll not usable".to_owned(),
+                ),
+                Some(s) if s.holdover && s.poll == "no reply" => {
+                    ("bad", "the PC's dsync service does not answer".to_owned())
+                }
+                Some(s) if s.holdover => ("warn", format!("dsync service: {}", s.poll)),
                 Some(s) if s.poll == "usable" => {
                     ("bad", "the dsync service is not locked".to_owned())
                 }

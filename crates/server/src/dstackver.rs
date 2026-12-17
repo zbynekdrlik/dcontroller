@@ -3,8 +3,10 @@
 //! camera-box's pin files name the dstack of the OBS and intercom builds
 //! it installs. Each `[[dstack_pins]]` of the box's config names one such
 //! file, the key to read in it and the model of the devices it pins. The
-//! file itself is read (every [`EVERY`]), never a copy of its value, and
-//! the last good value is kept. A device no pin names is not judged.
+//! file itself is read (every [`EVERY`]), never a copy of its value. A
+//! file that cannot be reached keeps the last value; one that answers and
+//! names no such pin any more drops it. A device no pin names is not
+//! judged.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,8 +20,18 @@ use crate::tls::http_client::HttpClient;
 
 /// How often the pin files are read.
 const EVERY: Duration = Duration::from_secs(15 * 60);
-/// After a round with a failed read, the next one.
+/// After a round with a failed read the next one comes sooner, then twice
+/// as late each time up to [`EVERY`].
 const RETRY: Duration = Duration::from_secs(60);
+
+/// Why an entry's pin was not read.
+#[derive(Debug, PartialEq, Eq)]
+enum Miss {
+    /// No answer, or the server's own trouble: the last pin stays.
+    Unreachable(String),
+    /// The file is not there, or has no such version: there is no pin.
+    Gone(String),
+}
 
 /// One `[[dstack_pins]]` entry.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -87,12 +99,16 @@ fn value_in(text: &str, key: &str) -> Result<String, String> {
 }
 
 /// One read of an entry's pin file.
-async fn read(client: &HttpClient, e: &Entry) -> Result<String, String> {
-    let reply = client.get(&e.url).await.map_err(|e| format!("{e:#}"))?;
-    if reply.status != 200 {
-        return Err(format!("HTTP {}: {}", reply.status, reply.snippet()));
+async fn read(client: &HttpClient, e: &Entry) -> Result<String, Miss> {
+    let reply = client
+        .get(&e.url)
+        .await
+        .map_err(|e| Miss::Unreachable(format!("{e:#}")))?;
+    match reply.status {
+        200 => value_in(&String::from_utf8_lossy(&reply.body), e.key.trim()).map_err(Miss::Gone),
+        404 | 410 => Err(Miss::Gone(format!("HTTP {}", reply.status))),
+        s => Err(Miss::Unreachable(format!("HTTP {s}: {}", reply.snippet()))),
     }
-    value_in(&String::from_utf8_lossy(&reply.body), e.key.trim())
 }
 
 /// Reads every entry's pin file every [`EVERY`] until `stop`; nothing
@@ -110,19 +126,22 @@ pub fn start(entries: Vec<Entry>, pins: Pins, stop: Arc<AtomicBool>) {
                 return;
             }
         };
+        let mut retry = RETRY;
         while !stop.load(Ordering::Relaxed) {
             let wait = if round(&client, &entries, &pins).await {
+                retry = RETRY;
                 EVERY
             } else {
-                RETRY
+                let now = retry;
+                retry = (retry * 2).min(EVERY);
+                now
             };
             sleep(wait, &stop).await;
         }
     });
 }
 
-/// Reads every entry once; whether all were read. A failed read keeps the
-/// last good value.
+/// Reads every entry once; whether all were read.
 async fn round(client: &HttpClient, entries: &[Entry], pins: &Pins) -> bool {
     let mut all = true;
     for e in entries {
@@ -137,13 +156,21 @@ async fn round(client: &HttpClient, entries: &[Entry], pins: &Pins) -> bool {
                     info!(%model, pin = %version, was = ?was, url = %e.url, "dstack pins: read");
                 }
             }
-            Err(error) => {
+            Err(Miss::Unreachable(error)) => {
                 all = false;
                 let kept = pin_of(
                     &pins.read().unwrap_or_else(|e| e.into_inner()),
                     Some(&model),
                 );
-                warn!(%model, key = %e.key, url = %e.url, %error, ?kept, "dstack pins: not read, the last one stays");
+                warn!(%model, key = %e.key, url = %e.url, %error, ?kept, "dstack pins: not reached, the last one stays");
+            }
+            Err(Miss::Gone(error)) => {
+                all = false;
+                let was = pins
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&model);
+                warn!(%model, key = %e.key, url = %e.url, %error, ?was, "dstack pins: no such pin there, the model is not judged");
             }
         }
     }

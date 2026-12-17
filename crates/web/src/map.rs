@@ -672,11 +672,13 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
             .nodes
             .iter()
             .find(|x| x.device.eq_ignore_ascii_case(&n.name))
-            .map(|x| match x.health().0 {
-                "ok" => ("dsync locked".to_owned(), State::Ok),
-                // On its own, no PTP heard: it plays on.
-                "warn" => ("dsync: no PTP".to_owned(), State::Warn),
-                _ => ("dsync no time".to_owned(), State::Bad),
+            .map(|x| {
+                let state = match x.health().0 {
+                    "ok" => State::Ok,
+                    "warn" => State::Warn,
+                    _ => State::Bad,
+                };
+                (x.word().to_owned(), state)
             });
     }
 }
