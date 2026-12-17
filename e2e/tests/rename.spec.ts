@@ -462,8 +462,10 @@ test.describe("renames", () => {
 
       // A reset to the default carries them too (#164): the plan cannot
       // know the default, the run reads it back and moves the listener and
-      // the scene row to it.
+      // the scene row to it. A fresh page: the matrix keeps its opened
+      // devices across a hash change, and a click would close them.
       await page.goto("/#routing");
+      await page.reload();
       await expect(matrix.locator(`[data-testid="rx-device"][data-name="${LISTENER}"]`)).toBeVisible({ timeout: 30_000 });
       await matrix.locator(`[data-testid="rx-device"][data-name="${LISTENER}"]`).click();
       await matrix.locator(`[data-testid="tx-device"][data-name="${DEVICE}"]`).click();
