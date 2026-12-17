@@ -740,6 +740,7 @@ mod tests {
                 p(20, Some(43.5), 2, 1, 0),
                 p(30, None, 0, 0, 3),
             ],
+            ..VideoHistory::default()
         };
         let j: serde_json::Value =
             serde_json::from_str(&video_chart_json(&v, "cam3 → strih", 220)).unwrap();

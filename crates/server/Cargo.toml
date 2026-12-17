@@ -57,8 +57,9 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["http1"
 http-body-util = "0.1"
 bytes = "1"
 x509-parser = "0.18"
-# The self-signed certificate's validity (rcgen's time type).
-time = "0.3"
+# The self-signed certificate's validity (rcgen's time type); a video
+# node's loss times (RFC 3339, #283).
+time = { version = "0.3", features = ["parsing"] }
 # This box's random id for its ACME challenge records (#247); already in
 # the tree through rustls.
 ring = "0.17"

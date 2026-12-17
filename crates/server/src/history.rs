@@ -145,6 +145,18 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE video ADD COLUMN recovered INTEGER;
      ALTER TABLE video ADD COLUMN too_late INTEGER;
      UPDATE video SET slices = lost, lost = 0 WHERE conn GLOB 'jxs:*' AND lost > 0;",
+    // 22: where a JPEG XS link's pictures were lost (#283): its pictures
+    // taken too late or never arrived (NULL: not published), and each loss
+    // on a video node's PC as the node timed it, and the spans it counted
+    // them in.
+    "ALTER TABLE video ADD COLUMN late INTEGER;
+     ALTER TABLE video ADD COLUMN no_packet INTEGER;
+     CREATE TABLE video_loss (node TEXT NOT NULL, t INTEGER NOT NULL, card INTEGER NOT NULL,
+         kernel INTEGER NOT NULL, queue INTEGER NOT NULL, queue_video INTEGER NOT NULL,
+         busy_pct REAL, top TEXT NOT NULL, PRIMARY KEY (node, t)) WITHOUT ROWID;
+     CREATE INDEX video_loss_t ON video_loss (t);
+     CREATE TABLE video_measured (node TEXT NOT NULL, since INTEGER NOT NULL, t INTEGER NOT NULL,
+         PRIMARY KEY (node, since)) WITHOUT ROWID;",
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -174,6 +186,12 @@ fn thin_video(rows: Vec<api::VideoPoint>, max: usize) -> Vec<api::VideoPoint> {
             p.duplicated += a.duplicated;
             p.skipped += a.skipped;
             p.slices += a.slices;
+            let both = |x: Option<u64>, y: Option<u64>| match (x, y) {
+                (Some(x), Some(y)) => Some(x + y),
+                (x, y) => x.or(y),
+            };
+            p.late = both(p.late, a.late);
+            p.nothing = both(p.nothing, a.nothing);
             p.resend = match (p.resend, a.resend) {
                 (Some(mut x), Some(y)) => {
                     x += y;
@@ -856,8 +874,8 @@ impl Store {
         self.conn()
             .execute(
                 "INSERT OR REPLACE INTO video (conn, t, latency_ms, lost, duplicated, skipped,
-                     slices, asked_packets, asked_slices, recovered, too_late)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     slices, asked_packets, asked_slices, recovered, too_late, late, no_packet)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     conn,
                     p.t,
@@ -870,6 +888,8 @@ impl Store {
                     p.resend.map(|r| i(r.asked_slices)),
                     p.resend.map(|r| i(r.recovered)),
                     p.resend.map(|r| i(r.too_late)),
+                    p.late.map(i),
+                    p.nothing.map(i),
                 ],
             )
             .map(|_| ())
@@ -937,6 +957,98 @@ impl Store {
         Ok((slices, resend))
     }
 
+    /// The losses on `node`'s PC as the node timed them (#283; one given
+    /// again replaces itself), and the span it counted them in.
+    pub fn add_video_losses(
+        &self,
+        node: &str,
+        losses: &[api::VideoLoss],
+        measured: Option<(i64, i64)>,
+    ) -> Result<(), String> {
+        let i = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        for l in losses {
+            let top = serde_json::to_string(&l.top).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO video_loss
+                     (node, t, card, kernel, queue, queue_video, busy_pct, top)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    node,
+                    l.t,
+                    i(l.card),
+                    i(l.kernel),
+                    i(l.queue),
+                    i(l.queue_video),
+                    l.busy_pct,
+                    top
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some((since, to)) = measured {
+            tx.execute(
+                "INSERT INTO video_measured (node, since, t) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (node, since) DO UPDATE SET t = MAX(t, excluded.t)",
+                params![node, since, to],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// The spans `node`'s PC counted its losses in that touch the range.
+    pub fn video_measured(
+        &self,
+        node: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<(i64, i64)>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT since, t FROM video_measured
+                 WHERE node = ?1 AND t >= ?2 AND since <= ?3 ORDER BY since",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![node, from, to], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// The losses on `node`'s PC from `from` to `to`, oldest first.
+    pub fn video_losses(
+        &self,
+        node: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<api::VideoLoss>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT t, card, kernel, queue, queue_video, busy_pct, top FROM video_loss
+                 WHERE node = ?1 AND t >= ?2 AND t <= ?3 ORDER BY t",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![node, from, to], |r| {
+                let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
+                Ok(api::VideoLoss {
+                    t: r.get(0)?,
+                    card: u(1)?,
+                    kernel: u(2)?,
+                    queue: u(3)?,
+                    queue_video: u(4)?,
+                    busy_pct: r.get(5)?,
+                    top: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
     /// A video connection's last hour of latency, [`api::SPARK_POINTS`]
     /// buckets (the mean of each), ms.
     pub fn video_spark(&self, conn: &str, now: i64) -> Result<Vec<Option<f64>>, String> {
@@ -968,47 +1080,76 @@ impl Store {
     /// [`api::HISTORY_POINTS`], oldest first; a thinned point carries the
     /// frames of the reads it stands for and the highest latency.
     pub fn video(&self, conn: &str, from: i64, to: i64) -> Result<api::VideoHistory, String> {
-        let db = self.conn();
-        let mut q = db
-            .prepare_cached(
-                "SELECT t, latency_ms, lost, duplicated, skipped, slices,
-                        asked_packets, asked_slices, recovered, too_late FROM video
-                 WHERE conn = ?1 AND t >= ?2 AND t <= ?3 ORDER BY t",
-            )
-            .map_err(|e| e.to_string())?;
-        let u = |v: i64| u64::try_from(v).unwrap_or(0);
-        let rows: Vec<api::VideoPoint> = q
-            .query_map(params![conn, from, to], |r| {
-                Ok(api::VideoPoint {
-                    t: r.get(0)?,
-                    latency_ms: r.get(1)?,
-                    lost: u(r.get(2)?),
-                    duplicated: u(r.get(3)?),
-                    skipped: u(r.get(4)?),
-                    slices: u(r.get(5)?),
-                    // Written together: all four or none.
-                    resend: match r.get::<_, Option<i64>>(6)? {
-                        Some(asked) => Some(api::VideoResend {
-                            asked_packets: u(asked),
-                            asked_slices: u(r.get(7)?),
-                            recovered: u(r.get(8)?),
-                            too_late: u(r.get(9)?),
-                        }),
-                        None => None,
-                    },
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        drop(q);
-        drop(db);
+        let rows = self.video_rows(conn, from, to, false)?;
         Ok(api::VideoHistory {
             conn: conn.to_owned(),
             from,
             to,
             points: thin_video(rows, usize::try_from(api::HISTORY_POINTS).unwrap_or(1500)),
+            losses: Vec::new(),
+            measured: Vec::new(),
+            before: None,
+            recent: Vec::new(),
+            recent_points: Vec::new(),
         })
+    }
+
+    /// The last read of a video connection before `t`.
+    pub fn video_before(&self, conn: &str, t: i64) -> Result<Option<i64>, String> {
+        self.conn()
+            .query_row(
+                "SELECT MAX(t) FROM video WHERE conn = ?1 AND t < ?2",
+                params![conn, t],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// A video connection's reads in the range; `losing`: those with a
+    /// picture lost alone.
+    pub fn video_rows(
+        &self,
+        conn: &str,
+        from: i64,
+        to: i64,
+        losing: bool,
+    ) -> Result<Vec<api::VideoPoint>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT t, latency_ms, lost, duplicated, skipped, slices,
+                        asked_packets, asked_slices, recovered, too_late, late, no_packet
+                 FROM video
+                 WHERE conn = ?1 AND t >= ?2 AND t <= ?3 AND (NOT ?4 OR lost > 0 OR late > 0 OR no_packet > 0)
+                 ORDER BY t",
+            )
+            .map_err(|e| e.to_string())?;
+        let u = |v: i64| u64::try_from(v).unwrap_or(0);
+        q.query_map(params![conn, from, to, losing], |r| {
+            Ok(api::VideoPoint {
+                t: r.get(0)?,
+                latency_ms: r.get(1)?,
+                lost: u(r.get(2)?),
+                duplicated: u(r.get(3)?),
+                skipped: u(r.get(4)?),
+                slices: u(r.get(5)?),
+                // Written together: all four or none.
+                resend: match r.get::<_, Option<i64>>(6)? {
+                    Some(asked) => Some(api::VideoResend {
+                        asked_packets: u(asked),
+                        asked_slices: u(r.get(7)?),
+                        recovered: u(r.get(8)?),
+                        too_late: u(r.get(9)?),
+                    }),
+                    None => None,
+                },
+                late: r.get::<_, Option<i64>>(10)?.map(u),
+                nothing: r.get::<_, Option<i64>>(11)?.map(u),
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())
     }
 
     /// A dsync service node's state at `t` (#124 2c).
@@ -1274,6 +1415,8 @@ impl Store {
             ("bridge", KEEP_MINUTES),
             ("dsync", KEEP_MINUTES),
             ("video", KEEP_MINUTES),
+            ("video_loss", KEEP_MINUTES),
+            ("video_measured", KEEP_MINUTES),
         ] {
             db.execute(&format!("DELETE FROM {table} WHERE t < ?1"), [now - keep])
                 .map_err(|e| format!("prune {table}: {e}"))?;
@@ -1973,6 +2116,40 @@ mod bridge_tests {
     }
 
     #[test]
+    fn a_pcs_losses_are_read_back_the_next_day_and_pruned_with_the_minutes() {
+        let st = Store::memory().unwrap();
+        let now = 3_000_000;
+        let l = api::VideoLoss {
+            t: now,
+            card: 55,
+            queue: 890,
+            queue_video: 894,
+            busy_pct: Some(48.0),
+            top: vec!["obs 24".into(), "python3 11".into()],
+            ..api::VideoLoss::default()
+        };
+        // Given again at the next read: one row.
+        for _ in 0..2 {
+            st.add_video_losses("stream-pp", std::slice::from_ref(&l), Some((now - 50, now)))
+                .unwrap();
+        }
+        // Its span grows with each read; a restart of the node starts one.
+        st.add_video_losses("stream-pp", &[], Some((now - 50, now + 10)))
+            .unwrap();
+        st.add_video_losses("stream-pp", &[], Some((now + 40, now + 90)))
+            .unwrap();
+        assert_eq!(
+            st.video_measured("stream-pp", now, now + 20).unwrap(),
+            [(now - 50, now + 10)]
+        );
+        let day = now + 86_400;
+        assert_eq!(st.video_losses("stream-pp", now - 10, day).unwrap(), [l]);
+        assert!(st.video_losses("strih-pp", 0, day).unwrap().is_empty());
+        st.rollup(now + KEEP_MINUTES + 1000, 3600).unwrap();
+        assert!(st.video_losses("stream-pp", 0, day).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_links_resend_counts_are_kept_thinned_and_none_stays_none() {
         let st = Store::memory().unwrap();
         for t in 0..4000 {
@@ -1987,6 +2164,7 @@ mod bridge_tests {
                 t,
                 slices: 5,
                 resend,
+                late: (t >= 2000).then_some(1),
                 ..api::VideoPoint::default()
             };
             st.add_video("jxs:x", &p).unwrap();
@@ -1995,6 +2173,11 @@ mod bridge_tests {
         assert!(h.points.len() <= 1500);
         assert_eq!(h.points.first().unwrap().resend, None);
         assert_eq!(h.points.iter().map(|p| p.slices).sum::<u64>(), 20_000);
+        assert_eq!(h.points.first().unwrap().late, None);
+        assert_eq!(h.points.iter().filter_map(|p| p.late).sum::<u64>(), 2000);
+        assert_eq!(st.video_before("jxs:x", 0).unwrap(), None);
+        assert_eq!(st.video_before("jxs:x", 10).unwrap(), Some(9));
+        assert_eq!(st.video_rows("jxs:x", 0, 4000, true).unwrap().len(), 2000);
         let mut all = api::VideoResend::default();
         h.points
             .iter()

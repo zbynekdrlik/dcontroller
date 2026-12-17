@@ -835,17 +835,38 @@ async fn video_report(
     let now = history::unix_now();
     let to = r.to.unwrap_or(now);
     let from = r.from.unwrap_or(to.saturating_sub(3600));
-    tokio::task::spawn_blocking(move || s.history.video(&conn, from, to))
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "video history: task failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .map(axum::Json)
-        .map_err(|e| {
-            tracing::error!(error = %e, "video history: read failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::task::spawn_blocking(move || {
+        let mut h = s.history.video(&conn, from, to)?;
+        // With what its receiver's PC lost then (#283).
+        let node = video::receiver(&s.video.read().unwrap_or_else(|e| e.into_inner()), &conn);
+        if let Some(node) = node {
+            // Beside a picture lost at the range's edges too.
+            let near = video::NEAR_S;
+            h.before = s.history.video_before(&conn, from)?;
+            let first = h.before.unwrap_or(from);
+            h.losses = s.history.video_losses(&node, first - near, to + near)?;
+            h.measured = s.history.video_measured(&node, first, to)?;
+            let back = now - dcontroller_api::LOSS_DAYS_S;
+            h.recent = video::losses_by_minute(&s.history.video_losses(&node, back, now)?);
+            h.recent_points =
+                video::pictures_by_minute(&s.history.video_rows(&conn, back, now, true)?);
+            let most = dcontroller_api::LOSS_MOST;
+            h.recent.drain(..h.recent.len().saturating_sub(most));
+            h.recent_points
+                .drain(..h.recent_points.len().saturating_sub(most));
+        }
+        Ok::<_, String>(h)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "video history: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "video history: read failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// A dsync service node's states over a range (#124 2c), the node as the

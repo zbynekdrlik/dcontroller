@@ -938,6 +938,20 @@ pub struct VideoConn {
     pub resend: Option<[VideoResend; 4]>,
 }
 
+/// One loss on a video node's PC, as the node timed it: packets per
+/// stage, how busy the PC was (%) and the programs behind it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VideoLoss {
+    pub t: i64,
+    pub card: u64,
+    pub kernel: u64,
+    /// Every socket's, and of those the JPEG XS ones'.
+    pub queue: u64,
+    pub queue_video: u64,
+    pub busy_pct: Option<f64>,
+    pub top: Vec<String>,
+}
+
 /// What a JPEG XS link's resend did (#281, camera-box issue 1553): what
 /// its receiver asked for a first time (packets, and whole slices whose
 /// packets it cannot count), the packets that then came in time, and the
@@ -1008,6 +1022,25 @@ pub struct VideoHistory {
     pub from: i64,
     pub to: i64,
     pub points: Vec<VideoPoint>,
+    /// The losses on its receiver's PC in the range, oldest first (#283).
+    #[serde(default)]
+    pub losses: Vec<VideoLoss>,
+    /// The spans in which that PC counted its losses (every counter read),
+    /// `(from, to)`: a picture lost in one with no loss beside it was not
+    /// lost by the PC; outside them nobody knows.
+    #[serde(default)]
+    pub measured: Vec<(i64, i64)>,
+    /// The last read before the range: what its first one holds may be as
+    /// old.
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// Whatever the range: the PC's losses and the pictures lost in the
+    /// last [`LOSS_DAYS_S`], each summed by the minute, the newest [`LOSS_MOST`] of each,
+    /// oldest first, so a service is read back the next day.
+    #[serde(default)]
+    pub recent: Vec<VideoLoss>,
+    #[serde(default)]
+    pub recent_points: Vec<VideoPoint>,
 }
 
 /// One stored read of a video connection: its latency then and the frames
@@ -1025,6 +1058,28 @@ pub struct VideoPoint {
     pub slices: u64,
     #[serde(default)]
     pub resend: Option<VideoResend>,
+    /// Pictures that arrived and were taken too late, and those nothing of
+    /// arrived (#283); `None`: not published.
+    #[serde(default)]
+    pub late: Option<u64>,
+    #[serde(default)]
+    pub nothing: Option<u64>,
+}
+
+/// A picture lost within this many seconds of a loss on its receiver's PC
+/// was lost by it (#283): the node samples its PC every 10 s, sums its
+/// pictures every 5 s, and is read every 10 s.
+pub const LOSS_NEAR_S: i64 = 30;
+/// How far back the list of losses goes, seconds, and its most.
+pub const LOSS_DAYS_S: i64 = 48 * 3600;
+pub const LOSS_MOST: usize = 500;
+
+impl VideoLoss {
+    /// Whether it can have hit the video: another program's queue alone
+    /// cannot.
+    pub fn hits_video(&self) -> bool {
+        self.card + self.kernel + self.queue_video > 0
+    }
 }
 
 /// The newest video read contract this dcontroller reads (camera-box#1540).
