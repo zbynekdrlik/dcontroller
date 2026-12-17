@@ -3537,6 +3537,19 @@ mod tests {
             }),
             ..dcontroller_api::ClockNode::default()
         };
+        // After an anchor dstack calls each of them a holdover: the same
+        // words once it lasts.
+        for (poll, word, state) in [
+            ("no reply", "dsync not answering", "bad"),
+            ("not locked", "dsync not locked", "warn"),
+            ("step near", "dsync not ready", "warn"),
+        ] {
+            let mut n = node("pc", poll);
+            n.service.as_mut().unwrap().holdover = true;
+            n.service.as_mut().unwrap().locked = poll != "not locked";
+            n.unwell_ms = Some(60_000);
+            assert_eq!((n.word(), n.health().0), (word, state), "{poll}");
+        }
         let mut g = build(&d, None, Span::default());
         with_dsync(
             &mut g,

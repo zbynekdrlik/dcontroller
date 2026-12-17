@@ -276,6 +276,28 @@ mod tests {
     }
 
     #[test]
+    fn the_count_starts_again_with_another_cause_and_after_a_gap_in_the_reads() {
+        let two = Duration::from_secs(2);
+        let with = |settled: bool, holdover: bool| {
+            let mut f = figures();
+            let x = f.follower.as_mut().unwrap();
+            (x.settled, x.holdover) = (settled, holdover);
+            node("dsg", &f)
+        };
+        // The PTP leader was off for 20 minutes and is back: the clock
+        // locks and settles, no fault from the minutes before.
+        let mut alone = with(true, true);
+        alone.unwell_ms = Some(1_200_000);
+        let settling = with(false, false);
+        assert_eq!(unwell(&settling, Some((&alone, two))), Some(0));
+        // Not read for five minutes: what it was before says nothing of
+        // the time between.
+        let mut before = with(false, false);
+        before.unwell_ms = Some(4_000);
+        assert_eq!(unwell(&settling, Some((&before, RETRY_QUIET))), Some(0));
+    }
+
+    #[test]
     fn the_list_drops_a_read_gone_stale_and_ages_the_rest() {
         let latest: Latest = Latest::default();
         let now = Instant::now();
