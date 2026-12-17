@@ -3474,6 +3474,64 @@ mod tests {
         assert_eq!(n.dsync, Some(("dsync no time".to_owned(), false)));
     }
 
+    /// A device's dsync clock follower, ready, locked to PTP.
+    fn follower(device: &str, settled: bool, holdover: bool) -> dcontroller_api::ClockNode {
+        dcontroller_api::ClockNode {
+            device: device.into(),
+            ready: true,
+            source: "follower".into(),
+            follower: Some(dcontroller_api::Follower {
+                locked: true,
+                settled,
+                holdover,
+                ..dcontroller_api::Follower::default()
+            }),
+            ..dcontroller_api::ClockNode::default()
+        }
+    }
+
+    #[test]
+    fn a_locked_clock_still_settling_is_fine_and_one_without_ptp_is_amber() {
+        // SNV 17.12.2026 15:59 (#277): mbc and the FOH PC had just started,
+        // their clocks locked and settling, and the Map turned them red and
+        // green in turn.
+        let d = Devices {
+            devices: vec![testkit::dev("mbc", 2, &[]), testkit::dev("band", 2, &[])],
+            ..Devices::default()
+        };
+        let mut g = build(&d, None, Span::default());
+        with_dsync(
+            &mut g,
+            &dcontroller_api::Clocks {
+                nodes: vec![follower("mbc", false, false), follower("band", true, true)],
+                ..dcontroller_api::Clocks::default()
+            },
+        );
+        let state = |n: &str| node_state(&g, node_of(&g, n).unwrap()).0;
+        assert_eq!(state("mbc"), State::Ok);
+        // On its own, no PTP heard: it plays on, amber, never red.
+        assert_eq!(state("band"), State::Warn);
+    }
+
+    #[test]
+    fn a_device_on_its_rig_pin_is_fine_whatever_dstack_released_since() {
+        // SNV 17.12.2026 (#277): OBS runs the dstack its rig pin names
+        // (0.6.298) while dstack's latest release was 0.6.305.
+        let d: Devices = serde_json::from_value(serde_json::json!({
+            "enabled": true, "interface": null, "error": null,
+            "dstack_latest": {"version": "0.6.305", "from": "release"},
+            "devices": [
+                {"name": "on-pin", "address": "10.0.0.1:4440", "dstack": "0.6.298", "dstack_pin": "0.6.298"},
+                {"name": "no-pin", "address": "10.0.0.2:4440", "dstack": "0.6.301"},
+            ],
+        }))
+        .unwrap();
+        let g = build(&d, None, Span::default());
+        for n in ["on-pin", "no-pin"] {
+            assert_eq!(node_state(&g, node_of(&g, n).unwrap()).0, State::Ok, "{n}");
+        }
+    }
+
     #[test]
     fn an_old_pages_link_lands_on_the_map() {
         assert_eq!(moved("#overview").as_deref(), Some("#map"));

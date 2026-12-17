@@ -799,6 +799,30 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_never_runs_into_the_heads_word() {
+        // SNV 17.12.2026: "mediabox-besiedk…" under "not answering".
+        let mut g = only(&machine_rig(), Layer::Video);
+        let m = machine_node_of(&g, "strih").unwrap();
+        for r in rows_of(&g, m) {
+            g.nodes[r].unreachable = true;
+        }
+        g.nodes[m].name = "mediabox-besiedka-snv".into();
+        let s = super::super::super::svg(&g, &super::super::super::layout(&g), None);
+        let at = s.find(r#"data-machine="mediabox-besiedka-snv""#).unwrap();
+        let head = &s[at..];
+        let text = |class: &str| -> String {
+            let i = head.find(&format!(r#"<text class="{class}"#)).unwrap();
+            let open = i + head[i..].find('>').unwrap() + 1;
+            head[open..open + head[open..].find('<').unwrap()].to_owned()
+        };
+        let (name, sum) = (text("name"), text("sum"));
+        assert_eq!(sum, "not answering");
+        // 13 px bold and 12 px bold, between the frame's 12 and 10 px edges.
+        let px = name.chars().count() as f64 * 7.8 + 6.0 + sum.chars().count() as f64 * 7.0;
+        assert!(px <= 195.0 - 22.0, "{name:?} {sum:?}: {px} px");
+    }
+
+    #[test]
     fn a_device_named_for_its_pc_and_app_stands_under_that_service() {
         // `<machine>-<word>`: the word the start of the app.
         let mut g = machine_rig();
