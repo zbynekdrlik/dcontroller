@@ -235,8 +235,13 @@ fn video(m: MapCtl, id: &str) -> AnyView {
         Some(Ok(h)) => crate::videoloss::rows(h),
         _ => Vec::new(),
     });
+    let total = losses.len();
+    let losses: Vec<_> = losses.into_iter().take(crate::videoloss::ROWS).collect();
+    let cut = (total > losses.len())
+        .then(|| view! { <p class="muted small">{format!("{} newest, {total} in all", losses.len())}</p> });
     let losses = (!losses.is_empty()).then(|| {
         view! {
+            {cut}
             <div class="table-wrap">
             <table class="grid" data-testid="map-video-losses">
                 <thead><tr><th>"Lost at"</th><th>"Where"</th><th>"PC busy"</th><th>"Programs, % of the PC"</th></tr></thead>

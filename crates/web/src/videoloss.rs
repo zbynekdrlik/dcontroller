@@ -3,12 +3,14 @@
 //! nestihli prijat"): the main place in plain words, every place's count,
 //! and each loss with its time, how busy the PC was and its programs. Pure.
 //!
-//! The PC's counts are packets of its whole network card (the video
-//! queue: of its JPEG XS sockets), the link's own are pictures: never one
-//! sum, and the main place is judged by pictures.
+//! Everything is counted in pictures. A picture lost beside (within
+//! [`LOSS_NEAR_S`]) a loss on its receiver's PC was lost by the PC; with
+//! none beside it, while the PC counted, before the PC; while nobody
+//! counted, it is not known. The PC's packets (of all its traffic) only
+//! name the place.
 
 use crate::map::num;
-use dcontroller_api::{VideoConn, VideoHistory, VideoLoss, VideoWhy};
+use dcontroller_api::{LOSS_NEAR_S, VideoHistory, VideoLoss};
 
 /// The tile's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,51 +19,79 @@ pub struct Reason {
     pub detail: String,
 }
 
-/// What the range of `h` holds, as the Map's windows give it.
-pub fn in_range(h: &VideoHistory) -> VideoWhy {
-    let mut w = VideoWhy::default();
-    for p in &h.points {
-        w.late += p.late.unwrap_or(0);
-        w.nothing += p.nothing.unwrap_or(0);
-    }
-    for l in &h.losses {
-        w.card += l.card;
-        w.kernel += l.kernel;
-        w.queue += l.queue_video;
-    }
-    w
-}
-
-/// Where the pictures were lost: `damaged` ones and `w`'s; `None` when
+/// Where the pictures of `h` were lost, received by `node`; `None` when
 /// none was.
-pub fn reason(c: &VideoConn, damaged: u64, w: VideoWhy) -> Option<Reason> {
-    let received = damaged + w.nothing;
-    if received + w.late == 0 {
-        return None;
+pub fn reason(node: &str, h: &VideoHistory) -> Option<Reason> {
+    // A thinned point stands for the reads since the one before it.
+    let step = h
+        .points
+        .windows(2)
+        .map(|w| w[1].t - w[0].t)
+        .min()
+        .unwrap_or(0);
+    let (mut on_pc, mut before, mut unknown, mut late) = (0, 0, 0, 0);
+    let mut beside: Vec<&VideoLoss> = Vec::new();
+    for p in &h.points {
+        late += p.late.unwrap_or(0);
+        let lost = p.lost + p.nothing.unwrap_or(0);
+        if lost == 0 {
+            continue;
+        }
+        let (from, to) = (p.t - step - LOSS_NEAR_S, p.t + LOSS_NEAR_S);
+        let near: Vec<&VideoLoss> = h
+            .losses
+            .iter()
+            .filter(|l| hits_video(l) && (from..=to).contains(&l.t))
+            .collect();
+        if !near.is_empty() {
+            on_pc += lost;
+            for l in near {
+                if !beside.iter().any(|b| b.t == l.t) {
+                    beside.push(l);
+                }
+            }
+        } else if h.measured.iter().any(|(a, b)| *a <= from && to <= *b) {
+            before += lost;
+        } else {
+            unknown += lost;
+        }
     }
-    let on_pc = w.card + w.kernel + w.queue;
-    let main = if w.late > received {
-        "Not processed in time"
-    } else if c.stages && on_pc == 0 && c.stages_unread.is_empty() {
-        "Lost before the PC"
-    } else {
-        "Not received in time"
-    };
-    let some = |n: u64, text: &str| (n > 0).then(|| format!("{text} {}", num(n)));
-    let mut parts: Vec<String> = [
-        some(w.card, "network card dropped packets:"),
-        some(w.kernel, "kernel dropped packets:"),
-        some(w.queue, "video queue full, packets:"),
-        some(w.nothing, "pictures that never arrived:"),
-        some(w.late, "pictures OBS took too late:"),
+    let places = [
+        (on_pc, "Not received in time"),
+        (late, "Not processed in time"),
+        (before, "Lost before the PC"),
+        (unknown, "Not known"),
+    ];
+    // The most pictures; the first place on a tie.
+    let most = places.iter().map(|p| p.0).max().filter(|n| *n > 0)?;
+    let main = places.iter().find(|p| p.0 == most)?.1;
+    let sum = |f: fn(&VideoLoss) -> u64| beside.iter().map(|l| f(l)).sum::<u64>();
+    let stages = [
+        (sum(|l| l.card), "network card"),
+        (sum(|l| l.kernel), "kernel"),
+        (sum(|l| l.queue_video), "video queue"),
     ]
     .into_iter()
-    .flatten()
-    .collect();
-    if !c.stages {
-        parts.push(format!("{} does not say where", c.node));
-    } else if !c.stages_unread.is_empty() {
-        parts.push(format!("not read: {}", c.stages_unread.join(", ")));
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{what} {}", num(n)))
+    .collect::<Vec<_>>()
+    .join(", ");
+    let pictures = |n: u64| format!("{} {}", num(n), if n == 1 { "picture" } else { "pictures" });
+    let mut parts = Vec::new();
+    if on_pc > 0 {
+        parts.push(format!(
+            "{} while {node} dropped packets ({stages})",
+            pictures(on_pc)
+        ));
+    }
+    if late > 0 {
+        parts.push(format!("{} taken too late by OBS", pictures(late)));
+    }
+    if before > 0 {
+        parts.push(format!("{} while {node} dropped nothing", pictures(before)));
+    }
+    if unknown > 0 {
+        parts.push(format!("{} not measured on {node}", pictures(unknown)));
     }
     Some(Reason {
         main,
@@ -91,6 +121,19 @@ pub struct Row {
     pub top: String,
 }
 
+impl Row {
+    /// The loss in one line, without what the node did not say.
+    pub fn words(&self) -> String {
+        let busy = (self.busy != "–").then(|| format!("PC busy {}", self.busy));
+        [Some(self.place.clone()), busy, Some(self.top.clone())]
+            .into_iter()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
 /// The newest loss on the PC that can have hit the video.
 pub fn last(h: &VideoHistory) -> Option<Row> {
     h.losses.iter().rev().find(|l| hits_video(l)).map(row)
@@ -117,12 +160,12 @@ fn row(l: &VideoLoss) -> Row {
     }
 }
 
-/// The most rows the list shows.
+/// The most rows the list shows; it says how many there are.
 pub const ROWS: usize = 100;
 
 /// Every loss of the range, newest first: the PC's, and the pictures OBS
 /// took too late or that never arrived (which their node does not time
-/// with a busy PC). At most [`ROWS`].
+/// with a busy PC).
 pub fn rows(h: &VideoHistory) -> Vec<Row> {
     let pictures = h.points.iter().filter_map(|p| {
         let place = [
@@ -143,7 +186,6 @@ pub fn rows(h: &VideoHistory) -> Vec<Row> {
     });
     let mut out: Vec<Row> = h.losses.iter().map(row).chain(pictures).collect();
     out.sort_by_key(|r| std::cmp::Reverse(r.t));
-    out.truncate(ROWS);
     out
 }
 
@@ -152,68 +194,89 @@ mod tests {
     use super::*;
     use dcontroller_api::VideoPoint;
 
-    fn conn(stages: bool, unread: &[&str]) -> VideoConn {
-        VideoConn {
-            node: "stream-pp".into(),
-            kind: "jxs".into(),
-            stages,
-            stages_unread: unread.iter().map(|s| (*s).to_owned()).collect(),
-            ..VideoConn::default()
+    fn loss(t: i64, card: u64, queue: u64, queue_video: u64) -> VideoLoss {
+        VideoLoss {
+            t,
+            card,
+            queue,
+            queue_video,
+            ..VideoLoss::default()
+        }
+    }
+
+    /// Reads 10 s apart, `(t, damaged, late)`.
+    fn history(
+        points: &[(i64, u64, u64)],
+        losses: Vec<VideoLoss>,
+        measured: &[(i64, i64)],
+    ) -> VideoHistory {
+        VideoHistory {
+            points: points
+                .iter()
+                .map(|(t, lost, late)| VideoPoint {
+                    t: *t,
+                    lost: *lost,
+                    late: Some(*late),
+                    ..VideoPoint::default()
+                })
+                .collect(),
+            losses,
+            measured: measured.to_vec(),
+            ..VideoHistory::default()
         }
     }
 
     #[test]
-    fn the_main_place_is_where_most_pictures_were_lost() {
-        let c = conn(true, &[]);
-        let why = |w, damaged| reason(&c, damaged, w).unwrap();
-        let w = VideoWhy {
-            card: 586,
-            queue: 9493,
-            late: 3,
-            ..VideoWhy::default()
-        };
-        assert_eq!(
-            why(w, 38),
-            Reason {
-                main: "Not received in time",
-                detail: "network card dropped packets: 586 · video queue full, packets: 9 493 · pictures OBS took too late: 3".into(),
-            }
+    fn each_picture_goes_to_the_loss_beside_it() {
+        let h = history(
+            &[(990, 0, 0), (1000, 38, 0), (1010, 0, 3), (5000, 5, 0)],
+            vec![
+                loss(985, 586, 13_385, 9493),
+                loss(3000, 1, 0, 0),
+                loss(4990, 0, 50, 0),
+            ],
+            &[(0, 9000)],
         );
-        // More pictures taken too late than damaged: the PC's packets,
-        // a count of another unit, do not outweigh them.
+        let r = reason("stream-pp", &h).unwrap();
+        assert_eq!(r.main, "Not received in time");
+        // The card's drop at 3000 hit no picture, the other program's queue
+        // at 4990 is no loss of the video: those 5 were lost before the PC.
         assert_eq!(
-            why(VideoWhy { late: 43, ..w }, 38).main,
-            "Not processed in time"
+            r.detail,
+            "38 pictures while stream-pp dropped packets (network card 586, video queue 9 493) · 3 pictures taken too late by OBS · 5 pictures while stream-pp dropped nothing"
         );
-        // The PC dropped nothing and says so: before it.
-        assert_eq!(why(VideoWhy::default(), 5).main, "Lost before the PC");
-        assert_eq!(reason(&c, 0, VideoWhy::default()), None);
-        // Packets another link lost: this one lost no picture, no reason.
+        // One unrelated drop never takes hundreds lost at another time.
+        let h = history(
+            &[(0, 0, 0), (10, 0, 0), (5000, 500, 0)],
+            vec![loss(1, 1, 0, 0)],
+            &[(0, 9000)],
+        );
+        assert_eq!(reason("x", &h).unwrap().main, "Lost before the PC");
+        // Most taken too late.
+        let h = history(
+            &[(0, 1, 0), (10, 0, 43)],
+            vec![loss(1, 9, 0, 0)],
+            &[(-900, 900)],
+        );
+        assert_eq!(reason("x", &h).unwrap().main, "Not processed in time");
         assert_eq!(
-            reason(
-                &c,
-                0,
-                VideoWhy {
-                    card: 9,
-                    ..VideoWhy::default()
-                }
-            ),
+            reason("x", &history(&[(0, 0, 0)], vec![loss(1, 9, 0, 0)], &[])),
             None
         );
     }
 
     #[test]
-    fn a_counter_not_read_or_not_published_never_says_nothing_was_dropped() {
-        let r = reason(&conn(true, &["card"]), 5, VideoWhy::default()).unwrap();
-        assert_eq!(
-            (r.main, r.detail.as_str()),
-            ("Not received in time", "not read: card")
-        );
-        let r = reason(&conn(false, &[]), 5, VideoWhy::default()).unwrap();
-        assert_eq!(
-            (r.main, r.detail.as_str()),
-            ("Not received in time", "stream-pp does not say where")
-        );
+    fn what_nobody_counted_is_not_known_never_lost_before_the_pc() {
+        // Before the PC began to count, and too fresh for its next sample.
+        for measured in [vec![], vec![(2000, 9000)], vec![(0, 1010)]] {
+            let h = history(&[(990, 0, 0), (1000, 1, 0)], Vec::new(), &measured);
+            let r = reason("stream-snv", &h).unwrap();
+            assert_eq!(
+                (r.main, r.detail.as_str()),
+                ("Not known", "1 picture not measured on stream-snv"),
+                "{measured:?}"
+            );
+        }
     }
 
     #[test]
@@ -257,7 +320,10 @@ mod tests {
         );
         // The last loss is one that can have hit the video.
         assert_eq!(last(&h).unwrap().t, 10);
-        let w = in_range(&h);
-        assert_eq!((w.card, w.queue, w.late), (380, 0, 2));
+        assert_eq!(
+            last(&h).unwrap().words(),
+            "network card 380 · another program's queue 3 892 · PC busy 85 % · python3 25, chrome 18"
+        );
+        assert_eq!(r[1].words(), "OBS too late, pictures 2");
     }
 }

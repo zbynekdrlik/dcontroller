@@ -838,16 +838,12 @@ async fn video_report(
     tokio::task::spawn_blocking(move || {
         let mut h = s.history.video(&conn, from, to)?;
         // With what its receiver's PC lost then (#283).
-        let node = s
-            .video
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .conns
-            .get(&conn)
-            .filter(|c| c.conn.kind == "jxs" && c.conn.direction == "in")
-            .map(|c| c.node.clone());
+        let node = video::receiver(&s.video.read().unwrap_or_else(|e| e.into_inner()), &conn);
         if let Some(node) = node {
-            h.losses = s.history.video_losses(&node, from, to)?;
+            // Beside a picture lost at the range's edges too.
+            let near = video::NEAR_S;
+            h.losses = s.history.video_losses(&node, from - near, to + near)?;
+            h.measured = s.history.video_measured(&node, from, to)?;
         }
         Ok::<_, String>(h)
     })

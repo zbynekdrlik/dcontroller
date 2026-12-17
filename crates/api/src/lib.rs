@@ -936,30 +936,6 @@ pub struct VideoConn {
     /// publishes no resend counts (never 0 then).
     #[serde(default)]
     pub resend: Option<[VideoResend; 4]>,
-    /// Where pictures were lost, in the same windows (#283); `None` on a
-    /// link that is no JPEG XS input.
-    #[serde(default)]
-    pub why: Option<[VideoWhy; 4]>,
-    /// Whether its node publishes where its PC loses packets, and the
-    /// counters it could not read.
-    #[serde(default)]
-    pub stages: bool,
-    #[serde(default)]
-    pub stages_unread: Vec<String>,
-}
-
-/// Where a JPEG XS link's pictures were lost (#283, camera-box issue
-/// 1553). Packets not received in time, by its receiver's PC: dropped by
-/// the network card (all its traffic), by the kernel, or left unread in
-/// the JPEG XS sockets. Pictures of the link: arrived and taken too late,
-/// and those nothing of arrived.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VideoWhy {
-    pub card: u64,
-    pub kernel: u64,
-    pub queue: u64,
-    pub late: u64,
-    pub nothing: u64,
 }
 
 /// One loss on a video node's PC, as the node timed it: packets per
@@ -1049,6 +1025,11 @@ pub struct VideoHistory {
     /// The losses on its receiver's PC in the range, oldest first (#283).
     #[serde(default)]
     pub losses: Vec<VideoLoss>,
+    /// The spans in which that PC counted its losses (every counter read),
+    /// `(from, to)`: a picture lost in one with no loss beside it was not
+    /// lost by the PC; outside them nobody knows.
+    #[serde(default)]
+    pub measured: Vec<(i64, i64)>,
 }
 
 /// One stored read of a video connection: its latency then and the frames
@@ -1073,6 +1054,11 @@ pub struct VideoPoint {
     #[serde(default)]
     pub nothing: Option<u64>,
 }
+
+/// A picture lost within this many seconds of a loss on its receiver's PC
+/// was lost by it (#283): the node samples its PC every 10 s, sums its
+/// pictures every 5 s, and is read every 10 s.
+pub const LOSS_NEAR_S: i64 = 30;
 
 /// The newest video read contract this dcontroller reads (camera-box#1540).
 pub const VIDEO_SCHEMA: u32 = 1;

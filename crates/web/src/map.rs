@@ -939,11 +939,6 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             0 => String::new(),
             n => format!(" · {} slices lost", num(n)),
         };
-        // Where it lost them (#283).
-        let why = c
-            .why
-            .and_then(|w| crate::videoloss::reason(c, lost, w[video_slot(span)]))
-            .map_or_else(String::new, |r| format!(" · {}: {}", r.main, r.detail));
         let resend = resend.map_or_else(String::new, |r| {
             format!(
                 " · resend: asked {} packets and {} slices, recovered {} packets, too late {} slices",
@@ -981,7 +976,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             more,
             trouble,
             title: format!(
-                "{} → {} · {} {} · latency {latency} · frames {}, duplicated {dup}, skipped {skip}{slices}{resend} in the last {}{why}{quality}",
+                "{} → {} · {} {} · latency {latency} · frames {}, duplicated {dup}, skipped {skip}{slices}{resend} in the last {}{quality}",
                 video_from(c),
                 c.sink,
                 c.kind,

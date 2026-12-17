@@ -38,8 +38,10 @@ function startVideo(): Promise<Server[]> {
   };
   let reads = 0;
   const at = (s: number) => new Date(Math.floor(Date.now() / 1000 + s) * 1000).toISOString().replace(".000", "");
-  const lossAt = at(0);
-  const otherAt = at(1);
+  // Beside the pictures the stand-in loses from its fourth read on.
+  const lossAt = at(40);
+  const otherAt = at(41);
+  const since = at(-600);
   let camReads = 0;
   const list = listen(VIDEO.list, (url) =>
     url === "/video-nodes.json"
@@ -83,7 +85,7 @@ function startVideo(): Promise<Server[]> {
       // Where its PC lost packets (camera-box issue 1553, #283): one loss,
       // given again at every read, and another program's queue alone.
       loss_stages: {
-        nic: "rig0", since: lossAt, read_at: lossAt, unread: [],
+        nic: "rig0", since, read_at: at(0), unread: [],
         lost: { card: 380, kernel: 0, queue: 3942, queue_video: 0 },
         events: [
           { at: lossAt, card: 380, queue: 3892, busy_pct: 85, top: ["python3 25", "chrome 18"] },

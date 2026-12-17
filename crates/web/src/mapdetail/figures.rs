@@ -301,10 +301,7 @@ fn video(d: Detail, id: &str) -> AnyView {
                 ("Frames lost", format!("in this range · {last}"), "")
             };
             let resend = c.as_ref().and_then(|c| video_resend(c, &v));
-            let why = c
-                .as_ref()
-                .filter(|_| jxs)
-                .and_then(|c| video_why(c, lost, &v));
+            let why = c.as_ref().filter(|_| jxs).and_then(|c| video_why(c, &v));
             let fmt = |x: Option<f64>| x.map_or_else(|| "–".to_owned(), |x| format!("{x:.1} ms"));
             view! {
                 {tile("map-video-latency", "Latency now".to_owned(), fmt(c.as_ref().and_then(|c| c.latency_ms)), format!("most in this range {}", fmt(most)), false)}
@@ -366,16 +363,15 @@ fn video_resend(
 /// main place, and its PC's last loss; nothing while it lost none.
 fn video_why(
     c: &dcontroller_api::VideoConn,
-    damaged: u64,
     v: &dcontroller_api::VideoHistory,
 ) -> Option<impl IntoView + use<>> {
-    let r = crate::videoloss::reason(c, damaged, crate::videoloss::in_range(v))?;
+    let r = crate::videoloss::reason(&c.node, v)?;
     let last = crate::videoloss::last(v).map(|l| {
         tile_titled(
             "map-video-last-loss",
             format!("Last loss on {}", c.node),
             pages::time_text(l.t),
-            format!("{} · PC busy {} · {}", l.place, l.busy, l.top),
+            l.words(),
             false,
             LAST_LOSS_HOVER.to_owned(),
         )
@@ -386,7 +382,7 @@ fn video_why(
     })
 }
 
-const WHY_HOVER: &str = "In this range. The network card's and the kernel's packets are those of the whole PC, the video queue's of all its JPEG XS inputs.";
+const WHY_HOVER: &str = "Each lost picture by what its receiving PC counted within 30 s. The packets are the whole PC's, not this line's alone.";
 const LAST_LOSS_HOVER: &str =
     "How busy the whole PC was then, and its busiest programs, each in percent of the whole PC.";
 const DAMAGED_HOVER: &str =

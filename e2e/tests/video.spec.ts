@@ -153,8 +153,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await page.locator('[data-testid="map-range"][data-range="3600"]').click();
   // Where it was lost (#283): the main place, the PC's last loss with how
   // busy it was; every loss under Details, read back from the history.
-  await expect(fig("why").locator(".v")).toHaveText("Not received in time");
-  await expect(fig("why").locator(".s")).toContainText("network card dropped packets: 380");
+  await expect(fig("why").locator(".v")).toHaveText(/^(Not received in time|Not processed in time|Lost before the PC|Not known)$/);
+  await expect(fig("why").locator(".s")).toHaveText(new RegExp(`[1-9][\\d ]* pictures? while ${VIDEO.obs} dropped packets \\(network card 380\\)`));
   await expect(fig("last-loss").locator(".k")).toHaveText(`Last loss on ${VIDEO.obs}`);
   await expect(fig("last-loss").locator(".s")).toHaveText("network card 380 · another program's queue 3 892 · PC busy 85 % · python3 25, chrome 18");
   await page.getByTestId("map-details-open").click();

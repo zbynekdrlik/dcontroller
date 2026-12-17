@@ -736,6 +736,7 @@ mod tests {
             from: 0,
             to: 30,
             losses: Vec::new(),
+            measured: Vec::new(),
             points: vec![
                 p(10, Some(41.0), 0, 0, 0),
                 p(20, Some(43.5), 2, 1, 0),
