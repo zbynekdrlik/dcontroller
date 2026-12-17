@@ -474,11 +474,16 @@ test.describe("renames", () => {
       await expect(page.getByTestId("rename-title")).toHaveText(`Reset TX 3 “${OLD}” of ${DEVICE} to its default?`, {
         timeout: 30_000,
       });
-      await expect(page.getByTestId("rename-plan-sub")).toHaveText([`${LISTENER} 1 · In L ← ${DEVICE} 3 · (its default)`]);
-      await expect(page.getByTestId("rename-plan-scenes")).toHaveText(`${SCENE} (1)`);
+      // Both listener channels are on it now (RX 2 joined it above), and
+      // both scene rows.
+      await expect(page.getByTestId("rename-plan-sub")).toHaveText([
+        `${LISTENER} 1 · In L ← ${DEVICE} 3 · (its default)`,
+        `${LISTENER} 2 · In R ← ${DEVICE} 3 · (its default)`,
+      ]);
+      await expect(page.getByTestId("rename-plan-scenes")).toHaveText(`${SCENE} (2)`);
       await page.getByTestId("rename-carry-confirm").click();
       await expect(page.getByTestId("change-result")).toHaveText(
-        new RegExp(`^Done: ${DEVICE} 3 · ${OLD} is \\S.* now: 1 subscription\\(s\\) read back, scene rows ${SCENE} \\(1\\)$`),
+        new RegExp(`^Done: ${DEVICE} 3 · ${OLD} is \\S.* now: 2 subscription\\(s\\) read back, scene rows ${SCENE} \\(2\\)$`),
         { timeout: 90_000 },
       );
       // The device list reads the new label on its next read.
@@ -486,6 +491,7 @@ test.describe("renames", () => {
       const byDefault = await label3();
       expect(byDefault, String(byDefault)).toBeTruthy();
       await expect.poll(listenerIn, { timeout: 30_000 }).toBe(`${byDefault}@${DEVICE} connected`);
+      await expect.poll(() => listenerIn(2), { timeout: 30_000 }).toBe(`${byDefault}@${DEVICE} connected`);
       expect(await sceneRow()).toEqual({ channel: byDefault, device: DEVICE });
       const resetLog = (await api("/api/changes")).filter((e: { kind: string }) => e.kind === "rename");
       // The reset itself, logged as every rename, then the carry.
