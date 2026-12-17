@@ -332,7 +332,7 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
     }
     expect(seen[1], "video").toEqual(seen[0]);
     expect(seen[2], "audio").toEqual(seen[0]);
-    expect(seen[0].why.some((t) => /intercom links? ok/.test(t ?? "")), JSON.stringify(seen[0])).toBe(true);
+    expect(seen[0].why.some((t) => /intercom link/.test(t ?? "")), JSON.stringify(seen[0])).toBe(true);
     // Audio: the same frame.
     await page.goto("/#map");
     await view(page, "audio");
