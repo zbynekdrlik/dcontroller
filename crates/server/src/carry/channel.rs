@@ -481,9 +481,12 @@ impl Carry {
                         device: live.device.clone(),
                         channel: live.channel,
                     };
-                    // The run's own line too, so the Changes page says why
-                    // nothing was carried.
-                    super::log(changes, user, &what, &live, &result);
+                    // The run's own line when it stopped, so the Changes
+                    // page says why nothing was carried (a default it had
+                    // already is the reset's own line alone).
+                    if !result.ok {
+                        super::log(changes, user, &what, &live, &result);
+                    }
                     return Ok(result);
                 }
                 Reset::Carry(step, carried) => {
@@ -627,6 +630,9 @@ pub fn after_reset(
     )
 }
 
+/// How many times a reset's TX labels are read before its rows are left.
+const TX_TRIES: usize = 3;
+
 /// The reset of `planned`'s channel through the change log (read back),
 /// its TX labels read after it, then [`after_reset`].
 fn reset_then_plan(
@@ -645,10 +651,19 @@ fn reset_then_plan(
         name: None,
     };
     let (sent, back) = changes.rename_to(dante, user, &req, target.clone());
-    let tx = match &target {
-        Some((ip, dev)) => read_tx_at(*ip, dev),
-        None => Err("not listed".into()),
-    };
+    // Its TX labels after the reset, a few tries apart (one missed
+    // answer must not leave the rows behind).
+    let mut tx = Err("not listed".to_owned());
+    for _ in 0..TX_TRIES {
+        tx = match &target {
+            Some((ip, dev)) => read_tx_at(*ip, dev),
+            None => break,
+        };
+        if tx.is_ok() {
+            break;
+        }
+        std::thread::sleep(crate::scenes::SETTLE_EVERY);
+    }
     let next = after_reset(
         planned,
         &sent,
