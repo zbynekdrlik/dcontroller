@@ -41,7 +41,7 @@ pub fn reason(node: &str, h: &VideoHistory) -> Option<Reason> {
         let near: Vec<&VideoLoss> = h
             .losses
             .iter()
-            .filter(|l| hits_video(l) && (from..=to).contains(&l.t))
+            .filter(|l| l.hits_video() && (from..=to).contains(&l.t))
             .collect();
         if !near.is_empty() {
             on_pc += lost;
@@ -112,12 +112,6 @@ pub fn reason(node: &str, h: &VideoHistory) -> Option<Reason> {
     })
 }
 
-/// Whether a PC's loss can have hit the video: another program's queue
-/// alone cannot.
-fn hits_video(l: &VideoLoss) -> bool {
-    l.card + l.kernel + l.queue_video > 0
-}
-
 /// How busy the PC was.
 fn busy(l: &VideoLoss) -> String {
     l.busy_pct
@@ -149,7 +143,7 @@ impl Row {
 
 /// The newest loss on the PC that can have hit the video.
 pub fn last(h: &VideoHistory) -> Option<Row> {
-    h.losses.iter().rev().find(|l| hits_video(l)).map(row)
+    h.losses.iter().rev().find(|l| l.hits_video()).map(row)
 }
 
 fn row(l: &VideoLoss) -> Row {

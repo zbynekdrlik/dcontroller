@@ -1074,6 +1074,14 @@ pub const LOSS_NEAR_S: i64 = 30;
 pub const LOSS_DAYS_S: i64 = 48 * 3600;
 pub const LOSS_MOST: usize = 500;
 
+impl VideoLoss {
+    /// Whether it can have hit the video: another program's queue alone
+    /// cannot.
+    pub fn hits_video(&self) -> bool {
+        self.card + self.kernel + self.queue_video > 0
+    }
+}
+
 /// The newest video read contract this dcontroller reads (camera-box#1540).
 pub const VIDEO_SCHEMA: u32 = 1;
 

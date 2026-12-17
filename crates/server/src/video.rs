@@ -592,11 +592,12 @@ pub struct State {
     pub stages: HashMap<String, Stages>,
 }
 
-/// Losses summed by the minute, with the busiest moment's PC and programs:
-/// a lossy hour is 60 rows, not hundreds.
+/// The losses that can have hit the video, summed by the minute with the
+/// busiest moment's PC and programs: a lossy hour is 60 rows, and another
+/// program's own losses never push a service off the list.
 pub fn losses_by_minute(losses: &[api::VideoLoss]) -> Vec<api::VideoLoss> {
     let mut out: Vec<api::VideoLoss> = Vec::new();
-    for l in losses {
+    for l in losses.iter().filter(|l| l.hits_video()) {
         match out.last_mut().filter(|o| o.t / 60 == l.t / 60) {
             Some(o) => {
                 o.card += l.card;
@@ -1811,6 +1812,10 @@ mod tests {
             loss(60, 1, Some(40.0), "a"),
             loss(119, 2, Some(90.0), "b"),
             loss(120, 4, None, "c"),
+            api::VideoLoss {
+                queue: 50,
+                ..loss(240, 0, None, "d")
+            },
         ]);
         assert_eq!(m, [loss(60, 3, Some(90.0), "b"), loss(120, 4, None, "c")]);
         let p = |t, lost, late| api::VideoPoint {
