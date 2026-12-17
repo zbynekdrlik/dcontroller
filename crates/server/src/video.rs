@@ -5,6 +5,8 @@
 //! schema 1): every connection's counters are cumulative since its
 //! `counters_since` within the node's `run_id`; the reader stores what each
 //! read added, so a restart or a reconnect counts its new values from zero.
+//! A JPEG XS link's sums go on through a reconnect (only `counters_since`
+//! moves): they start over with a new run alone ([`summed`]).
 //! A loss is lost frames, a JPEG XS link's damaged pictures
 //! (`slices_concealed`) and Dante receive holes; lost slices are parts of a
 //! picture and counted apart, as is what a link's resend did (#281).
@@ -397,6 +399,8 @@ impl Counters {
 /// duplicated, skipped. A new run or a reconnect (`counters_since`), or a
 /// counter that fell, counts its new value from zero; the first read of a
 /// connection adds nothing (what it counted came before dcontroller looked).
+/// Damaged pictures are a JPEG XS sum: a reconnect does not restart them
+/// ([`summed`]).
 pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
     let Some(b) = before else {
         return (0, 0, 0);
