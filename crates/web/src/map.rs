@@ -925,9 +925,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         let label = c.latency_ms.map_or_else(String::new, trimmed);
         let resend = video_resend(c, span);
         // Then what its resend recovered, while it has a reserve (#281, as
-        // a Dante line's, #219).
+        // a Dante line's, #219) and its window is no old one, as its bpp.
         let saved = resend
-            .filter(|_| c.resend_hold_ms.is_some_and(|h| h > 0))
+            .filter(|_| c.resend_hold_ms.is_some_and(|h| h > 0) && !quality_stale(c))
             .map(|r| format!("\u{21bb} {}", num(r.recovered)));
         let more = [Some(bpp_text(c)), saved]
             .into_iter()
@@ -2919,6 +2919,15 @@ mod tests {
         assert_eq!(hour.shown(), "163 ms · 8 bpp · \u{21bb} 9 000");
         // Slices alone are no damaged picture.
         assert_eq!((hour.lost, hour.state), (None, State::Ok));
+        // No window of its node's: no mark, as no bpp.
+        let stale = edge(
+            VideoConn {
+                quality_problems: vec!["no window line yet".into()],
+                ..on.clone()
+            },
+            Span::M5,
+        );
+        assert_eq!(stale.shown(), "163 ms");
         // No reserve: no mark. Not published: neither mark nor words.
         let off = edge(
             VideoConn {
