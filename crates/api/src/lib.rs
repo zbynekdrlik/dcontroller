@@ -1158,9 +1158,9 @@ pub struct ClockNode {
     pub ready: bool,
     pub follower: Option<Follower>,
     pub service: Option<ServicePoll>,
-    /// For how long its clock is not at its best (not settled, in holdover,
-    /// its service's poll not usable), ms, as the server saw it read after
-    /// read; `None` while it is.
+    /// For how long its clock is not at its best for one cause
+    /// ([`ClockNode::unwell`]), ms, as the server saw it read after read;
+    /// `None` while it is.
     #[serde(default)]
     pub unwell_ms: Option<u64>,
 }
@@ -1207,21 +1207,22 @@ pub struct ServicePoll {
 }
 
 impl ClockNode {
-    /// Whether the clock is at its best: what [`ClockNode::unwell_ms`]
-    /// counts from.
-    pub fn well(&self) -> bool {
-        self.ready
-            && match self.source.as_str() {
-                "follower" => self
-                    .follower
-                    .as_ref()
-                    .is_some_and(|f| f.locked && f.settled && !f.holdover),
-                "service" => self
-                    .service
-                    .as_ref()
-                    .is_some_and(|s| s.poll == "usable" && s.locked && !s.holdover),
-                _ => false,
-            }
+    /// Why the clock is not at its best, `None` while it is: what
+    /// [`ClockNode::unwell_ms`] counts, from the first read of one cause.
+    /// The service's unusable polls are one cause, whatever each says.
+    pub fn unwell(&self) -> Option<&'static str> {
+        if !self.ready {
+            return Some("not ready");
+        }
+        match (self.source.as_str(), &self.follower, &self.service) {
+            ("follower", Some(f), _) if f.holdover => Some("holdover"),
+            ("follower", Some(f), _) if !f.locked => Some("not locked"),
+            ("follower", Some(f), _) if !f.settled => Some("not settled"),
+            ("follower", Some(_), _) => None,
+            ("service", _, Some(s)) if s.poll == "usable" && s.locked && !s.holdover => None,
+            ("service", _, Some(_)) => Some("service"),
+            _ => Some("source"),
+        }
     }
 
     /// Its clock's word on the Map (at most 20 characters), by its cause.

@@ -100,17 +100,22 @@ pub fn node(device: &str, f: &ClockFigures) -> api::ClockNode {
     }
 }
 
-/// For how long `new` is not at its best: since the first read that said
-/// so (`before`: the read before it, and how long ago), `None` while it is.
+/// A read this long after the one before it says nothing of the time
+/// between them.
+const GAP: Duration = Duration::from_secs(READ_EVERY.as_secs() * (MISSES as u64 + 1));
+
+/// For how long `new` is not at its best for its cause: since the first
+/// read that said it (`before`: the read before it, and how long ago),
+/// `None` while it is. Another cause, or a gap in the reads, starts anew.
 fn unwell(new: &api::ClockNode, before: Option<(&api::ClockNode, Duration)>) -> Option<u64> {
-    if new.well() {
-        return None;
-    }
-    Some(before.map_or(0, |(b, ago)| {
-        b.unwell_ms.map_or(0, |ms| {
-            ms.saturating_add(u64::try_from(ago.as_millis()).unwrap_or(u64::MAX))
-        })
-    }))
+    let cause = new.unwell()?;
+    let so_far = before
+        .filter(|(b, ago)| b.unwell() == Some(cause) && *ago <= GAP)
+        .and_then(|(b, ago)| {
+            let ago = u64::try_from(ago.as_millis()).unwrap_or(u64::MAX);
+            b.unwell_ms.map(|ms| ms.saturating_add(ago))
+        });
+    Some(so_far.unwrap_or(0))
 }
 
 /// Every device read within [`STALE_S`], by name, each with its read's age.
