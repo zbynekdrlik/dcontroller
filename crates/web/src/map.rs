@@ -304,12 +304,8 @@ pub struct Node {
     /// TX and RX channel counts (the column of a device with no connection).
     pub tx: usize,
     pub rx: usize,
-    /// A machine's row whose part belongs to another view than the one
-    /// shown (#260): drawn dimmed. Set by [`only`]; `false` in the whole
-    /// rig's graph and for every box that is no row.
-    pub dim: bool,
-    /// A rig service switched off (contract v2 §3, #260): its row is
-    /// dimmed with a hollow dot, still in its machine.
+    /// A rig service switched off (contract v2 §3, #260): its row has a
+    /// hollow dot and says "off", still in its machine (#280).
     pub off: bool,
     /// A rig service that does not answer (its config entry or its machine
     /// service names it, #260): said so, still shown.
@@ -349,7 +345,6 @@ impl Node {
             of: None,
             tx: 0,
             rx: 0,
-            dim: false,
             off: false,
             unreachable: false,
             went_by: None,
@@ -1550,20 +1545,11 @@ pub fn has(g: &Graph, sel: &Sel) -> bool {
     }
 }
 
-/// Whether the view `g` shows what `sel` names as its own (#260). A
-/// machine's row of another view stands in the frame there too, dimmed:
-/// the view has it ([`has`]) without being its view. The page shows a
-/// chosen thing in the first view that has it bright.
+/// Whether the view `g` shows what `sel` names (#260). Since #280 every
+/// machine stands whole in every view, so a part is bright wherever it is
+/// drawn: the same as [`has`].
 pub fn bright(g: &Graph, sel: &Sel) -> bool {
-    let own = |i: usize| !g.nodes[i].dim;
-    match sel {
-        Sel::Device { name } => [node_of(g, name), video_node_of(g, name)]
-            .into_iter()
-            .flatten()
-            .any(own),
-        Sel::Service { id } => service_node_of(g, id).is_some_and(own),
-        _ => has(g, sel),
-    }
+    has(g, sel)
 }
 
 /// A device's connections: into it, out of it, and inside it (a bridge's
@@ -1975,15 +1961,21 @@ pub fn layout(g: &Graph) -> Placed {
                         // end at its row); what hangs from a row (a
                         // bridge's ASIO side, a leg's own box) stands under
                         // the frame, in the rows' order.
-                        let rows = rows_of(g, k);
-                        let (frame, each) = machines::frame(lxs[c], y, BOX_W, rows.len());
+                        // Its rows and their parts (#280) stand inside it,
+                        // a leg's own box too.
+                        let (frame, each) = machines::frame(g, k, lxs[c], y, BOX_W);
                         rects[k] = frame;
-                        for (&row, r) in rows.iter().zip(each) {
+                        for &(row, r) in &each {
                             rects[row] = r;
                         }
                         y += frame.h + GAP;
-                        for &row in rows.iter().rev() {
-                            todo.extend(attached(row).into_iter().rev());
+                        for &(row, _) in each.iter().rev() {
+                            todo.extend(
+                                attached(row)
+                                    .into_iter()
+                                    .filter(|&a| machines::rows::framed(g, a).is_none())
+                                    .rev(),
+                            );
                         }
                         continue;
                     }
@@ -2365,6 +2357,11 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     let mut lbls = String::new();
     for k in order {
         let (e, geo) = (&g.edges[k], &p.edges[k]);
+        // A leg to its own box inside its service's frame (#280): the box
+        // is the part's row, no line.
+        if machines::rows::framed(g, e.to).is_some() {
+            continue;
+        }
         let class = e.state.class();
         let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
         let hash = esc(&e.sel.hash());
@@ -2405,7 +2402,9 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     }
     s.push_str(&lbls);
     let marks = boxes::Marks {
-        states: (0..g.nodes.len()).map(|i| node_state(g, i).0).collect(),
+        states: (0..g.nodes.len())
+            .map(|i| machines::rows::shown_state(g, i))
+            .collect(),
         chosen: device,
         ends,
         problems: show.problems,
@@ -4396,14 +4395,32 @@ mod tests {
         assert_eq!(node_state(&g, at("player")).0, State::Ok);
         assert!(!in_trouble(&g, at("player")));
         assert_eq!(node_state(&g, at("desk")).0, State::Ok);
-        // A machine's row with an open leg makes the machine red, said by
-        // the row (#260: every kind of row through node_state).
+        // In a machine (#280, mockup v1 approved 17.12.2026) the open leg
+        // is the machine's own note, amber: "Dante firewall · off" with its
+        // reason at the frame's foot; its device's row stays as it is.
         let mut g = testkit::machine_rig();
         let row = node_of(&g, "bridge").unwrap();
         g.nodes[row].leg_open = true;
         let m = views::machine_node_of(&g, "daw").unwrap();
         let (state, words) = node_state(&g, m);
-        assert_eq!(state, State::Bad);
-        assert!(words.contains(crate::leg::OPEN), "{words}");
+        assert_eq!(state, State::Warn);
+        assert_eq!(words, crate::leg::OPEN);
+        assert_eq!(machines::rows::row_state(&g, row).0, State::Ok);
+        let a = only(&g, Layer::Audio);
+        let s = svg(&a, &layout(&a), None);
+        assert!(s.contains(r#"data-testid="map-machine-note""#), "{s}");
+        assert!(
+            s.contains(">other programs' traffic can reach…</text>"),
+            "{s}"
+        );
+        assert!(
+            s.contains(r#"<g class="node row" data-testid="map-node" data-node="bridge""#),
+            "{s}"
+        );
+        assert!(
+            s.contains(r#"<text class="sum warn" data-testid="map-machine-sum""#)
+                && s.contains(">1 problem</text>"),
+            "{s}"
+        );
     }
 }

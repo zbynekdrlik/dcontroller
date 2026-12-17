@@ -104,7 +104,10 @@ pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> 
     g.edges
         .iter()
         .map(|e| {
-            if matches!(e.state, State::Warn | State::Bad) {
+            // A leg to its own box in its service's frame (#280): no line.
+            if super::machines::rows::framed(g, e.to).is_some() {
+                Rank::Rest
+            } else if matches!(e.state, State::Warn | State::Bad) {
                 Rank::Trouble
             } else if focus(e.from) || focus(e.to) || chosen.is_some_and(|c| c.same(&e.sel)) {
                 Rank::Focus
@@ -119,7 +122,24 @@ pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> 
 /// service's leg, #206) has no spots from the layout, so none, even in
 /// trouble.
 pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Option<Rect>> {
-    let spots: Vec<&Spots> = p.edges.iter().map(|e| &e.spots).collect();
+    // A leg to its own box inside its service's frame (#280) is drawn
+    // as no line, so no label.
+    let none = Spots {
+        at: Vec::new(),
+        w: 0.0,
+    };
+    let spots: Vec<&Spots> = p
+        .edges
+        .iter()
+        .zip(&g.edges)
+        .map(|(geo, e)| {
+            if super::machines::rows::framed(g, e.to).is_some() {
+                &none
+            } else {
+                &geo.spots
+            }
+        })
+        .collect();
     place(
         &spots,
         &ranks(g, chosen, hover),

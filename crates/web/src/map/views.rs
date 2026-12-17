@@ -56,10 +56,8 @@ pub fn is_intercom(app: Option<&str>) -> bool {
 /// the bridges' ways; Video the video nodes and every rig service that is
 /// no intercom, with the video lines and those services' legs; Intercom
 /// the [`INTERCOM`] services and their legs. A box attached to one the
-/// view does not show stands alone there. A machine (#260) stands in a
-/// view when one of its parts does (its own view's, or a line's end): then
-/// all its parts stand in its frame, those the view would not show by
-/// themselves dimmed ([`super::Node::dim`]).
+/// view does not show stands alone there. A machine (#260) stands in
+/// every view with all its rows (#280).
 pub fn only(g: &Graph, layer: Layer) -> Graph {
     let intercom =
         |i: usize| g.nodes[i].kind == NodeKind::Service && is_intercom(g.nodes[i].app.as_deref());
@@ -74,7 +72,11 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
     let keep_edge = |e: &Edge| match &e.sel {
         Sel::Link { .. } | Sel::Bridge { .. } => layer == Layer::Audio,
         Sel::Video { .. } => layer == Layer::Video,
-        Sel::Leg { .. } => layer == service_layer(e.from),
+        // A leg to its own box inside a frame (#280) in every view, as its
+        // box: the box is chosen as its leg. Never drawn.
+        Sel::Leg { .. } => {
+            layer == service_layer(e.from) || super::machines::rows::framed(g, e.to).is_some()
+        }
         Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } | Sel::Machine { .. } => false,
     };
     let own = |i: usize| match g.nodes[i].kind {
@@ -93,30 +95,21 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
                     .any(|e| keep_edge(e) && (e.from == i || e.to == i))
         })
         .collect();
-    // A machine with a part in the view: its frame and every part, the
-    // parts of another view dimmed.
-    let mut dim = vec![false; g.nodes.len()];
+    // Every machine stands in every view, whole (#280, owner 17.12.2026:
+    // a view changes only the lines drawn, never a box or a row): its
+    // frame, every row, the boxes of its services' own legs.
     for m in (0..g.nodes.len()).filter(|&m| g.nodes[m].kind == NodeKind::Machine) {
-        let rows = rows_of(g, m);
-        if !rows.iter().any(|&r| keep[r]) {
-            continue;
-        }
         keep[m] = true;
-        for r in rows {
-            dim[r] = !keep[r];
+        for r in rows_of(g, m) {
             keep[r] = true;
         }
     }
-    let mut out = sub(g, &keep, keep_edge);
-    // `sub` keeps the boxes in their order.
-    for (n, i) in out
-        .nodes
-        .iter_mut()
-        .zip((0..g.nodes.len()).filter(|&i| keep[i]))
-    {
-        n.dim = dim[i];
+    for (i, k) in keep.iter_mut().enumerate() {
+        if super::machines::rows::framed(g, i).is_some() {
+            *k = true;
+        }
     }
-    out
+    sub(g, &keep, keep_edge)
 }
 
 /// The machine box `i` is a row of (#260): the box it hangs from, when
@@ -232,11 +225,29 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
         NodeKind::Missing => (State::Unknown, n.lines[0].clone()),
         NodeKind::Leg => (State::Unknown, "reached by a leg".to_owned()),
         NodeKind::Machine => {
+            // Each row as its frame says it (#280): a service with its own
+            // parts down is in their trouble, a firewall that is off is the
+            // machine's note, not its device's.
+            use super::machines::rows;
             let rows: Vec<(usize, (State, String))> = rows_of(g, i)
                 .into_iter()
-                .map(|r| (r, node_state(g, r)))
+                .map(|r| {
+                    let (word, st) = rows::row_word(g, r);
+                    let (own, words) = rows::row_state(g, r);
+                    let words = if st > own { word } else { words };
+                    (r, (st.max(own), words))
+                })
                 .collect();
-            match rows.iter().map(|r| r.1.0).max() {
+            let notes: Vec<(State, String)> = rows::notes(g, i)
+                .iter()
+                .map(|n| (n.state, format!("{} {}", n.title, n.word)))
+                .collect();
+            let worst = rows
+                .iter()
+                .map(|r| r.1.0)
+                .chain(notes.iter().map(|n| n.0))
+                .max();
+            match worst {
                 Some(worst) if worst >= State::Warn => (
                     worst,
                     rows.iter()
@@ -244,6 +255,7 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
                         .map(|(r, (_, words))| {
                             format!("{}: {words}", super::machines::part_name(&g.nodes[*r]))
                         })
+                        .chain(notes.iter().map(|n| n.1.clone()))
                         .collect::<Vec<_>>()
                         .join(" · "),
                 ),

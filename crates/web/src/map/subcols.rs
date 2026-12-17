@@ -138,8 +138,9 @@ fn of(g: &Graph, cols: &[usize], none: Option<usize>) -> Sub {
     let here = |i: usize| cols[i] == none;
     // Two rows of one machine (#260) stand in one frame: a line between
     // them is an arc at the frame's side, no reason to stand apart.
-    let one_frame =
-        |e: &Edge| machine_of(g, e.from).is_some() && machine_of(g, e.from) == machine_of(g, e.to);
+    // A leg's own box stands in its service's frame too (#280).
+    let frame = |i: usize| machine_of(g, i).or_else(|| super::machines::rows::framed(g, i));
+    let one_frame = |e: &Edge| frame(e.from).is_some() && frame(e.from) == frame(e.to);
     let lines: Vec<&Edge> = g
         .edges
         .iter()
@@ -167,7 +168,7 @@ fn of(g: &Graph, cols: &[usize], none: Option<usize>) -> Sub {
         let ((a, da), (z, dz)) = (stack(&head, e.from), stack(&head, e.to));
         (a == z)
             .then_some(if da > dz { e.from } else { e.to })
-            .filter(|&i| machine_of(g, i).is_none())
+            .filter(|&i| frame(i).is_none())
     }) {
         head[i] = true;
     }

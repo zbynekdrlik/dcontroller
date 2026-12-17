@@ -483,13 +483,13 @@ fn tag_of<'a>(tags: &[&'a str], name: &str, word: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {word} {name}"))
 }
 
-/// A machine's rows in a view: each part's name and whether it is dimmed.
-fn rows_in(g: &Graph, layer: Layer, machine: &str) -> Option<Vec<(String, bool)>> {
+/// A machine's rows in a view, by name.
+fn rows_in(g: &Graph, layer: Layer, machine: &str) -> Option<Vec<String>> {
     let v = only(g, layer);
     machine_node_of(&v, machine).map(|m| {
         rows_of(&v, m)
             .into_iter()
-            .map(|r| (v.nodes[r].name.clone(), v.nodes[r].dim))
+            .map(|r| v.nodes[r].name.clone())
             .collect()
     })
 }
@@ -526,28 +526,28 @@ fn a_machine_and_each_of_its_rows_is_dragged_and_chosen_like_every_box() {
             assert_eq!(Sel::from_hash(&sel.hash()), Some(sel.clone()));
             if n.kind != NodeKind::Leg {
                 assert_eq!(chosen_box(&v, Some(&sel)), Some(i), "{layer:?} {}", n.name);
-                // A row of another view (dimmed) stands here without
-                // being the view's: the page shows the view that has it
-                // bright.
+                // Every row stands in every view, as the view's own (#280).
                 assert!(has(&v, &sel), "{layer:?} {}", n.name);
-                assert_eq!(bright(&v, &sel), !n.dim, "{layer:?} {}", n.name);
+                assert!(bright(&v, &sel), "{layer:?} {}", n.name);
             }
             assert_eq!(tags[i].contains(" data-top"), n.of.is_none(), "{}", tags[i]);
             let class: Vec<&str> = tags[i].split('"').nth(1).unwrap().split(' ').collect();
+            // A row: a part of a machine, or a leg's own box inside its
+            // service's frame (#280).
             assert_eq!(
                 class.contains(&"row"),
-                machine_of(&v, i).is_some(),
+                machine_of(&v, i).is_some() || super::machines::rows::framed(&v, i).is_some(),
                 "{}",
                 tags[i]
             );
-            assert_eq!(class.contains(&"dim"), n.dim, "{}", tags[i]);
+            assert!(!class.contains(&"dim"), "{}", tags[i]);
             assert_eq!(class.contains(&"machine"), n.kind == NodeKind::Machine);
             // No look per kind beyond the frame with its rows.
             for word in &class {
                 assert!(
                     [
-                        "node", "machine", "row", "dim", "missing", "asio", "video", "service",
-                        "leg", "rel", "sel", "calm", "hit", "warn", "bad"
+                        "node", "machine", "row", "sub", "down", "off", "missing", "asio", "video",
+                        "service", "leg", "rel", "sel", "calm", "hit", "warn", "bad"
                     ]
                     .contains(word),
                     "{layer:?}: {}",
@@ -602,81 +602,42 @@ fn a_machine_and_each_of_its_rows_is_dragged_and_chosen_like_every_box() {
 }
 
 #[test]
-fn a_machine_stands_in_a_view_with_one_of_its_parts_and_dims_the_parts_of_other_views() {
+fn a_machine_stands_whole_in_every_view_and_a_view_changes_only_its_lines() {
+    // #280 (owner 17.12.2026): the same frame and rows in every view,
+    // nothing dimmed; `daw` (Dante devices only) too.
     let g = super::testkit::machine_rig();
-    let row = |name: &str, dim: bool| (name.to_owned(), dim);
-    // `strih`: its video node, its Dante device (the desk), its services by
-    // id; the same rows in the same order in every view, those of another
-    // view dimmed.
-    assert_eq!(
-        rows_in(&g, Layer::Audio, "strih").unwrap(),
-        [
-            row("strih", true),
-            row("desk", false),
-            row("10.0.7.21:9000", true),
-            row("10.9.9.9:8790", true)
-        ]
-    );
-    assert_eq!(
-        rows_in(&g, Layer::Video, "strih").unwrap(),
-        [
-            row("strih", false),
-            row("desk", true),
-            row("10.0.7.21:9000", false),
-            row("10.9.9.9:8790", true)
-        ]
-    );
-    // Intercom: the hub, and the ends of its legs (the desk, the vdisplay).
-    assert_eq!(
-        rows_in(&g, Layer::Intercom, "strih").unwrap(),
-        [
-            row("strih", true),
-            row("desk", false),
-            row("10.0.7.21:9000", false),
-            row("10.9.9.9:8790", false)
-        ]
-    );
-    // `daw` has Dante devices only: on the Audio view alone.
-    assert_eq!(
-        rows_in(&g, Layer::Audio, "daw").unwrap(),
-        [row("bridge", false), row("player", false)]
-    );
-    assert_eq!(rows_in(&g, Layer::Video, "daw"), None);
-    assert_eq!(rows_in(&g, Layer::Intercom, "daw"), None);
-    // What hangs from a row stands only where its row is the view's own:
-    // the ASIO side on Audio, a leg's box with its leg.
+    for layer in Layer::ALL {
+        assert_eq!(
+            rows_in(&g, layer, "strih").unwrap(),
+            ["strih", "desk", "10.0.7.21:9000", "10.9.9.9:8790"],
+            "{layer:?}"
+        );
+        assert_eq!(
+            rows_in(&g, layer, "daw").unwrap(),
+            ["bridge", "player"],
+            "{layer:?}"
+        );
+    }
+    // The boxes of a service's own legs stand in its frame in every view;
+    // an ASIO side only where its bridge's ways are drawn.
     let there = |layer: Layer, name: &str| only(&g, layer).nodes.iter().any(|n| n.name == name);
     for (name, layers) in [
         ("SoundGrid", [true, false, false]),
-        ("screen-1", [false, true, false]),
-        ("phone-ana", [false, false, true]),
+        ("screen-1", [true, true, true]),
+        ("phone-ana", [true, true, true]),
     ] {
         for (layer, want) in Layer::ALL.into_iter().zip(layers) {
             assert_eq!(there(layer, name), want, "{layer:?} {name}");
         }
     }
-    // A choice goes to the view that has it bright: the hub is the
-    // Intercom view's, though its row stands (dimmed) in the other two.
+    // A part is the view's own wherever it stands; a line is the view's
+    // that draws it.
     let hub = Sel::Service {
         id: "10.9.9.9:8790".into(),
     };
-    assert!(has(&g, &hub) && bright(&g, &hub));
-    assert_eq!(Layer::ALL.map(|l| has(&only(&g, l), &hub)), [true; 3]);
-    assert_eq!(
-        Layer::ALL.map(|l| bright(&only(&g, l), &hub)),
-        [false, false, true]
-    );
-    // The machine itself is had wherever it stands.
-    let strih = Sel::Machine {
-        name: "strih".into(),
-    };
-    assert_eq!(Layer::ALL.map(|l| bright(&only(&g, l), &strih)), [true; 3]);
+    assert_eq!(Layer::ALL.map(|l| bright(&only(&g, l), &hub)), [true; 3]);
     let daw = Sel::Machine { name: "daw".into() };
-    assert_eq!(
-        Layer::ALL.map(|l| bright(&only(&g, l), &daw)),
-        [true, false, false]
-    );
-    // A line is the view's that draws it.
+    assert_eq!(Layer::ALL.map(|l| bright(&only(&g, l), &daw)), [true; 3]);
     let line = Sel::Link {
         from: "player".into(),
         to: "desk".into(),
@@ -743,11 +704,7 @@ fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
             row.starts_with(r#"<g class="node service row warn"#),
             "{layer:?} {row}"
         );
-        assert_eq!(
-            row.contains(" dim"),
-            layer != Layer::Intercom,
-            "{layer:?} {row}"
-        );
+        assert!(!row.contains(" dim"), "{layer:?} {row}");
         let m = machine_node_of(&v, "strih").unwrap();
         assert_eq!(
             node_state(&v, m),
@@ -984,7 +941,8 @@ fn a_machine_takes_its_own_place_else_its_first_parts_and_its_rows_stand_with_it
     // `strih` in a place: on every view it stands there, whichever of its
     // parts the view shows.
     g.places.push(("strih".into(), "Regie".into()));
-    assert_eq!(titles(&g, Layer::Audio), ["Stage", "Regie", NO_PLACE]);
-    assert_eq!(titles(&g, Layer::Video), ["Regie", NO_PLACE]);
-    assert_eq!(titles(&g, Layer::Intercom), ["Regie", NO_PLACE]);
+    // Every machine stands in every view (#280): `daw` keeps "Stage".
+    for layer in Layer::ALL {
+        assert_eq!(titles(&g, layer), ["Stage", "Regie", NO_PLACE], "{layer:?}");
+    }
 }

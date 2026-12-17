@@ -357,22 +357,36 @@ svg.map .node text.badge.bad { fill: var(--bad); }
 svg.map .node text.badge.warn { fill: var(--warn); }
 /* A leg's own box (#198) holds one line, its name: the same frame. */
 svg.map .node.leg text.name { font-size: 12px; font-weight: 600; }
-/* A machine (#260): a frame like every box, its parts as rows inside it.
-   A row has no frame of its own (the machine's holds it): a line over it,
-   a dot in its state's colour, its name, its notable words. A row of
-   another view is dimmed, as an absent device is; a machine with no name
-   yet says its address in the muted colour. */
+/* A machine (#260; #280 mockup v1, owner 17.12.2026): a frame like every
+   box, its parts as rows inside it, the same in every view. Its head: its
+   name, what it says (ok / N problems / not answering) and its addresses.
+   A row has no frame of its own: a line over it, a dot (green ok, amber,
+   red; hollow grey only "off" / "not answering" / "offline", always with
+   the word), its name and version, its word at the right; what is wrong
+   in words under it. A part stands in under its service. A machine with
+   no name yet says its address in the muted colour. */
 svg.map .node.row rect { fill: transparent; stroke: none; }
 svg.map .node.row:hover rect { fill: var(--accent-soft); }
-svg.map .node.row path.sep { stroke: var(--border); stroke-width: 1; }
-svg.map .node.row .dot { fill: var(--muted); }
-svg.map .node.row.warn .dot { fill: var(--warn); }
-svg.map .node.row.bad .dot { fill: var(--bad); }
-svg.map .node.row text.name { font-size: 12px; font-weight: 600; }
-svg.map .node.dim > * { opacity: 0.42; }
-/* A service switched off (#260, contract v2): dimmed, a hollow dot. */
-svg.map .node.off > text { opacity: 0.55; }
-svg.map .node.row.off .dot { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg.map .node path.sep { stroke: var(--border); stroke-width: 1; }
+svg.map .node .dot.ok { fill: var(--ok); }
+svg.map .node .dot.warn { fill: var(--warn); }
+svg.map .node .dot.bad { fill: var(--bad); }
+svg.map .node .dot.off { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg.map .node.row text.name, svg.map .node.machine g text.name { font-size: 12px; font-weight: 600; }
+svg.map .node.row.sub text.name { font-size: 11px; font-weight: 500; }
+svg.map .node text tspan.ver { fill: var(--muted); font-weight: 500; font-size: 11px; }
+svg.map .node text.badge.ok { fill: var(--ok); }
+svg.map .node text.badge.off { fill: var(--muted); }
+svg.map text.why { font-size: 10.5px; font-weight: 500; fill: var(--muted); pointer-events: none; }
+svg.map text.why.warn { fill: var(--warn); }
+svg.map text.why.bad { fill: var(--bad); }
+svg.map .node.machine text.sum { font-size: 12px; font-weight: 700; }
+svg.map .node.machine text.sum.ok { fill: var(--ok); }
+svg.map .node.machine text.sum.warn { fill: var(--warn); }
+svg.map .node.machine text.sum.bad { fill: var(--bad); }
+svg.map .node.machine text.sum.off { fill: var(--muted); }
+svg.map .node.machine text.addr { font-size: 10.5px; fill: var(--muted); }
+svg.map .node.machine.down > rect { stroke-dasharray: 5 4; }
 /* A machine's services in its panel (#260 step 3): state, switch, answer. */
 .svc-switches { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .svc-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

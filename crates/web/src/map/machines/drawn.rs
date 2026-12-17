@@ -50,31 +50,38 @@ fn a_machines_frame_holds_a_row_per_part_and_every_line_ends_at_its_row() {
                 continue;
             }
             let (f, rows) = (p.nodes[m], rows_of(&v, m));
-            // The head, then a row per part, each as wide as the frame.
-            assert_eq!(
-                f.h,
-                28.0 + rows.len() as f64 * ROW_H + 5.0,
-                "{layer:?} {}",
-                n.name
-            );
-            for (k, &r) in rows.iter().enumerate() {
+            // The head, then each row with its lines of words, a part under
+            // its service standing in (#280), then the notes.
+            let entries = rows::entries(&v, m);
+            let notes: f64 = rows::notes(&v, m).iter().map(rows::Note::height).sum();
+            let body: f64 = entries.iter().map(rows::Entry::height).sum();
+            assert_eq!(f.h, 40.0 + body + notes + 5.0, "{layer:?} {}", n.name);
+            let mut y = f.y + 40.0;
+            for e in &entries {
+                let dx = if e.sub { SUB_X } else { 0.0 };
                 assert_eq!(
-                    p.nodes[r],
+                    p.nodes[e.node],
                     Rect {
-                        x: f.x,
-                        y: f.y + 28.0 + k as f64 * ROW_H,
-                        w: f.w,
-                        h: ROW_H
+                        x: f.x + dx,
+                        y,
+                        w: f.w - dx,
+                        h: if e.sub { rows::SUB_H } else { ROW_H }
                     },
                     "{layer:?} {}",
-                    v.nodes[r].name
+                    v.nodes[e.node].name
                 );
+                y += e.height();
+            }
+            // Every row is an entry once.
+            for &r in &rows {
+                assert_eq!(entries.iter().filter(|e| e.node == r).count(), 1);
             }
             // Its frame is as wide as every box.
             assert_eq!(f.w, p.nodes.iter().map(|r| r.w).fold(0.0, f64::max));
-            // What hangs from a row stands under the frame, in its column.
+            // What hangs from a row and is no part of it (an ASIO side)
+            // stands under the frame, in its column.
             for (i, x) in v.nodes.iter().enumerate() {
-                if x.of.is_some_and(|o| rows.contains(&o)) {
+                if x.of.is_some_and(|o| rows.contains(&o)) && rows::framed(&v, i).is_none() {
                     assert!(p.nodes[i].y >= f.y + f.h, "{layer:?} {}", x.name);
                     assert_eq!(p.nodes[i].x, f.x, "{layer:?} {}", x.name);
                 }
@@ -83,7 +90,10 @@ fn a_machines_frame_holds_a_row_per_part_and_every_line_ends_at_its_row() {
         // No box lies over another (a row lies in its frame only).
         for a in 0..v.nodes.len() {
             for b in a + 1..v.nodes.len() {
-                let inside = machine_of(&v, b) == Some(a) || machine_of(&v, a) == Some(b);
+                let holds = |m: usize, x: usize| {
+                    machine_of(&v, x) == Some(m) || rows::framed(&v, x) == Some(m)
+                };
+                let inside = holds(a, b) || holds(b, a);
                 let (ra, rb) = (p.nodes[a], p.nodes[b]);
                 let hits = ra.x < rb.x + rb.w
                     && rb.x < ra.x + ra.w
@@ -100,7 +110,8 @@ fn a_machines_frame_holds_a_row_per_part_and_every_line_ends_at_its_row() {
         // within the box's own height: a part's line at its row, never at
         // the frame's head or another row.
         for (e, geo) in v.edges.iter().zip(&p.edges) {
-            if e.from == e.to {
+            // A leg to its own box in its frame is drawn as no line.
+            if e.from == e.to || rows::framed(&v, e.to).is_some() {
                 continue;
             }
             let (a, z) = ends(&geo.d);
@@ -218,17 +229,25 @@ fn the_drawing_says_a_machines_name_on_its_head_and_each_part_on_its_row() {
         s.contains(r#"<g class="node machine" data-testid="map-node" data-node="strih-snv" data-machine="strih-snv""#),
         "{s}"
     );
-    // No service is named by its address: its row says its app.
-    assert!(s.contains(r#"<text class="name" "#) && s.contains(">intercom-hub 1.9.58</text>"));
-    assert!(s.contains(">strih-tally 1.0</text>"), "{s}");
+    // No service is named by its address: its row says its app, then its
+    // version muted (#280).
+    assert!(
+        s.contains(r#">intercom-hub<tspan class="ver"> 1.9.58</tspan></text>"#),
+        "{s}"
+    );
+    assert!(
+        s.contains(r#">strih-tally<tspan class="ver"> 1.0</tspan></text>"#),
+        "{s}"
+    );
     assert!(!s.contains(">10.77.9.202:8790</text>"), "{s}");
     // Its video node's row says what it is (its name is on the head).
-    assert!(s.contains(">video · obs</text>"), "{s}");
-    // On the Video view its Dante devices and the hub are dimmed rows.
+    assert!(s.contains(">obs</text>"), "{s}");
+    // In every view every row stands, none dimmed (#280); each Dante
+    // device under the service it belongs to by the rig's naming.
     for (name, class) in [
-        ("strih-snv-obs", "node row dim"),
-        ("strih-snv-intercom", "node row dim"),
-        ("10.77.9.202:8790", "node service row dim"),
+        ("strih-snv-obs", "node row sub"),
+        ("strih-snv-intercom", "node row sub"),
+        ("10.77.9.202:8790", "node service row"),
         ("10.77.9.202:9240", "node service row"),
     ] {
         assert!(
@@ -238,6 +257,7 @@ fn the_drawing_says_a_machines_name_on_its_head_and_each_part_on_its_row() {
             "{name}: {s}"
         );
     }
+    assert!(s.contains(">Dante strih-snv-obs</text>"), "{s}");
     // A service's row carries its id, as its box does.
     assert!(s.contains(r#"data-node="10.77.9.202:9240" data-service="10.77.9.202:9240""#));
     // A machine with no name yet: its address, marked, on the Audio view.
@@ -298,7 +318,7 @@ fn a_part_left_out_by_its_setting_is_no_row_and_a_machine_with_none_left_is_not_
         .collect();
     assert_eq!(rows, ["bridge"]);
     let p = layout(&d.graph);
-    assert_eq!(p.nodes[daw].h, 28.0 + ROW_H + 5.0);
+    assert_eq!(p.nodes[daw].h, 40.0 + ROW_H + 5.0);
     assert!(d.graph.nodes.iter().any(|n| n.kind == NodeKind::Asio));
     // Both left out: the machine is not drawn, nor what hung from a row.
     let d = show::apply(&a, &[set("player"), set("bridge")], Reveal::default());
@@ -306,12 +326,12 @@ fn a_part_left_out_by_its_setting_is_no_row_and_a_machine_with_none_left_is_not_
         assert!(!names(&d.graph).contains(&gone.to_owned()), "{gone}");
     }
     assert_eq!(d.quiet, ["bridge", "player"]);
-    // The desk is the one part of `strih` this view has: left out, the
-    // machine goes with its dimmed rows (a frame of other views' rows
-    // would stand for nothing here).
+    // The desk left out: no row; `strih` stays with its other rows (#280:
+    // every machine stands whole in every view).
     let d = show::apply(&a, &[set("desk")], Reveal::default());
-    for gone in ["strih", "desk", "10.0.7.21:9000", "10.9.9.9:8790"] {
-        assert!(!names(&d.graph).contains(&gone.to_owned()), "{gone}");
+    assert!(!names(&d.graph).contains(&"desk".to_owned()));
+    for kept in ["strih", "10.0.7.21:9000", "10.9.9.9:8790"] {
+        assert!(names(&d.graph).contains(&kept.to_owned()), "{kept}");
     }
     assert!(machine_node_of(&d.graph, "daw").is_some());
     // The chip draws them again: the view as it was.
@@ -367,24 +387,28 @@ fn in_no_place_set_a_machines_rows_stay_in_its_frame() {
             if n.kind != NodeKind::Machine {
                 continue;
             }
-            for (k, r) in rows_of(&v, m).into_iter().enumerate() {
-                assert_eq!(p.nodes[r].x, p.nodes[m].x, "{layer:?} {}", v.nodes[r].name);
+            let mut y = p.nodes[m].y + 40.0;
+            for e in rows::entries(&v, m) {
+                let dx = if e.sub { SUB_X } else { 0.0 };
+                let r = e.node;
                 assert_eq!(
-                    p.nodes[r].y,
-                    p.nodes[m].y + 28.0 + k as f64 * ROW_H,
+                    p.nodes[r].x,
+                    p.nodes[m].x + dx,
                     "{layer:?} {}",
                     v.nodes[r].name
                 );
+                assert_eq!(p.nodes[r].y, y, "{layer:?} {}", v.nodes[r].name);
+                y += e.height();
             }
         }
     }
-    // A leg's own box is fed from its service's row: one sub-column right
-    // of the machine, as under a service's box.
+    // A leg's own box stands in its service's frame, under it (#280).
     let ic = only(&g, Layer::Intercom);
     let p = layout(&ic);
     let (f, _) = frame(&ic, &p, "strih");
     let phone = ic.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
-    assert!(p.nodes[phone].x > f.x + f.w);
+    assert_eq!(p.nodes[phone].x, f.x + SUB_X);
+    assert!(p.nodes[phone].y > f.y && p.nodes[phone].y + p.nodes[phone].h < f.y + f.h);
 }
 
 #[test]
@@ -458,8 +482,8 @@ fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_sta
         names("cam7"),
         ["10.77.9.67:8794", "10.77.9.67:8795", "10.77.9.67:8893"]
     );
-    // Drawn: the capture's row is off (dimmed, hollow dot, its words
-    // "off"), the vdisplay's says it does not answer, in red.
+    // Drawn: the capture's row is off (hollow dot, its word "off"), the
+    // vdisplay's says it does not answer, in red.
     let v = only(&g, Layer::Video);
     let drawing = svg(&v, &layout(&v), None);
     let row_of = |id: &str| {
@@ -475,10 +499,24 @@ fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_sta
     assert!(capture.contains(">off</text>"), "{capture}");
     let down = row_of("10.77.9.67:8795");
     assert!(down.contains(" bad"), "{down}");
-    assert!(down.contains(">unreachable</text>"), "{down}");
-    assert!(!down.contains(" off\""), "{down}");
+    // Not answering: said so, a hollow dot (#280: grey only with its
+    // word), the head's colour red.
+    assert!(down.contains(">not answering</text>"), "{down}");
+    assert!(down.contains(r#"class="dot off""#), "{down}");
+    let class = |row: &str| -> Vec<String> {
+        row.split('"')
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .map(str::to_owned)
+            .collect()
+    };
+    assert!(!class(&down).contains(&"off".to_owned()), "{down}");
     let on = row_of("10.77.9.67:8893");
-    assert!(!on.contains(" off\"") && !on.contains(">off<"), "{on}");
+    assert!(
+        !class(&on).contains(&"off".to_owned()) && !on.contains(">off<"),
+        "{on}"
+    );
     let lone = row_of("10.77.9.99:80");
     assert!(lone.contains(r#"class="node service off"#), "{lone}");
     assert!(lone.contains(">off</text>"), "{lone}");
@@ -519,7 +557,7 @@ fn a_lone_device_joined_to_a_pcs_name_draws_as_that_machine_with_its_one_row_in_
     let p = layout(&a);
     let (f, rows) = frame(&a, &p, "iemmixer-snv");
     assert_eq!(rows.len(), 1);
-    assert_eq!(f.h, 28.0 + ROW_H + 5.0);
+    assert_eq!(f.h, 40.0 + ROW_H + 5.0);
     let m = machine_node_of(&a, "iemmixer-snv").unwrap();
     assert_eq!(super::super::place_of(&a, m), Some("STAGE"));
     let s = svg(&a, &p, None);
