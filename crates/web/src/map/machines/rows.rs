@@ -334,10 +334,23 @@ pub fn entries(g: &Graph, m: usize) -> Vec<Entry> {
         })
         .collect();
     let mut out = Vec::new();
+    // A video node's second line (its Dante input's loss, #279: "Dante
+    // audio: N samples lost") stays said in its frame.
+    let second = |r: usize| {
+        let n = &g.nodes[r];
+        (n.kind == NodeKind::Video && !n.lines[1].is_empty()).then(|| Under {
+            state: State::Unknown,
+            text: n.lines[1].clone(),
+        })
+    };
     let top = |r: usize| Entry {
         node: r,
         sub: false,
-        under: reason(g, r).into_iter().chain(legs_under(g, r)).collect(),
+        under: reason(g, r)
+            .into_iter()
+            .chain(second(r))
+            .chain(legs_under(g, r))
+            .collect(),
     };
     for &r in rows.iter().filter(|&&r| leads(g, r)) {
         out.push(top(r));
@@ -530,6 +543,20 @@ mod tests {
         ];
         names.sort_by_key(|n| natural(n));
         assert_eq!(names, ["cam1", "cam2", "cam10", "dsg"]);
+    }
+
+    #[test]
+    fn a_video_nodes_dante_audio_loss_stays_said_in_its_frame() {
+        let mut g = only(&machine_rig(), Layer::Video);
+        let strih = g
+            .nodes
+            .iter()
+            .position(|n| n.name == "strih" && n.kind == NodeKind::Video)
+            .unwrap();
+        g.nodes[strih].lines[1] = "Dante audio: 40 768 samples lost".into();
+        let rows = drawn(&g);
+        let at = rows.iter().find(|r| r.0 == "strih").unwrap();
+        assert_eq!(at.2, ["Dante audio: 40 768 samples lost"]);
     }
 
     #[test]
