@@ -126,6 +126,9 @@ pub fn plan(
 ) -> Result<api::ChannelPlan, String> {
     let (device, n, name) = (req.device.trim(), req.channel, req.name.trim());
     let was = req.was.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    if req.reset && (!name.is_empty() || was.is_some()) {
+        return Err("a reset to the default takes no new label and no was".into());
+    }
     let Some(dev) = devices
         .devices
         .iter()
@@ -147,7 +150,9 @@ pub fn plan(
             twins.addresses()
         ));
     }
-    for (what, label) in [("", Some(name)), ("was ", was)] {
+    // A reset names no label: the device gives its default.
+    let named = (!req.reset).then_some(name);
+    for (what, label) in [("", named), ("was ", was)] {
         if let Some(l) = label.filter(|l| !valid_channel_name(l)) {
             return Err(format!(
                 "not a Dante channel name: {what}{l:?} (1 to 31 characters, none of = . @)"
@@ -174,13 +179,14 @@ pub fn plan(
         tx.iter()
             .find(|t| t.channel != n && t.label.eq_ignore_ascii_case(label))
     };
-    if let Some(t) = other(name) {
+    if let Some(t) = other(name).filter(|_| !req.reset) {
         return Err(format!(
             "{name:?} is the label of {} already (Dante matches labels case aside)",
             on(&dev.name, t.channel, &t.label)
         ));
     }
     let (label, renamed) = match was {
+        _ if req.reset => (now.label.clone(), false),
         Some(w) if w == name => return Err(format!("was and the new label are one: {name:?}")),
         // It reads the new label (exactly: renamed earlier, nothing to
         // send; in another case: the case-only rename is sent) while the
@@ -230,7 +236,7 @@ pub fn plan(
     // What names the new label already and hears the channel only once it
     // is renamed: none while the channel reads it (case aside), and a
     // case-only rename's rows name both labels (carried, not joining).
-    let apart = !now.label.eq_ignore_ascii_case(name);
+    let apart = !req.reset && !now.label.eq_ignore_ascii_case(name);
     let (joining, joining_scenes) = if apart {
         (subscribed_to(&devices.devices, device, name), refs(name))
     } else {
@@ -248,6 +254,7 @@ pub fn plan(
         not_carried,
         joining,
         joining_scenes,
+        reset: req.reset,
     })
 }
 
@@ -261,6 +268,7 @@ pub fn ask_again(confirmed: &api::ChannelPlan) -> api::ChannelRename {
         channel: confirmed.channel,
         name: confirmed.name.clone(),
         was: was.then(|| confirmed.label.clone()),
+        reset: confirmed.reset,
     }
 }
 
@@ -271,6 +279,7 @@ pub fn changed_since(confirmed: &api::ChannelPlan, live: &api::ChannelPlan) -> O
     if !confirmed.device.eq_ignore_ascii_case(&live.device)
         || confirmed.channel != live.channel
         || confirmed.name != live.name
+        || confirmed.reset != live.reset
     {
         return Some("another rename than the plan".into());
     }
@@ -455,11 +464,36 @@ impl Carry {
         info!(%user, device = %confirmed.device, channel = confirmed.channel,
             label = %confirmed.label, name = %confirmed.name, renamed = confirmed.renamed,
             rows = confirmed.subscriptions.len(), "carry: channel asked");
-        let live = self.plan_channel(store, dante, &ask_again(confirmed))?;
+        let mut live = self.plan_channel(store, dante, &ask_again(confirmed))?;
         if let Some(why) = changed_since(confirmed, &live) {
             warn!(%user, device = %live.device, channel = live.channel, %why,
                 "carry: channel refused, the plan moved");
             return Err(format!("{why}: look at it again; nothing changed"));
+        }
+        // A reset (#164): the reset itself, the default read back, then the
+        // plan of carrying the old label's rows to it.
+        let mut first = None;
+        if live.reset {
+            match reset_then_plan(changes, dante, user, &live) {
+                Reset::Done(result) => {
+                    crate::dante::mark_all_due(dante, std::slice::from_ref(&live.device));
+                    let what = Subject::Tx {
+                        device: live.device.clone(),
+                        channel: live.channel,
+                    };
+                    // The run's own line when it stopped, so the Changes
+                    // page says why nothing was carried (a default it had
+                    // already is the reset's own line alone).
+                    if !result.ok {
+                        super::log(changes, user, &what, &live, &result);
+                    }
+                    return Ok(result);
+                }
+                Reset::Carry(step, carried) => {
+                    first = Some(step);
+                    live = carried;
+                }
+            }
         }
         let mut due: Vec<String> = live
             .subscriptions
@@ -471,12 +505,183 @@ impl Carry {
             device: live.device.clone(),
             channel: live.channel,
         };
-        Ok(run_live(dante, changes, user, what, &live, &due, || {
+        let mut result = run_live(dante, changes, user, what, &live, &due, || {
             store
                 .carry_label(&live.device, &live.label, &live.name)
                 .map(|m| moved_text(&m))
-        }))
+        });
+        if let Some(step) = first {
+            result.steps.insert(0, step);
+        }
+        Ok(result)
     }
+}
+
+/// What a reset's first part left to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reset {
+    /// Nothing more: the reset failed, read back nothing, read back the
+    /// old label (case aside: Dante matches labels so), or its default's
+    /// carry was refused.
+    Done(api::RenameResult),
+    /// The reset's step, and the plan of carrying the old label's rows to
+    /// the default it read back (no rename sent: the channel reads it).
+    Carry(api::RenameStep, api::ChannelPlan),
+}
+
+/// After a reset of `planned`'s channel: what was sent (`sent`), the
+/// label read back (`back`) and the device's TX labels read after it
+/// (`tx`). Pure. A reset whose answer failed but whose label reads the
+/// default counts as done (the device applied it). The rows to carry are
+/// the plan's own, with their states from before the reset (a receiver
+/// that read connected must read connected again); the scene rows too.
+pub fn after_reset(
+    planned: &api::ChannelPlan,
+    sent: &api::ChangeResult,
+    back: Option<&str>,
+    tx: Result<&[api::TxChannel], String>,
+) -> Reset {
+    let said = |l: &str| on(&planned.device, planned.channel, l);
+    let step = |what: &str, ok: bool, message: String| api::RenameStep {
+        what: what.into(),
+        ok,
+        message,
+    };
+    let done = |ok: bool, name: &str, steps: Vec<api::RenameStep>| {
+        Reset::Done(api::RenameResult {
+            name: name.to_owned(),
+            ok,
+            steps,
+            ..api::RenameResult::default()
+        })
+    };
+    let back = back.map(str::trim).filter(|b| !b.is_empty());
+    let applied = back.is_some_and(|b| !b.eq_ignore_ascii_case(&planned.label));
+    if !sent.ok && !applied {
+        return done(
+            false,
+            back.unwrap_or(&planned.label),
+            vec![step("reset", false, sent.message.clone())],
+        );
+    }
+    let Some(default) = back else {
+        return done(
+            false,
+            &planned.label,
+            vec![step(
+                "reset",
+                false,
+                "reset sent, its label not read back; the receivers stay on the old label".into(),
+            )],
+        );
+    };
+    let reset = step(
+        "reset",
+        true,
+        format!("{} reset, reads {}", said(&planned.label), said(default)),
+    );
+    if default.eq_ignore_ascii_case(&planned.label) {
+        // Its default already (Dante matches labels case aside): every
+        // receiver hears it as before.
+        return done(true, default, vec![reset]);
+    }
+    let stay = |why: String| {
+        done(
+            false,
+            default,
+            vec![
+                reset.clone(),
+                step(
+                    "carry",
+                    false,
+                    format!(
+                        "reset to {}; the receivers and scene rows stay on \u{201c}{}\u{201d}: {why}",
+                        said(default),
+                        planned.label
+                    ),
+                ),
+            ],
+        )
+    };
+    let tx = match tx {
+        Ok(tx) => tx,
+        Err(e) => return stay(format!("its TX labels not read after the reset: {e}")),
+    };
+    if let Some(t) = tx
+        .iter()
+        .find(|t| t.channel != planned.channel && t.label.eq_ignore_ascii_case(default))
+    {
+        return stay(format!(
+            "{default:?} is the label of {} too: its receivers would hear that channel",
+            on(&planned.device, t.channel, &t.label)
+        ));
+    }
+    Reset::Carry(
+        reset,
+        api::ChannelPlan {
+            reads: default.to_owned(),
+            name: default.to_owned(),
+            renamed: true,
+            joining: Vec::new(),
+            joining_scenes: Vec::new(),
+            reset: false,
+            ..planned.clone()
+        },
+    )
+}
+
+/// How many times a reset's TX labels are read before its rows are left.
+const TX_TRIES: usize = 3;
+
+/// The reset of `planned`'s channel through the change log (read back),
+/// its TX labels read after it, then [`after_reset`].
+fn reset_then_plan(
+    changes: &Changes,
+    dante: &Shared,
+    user: &str,
+    planned: &api::ChannelPlan,
+) -> Reset {
+    let target = dante
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .target(&planned.device);
+    let req = api::Rename {
+        device: planned.device.clone(),
+        target: api::RenameTarget::Tx(planned.channel),
+        name: None,
+    };
+    let (sent, back) = changes.rename_to(dante, user, &req, target.clone());
+    // Its TX labels after the reset, a few tries apart (one missed
+    // answer must not leave the rows behind); none for a reset that changed
+    // nothing: the scenes' switch lock is held meanwhile.
+    let applied = back
+        .as_deref()
+        .is_some_and(|b| !b.trim().is_empty() && !b.trim().eq_ignore_ascii_case(&planned.label));
+    let mut tx = Err("not listed".to_owned());
+    if let (true, Some((ip, dev))) = (applied, &target) {
+        for left in (0..TX_TRIES).rev() {
+            tx = read_tx_at(*ip, dev);
+            if tx.is_ok() || left == 0 {
+                break;
+            }
+            std::thread::sleep(crate::scenes::SETTLE_EVERY);
+        }
+    }
+    let next = after_reset(
+        planned,
+        &sent,
+        back.as_deref(),
+        tx.as_deref().map_err(Clone::clone),
+    );
+    match &next {
+        Reset::Done(r) => warn!(%user, device = %planned.device, channel = planned.channel,
+            ok = r.ok, now = %r.name, steps = ?r.steps, "carry: reset done, nothing carried"),
+        Reset::Carry(_, p) => {
+            info!(%user, device = %p.device, channel = p.channel, from = %p.label,
+            to = %p.name, rows = p.subscriptions.len(), scenes = ?p.scenes, "carry: reset read back, carrying its rows")
+        }
+    }
+    next
 }
 
 /// `POST /api/rename/channel/plan`: what the TX channel rename would

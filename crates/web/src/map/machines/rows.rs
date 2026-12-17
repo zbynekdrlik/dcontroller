@@ -229,6 +229,14 @@ pub fn row_state(g: &Graph, i: usize) -> (State, String) {
     state_of(g, i, machine_of(g, i).is_none())
 }
 
+/// A name's order key: its letters, then its trailing number as a
+/// number (`cam2` before `cam10`).
+fn natural(n: &str) -> (String, u64, String) {
+    let digits = n.len() - n.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (head, num) = n.split_at(n.len() - digits);
+    (head.to_lowercase(), num.parse().unwrap_or(0), n.to_owned())
+}
+
 /// Names in runs: `cam1, cam2, cam3, lv1` → `cam1–cam3, lv1`.
 pub fn runs(names: &[String]) -> String {
     let split = |s: &str| -> Option<(String, u64)> {
@@ -281,6 +289,8 @@ fn legs_lines(g: &Graph, s: usize) -> Vec<(State, String)> {
             _ => g.nodes[e.to].name.clone(),
         })
         .collect();
+    let mut fine = fine;
+    fine.sort_by_key(|n| natural(n));
     if !fine.is_empty() {
         let link = if fine.len() == 1 { "link" } else { "links" };
         let kind = if is_intercom(g.nodes[s].app.as_deref()) {
@@ -324,10 +334,23 @@ pub fn entries(g: &Graph, m: usize) -> Vec<Entry> {
         })
         .collect();
     let mut out = Vec::new();
+    // A video node's second line (its Dante input's loss, #279: "Dante
+    // audio: N samples lost") stays said in its frame.
+    let second = |r: usize| {
+        let n = &g.nodes[r];
+        (n.kind == NodeKind::Video && !n.lines[1].is_empty()).then(|| Under {
+            state: State::Unknown,
+            text: n.lines[1].clone(),
+        })
+    };
     let top = |r: usize| Entry {
         node: r,
         sub: false,
-        under: reason(g, r).into_iter().chain(legs_under(g, r)).collect(),
+        under: reason(g, r)
+            .into_iter()
+            .chain(second(r))
+            .chain(legs_under(g, r))
+            .collect(),
     };
     for &r in rows.iter().filter(|&&r| leads(g, r)) {
         out.push(top(r));
@@ -340,11 +363,12 @@ pub fn entries(g: &Graph, m: usize) -> Vec<Entry> {
                 });
             }
         }
+        // Its own leg boxes: a part down says why under its row.
         for l in own_legs(g, r) {
             out.push(Entry {
                 node: l,
                 sub: true,
-                under: Vec::new(),
+                under: reason(g, l).into_iter().collect(),
             });
         }
     }
@@ -413,10 +437,13 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     if n.kind == NodeKind::Leg {
         // A leg's own box: its leg's state, its words in trouble.
         let state = n.leg.as_ref().map_or(State::Unknown, |l| l.1);
-        let words = if state >= State::Warn {
-            n.lines[0].clone()
-        } else {
-            String::new()
+        // A bare state word is said as every row's (`fault`, `warning`).
+        let bare = n.lines[0].is_empty() || n.lines[0] == state.class();
+        let words = match state {
+            State::Bad if bare => "fault".to_owned(),
+            State::Warn if bare => "warning".to_owned(),
+            State::Bad | State::Warn => n.lines[0].clone(),
+            _ => String::new(),
         };
         return (words, state);
     }
@@ -489,6 +516,77 @@ mod tests {
     use super::super::super::testkit::machine_rig;
     use super::super::super::{Graph, Layer, machine_node_of, only, service_node_of};
     use super::*;
+
+    #[test]
+    fn a_leg_box_down_says_why_under_its_row_and_fine_legs_are_sorted() {
+        let mut full = machine_rig();
+        let phone = full
+            .nodes
+            .iter()
+            .position(|n| n.name == "phone-ana")
+            .unwrap();
+        full.nodes[phone].health = Some(State::Bad);
+        full.nodes[phone].lines[0] = "card MGXU is not on the box".into();
+        for e in full.edges.iter_mut().filter(|e| e.to == phone) {
+            e.state = State::Bad;
+        }
+        settle(&mut full);
+        let g = only(&full, Layer::Audio);
+        let rows = drawn(&g);
+        let at = rows.iter().find(|r| r.0 == "phone-ana").unwrap();
+        assert_eq!(at.2, ["card MGXU is not on the box"]);
+        // Its name keeps its room: no words at its right.
+        let s = super::super::super::svg(&g, &super::super::super::layout(&g), None);
+        assert!(s.contains(">phone-ana</text>"), "{s}");
+        let mut names = vec![
+            "dsg".to_owned(),
+            "cam10".into(),
+            "cam2".into(),
+            "cam1".into(),
+        ];
+        names.sort_by_key(|n| natural(n));
+        assert_eq!(names, ["cam1", "cam2", "cam10", "dsg"]);
+    }
+
+    #[test]
+    fn a_leg_box_down_with_no_reason_keeps_its_word_at_the_right() {
+        // Its service names no detail: `services::with_legs` leaves the
+        // bare state word. No line under it, so the word must stay.
+        let mut full = machine_rig();
+        let phone = full
+            .nodes
+            .iter()
+            .position(|n| n.name == "phone-ana")
+            .unwrap();
+        full.nodes[phone].health = Some(State::Bad);
+        full.nodes[phone].lines[0] = "bad".into();
+        for e in full.edges.iter_mut().filter(|e| e.to == phone) {
+            e.state = State::Bad;
+        }
+        settle(&mut full);
+        let g = only(&full, Layer::Audio);
+        let rows = drawn(&g);
+        let at = rows.iter().find(|r| r.0 == "phone-ana").unwrap();
+        assert!(at.2.is_empty(), "{rows:?}");
+        let s = super::super::super::svg(&g, &super::super::super::layout(&g), None);
+        let i = s.find(r#"data-node="phone-ana""#).unwrap();
+        let row = &s[i..i + s[i..].find("</g>").unwrap()];
+        assert!(row.contains(">fault</text>"), "{row}");
+    }
+
+    #[test]
+    fn a_video_nodes_dante_audio_loss_stays_said_in_its_frame() {
+        let mut g = only(&machine_rig(), Layer::Video);
+        let strih = g
+            .nodes
+            .iter()
+            .position(|n| n.name == "strih" && n.kind == NodeKind::Video)
+            .unwrap();
+        g.nodes[strih].lines[1] = "Dante audio: 40 768 samples lost".into();
+        let rows = drawn(&g);
+        let at = rows.iter().find(|r| r.0 == "strih").unwrap();
+        assert_eq!(at.2, ["Dante audio: 40 768 samples lost"]);
+    }
 
     #[test]
     fn names_in_a_row_are_said_as_runs() {

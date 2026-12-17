@@ -126,6 +126,10 @@ pub struct ChannelRename {
     pub channel: u16,
     pub name: String,
     pub was: Option<String>,
+    /// A reset to the device's default label (#164): no `name`; the
+    /// default is read back after the reset, then the receivers and scene
+    /// rows move to it.
+    pub reset: bool,
 }
 
 /// `POST /api/rename/channel/plan`'s answer, and the body of `POST
@@ -166,6 +170,9 @@ pub struct ChannelPlan {
     pub joining: Vec<Carried>,
     /// The saved scenes with rows naming `name` at the device already.
     pub joining_scenes: Vec<SceneRefs>,
+    /// A reset to the device's default (`name` empty until it is read
+    /// back after the reset).
+    pub reset: bool,
 }
 
 /// A device renamed outside dcontroller (Dante Controller, a far
