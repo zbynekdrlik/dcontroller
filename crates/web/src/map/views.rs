@@ -72,11 +72,7 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
     let keep_edge = |e: &Edge| match &e.sel {
         Sel::Link { .. } | Sel::Bridge { .. } => layer == Layer::Audio,
         Sel::Video { .. } => layer == Layer::Video,
-        // A leg to a part of its service inside its frame (#280) in every
-        // view, so the part stands under it in each. Never drawn.
-        Sel::Leg { .. } => {
-            layer == service_layer(e.from) || super::machines::rows::hidden_leg(g, e)
-        }
+        Sel::Leg { .. } => layer == service_layer(e.from),
         Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } | Sel::Machine { .. } => false,
     };
     let own = |i: usize| match g.nodes[i].kind {
@@ -208,6 +204,12 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// machine's (#260) is its worst part's, with each part in trouble named
 /// (a service by its app, never by its address).
 pub fn node_state(g: &Graph, i: usize) -> (State, String) {
+    state_of(g, i, true)
+}
+
+/// [`node_state`], with or without the box's Dante firewall (a PC box
+/// says it as its own note, #280).
+pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
     let n = &g.nodes[i];
     // A rig service that does not answer is said so (#260): its row stays.
     if n.unreachable {
@@ -285,7 +287,7 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
                 trouble.push((State::Bad, format!("same name: {count} devices")));
             }
             // Its PC's Dante-leg filter reads open (#272).
-            if n.leg_open {
+            if n.leg_open && firewall {
                 trouble.push((State::Bad, crate::leg::OPEN.to_owned()));
             }
             for (text, good) in [&n.badge, &n.dsync, &n.capture].into_iter().flatten() {
@@ -372,10 +374,13 @@ pub fn node_sel(g: &Graph, i: usize) -> Option<Sel> {
             device: g.nodes[b].name.clone(),
         }),
         NodeKind::Service => Some(Sel::Service { id: n.name.clone() }),
+        // Its leg; inside a frame (#280) in a view that does not draw the
+        // leg, the leg the whole graph gave it.
         NodeKind::Leg => g
             .edges
             .iter()
             .find(|e| e.to == i && e.leg.is_some())
-            .map(|e| e.sel.clone()),
+            .map(|e| e.sel.clone())
+            .or_else(|| n.leg.as_ref().map(|l| l.0.clone())),
     }
 }

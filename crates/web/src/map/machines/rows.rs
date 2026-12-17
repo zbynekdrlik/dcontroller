@@ -6,7 +6,7 @@
 //! Dante firewall that is off). Pure: the layout sizes the frame from
 //! [`entries`] and [`notes`], the drawing writes them.
 
-use super::super::views::{is_intercom, machine_of, node_state, rows_of};
+use super::super::views::{is_intercom, machine_of, node_state, rows_of, state_of};
 use super::super::{Graph, NodeKind, State};
 
 /// A row's name line, a part's (under its service) and a line of words
@@ -79,17 +79,27 @@ fn what(g: &Graph, i: usize) -> Option<String> {
     .map(|w| w.to_lowercase())
 }
 
-/// The leading row of machine `m` Dante device `d` belongs to: a service
-/// with a leg to it, else the one the rig's naming gives it
-/// (`<machine>-<word>`, the word the start of a service's app or of a
-/// video node's kind: `strih-pp-obs`, `strih-pp-intercom`).
+/// The leading row of machine `m` that Dante device `d` stands under: the
+/// service [`settle`] gave it (`Node.lead`), when that is a row of `m`.
 pub fn lead_of(g: &Graph, m: usize, d: usize) -> Option<usize> {
+    let lead = g.nodes[d].lead.as_deref()?;
+    rows_of(g, m)
+        .into_iter()
+        .find(|&r| leads(g, r) && g.nodes[r].name == lead)
+}
+
+/// The service Dante device `d` of machine `m` belongs to, on the whole
+/// graph: a service of `m` with a leg to it, else the one the rig's naming
+/// gives it (`<machine>-<word>`, the word the start of a service's app or
+/// of a video node's kind: `strih-pp-obs`, `strih-pp-intercom`).
+fn lead_by_rule(g: &Graph, m: usize, d: usize) -> Option<usize> {
     let rows = rows_of(g, m);
-    if let Some(e) = g
-        .edges
-        .iter()
-        .find(|e| e.leg.is_some() && e.to == d && rows.contains(&e.from))
-    {
+    if let Some(e) = g.edges.iter().find(|e| {
+        e.leg.is_some()
+            && e.to == d
+            && rows.contains(&e.from)
+            && g.nodes[e.from].kind == NodeKind::Service
+    }) {
         return Some(e.from);
     }
     let machine = g.nodes[m].name.to_lowercase();
@@ -114,12 +124,80 @@ pub fn framed(g: &Graph, i: usize) -> Option<usize> {
 }
 
 /// A leg drawn as no line (#280): to its own box inside its service's
-/// frame, or to the Dante device that stands under its service. Kept in
-/// every view (the part's row is its end), never drawn or labelled.
+/// frame, or to the Dante device that stands under its service.
 pub fn hidden_leg(g: &Graph, e: &super::super::Edge) -> bool {
     e.leg.is_some()
         && (framed(g, e.to).is_some()
-            || machine_of(g, e.to).is_some_and(|m| lead_of(g, m, e.to) == Some(e.from)))
+            || (matches!(g.nodes[e.to].kind, NodeKind::Device | NodeKind::Missing)
+                && machine_of(g, e.to).is_some()
+                && machine_of(g, e.to) == machine_of(g, e.from)
+                && g.nodes[e.to].lead.as_deref() == Some(g.nodes[e.from].name.as_str())))
+}
+
+/// What every frame says of its services' legs, read once on the whole
+/// graph `g` (the views keep only their own legs, and a frame is the same
+/// in every view): each Dante device's service (`Node.lead`), each
+/// service's lines about its legs to other boxes and each device's about
+/// its service's legs into it in trouble (`Node.leg_lines`), each leg's
+/// own box's leg and worst state (`Node.leg`).
+pub fn settle(g: &mut Graph) {
+    for i in 0..g.nodes.len() {
+        g.nodes[i].lead = None;
+        g.nodes[i].leg_lines.clear();
+        g.nodes[i].leg = None;
+    }
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].kind == NodeKind::Leg {
+            let legs: Vec<&super::super::Edge> = g
+                .edges
+                .iter()
+                .filter(|e| e.leg.is_some() && e.to == i)
+                .collect();
+            let worst = legs.iter().map(|e| e.state).max();
+            g.nodes[i].leg = legs.first().zip(worst).map(|(e, w)| (e.sel.clone(), w));
+        }
+    }
+    let machines: Vec<usize> = (0..g.nodes.len())
+        .filter(|&m| g.nodes[m].kind == NodeKind::Machine)
+        .collect();
+    for m in machines {
+        for d in rows_of(g, m) {
+            if matches!(g.nodes[d].kind, NodeKind::Device | NodeKind::Missing) {
+                let lead = lead_by_rule(g, m, d).map(|l| g.nodes[l].name.clone());
+                g.nodes[d].lead = lead;
+            }
+        }
+    }
+    for s in 0..g.nodes.len() {
+        if g.nodes[s].kind == NodeKind::Service {
+            let lines = legs_lines(g, s);
+            g.nodes[s].leg_lines = lines;
+        }
+    }
+    // A device's own lines: its service's legs into it in trouble.
+    let into: Vec<(usize, (State, String))> = g
+        .edges
+        .iter()
+        .filter(|e| hidden_leg(g, e) && framed(g, e.to).is_none() && e.state >= State::Warn)
+        .map(|e| (e.to, (e.state, leg_words(g, e))))
+        .collect();
+    for (d, line) in into {
+        g.nodes[d].leg_lines.push(line);
+    }
+}
+
+/// A leg in trouble in words: `cam1: no signal`.
+fn leg_words(g: &Graph, e: &super::super::Edge) -> String {
+    let id = match &e.sel {
+        super::super::Sel::Leg { id, .. } => id.clone(),
+        _ => g.nodes[e.to].name.clone(),
+    };
+    format!(
+        "{id}: {}",
+        e.trouble
+            .clone()
+            .unwrap_or_else(|| e.state.class().to_owned())
+    )
 }
 
 /// The leg boxes of service `s` (its own boxes, `Node.of`), in order.
@@ -148,13 +226,7 @@ fn reason(g: &Graph, i: usize) -> Option<Under> {
 /// A row's state and words in its frame: [`node_state`], but a Dante
 /// firewall that is off is the machine's note, not its device's.
 pub fn row_state(g: &Graph, i: usize) -> (State, String) {
-    let n = &g.nodes[i];
-    if n.leg_open && machine_of(g, i).is_some() {
-        let mut clean = g.clone();
-        clean.nodes[i].leg_open = false;
-        return node_state(&clean, i);
-    }
-    node_state(g, i)
+    state_of(g, i, machine_of(g, i).is_none())
 }
 
 /// Names in runs: `cam1, cam2, cam3, lv1` → `cam1–cam3, lv1`.
@@ -188,32 +260,26 @@ pub fn runs(names: &[String]) -> String {
     out.join(", ")
 }
 
-/// The lines under service `s` for its legs to other boxes: one for the
-/// fine ones, one each for those in trouble.
-fn legs_under(g: &Graph, s: usize) -> Vec<Under> {
+/// The lines about service `s`'s legs to other boxes (not its own parts
+/// in its frame): one for the fine ones, one each for those in trouble.
+fn legs_lines(g: &Graph, s: usize) -> Vec<(State, String)> {
     let legs: Vec<_> = g
         .edges
         .iter()
         .filter(|e| e.leg.is_some() && e.from == s && !hidden_leg(g, e))
         .collect();
-    let mut out: Vec<Under> = legs
+    let mut out: Vec<(State, String)> = legs
         .iter()
         .filter(|e| e.state >= State::Warn)
-        .map(|e| Under {
-            state: e.state,
-            text: format!(
-                "{}: {}",
-                g.nodes[e.to].name,
-                e.trouble
-                    .clone()
-                    .unwrap_or_else(|| e.state.class().to_owned())
-            ),
-        })
+        .map(|e| (e.state, leg_words(g, e)))
         .collect();
     let fine: Vec<String> = legs
         .iter()
         .filter(|e| e.state < State::Warn)
-        .map(|e| g.nodes[e.to].name.clone())
+        .map(|e| match &e.sel {
+            super::super::Sel::Leg { id, .. } => id.clone(),
+            _ => g.nodes[e.to].name.clone(),
+        })
         .collect();
     if !fine.is_empty() {
         let link = if fine.len() == 1 { "link" } else { "links" };
@@ -224,16 +290,30 @@ fn legs_under(g: &Graph, s: usize) -> Vec<Under> {
         };
         out.insert(
             0,
-            Under {
-                state: State::Ok,
-                text: format!("{}: {} {kind} ok", runs(&fine), fine.len()),
-            },
+            (
+                State::Ok,
+                format!("{}: {} {kind} ok", runs(&fine), fine.len()),
+            ),
         );
     }
     out
 }
 
-/// Machine `m`'s rows in the order its frame draws them.
+/// A box's lines about legs, as [`settle`] gave them.
+fn legs_under(g: &Graph, i: usize) -> Vec<Under> {
+    g.nodes[i]
+        .leg_lines
+        .iter()
+        .map(|(state, text)| Under {
+            state: *state,
+            text: text.clone(),
+        })
+        .collect()
+}
+
+/// Machine `m`'s rows in the order its frame draws them: its services and
+/// video nodes, each followed by its parts (its Dante devices, its own leg
+/// boxes), then the Dante devices tied to none.
 pub fn entries(g: &Graph, m: usize) -> Vec<Entry> {
     let rows = rows_of(g, m);
     let lead: Vec<Option<usize>> = rows
@@ -244,25 +324,19 @@ pub fn entries(g: &Graph, m: usize) -> Vec<Entry> {
         })
         .collect();
     let mut out = Vec::new();
-    for (k, &r) in rows.iter().enumerate() {
-        if lead[k].is_some() {
-            continue;
-        }
-        let mut under: Vec<Under> = reason(g, r).into_iter().collect();
-        if g.nodes[r].kind == NodeKind::Service {
-            under.extend(legs_under(g, r));
-        }
-        out.push(Entry {
-            node: r,
-            sub: false,
-            under,
-        });
+    let top = |r: usize| Entry {
+        node: r,
+        sub: false,
+        under: reason(g, r).into_iter().chain(legs_under(g, r)).collect(),
+    };
+    for &r in rows.iter().filter(|&&r| leads(g, r)) {
+        out.push(top(r));
         for (j, &d) in rows.iter().enumerate() {
             if lead[j] == Some(r) {
                 out.push(Entry {
                     node: d,
                     sub: true,
-                    under: reason(g, d).into_iter().collect(),
+                    under: reason(g, d).into_iter().chain(legs_under(g, d)).collect(),
                 });
             }
         }
@@ -272,6 +346,11 @@ pub fn entries(g: &Graph, m: usize) -> Vec<Entry> {
                 sub: true,
                 under: Vec::new(),
             });
+        }
+    }
+    for (k, &r) in rows.iter().enumerate() {
+        if !leads(g, r) && lead[k].is_none() {
+            out.push(top(r));
         }
     }
     out
@@ -298,10 +377,18 @@ pub fn summary(g: &Graph, m: usize) -> (String, &'static str) {
     if !rows.is_empty() && rows.iter().all(|&r| g.nodes[r].off) {
         return ("off".to_owned(), "off");
     }
-    let top: Vec<Entry> = entries(g, m).into_iter().filter(|e| !e.sub).collect();
-    let states: Vec<State> = top
-        .iter()
-        .map(|e| row_word(g, e.node).1)
+    // A row with its parts under it is one problem when any is in
+    // trouble.
+    let mut groups: Vec<State> = Vec::new();
+    for e in entries(g, m) {
+        let st = shown_state(g, e.node);
+        match (e.sub, groups.last_mut()) {
+            (true, Some(last)) => *last = (*last).max(st),
+            _ => groups.push(st),
+        }
+    }
+    let states: Vec<State> = groups
+        .into_iter()
         .chain(notes(g, m).iter().map(|n| n.state))
         .filter(|s| *s >= State::Warn)
         .collect();
@@ -325,13 +412,7 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     }
     if n.kind == NodeKind::Leg {
         // A leg's own box: its leg's state, its words in trouble.
-        let state = g
-            .edges
-            .iter()
-            .filter(|e| e.leg.is_some() && e.to == i)
-            .map(|e| e.state)
-            .max()
-            .unwrap_or(State::Unknown);
+        let state = n.leg.as_ref().map_or(State::Unknown, |l| l.1);
         let words = if state >= State::Warn {
             n.lines[0].clone()
         } else {
@@ -377,6 +458,8 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     match state {
         State::Warn => ("warning".to_owned(), state),
         State::Bad => ("fault".to_owned(), state),
+        // Its status says no health: said so, a hollow dot.
+        State::Unknown if n.kind == NodeKind::Service => ("unknown".to_owned(), state),
         // A Dante device that is fine: nothing (its channels stand there).
         _ if n.kind == NodeKind::Device => (String::new(), State::Ok),
         _ => ("ok".to_owned(), State::Ok),
@@ -396,7 +479,7 @@ pub fn shown_state(g: &Graph, i: usize) -> State {
 #[cfg(test)]
 mod tests {
     use super::super::super::testkit::machine_rig;
-    use super::super::super::{Layer, machine_node_of, only, service_node_of};
+    use super::super::super::{Graph, Layer, machine_node_of, only, service_node_of};
     use super::*;
 
     #[test]
@@ -441,14 +524,28 @@ mod tests {
         assert!(rows.iter().any(|r| r.0 == "phone-ana" && r.1), "{rows:?}");
         // Its leg in trouble to another box is a line of its own; fine,
         // the one line with the count.
-        assert_eq!(rows[hub].2, ["cam1: warn"], "{rows:?}");
-        let mut fine = g.clone();
+        // (The hub's leg to the vdisplay, another service of the frame, is
+        // no part of it: a line of its own, counted here.)
+        assert_eq!(
+            rows[hub].2,
+            ["screen: 1 intercom link ok", "cam1: warn"],
+            "{rows:?}"
+        );
+        let mut fine = machine_rig();
         for e in fine.edges.iter_mut().filter(|e| e.leg.is_some()) {
             e.state = State::Ok;
         }
-        let rows = drawn(&fine);
-        let at = rows.iter().find(|r| r.0 == "10.9.9.9:8790").unwrap();
-        assert_eq!(at.2, ["cam1: 1 intercom link ok"], "{rows:?}");
+        settle(&mut fine);
+        // The same in every view: read on the whole graph.
+        for layer in Layer::ALL {
+            let rows = drawn(&only(&fine, layer));
+            let at = rows.iter().find(|r| r.0 == "10.9.9.9:8790").unwrap();
+            assert_eq!(
+                at.2,
+                ["cam1, screen: 2 intercom links ok"],
+                "{layer:?} {rows:?}"
+            );
+        }
         // Every row of the machine once.
         let m = machine_node_of(&g, "strih").unwrap();
         for r in rows_of(&g, m) {
@@ -459,13 +556,21 @@ mod tests {
 
     #[test]
     fn a_part_down_is_its_services_trouble_and_the_heads_one_problem() {
-        let mut g = only(&machine_rig(), Layer::Intercom);
-        let phone = g.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
-        g.nodes[phone].health = Some(State::Bad);
-        g.nodes[phone].lines[0] = "not connected".into();
-        for e in g.edges.iter_mut().filter(|e| e.to == phone) {
+        let mut full = machine_rig();
+        let phone = full
+            .nodes
+            .iter()
+            .position(|n| n.name == "phone-ana")
+            .unwrap();
+        full.nodes[phone].health = Some(State::Bad);
+        full.nodes[phone].lines[0] = "not connected".into();
+        for e in full.edges.iter_mut().filter(|e| e.to == phone) {
             e.state = State::Bad;
         }
+        settle(&mut full);
+        // In a view that does not draw the leg too.
+        let g = only(&full, Layer::Audio);
+        let phone = g.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
         let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
         assert_eq!(row_word(&g, hub), ("1 part down".to_owned(), State::Bad));
         assert_eq!(
@@ -483,6 +588,44 @@ mod tests {
         let rows = drawn(&w);
         let at = rows.iter().find(|r| r.0 == "10.9.9.9:8790").unwrap();
         assert_eq!(at.2[0], "colour check waits for the cameras");
+    }
+
+    #[test]
+    fn a_part_in_trouble_counts_with_its_service_and_its_services_leg_into_it_is_said() {
+        // The desk stands under the hub (a hub leg names it).
+        let mut full = machine_rig();
+        let desk = full.nodes.iter().position(|n| n.name == "desk").unwrap();
+        full.nodes[desk].badge = Some(("clock unlocked".into(), false));
+        // The hub's own leg into it in trouble: drawn as no line, said
+        // under the desk's row.
+        for e in full
+            .edges
+            .iter_mut()
+            .filter(|e| e.leg.is_some() && e.to == desk)
+        {
+            e.state = State::Bad;
+            e.trouble = Some("no audio".into());
+        }
+        settle(&mut full);
+        for layer in Layer::ALL {
+            let g = only(&full, layer);
+            let m = machine_node_of(&g, "strih").unwrap();
+            // The head counts the hub with its part once.
+            assert_eq!(summary(&g, m), ("1 problem".to_owned(), "bad"), "{layer:?}");
+            let rows = drawn(&g);
+            let at = rows.iter().find(|r| r.0 == "desk").unwrap();
+            assert!(at.1, "{layer:?}");
+            assert_eq!(at.2, ["clock unlocked", "desk: no audio"], "{layer:?}");
+        }
+    }
+
+    #[test]
+    fn a_service_whose_status_says_no_health_says_unknown_never_ok() {
+        let mut g = only(&machine_rig(), Layer::Intercom);
+        let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
+        // `services::state_of`: no health in its status is Unknown.
+        g.nodes[hub].health = Some(State::Unknown);
+        assert_eq!(row_word(&g, hub), ("unknown".to_owned(), State::Unknown));
     }
 
     #[test]
@@ -508,18 +651,22 @@ mod tests {
     #[test]
     fn a_device_named_for_its_pc_and_app_stands_under_that_service() {
         // `<machine>-<word>`: the word the start of the app.
-        let mut g = only(&machine_rig(), Layer::Audio);
+        let mut g = machine_rig();
         let m = machine_node_of(&g, "strih").unwrap();
         let desk = g.nodes.iter().position(|n| n.name == "desk").unwrap();
+        let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
         // No leg names it here: only its name ties it.
         g.edges.retain(|e| !(e.leg.is_some() && e.to == desk));
-        assert_eq!(lead_of(&g, m, desk), None);
-        g.nodes[desk].name = "strih-intercom".into();
-        let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
-        assert_eq!(lead_of(&g, m, desk), Some(hub));
-        g.nodes[desk].name = "strih-".into();
-        assert_eq!(lead_of(&g, m, desk), None);
-        g.nodes[desk].name = "STRIH-Inter".into();
-        assert_eq!(lead_of(&g, m, desk), Some(hub));
+        let lead = |g: &mut Graph, name: &str| {
+            g.nodes[desk].name = name.into();
+            settle(g);
+            lead_of(g, m, desk)
+        };
+        assert_eq!(lead(&mut g, "desk"), None);
+        assert_eq!(lead(&mut g, "strih-intercom"), Some(hub));
+        assert_eq!(lead(&mut g, "strih-"), None);
+        assert_eq!(lead(&mut g, "STRIH-Inter"), Some(hub));
+        // A word no app or video kind starts with: none.
+        assert_eq!(lead(&mut g, "strih-obs-2"), None);
     }
 }

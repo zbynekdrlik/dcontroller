@@ -328,6 +328,15 @@ pub struct Node {
     /// the latest release: an amber trouble of its own (`dstackver::of`).
     pub dstack: Option<String>,
     pub dstack_behind: Option<String>,
+    /// What a PC box says of its services' legs (#280), read once on the
+    /// whole graph so every view's frame is the same
+    /// (`machines::rows::settle`): a Dante device's service, by name
+    /// (it stands under it); a service's lines about its legs to other
+    /// boxes, and a device's about its service's legs into it in trouble;
+    /// a leg's own box's leg and state.
+    pub lead: Option<String>,
+    pub leg_lines: Vec<(State, String)>,
+    pub leg: Option<(Sel, State)>,
 }
 
 impl Node {
@@ -356,6 +365,9 @@ impl Node {
             leg_open: false,
             dstack: None,
             dstack_behind: None,
+            lead: None,
+            leg_lines: Vec::new(),
+            leg: None,
         }
     }
 }
@@ -1846,7 +1858,9 @@ fn sides_of(
             }
         });
     }
-    if !subcols::across(e) {
+    // A leg to a part of its service inside its frame (#280): no line,
+    // no port on a side.
+    if !subcols::across(e) || machines::rows::hidden_leg(g, e) {
         return None;
     }
     Some(match cols[e.from].cmp(&cols[e.to]) {
@@ -4419,7 +4433,12 @@ mod tests {
         let a = only(&m, Layer::Audio);
         let s = svg(&a, &layout(&a), None);
         assert!(s.contains(r#"<tspan class="ver"> 0.6.280</tspan>"#), "{s}");
-        assert!(s.contains(">dstack 0.6.280, latest 0.6.299</text>"), "{s}");
+        // The line under the row, cut to the frame; the hover whole.
+        assert!(
+            s.contains(r#"data-testid="map-row-why""#) && s.contains(">dstack 0.6.280, latest"),
+            "{s}"
+        );
+        assert!(s.contains("dstack 0.6.280, latest 0.6.299</title>"), "{s}");
         let daw = views::machine_node_of(&a, "daw").unwrap();
         assert_eq!(
             machines::rows::summary(&a, daw),
@@ -4464,7 +4483,8 @@ mod tests {
         let s = svg(&a, &layout(&a), None);
         assert!(s.contains(r#"data-testid="map-machine-note""#), "{s}");
         assert!(
-            s.contains(">other programs' traffic can reach…</text>"),
+            s.contains(">other programs' traffic can …</text>")
+                && s.contains("Dante firewall off: other programs' traffic can reach the Dante network</title>"),
             "{s}"
         );
         assert!(

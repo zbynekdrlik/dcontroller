@@ -255,11 +255,20 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
     // on (red): one problem, its row.
     const sum = frame("ob-van").getByTestId("map-machine-sum");
     await expect(sum).toHaveText("1 problem");
+    // The frame's height and its lines of words: the same in every view.
+    const shape = async () =>
+      frame("ob-van").evaluate((g) => ({
+        h: Math.round((g.querySelector("rect") as SVGRectElement).getBBox().height),
+        why: [...document.querySelectorAll('[data-testid="map-row-why"]')].length,
+      }));
+    let first: { h: number; why: number } | null = null;
     for (const layer of ["video", "intercom", "audio"] as View[]) {
       await view(page, layer);
       await expect(frame("ob-van")).toBeVisible();
       expect((await rows()).filter((n) => n === VIDEO.cam || n === VIDEO.obs)).toEqual([VIDEO.cam, VIDEO.obs]);
-      await expect(map.locator(".node.dim")).toHaveCount(0);
+      const now = await shape();
+      first ??= now;
+      expect(now, layer).toEqual(first);
       await expect(sum).toHaveText("1 problem");
       await expect(row(VIDEO.cam).locator("circle.dot")).toHaveClass(/\b(warn|bad)\b/);
       await expect(row(VIDEO.obs).locator("circle.dot")).toHaveClass(/\bok\b/);
@@ -303,7 +312,6 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
     await expect(row(DEVICE).locator("text.name")).toHaveText(new RegExp(`^Dante ${DEVICE}`));
     await expect(map.locator('.node.leg.row[data-node="phone-e2e"]')).toHaveClass(/\bsub\b/);
     await expect(map.locator('g.edge[data-to="phone-e2e"]')).toHaveCount(0);
-    await expect(map.locator(".node.dim")).toHaveCount(0);
     // Audio: the same frame.
     await page.goto("/#map");
     await view(page, "audio");
@@ -672,7 +680,6 @@ test("every PC reads as a PC: a lone box joined to a new name in its panel is th
     await view(page, "audio");
     await expect(frame("e2e-pc")).toBeVisible({ timeout: 30_000 });
     expect(await rows()).toEqual(underHub([...SERVICES].sort()));
-    await expect(map.locator(".node.dim")).toHaveCount(0);
     await expect(box(DEVICE)).toHaveCount(0);
     await page.goto(`/#map/device/${DEVICE}`);
     page.once("dialog", (d) => void d.accept());

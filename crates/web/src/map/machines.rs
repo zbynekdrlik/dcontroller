@@ -187,12 +187,15 @@ pub fn with_machines(
             ..e.clone()
         })
         .collect();
-    Graph {
+    let mut out = Graph {
         nodes,
         edges,
         places: g.places.clone(),
         parts,
-    }
+    };
+    // What each frame says of its services' legs, on the whole graph.
+    rows::settle(&mut out);
+    out
 }
 
 /// The name machine `m` went by before its services named it (`went`,
@@ -453,23 +456,32 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         }
         _ => String::new(),
     };
+    // Its lines of words, inside the row (dimmed with it); cut to the
+    // frame's width, the row's hover says them whole.
+    let unders: Vec<&rows::Under> = entry.iter().flat_map(|e| e.under.iter()).collect();
+    let under_room = (((r.w - 32.0) / UNDER_CHAR_PX) as usize).max(8);
     let mut under = String::new();
-    for (k, u) in entry.iter().flat_map(|e| e.under.iter()).enumerate() {
+    for (k, u) in unders.iter().enumerate() {
         let y = r.y + r.h + k as f64 * rows::UNDER_H + 10.0;
         under.push_str(&format!(
-            r#"<text class="why {}" data-testid="map-row-why" x="{:.1}" y="{y:.1}"><title>{}</title>{}</text>"#,
+            r#"<text class="why {}" data-testid="map-row-why" x="{:.1}" y="{y:.1}">{}</text>"#,
             u.state.class(),
             r.x + 24.0,
-            esc(&u.text),
-            esc(&short(&u.text, UNDER_CHARS))
+            esc(&short(&u.text, under_room))
         ));
     }
     let hover: Vec<&str> = [n.name.as_str(), n.lines[0].as_str(), row.words.as_str()]
         .into_iter()
+        .chain(
+            unders
+                .iter()
+                .map(|u| u.text.as_str())
+                .filter(|t| !row.words.contains(t)),
+        )
         .filter(|t| !t.is_empty())
         .collect();
     format!(
-        r#"<g class="node{kind} row{}{marks}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot {dot}" cx="{:.1}" cy="{mid:.1}" r="{}"/><text class="name" x="{:.1}" y="{base:.1}">{}{version_svg}</text>{right_svg}</g>{under}"#,
+        r#"<g class="node{kind} row{}{marks}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot {dot}" cx="{:.1}" cy="{mid:.1}" r="{}"/><text class="name" x="{:.1}" y="{base:.1}">{}{version_svg}</text>{right_svg}{under}</g>"#,
         if sub { " sub" } else { "" },
         if n.off { " off" } else { "" },
         esc(&n.name),
@@ -488,9 +500,9 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
     )
 }
 
-/// The most characters a line of words under a row shows; its hover says
-/// it all.
-const UNDER_CHARS: usize = 34;
+/// A character's width in a line of words under a row (10.5 px); the
+/// row's hover says the line whole.
+const UNDER_CHAR_PX: f64 = 5.6;
 /// A name character's width in a row (12 px) and in a part's row under
 /// its service (11 px).
 const NAME_CHAR_PX: f64 = 6.6;
@@ -533,7 +545,7 @@ fn head(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
     let mut y = r.y + r.h - 5.0 - notes.iter().map(rows::Note::height).sum::<f64>();
     for note in &notes {
         foot.push_str(&format!(
-            r#"<g data-testid="map-machine-note"><path class="sep" d="M{:.1},{y:.1} h{:.0}"/><circle class="dot {c}" cx="{:.1}" cy="{:.1}" r="3.5"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="badge {c}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text><text class="why {c}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text></g>"#,
+            r#"<g data-testid="map-machine-note"><path class="sep" d="M{:.1},{y:.1} h{:.0}"/><circle class="dot {c}" cx="{:.1}" cy="{:.1}" r="3.5"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="badge {c}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text><text class="why {c}" x="{:.1}" y="{:.1}">{}</text></g>"#,
             r.x + 1.0,
             r.w - 2.0,
             r.x + 13.0,
@@ -546,8 +558,7 @@ fn head(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
             esc(note.word),
             r.x + 24.0,
             y + rows::ROW_H + 10.0,
-            esc(note.why),
-            esc(&short(note.why, UNDER_CHARS)),
+            esc(&short(note.why, (((r.w - 32.0) / UNDER_CHAR_PX) as usize).max(8))),
             c = note.state.class(),
         ));
         y += note.height();
@@ -557,9 +568,13 @@ fn head(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
         esc(&n.name),
         esc(&n.name),
         esc(&format!(
-            "{} · {}",
+            "{} · {}{}",
             n.name,
-            if unnamed { &n.lines[1] } else { &n.lines[0] }
+            if unnamed { &n.lines[1] } else { &n.lines[0] },
+            notes
+                .iter()
+                .map(|x| format!(" · {} {}: {}", x.title, x.word, x.why))
+                .collect::<String>()
         )),
         r.x,
         r.y,
