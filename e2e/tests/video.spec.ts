@@ -149,6 +149,20 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(fig("recovered").locator(".v")).toHaveText(/^[1-9][\d ]*$/);
   await expect(fig("too-late").locator(".v")).toHaveText(/^[1-9][\d ]*$/);
   await expect(fig("too-late")).toHaveClass(/\bbad\b/);
+  // 1 h: the stand-in's PC loss is as old as the run.
+  await page.locator('[data-testid="map-range"][data-range="3600"]').click();
+  // Where it was lost (#283): the main place, the PC's last loss with how
+  // busy it was; every loss under Details, read back from the history.
+  await expect(fig("why").locator(".v")).toHaveText("Not received in time");
+  await expect(fig("why").locator(".s")).toContainText("network card dropped packets: 380");
+  await expect(fig("last-loss").locator(".k")).toHaveText(`Last loss on ${VIDEO.obs}`);
+  await expect(fig("last-loss").locator(".s")).toHaveText("network card 380 · another program's queue 3 892 · PC busy 85 % · python3 25, chrome 18");
+  await page.getByTestId("map-details-open").click();
+  const losses = page.getByTestId("map-video-loss");
+  await expect(losses.filter({ hasText: "network card 380" })).toHaveCount(1);
+  await expect(losses.filter({ hasText: "another program's queue 50" })).toContainText("40 %");
+  await page.getByTestId("map-details-open").click();
+  await page.locator('[data-testid="map-range"][data-range="300"]').click();
   const chart = page.getByTestId("map-chart");
   await expect(chart.locator("canvas")).toHaveCount(1, { timeout: 20_000 });
   await expect(chart).toHaveAttribute("data-resend-marks", /^[1-9]\d*$/);

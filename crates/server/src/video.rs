@@ -96,6 +96,12 @@ pub struct ConnRead {
     pub jxs_recovered: serde_json::Value,
     #[serde(default)]
     pub jxs_too_late: serde_json::Value,
+    /// Pictures that arrived and OBS took too late, and those nothing of
+    /// arrived (#283), read as the ones above.
+    #[serde(default)]
+    pub jxs_dropped_unread: serde_json::Value,
+    #[serde(default)]
+    pub jxs_frames_skipped: serde_json::Value,
     #[serde(default, deserialize_with = "text")]
     pub counters_since: String,
     /// A JPEG XS link's quality in its node's newest 5 s window (#245,
@@ -306,6 +312,59 @@ pub struct NodeRead {
     pub counters_since: String,
     #[serde(default)]
     pub connections: Vec<ConnRead>,
+    /// Where the node's PC loses packets (#283, camera-box issue 1553);
+    /// read by [`Stages::of`], so what does not fit never refuses the read.
+    #[serde(default)]
+    pub loss_stages: serde_json::Value,
+}
+
+/// A node's `loss_stages`: its timed losses and the counters it could not
+/// read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stages {
+    pub unread: Vec<String>,
+    pub events: Vec<api::VideoLoss>,
+}
+
+impl Stages {
+    /// `None` when the node publishes none. An event without a readable
+    /// time is left out; a stage it does not name lost nothing then.
+    pub fn of(v: &serde_json::Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let texts = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_owned))
+                .collect()
+        };
+        let events = o
+            .get("events")
+            .and_then(|e| e.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let at = e.get("at")?.as_str()?;
+                let at =
+                    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
+                        .ok()?;
+                let n = |k: &str| e.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+                Some(api::VideoLoss {
+                    t: at.unix_timestamp(),
+                    card: n("card"),
+                    kernel: n("kernel"),
+                    queue: n("queue"),
+                    queue_video: n("queue_video"),
+                    busy_pct: e.get("busy_pct").and_then(serde_json::Value::as_f64),
+                    top: e.get("top").map(texts).unwrap_or_default(),
+                })
+            })
+            .collect();
+        Some(Stages {
+            unread: o.get("unread").map(texts).unwrap_or_default(),
+            events,
+        })
+    }
 }
 
 /// The id a camera node's own loss is stored under, next to its
@@ -366,6 +425,9 @@ pub struct Counters {
     pub concealed: u64,
     pub slices: u64,
     pub resend: Option<api::VideoResend>,
+    /// Pictures taken too late, pictures nothing of arrived.
+    pub late: Option<u64>,
+    pub nothing: Option<u64>,
 }
 
 impl Counters {
@@ -379,17 +441,19 @@ impl Counters {
             concealed: c.slices_concealed,
             slices: c.slices_lost,
             resend: c.resend(),
+            late: c.jxs_dropped_unread.as_u64(),
+            nothing: c.jxs_frames_skipped.as_u64(),
         }
     }
 
     /// Kept as the next read's base: a read without resend counts keeps
     /// the run's last ones, so their return adds only what is new.
     fn keeping(self, before: Option<&Counters>) -> Self {
-        let last = before
-            .filter(|b| b.run_id == self.run_id)
-            .and_then(|b| b.resend);
+        let last = before.filter(|b| b.run_id == self.run_id);
         Counters {
-            resend: self.resend.or(last),
+            resend: self.resend.or(last.and_then(|b| b.resend)),
+            late: self.late.or(last.and_then(|b| b.late)),
+            nothing: self.nothing.or(last.and_then(|b| b.nothing)),
             ..self
         }
     }
@@ -445,6 +509,15 @@ pub fn delta_jxs(before: Option<&Counters>, now: &Counters) -> (u64, Option<api:
     )
 }
 
+/// The pictures taken too late and those nothing of arrived that `now`
+/// added since `before` (#283), each by [`summed`]; `None`: not published.
+pub fn delta_pictures(before: Option<&Counters>, now: &Counters) -> (Option<u64>, Option<u64>) {
+    let d = |was: fn(&Counters) -> Option<u64>| {
+        was(now).map(|z| before.map_or(0, |b| summed(b, now, was(b).unwrap_or(0), z)))
+    };
+    (d(|c| c.late), d(|c| c.nothing))
+}
+
 /// A connection as last read, and when.
 #[derive(Debug, Clone)]
 pub struct Seen {
@@ -464,6 +537,9 @@ pub struct State {
     /// ports name a device by its address with it (#215), and the report
     /// gives it as the node's `host` (#260: the machine it runs on).
     pub hosts: Vec<(String, String)>,
+    /// Each node's `loss_stages` as last read (#283): the nodes that
+    /// publish them.
+    pub stages: HashMap<String, Stages>,
 }
 
 /// The host of `url` (`http://10.77.9.62:8899/video.json` → `10.77.9.62`).
@@ -644,6 +720,39 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                             warn!(node = %l.name, lost, "video: frames lost at capture");
                         }
                     }
+                    // Its PC's losses (#283): the node keeps its last ones
+                    // and gives them again at every read; a new one is
+                    // stored and logged.
+                    match Stages::of(&r.loss_stages) {
+                        Some(now) => {
+                            let was = st.stages.get(&l.name);
+                            let new: Vec<api::VideoLoss> = now
+                                .events
+                                .iter()
+                                .filter(|e| !was.is_some_and(|w| w.events.contains(e)))
+                                .cloned()
+                                .collect();
+                            if !new.is_empty() {
+                                warn!(node = %l.name, losses = new.len(), newest = ?new.last(), "video: packets lost on its PC");
+                            }
+                            if was.is_none_or(|w| w.unread != now.unread) && !now.unread.is_empty()
+                            {
+                                warn!(node = %l.name, unread = %now.unread.join(", "), "video: loss counters its PC could not read");
+                            }
+                            match history.add_video_losses(&l.name, &new) {
+                                Ok(()) => {
+                                    st.stages.insert(l.name.clone(), now);
+                                }
+                                // Not kept as seen: stored at the next read.
+                                Err(e) => {
+                                    warn!(node = %l.name, error = %e, "video: losses not stored")
+                                }
+                            }
+                        }
+                        None => {
+                            st.stages.remove(&l.name);
+                        }
+                    }
                     let ids: Vec<String> = r.connections.iter().map(|c| c.id.clone()).collect();
                     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
                     keep_reported(&mut st.conns, &l.name, &ids);
@@ -651,6 +760,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         let now = Counters::of(&r.run_id, &c);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
+                        let (late, nothing) = delta_pictures(counters.get(&c.id), &now);
                         let now = now.keeping(counters.get(&c.id));
                         counters.insert(c.id.clone(), now);
                         let p = api::VideoPoint {
@@ -661,6 +771,8 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                             skipped,
                             slices,
                             resend,
+                            late,
+                            nothing,
                         };
                         if let Err(e) = history.add_video(&c.id, &p) {
                             warn!(conn = %c.id, error = %e, "video: read not stored");
@@ -730,9 +842,16 @@ pub fn report(
     history: &crate::history::Store,
     now: i64,
 ) -> Result<api::VideoReport, String> {
-    let (discovery_error, mut nodes, seen): (Option<String>, Vec<api::VideoNode>, Vec<Seen>) = {
+    let (stages, discovery_error, mut nodes, seen) = {
         let st = latest.read().unwrap_or_else(|e| e.into_inner());
+        let seen: Vec<Seen> = st.conns.values().cloned().collect();
+        let unread: HashMap<String, Vec<String>> = st
+            .stages
+            .iter()
+            .map(|(n, s)| (n.clone(), s.unread.clone()))
+            .collect();
         (
+            unread,
             st.discovery_error.clone(),
             st.nodes
                 .iter()
@@ -747,8 +866,8 @@ pub fn report(
                         .map(|(_, h)| h.clone()),
                     ..n.clone()
                 })
-                .collect(),
-            st.conns.values().cloned().collect(),
+                .collect::<Vec<_>>(),
+            seen,
         )
     };
     // A camera node's own loss, from what was stored of it.
@@ -770,11 +889,16 @@ pub fn report(
         let (slices, resend) = history.video_jxs_windows(&s.conn.id, now)?;
         let resend = s.conn.resend().map(|_| resend);
         let resend_hold_ms = s.conn.resend_hold_ms.as_u64();
+        // Where it lost pictures (#283): its receiver's, so an input's.
+        let why = (s.conn.kind == "jxs" && s.conn.direction == "in")
+            .then(|| history.video_why(&s.conn.id, &s.node, now))
+            .transpose()?;
+        let unread = stages.get(&s.node);
         // Its quality, `bad` once its node has been silent too long.
         let q = Quality::of(&s.conn).0.at_age(s.at.elapsed().as_secs());
         connections.push(api::VideoConn {
             id: s.conn.id.clone(),
-            node: s.node,
+            node: s.node.clone(),
             source: s.conn.source,
             sink: s.conn.sink,
             sink_input: s.conn.sink_input,
@@ -803,6 +927,9 @@ pub fn report(
             slices,
             resend_hold_ms,
             resend,
+            why,
+            stages: unread.is_some(),
+            stages_unread: unread.cloned().unwrap_or_default(),
         });
     }
     connections.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1493,6 +1620,114 @@ mod tests {
             assert_eq!(c.resend(), None);
             assert_eq!(c.latency_ms, Some(163.0));
         }
+    }
+
+    #[test]
+    fn a_nodes_losses_are_read_with_their_time_and_what_does_not_fit_is_left_out() {
+        // stream-pp, 17.12.2026, with an event of no readable time.
+        let body = r#"{"schema": 1, "run_id": "r1", "loss_stages": {"nic": "rig0",
+            "lost": {"card": 586, "kernel": 0, "queue": 13385, "queue_video": 9493},
+            "unread": ["kernel"], "events": [
+            {"at": "2026-12-17T08:27:13+01:00", "card": 380, "queue": 3892, "busy_pct": 85,
+             "top": ["python3 25", "chrome 18"]},
+            {"at": "yesterday", "card": 1}]}}"#;
+        let s = Stages::of(&parse_node(body).unwrap().loss_stages).unwrap();
+        assert_eq!(s.unread, ["kernel"]);
+        assert_eq!(
+            s.events,
+            [api::VideoLoss {
+                t: 1_797_492_433,
+                card: 380,
+                kernel: 0,
+                queue: 3892,
+                queue_video: 0,
+                busy_pct: Some(85.0),
+                top: vec!["python3 25".into(), "chrome 18".into()],
+            }]
+        );
+        // A node that publishes none, or no object: none.
+        assert_eq!(Stages::of(&parse_node(RESEND).unwrap().loss_stages), None);
+        let odd = parse_node(r#"{"schema": 1, "loss_stages": "soon"}"#).unwrap();
+        assert_eq!(Stages::of(&odd.loss_stages), None);
+    }
+
+    #[test]
+    fn pictures_taken_too_late_are_what_a_read_added_and_absent_is_none() {
+        let read = |n: u64, since: &str| {
+            let body = RESEND
+                .replace(
+                    "\"latency_ms\"",
+                    &format!("\"jxs_dropped_unread\": {n}, \"latency_ms\""),
+                )
+                .replace("s1", since);
+            Counters::of("r1", &parse_node(&body).unwrap().connections[0])
+        };
+        let a = read(43, "s1");
+        assert_eq!(delta_pictures(None, &a), (Some(0), None));
+        // A reconnect goes on counting.
+        assert_eq!(delta_pictures(Some(&a), &read(45, "s2")), (Some(2), None));
+    }
+
+    #[test]
+    fn the_report_says_where_a_links_pictures_were_lost() {
+        let history = crate::history::Store::memory().unwrap();
+        let now = 1_800_000_000;
+        let p = api::VideoPoint {
+            t: now - 60,
+            late: Some(3),
+            ..api::VideoPoint::default()
+        };
+        history.add_video("jxs:stream-pp:JXS PGM src", &p).unwrap();
+        let loss = |t, card, queue, queue_video| api::VideoLoss {
+            t,
+            card,
+            queue,
+            queue_video,
+            ..api::VideoLoss::default()
+        };
+        history
+            .add_video_losses(
+                "stream-pp",
+                &[loss(now - 100, 7, 50, 40), loss(now - 1800, 1, 9, 0)],
+            )
+            .unwrap();
+        history
+            .add_video_losses("strih-pp", &[loss(now - 100, 99, 0, 0)])
+            .unwrap();
+        let latest: Latest = Arc::default();
+        let conn = parse_node(RESEND).unwrap().connections.remove(0);
+        latest.write().unwrap().conns.insert(
+            conn.id.clone(),
+            Seen {
+                node: "stream-pp".into(),
+                conn,
+                at: Instant::now(),
+            },
+        );
+        let one = || {
+            report(&latest, &history, now)
+                .unwrap()
+                .connections
+                .remove(0)
+        };
+        // Not published: said so.
+        assert!(!one().stages);
+        latest.write().unwrap().stages.insert(
+            "stream-pp".into(),
+            Stages {
+                unread: vec!["kernel".into()],
+                events: Vec::new(),
+            },
+        );
+        let c = one();
+        assert_eq!(
+            (c.stages, c.stages_unread),
+            (true, vec!["kernel".to_owned()])
+        );
+        let w = c.why.unwrap();
+        // Its own PC's alone, of the queues the video's alone.
+        assert_eq!((w[0].card, w[0].queue, w[0].late), (7, 40, 3));
+        assert_eq!((w[1].card, w[1].queue, w[1].late), (8, 40, 3));
     }
 
     #[test]

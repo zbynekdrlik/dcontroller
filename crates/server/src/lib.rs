@@ -835,17 +835,32 @@ async fn video_report(
     let now = history::unix_now();
     let to = r.to.unwrap_or(now);
     let from = r.from.unwrap_or(to.saturating_sub(3600));
-    tokio::task::spawn_blocking(move || s.history.video(&conn, from, to))
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "video history: task failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .map(axum::Json)
-        .map_err(|e| {
-            tracing::error!(error = %e, "video history: read failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::task::spawn_blocking(move || {
+        let mut h = s.history.video(&conn, from, to)?;
+        // With what its receiver's PC lost then (#283).
+        let node = s
+            .video
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .conns
+            .get(&conn)
+            .filter(|c| c.conn.kind == "jxs" && c.conn.direction == "in")
+            .map(|c| c.node.clone());
+        if let Some(node) = node {
+            h.losses = s.history.video_losses(&node, from, to)?;
+        }
+        Ok::<_, String>(h)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "video history: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "video history: read failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// A dsync service node's states over a range (#124 2c), the node as the

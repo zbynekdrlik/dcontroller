@@ -57,6 +57,7 @@ mod tally;
 mod testids;
 mod textbudget;
 mod usage;
+mod videoloss;
 use changelog::ChangeLog;
 use matrix::{Grid, cell, elsewhere, problems, tally};
 use rename::{RenameAsk, RenameDialog};

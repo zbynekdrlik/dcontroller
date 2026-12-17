@@ -230,7 +230,24 @@ fn video(m: MapCtl, id: &str) -> AnyView {
             ("Latency now", latency),
         ]
     });
-    rows.map(|rows| {
+    // Every loss of the range (#283), newest first.
+    let losses = m.video_hist.with(|h| match h {
+        Some(Ok(h)) => crate::videoloss::rows(h),
+        _ => Vec::new(),
+    });
+    let losses = (!losses.is_empty()).then(|| {
+        view! {
+            <div class="table-wrap">
+            <table class="grid" data-testid="map-video-losses">
+                <thead><tr><th>"Lost at"</th><th>"Where"</th><th>"PC busy"</th><th>"Programs, % of the PC"</th></tr></thead>
+                <tbody>{losses.into_iter().map(|l| view! {
+                    <tr data-testid="map-video-loss"><td>{pages::time_text(l.t)}</td><td>{l.place}</td><td class="num">{l.busy}</td><td>{l.top}</td></tr>
+                }).collect_view()}</tbody>
+            </table>
+            </div>
+        }
+    });
+    let conn = rows.map(|rows| {
         view! {
             <div class="table-wrap">
             <table class="grid" data-testid="map-video-conn">
@@ -238,6 +255,6 @@ fn video(m: MapCtl, id: &str) -> AnyView {
             </table>
             </div>
         }
-    })
-    .into_any()
+    });
+    view! { {losses} {conn} }.into_any()
 }

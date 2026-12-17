@@ -936,6 +936,44 @@ pub struct VideoConn {
     /// publishes no resend counts (never 0 then).
     #[serde(default)]
     pub resend: Option<[VideoResend; 4]>,
+    /// Where pictures were lost, in the same windows (#283); `None` on a
+    /// link that is no JPEG XS input.
+    #[serde(default)]
+    pub why: Option<[VideoWhy; 4]>,
+    /// Whether its node publishes where its PC loses packets, and the
+    /// counters it could not read.
+    #[serde(default)]
+    pub stages: bool,
+    #[serde(default)]
+    pub stages_unread: Vec<String>,
+}
+
+/// Where a JPEG XS link's pictures were lost (#283, camera-box issue
+/// 1553). Packets not received in time, by its receiver's PC: dropped by
+/// the network card (all its traffic), by the kernel, or left unread in
+/// the JPEG XS sockets. Pictures of the link: arrived and taken too late,
+/// and those nothing of arrived.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoWhy {
+    pub card: u64,
+    pub kernel: u64,
+    pub queue: u64,
+    pub late: u64,
+    pub nothing: u64,
+}
+
+/// One loss on a video node's PC, as the node timed it: packets per
+/// stage, how busy the PC was (%) and the programs behind it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VideoLoss {
+    pub t: i64,
+    pub card: u64,
+    pub kernel: u64,
+    /// Every socket's, and of those the JPEG XS ones'.
+    pub queue: u64,
+    pub queue_video: u64,
+    pub busy_pct: Option<f64>,
+    pub top: Vec<String>,
 }
 
 /// What a JPEG XS link's resend did (#281, camera-box issue 1553): what
@@ -1008,6 +1046,9 @@ pub struct VideoHistory {
     pub from: i64,
     pub to: i64,
     pub points: Vec<VideoPoint>,
+    /// The losses on its receiver's PC in the range, oldest first (#283).
+    #[serde(default)]
+    pub losses: Vec<VideoLoss>,
 }
 
 /// One stored read of a video connection: its latency then and the frames
@@ -1025,6 +1066,12 @@ pub struct VideoPoint {
     pub slices: u64,
     #[serde(default)]
     pub resend: Option<VideoResend>,
+    /// Pictures that arrived and were taken too late, and those nothing of
+    /// arrived (#283); `None`: not published.
+    #[serde(default)]
+    pub late: Option<u64>,
+    #[serde(default)]
+    pub nothing: Option<u64>,
 }
 
 /// The newest video read contract this dcontroller reads (camera-box#1540).

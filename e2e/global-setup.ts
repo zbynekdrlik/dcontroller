@@ -37,6 +37,9 @@ function startVideo(): Promise<Server[]> {
     });
   };
   let reads = 0;
+  const at = (s: number) => new Date(Math.floor(Date.now() / 1000 + s) * 1000).toISOString().replace(".000", "");
+  const lossAt = at(0);
+  const otherAt = at(1);
   let camReads = 0;
   const list = listen(VIDEO.list, (url) =>
     url === "/video-nodes.json"
@@ -77,6 +80,16 @@ function startVideo(): Promise<Server[]> {
       ...head,
       node: VIDEO.obs,
       kind: "obs",
+      // Where its PC lost packets (camera-box issue 1553, #283): one loss,
+      // given again at every read, and another program's queue alone.
+      loss_stages: {
+        nic: "rig0", since: lossAt, read_at: lossAt, unread: [],
+        lost: { card: 380, kernel: 0, queue: 3942, queue_video: 0 },
+        events: [
+          { at: lossAt, card: 380, queue: 3892, busy_pct: 85, top: ["python3 25", "chrome 18"] },
+          { at: otherAt, queue: 50, busy_pct: 40, top: ["chrome 12"] },
+        ],
+      },
       connections: [
         {
           id: VIDEO.conn,
@@ -99,6 +112,7 @@ function startVideo(): Promise<Server[]> {
           jxs_recovered: reads * 2,
           jxs_too_late: reads,
           jxs_requests_sent: reads,
+          jxs_dropped_unread: Math.floor(reads / 4),
           relocks: 0,
           decoder_opens: 1,
           counters_since: "2026-11-20T00:00:02Z",

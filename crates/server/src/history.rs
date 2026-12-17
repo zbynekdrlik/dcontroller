@@ -145,6 +145,15 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE video ADD COLUMN recovered INTEGER;
      ALTER TABLE video ADD COLUMN too_late INTEGER;
      UPDATE video SET slices = lost, lost = 0 WHERE conn GLOB 'jxs:*' AND lost > 0;",
+    // 22: where a JPEG XS link's pictures were lost (#283): its pictures
+    // taken too late or never arrived (NULL: not published), and each loss
+    // on a video node's PC as the node timed it.
+    "ALTER TABLE video ADD COLUMN late INTEGER;
+     ALTER TABLE video ADD COLUMN no_packet INTEGER;
+     CREATE TABLE video_loss (node TEXT NOT NULL, t INTEGER NOT NULL, card INTEGER NOT NULL,
+         kernel INTEGER NOT NULL, queue INTEGER NOT NULL, queue_video INTEGER NOT NULL,
+         busy_pct REAL, top TEXT NOT NULL, PRIMARY KEY (node, t)) WITHOUT ROWID;
+     CREATE INDEX video_loss_t ON video_loss (t);",
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -174,6 +183,12 @@ fn thin_video(rows: Vec<api::VideoPoint>, max: usize) -> Vec<api::VideoPoint> {
             p.duplicated += a.duplicated;
             p.skipped += a.skipped;
             p.slices += a.slices;
+            let both = |x: Option<u64>, y: Option<u64>| match (x, y) {
+                (Some(x), Some(y)) => Some(x + y),
+                (x, y) => x.or(y),
+            };
+            p.late = both(p.late, a.late);
+            p.nothing = both(p.nothing, a.nothing);
             p.resend = match (p.resend, a.resend) {
                 (Some(mut x), Some(y)) => {
                     x += y;
@@ -856,8 +871,8 @@ impl Store {
         self.conn()
             .execute(
                 "INSERT OR REPLACE INTO video (conn, t, latency_ms, lost, duplicated, skipped,
-                     slices, asked_packets, asked_slices, recovered, too_late)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     slices, asked_packets, asked_slices, recovered, too_late, late, no_packet)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     conn,
                     p.t,
@@ -870,6 +885,8 @@ impl Store {
                     p.resend.map(|r| i(r.asked_slices)),
                     p.resend.map(|r| i(r.recovered)),
                     p.resend.map(|r| i(r.too_late)),
+                    p.late.map(i),
+                    p.nothing.map(i),
                 ],
             )
             .map(|_| ())
@@ -937,6 +954,104 @@ impl Store {
         Ok((slices, resend))
     }
 
+    /// The losses on `node`'s PC as the node timed them (#283); one given
+    /// again replaces itself.
+    pub fn add_video_losses(&self, node: &str, losses: &[api::VideoLoss]) -> Result<(), String> {
+        if losses.is_empty() {
+            return Ok(());
+        }
+        let i = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        let mut db = self.conn();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        for l in losses {
+            let top = serde_json::to_string(&l.top).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO video_loss
+                     (node, t, card, kernel, queue, queue_video, busy_pct, top)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    node,
+                    l.t,
+                    i(l.card),
+                    i(l.kernel),
+                    i(l.queue),
+                    i(l.queue_video),
+                    l.busy_pct,
+                    top
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// The losses on `node`'s PC from `from` to `to`, oldest first.
+    pub fn video_losses(
+        &self,
+        node: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<api::VideoLoss>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT t, card, kernel, queue, queue_video, busy_pct, top FROM video_loss
+                 WHERE node = ?1 AND t >= ?2 AND t <= ?3 ORDER BY t",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![node, from, to], |r| {
+                let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
+                Ok(api::VideoLoss {
+                    t: r.get(0)?,
+                    card: u(1)?,
+                    kernel: u(2)?,
+                    queue: u(3)?,
+                    queue_video: u(4)?,
+                    busy_pct: r.get(5)?,
+                    top: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Where link `conn`'s pictures were lost in the windows of
+    /// [`Store::video_windows`]: its own pictures, and the packets `node`
+    /// (its receiver) lost on its PC.
+    pub fn video_why(
+        &self,
+        conn: &str,
+        node: &str,
+        now: i64,
+    ) -> Result<[api::VideoWhy; 4], String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT (SELECT COALESCE(SUM(late), 0) FROM video WHERE conn = ?1 AND t > ?3 AND t <= ?4),
+                        (SELECT COALESCE(SUM(no_packet), 0) FROM video WHERE conn = ?1 AND t > ?3 AND t <= ?4),
+                        COALESCE(SUM(card), 0), COALESCE(SUM(kernel), 0), COALESCE(SUM(queue_video), 0)
+                 FROM video_loss WHERE node = ?2 AND t > ?3 AND t <= ?4",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut out = [api::VideoWhy::default(); 4];
+        for (w, span) in out.iter_mut().zip([300, 3600, 3 * 3600, 6 * 3600]) {
+            *w = q
+                .query_row(params![conn, node, now - span, now], |r| {
+                    let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
+                    Ok(api::VideoWhy {
+                        late: u(0)?,
+                        nothing: u(1)?,
+                        card: u(2)?,
+                        kernel: u(3)?,
+                        queue: u(4)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(out)
+    }
+
     /// A video connection's last hour of latency, [`api::SPARK_POINTS`]
     /// buckets (the mean of each), ms.
     pub fn video_spark(&self, conn: &str, now: i64) -> Result<Vec<Option<f64>>, String> {
@@ -972,7 +1087,8 @@ impl Store {
         let mut q = db
             .prepare_cached(
                 "SELECT t, latency_ms, lost, duplicated, skipped, slices,
-                        asked_packets, asked_slices, recovered, too_late FROM video
+                        asked_packets, asked_slices, recovered, too_late, late, no_packet
+                 FROM video
                  WHERE conn = ?1 AND t >= ?2 AND t <= ?3 ORDER BY t",
             )
             .map_err(|e| e.to_string())?;
@@ -996,6 +1112,8 @@ impl Store {
                         }),
                         None => None,
                     },
+                    late: r.get::<_, Option<i64>>(10)?.map(u),
+                    nothing: r.get::<_, Option<i64>>(11)?.map(u),
                 })
             })
             .map_err(|e| e.to_string())?
@@ -1008,6 +1126,7 @@ impl Store {
             from,
             to,
             points: thin_video(rows, usize::try_from(api::HISTORY_POINTS).unwrap_or(1500)),
+            losses: Vec::new(),
         })
     }
 
@@ -1274,6 +1393,7 @@ impl Store {
             ("bridge", KEEP_MINUTES),
             ("dsync", KEEP_MINUTES),
             ("video", KEEP_MINUTES),
+            ("video_loss", KEEP_MINUTES),
         ] {
             db.execute(&format!("DELETE FROM {table} WHERE t < ?1"), [now - keep])
                 .map_err(|e| format!("prune {table}: {e}"))?;
@@ -1970,6 +2090,31 @@ mod bridge_tests {
         };
         assert_eq!(row("jxs:a"), (0, 401, 2, None));
         assert_eq!(row("ndi:b"), (5, 0, 0, None));
+    }
+
+    #[test]
+    fn a_pcs_losses_are_read_back_the_next_day_and_pruned_with_the_minutes() {
+        let st = Store::memory().unwrap();
+        let now = 3_000_000;
+        let l = api::VideoLoss {
+            t: now,
+            card: 55,
+            queue: 890,
+            queue_video: 894,
+            busy_pct: Some(48.0),
+            top: vec!["obs 24".into(), "python3 11".into()],
+            ..api::VideoLoss::default()
+        };
+        // Given again at the next read: one row.
+        for _ in 0..2 {
+            st.add_video_losses("stream-pp", std::slice::from_ref(&l))
+                .unwrap();
+        }
+        let day = now + 86_400;
+        assert_eq!(st.video_losses("stream-pp", now - 10, day).unwrap(), [l]);
+        assert!(st.video_losses("strih-pp", 0, day).unwrap().is_empty());
+        st.rollup(now + KEEP_MINUTES + 1000, 3600).unwrap();
+        assert!(st.video_losses("stream-pp", 0, day).unwrap().is_empty());
     }
 
     #[test]
