@@ -325,11 +325,23 @@ pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
 /// its lines in `g` is amber or red. The one rule for "Problems only"'s
 /// calm boxes and for a device set "only on a problem" (#255).
 pub fn in_trouble(g: &Graph, i: usize) -> bool {
-    // A machine (#260): one of its parts, or a part's line.
+    use super::machines::rows;
+    // A machine (#260): one of its parts, or a part's line, or its own
+    // note (#280).
     if g.nodes[i].kind == NodeKind::Machine {
-        return rows_of(g, i).into_iter().any(|r| in_trouble(g, r));
+        return rows_of(g, i).into_iter().any(|r| in_trouble(g, r))
+            || !rows::notes(g, i).is_empty();
     }
-    node_state(g, i).0 >= State::Warn
+    // A row or a part in a frame as its frame says it (#280: its parts
+    // down, its service's legs into it, read on the whole graph), so a
+    // view that does not draw those legs still sees the trouble.
+    let own = if machine_of(g, i).is_some() || rows::framed(g, i).is_some() {
+        rows::shown_state(g, i)
+    } else {
+        node_state(g, i).0
+    };
+    own >= State::Warn
+        || g.nodes[i].leg_lines.iter().any(|l| l.0 >= State::Warn)
         || g.edges
             .iter()
             .any(|e| (e.from == i || e.to == i) && e.state >= State::Warn)

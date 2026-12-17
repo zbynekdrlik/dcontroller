@@ -1564,6 +1564,14 @@ pub fn has(g: &Graph, sel: &Sel) -> bool {
         Sel::Service { id } => service_node_of(g, id).is_some(),
         Sel::Asio { device } => asio_node_of(g, device).is_some(),
         Sel::Machine { name } => machine_node_of(g, name).is_some(),
+        // A leg to its own box inside a frame (#280): the box stands in
+        // every view, chosen as its leg.
+        Sel::Leg { .. } => {
+            edge_of(g, sel).is_some()
+                || g.nodes
+                    .iter()
+                    .any(|n| n.leg.as_ref().is_some_and(|l| l.0.same(sel)))
+        }
         _ => edge_of(g, sel).is_some(),
     }
 }

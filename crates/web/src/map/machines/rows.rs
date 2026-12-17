@@ -441,6 +441,14 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
             );
         }
     }
+    // A Dante device: its service's legs into it in trouble too (read on
+    // the whole graph, said under it).
+    let state = match n.kind {
+        NodeKind::Device | NodeKind::Missing => {
+            n.leg_lines.iter().map(|l| l.0).fold(state, State::max)
+        }
+        _ => state,
+    };
     if !matches!(
         n.kind,
         NodeKind::Service | NodeKind::Video | NodeKind::Device
@@ -616,6 +624,50 @@ mod tests {
             let at = rows.iter().find(|r| r.0 == "desk").unwrap();
             assert!(at.1, "{layer:?}");
             assert_eq!(at.2, ["clock unlocked", "desk: no audio"], "{layer:?}");
+        }
+    }
+
+    #[test]
+    fn a_services_leg_into_its_part_in_trouble_is_the_parts_trouble_in_every_view() {
+        // Only the hub's leg into the desk is bad (the desk itself is
+        // fine), and the hub's phone is down.
+        let mut full = machine_rig();
+        let desk = full.nodes.iter().position(|n| n.name == "desk").unwrap();
+        let phone = full
+            .nodes
+            .iter()
+            .position(|n| n.name == "phone-ana")
+            .unwrap();
+        for e in full.edges.iter_mut().filter(|e| e.leg.is_some()) {
+            e.state = if e.to == desk || e.to == phone {
+                State::Bad
+            } else {
+                State::Ok
+            };
+            e.trouble = None;
+        }
+        full.nodes[phone].health = Some(State::Bad);
+        settle(&mut full);
+        for layer in Layer::ALL {
+            let g = only(&full, layer);
+            let desk = g.nodes.iter().position(|n| n.name == "desk").unwrap();
+            let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
+            let phone = g.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
+            assert_eq!(row_word(&g, desk).1, State::Bad, "{layer:?}");
+            let m = machine_node_of(&g, "strih").unwrap();
+            assert_eq!(summary(&g, m), ("1 problem".to_owned(), "bad"), "{layer:?}");
+            assert_eq!(node_state(&g, m).0, State::Bad, "{layer:?}");
+            // "Problems only" keeps them bright in every view.
+            for i in [m, hub, desk, phone] {
+                assert!(
+                    super::super::super::in_trouble(&g, i),
+                    "{layer:?} {}",
+                    g.nodes[i].name
+                );
+            }
+            // The phone's box is chosen as its leg in every view.
+            let sel = super::super::super::node_sel(&g, phone).unwrap();
+            assert!(super::super::super::has(&g, &sel), "{layer:?}");
         }
     }
 

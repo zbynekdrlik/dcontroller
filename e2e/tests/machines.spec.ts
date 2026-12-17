@@ -312,6 +312,27 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
     await expect(row(DEVICE).locator("text.name")).toHaveText(new RegExp(`^Dante ${DEVICE}`));
     await expect(map.locator('.node.leg.row[data-node="phone-e2e"]')).toHaveClass(/\bsub\b/);
     await expect(map.locator('g.edge[data-to="phone-e2e"]')).toHaveCount(0);
+    // The frame with its services: the same height and the same lines of
+    // words in every view (#280 review: the hub's legs line came only on
+    // the Intercom view), counted inside this frame's rect.
+    const framed = async () =>
+      frame("ob-van").evaluate((g) => {
+        const f = (g.querySelector("rect") as SVGRectElement).getBBox();
+        const inside = [...document.querySelectorAll('[data-testid="map-row-why"]')].filter((t) => {
+          const b = (t as SVGTextElement).getBBox();
+          return b.y >= f.y && b.y <= f.y + f.height;
+        });
+        return { h: Math.round(f.height), why: inside.map((t) => t.textContent) };
+      });
+    const seen: { h: number; why: (string | null)[] }[] = [];
+    for (const layer of ["intercom", "video", "audio"] as View[]) {
+      await view(page, layer);
+      await expect(frame("ob-van")).toBeVisible();
+      seen.push(await framed());
+    }
+    expect(seen[1], "video").toEqual(seen[0]);
+    expect(seen[2], "audio").toEqual(seen[0]);
+    expect(seen[0].why.some((t) => /intercom links? ok/.test(t ?? "")), JSON.stringify(seen[0])).toBe(true);
     // Audio: the same frame.
     await page.goto("/#map");
     await view(page, "audio");

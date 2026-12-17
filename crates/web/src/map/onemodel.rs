@@ -650,8 +650,20 @@ fn a_machine_stands_whole_in_every_view_and_a_view_changes_only_its_lines() {
 
 #[test]
 fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
-    // Nothing wrong: no colour word, on the frame or on a row.
-    let g = super::testkit::machine_rig();
+    // Nothing wrong: no colour word, on the frame or on a row. (The rig's
+    // hub has a leg in trouble, cam1: put right here. A frame reads its
+    // legs on the whole graph, #280, so that leg is its trouble in every
+    // view.)
+    let mut g = super::testkit::machine_rig();
+    assert!(in_trouble(
+        &only(&g, Layer::Audio),
+        machine_node_of(&g, "strih").unwrap()
+    ));
+    for e in g.edges.iter_mut().filter(|e| e.leg.is_some()) {
+        e.state = State::Ok;
+        e.trouble = None;
+    }
+    super::machines::rows::settle(&mut g);
     let a = only(&g, Layer::Audio);
     let s = svg(&a, &layout(&a), None);
     let tags = node_tags(&s);
@@ -760,6 +772,13 @@ fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
         })
         .unwrap();
     g.edges[k].state = State::Bad;
+    // (The hub's cam1 leg, in trouble in the rig, put right: `strih` is
+    // fine then in every view.)
+    for e in g.edges.iter_mut().filter(|e| e.leg.is_some()) {
+        e.state = State::Ok;
+        e.trouble = None;
+    }
+    super::machines::rows::settle(&mut g);
     let a = only(&g, Layer::Audio);
     assert!(in_trouble(&a, machine_node_of(&a, "daw").unwrap()));
     assert!(!in_trouble(&a, machine_node_of(&a, "strih").unwrap()));
