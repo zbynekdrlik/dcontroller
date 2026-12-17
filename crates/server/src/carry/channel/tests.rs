@@ -1049,3 +1049,121 @@ fn an_exact_was_runs_entry_names_the_label_the_rows_came_from() {
     let e = log.iter().find(|e| e.what == "carry tx").unwrap();
     assert!(e.message.contains("Vocal mic"), "{e:?}");
 }
+
+/// A plan of resetting TX 1 of the rack, its rows as planned.
+fn reset_plan() -> api::ChannelPlan {
+    plan(&site(), &scenes(), &reset(1)).unwrap()
+}
+
+fn sent(ok: bool) -> api::ChangeResult {
+    api::ChangeResult {
+        ok,
+        message: if ok {
+            "done".into()
+        } else {
+            "no answer".into()
+        },
+        channel: None,
+    }
+}
+
+#[test]
+fn after_a_reset_its_rows_are_carried_to_the_default_with_their_states_from_before() {
+    let p = reset_plan();
+    let after = tx(&["01", "Hand mic"]);
+    let Reset::Carry(step, c) = after_reset(&p, &sent(true), Some("01"), Ok(&after)) else {
+        panic!("carried");
+    };
+    assert!(step.ok && step.what == "reset");
+    assert_eq!(
+        step.message,
+        "stage-rack 1 · Vocal mic reset, reads stage-rack 1 · 01"
+    );
+    // The `was` plan: from the old label to the default, nothing renamed.
+    assert_eq!(
+        (c.label.as_str(), c.reads.as_str(), c.name.as_str()),
+        ("Vocal mic", "01", "01")
+    );
+    assert!(c.renamed && !c.reset);
+    // The rows and their states as planned (a connected one must read
+    // connected again), the scene rows too.
+    assert_eq!(c.subscriptions, p.subscriptions);
+    assert_eq!(c.scenes, p.scenes);
+    // An answer that failed while the label reads the default: applied.
+    assert!(matches!(
+        after_reset(&p, &sent(false), Some("01"), Ok(&after)),
+        Reset::Carry(..)
+    ));
+}
+
+#[test]
+fn a_reset_that_failed_read_nothing_or_reads_its_default_already_carries_nothing() {
+    let p = reset_plan();
+    let after = tx(&["01", "Hand mic"]);
+    let done = |r: Reset| match r {
+        Reset::Done(r) => r,
+        Reset::Carry(..) => panic!("nothing carried"),
+    };
+    let failed = done(after_reset(&p, &sent(false), Some("Vocal mic"), Ok(&after)));
+    assert!(!failed.ok);
+    assert_eq!(
+        (failed.name.as_str(), failed.steps[0].message.as_str()),
+        ("Vocal mic", "no answer")
+    );
+    let unread = done(after_reset(&p, &sent(true), None, Ok(&after)));
+    assert!(!unread.ok && unread.steps[0].message.contains("not read back"));
+    // Its default already, case aside: done, nothing more.
+    let same = done(after_reset(&p, &sent(true), Some("VOCAL MIC"), Ok(&after)));
+    assert!(same.ok);
+    assert_eq!(same.steps.len(), 1);
+}
+
+#[test]
+fn a_default_that_is_another_channels_label_or_unread_labels_leave_the_rows_and_say_so() {
+    let p = reset_plan();
+    let done = |r: Reset| match r {
+        Reset::Done(r) => r,
+        Reset::Carry(..) => panic!("nothing carried"),
+    };
+    // TX 2 reads "Hand mic": a default of that label is refused.
+    let taken = done(after_reset(
+        &p,
+        &sent(true),
+        Some("hand mic"),
+        Ok(&tx(&["hand mic", "Hand mic"])),
+    ));
+    assert!(!taken.ok);
+    assert_eq!(taken.name, "hand mic");
+    assert_eq!(
+        taken
+            .steps
+            .iter()
+            .map(|s| (s.what.as_str(), s.ok))
+            .collect::<Vec<_>>(),
+        [("reset", true), ("carry", false)]
+    );
+    assert!(
+        taken.steps[1]
+            .message
+            .contains("stay on \u{201c}Vocal mic\u{201d}"),
+        "{}",
+        taken.steps[1].message
+    );
+    assert!(
+        taken.steps[1].message.contains("stage-rack 2 · Hand mic"),
+        "{}",
+        taken.steps[1].message
+    );
+    let unread = done(after_reset(
+        &p,
+        &sent(true),
+        Some("01"),
+        Err("no answer".into()),
+    ));
+    assert!(
+        !unread.ok
+            && unread.steps[1]
+                .message
+                .contains("TX labels not read after the reset")
+    );
+}

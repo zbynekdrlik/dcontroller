@@ -71,6 +71,13 @@ pub fn joining_rows(p: &ChannelPlan) -> Vec<String> {
 /// A run's answer as the result line says it.
 pub fn outcome(p: &ChannelPlan, r: Result<RenameReply<RenameResult>, String>) -> ChangeResult {
     super::outcome_with(r, "label", |res| {
+        // A reset to the default it had already (#164): nothing moved.
+        if p.reset && res.name.eq_ignore_ascii_case(&p.label) {
+            return format!(
+                "{} is its default already: nothing to carry",
+                chan::on(&p.device, p.channel, &p.label)
+            );
+        }
         format!(
             "{} is {} now: {} subscription(s) read back, scene rows {}",
             chan::on(&p.device, p.channel, &p.label),
@@ -115,6 +122,31 @@ mod tests {
             ],
             ..ChannelPlan::default()
         }
+    }
+
+    #[test]
+    fn a_reset_to_the_default_it_had_says_nothing_was_carried() {
+        let p = ChannelPlan {
+            reset: true,
+            name: String::new(),
+            ..plan()
+        };
+        let res = |name: &str| {
+            Ok(RenameReply::from(Ok(RenameResult {
+                name: name.into(),
+                ok: true,
+                ..RenameResult::default()
+            })))
+        };
+        assert_eq!(
+            outcome(&p, res("Vocal mic")).message,
+            "rack 1 · Vocal mic is its default already: nothing to carry"
+        );
+        assert!(
+            outcome(&p, res("01"))
+                .message
+                .starts_with("rack 1 · Vocal mic is 01 now: ")
+        );
     }
 
     #[test]

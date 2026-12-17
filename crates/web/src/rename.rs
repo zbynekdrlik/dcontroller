@@ -3,8 +3,8 @@
 //! the dialog asks the server for the plan (read live), shows exactly what
 //! changes (the subscriptions, the scenes, for a device the place and the
 //! history), and runs it only on the operator's confirm. A TX label's
-//! "Reset to default" stays a bare rename (only the device knows the
-//! default).
+//! "Reset to default" is planned and carried the same way: the server
+//! reads the default back after the reset (only the device knows it).
 
 use dcontroller_api::{
     Carried, ChangeResult, ChannelPlan, ChannelRename, DeviceRename, Devices, HistoryKeys, Rename,
@@ -30,8 +30,7 @@ pub struct RenameAsk {
     device: String,
     target: RenameTarget,
     current: String,
-    /// The subscriptions that name the TX channel (a reset to the default
-    /// leaves them on the old label).
+    /// The subscriptions that name the TX channel.
     affected: Vec<String>,
 }
 
