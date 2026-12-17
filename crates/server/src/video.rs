@@ -396,24 +396,24 @@ impl Stages {
 
     /// This read after `was`, the one before it. It is known to have
     /// counted only since the first read dcontroller saw with every counter
-    /// there; a read with one missing, or a new count, starts that over.
-    pub fn after(mut self, was: Option<&Self>) -> Self {
-        self.from = self.span.filter(|_| self.unread.is_empty()).map(|now| {
-            was.filter(|w| w.span.is_some_and(|s| s.0 == now.0))
-                .and_then(|w| w.from)
-                .unwrap_or(now.1)
-        });
+    /// there and the node's clock at this one's (`at`, the read's time);
+    /// a read with one missing or off, or a new count, starts that over.
+    pub fn after(mut self, was: Option<&Self>, at: i64) -> Self {
+        let on_time = |s: &(i64, i64)| (at - s.1).abs() <= CLOCK_OFF_S;
+        self.from = self
+            .span
+            .filter(|s| self.unread.is_empty() && on_time(s))
+            .map(|now| {
+                was.filter(|w| w.span.is_some_and(|s| s.0 == now.0))
+                    .and_then(|w| w.from)
+                    .unwrap_or(now.1)
+            });
         self
     }
 
-    /// The span it counted every loss in, read at `at` by this clock; none
-    /// while the node's clock is off it: times side by side then say
-    /// nothing.
-    pub fn measured(&self, at: i64) -> Option<(i64, i64)> {
-        let (_, to) = self.span?;
-        self.from
-            .filter(|_| (at - to).abs() <= CLOCK_OFF_S)
-            .map(|from| (from, to))
+    /// The span it counted every loss in.
+    pub fn measured(&self) -> Option<(i64, i64)> {
+        self.from.zip(self.span).map(|(from, (_, to))| (from, to))
     }
 }
 
@@ -590,6 +590,48 @@ pub struct State {
     /// Each node's `loss_stages` as last read (#283): the nodes that
     /// publish them.
     pub stages: HashMap<String, Stages>,
+}
+
+/// Losses summed by the minute, with the busiest moment's PC and programs:
+/// a lossy hour is 60 rows, not hundreds.
+pub fn losses_by_minute(losses: &[api::VideoLoss]) -> Vec<api::VideoLoss> {
+    let mut out: Vec<api::VideoLoss> = Vec::new();
+    for l in losses {
+        match out.last_mut().filter(|o| o.t / 60 == l.t / 60) {
+            Some(o) => {
+                o.card += l.card;
+                o.kernel += l.kernel;
+                o.queue += l.queue;
+                o.queue_video += l.queue_video;
+                if l.busy_pct > o.busy_pct {
+                    o.busy_pct = l.busy_pct;
+                    o.top.clone_from(&l.top);
+                }
+            }
+            None => out.push(l.clone()),
+        }
+    }
+    out
+}
+
+/// The pictures lost, summed by the minute.
+pub fn pictures_by_minute(points: &[api::VideoPoint]) -> Vec<api::VideoPoint> {
+    let both = |x: Option<u64>, y: Option<u64>| match (x, y) {
+        (Some(x), Some(y)) => Some(x + y),
+        (x, y) => x.or(y),
+    };
+    let mut out: Vec<api::VideoPoint> = Vec::new();
+    for p in points {
+        match out.last_mut().filter(|o| o.t / 60 == p.t / 60) {
+            Some(o) => {
+                o.lost += p.lost;
+                o.late = both(o.late, p.late);
+                o.nothing = both(o.nothing, p.nothing);
+            }
+            None => out.push(p.clone()),
+        }
+    }
+    out
 }
 
 /// The node that receives JPEG XS input `id` (#283): the one that reports
@@ -787,7 +829,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     match Stages::of(&r.loss_stages) {
                         Some(now) => {
                             let was = st.stages.get(&l.name);
-                            let now = now.after(was);
+                            let now = now.after(was, t);
                             let new = now.new_since(was);
                             if was.is_none() {
                                 info!(node = %l.name, losses = new.len(), "video: its PC's losses read");
@@ -798,7 +840,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                             {
                                 warn!(node = %l.name, unread = %now.unread.join(", "), "video: loss counters its PC could not read");
                             }
-                            match history.add_video_losses(&l.name, &new, now.measured(t)) {
+                            match history.add_video_losses(&l.name, &new, now.measured()) {
                                 Ok(()) => {
                                     st.stages.insert(l.name.clone(), now);
                                 }
@@ -1739,18 +1781,48 @@ mod tests {
             unread: unread.iter().map(|u| (*u).to_owned()).collect(),
             ..Stages::default()
         };
-        let one = read(0, 100, &[]).after(None);
-        assert_eq!(one.measured(105), Some((100, 100)));
-        let two = read(0, 110, &[]).after(Some(&one));
-        assert_eq!(two.measured(110), Some((100, 110)));
-        let gap = read(0, 120, &["card"]).after(Some(&two));
-        assert_eq!(gap.measured(120), None);
-        let back = read(0, 130, &[]).after(Some(&gap));
-        assert_eq!(back.measured(130), Some((130, 130)));
-        let anew = read(135, 140, &[]).after(Some(&back));
-        assert_eq!(anew.measured(140), Some((140, 140)));
-        // A node whose clock is off: no span.
-        assert_eq!(two.measured(110 + 300), None);
+        let one = read(0, 100, &[]).after(None, 105);
+        assert_eq!(one.measured(), Some((100, 100)));
+        let two = read(0, 110, &[]).after(Some(&one), 110);
+        assert_eq!(two.measured(), Some((100, 110)));
+        let gap = read(0, 120, &["card"]).after(Some(&two), 120);
+        assert_eq!(gap.measured(), None);
+        let back = read(0, 130, &[]).after(Some(&gap), 130);
+        assert_eq!(back.measured(), Some((130, 130)));
+        let anew = read(135, 140, &[]).after(Some(&back), 140);
+        assert_eq!(anew.measured(), Some((140, 140)));
+        // A node whose clock is off: no span, and none over it later.
+        let off = read(135, 150, &[]).after(Some(&anew), 450);
+        assert_eq!(off.measured(), None);
+        let right = read(135, 460, &[]).after(Some(&off), 460);
+        assert_eq!(right.measured(), Some((460, 460)));
+    }
+
+    #[test]
+    fn a_minutes_losses_are_one_with_the_busiest_moment() {
+        let loss = |t, card, busy, top: &str| api::VideoLoss {
+            t,
+            card,
+            busy_pct: busy,
+            top: vec![top.into()],
+            ..api::VideoLoss::default()
+        };
+        let m = losses_by_minute(&[
+            loss(60, 1, Some(40.0), "a"),
+            loss(119, 2, Some(90.0), "b"),
+            loss(120, 4, None, "c"),
+        ]);
+        assert_eq!(m, [loss(60, 3, Some(90.0), "b"), loss(120, 4, None, "c")]);
+        let p = |t, lost, late| api::VideoPoint {
+            t,
+            lost,
+            late,
+            ..api::VideoPoint::default()
+        };
+        assert_eq!(
+            pictures_by_minute(&[p(60, 1, None), p(70, 2, Some(3)), p(130, 5, None)]),
+            [p(60, 3, Some(3)), p(130, 5, None)]
+        );
     }
 
     #[test]

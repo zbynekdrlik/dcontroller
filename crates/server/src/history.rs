@@ -1088,9 +1088,21 @@ impl Store {
             points: thin_video(rows, usize::try_from(api::HISTORY_POINTS).unwrap_or(1500)),
             losses: Vec::new(),
             measured: Vec::new(),
+            before: None,
             recent: Vec::new(),
             recent_points: Vec::new(),
         })
+    }
+
+    /// The last read of a video connection before `t`.
+    pub fn video_before(&self, conn: &str, t: i64) -> Result<Option<i64>, String> {
+        self.conn()
+            .query_row(
+                "SELECT MAX(t) FROM video WHERE conn = ?1 AND t < ?2",
+                params![conn, t],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())
     }
 
     /// A video connection's reads in the range; `losing`: those with a
@@ -2163,6 +2175,8 @@ mod bridge_tests {
         assert_eq!(h.points.iter().map(|p| p.slices).sum::<u64>(), 20_000);
         assert_eq!(h.points.first().unwrap().late, None);
         assert_eq!(h.points.iter().filter_map(|p| p.late).sum::<u64>(), 2000);
+        assert_eq!(st.video_before("jxs:x", 0).unwrap(), None);
+        assert_eq!(st.video_before("jxs:x", 10).unwrap(), Some(9));
         assert_eq!(st.video_rows("jxs:x", 0, 4000, true).unwrap().len(), 2000);
         let mut all = api::VideoResend::default();
         h.points

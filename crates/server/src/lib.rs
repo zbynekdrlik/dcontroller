@@ -842,11 +842,14 @@ async fn video_report(
         if let Some(node) = node {
             // Beside a picture lost at the range's edges too.
             let near = video::NEAR_S;
-            h.losses = s.history.video_losses(&node, from - near, to + near)?;
-            h.measured = s.history.video_measured(&node, from, to)?;
+            h.before = s.history.video_before(&conn, from)?;
+            let first = h.before.unwrap_or(from);
+            h.losses = s.history.video_losses(&node, first - near, to + near)?;
+            h.measured = s.history.video_measured(&node, first, to)?;
             let back = now - dcontroller_api::LOSS_DAYS_S;
-            h.recent = s.history.video_losses(&node, back, now)?;
-            h.recent_points = s.history.video_rows(&conn, back, now, true)?;
+            h.recent = video::losses_by_minute(&s.history.video_losses(&node, back, now)?);
+            h.recent_points =
+                video::pictures_by_minute(&s.history.video_rows(&conn, back, now, true)?);
             let most = dcontroller_api::LOSS_MOST;
             h.recent.drain(..h.recent.len().saturating_sub(most));
             h.recent_points

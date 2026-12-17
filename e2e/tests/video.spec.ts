@@ -160,7 +160,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await page.getByTestId("map-details-open").click();
   const losses = page.getByTestId("map-video-loss");
   await expect(losses.filter({ hasText: "network card 380" })).toHaveCount(1);
-  await expect(losses.filter({ hasText: "another program's queue 50" })).toContainText("40 %");
+  await expect(losses.filter({ hasText: "network card 380" })).toContainText("85 %");
+  await expect(losses.filter({ hasText: "damaged pictures" }).first()).toBeVisible();
   await page.getByTestId("map-details-open").click();
   await page.locator('[data-testid="map-range"][data-range="300"]').click();
   const chart = page.getByTestId("map-chart");

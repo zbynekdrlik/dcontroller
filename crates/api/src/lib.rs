@@ -1030,8 +1030,12 @@ pub struct VideoHistory {
     /// lost by the PC; outside them nobody knows.
     #[serde(default)]
     pub measured: Vec<(i64, i64)>,
-    /// Whatever the range: the PC's losses and the reads with a picture
-    /// lost in the last [`LOSS_DAYS_S`], the newest [`LOSS_MOST`] of each,
+    /// The last read before the range: what its first one holds may be as
+    /// old.
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// Whatever the range: the PC's losses and the pictures lost in the
+    /// last [`LOSS_DAYS_S`], each summed by the minute, the newest [`LOSS_MOST`] of each,
     /// oldest first, so a service is read back the next day.
     #[serde(default)]
     pub recent: Vec<VideoLoss>,

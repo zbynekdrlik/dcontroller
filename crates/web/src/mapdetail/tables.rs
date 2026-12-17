@@ -235,16 +235,16 @@ fn video(m: MapCtl, id: &str) -> AnyView {
         Some(Ok(h)) => crate::videoloss::rows(h),
         _ => Vec::new(),
     });
-    let total = losses.len();
+    let cut = (losses.len() > crate::videoloss::ROWS).then(
+        || view! { <p class="muted small">{format!("the newest {}", crate::videoloss::ROWS)}</p> },
+    );
     let losses: Vec<_> = losses.into_iter().take(crate::videoloss::ROWS).collect();
-    let cut = (total > losses.len())
-        .then(|| view! { <p class="muted small">{format!("{} newest, {total} in all", losses.len())}</p> });
     let losses = (!losses.is_empty()).then(|| {
         view! {
             {cut}
             <div class="table-wrap">
             <table class="grid" data-testid="map-video-losses">
-                <thead><tr><th title="The last 48 hours, whatever the Map's range.">"Lost at, last 48 h"</th><th>"Where"</th><th>"PC busy"</th><th>"Programs, % of the PC"</th></tr></thead>
+                <thead><tr><th title="The last 48 hours by the minute, whatever the Map's range; the PC as it was at the minute's busiest loss.">"Lost at, last 48 h"</th><th>"Where"</th><th>"PC busy"</th><th>"Programs, % of the PC"</th></tr></thead>
                 <tbody>{losses.into_iter().map(|l| view! {
                     <tr data-testid="map-video-loss"><td>{pages::time_text(l.t)}</td><td>{l.place}</td><td class="num">{l.busy}</td><td>{l.top}</td></tr>
                 }).collect_view()}</tbody>

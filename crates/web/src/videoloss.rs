@@ -26,11 +26,12 @@ pub fn reason(node: &str, h: &VideoHistory) -> Option<Reason> {
     let mut beside: Vec<&VideoLoss> = Vec::new();
     for (i, p) in h.points.iter().enumerate() {
         // It holds what was lost since the read before it, however long
-        // its node was silent; the range's first one may reach back too.
-        let step = match i.checked_sub(1).map(|i| &h.points[i]) {
-            Some(b) => p.t - b.t,
-            None => h.points.get(1).map_or(0, |n| n.t - p.t),
+        // its node was silent.
+        let was = match i.checked_sub(1) {
+            Some(i) => Some(h.points[i].t),
+            None => h.before,
         };
+        let step = p.t - was.unwrap_or(p.t);
         late += p.late.unwrap_or(0);
         let lost = p.lost + p.nothing.unwrap_or(0);
         if lost == 0 {
@@ -172,10 +173,10 @@ fn row(l: &VideoLoss) -> Row {
     }
 }
 
-/// The most rows the list shows; it says how many there are.
-pub const ROWS: usize = 100;
+/// The most rows the list shows.
+pub const ROWS: usize = 200;
 
-/// Every loss of the last two days, newest first: the PC's, and the
+/// Every loss of the last two days by the minute, newest first: the PC's, and the
 /// pictures lost (which their node does not time with a busy PC).
 pub fn rows(h: &VideoHistory) -> Vec<Row> {
     let pictures = h.recent_points.iter().filter_map(|p| {
@@ -297,6 +298,13 @@ mod tests {
         h.points.iter_mut().for_each(|p| p.nothing = None);
         let d = reason("x", &h).unwrap().detail;
         assert!(d.ends_with(" · x does not count: never arrived"), "{d}");
+    }
+
+    #[test]
+    fn the_ranges_first_read_reaches_back_to_the_one_before_it() {
+        let mut h = history(&[(1300, 9, 0)], vec![loss(1015, 4, 0, 0)], &[(0, 9000)]);
+        h.before = Some(1010);
+        assert_eq!(reason("x", &h).unwrap().main, "Not received in time");
     }
 
     #[test]
