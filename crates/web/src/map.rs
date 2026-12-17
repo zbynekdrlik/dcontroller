@@ -2357,9 +2357,9 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     let mut lbls = String::new();
     for k in order {
         let (e, geo) = (&g.edges[k], &p.edges[k]);
-        // A leg to its own box inside its service's frame (#280): the box
-        // is the part's row, no line.
-        if machines::rows::framed(g, e.to).is_some() {
+        // A leg to a part of its service inside its frame (#280): the
+        // part is a row under it, no line.
+        if machines::rows::hidden_leg(g, e) {
             continue;
         }
         let class = e.state.class();

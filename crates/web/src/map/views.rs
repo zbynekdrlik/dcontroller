@@ -72,10 +72,10 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
     let keep_edge = |e: &Edge| match &e.sel {
         Sel::Link { .. } | Sel::Bridge { .. } => layer == Layer::Audio,
         Sel::Video { .. } => layer == Layer::Video,
-        // A leg to its own box inside a frame (#280) in every view, as its
-        // box: the box is chosen as its leg. Never drawn.
+        // A leg to a part of its service inside its frame (#280) in every
+        // view, so the part stands under it in each. Never drawn.
         Sel::Leg { .. } => {
-            layer == service_layer(e.from) || super::machines::rows::framed(g, e.to).is_some()
+            layer == service_layer(e.from) || super::machines::rows::hidden_leg(g, e)
         }
         Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } | Sel::Machine { .. } => false,
     };

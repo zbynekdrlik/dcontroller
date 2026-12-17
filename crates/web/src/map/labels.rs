@@ -105,7 +105,7 @@ pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> 
         .iter()
         .map(|e| {
             // A leg to its own box in its service's frame (#280): no line.
-            if super::machines::rows::framed(g, e.to).is_some() {
+            if super::machines::rows::hidden_leg(g, e) {
                 Rank::Rest
             } else if matches!(e.state, State::Warn | State::Bad) {
                 Rank::Trouble
@@ -133,7 +133,7 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
         .iter()
         .zip(&g.edges)
         .map(|(geo, e)| {
-            if super::machines::rows::framed(g, e.to).is_some() {
+            if super::machines::rows::hidden_leg(g, e) {
                 &none
             } else {
                 &geo.spots

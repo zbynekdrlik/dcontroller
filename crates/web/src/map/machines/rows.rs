@@ -113,6 +113,15 @@ pub fn framed(g: &Graph, i: usize) -> Option<usize> {
     machine_of(g, n.of?)
 }
 
+/// A leg drawn as no line (#280): to its own box inside its service's
+/// frame, or to the Dante device that stands under its service. Kept in
+/// every view (the part's row is its end), never drawn or labelled.
+pub fn hidden_leg(g: &Graph, e: &super::super::Edge) -> bool {
+    e.leg.is_some()
+        && (framed(g, e.to).is_some()
+            || machine_of(g, e.to).is_some_and(|m| lead_of(g, m, e.to) == Some(e.from)))
+}
+
 /// The leg boxes of service `s` (its own boxes, `Node.of`), in order.
 fn own_legs(g: &Graph, s: usize) -> Vec<usize> {
     (0..g.nodes.len())
@@ -185,7 +194,7 @@ fn legs_under(g: &Graph, s: usize) -> Vec<Under> {
     let legs: Vec<_> = g
         .edges
         .iter()
-        .filter(|e| e.leg.is_some() && e.from == s && framed(g, e.to).is_none())
+        .filter(|e| e.leg.is_some() && e.from == s && !hidden_leg(g, e))
         .collect();
     let mut out: Vec<Under> = legs
         .iter()
@@ -207,10 +216,11 @@ fn legs_under(g: &Graph, s: usize) -> Vec<Under> {
         .map(|e| g.nodes[e.to].name.clone())
         .collect();
     if !fine.is_empty() {
+        let link = if fine.len() == 1 { "link" } else { "links" };
         let kind = if is_intercom(g.nodes[s].app.as_deref()) {
-            "intercom links"
+            format!("intercom {link}")
         } else {
-            "links"
+            link.to_owned()
         };
         out.insert(
             0,
@@ -419,15 +429,21 @@ mod tests {
         let g = only(&machine_rig(), Layer::Intercom);
         let rows = drawn(&g);
         // The hub: its Dante device (a leg names it) and its own leg box
-        // under it; its legs to other rows, fine, as one line.
+        // under it, no line to either.
         let hub = rows.iter().position(|r| r.0 == "10.9.9.9:8790").unwrap();
         assert!(!rows[hub].1);
         assert_eq!(rows[hub + 1], ("desk".to_owned(), true, Vec::new()));
         assert!(rows.iter().any(|r| r.0 == "phone-ana" && r.1), "{rows:?}");
-        assert!(
-            rows[hub].2.iter().any(|t| t.ends_with("intercom links ok")),
-            "{rows:?}"
-        );
+        // Its leg in trouble to another box is a line of its own; fine,
+        // the one line with the count.
+        assert_eq!(rows[hub].2, ["cam1: warn"], "{rows:?}");
+        let mut fine = g.clone();
+        for e in fine.edges.iter_mut().filter(|e| e.leg.is_some()) {
+            e.state = State::Ok;
+        }
+        let rows = drawn(&fine);
+        let at = rows.iter().find(|r| r.0 == "10.9.9.9:8790").unwrap();
+        assert_eq!(at.2, ["cam1: 1 intercom link ok"], "{rows:?}");
         // Every row of the machine once.
         let m = machine_node_of(&g, "strih").unwrap();
         for r in rows_of(&g, m) {

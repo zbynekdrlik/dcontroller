@@ -546,13 +546,8 @@ fn head(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
         ));
         y += note.height();
     }
-    let down = if tone == "off" || sum == "not answering" {
-        " down"
-    } else {
-        ""
-    };
     format!(
-        r#"<g class="node machine{down}{marks}" data-testid="map-node" data-node="{}" data-machine="{}"{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name{}" x="{:.1}" y="{:.1}">{}</text><text class="sum {tone}" data-testid="map-machine-sum" x="{:.1}" y="{:.1}" text-anchor="end">{}</text><text class="addr" x="{:.1}" y="{:.1}">{}</text>{foot}</g>"#,
+        r#"<g class="node machine{marks}" data-testid="map-node" data-node="{}" data-machine="{}"{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name{}" x="{:.1}" y="{:.1}">{}</text><text class="sum {tone}" data-testid="map-machine-sum" x="{:.1}" y="{:.1}" text-anchor="end">{}</text><text class="addr" x="{:.1}" y="{:.1}">{}</text>{foot}</g>"#,
         esc(&n.name),
         esc(&n.name),
         esc(&format!(

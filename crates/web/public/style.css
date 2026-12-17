@@ -386,7 +386,6 @@ svg.map .node.machine text.sum.warn { fill: var(--warn); }
 svg.map .node.machine text.sum.bad { fill: var(--bad); }
 svg.map .node.machine text.sum.off { fill: var(--muted); }
 svg.map .node.machine text.addr { font-size: 10.5px; fill: var(--muted); }
-svg.map .node.machine.down > rect { stroke-dasharray: 5 4; }
 /* A machine's services in its panel (#260 step 3): state, switch, answer. */
 .svc-switches { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .svc-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

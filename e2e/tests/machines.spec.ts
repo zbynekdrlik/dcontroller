@@ -14,6 +14,9 @@ const DEVICE = "dc-e2e-device";
 // no name of its own yet.
 const TWIN = "dc-e2e-twin";
 const SERVICES = [SERVICE.at, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at];
+// The services in their order with the test device right under the hub:
+// a leg of the hub names it, so it stands as the hub's part (#280).
+const underHub = (services: string[]) => services.flatMap((id) => (id === INTERCOM.at ? [id, DEVICE] : [id]));
 const PLACE = "E2E vans";
 
 type Entry = { kind: string; what: string; rx_device: string; name_before: string | null; name_after: string | null; ok: boolean; user: string; message: string };
@@ -85,9 +88,6 @@ function kit(page: Page) {
   const map = page.getByTestId("map");
   const frame = (name: string) => map.locator(`.node.machine[data-machine="${name}"]`);
   const row = (name: string) => map.locator(`.node.row[data-node="${name}"]`);
-  // The services in their order with the test device right under the hub:
-  // a leg of the hub names it, so it stands as the hub's part (#280).
-  const underHub = (services: string[]) => services.flatMap((id) => (id === INTERCOM.at ? [id, DEVICE] : [id]));
   const box = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]:not(.row):not(.machine)`);
   // The rows of the frames drawn, top to bottom: each part's name (a
   // leg's own box inside its service's frame, #280, is no part).
@@ -250,13 +250,25 @@ test("parts joined to a machine stand in one frame as rows, in all three views; 
 
     // The three views (#280, owner 17.12.2026): the same frame with the
     // same rows in each, nothing dimmed; a view changes only the lines.
+    // Its head says the same in each: the stand-in camera has no tally
+    // light (amber) and loses frames at its capture from its fourth read
+    // on (red): one problem, its row.
+    const sum = frame("ob-van").getByTestId("map-machine-sum");
+    await expect(sum).toHaveText("1 problem");
     for (const layer of ["video", "intercom", "audio"] as View[]) {
       await view(page, layer);
       await expect(frame("ob-van")).toBeVisible();
       expect((await rows()).filter((n) => n === VIDEO.cam || n === VIDEO.obs)).toEqual([VIDEO.cam, VIDEO.obs]);
       await expect(map.locator(".node.dim")).toHaveCount(0);
-      await expect(frame("ob-van").getByTestId("map-machine-sum")).toHaveText("ok");
+      await expect(sum).toHaveText("1 problem");
+      await expect(row(VIDEO.cam).locator("circle.dot")).toHaveClass(/\b(warn|bad)\b/);
+      await expect(row(VIDEO.obs).locator("circle.dot")).toHaveClass(/\bok\b/);
     }
+    // The camera's lost frames: its row red, its words under it, the head
+    // counting it.
+    await expect(row(VIDEO.cam).locator("circle.dot")).toHaveClass(/\bbad\b/, { timeout: 60_000 });
+    await expect(sum).toHaveText("1 problem");
+    await expect(sum).toHaveClass(/\bbad\b/);
     // A row chosen on any view: chosen there, the view stays.
     await view(page, "intercom");
     await scrollTo(row(VIDEO.obs));

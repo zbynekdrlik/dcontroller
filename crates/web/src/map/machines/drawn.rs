@@ -111,7 +111,7 @@ fn a_machines_frame_holds_a_row_per_part_and_every_line_ends_at_its_row() {
         // the frame's head or another row.
         for (e, geo) in v.edges.iter().zip(&p.edges) {
             // A leg to its own box in its frame is drawn as no line.
-            if e.from == e.to || rows::framed(&v, e.to).is_some() {
+            if e.from == e.to || rows::hidden_leg(&v, e) {
                 continue;
             }
             let (a, z) = ends(&geo.d);
