@@ -29,6 +29,9 @@ pub const WAIT: Duration = Duration::from_secs(2);
 /// Unanswered asks in a row after which a node is taken as silent.
 pub const MISSES: u32 = 3;
 
+/// How far a node's `read_at` may be from the read, seconds: it samples
+/// every 10 s.
+pub const CLOCK_OFF_S: i64 = 30;
 /// How far past a range its losses are given, seconds ([`api::LOSS_NEAR_S`]).
 pub const NEAR_S: i64 = api::LOSS_NEAR_S;
 
@@ -331,6 +334,8 @@ pub struct Stages {
     pub unread: Vec<String>,
     pub events: Vec<api::VideoLoss>,
     pub span: Option<(i64, i64)>,
+    /// From when on every read of it had every counter ([`Stages::after`]).
+    pub from: Option<i64>,
 }
 
 impl Stages {
@@ -375,6 +380,7 @@ impl Stages {
             unread: o.get("unread").map(texts).unwrap_or_default(),
             events,
             span: time(o.get("since")).zip(time(o.get("read_at"))),
+            from: None,
         })
     }
 
@@ -388,10 +394,26 @@ impl Stages {
             .collect()
     }
 
-    /// The span it counted every loss in: none while a counter was not
-    /// read.
-    pub fn measured(&self) -> Option<(i64, i64)> {
-        self.span.filter(|_| self.unread.is_empty())
+    /// This read after `was`, the one before it. It is known to have
+    /// counted only since the first read dcontroller saw with every counter
+    /// there; a read with one missing, or a new count, starts that over.
+    pub fn after(mut self, was: Option<&Self>) -> Self {
+        self.from = self.span.filter(|_| self.unread.is_empty()).map(|now| {
+            was.filter(|w| w.span.is_some_and(|s| s.0 == now.0))
+                .and_then(|w| w.from)
+                .unwrap_or(now.1)
+        });
+        self
+    }
+
+    /// The span it counted every loss in, read at `at` by this clock; none
+    /// while the node's clock is off it: times side by side then say
+    /// nothing.
+    pub fn measured(&self, at: i64) -> Option<(i64, i64)> {
+        let (_, to) = self.span?;
+        self.from
+            .filter(|_| (at - to).abs() <= CLOCK_OFF_S)
+            .map(|from| (from, to))
     }
 }
 
@@ -765,6 +787,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     match Stages::of(&r.loss_stages) {
                         Some(now) => {
                             let was = st.stages.get(&l.name);
+                            let now = now.after(was);
                             let new = now.new_since(was);
                             if was.is_none() {
                                 info!(node = %l.name, losses = new.len(), "video: its PC's losses read");
@@ -775,7 +798,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                             {
                                 warn!(node = %l.name, unread = %now.unread.join(", "), "video: loss counters its PC could not read");
                             }
-                            match history.add_video_losses(&l.name, &new, now.measured()) {
+                            match history.add_video_losses(&l.name, &new, now.measured(t)) {
                                 Ok(()) => {
                                     st.stages.insert(l.name.clone(), now);
                                 }
@@ -1709,12 +1732,25 @@ mod tests {
             ..a.clone()
         };
         assert_eq!(b.new_since(Some(&a)), [loss(3)]);
-        assert_eq!(a.measured(), Some((0, 10)));
-        let unread = Stages {
-            unread: vec!["card".into()],
-            ..a
+        // Known from the first read seen on, through reads with every
+        // counter; a missing one starts it over, as a new count does.
+        let read = |since, at, unread: &[&str]| Stages {
+            span: Some((since, at)),
+            unread: unread.iter().map(|u| (*u).to_owned()).collect(),
+            ..Stages::default()
         };
-        assert_eq!(unread.measured(), None);
+        let one = read(0, 100, &[]).after(None);
+        assert_eq!(one.measured(105), Some((100, 100)));
+        let two = read(0, 110, &[]).after(Some(&one));
+        assert_eq!(two.measured(110), Some((100, 110)));
+        let gap = read(0, 120, &["card"]).after(Some(&two));
+        assert_eq!(gap.measured(120), None);
+        let back = read(0, 130, &[]).after(Some(&gap));
+        assert_eq!(back.measured(130), Some((130, 130)));
+        let anew = read(135, 140, &[]).after(Some(&back));
+        assert_eq!(anew.measured(140), Some((140, 140)));
+        // A node whose clock is off: no span.
+        assert_eq!(two.measured(110 + 300), None);
     }
 
     #[test]

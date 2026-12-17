@@ -10,7 +10,7 @@
 //! name the place.
 
 use crate::map::num;
-use dcontroller_api::{LOSS_NEAR_S, VideoHistory, VideoLoss};
+use dcontroller_api::{LOSS_NEAR_S, VideoHistory, VideoLoss, VideoPoint};
 
 /// The tile's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,16 +22,15 @@ pub struct Reason {
 /// Where the pictures of `h` were lost, received by `node`; `None` when
 /// none was.
 pub fn reason(node: &str, h: &VideoHistory) -> Option<Reason> {
-    // A thinned point stands for the reads since the one before it.
-    let step = h
-        .points
-        .windows(2)
-        .map(|w| w[1].t - w[0].t)
-        .min()
-        .unwrap_or(0);
     let (mut on_pc, mut before, mut unknown, mut late) = (0, 0, 0, 0);
     let mut beside: Vec<&VideoLoss> = Vec::new();
-    for p in &h.points {
+    for (i, p) in h.points.iter().enumerate() {
+        // It holds what was lost since the read before it, however long
+        // its node was silent; the range's first one may reach back too.
+        let step = match i.checked_sub(1).map(|i| &h.points[i]) {
+            Some(b) => p.t - b.t,
+            None => h.points.get(1).map_or(0, |n| n.t - p.t),
+        };
         late += p.late.unwrap_or(0);
         let lost = p.lost + p.nothing.unwrap_or(0);
         if lost == 0 {
@@ -92,6 +91,19 @@ pub fn reason(node: &str, h: &VideoHistory) -> Option<Reason> {
     }
     if unknown > 0 {
         parts.push(format!("{} not measured on {node}", pictures(unknown)));
+    }
+    // A count its node does not publish is none, not 0.
+    let none = |f: fn(&VideoPoint) -> Option<u64>| h.points.iter().all(|p| f(p).is_none());
+    let silent: Vec<&str> = [
+        (none(|p| p.late), "taken too late"),
+        (none(|p| p.nothing), "never arrived"),
+    ]
+    .into_iter()
+    .filter(|(no, _)| *no)
+    .map(|(_, what)| what)
+    .collect();
+    if !silent.is_empty() {
+        parts.push(format!("{node} does not count: {}", silent.join(", ")));
     }
     Some(Reason {
         main,
@@ -163,12 +175,12 @@ fn row(l: &VideoLoss) -> Row {
 /// The most rows the list shows; it says how many there are.
 pub const ROWS: usize = 100;
 
-/// Every loss of the range, newest first: the PC's, and the pictures OBS
-/// took too late or that never arrived (which their node does not time
-/// with a busy PC).
+/// Every loss of the last two days, newest first: the PC's, and the
+/// pictures lost (which their node does not time with a busy PC).
 pub fn rows(h: &VideoHistory) -> Vec<Row> {
-    let pictures = h.points.iter().filter_map(|p| {
+    let pictures = h.recent_points.iter().filter_map(|p| {
         let place = [
+            (p.lost, "damaged pictures"),
             (p.late.unwrap_or(0), "OBS too late, pictures"),
             (p.nothing.unwrap_or(0), "never arrived, pictures"),
         ]
@@ -184,7 +196,7 @@ pub fn rows(h: &VideoHistory) -> Vec<Row> {
             top: String::new(),
         })
     });
-    let mut out: Vec<Row> = h.losses.iter().map(row).chain(pictures).collect();
+    let mut out: Vec<Row> = h.recent.iter().map(row).chain(pictures).collect();
     out.sort_by_key(|r| std::cmp::Reverse(r.t));
     out
 }
@@ -192,7 +204,6 @@ pub fn rows(h: &VideoHistory) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::VideoPoint;
 
     fn loss(t: i64, card: u64, queue: u64, queue_video: u64) -> VideoLoss {
         VideoLoss {
@@ -217,6 +228,7 @@ mod tests {
                     t: *t,
                     lost: *lost,
                     late: Some(*late),
+                    nothing: Some(0),
                     ..VideoPoint::default()
                 })
                 .collect(),
@@ -229,7 +241,13 @@ mod tests {
     #[test]
     fn each_picture_goes_to_the_loss_beside_it() {
         let h = history(
-            &[(990, 0, 0), (1000, 38, 0), (1010, 0, 3), (5000, 5, 0)],
+            &[
+                (990, 0, 0),
+                (1000, 38, 0),
+                (1010, 0, 3),
+                (4990, 0, 0),
+                (5000, 5, 0),
+            ],
             vec![
                 loss(985, 586, 13_385, 9493),
                 loss(3000, 1, 0, 0),
@@ -247,7 +265,7 @@ mod tests {
         );
         // One unrelated drop never takes hundreds lost at another time.
         let h = history(
-            &[(0, 0, 0), (10, 0, 0), (5000, 500, 0)],
+            &[(0, 0, 0), (10, 0, 0), (4990, 0, 0), (5000, 500, 0)],
             vec![loss(1, 1, 0, 0)],
             &[(0, 9000)],
         );
@@ -263,6 +281,22 @@ mod tests {
             reason("x", &history(&[(0, 0, 0)], vec![loss(1, 9, 0, 0)], &[])),
             None
         );
+    }
+
+    #[test]
+    fn a_read_after_a_silent_node_holds_all_of_its_silence() {
+        // 5 minutes silent, the PC's loss at their start: beside it.
+        let h = history(
+            &[(1000, 0, 0), (1010, 0, 0), (1310, 9, 0)],
+            vec![loss(1015, 4, 0, 0)],
+            &[(0, 9000)],
+        );
+        assert_eq!(reason("x", &h).unwrap().main, "Not received in time");
+        // What its node does not count is said, not taken as 0.
+        let mut h = h;
+        h.points.iter_mut().for_each(|p| p.nothing = None);
+        let d = reason("x", &h).unwrap().detail;
+        assert!(d.ends_with(" · x does not count: never arrived"), "{d}");
     }
 
     #[test]
@@ -291,7 +325,7 @@ mod tests {
             ..VideoLoss::default()
         };
         let h = VideoHistory {
-            points: vec![
+            recent_points: vec![
                 VideoPoint {
                     t: 15,
                     late: Some(2),
@@ -304,6 +338,7 @@ mod tests {
                 },
             ],
             losses: vec![loss(10, 380, 3892, 0), loss(20, 0, 50, 0)],
+            recent: vec![loss(10, 380, 3892, 0), loss(20, 0, 50, 0)],
             ..VideoHistory::default()
         };
         let r = rows(&h);

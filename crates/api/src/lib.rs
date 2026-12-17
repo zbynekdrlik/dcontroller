@@ -1030,6 +1030,13 @@ pub struct VideoHistory {
     /// lost by the PC; outside them nobody knows.
     #[serde(default)]
     pub measured: Vec<(i64, i64)>,
+    /// Whatever the range: the PC's losses and the reads with a picture
+    /// lost in the last [`LOSS_DAYS_S`], the newest [`LOSS_MOST`] of each,
+    /// oldest first, so a service is read back the next day.
+    #[serde(default)]
+    pub recent: Vec<VideoLoss>,
+    #[serde(default)]
+    pub recent_points: Vec<VideoPoint>,
 }
 
 /// One stored read of a video connection: its latency then and the frames
@@ -1059,6 +1066,9 @@ pub struct VideoPoint {
 /// was lost by it (#283): the node samples its PC every 10 s, sums its
 /// pictures every 5 s, and is read every 10 s.
 pub const LOSS_NEAR_S: i64 = 30;
+/// How far back the list of losses goes, seconds, and its most.
+pub const LOSS_DAYS_S: i64 = 48 * 3600;
+pub const LOSS_MOST: usize = 500;
 
 /// The newest video read contract this dcontroller reads (camera-box#1540).
 pub const VIDEO_SCHEMA: u32 = 1;

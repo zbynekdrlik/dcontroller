@@ -1080,44 +1080,7 @@ impl Store {
     /// [`api::HISTORY_POINTS`], oldest first; a thinned point carries the
     /// frames of the reads it stands for and the highest latency.
     pub fn video(&self, conn: &str, from: i64, to: i64) -> Result<api::VideoHistory, String> {
-        let db = self.conn();
-        let mut q = db
-            .prepare_cached(
-                "SELECT t, latency_ms, lost, duplicated, skipped, slices,
-                        asked_packets, asked_slices, recovered, too_late, late, no_packet
-                 FROM video
-                 WHERE conn = ?1 AND t >= ?2 AND t <= ?3 ORDER BY t",
-            )
-            .map_err(|e| e.to_string())?;
-        let u = |v: i64| u64::try_from(v).unwrap_or(0);
-        let rows: Vec<api::VideoPoint> = q
-            .query_map(params![conn, from, to], |r| {
-                Ok(api::VideoPoint {
-                    t: r.get(0)?,
-                    latency_ms: r.get(1)?,
-                    lost: u(r.get(2)?),
-                    duplicated: u(r.get(3)?),
-                    skipped: u(r.get(4)?),
-                    slices: u(r.get(5)?),
-                    // Written together: all four or none.
-                    resend: match r.get::<_, Option<i64>>(6)? {
-                        Some(asked) => Some(api::VideoResend {
-                            asked_packets: u(asked),
-                            asked_slices: u(r.get(7)?),
-                            recovered: u(r.get(8)?),
-                            too_late: u(r.get(9)?),
-                        }),
-                        None => None,
-                    },
-                    late: r.get::<_, Option<i64>>(10)?.map(u),
-                    nothing: r.get::<_, Option<i64>>(11)?.map(u),
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        drop(q);
-        drop(db);
+        let rows = self.video_rows(conn, from, to, false)?;
         Ok(api::VideoHistory {
             conn: conn.to_owned(),
             from,
@@ -1125,7 +1088,56 @@ impl Store {
             points: thin_video(rows, usize::try_from(api::HISTORY_POINTS).unwrap_or(1500)),
             losses: Vec::new(),
             measured: Vec::new(),
+            recent: Vec::new(),
+            recent_points: Vec::new(),
         })
+    }
+
+    /// A video connection's reads in the range; `losing`: those with a
+    /// picture lost alone.
+    pub fn video_rows(
+        &self,
+        conn: &str,
+        from: i64,
+        to: i64,
+        losing: bool,
+    ) -> Result<Vec<api::VideoPoint>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT t, latency_ms, lost, duplicated, skipped, slices,
+                        asked_packets, asked_slices, recovered, too_late, late, no_packet
+                 FROM video
+                 WHERE conn = ?1 AND t >= ?2 AND t <= ?3 AND (NOT ?4 OR lost > 0 OR late > 0 OR no_packet > 0)
+                 ORDER BY t",
+            )
+            .map_err(|e| e.to_string())?;
+        let u = |v: i64| u64::try_from(v).unwrap_or(0);
+        q.query_map(params![conn, from, to, losing], |r| {
+            Ok(api::VideoPoint {
+                t: r.get(0)?,
+                latency_ms: r.get(1)?,
+                lost: u(r.get(2)?),
+                duplicated: u(r.get(3)?),
+                skipped: u(r.get(4)?),
+                slices: u(r.get(5)?),
+                // Written together: all four or none.
+                resend: match r.get::<_, Option<i64>>(6)? {
+                    Some(asked) => Some(api::VideoResend {
+                        asked_packets: u(asked),
+                        asked_slices: u(r.get(7)?),
+                        recovered: u(r.get(8)?),
+                        too_late: u(r.get(9)?),
+                    }),
+                    None => None,
+                },
+                late: r.get::<_, Option<i64>>(10)?.map(u),
+                nothing: r.get::<_, Option<i64>>(11)?.map(u),
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())
     }
 
     /// A dsync service node's state at `t` (#124 2c).
@@ -2151,6 +2163,7 @@ mod bridge_tests {
         assert_eq!(h.points.iter().map(|p| p.slices).sum::<u64>(), 20_000);
         assert_eq!(h.points.first().unwrap().late, None);
         assert_eq!(h.points.iter().filter_map(|p| p.late).sum::<u64>(), 2000);
+        assert_eq!(st.video_rows("jxs:x", 0, 4000, true).unwrap().len(), 2000);
         let mut all = api::VideoResend::default();
         h.points
             .iter()

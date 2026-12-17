@@ -844,6 +844,13 @@ async fn video_report(
             let near = video::NEAR_S;
             h.losses = s.history.video_losses(&node, from - near, to + near)?;
             h.measured = s.history.video_measured(&node, from, to)?;
+            let back = now - dcontroller_api::LOSS_DAYS_S;
+            h.recent = s.history.video_losses(&node, back, now)?;
+            h.recent_points = s.history.video_rows(&conn, back, now, true)?;
+            let most = dcontroller_api::LOSS_MOST;
+            h.recent.drain(..h.recent.len().saturating_sub(most));
+            h.recent_points
+                .drain(..h.recent_points.len().saturating_sub(most));
         }
         Ok::<_, String>(h)
     })

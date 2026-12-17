@@ -386,7 +386,7 @@ const WHY_HOVER: &str = "Each lost picture by what its receiving PC counted with
 const LAST_LOSS_HOVER: &str =
     "How busy the whole PC was then, and its busiest programs, each in percent of the whole PC.";
 const DAMAGED_HOVER: &str =
-    "Pictures shown with at least one slice of the picture before in place of a lost one.";
+    "Pictures shown with a slice of the one before in place of a lost one, or too broken to show.";
 const RESERVE_HOVER: &str = "How long the receiver waits for a lost packet to come again.";
 const ASKED_HOVER: &str = "Lost on the way and asked again from the sender, each counted once.";
 const SAVED_HOVER: &str =

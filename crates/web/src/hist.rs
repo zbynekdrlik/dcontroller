@@ -735,13 +735,12 @@ mod tests {
             conn: "c".into(),
             from: 0,
             to: 30,
-            losses: Vec::new(),
-            measured: Vec::new(),
             points: vec![
                 p(10, Some(41.0), 0, 0, 0),
                 p(20, Some(43.5), 2, 1, 0),
                 p(30, None, 0, 0, 3),
             ],
+            ..VideoHistory::default()
         };
         let j: serde_json::Value =
             serde_json::from_str(&video_chart_json(&v, "cam3 → strih", 220)).unwrap();
