@@ -288,11 +288,25 @@ fn video(d: Detail, id: &str) -> AnyView {
                 .iter()
                 .filter_map(|p| p.latency_ms)
                 .fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x))));
+            // A JPEG XS link's loss is damaged pictures, its slices beside.
+            let jxs = c.as_ref().is_some_and(|c| c.kind == "jxs");
+            let slices = sum(|p| p.slices);
+            let (loss, loss_sub, loss_hover) = if jxs {
+                (
+                    "Damaged pictures",
+                    format!("in this range · {last} · {} slices lost", map::num(slices)),
+                    DAMAGED_HOVER,
+                )
+            } else {
+                ("Frames lost", format!("in this range · {last}"), "")
+            };
+            let resend = c.as_ref().and_then(|c| video_resend(c, &v));
             let fmt = |x: Option<f64>| x.map_or_else(|| "–".to_owned(), |x| format!("{x:.1} ms"));
             view! {
                 {tile("map-video-latency", "Latency now".to_owned(), fmt(c.as_ref().and_then(|c| c.latency_ms)), format!("most in this range {}", fmt(most)), false)}
                 {quality}
-                {tile("map-video-lost", "Frames lost".to_owned(), map::num(lost), format!("in this range · {last}"), lost > 0)}
+                {tile_titled("map-video-lost", loss.to_owned(), map::num(lost), loss_sub, lost > 0, loss_hover.to_owned())}
+                {resend}
                 // Duplicated or skipped is amber, as its line (#245).
                 {tile_in("map-video-dup", "Frames duplicated".to_owned(), map::num(dup), "in this range: a frame shown twice".to_owned(), if dup > 0 { map::State::Warn } else { map::State::Ok }, String::new())}
                 {tile_in("map-video-skipped", "Frames skipped".to_owned(), map::num(skip), "in this range: dropped as late".to_owned(), if skip > 0 { map::State::Warn } else { map::State::Ok }, String::new())}
@@ -301,6 +315,55 @@ fn video(d: Detail, id: &str) -> AnyView {
         }
     }
 }
+
+/// A JPEG XS line's resend (#281): its reserve now, and in the chart's
+/// range what was asked again, what came in time and what came too late;
+/// nothing while its node publishes none of it.
+fn video_resend(
+    c: &dcontroller_api::VideoConn,
+    v: &dcontroller_api::VideoHistory,
+) -> Option<impl IntoView + use<>> {
+    let reserve = c.resend_hold_ms.map(|ms| {
+        let value = if ms == 0 {
+            "off".to_owned()
+        } else {
+            format!("{ms} ms")
+        };
+        tile_titled(
+            "map-video-reserve",
+            "Resend reserve".to_owned(),
+            value,
+            "now".to_owned(),
+            false,
+            RESERVE_HOVER.to_owned(),
+        )
+    });
+    let counts = c.resend.map(|_| {
+        let mut r = dcontroller_api::VideoResend::default();
+        v.points
+            .iter()
+            .filter_map(|p| p.resend)
+            .for_each(|x| r += x);
+        let range = "in this range".to_owned();
+        view! {
+            {tile_titled("map-video-asked", "Asked again".to_owned(), format!("{} + {}", map::num(r.asked_packets), map::num(r.asked_slices)),
+                format!("packets + whole slices {range}"), false, ASKED_HOVER.to_owned())}
+            {tile_titled("map-video-recovered", "Recovered".to_owned(), map::num(r.recovered),
+                format!("packets {range}"), false, SAVED_HOVER.to_owned())}
+            {tile_titled("map-video-too-late", "Too late".to_owned(), map::num(r.too_late),
+                format!("slices {range}"), r.too_late > 0, TOO_LATE_HOVER.to_owned())}
+        }
+    });
+    (reserve.is_some() || counts.is_some()).then(|| view! { {reserve} {counts} })
+}
+
+const DAMAGED_HOVER: &str =
+    "Pictures shown with at least one slice of the picture before in place of a lost one.";
+const RESERVE_HOVER: &str = "How long the receiver waits for a lost packet to come again.";
+const ASKED_HOVER: &str = "Lost on the way and asked again from the sender, each counted once.";
+const SAVED_HOVER: &str =
+    "Packets that came after they were asked again, in time for their picture.";
+const TOO_LATE_HOVER: &str = "Slices still missing when their picture had to be shown.";
 
 /// A Dante line: its latency, typical lateness, worst peak, late packets.
 fn link(d: Detail, from: &str, to: &str) -> AnyView {

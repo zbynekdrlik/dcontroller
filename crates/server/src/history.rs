@@ -136,6 +136,15 @@ const MIGRATIONS: &[&str] = &[
     // 20: the parts the operator joined to a machine on the Map (#260,
     // `machine.rs`).
     crate::machine::SCHEMA,
+    // 21: a JPEG XS link's lost slices apart from its damaged pictures, and
+    // its resend's counts (#281; NULL: its node published none). What the
+    // older rows of such a link call lost was slices.
+    "ALTER TABLE video ADD COLUMN slices INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE video ADD COLUMN asked_packets INTEGER;
+     ALTER TABLE video ADD COLUMN asked_slices INTEGER;
+     ALTER TABLE video ADD COLUMN recovered INTEGER;
+     ALTER TABLE video ADD COLUMN too_late INTEGER;
+     UPDATE video SET slices = lost, lost = 0 WHERE conn GLOB 'jxs:*' AND lost > 0;",
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -164,6 +173,14 @@ fn thin_video(rows: Vec<api::VideoPoint>, max: usize) -> Vec<api::VideoPoint> {
             p.lost += a.lost;
             p.duplicated += a.duplicated;
             p.skipped += a.skipped;
+            p.slices += a.slices;
+            p.resend = match (p.resend, a.resend) {
+                (Some(mut x), Some(y)) => {
+                    x += y;
+                    Some(x)
+                }
+                (x, y) => x.or(y),
+            };
             p.latency_ms = match (p.latency_ms, a.latency_ms) {
                 (Some(x), Some(y)) => Some(x.max(y)),
                 (x, y) => x.or(y),
@@ -838,15 +855,21 @@ impl Store {
         let i = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
         self.conn()
             .execute(
-                "INSERT OR REPLACE INTO video (conn, t, latency_ms, lost, duplicated, skipped)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT OR REPLACE INTO video (conn, t, latency_ms, lost, duplicated, skipped,
+                     slices, asked_packets, asked_slices, recovered, too_late)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     conn,
                     p.t,
                     p.latency_ms,
                     i(p.lost),
                     i(p.duplicated),
-                    i(p.skipped)
+                    i(p.skipped),
+                    i(p.slices),
+                    p.resend.map(|r| i(r.asked_packets)),
+                    p.resend.map(|r| i(r.asked_slices)),
+                    p.resend.map(|r| i(r.recovered)),
+                    p.resend.map(|r| i(r.too_late)),
                 ],
             )
             .map(|_| ())
@@ -875,6 +898,43 @@ impl Store {
             out[i] = (u(a), u(b), u(c));
         }
         Ok(out)
+    }
+
+    /// A JPEG XS link's lost slices and its resend's counts (#281) in the
+    /// windows of [`Store::video_windows`].
+    pub fn video_jxs_windows(
+        &self,
+        conn: &str,
+        now: i64,
+    ) -> Result<([u64; 4], [api::VideoResend; 4]), String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT COALESCE(SUM(slices), 0), COALESCE(SUM(asked_packets), 0),
+                        COALESCE(SUM(asked_slices), 0), COALESCE(SUM(recovered), 0),
+                        COALESCE(SUM(too_late), 0)
+                 FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut slices = [0; 4];
+        let mut resend = [api::VideoResend::default(); 4];
+        for (i, span) in [300, 3600, 3 * 3600, 6 * 3600].into_iter().enumerate() {
+            (slices[i], resend[i]) = q
+                .query_row(params![conn, now - span, now], |r| {
+                    let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
+                    Ok((
+                        u(0)?,
+                        api::VideoResend {
+                            asked_packets: u(1)?,
+                            asked_slices: u(2)?,
+                            recovered: u(3)?,
+                            too_late: u(4)?,
+                        },
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Ok((slices, resend))
     }
 
     /// A video connection's last hour of latency, [`api::SPARK_POINTS`]
@@ -911,7 +971,8 @@ impl Store {
         let db = self.conn();
         let mut q = db
             .prepare_cached(
-                "SELECT t, latency_ms, lost, duplicated, skipped FROM video
+                "SELECT t, latency_ms, lost, duplicated, skipped, slices,
+                        asked_packets, asked_slices, recovered, too_late FROM video
                  WHERE conn = ?1 AND t >= ?2 AND t <= ?3 ORDER BY t",
             )
             .map_err(|e| e.to_string())?;
@@ -924,6 +985,17 @@ impl Store {
                     lost: u(r.get(2)?),
                     duplicated: u(r.get(3)?),
                     skipped: u(r.get(4)?),
+                    slices: u(r.get(5)?),
+                    // Written together: all four or none.
+                    resend: match r.get::<_, Option<i64>>(6)? {
+                        Some(asked) => Some(api::VideoResend {
+                            asked_packets: u(asked),
+                            asked_slices: u(r.get(7)?),
+                            recovered: u(r.get(8)?),
+                            too_late: u(r.get(9)?),
+                        }),
+                        None => None,
+                    },
                 })
             })
             .map_err(|e| e.to_string())?
@@ -1870,6 +1942,76 @@ mod bridge_tests {
     }
 
     #[test]
+    fn the_slices_older_rows_called_lost_move_to_their_own_column() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for step in &MIGRATIONS[..20] {
+            db.execute_batch(step).unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO video (conn, t, latency_ms, lost, duplicated, skipped) VALUES
+             ('jxs:a', 1, 70, 401, 2, 0), ('ndi:b', 1, 3, 5, 0, 0);",
+        )
+        .unwrap();
+        db.execute_batch(MIGRATIONS[20]).unwrap();
+        let row = |conn: &str| {
+            db.query_row(
+                "SELECT lost, slices, duplicated, recovered FROM video WHERE conn = ?1",
+                [conn],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(row("jxs:a"), (0, 401, 2, None));
+        assert_eq!(row("ndi:b"), (5, 0, 0, None));
+    }
+
+    #[test]
+    fn a_links_resend_counts_are_kept_thinned_and_none_stays_none() {
+        let st = Store::memory().unwrap();
+        for t in 0..4000 {
+            // Published from the second half on.
+            let resend = (t >= 2000).then_some(api::VideoResend {
+                asked_packets: 1,
+                asked_slices: 2,
+                recovered: 3,
+                too_late: 4,
+            });
+            let p = api::VideoPoint {
+                t,
+                slices: 5,
+                resend,
+                ..api::VideoPoint::default()
+            };
+            st.add_video("jxs:x", &p).unwrap();
+        }
+        let h = st.video("jxs:x", 0, 4000).unwrap();
+        assert!(h.points.len() <= 1500);
+        assert_eq!(h.points.first().unwrap().resend, None);
+        assert_eq!(h.points.iter().map(|p| p.slices).sum::<u64>(), 20_000);
+        let mut all = api::VideoResend::default();
+        h.points
+            .iter()
+            .filter_map(|p| p.resend)
+            .for_each(|r| all += r);
+        assert_eq!(
+            (
+                all.asked_packets,
+                all.asked_slices,
+                all.recovered,
+                all.too_late
+            ),
+            (2000, 4000, 6000, 8000)
+        );
+    }
+
+    #[test]
     fn a_video_connections_reads_sum_by_window_thin_keeping_their_frames_and_prune() {
         let st = Store::memory().unwrap();
         let now = 3_000_000;
@@ -1879,6 +2021,7 @@ mod bridge_tests {
             lost,
             duplicated: dup,
             skipped: skip,
+            ..api::VideoPoint::default()
         };
         // 3000 reads 10 s apart over 8 h 20 min: frames lost 2 h ago and in
         // the last hour, duplicated 20 h ago (before the reads: one more).

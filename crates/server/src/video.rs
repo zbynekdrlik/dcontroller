@@ -5,8 +5,11 @@
 //! schema 1): every connection's counters are cumulative since its
 //! `counters_since` within the node's `run_id`; the reader stores what each
 //! read added, so a restart or a reconnect counts its new values from zero.
-//! A loss is lost frames, lost JPEG XS slices and Dante receive holes;
-//! concealed slices count as lost too.
+//! A JPEG XS link's sums go on through a reconnect (only `counters_since`
+//! moves): they start over with a new run alone ([`summed`]).
+//! A loss is lost frames, a JPEG XS link's damaged pictures
+//! (`slices_concealed`) and Dante receive holes; lost slices are parts of a
+//! picture and counted apart, as is what a link's resend did (#281).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,8 +79,23 @@ pub struct ConnRead {
     pub frames_duplicated: u64,
     #[serde(default)]
     pub frames_skipped: u64,
+    /// Pictures with at least one slice concealed: damaged ones.
     #[serde(default)]
     pub slices_concealed: u64,
+    /// The receiver's reserve for a resend, ms, and what the resend did
+    /// since `counters_since` (#281, camera-box issue 1553). As read: a
+    /// key is absent while the node names no number (never 0), and one of
+    /// the wrong type never refuses the node's read.
+    #[serde(default)]
+    pub resend_hold_ms: serde_json::Value,
+    #[serde(default)]
+    pub jxs_asked_datagrams: serde_json::Value,
+    #[serde(default)]
+    pub jxs_asked_slices: serde_json::Value,
+    #[serde(default)]
+    pub jxs_recovered: serde_json::Value,
+    #[serde(default)]
+    pub jxs_too_late: serde_json::Value,
     #[serde(default, deserialize_with = "text")]
     pub counters_since: String,
     /// A JPEG XS link's quality in its node's newest 5 s window (#245,
@@ -94,6 +112,18 @@ pub struct ConnRead {
     pub quality_health: serde_json::Value,
     #[serde(default)]
     pub quality_problems: serde_json::Value,
+}
+
+impl ConnRead {
+    /// Its resend counts, when the read carries all four as numbers.
+    pub fn resend(&self) -> Option<api::VideoResend> {
+        Some(api::VideoResend {
+            asked_packets: self.jxs_asked_datagrams.as_u64()?,
+            asked_slices: self.jxs_asked_slices.as_u64()?,
+            recovered: self.jxs_recovered.as_u64()?,
+            too_late: self.jxs_too_late.as_u64()?,
+        })
+    }
 }
 
 /// A JPEG XS link's quality as read (#245): bits per pixel and frames per
@@ -334,6 +364,8 @@ pub struct Counters {
     pub duplicated: u64,
     pub skipped: u64,
     pub concealed: u64,
+    pub slices: u64,
+    pub resend: Option<api::VideoResend>,
 }
 
 impl Counters {
@@ -341,18 +373,34 @@ impl Counters {
         Counters {
             run_id: run_id.to_owned(),
             since: c.counters_since.clone(),
-            lost: c.frames_lost + c.slices_lost + c.rx_holes,
+            lost: c.frames_lost + c.rx_holes,
             duplicated: c.frames_duplicated,
             skipped: c.frames_skipped,
             concealed: c.slices_concealed,
+            slices: c.slices_lost,
+            resend: c.resend(),
+        }
+    }
+
+    /// Kept as the next read's base: a read without resend counts keeps
+    /// the run's last ones, so their return adds only what is new.
+    fn keeping(self, before: Option<&Counters>) -> Self {
+        let last = before
+            .filter(|b| b.run_id == self.run_id)
+            .and_then(|b| b.resend);
+        Counters {
+            resend: self.resend.or(last),
+            ..self
         }
     }
 }
 
-/// What `now` added since `before`: frames lost (concealed slices too),
+/// What `now` added since `before`: frames lost (damaged pictures too),
 /// duplicated, skipped. A new run or a reconnect (`counters_since`), or a
 /// counter that fell, counts its new value from zero; the first read of a
 /// connection adds nothing (what it counted came before dcontroller looked).
+/// Damaged pictures are a JPEG XS sum: a reconnect does not restart them
+/// ([`summed`]).
 pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
     let Some(b) = before else {
         return (0, 0, 0);
@@ -360,9 +408,40 @@ pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
     let fresh = b.run_id != now.run_id || b.since != now.since;
     let d = |a: u64, z: u64| if fresh || z < a { z } else { z - a };
     (
-        d(b.lost, now.lost) + d(b.concealed, now.concealed),
+        d(b.lost, now.lost) + summed(b, now, b.concealed, now.concealed),
         d(b.duplicated, now.duplicated),
         d(b.skipped, now.skipped),
+    )
+}
+
+/// What a JPEG XS sum grew by from `a` to `z`: its node keeps it through a
+/// reconnect (only `counters_since` moves), so it starts over with a new
+/// run or when it fell.
+fn summed(before: &Counters, now: &Counters, a: u64, z: u64) -> u64 {
+    if before.run_id != now.run_id || z < a {
+        z
+    } else {
+        z - a
+    }
+}
+
+/// The lost slices and the resend counts `now` added since `before`
+/// (#281), each by [`summed`]. Counts a node starts to publish within a
+/// run count from zero; a read that carries none is `None`, never 0.
+pub fn delta_jxs(before: Option<&Counters>, now: &Counters) -> (u64, Option<api::VideoResend>) {
+    let Some(b) = before else {
+        return (0, now.resend.map(|_| api::VideoResend::default()));
+    };
+    let d = |a: u64, z: u64| summed(b, now, a, z);
+    let was = b.resend.unwrap_or_default();
+    (
+        d(b.slices, now.slices),
+        now.resend.map(|n| api::VideoResend {
+            asked_packets: d(was.asked_packets, n.asked_packets),
+            asked_slices: d(was.asked_slices, n.asked_slices),
+            recovered: d(was.recovered, n.recovered),
+            too_late: d(was.too_late, n.too_late),
+        }),
     )
 }
 
@@ -571,6 +650,8 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     for c in r.connections {
                         let now = Counters::of(&r.run_id, &c);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
+                        let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
+                        let now = now.keeping(counters.get(&c.id));
                         counters.insert(c.id.clone(), now);
                         let p = api::VideoPoint {
                             t,
@@ -578,12 +659,14 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                             lost,
                             duplicated,
                             skipped,
+                            slices,
+                            resend,
                         };
                         if let Err(e) = history.add_video(&c.id, &p) {
                             warn!(conn = %c.id, error = %e, "video: read not stored");
                         }
-                        if lost > 0 {
-                            warn!(conn = %c.id, lost, "video: frames lost");
+                        if lost + slices > 0 {
+                            warn!(conn = %c.id, lost, slices, resend = ?resend, "video: frames damaged or lost");
                         }
                         // A JPEG XS link's quality (#245): what does not
                         // fit is said once per change, a change of its
@@ -683,6 +766,10 @@ pub fn report(
     let mut connections = Vec::with_capacity(seen.len());
     for s in seen {
         let w = history.video_windows(&s.conn.id, now)?;
+        // Its resend counts while its node's newest read carries them.
+        let (slices, resend) = history.video_jxs_windows(&s.conn.id, now)?;
+        let resend = s.conn.resend().map(|_| resend);
+        let resend_hold_ms = s.conn.resend_hold_ms.as_u64();
         // Its quality, `bad` once its node has been silent too long.
         let q = Quality::of(&s.conn).0.at_age(s.at.elapsed().as_secs());
         connections.push(api::VideoConn {
@@ -713,6 +800,9 @@ pub fn report(
             quality_detail: q.detail,
             quality_health: q.health,
             quality_problems: q.problems,
+            slices,
+            resend_hold_ms,
+            resend,
         });
     }
     connections.sort_by(|a, b| a.id.cmp(&b.id));
@@ -836,10 +926,21 @@ mod tests {
            "rx_packets": 1000, "rx_gaps": 2, "rx_holes": 5, "rx_loss": 0.5}]}"#;
 
     #[test]
-    fn an_obs_read_counts_lost_slices_and_dante_holes_as_lost() {
+    fn an_obs_read_counts_damaged_pictures_and_dante_holes_as_lost_and_slices_apart() {
         let n = parse_node(OBS).unwrap();
         let jxs = Counters::of(&n.run_id, &n.connections[0]);
-        assert_eq!((jxs.lost, jxs.duplicated, jxs.concealed), (61, 100, 1));
+        assert_eq!((jxs.lost, jxs.duplicated, jxs.concealed), (0, 100, 1));
+        assert_eq!(jxs.slices, 61);
+        // This read publishes no resend counts: none, never 0.
+        assert_eq!(jxs.resend, None);
+        let before = Counters {
+            concealed: 0,
+            slices: 20,
+            ..jxs.clone()
+        };
+        // 41 slices lost in one damaged picture: one lost, not 42.
+        assert_eq!(delta(Some(&before), &jxs), (1, 0, 0));
+        assert_eq!(delta_jxs(Some(&before), &jxs), (41, None));
         assert_eq!(n.connections[0].latency_ms, Some(36.0));
         let dante = Counters::of(&n.run_id, &n.connections[1]);
         assert_eq!(dante.lost, 5);
@@ -1324,6 +1425,125 @@ mod tests {
         assert!(json.contains(r#""host":"10.77.9.202""#), "{json}");
     }
 
+    /// stream-pp's program input as camera-box serves it (17.12.2026).
+    const RESEND: &str = r#"{"schema": 1, "run_id": "r1", "connections": [
+        {"id": "jxs:stream-pp:JXS PGM src", "sink": "stream-pp", "kind": "jxs",
+         "direction": "in", "counters_since": "s1", "source": "strih-pp",
+         "jxs_asked_datagrams": 29048, "jxs_asked_slices": 112660,
+         "jxs_recovered": 10790, "jxs_too_late": 116220, "jxs_requests_sent": 9927,
+         "resend_hold_ms": 70, "latency_ms": 163, "slices_lost": 201072,
+         "slices_concealed": 4846}]}"#;
+
+    #[test]
+    fn a_links_resend_counts_are_what_each_read_added_and_absent_is_never_zero() {
+        let conn = |body: &str| parse_node(body).unwrap().connections.remove(0);
+        let c = conn(RESEND);
+        assert_eq!(c.resend_hold_ms.as_u64(), Some(70));
+        let all = api::VideoResend {
+            asked_packets: 29048,
+            asked_slices: 112_660,
+            recovered: 10790,
+            too_late: 116_220,
+        };
+        assert_eq!(c.resend(), Some(all));
+        let now = Counters::of("r1", &c);
+        // The first read: what it counted came before dcontroller looked.
+        assert_eq!(
+            delta_jxs(None, &now),
+            (0, Some(api::VideoResend::default()))
+        );
+        let more = conn(&RESEND.replace("10790", "10800").replace("116220", "116223"));
+        assert_eq!(
+            delta_jxs(Some(&now), &Counters::of("r1", &more)).1,
+            Some(api::VideoResend {
+                recovered: 10,
+                too_late: 3,
+                ..api::VideoResend::default()
+            })
+        );
+        // A new run counts from zero; counts first published in a run too.
+        assert_eq!(delta_jxs(Some(&now), &Counters::of("r2", &c)).1, Some(all));
+        let none = Counters {
+            resend: None,
+            ..now.clone()
+        };
+        assert_eq!(delta_jxs(Some(&none), &now).1, Some(all));
+        assert_eq!(delta_jxs(Some(&now), &none).1, None);
+        // Counts gone for one read and back: only what is new.
+        let kept = none.clone().keeping(Some(&now));
+        assert_eq!(
+            delta_jxs(Some(&kept), &now).1,
+            Some(api::VideoResend::default())
+        );
+        // A reconnect moves `counters_since` alone: the node's sums go on
+        // through it, so they are not counted again.
+        let again = Counters::of("r1", &conn(&RESEND.replace("s1", "s2")));
+        assert_eq!(
+            delta_jxs(Some(&now), &again),
+            (0, Some(api::VideoResend::default()))
+        );
+        assert_eq!(delta(Some(&now), &again), (0, 0, 0));
+        // A missing key or one of the wrong type: not published, and the
+        // rest of the read stands.
+        for body in [
+            RESEND.replace("jxs_recovered", "other"),
+            RESEND.replace("10790", r#""-""#),
+        ] {
+            let c = conn(&body);
+            assert_eq!(c.resend(), None);
+            assert_eq!(c.latency_ms, Some(163.0));
+        }
+    }
+
+    #[test]
+    fn the_report_gives_a_links_reserve_and_its_resend_by_window() {
+        let history = crate::history::Store::memory().unwrap();
+        let now = 1_800_000_000;
+        let add = |t, n| {
+            let p = api::VideoPoint {
+                t,
+                slices: n,
+                resend: Some(api::VideoResend {
+                    asked_packets: n,
+                    asked_slices: 2 * n,
+                    recovered: 3 * n,
+                    too_late: 4 * n,
+                }),
+                ..api::VideoPoint::default()
+            };
+            history.add_video("jxs:stream-pp:JXS PGM src", &p).unwrap();
+        };
+        add(now - 60, 1);
+        add(now - 1800, 10);
+        let latest: Latest = Arc::default();
+        let put = |body: &str| {
+            let conn = parse_node(body).unwrap().connections.remove(0);
+            let seen = Seen {
+                node: "stream-pp".into(),
+                at: Instant::now(),
+                conn,
+            };
+            latest.write().unwrap().conns = [(seen.conn.id.clone(), seen)].into_iter().collect();
+        };
+        put(RESEND);
+        let c = report(&latest, &history, now)
+            .unwrap()
+            .connections
+            .remove(0);
+        assert_eq!(c.resend_hold_ms, Some(70));
+        assert_eq!(c.slices, [1, 11, 11, 11]);
+        let r = c.resend.unwrap();
+        assert_eq!((r[0].recovered, r[0].too_late), (3, 4));
+        assert_eq!((r[1].asked_packets, r[1].asked_slices), (11, 22));
+        // The node stops publishing them: none, whatever is stored.
+        put(&RESEND.replace("jxs_", "x_").replace("resend_hold_ms", "x"));
+        let c = report(&latest, &history, now)
+            .unwrap()
+            .connections
+            .remove(0);
+        assert_eq!((c.resend_hold_ms, c.resend), (None, None));
+    }
+
     #[test]
     fn a_reads_frames_are_what_it_added_and_a_restart_counts_from_zero() {
         let c = |run: &str, since: &str, lost, dup, skip, conc| Counters {
@@ -1333,12 +1553,13 @@ mod tests {
             duplicated: dup,
             skipped: skip,
             concealed: conc,
+            ..Counters::default()
         };
         let a = c("r1", "s1", 2, 4, 1, 3);
         // The first read: what it counted came before.
         assert_eq!(delta(None, &a), (0, 0, 0));
         assert_eq!(delta(Some(&a), &c("r1", "s1", 5, 4, 2, 3)), (3, 0, 1));
-        // Concealed slices are a loss too.
+        // Damaged pictures are a loss too.
         assert_eq!(delta(Some(&a), &c("r1", "s1", 2, 4, 1, 7)), (4, 0, 0));
         // A node restart, a reconnect, or a counter that fell: from zero.
         assert_eq!(delta(Some(&a), &c("r2", "s1", 1, 0, 0, 0)), (1, 0, 0));
