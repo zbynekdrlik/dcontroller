@@ -94,17 +94,20 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"]`)).toHaveClass(/\bvideo\b/, { timeout: 30_000 });
   // The camera's own loss is its box's badge, coloured by its rate a
   // minute in the 5 min range (#292, owner 18.12.2026: up to 1 none, above
-  // 1 amber, 3 and more red); the OBS box has none. Text and state come from
-  // one drawing: read both at once.
+  // 1 amber, 3 and more red), over at most the camera's history (a shorter
+  // one only raises the rate); the OBS box has none. Text and state come
+  // from one drawing: read both at once.
   const camBadge = map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"] [data-testid="map-node-capture"]`);
   await expect(camBadge).toHaveText(/^capture [1-9][\d ]* lost$/, { timeout: 20_000 });
   await expect(async () => {
     const [text, state, cls] = await camBadge.evaluate((e) => [e.textContent ?? "", e.getAttribute("data-state"), e.getAttribute("class") ?? ""]);
     const n = Number(text.replace(/[^\d]/g, ""));
-    const want = n * 60 <= 300 ? "ok" : n * 60 < 900 ? "warn" : "bad";
-    expect([n > 0, state]).toEqual([true, want]);
-    expect(cls.split(" ").includes("bad")).toBe(want === "bad");
-    expect(cls.split(" ").includes("warn")).toBe(want === "warn");
+    const rank = ["ok", "warn", "bad"];
+    const least = n * 60 >= 900 ? "bad" : n * 60 > 300 ? "warn" : "ok";
+    expect(n).toBeGreaterThan(0);
+    expect(rank.indexOf(state ?? "")).toBeGreaterThanOrEqual(rank.indexOf(least));
+    expect(cls.split(" ").includes("bad")).toBe(state === "bad");
+    expect(cls.split(" ").includes("warn")).toBe(state === "warn");
   }).toPass({ timeout: 10_000 });
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"] [data-testid="map-node-capture"]`)).toHaveCount(0);
   await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/link/"]')).toHaveCount(0);
