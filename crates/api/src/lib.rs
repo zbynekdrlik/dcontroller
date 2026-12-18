@@ -810,10 +810,20 @@ pub struct VideoReport {
     /// the editing rig (a camera with another role).
     #[serde(default)]
     pub left_out: Vec<String>,
+    /// The cameras whose tally light may run on WiFi (#292): the box's
+    /// config `tally_wifi`, as written there.
+    #[serde(default)]
+    pub tally_wifi: Vec<String>,
 }
 
 impl VideoReport {
     /// `name` is left out of the Map (#182), the case aside.
+    /// A WiFi tally light is this camera's own way (#292, `tally_wifi`),
+    /// the case aside.
+    pub fn wifi_tally(&self, name: &str) -> bool {
+        self.tally_wifi.iter().any(|x| x.eq_ignore_ascii_case(name))
+    }
+
     pub fn left_out(&self, name: &str) -> bool {
         self.left_out.iter().any(|x| x.eq_ignore_ascii_case(name))
     }

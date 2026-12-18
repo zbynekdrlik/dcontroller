@@ -128,6 +128,12 @@ pub struct Config {
     /// another version is said on the Map. Site facts: in the box's config.
     #[serde(default)]
     pub dstack_pins: Vec<dstackver::Entry>,
+    /// The cameras whose tally light may run on WiFi (#292, owner
+    /// 18.12.2026: "niektore tally budu cez wifi cam1 cam3 a cam4"),
+    /// `tally_wifi = ["cam1", ...]`: a WiFi light is no warning for them.
+    /// Site facts: in the box's config.
+    #[serde(default)]
+    pub tally_wifi: Vec<String>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -244,6 +250,9 @@ pub struct Shared {
     pub tls: Option<std::sync::Arc<tls::State>>,
     /// The dstack the rig's pins name, per device model (#277).
     pub dstack_pins: dstackver::Pins,
+    /// The cameras whose tally light may run on WiFi (#292, config
+    /// `tally_wifi`), given with the video report.
+    pub tally_wifi: std::sync::Arc<Vec<String>>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -828,17 +837,23 @@ async fn video_now(
     State(s): State<Shared>,
 ) -> Result<axum::Json<dcontroller_api::VideoReport>, StatusCode> {
     let now = history::unix_now();
-    tokio::task::spawn_blocking(move || video::report(&s.video, &s.history, now))
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "video: task failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .map(axum::Json)
-        .map_err(|e| {
-            tracing::error!(error = %e, "video: read failed");
-            StatusCode::INTERNAL_SERVER_ERROR
+    let wifi = s.tally_wifi.clone();
+    tokio::task::spawn_blocking(move || {
+        video::report(&s.video, &s.history, now).map(|mut r| {
+            r.tally_wifi = wifi.to_vec();
+            r
         })
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "video: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "video: read failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// A video connection's reads over a range (#124 phase 1).

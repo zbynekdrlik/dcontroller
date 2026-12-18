@@ -136,3 +136,65 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
   }
   expect(msgs).toEqual([]);
 });
+
+// #292, owner 18.12.2026: some cameras' lights run on WiFi (cam1, cam3,
+// cam4 at the sites), a list in the box's config (`tally_wifi`, here
+// `cam-e2e-hand`); for them a light on WiFi is no warning, no light at all
+// still is. The real `/api/video` passed on with `cam-e2e` added to it.
+test("a camera whose tally light may run on WiFi warns only with no light", async ({ page }) => {
+  test.setTimeout(180_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await tally("/_test/reset", { method: "POST" });
+  try {
+    await expect
+      .poll(async () => {
+        const v = await (await page.request.get("/api/video")).json();
+        return v.nodes.some((n: any) => n.name === VIDEO.cam && n.kind === "cambox" && !n.error);
+      }, { timeout: 90_000, intervals: [2_000] })
+      .toBe(true);
+    // The box's config, as the server gives it.
+    expect((await (await page.request.get("/api/video")).json()).tally_wifi).toEqual([`${VIDEO.cam}-hand`]);
+    await page.route("**/api/links", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, links: [], bridges: [] } });
+    });
+    await page.route("**/api/video", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const c of json.connections) {
+        for (const k of Object.keys(c)) if (/^(lost|duplicated|skipped)_/.test(k)) c[k] = 0;
+        if (c.quality_health) {
+          c.quality_health = "ok";
+          c.quality_problems = [];
+        }
+      }
+      for (const n of json.nodes) n.capture = null;
+      json.tally_wifi = [...json.tally_wifi, VIDEO.cam];
+      await route.fulfill({ response, json });
+    });
+    await page.goto("/#map");
+    const map = page.getByTestId("map");
+    await page.getByTestId("map-layer-video").click();
+    const box = map.locator(`.node.video:not(.row):not(.machine)[data-node="${VIDEO.cam}"]`);
+    const lampLine = box.getByTestId("map-node-lamp");
+    const tile = page.getByTestId("tile-connections");
+    // No light at all: it warns as any camera.
+    await expect(lampLine).toHaveAttribute("data-lamp", "none", { timeout: 40_000 });
+    // Its light joins on WiFi: its own way, no warning anywhere.
+    expect((await tally(`/_test/lamp?id=${LAMP}&to=${VIDEO.cam}&by=wifi&rssi=-60&letter=E`, { method: "POST" })).status).toBe(200);
+    await expect(lampLine).toHaveCount(0, { timeout: 30_000 });
+    await expect(box).not.toHaveClass(/\b(warn|bad)\b/);
+    await expect(tile.locator(".tile-sub")).not.toContainText("tally light");
+    const leg = map.locator(`[data-testid="map-edge"][data-edge="${legHash(LAMP)}"]`);
+    await expect(leg).toHaveAttribute("data-state", "ok");
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await tally("/_test/reset", { method: "POST" });
+  }
+  expect(msgs).toEqual([]);
+});

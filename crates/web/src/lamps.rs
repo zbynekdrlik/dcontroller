@@ -62,8 +62,10 @@ impl Trouble {
 /// such a camera runs on its USB, tally#1); or only old lights that name no
 /// driver (they reach the service over WiFi, [`Lamp::on_wifi`]). An old
 /// light beside the cambox's own is unknown, no fault: it may be the one on
-/// the USB until the cambox updates it. Nothing while no tally service
-/// answers ([`Service::lamps`] `None`): unknown is no fault.
+/// the USB until the cambox updates it. A camera whose light may run on
+/// WiFi (the box's `tally_wifi`, #292: cam1, cam3, cam4) warns only with
+/// no light at all. Nothing while no tally service answers
+/// ([`Service::lamps`] `None`): unknown is no fault.
 pub fn troubles(v: &VideoReport, services: &[Service]) -> Vec<(String, Trouble)> {
     let known: Vec<Vec<Lamp>> = services.iter().filter_map(Service::lamps).collect();
     if known.is_empty() {
@@ -81,6 +83,9 @@ pub fn troubles(v: &VideoReport, services: &[Service]) -> Vec<(String, Trouble)>
                 .collect();
             if mine.is_empty() {
                 Some((n.name.clone(), Trouble::Missing))
+            } else if v.wifi_tally(&n.name) {
+                // Its light may run on WiFi (#292, the box's `tally_wifi`).
+                None
             } else if mine.iter().any(|l| l.says_wifi()) {
                 Some((n.name.clone(), Trouble::Wifi))
             } else if mine.iter().any(|l| l.on_cambox()) {
@@ -241,6 +246,35 @@ mod tests {
         // An old light naming no driver beside the cambox's own may be the
         // one on its USB until the cambox updates it: unknown, no fault.
         assert_eq!(beside(lamp("ESP-OLD-7", "cam7", None, None)), []);
+    }
+
+    #[test]
+    fn a_camera_whose_light_may_run_on_wifi_warns_only_with_no_light() {
+        // #292, owner 18.12.2026: cam1, cam3 and cam4 may have their light
+        // on WiFi (the box's `tally_wifi`); every other camera keeps the
+        // warning, and no light at all still warns.
+        let mut v = video();
+        v.tally_wifi = vec!["CAM3".into()];
+        let s = tally(json!([
+            lamp("ESP-412110-3", "cam3", Some("wifi"), Some(-62)),
+            lamp("ESP-HAND-7", "cam7", Some("wifi"), Some(-60)),
+        ]));
+        assert_eq!(
+            troubles(&v, std::slice::from_ref(&s)),
+            [("cam7".to_owned(), Trouble::Wifi)]
+        );
+        let old = tally(json!([lamp("ESP-OLD-3", "cam3", None, None)]));
+        assert_eq!(
+            troubles(&v, &[old]),
+            [("cam7".to_owned(), Trouble::Missing)],
+            "an old light on cam3 is its WiFi way too"
+        );
+        let none = tally(json!([lamp("CAM7-usb", "cam7", Some("cambox"), None)]));
+        assert_eq!(
+            troubles(&v, &[none]),
+            [("cam3".to_owned(), Trouble::Missing)],
+            "no light at all warns whatever its way"
+        );
     }
 
     #[test]

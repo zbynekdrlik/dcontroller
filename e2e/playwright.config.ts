@@ -45,7 +45,7 @@ if (!process.env.TEST_WORKER_INDEX) {
 }
 writeFileSync(
   config,
-  `bind = "127.0.0.1:${port}"\nweb_dir = "${resolve(root, "crates/web/dist")}"\ndante_interface = "${routed.iface}"\nchanges_log = "${changes}"\nhistory_db = "${history}"\ndsync_nodes = ["${DSYNC.up}", "${DSYNC.down}", "${DSYNC.old}", "${DSYNC.newer}"]\nvideo_nodes_url = "http://${VIDEO.list}/video-nodes.json"\nother_networks = ["e2e1"]\n` +
+  `bind = "127.0.0.1:${port}"\nweb_dir = "${resolve(root, "crates/web/dist")}"\ndante_interface = "${routed.iface}"\nchanges_log = "${changes}"\nhistory_db = "${history}"\ndsync_nodes = ["${DSYNC.up}", "${DSYNC.down}", "${DSYNC.old}", "${DSYNC.newer}"]\nvideo_nodes_url = "http://${VIDEO.list}/video-nodes.json"\nother_networks = ["e2e1"]\ntally_wifi = ["${VIDEO.cam}-hand"]\n` +
     `far_dir = "${resolve(run, "far")}"\nfar_control = ["${resolve(root, "e2e/far-ctl.sh")}", "{action}", "{sender}"]\n` +
     `[[far_bridges]]\nsender = "${FAR.sender}"\nsender_ip = "${FAR.senderIp}"\nstream = "${FAR.stream}"\nports = [4441, 8801, 4456]\nprocess_id = 1\nclock = "system"\n` +
     `[[services]]\naddress = "${SERVICE.at}"\ntoken_file = "${SERVICE.tokenFile}"\n[[services]]\naddress = "${INTERCOM.at}"\n[[services]]\naddress = "${VDISPLAY.at}"\n[[services]]\naddress = "${NOSETTINGS.at}"\n` +

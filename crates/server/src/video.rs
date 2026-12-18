@@ -1037,6 +1037,8 @@ pub fn report(
         nodes,
         connections,
         left_out: history.left_out()?,
+        // The box's `tally_wifi`, set by the handler (#292).
+        tally_wifi: Vec::new(),
     })
 }
 

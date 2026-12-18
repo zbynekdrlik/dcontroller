@@ -261,6 +261,33 @@ async fn serves_static_files_and_spa_fallback() {
     assert_eq!((s, body.as_str()), (StatusCode::OK, "<html>shell</html>"));
 }
 
+#[tokio::test]
+async fn the_video_report_names_the_cameras_whose_tally_may_run_on_wifi() {
+    // #292, owner 18.12.2026: a site list in the box's config.
+    let c = Config::parse("web_dir = \"d\"\ntally_wifi = [\"cam1\", \"cam3\", \"cam4\"]").unwrap();
+    assert_eq!(c.tally_wifi, ["cam1", "cam3", "cam4"]);
+    assert!(
+        Config::parse("web_dir = \"d\"")
+            .unwrap()
+            .tally_wifi
+            .is_empty()
+    );
+    let d = web();
+    let shared = dcontroller::Shared {
+        tally_wifi: std::sync::Arc::new(c.tally_wifi),
+        ..off()
+    };
+    let res = app(d.path(), shared)
+        .oneshot(Request::get("/api/video").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let v: dcontroller_api::VideoReport = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v.tally_wifi, ["cam1", "cam3", "cam4"]);
+    assert!(v.wifi_tally("CAM3") && !v.wifi_tally("cam6"));
+}
+
 #[test]
 fn config_defaults_and_rejects_unknown_keys() {
     let c = Config::parse("web_dir = \"/srv/web\"").unwrap();
