@@ -1683,24 +1683,37 @@ mod tests {
             r.read("cam", c("b", &since, 4), at + s(4200), start + 120),
             (4, 120)
         );
-        // The same run_id with its start moved: a new run as well.
+        // The same run_id with its start moved: a new run as well, since
+        // its start (50 s), not since the last read (100 s).
         let later = time::OffsetDateTime::from_unix_timestamp(start + 100)
             .unwrap()
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap();
         assert_eq!(
-            r.read("cam", c("b", &later, 2), at + s(4230), start + 150),
-            (2, 30)
+            r.read("cam", c("b", &later, 2), at + s(4300), start + 150),
+            (2, 50)
         );
-        // A start it cannot read: one read's interval.
+        // A start it cannot read: its loss since then over the time since
+        // the last read (review 10 of PR #291), never one read's 10 s.
         assert_eq!(
-            r.read("cam", c("x", "?", 1), at + s(4240), start + 160),
-            (1, 10)
+            r.read("cam", c("x", "?", 1), at + s(4400), start + 250),
+            (1, 100)
         );
         // Another camera is its own.
         assert_eq!(
-            r.read("cam2", c("a", "?", 5), at + s(4240), start + 160),
+            r.read("cam2", c("a", "?", 5), at + s(4400), start + 250),
             (0, 10)
+        );
+        // A round of 10.9 s counts 11 s, not 10 (review 10: a fraction
+        // dropped every read made the rate 9 % high).
+        assert_eq!(
+            r.read(
+                "cam2",
+                c("a", "?", 5),
+                at + s(4400) + std::time::Duration::from_millis(10_900),
+                start + 261
+            ),
+            (0, 11)
         );
     }
 
