@@ -920,19 +920,19 @@ impl Store {
         Ok(out)
     }
 
-    /// A video connection's (or a camera's capture's) reads stored in each
-    /// window of [`Store::video_windows`]: one row a read (#292).
-    pub fn video_reads(&self, conn: &str, now: i64) -> Result<[u64; 4], String> {
+    /// The time of a video connection's (or a camera's capture's) oldest
+    /// read stored in each window of [`Store::video_windows`], `None` with
+    /// none there (#292).
+    pub fn video_oldest(&self, conn: &str, now: i64) -> Result<[Option<i64>; 4], String> {
         let db = self.conn();
         let mut q = db
-            .prepare_cached("SELECT COUNT(*) FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3")
+            .prepare_cached("SELECT MIN(t) FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3")
             .map_err(|e| e.to_string())?;
-        let mut out = [0; 4];
+        let mut out = [None; 4];
         for (i, span) in [300, 3600, 3 * 3600, 6 * 3600].into_iter().enumerate() {
-            let n: i64 = q
+            out[i] = q
                 .query_row(params![conn, now - span, now], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
-            out[i] = u64::try_from(n).unwrap_or(0);
         }
         Ok(out)
     }

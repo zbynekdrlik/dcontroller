@@ -889,9 +889,10 @@ pub struct VideoCapture {
     /// The last 6 hours (#200).
     #[serde(default)]
     pub lost_6h: u64,
-    /// What each window read of it, s (its reads there, one every 10 s;
-    /// windows as `lost_*`): the rate a minute is over what was read (#292).
-    /// 0 from a server before it: the whole window.
+    /// What each window read of it, s (since its oldest read there, plus
+    /// one read's interval, at most the window; windows as `lost_*`): the
+    /// rate a minute is over what was read (#292). 0 with no read there or
+    /// from a server before it: the whole window.
     #[serde(default)]
     pub covered_s: [u64; 4],
 }

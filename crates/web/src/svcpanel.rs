@@ -325,6 +325,7 @@ fn legs(
     chosen: Option<&str>,
     only: bool,
     video: Option<&dcontroller_api::VideoReport>,
+    services: &[svc::Service],
 ) -> Option<impl IntoView + use<>> {
     let all: Vec<svc::Link> = s
         .links()
@@ -341,7 +342,7 @@ fn legs(
         .map(|l| {
             let on = chosen == Some(l.id.as_str());
             // A camera's JPEG XS leg opens the video line it is (#289).
-            let hash = crate::services::leg_hash(video, s, &l);
+            let hash = crate::services::leg_hash(video, services, s, &l);
             let (st, weak) = crate::services::leg_state(&lamps, &l);
             let state = st.class();
             let chip = match state {
@@ -439,7 +440,13 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
         // report read now says.
         let legs = m.video.with(|v| {
             let v = v.as_ref().and_then(|v| v.as_ref().ok());
-            leg.with_value(|l| legs(&s, l.as_deref(), false, v))
+            m.services.with(|all| {
+                let all = all
+                    .as_ref()
+                    .and_then(|a| a.as_ref().ok())
+                    .map_or(&[][..], |a| a.as_slice());
+                leg.with_value(|l| legs(&s, l.as_deref(), false, v, all))
+            })
         });
         view! {
             <div class="svc-panel" data-testid="svc-panel" data-service=s.id.clone()>
@@ -661,7 +668,13 @@ pub fn LegRow(service: String, id: String) -> impl IntoView {
             Some(s) => {
                 let row = m.video.with(|v| {
                     let v = v.as_ref().and_then(|v| v.as_ref().ok());
-                    id.with_value(|id| legs(&s, Some(id), true, v))
+                    m.services.with(|all| {
+                        let all = all
+                            .as_ref()
+                            .and_then(|a| a.as_ref().ok())
+                            .map_or(&[][..], |a| a.as_slice());
+                        id.with_value(|id| legs(&s, Some(id), true, v, all))
+                    })
                 });
                 view! { <div data-testid="svc-leg-part" data-service=s.id.clone()>{row}</div> }
                     .into_any()

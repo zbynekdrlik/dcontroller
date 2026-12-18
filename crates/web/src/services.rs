@@ -96,7 +96,7 @@ pub fn leg_troubles(
             s.links()
                 .into_iter()
                 // A leg that is a video line counts as that line (#289).
-                .filter(move |l| drawn(video, s, l) == Drawn::Own)
+                .filter(move |l| drawn(video, services, s, l) == Drawn::Own)
                 .filter_map(move |l| {
                     let (state, words) = leg_state(&lamps, &l);
                     (state >= State::Warn).then(|| {
@@ -132,7 +132,7 @@ fn with_legs(
     for l in s.links() {
         let (state, weak) = leg_state(&lamps, &l);
         // A camera's JPEG XS leg is the strih's line of the same link (#289).
-        match drawn(video, s, &l) {
+        match drawn(video, services, s, &l) {
             Drawn::Nothing => continue,
             // `drawn` reads the report `map::with_video` drew, so the line
             // is there; never a second line for it.
@@ -216,10 +216,11 @@ pub enum Drawn {
 /// by name (`host_box`'s rule: an address is no name), and the video node
 /// the report says runs at its host (`VideoNode.host`, #260) at the
 /// service's own port (`VideoNode.port`: vcapture serves both on one), else
-/// the only node there that names no port: every service on a PC says the
-/// PC's name (contract §2), so on a PC with two cameras the port tells
-/// them apart, and without it a leg stays its own line.
-pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
+/// the only node there unless another service of that PC is listed at its
+/// port: every service on a PC says the PC's name (contract §2), so on a PC
+/// with two cameras the port tells them apart, and without it a leg stays
+/// its own line.
+pub fn drawn(video: Option<&VideoReport>, services: &[Service], s: &Service, l: &Link) -> Drawn {
     if !l.kind.eq_ignore_ascii_case("jpeg-xs") {
         return Drawn::Own;
     }
@@ -232,8 +233,8 @@ pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
     let by_name = s.host.parse::<std::net::IpAddr>().is_err();
     let short = s.host.split('.').next().unwrap_or(&s.host);
     // Its camera at its host: the node at its own port (vcapture serves
-    // its video read and its status on one port), else the only node
-    // there that names no port.
+    // its video read and its status on one port), else the only node there
+    // when no other service of that PC is listed at that node's port.
     let port =
         s.id.rsplit_once(':')
             .and_then(|(_, p)| p.parse::<u16>().ok());
@@ -247,7 +248,14 @@ pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
         })
         .collect();
     let by_port = at_host.iter().find(|n| n.port.is_some() && n.port == port);
-    let lone = (at_host.len() == 1 && at_host[0].port.is_none()).then(|| at_host[0]);
+    // A port another service of that PC is listed at is that one's camera.
+    let claimed = |p: Option<u16>| {
+        p.is_some()
+            && services.iter().any(|o| {
+                o.id != s.id && o.host.eq_ignore_ascii_case(&s.host) && port_of(&o.id) == p
+            })
+    };
+    let lone = (at_host.len() == 1 && !claimed(at_host[0].port)).then(|| at_host[0]);
     let camera: Vec<&str> = s
         .machine
         .iter()
@@ -272,10 +280,20 @@ pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
     }
 }
 
+/// The port of a service's id (`host:port`), `None` without one.
+fn port_of(id: &str) -> Option<u16> {
+    id.rsplit_once(':').and_then(|(_, p)| p.parse().ok())
+}
+
 /// Where the service panel's row of a leg leads: its line, the video line
 /// it is (#289), none when it draws nothing.
-pub fn leg_hash(video: Option<&VideoReport>, s: &Service, l: &Link) -> Option<String> {
-    match drawn(video, s, l) {
+pub fn leg_hash(
+    video: Option<&VideoReport>,
+    services: &[Service],
+    s: &Service,
+    l: &Link,
+) -> Option<String> {
+    match drawn(video, services, s, l) {
         Drawn::Own => Some(
             Sel::Leg {
                 service: s.id.clone(),
@@ -756,11 +774,11 @@ mod tests {
         let cam2 = vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("ok", &[]));
         let l = &cam2.links()[0];
         assert_eq!(
-            leg_hash(Some(&v), &cam2, l),
+            leg_hash(Some(&v), &[], &cam2, l),
             Some(Sel::Video { id: CAM2.into() }.hash())
         );
         assert_eq!(
-            leg_hash(None, &cam2, l),
+            leg_hash(None, &[], &cam2, l),
             Some(
                 Sel::Leg {
                     service: "10.77.9.62:8896".into(),
@@ -779,7 +797,7 @@ mod tests {
                 !g.nodes.iter().any(|n| n.kind == NodeKind::Leg),
                 "{out}: no box of the leg's own"
             );
-            assert_eq!(leg_hash(Some(&v), &cam2, l), None, "{out}");
+            assert_eq!(leg_hash(Some(&v), &[], &cam2, l), None, "{out}");
         }
     }
 
@@ -861,7 +879,7 @@ mod tests {
         assert_eq!(legs_of(&g, "10.77.9.65:8896"), 0);
         assert!(!g.nodes.iter().any(|n| n.kind == NodeKind::Leg));
         assert!(leg_troubles(std::slice::from_ref(&cam5), Some(&v)).is_empty());
-        assert_eq!(leg_hash(Some(&v), &cam5, &cam5.links()[0]), None);
+        assert_eq!(leg_hash(Some(&v), &[], &cam5, &cam5.links()[0]), None);
         // Two cameras on one PC (one host): each vcapture is its own
         // machine's camera, never the first node at the host; a node left
         // out there leaves the other's line alone.

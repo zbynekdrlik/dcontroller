@@ -1005,14 +1005,21 @@ pub fn report(
         if n.capture.is_some() {
             let id = capture_id(&n.name);
             let w = history.video_windows(&id, now)?;
-            // What each window read of it: its reads, one every READ_EVERY.
-            let reads = history.video_reads(&id, now)?;
+            // What each window read of it: since its oldest read there, plus
+            // that read's own interval, at most the window (a round of reads
+            // can take longer than READ_EVERY: never reads × READ_EVERY).
+            let oldest = history.video_oldest(&id, now)?;
             n.capture = Some(api::VideoCapture {
                 lost_5m: w[0].0,
                 lost_1h: w[1].0,
                 lost_3h: w[2].0,
                 lost_6h: w[3].0,
-                covered_s: reads.map(|r| r * READ_EVERY.as_secs()),
+                covered_s: std::array::from_fn(|i| {
+                    let span = [300, 3600, 3 * 3600, 6 * 3600][i];
+                    oldest[i].map_or(0, |t| {
+                        (u64::try_from(now - t).unwrap_or(0) + READ_EVERY.as_secs()).min(span)
+                    })
+                }),
             });
         }
     }
