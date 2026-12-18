@@ -212,10 +212,12 @@ pub enum Drawn {
 /// camera to the leg's end), never a second line; with the camera or that
 /// end left out of the Map (#182), or its service off or not answering,
 /// it draws nothing; any other leg, or one with no video read, is its own
-/// line. The camera is found by its names, surest first: the service's
-/// machine, its host by name (`host_box`'s rule: an address is no name),
-/// then each video node the report says runs at its host (`VideoNode.host`,
-/// #260), so a second camera on that PC keeps its own line.
+/// line. The camera is found by its names: the service's machine, its host
+/// by name (`host_box`'s rule: an address is no name), and the video node
+/// the report says runs at its host (`VideoNode.host`, #260) when it is the
+/// only one there: every service on a PC says the PC's name (contract §2),
+/// so on a PC with two cameras neither tells which camera a leg is and it
+/// stays its own line.
 pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
     if !l.kind.eq_ignore_ascii_case("jpeg-xs") {
         return Drawn::Own;
@@ -228,13 +230,7 @@ pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
     };
     let by_name = s.host.parse::<std::net::IpAddr>().is_err();
     let short = s.host.split('.').next().unwrap_or(&s.host);
-    let own: Vec<&str> = s
-        .machine
-        .iter()
-        .map(|m| m.name.as_str())
-        .chain([s.host.as_str(), short].into_iter().filter(|_| by_name))
-        .collect();
-    let at_host = v
+    let at_host: Vec<&str> = v
         .nodes
         .iter()
         .filter(|n| {
@@ -242,7 +238,15 @@ pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
                 .as_deref()
                 .is_some_and(|h| h.eq_ignore_ascii_case(&s.host))
         })
-        .map(|n| n.name.as_str());
+        .map(|n| n.name.as_str())
+        .collect();
+    let camera: Vec<&str> = s
+        .machine
+        .iter()
+        .map(|m| m.name.as_str())
+        .chain([s.host.as_str(), short].into_iter().filter(|_| by_name))
+        .chain(at_host.first().copied().filter(|_| at_host.len() == 1))
+        .collect();
     let record = |name: &str| {
         v.connections.iter().find(|c| {
             c.direction == "in"
@@ -251,11 +255,11 @@ pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
                 && c.from_name().eq_ignore_ascii_case(name)
         })
     };
-    match own.iter().copied().chain(at_host).find_map(record) {
+    match camera.iter().copied().find_map(record) {
         Some(c) if v.drawn().any(|d| d.id == c.id) => Drawn::Video(c.id.clone()),
         // Its line has an end left out (#182).
         Some(_) => Drawn::Nothing,
-        None if v.left_out(&l.to) || own.iter().any(|n| v.left_out(n)) => Drawn::Nothing,
+        None if v.left_out(&l.to) || camera.iter().any(|n| v.left_out(n)) => Drawn::Nothing,
         None => Drawn::Own,
     }
 }
