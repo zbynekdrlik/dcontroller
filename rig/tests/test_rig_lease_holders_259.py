@@ -78,6 +78,8 @@ def _top(lease):
 def _members(lease):
     out = {}
     for p in sorted((lease / "holders").glob("*.json")):
+        if not p.is_file():
+            continue
         data = json.loads(p.read_text())
         out[data["run_id"]] = (p.stem, data)
     return out
@@ -618,3 +620,92 @@ def test_a_beat_gives_the_top_to_a_live_holder_once_the_kept_one_is_dead(tmp_pat
     top = _top(lease)
     assert top["run_id"] == "2" and top["resources"] == ["resolume-snv"], top
     assert set(_members(lease)) == {"1", "2"}, "a beat drops nothing: the next join or release does"
+
+
+# --- the second review of 18.12.2026 --------------------------------------------------------------------
+
+
+def _top_names_a_written_holder(lease):
+    top = json.loads((lease / "holder.json").read_text())
+    return (lease / "holders" / (top["lease_id"] + ".json")).is_file()
+
+
+def test_the_top_names_a_written_holder_at_every_step_of_a_release_and_a_join(tmp_path, monkeypatch):
+    """A beat of another holder reads a top naming no written holder as camera-box's takeover (lost):
+    a release or a join must never leave that window, even for a microsecond."""
+    lease = tmp_path / "lock"
+    _ok(_acquire(lease, RS, "1", "strih-snv", stale=180))
+    _ok(_acquire(lease, SP, "2", "resolume-snv", stale=180))
+    seen = []
+    real = rlho._drop
+
+    def spy(hfd, m):
+        real(hfd, m)
+        seen.append(_top_names_a_written_holder(lease))
+
+    monkeypatch.setattr(rlho, "_drop", spy)
+    assert rlho.release(str(lease), "1")[1] == 0  # restreamer, the top
+    assert seen == [True], seen
+    _ok(_acquire(lease, RS, "1", "strih-snv", stale=180))
+    _age(_member_beat(lease, "2"), 600)  # songplayer, now the top, dies
+    seen.clear()
+    record = rlho.new_record("zbynekdrlik/obs", "3", "https://x/3", "job", "2099-01-01T00:00:00Z",
+                             stale_secs="180", atoms=["stream-pp"])
+    assert rlho.join(str(lease), record, 5400, status=lambda *_: "in_progress")[1] == 0
+    assert seen == [True], seen
+
+
+def test_a_joiner_s_file_exists_before_the_top_names_its_atoms(tmp_path, monkeypatch):
+    lease = tmp_path / "lock"
+    _ok(_acquire(lease, RS, "1", "strih-snv", stale=180))
+    seen = []
+    real = rlho.write_json_at
+
+    def spy(dfd, name, data):
+        if name == rlho.TOP:
+            seen.append(all((lease / "holders" / (lid + ".json")).is_file()
+                            for lid in [data["lease_id"], record["lease_id"]]))
+        real(dfd, name, data)
+
+    monkeypatch.setattr(rlho, "write_json_at", spy)
+    record = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", atoms=["resolume-snv"])
+    assert rlho.join(str(lease), record, 5400, status=lambda *_: "in_progress")[1] == 0
+    assert seen == [True], "the view would read the joiner's atoms free between the top and its file"
+
+
+def test_a_beat_never_rewrites_a_top_that_was_stale_before_it(tmp_path):
+    """Every holder silent past the top threshold: camera-box's copy may be reclaiming right now, so the
+    first beat after it only touches; the next beat (the top fresh again) hands the top on."""
+    lease = tmp_path / "lock"
+    _two_disjoint(lease, stale=180)
+    for p in (lease / "heartbeat", _member_beat(lease, "1"), _member_beat(lease, "2")):
+        _age(p, 600)
+    assert _bash(lease, 'rig_lease_refresh_if_mine "$@"', SP, "2", "900").returncode == 0
+    assert _top(lease)["run_id"] == "1"
+    assert _bash(lease, 'rig_lease_refresh_if_mine "$@"', SP, "2", "900").returncode == 0
+    assert _top(lease)["run_id"] == "2"
+
+
+def test_a_refusal_by_an_old_protocol_top_on_other_atoms_still_names_it(tmp_path):
+    lease = tmp_path / "lock"
+    lease.mkdir()
+    (lease / "holder.json").write_text(json.dumps({
+        "repo": CB, "run_id": "47904353395", "run_url": "https://x", "job": "full-path",
+        "acquired_at": "2026-12-18T12:00:00Z", "expected_release_at": "2099-01-01T00:00:00Z",
+        "resources": ["strih-snv"]}))
+    (lease / "heartbeat").touch()
+    reply = rlw.acquire(str(lease), _body(SP, "2", "resolume-snv"), 5400)
+    assert reply.status == 409, reply.payload
+    assert reply.payload["holder"]["repo"] == CB and reply.payload["heartbeat_age_s"] is not None, reply.payload
+
+
+def test_a_planted_non_empty_directory_never_wedges_a_join_or_a_release(tmp_path):
+    lease = tmp_path / "lock"
+    _two_disjoint(lease)
+    planted = lease / "holders" / ("c" * 32 + ".json")
+    planted.mkdir()
+    (planted / "x").write_text("x")
+    r = _acquire(lease, "zbynekdrlik/obs", "3", "stream-pp")
+    assert r.stdout.splitlines()[-1] == "rc=0", r.stdout + r.stderr
+    assert _bash(lease, 'rig_lease_release "$@"', "3").returncode == 0
+    assert set(_members(lease)) == {"1", "2"}
