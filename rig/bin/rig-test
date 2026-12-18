@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""dcontroller#259 step 3: the on-demand rig test of a venue. The code and its doc: rig_test.py beside this file
+(found through realpath, so a run started through ~/rig-live/current keeps its own release)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import rig_test  # noqa: E402
+
+sys.exit(rig_test.cli())

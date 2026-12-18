@@ -31,6 +31,12 @@ Environment=RIG_LEASE_SERVE_DIR=/run/rig-lease/serve
 # The write routes' bearer token: a 0600 file of this account (rig/lease/rig_lease_write.py refuses
 # any other mode or owner), read per request, never printed.
 Environment=RIG_LEASE_TOKEN_FILE=%h/.secrets/rig-lease-token
+# dcontroller#259 step 3: the rig test's start route and its reports (rig/lease/rig_test_routes.py). The token
+# is this account's own 0600 file (dcontroller made it, never printed); the report dir is a shared parent like
+# the lease's, made by airuleset. Each test runs as its own transient unit rig-test-<id>, so a restart of this
+# server never stops a running test.
+Environment=RIG_TEST_TOKEN_FILE=%h/.secrets/rig-test-token
+Environment=RIG_TEST_DIR=/var/lib/rig-test
 # No UMask=: under the default ACL of /var/lib/rig-lease the kernel does not apply the umask; the
 # create modes in the code (0666 / 0660 files, 0777 / 0770 dirs) keep the ACL mask open for the other
 # lease account.

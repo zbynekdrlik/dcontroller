@@ -1,0 +1,13 @@
+# The venues the rig test knows (dcontroller#259 step 3), with what is between boxes or dcontroller's own: the
+# venue's lease group, where its dcontroller's readiness answers from dev1, and the names of the logins in this
+# account's secret store (never a value). A box's own facts (addresses, cameras, NDI names) are mediabox's and
+# come from its helper bundle (scripts/strih-boxes/*.env, rig/pins.toml).
+
+[pp]
+# the venue's group of rig/lease/rig-lease-resources.txt: pp-cams, strih-pp, stream-pp, resolume-pp
+lease = "pp"
+# GET /api/readiness of PP's dcontroller (#294), as dev1 reaches it
+readiness_url = "http://100.101.72.101:18797/api/readiness"
+# airuleset.py secret exec --file ~/.secrets/<name>: the cameras' root login and the stream box's login
+cam_login = "rig-cam-login"
+stream_login = "rig-cam-login"

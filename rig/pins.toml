@@ -1,0 +1,22 @@
+# The external, read-only inputs of the rig tools, each pinned by its sha256 (dcontroller#259, intake design
+# point 5: a box-side helper comes from mediabox's pinned helper bundle, never as a copy here).
+# rig/bin/rig_artifacts.py fetches one into a cache keyed by these hashes and verifies it before any use;
+# `rig_artifacts.py fetch` does it ahead of a run. A new version is a change of this file (a release).
+
+[mediabox-helpers]
+# mediabox's helper bundle (camera-box release asset): the box facts (scripts/strih-boxes/*.env), the pins
+# (scripts/*.pin), camera-set.sh and obs_phase2.py that the event load and the grade read.
+url = "https://github.com/zbynekdrlik/camera-box/releases/download/v1.8.40/mediabox-helpers.tar.gz"
+sha256 = "b72e79bae353a24ead8ef2d81f7a6771feeba237f55ce972011fbc87526fee26"
+
+[[mediabox-helpers.add]]
+# Not in the bundle yet (rig_links_check.py reads it for the cameras' vcapture pin): mediabox's file at the
+# bundle's own commit, until camera-box adds it to the bundle.
+path = "scripts/capture-release.pin"
+url = "https://raw.githubusercontent.com/zbynekdrlik/camera-box/47172f8781bf2de09a08ece8b59c28ad919b263f/scripts/capture-release.pin"
+sha256 = "f3b97839643e7fb28babb37c8f275686e70f6f6d6da271e38fd6ba05dcccdf46"
+
+[probe-tools]
+# vstack's measuring tools (vstack#72): ndi-recv-probe is the cambox monitors' NDI receive of the event load.
+url = "https://github.com/zbynekdrlik/vstack/releases/download/v1.9.12/vcapture-probe-tools-linux-amd64.tar.gz"
+sha256 = "aa1c1034f70cc5ee5179ae3b939d40d6cef8700ad5c6713b0fd8cb393bf75f2e"

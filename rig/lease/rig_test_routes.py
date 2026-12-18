@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""dcontroller#259 step 3 -- the rig test's routes on the rig server (rig-lease-server.py, :8890). dcontroller's
+page starts a venue's rig test and reads its reports through these (design: #259 comment "Design: the on-demand
+rig test"):
+
+  POST /rig-test/start  {venue, minutes}  with `Authorization: Bearer <token>`
+       202 {id}       the runner (bin/rig-test of the server's own release) runs as the transient user unit
+                      `rig-test-<id>` (`systemd-run --user --collect`); its report is `<report dir>/<id>.json`
+       400 {error}    no JSON object, a venue rig/facts/venues.toml does not name, minutes not a whole 1..30
+       401 {error}    no or a wrong bearer token, or no usable token file (every start is refused then)
+       409 {error}    a rig test of that venue runs
+       503 {error}    the report dir cannot be used, or the unit could not be started
+  GET /rig-test.json  {running: [{id, venue, minutes, started}], runs: [report, ...]}
+       `runs` = the last RUNS reports, newest first, a running test's partial one included; a report whose
+       runner ended without finishing it reads `verdict: "error"` with a step naming that (the file is not
+       changed).
+
+The token file is `--rig-test-token-file` of the server (default $RIG_TEST_TOKEN_FILE or
+~/.secrets/rig-test-token): a regular file of this account with no group/other bits, read per request
+(rig_lease_write.read_token), never printed. A test runs while its report has no `ended` and its unit is active;
+the server writes the report's first version BEFORE it starts the unit, so a second start sees it at once.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+HERE = Path(os.path.realpath(__file__)).parent
+RELEASE = HERE.parent
+sys.path.insert(0, str(RELEASE / "bin"))
+import rig_lease_write as rlw  # noqa: E402
+import rig_test_store as store  # noqa: E402
+
+START_PATH = "/rig-test/start"
+LIST_PATH = "/rig-test.json"
+MAX_BODY = 1024
+MINUTES = range(1, 31)
+RUNS = 20
+UNIT_PREFIX = "rig-test-"
+SYSTEMCTL_TIMEOUT_S = 10
+RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
+STOP_GRACE_S = 600  # the runner's clean-up after a stop (the grade's stop, the load's stop, the lease)
+
+
+def default_token_file() -> str:
+    return os.environ.get("RIG_TEST_TOKEN_FILE") or os.path.join(os.path.expanduser("~"), ".secrets",
+                                                                 "rig-test-token")
+
+
+def unit_name(run_id: str) -> str:
+    return f"{UNIT_PREFIX}{run_id}"
+
+
+def runner_command(run_id: str, venue: str, minutes: int, out: str, env: dict) -> list:
+    """The systemd-run line of one test: the runner of THIS release (realpath, never through `current`), the
+    lease dir and the report dir the server uses passed on (a transient unit gets the user manager's
+    environment, not the server's)."""
+    cmd = ["systemd-run", "--user", "--unit", unit_name(run_id), "--collect", "--quiet",
+           "--property=KillMode=mixed", f"--property=TimeoutStopSec={STOP_GRACE_S}",
+           f"--property=RuntimeMaxSec={minutes * 60 + 3600}",
+           f"--description=dcontroller rig test {run_id} ({venue}, {minutes} min, #259)"]
+    cmd += [f"--setenv={k}={v}" for k, v in sorted(env.items()) if v]
+    return cmd + ["--", sys.executable, str(RELEASE / "bin" / "rig-test"), "--venue", venue, "--minutes",
+                  str(minutes), "--id", run_id, "--out", out]
+
+
+def spawn(cmd: list) -> None:
+    """Start the unit; raises OSError with systemd-run's own words when it refuses."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=SYSTEMCTL_TIMEOUT_S * 3)
+    except subprocess.TimeoutExpired as exc:
+        raise OSError(f"systemd-run did not answer in {exc.timeout} s") from exc
+    if r.returncode != 0:
+        raise OSError(f"systemd-run rc {r.returncode}: {(r.stderr or r.stdout).strip()[:300]}")
+
+
+def unit_running(name: str) -> bool:
+    """Whether the user unit runs now. A query that fails reads as running: a start is refused rather than run
+    twice."""
+    try:
+        r = subprocess.run(["systemctl", "--user", "show", "--property=ActiveState", "--value", name],
+                           capture_output=True, text=True, timeout=SYSTEMCTL_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"rig-test routes: systemctl could not tell whether {name} runs ({exc!r}): read as running",
+              file=sys.stderr)
+        return True
+    if r.returncode != 0:
+        print(f"rig-test routes: systemctl rc {r.returncode} for {name}: read as running", file=sys.stderr)
+        return True
+    return r.stdout.strip() in RUNNING_STATES
+
+
+@dataclass
+class Routes:
+    """The two routes of one server. Everything outside the process (systemd, the clock) is a field, so a
+    test gives its own."""
+
+    report_dir: str
+    token_file: str
+    venues: Callable[[], dict] = store.load_venues
+    spawn: Callable[[list], None] = spawn
+    unit_running: Callable[[str], bool] = unit_running
+    now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+    runner_env: dict = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    # -- GET /rig-test.json -------------------------------------------------------------------------------
+    def _view(self, report: dict) -> tuple:
+        """-> (the report as listed, running?)."""
+        if report.get("ended") is not None:
+            return report, False
+        if self.unit_running(unit_name(str(report.get("id")))):
+            return report, True
+        dead = dict(report, verdict="error", steps=list(report.get("steps") or []) + [{
+            "step": "runner", "ok": False,
+            "lines": [f"the runner ended without finishing its report (unit {unit_name(str(report.get('id')))} "
+                      "is not running)"]}])
+        return dead, False
+
+    def listing(self) -> dict:
+        running, runs = [], []
+        for i, report in enumerate(store.read_reports(self.report_dir)):
+            if i < RUNS or report.get("ended") is None:
+                view, live = self._view(report)
+                if live:
+                    running.append({k: report.get(k) for k in ("id", "venue", "minutes", "started")})
+                if i < RUNS:
+                    runs.append(view)
+        return {"running": running, "runs": runs}
+
+    # -- POST /rig-test/start -----------------------------------------------------------------------------
+    def start(self, auth_header: str | None, raw: bytes | None) -> rlw.Reply:
+        """One start: the auth, the body, the running check, the report's first version, the unit. Never
+        raises."""
+        try:
+            if not rlw.authorized(auth_header, self.token_file):
+                return rlw.Reply(401, {"error": "unauthorized"})
+            if raw is None:
+                return rlw.Reply(400, {"error": f"the body must be a JSON object of at most {MAX_BODY} bytes"})
+            body = rlw.parse_body(raw)
+            venue, minutes = self._validated(body)
+            with self.lock:
+                return self._start(venue, minutes)
+        except rlw.Reply as reply:
+            if reply.payload.get("error") == "bad_json":
+                return rlw.Reply(400, {"error": "the body is no JSON object"})
+            return reply
+        except Exception as exc:  # noqa: BLE001 - one route's bug is a 503 with its name, never a dropped connection
+            print(f"rig-test routes: start raised {exc!r}", file=sys.stderr)
+            return rlw.Reply(503, {"error": f"the start failed: {type(exc).__name__}"})
+
+    def _validated(self, body: dict) -> tuple:
+        try:
+            venues = self.venues()
+        except store.StoreError as exc:
+            raise rlw.Reply(503, {"error": f"the venues cannot be read: {exc}"})
+        venue = body.get("venue")
+        if not isinstance(venue, str) or venue not in venues:
+            raise rlw.Reply(400, {"error": f"venue must be one of: {', '.join(sorted(venues))}"})
+        minutes = body.get("minutes")
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes not in MINUTES:
+            raise rlw.Reply(400, {"error": f"minutes must be a whole number from {MINUTES.start} to "
+                                           f"{MINUTES.stop - 1}"})
+        return venue, minutes
+
+    def _start(self, venue: str, minutes: int) -> rlw.Reply:
+        try:
+            store.ensure_dir(self.report_dir)
+        except store.StoreError as exc:
+            return rlw.Reply(503, {"error": str(exc)})
+        for report in store.read_reports(self.report_dir):
+            if report.get("venue") == venue and self._view(report)[1]:
+                return rlw.Reply(409, {"error": f"a rig test of {venue} runs: {report.get('id')} since "
+                                                f"{report.get('started')}"})
+        now = self.now()
+        run_id = store.new_id(venue, now)
+        report = {"id": run_id, "venue": venue, "minutes": minutes, "started": store.utc(now), "ended": None,
+                  "verdict": None, "steps": []}
+        try:
+            path = store.write_report(self.report_dir, report)
+        except store.StoreError as exc:
+            return rlw.Reply(503, {"error": str(exc)})
+        env = dict(self.runner_env, RIG_TEST_DIR=self.report_dir)
+        try:
+            self.spawn(runner_command(run_id, venue, minutes, path, env))
+        except OSError as exc:
+            report.update(ended=store.utc(self.now()), verdict="error",
+                          steps=[{"step": "start", "ok": False, "lines": [f"the runner could not start: {exc}"]}])
+            try:
+                store.write_report(self.report_dir, report)
+            except store.StoreError as exc2:
+                print(f"rig-test routes: {exc2}", file=sys.stderr)
+            return rlw.Reply(503, {"error": f"the runner could not start: {exc}"})
+        return rlw.Reply(202, {"id": run_id}, note=f"rig test {run_id} ({venue}, {minutes} min)")
