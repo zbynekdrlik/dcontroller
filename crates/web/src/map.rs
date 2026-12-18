@@ -2773,6 +2773,7 @@ mod tests {
             lost_1h: n,
             lost_3h: n,
             lost_6h: n,
+            covered_s: 0,
         };
         for (span, ok, warn, bad) in [
             (Span::M5, 5, 6, 15),
@@ -2819,6 +2820,7 @@ mod tests {
             lost_1h: h1,
             lost_3h: h1,
             lost_6h: h1,
+            covered_s: 0,
         };
         let conn = |id: &str, source: &str| VideoConn {
             id: id.into(),

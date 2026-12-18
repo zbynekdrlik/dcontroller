@@ -884,6 +884,12 @@ pub struct VideoCapture {
     /// The last 6 hours (#200).
     #[serde(default)]
     pub lost_6h: u64,
+    /// How long its stored history is, s (now less its oldest read): a
+    /// window longer than that holds only this much (#292: the rate a
+    /// minute is over what was read). 0 from a server before it: the
+    /// whole window.
+    #[serde(default)]
+    pub covered_s: u64,
 }
 
 /// One video connection: a source into a sink, as the node that reports it

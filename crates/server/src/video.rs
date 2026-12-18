@@ -979,12 +979,15 @@ pub fn report(
     // A camera node's own loss, from what was stored of it.
     for n in &mut nodes {
         if n.capture.is_some() {
-            let w = history.video_windows(&capture_id(&n.name), now)?;
+            let id = capture_id(&n.name);
+            let w = history.video_windows(&id, now)?;
+            let first = history.video_first(&id)?;
             n.capture = Some(api::VideoCapture {
                 lost_5m: w[0].0,
                 lost_1h: w[1].0,
                 lost_3h: w[2].0,
                 lost_6h: w[3].0,
+                covered_s: first.map_or(0, |t| u64::try_from(now - t).unwrap_or(0)),
             });
         }
     }
@@ -1628,10 +1631,23 @@ mod tests {
                 lost_5m: 3,
                 lost_1h: 7,
                 lost_3h: 12,
-                lost_6h: 12
+                lost_6h: 12,
+                // Its oldest read, 7 h ago (#292).
+                covered_s: 7 * 3600,
             })
         );
         assert_eq!(r.nodes[1].capture, None);
+        // A camera read for a minute only says so.
+        history
+            .add_video(&capture_id("cam7"), &p(now - 60, 0))
+            .unwrap();
+        history
+            .add_video(&capture_id("cam7"), &p(now - 10, 9))
+            .unwrap();
+        latest.write().unwrap().nodes = vec![node("cam7", Some(api::VideoCapture::default()))];
+        let r = report(&latest, &history, now).unwrap();
+        let c = r.nodes[0].capture.clone().unwrap();
+        assert_eq!((c.lost_5m, c.covered_s), (9, 60));
     }
 
     #[test]

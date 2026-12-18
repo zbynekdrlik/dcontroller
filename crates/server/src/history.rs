@@ -920,6 +920,15 @@ impl Store {
         Ok(out)
     }
 
+    /// The time of a video connection's (or a camera's capture's) oldest
+    /// stored read, `None` with none (#292).
+    pub fn video_first(&self, conn: &str) -> Result<Option<i64>, String> {
+        self.conn()
+            .prepare_cached("SELECT MIN(t) FROM video WHERE conn = ?1")
+            .and_then(|mut q| q.query_row(params![conn], |r| r.get(0)))
+            .map_err(|e| e.to_string())
+    }
+
     /// A JPEG XS link's lost slices and its resend's counts (#281) in the
     /// windows of [`Store::video_windows`].
     pub fn video_jxs_windows(
