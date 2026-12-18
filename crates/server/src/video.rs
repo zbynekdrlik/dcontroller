@@ -1693,6 +1693,32 @@ mod tests {
         latest.write().unwrap().nodes = vec![node("cam8", Some(api::VideoCapture::default()))];
         let r = report(&latest, &history, now).unwrap();
         assert_eq!(r.nodes[0].capture.clone().unwrap().covered_s[0], 298);
+        // A gap inside a window is no time read (review 7 of PR #291): read
+        // 30 min this morning, off, back for the last hour; each gap
+        // between reads counts up to three reads' interval.
+        let cam9 = capture_id("cam9");
+        for k in 0..180 {
+            history
+                .add_video(&cam9, &p(now - 5 * 3600 + k * 10, 0))
+                .unwrap();
+        }
+        for k in 0..360 {
+            history
+                .add_video(&cam9, &p(now - 3590 + k * 10, 0))
+                .unwrap();
+        }
+        latest.write().unwrap().nodes = vec![node("cam9", Some(api::VideoCapture::default()))];
+        let r = report(&latest, &history, now).unwrap();
+        let c = r.nodes[0].capture.clone().unwrap().covered_s;
+        assert_eq!(
+            c[1], 3600,
+            "the last hour read whole, never more than the window"
+        );
+        assert_eq!(
+            c[3],
+            1800 + 3600 + 30,
+            "the morning's 30 min, the hour, one gap of 30 s"
+        );
     }
 
     #[test]

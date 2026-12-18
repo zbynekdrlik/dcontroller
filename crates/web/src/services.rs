@@ -1012,6 +1012,59 @@ mod tests {
     }
 
     #[test]
+    fn a_port_is_claimed_by_a_service_of_the_same_pc_by_its_name_or_its_host_only() {
+        // Review 7 of PR #291: the other service of the PC is listed by
+        // name, this one by address: one PC by its machine name. A service
+        // of another PC at that port claims nothing.
+        let mut v = strih_video();
+        v.nodes[1].host = Some("10.77.9.70".into());
+        v.nodes[1].port = Some(8897);
+        let a = vcapture(
+            "10.77.9.70:8896",
+            Some("mediabox-x"),
+            jxs_leg("warn", &["a"]),
+        );
+        let mut b = vcapture(
+            "mediabox-x.lan:8897",
+            Some("mediabox-x"),
+            jxs_leg("ok", &[]),
+        );
+        b.host = "mediabox-x.lan".into();
+        let g = video_rig(&v, &[a.clone(), b]);
+        assert_eq!(legs_of(&g, "10.77.9.70:8896"), 1, "cam3 is the other's");
+        let elsewhere = vcapture("10.77.9.71:8897", Some("mediabox-y"), jxs_leg("ok", &[]));
+        let g = video_rig(&v, &[a.clone(), elsewhere.clone()]);
+        assert_eq!(
+            legs_of(&g, "10.77.9.70:8896"),
+            0,
+            "another PC's port is no claim"
+        );
+        // The panel's row follows the same rule with every service.
+        let l = &a.links()[0];
+        assert_eq!(
+            leg_hash(Some(&v), &[a.clone(), elsewhere], &a, l),
+            Some(
+                Sel::Video {
+                    id: "jxs:strih-snv:JXS cam3 src".into()
+                }
+                .hash()
+            )
+        );
+        let mut c = vcapture("10.77.9.70:8897", Some("mediabox-x"), jxs_leg("ok", &[]));
+        c.host = "10.77.9.70".into();
+        assert_eq!(
+            leg_hash(Some(&v), &[a.clone(), c], &a, l),
+            Some(
+                Sel::Leg {
+                    service: a.id.clone(),
+                    id: "jxs".into()
+                }
+                .hash()
+            )
+        );
+    }
+
+    #[test]
     fn a_leg_reaches_the_box_the_map_knows_else_one_of_its_own() {
         let (mut g, d) = graph();
         let links = serde_json::json!([
