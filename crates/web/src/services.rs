@@ -133,17 +133,14 @@ fn with_legs(
         let (state, weak) = leg_state(&lamps, &l);
         // A camera's JPEG XS leg is the strih's line of the same link (#289).
         match drawn(video, s, &l) {
-            Drawn::LeftOut => continue,
+            Drawn::Nothing => continue,
             // `drawn` reads the report `map::with_video` drew, so the line
-            // is there; never a second line for it. A service that is off
-            // or not answering says nothing of it now: the server keeps its
-            // last status (review 2 of PR #291).
+            // is there; never a second line for it.
             Drawn::Video(id) => {
                 if let Some(e) = g
                     .edges
                     .iter_mut()
                     .find(|e| e.sel == Sel::Video { id: id.clone() })
-                    .filter(|_| !s.off() && !s.unreachable())
                 {
                     merge(e, s, state, weak, &l);
                 }
@@ -171,7 +168,7 @@ fn with_legs(
             }
         }
         g.edges.push(Edge {
-            sender: None,
+            senders: Vec::new(),
             sel: Sel::Leg {
                 service: s.id.clone(),
                 id: l.id.clone(),
@@ -204,50 +201,63 @@ pub enum Drawn {
     Own,
     /// The video line of this id (#289).
     Video(String),
-    /// Nothing: an end is a video node left out of the Map (#182).
-    LeftOut,
+    /// Nothing: an end is a video node left out of the Map (#182), or the
+    /// camera's service is off or not answering (the server keeps its last
+    /// status: its leg says nothing of now, review 2 and 3 of PR #291).
+    Nothing,
 }
 
 /// How a leg is drawn (#289, vstack#98): a camera's JPEG XS leg is the
 /// strih's receive record of the same link (the `jxs` video line from the
 /// camera to the leg's end), never a second line; with the camera or that
-/// end left out of the Map (#182) it draws nothing, as the video line it
-/// is; any other leg, or one with no video read, is its own line. The
-/// camera is the service's machine, its host by name (`host_box`'s rule:
-/// an address is no name), or the video node the report says runs at its
-/// host (`VideoNode.host`, #260).
+/// end left out of the Map (#182), or its service off or not answering,
+/// it draws nothing; any other leg, or one with no video read, is its own
+/// line. The camera is found by its names, surest first: the service's
+/// machine, its host by name (`host_box`'s rule: an address is no name),
+/// then each video node the report says runs at its host (`VideoNode.host`,
+/// #260), so a second camera on that PC keeps its own line.
 pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
-    let Some(v) = video.filter(|_| l.kind.eq_ignore_ascii_case("jpeg-xs")) else {
+    if !l.kind.eq_ignore_ascii_case("jpeg-xs") {
+        return Drawn::Own;
+    }
+    if s.off() || s.unreachable() {
+        return Drawn::Nothing;
+    }
+    let Some(v) = video else {
         return Drawn::Own;
     };
     let by_name = s.host.parse::<std::net::IpAddr>().is_err();
     let short = s.host.split('.').next().unwrap_or(&s.host);
-    let camera: Vec<&str> = s
+    let own: Vec<&str> = s
         .machine
         .iter()
         .map(|m| m.name.as_str())
         .chain([s.host.as_str(), short].into_iter().filter(|_| by_name))
-        .chain(
-            v.nodes
-                .iter()
-                .filter(|n| {
-                    n.host
-                        .as_deref()
-                        .is_some_and(|h| h.eq_ignore_ascii_case(&s.host))
-                })
-                .map(|n| n.name.as_str()),
-        )
         .collect();
-    if camera.iter().chain([&l.to.as_str()]).any(|n| v.left_out(n)) {
-        return Drawn::LeftOut;
-    }
-    v.drawn()
-        .find(|c| {
-            c.kind == "jxs"
-                && c.sink.eq_ignore_ascii_case(&l.to)
-                && camera.iter().any(|n| c.from_name().eq_ignore_ascii_case(n))
+    let at_host = v
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.host
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&s.host))
         })
-        .map_or(Drawn::Own, |c| Drawn::Video(c.id.clone()))
+        .map(|n| n.name.as_str());
+    let record = |name: &str| {
+        v.connections.iter().find(|c| {
+            c.direction == "in"
+                && c.kind == "jxs"
+                && c.sink.eq_ignore_ascii_case(&l.to)
+                && c.from_name().eq_ignore_ascii_case(name)
+        })
+    };
+    match own.iter().copied().chain(at_host).find_map(record) {
+        Some(c) if v.drawn().any(|d| d.id == c.id) => Drawn::Video(c.id.clone()),
+        // Its line has an end left out (#182).
+        Some(_) => Drawn::Nothing,
+        None if v.left_out(&l.to) || own.iter().any(|n| v.left_out(n)) => Drawn::Nothing,
+        None => Drawn::Own,
+    }
 }
 
 /// Where the service panel's row of a leg leads: its line, the video line
@@ -262,7 +272,7 @@ pub fn leg_hash(video: Option<&VideoReport>, s: &Service, l: &Link) -> Option<St
             .hash(),
         ),
         Drawn::Video(id) => Some(Sel::Video { id }.hash()),
-        Drawn::LeftOut => None,
+        Drawn::Nothing => None,
     }
 }
 
@@ -272,7 +282,7 @@ pub fn leg_hash(video: Option<&VideoReport>, s: &Service, l: &Link) -> Option<St
 /// makes a line its receiver does not measure clean. Its hover says what
 /// the sender says.
 fn merge(e: &mut Edge, s: &Service, state: State, weak: Option<String>, l: &Link) {
-    e.sender = Some(map::Sender {
+    e.senders.push(map::Sender {
         service: s.id.clone(),
         leg: l.id.clone(),
         state,
@@ -1155,7 +1165,7 @@ mod tests {
             {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "bad"}
         ]);
         g.edges.push(Edge {
-            sender: None,
+            senders: Vec::new(),
             sel: Sel::Link {
                 from: "stage-io".into(),
                 to: "cambox2".into(),

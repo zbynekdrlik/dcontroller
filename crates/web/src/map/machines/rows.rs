@@ -286,7 +286,7 @@ fn legs_lines(g: &Graph, s: usize) -> Vec<(State, String)> {
     let merged = g
         .edges
         .iter()
-        .filter_map(|e| e.sender.as_ref())
+        .flat_map(|e| &e.senders)
         .filter(|x| x.service == g.nodes[s].name)
         .map(|x| (x.leg.clone(), x.state, x.words.clone()));
     let legs: Vec<(String, State, Option<String>)> = own.chain(merged).collect();
