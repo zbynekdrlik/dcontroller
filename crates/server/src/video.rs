@@ -1598,6 +1598,23 @@ mod tests {
     }
 
     #[test]
+    fn a_read_covers_the_time_since_the_last_read_of_the_same_run() {
+        // Review 8 of PR #291: a read of the same run covers the time since
+        // the run's last read (the camera ran on, its counters carry it); a
+        // first read or a new run covers one read's interval.
+        let c = |run: &str, lost| Counters {
+            run_id: run.into(),
+            since: "s".into(),
+            lost,
+            ..Counters::default()
+        };
+        let before = c("a", 3);
+        assert_eq!(covered_by(Some((&before, 1000)), &c("a", 9), 1600), 600);
+        assert_eq!(covered_by(Some((&before, 1000)), &c("b", 1), 1600), 10);
+        assert_eq!(covered_by(None, &c("a", 9), 1600), 10);
+    }
+
+    #[test]
     fn a_camera_that_counts_its_lost_pictures_is_read_by_them_never_by_its_grid_repeats() {
         // dcontroller#292, vstack#93: `capture_lost` is the emit grid's
         // repeats (a slower source clock raises it with nothing lost); the
@@ -1729,6 +1746,40 @@ mod tests {
             1800 + 30 + 3590,
             "the morning's 30 min, one gap of 30 s, the hour's reads after its first"
         );
+        // A camera that ran on while it could not be read for 10 min (review
+        // 8 of PR #291): the read after the gap carries the gap's loss and
+        // says it covered the gap (`covered`, stored per read), so the gap
+        // is time read. Its first read reaches back before the 5 min window:
+        // only its part inside counts.
+        let cam10 = capture_id("cam10");
+        let read = |t, lost, covered| api::VideoPoint {
+            covered: Some(covered),
+            ..p(t, lost)
+        };
+        for k in 0..=60 {
+            history
+                .add_video(&cam10, &read(now - 3000 + k * 10, 0, 10))
+                .unwrap();
+        }
+        history
+            .add_video(&cam10, &read(now - 1800, 9, 600))
+            .unwrap();
+        for k in 1..=180 {
+            history
+                .add_video(&cam10, &read(now - 1800 + k * 10, 0, 10))
+                .unwrap();
+        }
+        history
+            .add_video(&capture_id("cam11"), &read(now - 290, 1, 600))
+            .unwrap();
+        latest.write().unwrap().nodes = vec![
+            node("cam10", Some(api::VideoCapture::default())),
+            node("cam11", Some(api::VideoCapture::default())),
+        ];
+        let r = report(&latest, &history, now).unwrap();
+        let c = r.nodes[0].capture.clone().unwrap().covered_s;
+        assert_eq!(c[1], 610 + 600 + 1800, "the unread 10 min were read time");
+        assert_eq!(r.nodes[1].capture.clone().unwrap().covered_s[0], 10);
     }
 
     #[test]
