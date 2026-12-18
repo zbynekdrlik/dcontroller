@@ -317,6 +317,12 @@ pub struct NodeRead {
     pub capture_dropped: Option<u64>,
     #[serde(default)]
     pub capture_corrupted: Option<u64>,
+    /// The pictures the device never delivered (vstack#93, vcapture
+    /// 1.9.x): `capture_dropped` + `capture_gap_pictures`. When a camera
+    /// says it, its loss is this and its corrupted pictures:
+    /// `capture_lost` is then the emit grid's repeats, no picture lost.
+    #[serde(default)]
+    pub capture_lost_pictures: Option<u64>,
     #[serde(default, deserialize_with = "text")]
     pub counters_since: String,
     #[serde(default)]
@@ -425,9 +431,14 @@ pub fn capture_id(node: &str) -> String {
 }
 
 /// A camera node's capture counters as one loss, or `None` when the node
-/// counts none (an OBS box).
+/// counts none (an OBS box): the pictures it never delivered and those it
+/// delivered corrupted (vstack#93, dcontroller#292); a camera before
+/// `capture_lost_pictures` by its three counters.
 pub fn capture_of(n: &NodeRead) -> Option<Counters> {
-    let all = [n.capture_lost, n.capture_dropped, n.capture_corrupted];
+    let all = match n.capture_lost_pictures {
+        Some(pictures) => [Some(pictures), n.capture_corrupted, None],
+        None => [n.capture_lost, n.capture_dropped, n.capture_corrupted],
+    };
     if all.iter().all(Option::is_none) {
         return None;
     }
