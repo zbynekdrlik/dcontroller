@@ -1806,6 +1806,14 @@ mod tests {
         let c = r.nodes[0].capture.clone().unwrap().covered_s;
         assert_eq!(c[1], 610 + 600 + 1800, "the unread 10 min were read time");
         assert_eq!(r.nodes[1].capture.clone().unwrap().covered_s[0], 10);
+        // Never more than the window (review 8 of PR #291: no earlier case
+        // passed it): 295 inside it and 10 more.
+        let cam12 = capture_id("cam12");
+        history.add_video(&cam12, &read(now - 5, 0, 400)).unwrap();
+        history.add_video(&cam12, &read(now, 0, 10)).unwrap();
+        latest.write().unwrap().nodes = vec![node("cam12", Some(api::VideoCapture::default()))];
+        let r = report(&latest, &history, now).unwrap();
+        assert_eq!(r.nodes[0].capture.clone().unwrap().covered_s[0], 300);
     }
 
     #[test]
