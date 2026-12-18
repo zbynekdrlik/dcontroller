@@ -47,7 +47,9 @@ flock and carries over to the top holder.json when the top is this holder's reco
 union `resources` and largest `stale_secs`). When the top names none of the holders, camera-box's copy
 has taken the lockdir over: the holder has lost the lease, so neither touches nor writes anything (rc 1
 `not-mine holder=<the top's owner>`). A beat that finds the top kept for a dead holder gives the top to
-the live holders (rig_lease_holders.top_record); dropping the dead holder is the next join's or release's.
+the live holders (rig_lease_holders.hand_on_dead_top), unless the top heartbeat was already stale before
+the beat (camera-box's copy may be reclaiming); dropping the dead holder is the next join's or release's.
+The whole beat of that format runs under the holders flock.
 
 CLI: rig_lease_refresh.py <lease_dir> <repo> <run_id> <lookahead_s> <max_hold_s>
 """
@@ -157,90 +159,66 @@ def _find_member(hfd: int, repo: str, run_id: str, lease_id: str = ""):
     return None, members
 
 
-def _lost(dfd: int, members: list):
-    """dcontroller#259: "" while the top names one of the holders, else the not-mine status (camera-box's
-    copy took the lockdir over)."""
-    top_exists, top = rlho.read_json_at(dfd, "holder.json")
-    if rlho.top_is_member(top_exists, top, {m.lease_id for m in members}):
-        return ""
-    return "not-mine holder=%s#%s" % _owner(top)
+def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_id: str, data: dict,
+                    before_rename: Optional[Callable[[], None]]):
+    """dcontroller#259: replace this holder's own record (and the top, when the top is its record), unless a
+    release or a reclaim won meanwhile. The caller holds the holders flock."""
+    name = member.lease_id + ".json"
+    if before_rename is not None:
+        before_rename()  # test seam: where a concurrent reclaim of camera-box's copy (no flock) lands
+    _, again = rlho.read_json_at(hfd, name)
+    if again is None or _owner(again) != (repo, run_id):
+        return RC_NOT_OURS, "not-mine holder=changed-before-the-rename"
+    if not _same_dir(lease_dir, dfd):
+        return RC_NOT_OURS, "released-during-refresh"
+    lost = rlho.lost(dfd, rlho.read_members(hfd, datetime.now(timezone.utc).timestamp()))
+    if lost:
+        return RC_NOT_OURS, lost
+    rlho.write_json_at(hfd, name, data)
+    rlho.carry_to_top(dfd, member.lease_id, data)
+    return RC_REFRESHED, ""
 
 
-def _hand_on_a_dead_top(dfd: int, hfd: int, lease_dir: str) -> None:
-    """dcontroller#259: when the top is kept for a holder that is dead (its own beat older than its
-    threshold), rewrite it from the live holders, under the holders flock. Best effort: the beat itself
-    already happened, so an error is one stderr line."""
-    default = rlho.default_stale_secs()
+def _hand_on(dfd: int, hfd: int, default: int) -> None:
+    """rig_lease_holders.hand_on_dead_top, best effort: the beat itself already happened, so an error is
+    one stderr line."""
     try:
-        with rsc.locked(rsc.beside(lease_dir, rlho.LOCK_SUFFIX)):
-            if not _same_dir(lease_dir, dfd):
-                return
-            members = rlho.read_members(hfd, datetime.now(timezone.utc).timestamp())
-            _, top = rlho.read_json_at(dfd, "holder.json")
-            kept = next((m for m in members if isinstance(top, dict) and m.lease_id == top.get("lease_id")), None)
-            if kept is None or not rlho.member_dead(kept, default, lambda *_: "in_progress"):
-                return
-            live = [m for m in members if not rlho.member_dead(m, default, lambda *_: "in_progress")]
-            if live:
-                rlho.write_top(dfd, live, None, default)
+        rlho.hand_on_dead_top(dfd, hfd, default)
     except OSError as e:
         print("[rig-lease] the top was not handed on from a dead holder: %s" % e, file=sys.stderr)
 
 
-def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_id: str, data: dict,
-                    before_rename: Optional[Callable[[], None]]):
-    """dcontroller#259: replace this holder's own record (and the top, when the top is its record) under
-    the holders flock, unless a release or a reclaim won meanwhile."""
-    name = member.lease_id + ".json"
-    with rsc.locked(rsc.beside(lease_dir, rlho.LOCK_SUFFIX)):
-        if before_rename is not None:
-            before_rename()  # test seam: where a concurrent release/reclaim lands
-        _, again = rlho.read_json_at(hfd, name)
-        if again is None or _owner(again) != (repo, run_id):
-            return RC_NOT_OURS, "not-mine holder=changed-before-the-rename"
-        if not _same_dir(lease_dir, dfd):
-            return RC_NOT_OURS, "released-during-refresh"
-        lost = _lost(dfd, rlho.read_members(hfd, datetime.now(timezone.utc).timestamp()))
-        if lost:
-            return RC_NOT_OURS, lost
-        rlho.write_json_at(hfd, name, data)
-        _, top = rlho.read_json_at(dfd, "holder.json")
-        if top is not None and top.get("lease_id") == member.lease_id:
-            new_top = dict(data)
-            for key in ("resources", "stale_secs"):  # the union and the largest stay the top's
-                if key in top:
-                    new_top[key] = top[key]
-                else:
-                    new_top.pop(key, None)
-            rlho.write_json_at(dfd, "holder.json", new_top)
-    return RC_REFRESHED, ""
-
-
 def _refresh_member(dfd: int, hfd: int, lease_dir: str, repo: str, run_id: str, lookahead_s: int,
                     max_hold_s: int, now: datetime, before_rename: Optional[Callable[[], None]]):
-    member, members = _find_member(hfd, repo, run_id)
-    if member is None:
-        return RC_NOT_OURS, "not-mine holder=none-of-the-holders"
-    lost = _lost(dfd, members)
-    if lost:
-        return RC_NOT_OURS, lost  # never a touch: it would keep camera-box's takeover fresh
-    data = member.data
-    acquired = parse_iso(data.get("acquired_at", ""))
-    if acquired is None:
-        return RC_OVER_HOLD, "over-hold acquired_at=unparseable"
-    if now > acquired + timedelta(seconds=max_hold_s):
-        return RC_OVER_HOLD, "over-hold acquired_at=%s max_hold_s=%d" % (data.get("acquired_at"), max_hold_s)
-    rlho.touch_at(hfd, member.lease_id + ".heartbeat")
-    rlho.touch_at(dfd, "heartbeat")
-    _hand_on_a_dead_top(dfd, hfd, lease_dir)
-    if _declared(data):
-        return RC_REFRESHED, "refreshed expected_release_at=%s" % data.get("expected_release_at")
-    target = now + timedelta(seconds=lookahead_s)
-    current = parse_iso(data.get("expected_release_at", ""))
-    if current is not None and current >= target:
-        return RC_REFRESHED, "refreshed expected_release_at=%s" % data["expected_release_at"]
-    data["expected_release_at"] = target.strftime(ISO)
-    rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename)
+    """dcontroller#259: one beat of a holder of the several-holder format, under the holders flock (our
+    own join and release never interleave with it)."""
+    with rsc.locked(rsc.beside(lease_dir, rlho.LOCK_SUFFIX)):
+        member, members = _find_member(hfd, repo, run_id)
+        if member is None:
+            return RC_NOT_OURS, "not-mine holder=none-of-the-holders"
+        lost = rlho.lost(dfd, members)
+        if lost:
+            return RC_NOT_OURS, lost  # never a touch: it would keep camera-box's takeover fresh
+        data = member.data
+        acquired = parse_iso(data.get("acquired_at", ""))
+        if acquired is None:
+            return RC_OVER_HOLD, "over-hold acquired_at=unparseable"
+        if now > acquired + timedelta(seconds=max_hold_s):
+            return RC_OVER_HOLD, "over-hold acquired_at=%s max_hold_s=%d" % (data.get("acquired_at"), max_hold_s)
+        default = rlho.default_stale_secs()
+        top_was_fresh = rlho.top_fresh(dfd, default)
+        rlho.touch_at(hfd, member.lease_id + ".heartbeat")
+        rlho.touch_at(dfd, "heartbeat")
+        if top_was_fresh:  # else camera-box's copy may be reclaiming right now: the next beat hands on
+            _hand_on(dfd, hfd, default)
+        if _declared(data):
+            return RC_REFRESHED, "refreshed expected_release_at=%s" % data.get("expected_release_at")
+        target = now + timedelta(seconds=lookahead_s)
+        current = parse_iso(data.get("expected_release_at", ""))
+        if current is not None and current >= target:
+            return RC_REFRESHED, "refreshed expected_release_at=%s" % data["expected_release_at"]
+        data["expected_release_at"] = target.strftime(ISO)
+        rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename)
     if rc != RC_REFRESHED:
         return rc, why
     return RC_REFRESHED, "refreshed expected_release_at=%s" % data["expected_release_at"]
@@ -331,16 +309,17 @@ def _set_hold_in(dfd: int, lease_dir: str, repo: str, run_id: str, hold_s: int, 
     hfd = rlho.open_holders(dfd)
     if hfd is not None:
         try:
-            member, members = _find_member(hfd, repo, run_id, lease_id)
-            if member is None:
-                return RC_NOT_OURS, "not-mine holder=none-of-the-holders"
-            lost = _lost(dfd, members)
-            if lost:
-                return RC_NOT_OURS, lost
-            data = _with_hold(member.data, hold_s)
-            if data is None:
-                return RC_OVER_HOLD, "over-hold acquired_at=unparseable"
-            rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename)
+            with rsc.locked(rsc.beside(lease_dir, rlho.LOCK_SUFFIX)):
+                member, members = _find_member(hfd, repo, run_id, lease_id)
+                if member is None:
+                    return RC_NOT_OURS, "not-mine holder=none-of-the-holders"
+                lost = rlho.lost(dfd, members)
+                if lost:
+                    return RC_NOT_OURS, lost
+                data = _with_hold(member.data, hold_s)
+                if data is None:
+                    return RC_OVER_HOLD, "over-hold acquired_at=unparseable"
+                rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename)
         finally:
             os.close(hfd)
         if rc != RC_REFRESHED:

@@ -36,6 +36,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
+import rig_lease_holders as rlho
 import rig_lease_sidecar as rsc
 import rig_lease_state as rls
 
@@ -94,10 +95,8 @@ def _store(lease_dir: str, tickets: list, now: datetime) -> None:
 
 
 def _atoms(value):
-    """A ticket's declared atoms, or None (the whole rig) for anything but a non-empty list of names."""
-    if isinstance(value, list) and value and all(isinstance(a, str) and a for a in value):
-        return list(value)
-    return None
+    """A ticket's declared atoms, or None (the whole rig): the holder rule of rig_lease_holders.atoms_of."""
+    return rlho.atoms_of({"resources": value})
 
 
 def beat(lease_dir: str, repo: str, run_id: str, run_url: str, job: str, now: datetime | None = None, *,

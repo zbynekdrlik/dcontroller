@@ -41,7 +41,9 @@ The release removes the holder's own files and rewrites the top from the rest; t
 lockdir aside and deletes it (the #857 teardown). A top that names no holder is never removed, and under it
 a holder has lost the lease: its beat and its extend are refused (scripts/rig_lease_refresh.py), only its
 release still clears its own files. The beat itself is scripts/rig_lease_refresh.py's (its own heartbeat +
-the top one, outside the flock; a rewrite under it).
+the top one, under the same flock), with the rules for the top it uses from here (lost, carry_to_top,
+hand_on_dead_top, top_fresh). Every write orders the files so the top only ever names a written holder:
+a join writes the holder's file before the top, a release writes the new top before it drops files.
 
 Every file is written with an open create mode (0o666 / dir 0o777) through an O_EXCL temp + rename: in
 dev1's shared /var/lib/rig-lease the create mode's group bits become the ACL mask (#259 step 2).
@@ -244,13 +246,18 @@ def touch_at(dfd: int, name: str) -> None:
 
 
 def _unlink_at(dfd: int, name: str) -> None:
-    """Remove NAME; an absent one is fine, a (planted, empty) directory is removed as one."""
+    """Remove NAME; an absent one is fine, a (planted) directory is removed when empty. One that cannot
+    be removed is left and named on stderr: a planted entry never wedges a join or a release."""
     try:
         os.unlink(name, dir_fd=dfd)
     except FileNotFoundError:
         pass
     except IsADirectoryError:
-        os.rmdir(name, dir_fd=dfd)
+        try:
+            os.rmdir(name, dir_fd=dfd)
+        except OSError as exc:
+            print(f"[rig-lease] {HOLDERS}/{name} is a directory that cannot be removed ({exc}) -- left as is",
+                  file=sys.stderr)
 
 
 def open_holders(dfd: int) -> Optional[int]:
@@ -310,8 +317,10 @@ def record_by_lease_id(lease_dir: str, lease_id: str, *, under_foreign_top: bool
                 _, data = read_json_at(hfd, lease_id + ".json")
                 if data is None or data.get("lease_id") != lease_id:
                     return None
-                if not under_foreign_top and lost(dfd, hfd):
-                    return None
+                if not under_foreign_top:
+                    with rsc.locked(rsc.beside(lease_dir, LOCK_SUFFIX)):
+                        if lost(dfd, read_members(hfd, time.time())):
+                            return None
                 return data
             finally:
                 os.close(hfd)
@@ -364,10 +373,14 @@ def write_top(dfd: int, live: list, keep: Optional[str] = None, default_stale: i
     write_json_at(dfd, TOP, top_record(live, keep, default_stale))
 
 
-def lost(dfd: int, hfd: int) -> bool:
-    """True when the lockdir's top names none of its holders: camera-box's copy took it over."""
+def lost(dfd: int, members: list) -> str:
+    """"" while the top names one of MEMBERS (or there is no top), else the `not-mine holder=<its owner>`
+    status: camera-box's copy took the lockdir over and every holder of it has lost the lease. Read under
+    the holders flock: our own join and release never leave a top naming no written holder."""
     top_exists, top = read_json_at(dfd, TOP)
-    return not top_is_member(top_exists, top, {m.lease_id for m in read_members(hfd, time.time())})
+    if top_is_member(top_exists, top, {m.lease_id for m in members}):
+        return ""
+    return "not-mine holder=%s#%s" % owner(top)
 
 
 def top_is_member(top_exists: bool, top, ids) -> bool:
@@ -378,7 +391,55 @@ def top_is_member(top_exists: bool, top, ids) -> bool:
     return isinstance(top, dict) and top.get("lease_id") in ids
 
 
+def carry_to_top(dfd: int, lease_id: str, data: dict) -> None:
+    """After holder LEASE_ID's record became DATA: when the top is its record, the top becomes DATA too,
+    keeping the top's own union `resources` and largest `stale_secs`. Under the holders flock."""
+    _, top = read_json_at(dfd, TOP)
+    if top is None or top.get("lease_id") != lease_id:
+        return
+    new_top = dict(data)
+    for key in ("resources", "stale_secs"):
+        if key in top:
+            new_top[key] = top[key]
+        else:
+            new_top.pop(key, None)
+    write_json_at(dfd, TOP, new_top)
+
+
+def _alive(_repo: str, _run_id: str) -> str:
+    return "in_progress"  # a beat never shells out: a holder's own beat age decides
+
+
+def hand_on_dead_top(dfd: int, hfd: int, default_stale: int) -> None:
+    """When the top is kept for a holder that is dead (its own beat older than its threshold), make it the
+    live holders' (top_record), under the holders flock the caller holds. The caller calls it only when the
+    top heartbeat was fresh BEFORE its own beat (else camera-box's copy may be reclaiming the dir right
+    now), and the top is re-read just before the rename: one camera-box's copy rewrote meanwhile (it takes
+    no flock) is never renamed over."""
+    _, top = read_json_at(dfd, TOP)
+    if top is None:
+        return
+    members = read_members(hfd, time.time())
+    kept = next((m for m in members if m.lease_id == top.get("lease_id")), None)
+    if kept is None or not member_dead(kept, default_stale, _alive):
+        return
+    live = [m for m in members if not member_dead(m, default_stale, _alive)]
+    if not live:
+        return
+    new_top = top_record(live, None, default_stale)
+    if read_json_at(dfd, TOP)[1] != top:
+        return
+    write_json_at(dfd, TOP, new_top)
+
+
 # --- liveness --------------------------------------------------------------------------------------
+
+
+def top_fresh(dfd: int, default_stale: int, now: Optional[float] = None) -> bool:
+    """True while the top heartbeat is younger than the top's own threshold (camera-box's copy then
+    never reclaims)."""
+    _, top = read_json_at(dfd, TOP)
+    return is_fresh(_age_at(dfd, TOP_BEAT, time.time() if now is None else now), own_stale_secs(top, default_stale))
 
 
 def old_top_dead(dfd: int, top_exists: bool, top, default_stale: int, now: float,
@@ -442,14 +503,15 @@ def new_record(repo: str, run_id: str, run_url: str, job: str, expected_release_
 
 def _add(dfd: int, hfd: int, record: dict, others: list, keep: Optional[str] = None,
          default_stale: int = DEFAULT_STALE_SECS) -> None:
-    """Write the top record from OTHERS + RECORD (KEEP: the current top's lease id) and the top beat,
-    then RECORD's own beat and file. Every crash point fails closed: a top naming a holder whose file
-    is not written yet reads as an old-protocol whole-rig holder until its beat ages, and a holder file
-    never exists without its beat (it would read dead)."""
-    write_top(dfd, _earliest(others + [Member(record["lease_id"], record, 0)]), keep, default_stale)
-    touch_at(dfd, TOP_BEAT)
+    """Write RECORD's own beat and file, then the top record from OTHERS + RECORD (KEEP: the current top's
+    lease id) and the top beat. So the top only ever names a written holder (another holder's beat never
+    reads it as camera-box's takeover) and a reader sees the joiner's atoms held as soon as the top can name
+    them; a holder file never exists without its beat (it would read dead). A crash before the top leaves
+    a holder the next join judges by its own beat."""
     touch_at(hfd, record["lease_id"] + ".heartbeat")
     write_json_at(hfd, record["lease_id"] + ".json", record)
+    write_top(dfd, _earliest(others + [Member(record["lease_id"], record, 0)]), keep, default_stale)
+    touch_at(dfd, TOP_BEAT)
 
 
 def _make_holders(dfd: int) -> int:
@@ -466,6 +528,65 @@ def _drop(hfd: int, m: Member) -> None:
     _unlink_at(hfd, m.lease_id + ".heartbeat")
 
 
+def _join_old_format(dfd: int, top_exists: bool, top, record: dict, default_stale: int, now: float,
+                     status) -> tuple:
+    """A lockdir without `holders/` (camera-box's copy, or a whole-rig holder of this lib): the old rules.
+    Its holder is this run's earlier attempt (issue 1548) or dead (#830) -> the dir becomes the new
+    format with this holder; else refused."""
+    repo, run_id = owner(record)
+    if repo and run_id and owner(top) == (repo, run_id):
+        _warn_same_run(repo, run_id)
+    elif old_top_dead(dfd, top_exists, top, default_stale, now, status):
+        _warn_dead("", top)
+    else:
+        return "RIG_LEASE_HELD_BY=" + summary(top, top_exists), RC_HELD
+    hfd = _make_holders(dfd)
+    try:
+        _add(dfd, hfd, record, [], default_stale=default_stale)
+    finally:
+        os.close(hfd)
+    return "RIG_LEASE_RECLAIMED", RC_OK
+
+
+def _join_holders(dfd: int, hfd: int, top_exists: bool, top, record: dict, default_stale: int, now: float,
+                  status) -> tuple:
+    """A lockdir with `holders/`: a top naming no holder is an old-protocol holder (refused while live);
+    this run's earlier holder and dead holders give way; refused on a live overlap, else added. The dead
+    are dropped AFTER the add, so the top always names a written holder. A refusal writes nothing."""
+    repo, run_id = owner(record)
+    members = read_members(hfd, now)
+    reclaimed = False
+    if not top_is_member(top_exists, top, {m.lease_id for m in members}):
+        if repo and run_id and owner(top) == (repo, run_id):
+            _warn_same_run(repo, run_id)
+        elif old_top_dead(dfd, top_exists, top, default_stale, now, status):
+            _warn_dead("over the holders", top)
+        else:
+            return "RIG_LEASE_HELD_BY=" + summary(top), RC_HELD
+        reclaimed = True
+    live, dead = [], []
+    for m in members:
+        if repo and run_id and owner(m.data) == (repo, run_id):
+            dead.append((m, "same-run"))
+        elif member_dead(m, default_stale, status):
+            dead.append((m, "stale"))
+        else:
+            live.append(m)
+    atoms = atoms_of(record)
+    for m in live:
+        if overlap(atoms_of(m.data), atoms):
+            return "RIG_LEASE_HELD_BY=" + summary(m.data), RC_HELD
+    _add(dfd, hfd, record, live, top.get("lease_id") if isinstance(top, dict) else None, default_stale)
+    for m, why in dead:
+        if why == "same-run":
+            _warn_same_run(repo, run_id)
+        else:
+            _warn_dead("of %s" % (",".join(atoms_of(m.data) or ["the whole rig"])), m.data)
+        _drop(hfd, m)
+        reclaimed = True
+    return ("RIG_LEASE_RECLAIMED" if reclaimed else "RIG_LEASE_ACQUIRED"), RC_OK
+
+
 def _join_once(lease_dir: str, record: dict, default_stale: int, status) -> tuple:
     try:
         os.mkdir(lease_dir, DIR_MODE)
@@ -478,8 +599,6 @@ def _join_once(lease_dir: str, record: dict, default_stale: int, status) -> tupl
         raise _Vanished()
     try:
         now = time.time()
-        repo, run_id = owner(record)
-        atoms = atoms_of(record)
         if created:
             hfd = _make_holders(dfd)
             try:
@@ -490,50 +609,9 @@ def _join_once(lease_dir: str, record: dict, default_stale: int, status) -> tupl
         top_exists, top = read_json_at(dfd, TOP)
         hfd = open_holders(dfd)
         if hfd is None:
-            # the single-holder format (camera-box's copy, or a whole-rig holder of this lib): the old rules
-            if repo and run_id and owner(top) == (repo, run_id):
-                _warn_same_run(repo, run_id)
-            elif old_top_dead(dfd, top_exists, top, default_stale, now, status):
-                _warn_dead("", top)
-            else:
-                return "RIG_LEASE_HELD_BY=" + summary(top, top_exists), RC_HELD
-            hfd = _make_holders(dfd)
-            try:
-                _add(dfd, hfd, record, [], default_stale=default_stale)
-            finally:
-                os.close(hfd)
-            return "RIG_LEASE_RECLAIMED", RC_OK
+            return _join_old_format(dfd, top_exists, top, record, default_stale, now, status)
         try:
-            members = read_members(hfd, now)
-            reclaimed = False
-            if not top_is_member(top_exists, top, {m.lease_id for m in members}):
-                if repo and run_id and owner(top) == (repo, run_id):
-                    _warn_same_run(repo, run_id)
-                elif old_top_dead(dfd, top_exists, top, default_stale, now, status):
-                    _warn_dead("over the holders", top)
-                else:
-                    return "RIG_LEASE_HELD_BY=" + summary(top), RC_HELD
-                reclaimed = True
-            live, dead = [], []
-            for m in members:
-                if repo and run_id and owner(m.data) == (repo, run_id):
-                    dead.append((m, "same-run"))
-                elif member_dead(m, default_stale, status):
-                    dead.append((m, "stale"))
-                else:
-                    live.append(m)
-            for m in live:
-                if overlap(atoms_of(m.data), atoms):
-                    return "RIG_LEASE_HELD_BY=" + summary(m.data), RC_HELD
-            for m, why in dead:
-                if why == "same-run":
-                    _warn_same_run(repo, run_id)
-                else:
-                    _warn_dead("of %s" % (",".join(atoms_of(m.data) or ["the whole rig"])), m.data)
-                _drop(hfd, m)
-                reclaimed = True
-            _add(dfd, hfd, record, live, top.get("lease_id") if isinstance(top, dict) else None, default_stale)
-            return ("RIG_LEASE_RECLAIMED" if reclaimed else "RIG_LEASE_ACQUIRED"), RC_OK
+            return _join_holders(dfd, hfd, top_exists, top, record, default_stale, now, status)
         finally:
             os.close(hfd)
     finally:
@@ -588,21 +666,18 @@ def release(lease_dir: str, run_id: str, lease_id: str = "", default_stale: Opti
                     return (f"[rig-lease] NOT releasing -- no holder run_id={run_id} in the lease; it was dropped "
                             "or reclaimed already.", RC_OK)
                 top_exists, top = read_json_at(dfd, TOP)
-                foreign = not top_is_member(top_exists, top, {m.lease_id for m in members})
-                for m in mine:
-                    _drop(hfd, m)
-                live = []
-                for m in members:
-                    if m in mine:
-                        continue
-                    if member_dead(m, default_stale, status):
+                if not top_is_member(top_exists, top, {m.lease_id for m in members}):
+                    for m in mine:
                         _drop(hfd, m)
-                    else:
-                        live.append(m)
-                if foreign:
                     return "[rig-lease] released (an old-protocol holder still holds the lockdir).", RC_OK
+                others = [m for m in members if m not in mine]
+                live = [m for m in others if not member_dead(m, default_stale, status)]
                 if live:
+                    # the new top first: it always names a written holder (another holder's beat would
+                    # read a top naming a dropped one as camera-box's takeover)
                     write_top(dfd, live, top.get("lease_id") if isinstance(top, dict) else None, default_stale)
+                    for m in mine + [m for m in others if m not in live]:
+                        _drop(hfd, m)
                     return f"[rig-lease] released; {len(live)} other holder(s) keep their part.", RC_OK
             finally:
                 os.close(hfd)

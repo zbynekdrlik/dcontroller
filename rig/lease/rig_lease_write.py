@@ -285,11 +285,14 @@ def _ask(lease_dir: str, **ask) -> None:
 
 def _in_the_way(lease_dir: str, stale_secs: int, scope: str) -> dict:
     """dcontroller#259: the v1 answer for the acquirer's own atoms (SCOPE, "" = the whole rig): the holder
-    in its way. An unreadable resource table falls back to the whole-rig answer."""
+    in its way. When no holder covers those atoms (an old-protocol top refuses every join, whatever atoms it
+    declared) or the resource table is unreadable, the whole-rig answer: a refusal always names a holder."""
     now = datetime.now(timezone.utc)
     if scope:
         try:
-            return rls.lease_view(lease_dir, now, stale_secs, scope=scope)
+            doc = rls.lease_view(lease_dir, now, stale_secs, scope=scope)
+            if doc.get("held"):
+                return doc
         except rlr.TableError:
             pass
     return rls.lease_state(lease_dir, now, stale_secs)
