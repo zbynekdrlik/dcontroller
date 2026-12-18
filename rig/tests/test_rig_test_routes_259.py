@@ -156,6 +156,23 @@ def test_a_runner_that_died_frees_the_venue_and_its_report_is_finished_once_as_a
         assert s.start()[0] == 202
 
 
+def test_a_runner_that_died_after_its_lease_names_the_clean_up_that_did_not_run(tmp_path):
+    """dev1 rebooted or the runner was killed past its stop timeout: the load, OBS's stream and recording and the
+    lease may be left on, and the report says so (#259 review: a killed grade stops nothing)."""
+    with Server(tmp_path) as s:
+        dead = s.start()[1]["id"]
+        report = store.read_report(store.report_path(s.report_dir, dead))
+        report["steps"] = [{"step": "prepare", "ok": True, "lines": []}, {"step": "lease", "ok": True, "lines": []},
+                           {"step": "readiness", "ok": True, "lines": []}, {"step": "load", "ok": True, "lines": []}]
+        store.write_report(s.report_dir, report)
+        s.systemd.running.clear()
+        [run] = s.listing()["runs"]
+        assert run["steps"][-1] == {"step": "runner", "ok": False, "lines": [
+            f"the runner ended without finishing its report (no lock, unit rig-test-{dead} not running)",
+            "its clean-up did not run: the event load may still run, the stream PC's OBS may still stream and "
+            "record, and the lease stays held until its beat is stale"]}
+
+
 def test_a_runner_that_ends_between_the_read_and_the_check_keeps_its_verdict(tmp_path):
     """The listing reads every report, then asks whether each unfinished one runs. A runner that writes its last
     version and lets its lock go in between must keep its verdict."""
