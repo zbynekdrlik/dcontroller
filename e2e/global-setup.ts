@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, INTERCOM, NOSETTINGS, PIN, QUALITY, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
+import { DSYNC, INTERCOM, NOSETTINGS, PIN, QUALITY, RIG, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
 import { startSwitches } from "./fake-switch";
 
 // The rig's pin file (#277), in the shape of camera-box's `*-release.pin`.
@@ -17,6 +17,90 @@ function startPin(): Promise<Server> {
       }
       res.writeHead(200, { "content-type": "text/plain" });
       res.end(`# a stand-in pin\nE2E_RELEASE_TAG=v1.0.0\n${PIN.key}=v${PIN.version}\n`);
+    });
+    server.once("error", fail);
+    server.listen(Number(port), host, () => ok(server));
+  });
+}
+
+// dev1's rig server (#259 step 3), as its contract says (`RIG` in env.ts):
+// a start with the box's token runs for `RIG.runMs`, then leaves its report
+// (verdict fail, its readiness step naming two machines off); one of a
+// venue at a time. Another venue's report is always listed.
+function startRig(): Promise<Server> {
+  type Run = { id: string; venue: string; minutes: number; started: string };
+  const other = {
+    id: `${RIG.other}-1`,
+    venue: RIG.other,
+    minutes: 10,
+    started: "2026-12-18T17:00:00Z",
+    ended: "2026-12-18T17:10:30Z",
+    verdict: "pass",
+    steps: [{ step: "grade", ok: true, lines: ["every link ok under load"] }],
+  };
+  let running: Run[] = [];
+  let runs: object[] = [];
+  let starts: object[] = [];
+  let n = 0;
+  const timers = new Set<NodeJS.Timeout>();
+  const report = (r: Run) => ({
+    ...r,
+    ended: new Date().toISOString(),
+    verdict: "fail",
+    steps: [
+      { step: "lease", ok: true, lines: [`held ${r.venue}-cams, strih-${r.venue}, stream-${r.venue}`] },
+      { step: "readiness", ok: false, lines: ["resolume off: not answering", "stage display off: switched off"] },
+      { step: "clean-up", ok: true, lines: ["lease released"] },
+    ],
+  });
+  const [host, port] = RIG.at.split(":");
+  return new Promise((ok, fail) => {
+    const server = createServer((req, res) => {
+      const send = (code: number, body: object) => {
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      let raw = "";
+      req.on("data", (c: Buffer) => (raw += c.toString()));
+      req.on("end", () => {
+        const at = `${req.method} ${req.url}`;
+        if (at === "POST /rig-test/start") {
+          const auth = req.headers.authorization === `Bearer ${RIG.token}`;
+          let asked: { venue?: unknown; minutes?: unknown } = {};
+          try {
+            asked = JSON.parse(raw);
+          } catch {
+            asked = {};
+          }
+          starts.push({ auth, venue: asked.venue ?? null, minutes: asked.minutes ?? null });
+          if (!auth) return send(401, { error: "no valid token" });
+          const { venue, minutes } = asked;
+          if (typeof venue !== "string" || typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1)
+            return send(400, { error: "a start names its venue and its minutes" });
+          const busy = running.find((r) => r.venue === venue);
+          if (busy) return send(409, { error: `a rig test of ${venue} runs already (${busy.id})` });
+          n += 1;
+          const r: Run = { id: `${venue}-${n}`, venue, minutes, started: new Date().toISOString() };
+          running.push(r);
+          const t = setTimeout(() => {
+            timers.delete(t);
+            running = running.filter((x) => x !== r);
+            runs.unshift(report(r));
+          }, RIG.runMs);
+          t.unref();
+          timers.add(t);
+          send(202, { id: r.id });
+        } else if (at === "GET /rig-test.json") send(200, { running, runs: [...runs, other] });
+        else if (at === "GET /_test/starts") send(200, starts);
+        else if (at === "POST /_test/reset") {
+          for (const t of timers) clearTimeout(t);
+          timers.clear();
+          running = [];
+          runs = [];
+          starts = [];
+          send(200, {});
+        } else send(404, { error: "not found" });
+      });
     });
     server.once("error", fail);
     server.listen(Number(port), host, () => ok(server));
@@ -817,10 +901,11 @@ export default async function globalSetup() {
   const intercom = await startIntercom(INTERCOM.at);
   const vdisplay = await startVdisplay(VDISPLAY.at);
   const nosettings = await startNoSettings(NOSETTINGS.at);
+  const rig = await startRig();
   const switches = await startSwitches();
   return async () => {
     await switches();
-    for (const s of [...dsync, pin, ...video, service, intercom, vdisplay, nosettings]) await new Promise((done) => s.close(done));
+    for (const s of [...dsync, pin, ...video, service, intercom, vdisplay, nosettings, rig]) await new Promise((done) => s.close(done));
     for (const [c, what] of [
       [child, "dstack-dev"],
       [bridge, "bridge_device"],

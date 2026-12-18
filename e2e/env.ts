@@ -201,6 +201,25 @@ export const EVENT = {
   missingDevice: "dc-e2e-stage-display",
 } as const;
 
+// dev1's rig server (#259 step 3): `startRig` in global-setup.ts speaks
+// its contract. `POST /rig-test/start {venue, minutes}` with the box's
+// bearer token answers 202 `{id}`, a second start of that venue while one
+// runs 409 in words, a wrong token 401; `GET /rig-test.json` lists every
+// venue's runs. A run lasts `runMs` whatever its minutes, then its report
+// (verdict fail: its readiness step names two machines off). A report of
+// `other` is always listed: the box shows only its own venue's. `GET
+// /_test/starts` lists what each start sent (token right or not, venue,
+// minutes); `POST /_test/reset` forgets the suite's runs. `token` is a
+// low-entropy test value, never a real one.
+export const RIG = {
+  at: "127.0.0.1:18890",
+  venue: "e2e",
+  other: "far-venue",
+  token: "e2e-rig-".padEnd(24, "r"),
+  tokenFile: resolve(run, "rig-test.token"),
+  runMs: 12_000,
+} as const;
+
 // Two MikroTik switches (#215): `e2e/fake-switch.ts` stands in for them on
 // e2e1 (`isolated.sh`'s 10.198.0.11 and .12), announcing by MNDP to the
 // server's address there and answering SNMP v2c with `community` only.
