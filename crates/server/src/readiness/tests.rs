@@ -285,6 +285,23 @@ fn a_services_field_the_event_needs_must_hold_true_by_default_or_its_equals() {
         .0
     };
     assert_eq!(with("/screens/HDMI-A-1/connected", None), ReadyState::Ok);
+    // With a pointer, the field decides, never the service's own health: a
+    // presenter whose health is bad for another TV still has this one's
+    // page connected (review of PR #295).
+    let sick = [answering(
+        DISPLAY,
+        Some("bad"),
+        &["another TV off"],
+        s[0].status.clone(),
+    )];
+    let item = one(
+        Entry {
+            pointer: Some("/screens/HDMI-A-1/connected".into()),
+            ..on_service(DISPLAY, "stage display")
+        },
+        &sick,
+    );
+    assert_eq!(item.state, ReadyState::Ok, "{}", item.why);
     assert_eq!(with("/layout", Some(json!("api-ambient"))), ReadyState::Ok);
     // A number by its value: 50 is 50.0.
     assert_eq!(with("/fps", Some(json!(50))), ReadyState::Ok);
@@ -507,6 +524,19 @@ fn a_video_line_is_ok_while_frames_arrive_idle_when_frozen_off_when_not_reported
     assert_eq!(
         said(&item(&uncounted(3, Some(0.0)))),
         (ReadyState::Idle, "0 fps in its newest window")
+    );
+    // Its node judges its newest window bad (no picture for 20 s; camera-box
+    // keeps the last fps): not working, whatever the fps says (review of
+    // PR #295).
+    let mut dead = uncounted(3, Some(29.97));
+    dead.connections[0].quality_health = Some("bad".into());
+    dead.connections[0].quality_problems = vec!["no frames for 20 s".into()];
+    assert_eq!(
+        said(&item(&dead)),
+        (
+            ReadyState::Idle,
+            "its node judges it bad: no frames for 20 s"
+        )
     );
     assert_eq!(
         said(&item(&uncounted(4, None))),
