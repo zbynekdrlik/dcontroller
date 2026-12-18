@@ -837,3 +837,65 @@ def test_an_extend_under_a_stale_top_writes_only_the_holder_and_a_later_beat_car
     assert (lease / "holder.json").read_text() == top
     rlh.refresh(str(lease), SP, "2", 900, 6900)  # fresh now: the top catches up with its holder
     assert _top(lease)["declared_hold_s"] == 1000
+
+
+# --- the fourth review of 18.12.2026 --------------------------------------------------------------------
+
+
+def test_this_lib_s_single_holder_write_beats_before_holder_json_appears(tmp_path):
+    """camera-box's copy reads a holder.json with no heartbeat as dead (age 999999999) and reclaims: our
+    whole-rig acquire (fresh, same-run, stale reclaim) must never show it one."""
+    import shutil
+    lease = tmp_path / "lock"
+    probe = tmp_path / "probe"
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    real_py = shutil.which("python3")
+    (shim / "python3").write_text(f"""#!/usr/bin/env bash
+if [[ "${{2:-}}" == *"json.dump(data, f)"* ]] && [ ! -f "$RIG_LEASE_DIR/heartbeat" ]; then echo NOBEAT >> {probe}; fi
+exec {real_py} "$@"
+""")
+    (shim / "python3").chmod(0o755)
+    path = {"PATH": f"{shim}:{os.environ['PATH']}"}
+    r = _bash(lease, 'rig_lease_acquire "$@"; echo "rc=$?"', CB, "9", "https://x/9", "job", "2099-01-01T00:00:00Z",
+              env=path)
+    assert r.stdout.splitlines()[-2:] == ["RIG_LEASE_ACQUIRED", "rc=0"], r.stdout + r.stderr
+    (lease / "heartbeat").unlink()  # a dead holder whose beat is gone: the stale reclaim path
+    _age(lease / "holder.json", 60)
+    r = _bash(lease, 'rig_lease_acquire "$@"; echo "rc=$?"', RS, "1", "https://x/1", "job", "2099-01-01T00:00:00Z",
+              env=path)
+    assert r.stdout.splitlines()[-2:] == ["RIG_LEASE_RECLAIMED", "rc=0"], r.stdout + r.stderr
+    assert not probe.exists(), "holder.json was written while the lockdir had no heartbeat"
+
+
+def test_a_steady_beat_never_rewrites_the_top(tmp_path):
+    import rig_lease_refresh as rlh
+    lease = tmp_path / "lock"
+    _two_disjoint(lease, stale=180)
+    before = os.stat(lease / "holder.json")
+    assert rlh.refresh(str(lease), RS, "1", 900, 6900)[0] == rlh.RC_REFRESHED
+    after = os.stat(lease / "holder.json")
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_the_beat_of_a_run_beats_its_newest_holder(tmp_path, monkeypatch):
+    """A same-run drop that failed leaves the run's earlier record beside its new one: the beat (by repo
+    and run id) must keep the NEW one alive, never revive the dead attempt."""
+    import rig_lease_refresh as rlh
+    lease = tmp_path / "lock"
+    first = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", stale_secs="180",
+                            atoms=["resolume-snv"])
+    assert rlho.join(str(lease), first, 5400, status=lambda *_: "in_progress")[1] == 0
+    _age(lease / "holders" / (first["lease_id"] + ".heartbeat"), 600)
+
+    def refuse(hfd, m):
+        raise PermissionError("EACCES")
+
+    monkeypatch.setattr(rlho, "_drop", refuse)
+    again = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", stale_secs="180",
+                            atoms=["resolume-snv"])
+    assert rlho.join(str(lease), again, 5400, status=lambda *_: "in_progress")[1] == 0
+    _age(lease / "holders" / (again["lease_id"] + ".heartbeat"), 100)
+    assert rlh.refresh(str(lease), SP, "2", 900, 6900)[0] == rlh.RC_REFRESHED
+    assert time.time() - os.stat(lease / "holders" / (again["lease_id"] + ".heartbeat")).st_mtime < 60
+    assert time.time() - os.stat(lease / "holders" / (first["lease_id"] + ".heartbeat")).st_mtime > 500
