@@ -1541,6 +1541,36 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_that_counts_its_lost_pictures_is_read_by_them_never_by_its_grid_repeats() {
+        // dcontroller#292, vstack#93: `capture_lost` is the emit grid's
+        // repeats (a slower source clock raises it with nothing lost); the
+        // pictures the device never delivered are `capture_lost_pictures`
+        // (= `capture_dropped` + `capture_gap_pictures`). PP cam4, vcapture
+        // 1.9.8, 18.12.2026 17:04 CET.
+        let cam4 = CAM
+            .replace(
+                r#""capture_lost":169"#,
+                r#""capture_lost":9,"capture_lost_pictures":36,"capture_gap_pictures":8"#,
+            )
+            .replace(r#""capture_dropped":0"#, r#""capture_dropped":28"#)
+            .replace(r#""capture_corrupted":0"#, r#""capture_corrupted":21"#);
+        assert!(
+            cam4.contains("capture_lost_pictures"),
+            "the fixture changed"
+        );
+        assert!(
+            cam4.contains(r#""capture_dropped":28"#),
+            "the fixture changed"
+        );
+        let c = capture_of(&parse_node(&cam4).unwrap()).unwrap();
+        assert_eq!(
+            c.lost,
+            36 + 21,
+            "lost pictures + corrupted, no grid repeats, no dropped twice"
+        );
+    }
+
+    #[test]
     fn the_report_gives_a_camera_its_capture_loss_by_window() {
         let history = crate::history::Store::memory().unwrap();
         let now = 1_800_000_000;
