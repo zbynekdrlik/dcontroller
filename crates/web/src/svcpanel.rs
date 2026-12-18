@@ -320,7 +320,12 @@ fn sections(
 /// The legs part (#198): a row per leg the service reports, the chosen one
 /// marked; each row chooses its leg on the Map. With `only`, that leg's
 /// row alone (a leg's own panel, #213).
-fn legs(s: &svc::Service, chosen: Option<&str>, only: bool) -> Option<impl IntoView + use<>> {
+fn legs(
+    s: &svc::Service,
+    chosen: Option<&str>,
+    only: bool,
+    _video: Option<&dcontroller_api::VideoReport>,
+) -> Option<impl IntoView + use<>> {
     let all: Vec<svc::Link> = s
         .links()
         .into_iter()
@@ -433,7 +438,12 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
                 </div>
             }
         });
-        let legs = leg.with_value(|l| legs(&s, l.as_deref(), false));
+        // The video report as last read: a camera's JPEG XS leg opens its
+        // video line (#289); a new report alone draws no panel again.
+        let legs = m.video.with_untracked(|v| {
+            let v = v.as_ref().and_then(|v| v.as_ref().ok());
+            leg.with_value(|l| legs(&s, l.as_deref(), false, v))
+        });
         view! {
             <div class="svc-panel" data-testid="svc-panel" data-service=s.id.clone()>
                 {problems}
@@ -652,7 +662,10 @@ pub fn LegRow(service: String, id: String) -> impl IntoView {
                     .into_any()
             }
             Some(s) => {
-                let row = id.with_value(|id| legs(&s, Some(id), true));
+                let row = m.video.with_untracked(|v| {
+                    let v = v.as_ref().and_then(|v| v.as_ref().ok());
+                    id.with_value(|id| legs(&s, Some(id), true, v))
+                });
                 view! { <div data-testid="svc-leg-part" data-service=s.id.clone()>{row}</div> }
                     .into_any()
             }

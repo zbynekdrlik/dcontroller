@@ -3,8 +3,8 @@
 //! the Map has one; a line per leg its status reports (#198), from its box
 //! to what the leg reaches. Pure, so it is tested on the host.
 
-use dcontroller_api::Devices;
 use dcontroller_api::service::{Lamp, Link, Service};
+use dcontroller_api::{Devices, VideoReport};
 
 use crate::map::{self, Edge, Graph, LegLine, Node, NodeKind, Sel, State};
 
@@ -85,7 +85,10 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
 
 /// Every service's legs in trouble with their words, worst first, for the
 /// strip's connections tile: (the leg's end, its words, its state).
-pub fn leg_troubles(services: &[Service]) -> Vec<(String, String, State)> {
+pub fn leg_troubles(
+    services: &[Service],
+    _video: Option<&VideoReport>,
+) -> Vec<(String, String, State)> {
     let mut out: Vec<(String, String, State)> = services
         .iter()
         .flat_map(|s| {
@@ -116,7 +119,13 @@ pub fn leg_troubles(services: &[Service]) -> Vec<(String, String, State)> {
 /// labelled with its latency when the service names it (#213) and no style
 /// of its kind: the kind leads its hover (#206, owner 7.12.2026). A weak
 /// lamp's words are also its label (#265).
-fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
+fn with_legs(
+    g: &mut Graph,
+    services: &[Service],
+    _video: Option<&VideoReport>,
+    s: &Service,
+    from: usize,
+) {
     let lamps = s.lamps().unwrap_or_default();
     for l in s.links() {
         let (to, own) = match leg_target(g, services, from, &l.to) {
@@ -215,7 +224,12 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
 /// host's box when there is one, its lines the app and version and its
 /// first problem (or why it says nothing); then every service's legs, once
 /// all the boxes a leg may reach are there.
-pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
+pub fn with_services(
+    g: &mut Graph,
+    services: &[Service],
+    d: &Devices,
+    video: Option<&VideoReport>,
+) {
     for s in services {
         let of = host_box(g, &s.host, d);
         let app = match (&s.app, &s.version) {
@@ -243,7 +257,7 @@ pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
     }
     for s in services {
         if let Some(from) = map::service_node_of(g, &s.id) {
-            with_legs(g, services, s, from);
+            with_legs(g, services, video, s, from);
         }
     }
 }
@@ -297,7 +311,7 @@ mod tests {
             svc("10.0.7.21:9000", "ok"),
             svc("10.9.9.9:8790", "bad"),
         ];
-        with_services(&mut g, &services, &d);
+        with_services(&mut g, &services, &d, None);
         let cam = g.nodes.iter().position(|n| n.name == "cambox2").unwrap();
         let dev = map::node_of(&g, "stage-io").unwrap();
         let at = |id: &str| &g.nodes[map::service_node_of(&g, id).unwrap()];
@@ -343,6 +357,7 @@ mod tests {
             &mut g,
             &[svc("10.0.7.21:9000", "warn"), svc("10.9.9.9:1", "ok")],
             &d,
+            None,
         );
         let p = map::layout(&g);
         let dev = map::node_of(&g, "stage-io").unwrap();
@@ -371,6 +386,7 @@ mod tests {
             &mut g,
             &[svc("10.9.9.9:1", "bad"), svc("10.9.9.8:1", "ok")],
             &d,
+            None,
         );
         let p = map::layout(&g);
         let show = map::Show {
@@ -467,7 +483,7 @@ mod tests {
             // A leg the strih does not report: drawn on its own.
             vcapture("10.77.9.65:8896", "cam5", leg("ok", &[])),
         ];
-        with_services(&mut g, &services, &d);
+        with_services(&mut g, &services, &d, None);
         let video = |cam: &str| {
             g.edges
                 .iter()
@@ -518,7 +534,7 @@ mod tests {
             .unwrap();
         g2.edges[k2].state = State::Bad;
         g2.edges[k2].trouble = Some("12 damaged".into());
-        with_services(&mut g2, &services, &d);
+        with_services(&mut g2, &services, &d, None);
         let e = &g2.edges[k2];
         assert_eq!(
             (e.state, e.trouble.as_deref()),
@@ -541,7 +557,7 @@ mod tests {
         ]);
         let display = svc("10.9.9.9:8790", "ok");
         let services = [hub(links), display];
-        with_services(&mut g, &services, &d);
+        with_services(&mut g, &services, &d, None);
         let from = map::service_node_of(&g, "10.0.7.21:8790").unwrap();
         let leg = |id: &str| {
             g.edges
@@ -609,7 +625,7 @@ mod tests {
         assert_eq!(leg("self").leg.as_ref().unwrap().kind, "alsa");
         // A service with no links draws no leg.
         let (mut g2, d2) = graph();
-        with_services(&mut g2, &[svc("10.9.9.9:8790", "warn")], &d2);
+        with_services(&mut g2, &[svc("10.9.9.9:8790", "warn")], &d2, None);
         assert!(g2.edges.iter().all(|e| e.leg.is_none()));
     }
 
@@ -624,7 +640,7 @@ mod tests {
         let mut h = hub(links);
         h.app = Some("intercom-hub".into());
         h.status["app"] = serde_json::json!("intercom-hub");
-        with_services(&mut g, &[h], &d);
+        with_services(&mut g, &[h], &d, None);
         let ic = map::only(&g, map::Layer::Intercom);
         let names: Vec<&str> = ic.nodes.iter().map(|n| n.name.as_str()).collect();
         assert!(names.contains(&"10.0.7.21:8790"), "{names:?}");
@@ -635,7 +651,7 @@ mod tests {
         let (mut g2, d2) = graph();
         let mut other = hub(serde_json::json!([{"id": "x", "to": "cambox2", "kind": "vban"}]));
         other.app = Some("vdisplay".into());
-        with_services(&mut g2, &[other], &d2);
+        with_services(&mut g2, &[other], &d2, None);
         assert!(map::only(&g2, map::Layer::Intercom).edges.is_empty());
     }
 
@@ -654,7 +670,7 @@ mod tests {
         let mut h = hub(links);
         h.id = "10.0.7.99:8790".into();
         h.host = "10.0.7.99".into();
-        with_services(&mut g, &[h], &d);
+        with_services(&mut g, &[h], &d, None);
         let node = |name: &str| g.nodes.iter().find(|n| n.name == name).unwrap();
         // An ok leg's box: no state, no words, whatever its leg lists.
         assert_eq!(node("tv").health, None);
@@ -683,7 +699,7 @@ mod tests {
         h.id = "10.0.7.99:8790".into();
         h.host = "10.0.7.99".into();
         let other = svc("10.0.7.21:9000", "ok");
-        with_services(&mut g, &[h, other], &d);
+        with_services(&mut g, &[h, other], &d, None);
         let ic = map::only(&g, map::Layer::Intercom);
         let names: Vec<&str> = ic.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["cambox2", "10.0.7.99:8790", "phone-ana"]);
@@ -778,7 +794,7 @@ mod tests {
             {"id": "a", "to": "phone-a", "kind": "webrtc", "direction": "up", "health": "ok"},
             {"id": "desk", "to": "stage-io", "kind": "dante", "direction": "both", "health": "ok"}
         ]);
-        with_services(&mut g, &[hub(links)], &d);
+        with_services(&mut g, &[hub(links)], &d, None);
         let ic = map::only(&g, map::Layer::Intercom);
         let at = |n: &str| ic.nodes.iter().position(|x| x.name == n).unwrap();
         let p = map::layout(&ic);
@@ -816,7 +832,7 @@ mod tests {
             more: String::new(),
             trouble: None,
         });
-        with_services(&mut g, &[hub(links)], &d);
+        with_services(&mut g, &[hub(links)], &d, None);
         assert!(
             map::worst(&g).unwrap().leg.is_some(),
             "the bad leg is worse"
@@ -831,6 +847,7 @@ mod tests {
             &mut g2,
             &[hub(serde_json::json!([{"to": "phone-b", "health": "bad"}]))],
             &d2,
+            None,
         );
         assert_eq!(map::worst_connection(&g2), None);
     }

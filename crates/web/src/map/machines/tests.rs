@@ -104,8 +104,9 @@ pub(super) fn snv_services() -> Vec<Service> {
 /// The rig's graph before its machines.
 pub(super) fn snv_boxes(d: &Devices) -> Graph {
     let mut g = build(d, None, Span::H1);
-    with_video(&mut g, &snv_video(), Span::H1);
-    crate::services::with_services(&mut g, &snv_services(), d);
+    let video = snv_video();
+    with_video(&mut g, &video, Span::H1);
+    crate::services::with_services(&mut g, &snv_services(), d, Some(&video));
     g
 }
 

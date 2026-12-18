@@ -229,7 +229,7 @@ mod tests {
         ];
         let d = dcontroller_api::Devices::default();
         let mut g = map::build(&d, None, map::Span::H1);
-        crate::services::with_services(&mut g, &services, &d);
+        crate::services::with_services(&mut g, &services, &d, None);
         let g = map::machines::with_machines(&g, &d, None, &services, &[]);
         let got: Vec<(String, &str, Option<&str>)> = rows(&g, &services, "cam7")
             .into_iter()

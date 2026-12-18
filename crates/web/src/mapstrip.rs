@@ -65,9 +65,14 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
     });
     // A rig service's leg in trouble, in the service's words (owner
     // 16.12.2026: the intercom's sound card not on its PC said nothing).
-    let legs = m.services.with(|s| match s {
-        Some(Ok(s)) => crate::services::leg_troubles(s),
-        _ => Vec::new(),
+    // A camera's JPEG XS leg counts as its video line (#289).
+    let legs = m.video.with(|v| {
+        m.services.with(|s| match s {
+            Some(Ok(s)) => {
+                crate::services::leg_troubles(s, v.as_ref().and_then(|v| v.as_ref().ok()))
+            }
+            _ => Vec::new(),
+        })
     });
     let (class, sub) = connections_words(
         &hl,

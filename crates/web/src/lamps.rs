@@ -304,7 +304,7 @@ mod tests {
         let v = video();
         let mut g = map::build(&d, None, map::Span::default());
         map::with_video(&mut g, &v, map::Span::default());
-        crate::services::with_services(&mut g, services, &d);
+        crate::services::with_services(&mut g, services, &d, Some(&v));
         with_lamps(&mut g, &troubles(&v, services));
         g
     }
@@ -512,7 +512,7 @@ mod tests {
         let d = Devices::default();
         let mut g = map::build(&d, None, map::Span::default());
         map::with_video(&mut g, &v, map::Span::default());
-        crate::services::with_services(&mut g, std::slice::from_ref(&s), &d);
+        crate::services::with_services(&mut g, std::slice::from_ref(&s), &d, Some(&v));
         let t = troubles(&v, &[s]);
         assert!(t.contains(&("cam5".to_owned(), Trouble::Wifi)), "{t:?}");
         with_lamps(&mut g, &t);
