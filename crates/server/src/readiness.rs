@@ -342,37 +342,43 @@ fn video_line(id: &str, video: Result<&api::VideoReport, &str>) -> (ReadyState, 
 #[derive(Debug, Default)]
 pub struct Event {
     pub entries: Vec<Entry>,
-    said: Mutex<Vec<ReadyState>>,
+    /// Each entry's state as last said; `None` before the first answer.
+    said: Mutex<Vec<Option<ReadyState>>>,
 }
 
 impl Event {
     pub fn new(entries: Vec<Entry>) -> Self {
-        let said = Mutex::new(vec![ReadyState::Ok; entries.len()]);
+        let said = Mutex::new(vec![None; entries.len()]);
         Self { entries, said }
     }
 
     /// The log's lines for `items` (an answer of [`judge`] on
-    /// [`Self::entries`]): each entry whose state changed since the last
-    /// answer, once (an entry starts ok, so the first answer says every
-    /// one that is not), with whether it is a warning.
+    /// [`Self::entries`]), each with whether it is a warning: an entry not
+    /// ok at the first answer, and every change of an entry's state after
+    /// it, once.
     pub fn changes(&self, items: &[api::ReadyItem]) -> Vec<(bool, String)> {
         let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
-        said.resize(items.len(), ReadyState::Ok);
+        said.resize(items.len(), None);
         let mut out = Vec::new();
         for (was, i) in said.iter_mut().zip(items) {
-            if *was != i.state {
+            let line = match *was {
+                Some(w) if w == i.state => None,
+                Some(w) => Some(format!(" (was {})", w.word())),
+                None if i.state == ReadyState::Ok => None,
+                None => Some(String::new()),
+            };
+            if let Some(was_word) = line {
                 out.push((
                     i.state != ReadyState::Ok,
                     format!(
-                        "readiness: {} {} (was {}): {}",
+                        "readiness: {} {}{was_word}: {}",
                         i.name,
                         i.state.word(),
-                        was.word(),
                         i.why
                     ),
                 ));
-                *was = i.state;
             }
+            *was = Some(i.state);
         }
         out
     }
@@ -385,7 +391,15 @@ pub fn now(s: &crate::Shared) -> api::Readiness {
     if entries.is_empty() {
         return api::Readiness::default();
     }
-    let video = crate::video::report(&s.video, &s.history, crate::history::unix_now());
+    // The video report (the history DB) only for a set that reads it.
+    let video = if entries
+        .iter()
+        .any(|e| e.video.is_some() || e.video_line.is_some())
+    {
+        crate::video::report(&s.video, &s.history, crate::history::unix_now())
+    } else {
+        Ok(api::VideoReport::default())
+    };
     if let Err(e) = &video {
         warn!(error = %e, "readiness: the video report did not read");
     }

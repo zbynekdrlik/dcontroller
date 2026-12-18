@@ -541,7 +541,7 @@ fn the_answer_keeps_the_config_order_and_a_change_of_state_is_said_once() {
         ev.changes(&items),
         [(
             true,
-            "readiness: cam4 off (was ok): not in the video node list".to_owned()
+            "readiness: cam4 off: not in the video node list".to_owned()
         )]
     );
     assert!(ev.changes(&items).is_empty());
