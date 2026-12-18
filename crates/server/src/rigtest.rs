@@ -225,9 +225,10 @@ pub fn of_venue(list: List, venue: &str) -> (Vec<rt::Running>, Vec<rt::Report>) 
     let mut runs: Vec<rt::Report> = list
         .runs
         .into_iter()
-        // A running test's partial report (no end, no verdict) is its
-        // running entry, never a report.
-        .filter(|r| r.venue == venue && r.ended.is_some())
+        // A running test's partial report (no verdict yet) is its running
+        // entry, never a report; a finished one always has a verdict (the
+        // rig server finishes a dead runner's report as `error`).
+        .filter(|r| r.venue == venue && r.verdict.is_some())
         .map(|r| rt::Report {
             started: unix_of(r.started.as_deref()),
             ended: unix_of(r.ended.as_deref()),
