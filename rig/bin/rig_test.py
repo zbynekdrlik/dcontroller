@@ -160,10 +160,12 @@ class Ports:
         if abort is not None and abort.is_set():
             raise LeaseLost()
         deadline = time.monotonic() + timeout
-        with _shielded():  # a stop here would leave a started child without its SIGINT
-            p = subprocess.Popen([str(c) for c in cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+        p = None
         try:
+            with _shielded():  # a stop inside Popen raises once `p` is set, so the child still gets its SIGINT
+                p = subprocess.Popen([str(c) for c in cmd], env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                     start_new_session=True)
             while True:
                 left = deadline - time.monotonic()
                 try:
@@ -175,8 +177,9 @@ class Ports:
                     if time.monotonic() >= deadline:
                         raise subprocess.TimeoutExpired(cmd, timeout)
         except BaseException:
-            with _shielded():  # the child's SIGINT, its grace and the SIGKILL fallback run to their end
-                _interrupt(p)
+            if p is not None:
+                with _shielded():  # the child's SIGINT, its grace and the SIGKILL fallback run to their end
+                    _interrupt(p)
             raise
 
     def which(self, tool: str) -> bool:
@@ -441,8 +444,12 @@ def _on_term(signum, frame):
 
 @contextlib.contextmanager
 def _shielded():
-    """A section a stop must not cut: a stop asked inside it raises Stopped at its end."""
+    """A section of the main thread a stop must not cut: a stop asked inside it raises Stopped at its end. Only
+    the main thread shields (a signal handler runs only there); the lease's beat thread never defers a stop."""
     global _SHIELD, _PENDING
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
     _SHIELD += 1
     try:
         yield
@@ -641,6 +648,7 @@ class RigTest:
         self.need(step, error=error)
 
     def run(self) -> dict:
+        global _CLEANING
         _reset_stop()
         failed = error = False
         try:
@@ -664,6 +672,7 @@ class RigTest:
             failed = error = True
             self.add(Step("stopped", False, [f"the runner was stopped at {store.utc(self.ports.now())}"]))
         finally:
+            _CLEANING = True  # before the call: no stop may land between here and the clean-up
             cleaned = self.finish()
         failed = failed or not cleaned
         error = error or bool(self.beater is not None and self.beater.lost)

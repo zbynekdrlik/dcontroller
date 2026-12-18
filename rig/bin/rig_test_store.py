@@ -138,10 +138,14 @@ def runner_lock(report: str):
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0), rlsc.SHARED_FILE_MODE)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            same = _same_file(fd, path)
         except BlockingIOError as exc:
             os.close(fd)
             raise StoreError(f"another runner holds {path}") from exc
-        if _same_file(fd, path):
+        except BaseException:
+            os.close(fd)
+            raise
+        if same:
             break
         os.close(fd)  # unlinked between the open and the flock (a dead lock dropped, a runner's end): again
     else:

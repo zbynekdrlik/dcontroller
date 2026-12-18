@@ -543,6 +543,49 @@ def test_a_stop_inside_a_shielded_section_waits_for_its_end():
     rt._reset_stop()
 
 
+def test_a_shield_in_another_thread_never_defers_the_main_threads_stop():
+    """The lease's beat runs Ports.run in its own thread: its shields must not swallow the runner's stop."""
+    rt._reset_stop()
+    inside, done = threading.Event(), threading.Event()
+
+    def beat_like():
+        with rt._shielded():
+            inside.set()
+            done.wait(10)
+
+    t = threading.Thread(target=beat_like)
+    t.start()
+    try:
+        assert inside.wait(10)
+        with pytest.raises(rt.Stopped):
+            rt._on_term(signal.SIGTERM, None)
+    finally:
+        done.set()
+        t.join(10)
+        rt._reset_stop()
+
+
+def test_a_stop_inside_popen_still_interrupts_the_child_it_started(tmp_path, monkeypatch):
+    rt._reset_stop()
+    started = {}
+    real_popen = rt.subprocess.Popen
+
+    def popen_then_stop(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        started["pid"] = child.pid
+        rt._on_term(signal.SIGTERM, None)  # the stop lands after the fork, before Popen returned
+        return child
+
+    monkeypatch.setattr(rt.subprocess, "Popen", popen_then_stop)
+    try:
+        with pytest.raises(rt.Stopped):
+            rt.Ports().run(["sleep", "30"], dict(os.environ), 60)
+    finally:
+        rt._reset_stop()
+    with pytest.raises(ProcessLookupError):
+        os.killpg(started["pid"], 0)  # the child's group got its SIGINT and is gone
+
+
 def test_a_stop_before_the_test_began_is_a_refusal_in_its_report(tmp_path, monkeypatch, capsys):
     real_write, calls = rt.store.rlsc.write_json, []
 
