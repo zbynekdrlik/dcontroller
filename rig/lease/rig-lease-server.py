@@ -21,8 +21,11 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           issue 1580: + the holder's `reason`, `declared_hold_s` and `overdue` after
                           `lease_model`, and at the end the line: `queue` (scripts/rig_lease_queue.py),
                           camera-box's `bookings` and the recent `asks` (scripts/rig_lease_booking.py).
+                          dcontroller#259: several holders on disjoint resources hold the lease at once
+                          (scripts/rig_lease_holders.py); each atom is held by its own holder, and
+                          `holders` (after `groups`) lists every holder.
   GET /rig-lease.json?resources=<csv> -> the same document for those resources (atoms / groups) only:
-                          held iff the holder covers any of them, + `scope`. An unknown or empty
+                          held iff a holder covers any of them (the v1 keys are that holder's), + `scope`. An unknown or empty
                           scope answers the WHOLE rig + `scope_error` (fail-closed, never a 400).
   GET /healthz          -> 200 "ok" liveness probe.
   HEAD /rig-lease.json, HEAD /healthz -> same routing/status as the GET form, headers only, no body
@@ -151,7 +154,8 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
     # issue 1432: the bearer-token file the three POST /rig-lease/* write routes check
     # (scripts/rig_lease_write.py); an absent/unusable file refuses every write.
     token_file = None
-    # One write at a time through this server (the bash lib's mkdir lock is the real guard).
+    # One write at a time through this server (the real guards are the bash lib's mkdir lock and, for
+    # several holders, the flock of scripts/rig_lease_holders.py).
     _write_lock = threading.Lock()
 
     server_version = "rig-lease-server/1277"

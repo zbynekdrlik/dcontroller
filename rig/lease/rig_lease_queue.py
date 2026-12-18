@@ -14,7 +14,10 @@ A ticket is FRESH for FRESH_S (three missed gate polls, six missed peer retries)
 a stale one is dropped at the next write, and a beat more than SKEW_S in the future is not fresh.
 The line's order: camera-box tickets first, then each group by its first ask (`since`), ties in
 arrival order. The HTTP acquire lets only the HEAD through; the winner's ticket is removed, and an
-empty line removes the file. Between two waiting camera-box gates the order is display only: a gate
+empty line removes the file. dcontroller#259: a ticket carries the atoms its acquirer declared
+(`resources`; absent = the whole rig, as every camera-box ticket), and the HTTP acquire lets a waiter
+through whose atoms overlap no earlier waiter's (scripts/rig_lease_write.py); among overlapping ones the
+order above holds. Between two waiting camera-box gates the order is display only: a gate
 takes the lockdir directly (rig_lease_acquire), so they race by poll.
 
 The file: `{"tickets": [...], <the head ticket's repo, run_id, run_url, job, since, beat>}`. The
@@ -90,10 +93,18 @@ def _store(lease_dir: str, tickets: list, now: datetime) -> None:
     rsc.write_json(path, data)
 
 
+def _atoms(value):
+    """A ticket's declared atoms, or None (the whole rig) for anything but a non-empty list of names."""
+    if isinstance(value, list) and value and all(isinstance(a, str) and a for a in value):
+        return list(value)
+    return None
+
+
 def beat(lease_dir: str, repo: str, run_id: str, run_url: str, job: str, now: datetime | None = None, *,
-         priority: bool = True, reason: str = "", max_hold_s: int | None = None) -> None:
+         priority: bool = True, reason: str = "", max_hold_s: int | None = None,
+         resources: list | None = None) -> None:
     """Write (or refresh) this run's ticket; the first `since` of the same run stays, and so does its
-    place among tickets of the same second."""
+    place among tickets of the same second. RESOURCES: the acquirer's atoms (None = the whole rig)."""
     now = now or _utcnow()
     path = queue_path(lease_dir)
     with rsc.locked(path):
@@ -104,6 +115,8 @@ def beat(lease_dir: str, repo: str, run_id: str, run_url: str, job: str, now: da
             ticket["reason"] = reason
         if isinstance(max_hold_s, int) and not isinstance(max_hold_s, bool) and max_hold_s > 0:
             ticket["max_hold_s"] = max_hold_s
+        if _atoms(resources) is not None:
+            ticket["resources"] = _atoms(resources)
         for i, old in enumerate(tickets):
             if _is(old, repo, run_id):
                 ticket["since"] = old.get("since") or ticket["since"]
@@ -127,13 +140,14 @@ def clear(lease_dir: str, run_id: str, repo: str | None = None, now: datetime | 
 def _entry(position: int, t: dict) -> dict:
     e = {"position": position}
     e.update({k: t.get(k) for k in _FIELDS})
-    e.update({"priority": t.get("priority") is True, "reason": t.get("reason"), "max_hold_s": t.get("max_hold_s")})
+    e.update({"priority": t.get("priority") is True, "reason": t.get("reason"), "max_hold_s": t.get("max_hold_s"),
+              "resources": _atoms(t.get("resources"))})
     return e
 
 
 def queue(lease_dir: str, now: datetime | None = None) -> list:
     """The fresh line, head first: [{position, repo, run_id, run_url, job, since, beat, priority,
-    reason, max_hold_s}]. Read without the lock (the file is only ever replaced whole)."""
+    reason, max_hold_s, resources}]. Read without the lock (the file is only ever replaced whole)."""
     now = now or _utcnow()
     line = ordered(_tickets(rsc.read_json(queue_path(lease_dir), "queue ticket")), now)
     return [_entry(i + 1, t) for i, t in enumerate(line)]

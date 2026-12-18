@@ -25,6 +25,10 @@ Mirrors, field-for-field:
     read-only stdlib HTTP server the ability to shell out to an external status-check command would be
     a needless write-adjacent capability for a read-only service to carry.
 
+dcontroller#259: the v1 keys above stay the TOP holder.json's (with several holders it is a live holder's
+record with the union of their resources, and every holder's beat bumps the top heartbeat), so the
+whole-rig answer is held while any holder lives. The per-resource view below reads every holder.
+
 Fail-closed by construction (the issue's own contract): a missing/absent/corrupt holder.json NEVER
 resolves to "held=False" -- the lockdir's mere EXISTENCE is "held=true, holder=null" at worst, never
 "nothing is held". Only a genuinely ABSENT lockdir (`os.path.isdir(lease_dir)` False) is held=False,
@@ -34,9 +38,11 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
+import rig_lease_holders as rlho
 import rig_lease_resources as rlr
 
 # Matches scripts/lib/rig-lease.sh::rig_lease_heartbeat_age_seconds's sentinel exactly (a missing
@@ -190,9 +196,9 @@ def lease_state(lease_dir: str, now: datetime, stale_secs: int = DEFAULT_STALE_S
 
 
 def _dir_state(lease_dir: str, now: datetime, stale_secs: int):
-    """lease_state's decision + the holder.json it was made from (None when absent / unparseable):
-    issue 1450's view reads the declared resources from the SAME parse, so a release between two
-    reads can never pair one holder's state with another's declaration."""
+    """lease_state's decision + the holder.json it was made from (None when absent / unparseable) +
+    whether holder.json exists: issue 1450's view reads the declared resources from the SAME parse, so a
+    release between two reads can never pair one holder's state with another's declaration."""
     result = {
         "schema": SCHEMA_VERSION,
         "now": format_ts(now),
@@ -205,7 +211,7 @@ def _dir_state(lease_dir: str, now: datetime, stale_secs: int):
     }
 
     if not os.path.isdir(lease_dir):
-        return result, None
+        return result, None, False
 
     result["held"] = True
     age = _heartbeat_age_seconds(lease_dir, now)
@@ -216,19 +222,19 @@ def _dir_state(lease_dir: str, now: datetime, stale_secs: int):
     if not holder_exists and not _no_holder_grace_expired(lease_dir, now):
         # issue 1432: an acquire in progress -- held, holder not written yet, never reclaimable.
         result["stale"] = False
-        return result, None
+        return result, None, False
 
     if not holder_exists:
         # Mirrors `[ -f "$path" ] || return 0` -- an absent holder.json is unconditionally
         # stale/reclaimable, independent of the heartbeat (a crashed acquire leaves exactly this).
         result["stale"] = True
-        return result, None
+        return result, None, False
 
     result["stale"] = not _is_fresh(age, holder_stale_secs(holder_data, stale_secs))
 
     if holder_data is None:
         # Present but unparseable -- fail-closed (held=true) but nothing more can be reported.
-        return result, None
+        return result, None, True
 
     result["holder"] = {field: holder_data.get(field) for field in _HOLDER_FIELDS}
     expected = holder_data.get("expected_release_at")
@@ -238,7 +244,7 @@ def _dir_state(lease_dir: str, now: datetime, stale_secs: int):
     if expected_dt is not None:
         result["ttl_s"] = int((expected_dt - _aware(now)).total_seconds())
 
-    return result, holder_data
+    return result, holder_data, True
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -247,19 +253,46 @@ def _dir_state(lease_dir: str, now: datetime, stale_secs: int):
 # RIG_LEASE_RESOURCES); a holder.json without them -- every holder before issue 1450, every holder that
 # declares nothing, an unparseable one, an acquire in progress -- covers ALL atoms (fail-closed). The
 # v1 keys stay first and unchanged (SCHEMA_VERSION above); lease_model, resources and groups follow.
-# Slice A keeps ONE lockdir, so at most one holder covers any atom.
+#
+# dcontroller#259: the lockdir may hold SEVERAL holders (`holders/<lease_id>.json`, each with its own
+# beat, scripts/rig_lease_holders.py). Each atom is held by the holder that covers it, with that
+# holder's own heartbeat age and staleness; `holders` (after `groups`) lists every holder. A top
+# holder.json that names none of them (camera-box's copy over the dir) or a lockdir with no readable
+# holder covers every atom, as before. When two holders cover one atom (a dead one beside a live one)
+# the live one answers, then the earliest.
 # ---------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class _Holder:
+    record: Optional[dict]          # the holder's record (None: unknown or unreadable)
+    atoms: set                      # the atoms it covers
+    via: str                        # "scoped" (its declaration) or "legacy" (the whole rig)
+    declared: Optional[list]        # its resolved declaration; None = the whole rig
+    heartbeat_age_s: Optional[int]
+    stale: Optional[bool]
+    expected_release_at: Optional[str]
+    ttl_s: Optional[int]
+    v1: Optional[dict] = None       # the top holder.json's own v1 answer (single-holder format)
+
 
 def _free_entry() -> dict:
     return {"held": False, "via": None, "holder": None, "declared": None, "heartbeat_age_s": None,
             "stale": None, "expected_release_at": None, "ttl_s": None}
 
 
-def _coverage(v1: dict, holder_data, table) -> tuple:
-    """-> (the atoms the current holder covers, "legacy" | "scoped" | None, its declared atoms)."""
-    if not v1["held"]:
-        return set(), None, None
-    declared = holder_data.get("resources") if isinstance(holder_data, dict) else None
+def _six(record) -> Optional[dict]:
+    return {field: record.get(field) for field in _HOLDER_FIELDS} if isinstance(record, dict) else None
+
+
+def _ttl(expected, now: datetime) -> Optional[int]:
+    expected_dt = parse_ts(expected) if isinstance(expected, str) else None
+    return int((expected_dt - _aware(now)).total_seconds()) if expected_dt is not None else None
+
+
+def _declaration(record, table) -> tuple:
+    """-> (the atoms RECORD covers, "scoped" | "legacy", its resolved declaration or None)."""
+    declared = record.get("resources") if isinstance(record, dict) else None
     if isinstance(declared, list) and declared and all(isinstance(n, str) for n in declared):
         try:
             atoms = rlr.resolve(declared, table)
@@ -270,12 +303,67 @@ def _coverage(v1: dict, holder_data, table) -> tuple:
     return set(table.atoms), "legacy", None
 
 
-def _entry(atom: str, v1: dict, covered: set, via, declared) -> dict:
-    if atom not in covered:
+def _top_holder(v1: dict, top, table) -> _Holder:
+    atoms, via, declared = _declaration(top, table)
+    return _Holder(top, atoms, via, declared, v1["heartbeat_age_s"], v1["stale"], v1["expected_release_at"],
+                   v1["ttl_s"], v1=v1)
+
+
+def _member_holder(m, now: datetime, stale_secs: int, table) -> _Holder:
+    atoms, via, declared = _declaration(m.data, table)
+    expected = m.data.get("expected_release_at") if m.data is not None else None
+    return _Holder(m.data, atoms, via, declared, m.age, not _is_fresh(m.age, holder_stale_secs(m.data, stale_secs)),
+                   expected, _ttl(expected, now))
+
+
+def _holders(lease_dir: str, now: datetime, stale_secs: int, v1: dict, top, top_exists: bool, table) -> list:
+    """Every holder of the lockdir: the top for the single-holder format, else each holder of
+    `holders/` (earliest first), behind a top that names none of them."""
+    if not v1["held"]:
+        return []
+    members = rlho.members_of(lease_dir, _aware(now).timestamp())
+    if members is None:
+        return [_top_holder(v1, top, table)]
+    out = [_member_holder(m, now, stale_secs, table) for m in members]
+    if top_exists and not rlho.top_is_member(top_exists, top, {m.lease_id for m in members}):
+        out.insert(0, _top_holder(v1, top, table))
+    elif not out:
+        out.append(_top_holder(v1, top, table))  # nothing readable: the whole rig, fail-closed
+    return out
+
+
+def _answering(holders: list, atoms) -> list:
+    """The holders covering any of ATOMS: a live one first, then the earliest."""
+    want = set(atoms)
+    return sorted((h for h in holders if h.atoms & want), key=lambda h: h.stale is True)
+
+
+def _entry(h: Optional[_Holder]) -> dict:
+    if h is None:
         return _free_entry()
-    return {"held": True, "via": via, "holder": v1["holder"], "declared": declared,
-            "heartbeat_age_s": v1["heartbeat_age_s"], "stale": v1["stale"],
-            "expected_release_at": v1["expected_release_at"], "ttl_s": v1["ttl_s"]}
+    return {"held": True, "via": h.via, "holder": _six(h.record), "declared": h.declared,
+            "heartbeat_age_s": h.heartbeat_age_s, "stale": h.stale,
+            "expected_release_at": h.expected_release_at, "ttl_s": h.ttl_s}
+
+
+def _v1_of(h: _Holder, now: datetime) -> dict:
+    """The v1 keys answered by one holder (a scoped answer)."""
+    if h.v1 is not None:
+        return dict(h.v1)
+    return {"schema": SCHEMA_VERSION, "now": format_ts(now), "held": True, "holder": _six(h.record),
+            "heartbeat_age_s": h.heartbeat_age_s, "stale": h.stale, "expected_release_at": h.expected_release_at,
+            "ttl_s": h.ttl_s}
+
+
+def _public(h: _Holder) -> dict:
+    """One `holders` entry: the six holder fields, its atoms (null = the whole rig) and its state."""
+    record = h.record if isinstance(h.record, dict) else {}
+    out = {field: record.get(field) for field in _HOLDER_FIELDS}
+    out["expected_release_at"] = h.expected_release_at
+    out.update({"resources": h.declared, "via": h.via, "heartbeat_age_s": h.heartbeat_age_s, "stale": h.stale,
+                "ttl_s": h.ttl_s})
+    out.update(holder_keys({"held": True, "ttl_s": h.ttl_s}, record))
+    return out
 
 
 def _not_held(now: datetime) -> dict:
@@ -317,28 +405,35 @@ def holder_keys(doc: dict, holder_data) -> dict:
 def lease_view(lease_dir: str, now: datetime, stale_secs: int = DEFAULT_STALE_SECS,
                scope: Optional[str] = None, table=None) -> dict:
     """The served GET /rig-lease.json document. scope None = the whole rig. A scope (the
-    `?resources=` CSV of atoms / groups) answers the v1 keys for those atoms only: held iff the holder
-    covers any of them, else the not-held shape. An unknown or empty scope answers the WHOLE rig +
-    `scope_error` (fail-closed: a 400 would make a consumer fail open). Raises only when the resource
-    table itself is unreadable; the server then serves fail_closed_view()."""
+    `?resources=` CSV of atoms / groups) answers the v1 keys for those atoms only: held iff a holder
+    covers any of them (the v1 keys are then that holder's: a live one first, then the earliest), else
+    the not-held shape. An unknown or empty scope answers the WHOLE rig + `scope_error` (fail-closed: a
+    400 would make a consumer fail open). Raises only when the resource table itself is unreadable; the
+    server then serves fail_closed_view()."""
     table = table if table is not None else rlr.load_table()
-    v1, holder_data = _dir_state(lease_dir, now, stale_secs)
-    covered, via, declared = _coverage(v1, holder_data, table)
+    v1, holder_data, top_exists = _dir_state(lease_dir, now, stale_secs)
+    holders = _holders(lease_dir, now, stale_secs, v1, holder_data, top_exists, table)
     atoms, scope_error = (list(table.atoms), None) if scope is None else _scope_atoms(scope, table)
     if atoms is None:
         atoms = list(table.atoms)
-    doc = dict(v1)
-    if scope is not None and scope_error is None and not covered.intersection(atoms):
-        doc = _not_held(now)
+    doc, keys_from = dict(v1), holder_data
+    if scope is not None and scope_error is None:
+        answering = _answering(holders, atoms)
+        if not answering:
+            doc, keys_from = _not_held(now), None
+        else:
+            doc = _v1_of(answering[0], now)
+            keys_from = holder_data if answering[0].v1 is not None else answering[0].record
     doc["lease_model"] = LEASE_MODEL
-    doc.update(holder_keys(doc, holder_data))
+    doc.update(holder_keys(doc, keys_from))
     if scope is not None:
         if scope_error is None:
             doc["scope"] = atoms
         else:
             doc["scope_error"] = scope_error
-    doc["resources"] = {a: _entry(a, v1, covered, via, declared) for a in atoms}
+    doc["resources"] = {a: _entry(next(iter(_answering(holders, [a])), None)) for a in atoms}
     doc["groups"] = {g: list(m) for g, m in table.groups.items()}
+    doc["holders"] = [_public(h) for h in holders]
     return doc
 
 
@@ -349,7 +444,7 @@ def degraded_view(lease_dir: str, now: datetime, stale_secs: int, scope: Optiona
     without the table, so it fails closed: held for the whole rig + `scope_error`. The served text is
     fixed (the reason, with the checkout path, goes only to the server's own log)."""
     if scope is None:
-        doc, holder_data = _dir_state(lease_dir, now, stale_secs)
+        doc, holder_data, _ = _dir_state(lease_dir, now, stale_secs)
         doc["lease_model"] = LEASE_MODEL
         doc.update(holder_keys(doc, holder_data))
         doc["resources_error"] = "the rig resource table is unreadable -- per-resource view omitted"

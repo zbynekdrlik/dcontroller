@@ -40,6 +40,12 @@ set_hold(lease_dir, repo, run_id, hold_s[, lease_id]) is the one other write: it
 holder's release to acquired_at + hold_s (and its max_hold_s / declared_hold_s to hold_s) through the
 same dir-FD, O_EXCL temp + rename, re-read and same-directory checks; it never lowers max_hold_s.
 
+dcontroller#259: in a lockdir with `holders/` (several holders, scripts/rig_lease_holders.py) both act on
+the run's OWN record `holders/<lease_id>.json`: a beat bumps its own `<lease_id>.heartbeat` AND the top
+heartbeat (camera-box's copy judges only the top), and a rewrite of its record runs under the holders
+flock and carries over to the top holder.json when the top is this holder's record (the top keeps its
+union `resources` and largest `stale_secs`).
+
 CLI: rig_lease_refresh.py <lease_dir> <repo> <run_id> <lookahead_s> <max_hold_s>
 """
 from __future__ import annotations
@@ -49,6 +55,9 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
+
+import rig_lease_holders as rlho
+import rig_lease_sidecar as rsc
 
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 DEFAULT_LOOKAHEAD_S = 900
@@ -135,9 +144,76 @@ def _replace_holder(dfd: int, lease_dir: str, repo: str, run_id: str, data: dict
     return RC_REFRESHED, ""
 
 
+def _find_member(hfd: int, repo: str, run_id: str, lease_id: str = ""):
+    """dcontroller#259: this run's holder in `holders/` (with LEASE_ID, only that one), or None."""
+    for m in rlho.read_members(hfd, datetime.now(timezone.utc).timestamp()):
+        if m.data is not None and _owner(m.data) == (repo, run_id) \
+                and (not lease_id or str(m.data.get("lease_id", "")) == lease_id):
+            return m
+    return None
+
+
+def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_id: str, data: dict,
+                    before_rename: Optional[Callable[[], None]]):
+    """dcontroller#259: replace this holder's own record (and the top, when the top is its record) under
+    the holders flock, unless a release or a reclaim won meanwhile."""
+    name = member.lease_id + ".json"
+    with rsc.locked(rsc.beside(lease_dir, rlho.LOCK_SUFFIX)):
+        if before_rename is not None:
+            before_rename()  # test seam: where a concurrent release/reclaim lands
+        _, again = rlho.read_json_at(hfd, name)
+        if again is None or _owner(again) != (repo, run_id):
+            return RC_NOT_OURS, "not-mine holder=changed-before-the-rename"
+        if not _same_dir(lease_dir, dfd):
+            return RC_NOT_OURS, "released-during-refresh"
+        rlho.write_json_at(hfd, name, data)
+        _, top = rlho.read_json_at(dfd, "holder.json")
+        if top is not None and top.get("lease_id") == member.lease_id:
+            new_top = dict(data)
+            for key in ("resources", "stale_secs"):  # the union and the largest stay the top's
+                if key in top:
+                    new_top[key] = top[key]
+                else:
+                    new_top.pop(key, None)
+            rlho.write_json_at(dfd, "holder.json", new_top)
+    return RC_REFRESHED, ""
+
+
+def _refresh_member(dfd: int, hfd: int, lease_dir: str, repo: str, run_id: str, lookahead_s: int,
+                    max_hold_s: int, now: datetime, before_rename: Optional[Callable[[], None]]):
+    member = _find_member(hfd, repo, run_id)
+    if member is None:
+        return RC_NOT_OURS, "not-mine holder=none-of-the-holders"
+    data = member.data
+    acquired = parse_iso(data.get("acquired_at", ""))
+    if acquired is None:
+        return RC_OVER_HOLD, "over-hold acquired_at=unparseable"
+    if now > acquired + timedelta(seconds=max_hold_s):
+        return RC_OVER_HOLD, "over-hold acquired_at=%s max_hold_s=%d" % (data.get("acquired_at"), max_hold_s)
+    rlho.touch_at(hfd, member.lease_id + ".heartbeat")
+    rlho.touch_at(dfd, "heartbeat")
+    if _declared(data):
+        return RC_REFRESHED, "refreshed expected_release_at=%s" % data.get("expected_release_at")
+    target = now + timedelta(seconds=lookahead_s)
+    current = parse_iso(data.get("expected_release_at", ""))
+    if current is not None and current >= target:
+        return RC_REFRESHED, "refreshed expected_release_at=%s" % data["expected_release_at"]
+    data["expected_release_at"] = target.strftime(ISO)
+    rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename)
+    if rc != RC_REFRESHED:
+        return rc, why
+    return RC_REFRESHED, "refreshed expected_release_at=%s" % data["expected_release_at"]
+
+
 def _refresh_in(dfd: int, lease_dir: str, repo: str, run_id: str, lookahead_s: int,
                 max_hold_s: int, now: datetime,
                 before_rename: Optional[Callable[[], None]]):
+    hfd = rlho.open_holders(dfd)
+    if hfd is not None:
+        try:
+            return _refresh_member(dfd, hfd, lease_dir, repo, run_id, lookahead_s, max_hold_s, now, before_rename)
+        finally:
+            os.close(hfd)
     data, why = _read_holder(dfd)
     if data is None:
         return RC_NOT_OURS, why
@@ -196,8 +272,36 @@ def refresh(lease_dir: str, repo: str, run_id: str, lookahead_s: int = DEFAULT_L
         os.close(dfd)
 
 
+def _with_hold(data: dict, hold_s: int):
+    """DATA with its release at acquired_at + hold_s, or None when acquired_at does not parse."""
+    acquired = parse_iso(data.get("acquired_at", ""))
+    if acquired is None:
+        return None
+    data["expected_release_at"] = (acquired + timedelta(seconds=hold_s)).strftime(ISO)
+    ceiling = data.get("max_hold_s")
+    keep = isinstance(ceiling, int) and not isinstance(ceiling, bool) and ceiling > hold_s
+    data["max_hold_s"] = ceiling if keep else hold_s  # never lowered (a legacy holder sent a longer one)
+    data["declared_hold_s"] = hold_s
+    return data
+
+
 def _set_hold_in(dfd: int, lease_dir: str, repo: str, run_id: str, hold_s: int, lease_id: str,
                  before_rename: Optional[Callable[[], None]]):
+    hfd = rlho.open_holders(dfd)
+    if hfd is not None:
+        try:
+            member = _find_member(hfd, repo, run_id, lease_id)
+            if member is None:
+                return RC_NOT_OURS, "not-mine holder=none-of-the-holders"
+            data = _with_hold(member.data, hold_s)
+            if data is None:
+                return RC_OVER_HOLD, "over-hold acquired_at=unparseable"
+            rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename)
+        finally:
+            os.close(hfd)
+        if rc != RC_REFRESHED:
+            return rc, why
+        return RC_REFRESHED, "extended expected_release_at=%s" % data["expected_release_at"]
     data, why = _read_holder(dfd)
     if data is None:
         return RC_NOT_OURS, why
@@ -205,14 +309,8 @@ def _set_hold_in(dfd: int, lease_dir: str, repo: str, run_id: str, hold_s: int, 
         return RC_NOT_OURS, "not-mine holder=%s#%s" % _owner(data)
     if lease_id and str(data.get("lease_id", "")) != lease_id:
         return RC_NOT_OURS, "not-mine lease_id=other"
-    acquired = parse_iso(data.get("acquired_at", ""))
-    if acquired is None:
+    if _with_hold(data, hold_s) is None:
         return RC_OVER_HOLD, "over-hold acquired_at=unparseable"
-    data["expected_release_at"] = (acquired + timedelta(seconds=hold_s)).strftime(ISO)
-    ceiling = data.get("max_hold_s")
-    keep = isinstance(ceiling, int) and not isinstance(ceiling, bool) and ceiling > hold_s
-    data["max_hold_s"] = ceiling if keep else hold_s  # never lowered (a legacy holder sent a longer one)
-    data["declared_hold_s"] = hold_s
     rc, why = _replace_holder(dfd, lease_dir, repo, run_id, data, before_rename)
     if rc != RC_REFRESHED:
         return rc, why
