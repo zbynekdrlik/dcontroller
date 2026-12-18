@@ -178,8 +178,14 @@ class Ports:
                         raise subprocess.TimeoutExpired(cmd, timeout)
         except BaseException:
             if p is not None:
-                with _shielded():  # the child's SIGINT, its grace and the SIGKILL fallback run to their end
-                    _interrupt(p)
+                try:
+                    with _shielded():  # the child's SIGINT, its grace and the SIGKILL fallback run to their end
+                        _interrupt(p)
+                except Stopped:
+                    if p.returncode is None:  # the stop landed before the shield: the child is still there
+                        with _shielded():
+                            _interrupt(p)
+                    raise
             raise
 
     def which(self, tool: str) -> bool:
@@ -774,7 +780,10 @@ def main(argv=None, ports: Ports | None = None) -> int:
             return _refused(a, now, f"the report {out} cannot be written: {exc}")
         except Stopped:
             return _refused(a, now, "stopped before the test began")
-        report = test.run()
+        try:
+            report = test.run()
+        except Stopped:  # landed before run() took over (nothing started yet): the report still says so
+            return _refused(a, now, "stopped before the test began")
     print(summary(report, out))
     return EXIT[report["verdict"]]
 

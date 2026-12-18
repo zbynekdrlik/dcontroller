@@ -586,6 +586,46 @@ def test_a_stop_inside_popen_still_interrupts_the_child_it_started(tmp_path, mon
         os.killpg(started["pid"], 0)  # the child's group got its SIGINT and is gone
 
 
+def test_a_stop_at_the_entry_of_the_interrupt_still_interrupts_the_child(monkeypatch):
+    """A step ended for another reason (here its time limit) and the first stop lands as the except path enters
+    its shield: the child still gets its SIGINT."""
+    rt._reset_stop()
+    real_shielded, calls, started = rt._shielded, [], {}
+    real_popen = rt.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        started["pid"] = child.pid
+        return child
+
+    def shielded():
+        calls.append(1)
+        if len(calls) == 2:  # the except path's shield: the stop's handler runs at its entry
+            raise rt.Stopped()
+        return real_shielded()
+
+    monkeypatch.setattr(rt.subprocess, "Popen", popen)
+    monkeypatch.setattr(rt, "_shielded", shielded)
+    try:
+        with pytest.raises(rt.Stopped):
+            rt.Ports().run(["sleep", "30"], dict(os.environ), 0.3)
+    finally:
+        rt._reset_stop()
+    with pytest.raises(ProcessLookupError):
+        os.killpg(started["pid"], 0)
+
+
+def test_a_stop_between_the_first_save_and_the_run_is_a_refusal_in_its_report(tmp_path, monkeypatch):
+    def stopped(self):
+        raise rt.Stopped()
+
+    monkeypatch.setattr(rt.RigTest, "run", stopped)
+    ports = FakePorts(tmp_path)
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and report["verdict"] == "error"
+    assert report["steps"] == [{"step": "refused", "ok": False, "lines": ["stopped before the test began"]}]
+
+
 def test_a_stop_before_the_test_began_is_a_refusal_in_its_report(tmp_path, monkeypatch, capsys):
     real_write, calls = rt.store.rlsc.write_json, []
 
