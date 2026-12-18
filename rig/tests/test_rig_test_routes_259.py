@@ -169,8 +169,8 @@ def test_a_runner_that_died_after_its_lease_names_the_clean_up_that_did_not_run(
         [run] = s.listing()["runs"]
         assert run["steps"][-1] == {"step": "runner", "ok": False, "lines": [
             f"the runner ended without finishing its report (no lock, unit rig-test-{dead} not running)",
-            "its clean-up did not run: the event load may still run, the stream PC's OBS may still stream and "
-            "record, and the lease stays held until its beat is stale"]}
+            "its clean-up did not run or did not finish: the event load may still run, the stream PC's OBS may "
+            "still stream and record, and the lease stays held until its beat is stale"]}
 
 
 def test_a_runner_that_ends_between_the_read_and_the_check_keeps_its_verdict(tmp_path):

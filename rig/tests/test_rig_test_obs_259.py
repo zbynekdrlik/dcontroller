@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -91,7 +92,8 @@ def _conn(host, password="", port=None):
 
 def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
     """A stop that works turns its output off after `off_after_reads` more status reads of it (a recording closes
-    its file); `hang_after_stop` makes every read after a stop hang (a request OBS never answers)."""
+    its file); `hang_after_stop` makes every read after a stop hang, `hang` the requests it names (a request OBS
+    never answers)."""
     s = _load()
     s["calls"].append(rtype)
     key = OUTPUT[rtype]
@@ -106,7 +108,7 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
         else:
             s["closing"][key] -= 1
     _save(s)
-    if rtype.startswith("Get") and s.get("hang_after_stop") and s["stops"]:
+    if (rtype.startswith("Get") and s.get("hang_after_stop") and s["stops"]) or rtype in s.get("hang", []):
         time.sleep(30)
     if rtype in s.get("stop_fails", []):
         raise RuntimeError(rtype + " failed: code 500")
@@ -177,6 +179,26 @@ def test_obs_outputs_past_its_deadline_still_says_what_it_did(tmp_path, monkeypa
                                               error="OutOfTime: no answer within 2 s")
 
 
+def test_obs_outputs_cut_inside_a_stop_still_says_what_it_did_and_ends_at_its_deadline(tmp_path, monkeypatch):
+    """The stop OBS never answers is the case the deadline is for: it must not become a failed stop the script runs
+    on past (the alarm fires once)."""
+    scripts, state = _fake_obs(_bundle(tmp_path), monkeypatch, streaming=True, recording=True, hang=["StopStream"])
+    t0 = time.monotonic()
+    r = _obs_outputs(scripts, "--stop", "--deadline", "2")
+    assert time.monotonic() - t0 < 10, "the deadline ends the check"
+    assert r.returncode == 1, r.stderr
+    assert json.loads(r.stdout) == obs_answer(ON, None, stop_failed={"Stream": "OutOfTime: no answer within 2 s"},
+                                              error="OutOfTime: no answer within 2 s")
+    assert json.loads(state.read_text())["stops"] == ["StopStream"], "nothing more after the deadline"
+
+
+def test_obs_outputs_refuses_a_deadline_that_is_no_deadline(tmp_path):
+    scripts = _bundle(tmp_path) / "mediabox-helpers" / "scripts"
+    for bad in ("0", "-1"):
+        r = _obs_outputs(scripts, "--deadline", bad)
+        assert r.returncode == 2 and "--deadline" in r.stderr and r.stdout == "", r.stderr
+
+
 @pytest.mark.parametrize("state, venue, words", [
     ({"unreachable": True}, "pp", "ConnectionRefusedError"),
     (None, "pp", "obs_phase2 stand-in: never run in a test"),  # the bundle's obs_phase2.py exits (no websocket-client)
@@ -192,8 +214,13 @@ def test_obs_outputs_that_cannot_read_obs_exits_2_naming_why(tmp_path, monkeypat
 
 def test_the_runner_reads_the_obs_answer_through_the_scripts_own_contract():
     assert rt.obs_outputs.parse(json.dumps(OBS_OFF)) == OBS_OFF
-    for bad in ("", "[]", json.dumps(dict(OBS_OFF, after={"streaming": True})), json.dumps(dict(OBS_OFF, stopped=None))):
+    for bad in ("", "[]", json.dumps(dict(OBS_OFF, after={"streaming": True})), json.dumps(dict(OBS_OFF, stopped=None)),
+                json.dumps(dict(OBS_OFF, stopped=["Fire"])), json.dumps(dict(OBS_OFF, stop_failed={"Fire": "x"})),
+                json.dumps(dict(OBS_OFF, stop_failed={"Stream": 1})), json.dumps(dict(OBS_OFF, off_after={"Fire": 1})),
+                json.dumps(dict(OBS_OFF, off_after={"Stream": "1 s"})), json.dumps(dict(OBS_OFF, off_after={"Stream": True})),
+                json.dumps(dict(OBS_OFF, after=None, error=None))):
         assert rt.obs_outputs.parse(bad) is None, bad
+    assert rt.obs_outputs.parse(json.dumps(dict(OBS_OFF, off_after={"Record": 3}))) is not None
 
 
 # --- before the grade: the runner's own read -------------------------------------------------------------
