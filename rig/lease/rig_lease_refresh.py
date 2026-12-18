@@ -44,7 +44,10 @@ dcontroller#259: in a lockdir with `holders/` (several holders, scripts/rig_leas
 the run's OWN record `holders/<lease_id>.json`: a beat bumps its own `<lease_id>.heartbeat` AND the top
 heartbeat (camera-box's copy judges only the top), and a rewrite of its record runs under the holders
 flock and carries over to the top holder.json when the top is this holder's record (the top keeps its
-union `resources` and largest `stale_secs`).
+union `resources` and largest `stale_secs`). When the top names none of the holders, camera-box's copy
+has taken the lockdir over: the holder has lost the lease, so neither touches nor writes anything (rc 1
+`not-mine holder=<the top's owner>`). A beat that finds the top kept for a dead holder gives the top to
+the live holders (rig_lease_holders.top_record); dropping the dead holder is the next join's or release's.
 
 CLI: rig_lease_refresh.py <lease_dir> <repo> <run_id> <lookahead_s> <max_hold_s>
 """
@@ -94,8 +97,7 @@ def _read_holder(dfd: int):
     return data, ""
 
 
-def _owner(data: dict):
-    return str(data.get("repo", "") or ""), str(data.get("run_id", "") or "")
+_owner = rlho.owner  # (repo, run_id) of a record: one definition for both formats
 
 
 def _same_dir(lease_dir: str, dfd: int) -> bool:
@@ -145,12 +147,44 @@ def _replace_holder(dfd: int, lease_dir: str, repo: str, run_id: str, data: dict
 
 
 def _find_member(hfd: int, repo: str, run_id: str, lease_id: str = ""):
-    """dcontroller#259: this run's holder in `holders/` (with LEASE_ID, only that one), or None."""
-    for m in rlho.read_members(hfd, datetime.now(timezone.utc).timestamp()):
+    """dcontroller#259: -> (this run's holder in `holders/` (with LEASE_ID, only that one) or None,
+    every holder)."""
+    members = rlho.read_members(hfd, datetime.now(timezone.utc).timestamp())
+    for m in members:
         if m.data is not None and _owner(m.data) == (repo, run_id) \
                 and (not lease_id or str(m.data.get("lease_id", "")) == lease_id):
-            return m
-    return None
+            return m, members
+    return None, members
+
+
+def _lost(dfd: int, members: list):
+    """dcontroller#259: "" while the top names one of the holders, else the not-mine status (camera-box's
+    copy took the lockdir over)."""
+    top_exists, top = rlho.read_json_at(dfd, "holder.json")
+    if rlho.top_is_member(top_exists, top, {m.lease_id for m in members}):
+        return ""
+    return "not-mine holder=%s#%s" % _owner(top)
+
+
+def _hand_on_a_dead_top(dfd: int, hfd: int, lease_dir: str) -> None:
+    """dcontroller#259: when the top is kept for a holder that is dead (its own beat older than its
+    threshold), rewrite it from the live holders, under the holders flock. Best effort: the beat itself
+    already happened, so an error is one stderr line."""
+    default = rlho.default_stale_secs()
+    try:
+        with rsc.locked(rsc.beside(lease_dir, rlho.LOCK_SUFFIX)):
+            if not _same_dir(lease_dir, dfd):
+                return
+            members = rlho.read_members(hfd, datetime.now(timezone.utc).timestamp())
+            _, top = rlho.read_json_at(dfd, "holder.json")
+            kept = next((m for m in members if isinstance(top, dict) and m.lease_id == top.get("lease_id")), None)
+            if kept is None or not rlho.member_dead(kept, default, lambda *_: "in_progress"):
+                return
+            live = [m for m in members if not rlho.member_dead(m, default, lambda *_: "in_progress")]
+            if live:
+                rlho.write_top(dfd, live, None, default)
+    except OSError as e:
+        print("[rig-lease] the top was not handed on from a dead holder: %s" % e, file=sys.stderr)
 
 
 def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_id: str, data: dict,
@@ -166,6 +200,9 @@ def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_i
             return RC_NOT_OURS, "not-mine holder=changed-before-the-rename"
         if not _same_dir(lease_dir, dfd):
             return RC_NOT_OURS, "released-during-refresh"
+        lost = _lost(dfd, rlho.read_members(hfd, datetime.now(timezone.utc).timestamp()))
+        if lost:
+            return RC_NOT_OURS, lost
         rlho.write_json_at(hfd, name, data)
         _, top = rlho.read_json_at(dfd, "holder.json")
         if top is not None and top.get("lease_id") == member.lease_id:
@@ -181,9 +218,12 @@ def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_i
 
 def _refresh_member(dfd: int, hfd: int, lease_dir: str, repo: str, run_id: str, lookahead_s: int,
                     max_hold_s: int, now: datetime, before_rename: Optional[Callable[[], None]]):
-    member = _find_member(hfd, repo, run_id)
+    member, members = _find_member(hfd, repo, run_id)
     if member is None:
         return RC_NOT_OURS, "not-mine holder=none-of-the-holders"
+    lost = _lost(dfd, members)
+    if lost:
+        return RC_NOT_OURS, lost  # never a touch: it would keep camera-box's takeover fresh
     data = member.data
     acquired = parse_iso(data.get("acquired_at", ""))
     if acquired is None:
@@ -192,6 +232,7 @@ def _refresh_member(dfd: int, hfd: int, lease_dir: str, repo: str, run_id: str, 
         return RC_OVER_HOLD, "over-hold acquired_at=%s max_hold_s=%d" % (data.get("acquired_at"), max_hold_s)
     rlho.touch_at(hfd, member.lease_id + ".heartbeat")
     rlho.touch_at(dfd, "heartbeat")
+    _hand_on_a_dead_top(dfd, hfd, lease_dir)
     if _declared(data):
         return RC_REFRESHED, "refreshed expected_release_at=%s" % data.get("expected_release_at")
     target = now + timedelta(seconds=lookahead_s)
@@ -290,9 +331,12 @@ def _set_hold_in(dfd: int, lease_dir: str, repo: str, run_id: str, hold_s: int, 
     hfd = rlho.open_holders(dfd)
     if hfd is not None:
         try:
-            member = _find_member(hfd, repo, run_id, lease_id)
+            member, members = _find_member(hfd, repo, run_id, lease_id)
             if member is None:
                 return RC_NOT_OURS, "not-mine holder=none-of-the-holders"
+            lost = _lost(dfd, members)
+            if lost:
+                return RC_NOT_OURS, lost
             data = _with_hold(member.data, hold_s)
             if data is None:
                 return RC_OVER_HOLD, "over-hold acquired_at=unparseable"

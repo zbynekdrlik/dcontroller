@@ -52,8 +52,8 @@ dcontroller#259 (the declared resources are HELD): two acquires on disjoint reso
 lease (scripts/rig_lease_holders.py, through rig_lease_acquire). The line lets a waiter through at once
 when its atoms overlap no earlier waiter's (a ticket without `resources`, every camera-box gate's, holds
 the whole rig and so blocks everyone behind it); `queued` names the first overlapping waiter ahead of it
-(the head in plain FIFO). A 409's `holder` is the holder in the way: the earliest one holding any of the
-acquirer's atoms. The heartbeat, extend and release routes find the holder by its lease_id: its own
+(the head in plain FIFO). A 409's `holder` is the holder in the way: of the holders holding any of the
+acquirer's atoms, a live one first, then the earliest. The heartbeat, extend and release routes find the holder by its lease_id: its own
 `holders/<lease_id>.json`, or the single-holder holder.json.
 
 The lock itself is NEVER reimplemented here: every write runs the existing functions of
@@ -382,9 +382,12 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     raise Reply(503, {"error": "lease_io", "detail": "acquire rc=%d" % r.returncode})
 
 
-def _owned_holder(lease_dir: str, body: dict):
+def _owned_holder(lease_dir: str, body: dict, under_foreign_top: bool = False):
+    """The holder the body's lease_id names. dcontroller#259: a holder whose lockdir camera-box's copy took
+    over has lost the lease (heartbeat / extend 404); only its release (UNDER_FOREIGN_TOP) still finds it,
+    to clear its own files."""
     lease_id = _field(body, "lease_id", _LEASE_ID)
-    holder = rlho.record_by_lease_id(lease_dir, lease_id)
+    holder = rlho.record_by_lease_id(lease_dir, lease_id, under_foreign_top=under_foreign_top)
     if holder is None or not hmac.compare_digest(str(holder.get("lease_id", "")), lease_id):
         return None
     return holder
@@ -457,14 +460,14 @@ def _extend(lease_dir: str, body: dict, now: datetime | None) -> Reply:
 
 
 def release(lease_dir: str, body: dict) -> Reply:
-    holder = _owned_holder(lease_dir, body)
+    holder = _owned_holder(lease_dir, body, under_foreign_top=True)
     if holder is None:
         return Reply(200, {"released": False})
     r = _bash(lease_dir, 'rig_lease_release "$@"',
               [str(holder.get("run_id", "")), str(holder.get("lease_id", ""))])
     if r.returncode != 0:
         raise Reply(503, {"error": "lease_io", "detail": "release rc=%d" % r.returncode})
-    still = rlho.record_by_lease_id(lease_dir, str(holder.get("lease_id", "")))
+    still = rlho.record_by_lease_id(lease_dir, str(holder.get("lease_id", "")), under_foreign_top=True)
     return Reply(200, {"released": still is None})
 
 

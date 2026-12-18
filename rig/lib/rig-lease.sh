@@ -26,8 +26,9 @@
 # holder.json is then the TOP record (the earliest live holder's, resources = the union, stale_secs = the
 # largest) and every holder's beat bumps the top heartbeat, so camera-box's own copy of this file (which
 # only `mkdir`s lock/ and judges the top) waits while any holder beats and never reclaims under one.
-# The join, the release and the beat of that format run in lease/rig_lease_holders.py under an flock on
-# /var/lib/rig-lease/lock-holders.lock; its module doc holds the rules. A whole-rig acquire on a free rig
+# The join and the release of that format run in lease/rig_lease_holders.py under an flock on
+# /var/lib/rig-lease/lock-holders.lock (its module doc holds the rules); the beat and the extend act on the
+# holder's own record in lease/rig_lease_refresh.py (a rewrite under the same flock). A whole-rig acquire on a free rig
 # keeps the single-holder format above; against a lockdir with holders/ it joins (and overlaps them all).
 #
 # THE SHARED PARENT (dcontroller#259 step 2): the lease server runs as the dcontroller account while

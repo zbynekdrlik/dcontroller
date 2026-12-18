@@ -16,8 +16,8 @@ The format inside the lockdir:
   holder.json                   the TOP record, the one camera-box's copy reads: a live holder's record (it
                                 stays while that holder lives, then the earliest live one takes its place),
                                 `resources` = the union of every live holder's atoms (absent when
-                                one of them holds the whole rig), `stale_secs` = the largest live holder's
-                                (absent when one of them has none, so the reader's own threshold applies)
+                                one of them holds the whole rig), `stale_secs` = the largest threshold this
+                                side judges a live holder by (its own, else the caller's default)
   heartbeat                     bumped by EVERY holder's beat, so camera-box's copy sees a fresh holder and
                                 never reclaims while any holder beats
   holders/<lease_id>.json       one holder's own record (the keys rig_lease_write_holder writes, `lease_id`
@@ -38,7 +38,10 @@ The join (one process under an exclusive flock on `<lockdir>-holders.lock`, rig_
      this run's own earlier attempt; then the join is refused if a live holder's atoms overlap its own (a
      whole-rig holder overlaps everything), else added. A refused join writes nothing.
 The release removes the holder's own files and rewrites the top from the rest; the last holder renames the
-lockdir aside and deletes it (the #857 teardown). A top that names no holder is never removed.
+lockdir aside and deletes it (the #857 teardown). A top that names no holder is never removed, and under it
+a holder has lost the lease: its beat and its extend are refused (scripts/rig_lease_refresh.py), only its
+release still clears its own files. The beat itself is scripts/rig_lease_refresh.py's (its own heartbeat +
+the top one, outside the flock; a rewrite under it).
 
 Every file is written with an open create mode (0o666 / dir 0o777) through an O_EXCL temp + rename: in
 dev1's shared /var/lib/rig-lease the create mode's group bits become the ACL mask (#259 step 2).
@@ -60,6 +63,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -77,6 +81,8 @@ LOCK_SUFFIX = "-holders"   # rsc.locked appends ".lock": <lockdir>-holders.lock
 FILE_MODE = 0o666
 DIR_MODE = 0o777
 DEFAULT_STALE_SECS = 5400
+# The bash lib's RIG_LEASE_NOHOLDER_GRACE_SECS default and rig_lease_heartbeat_age_seconds's sentinel
+# (scripts/rig_lease_state.py serves these same values).
 NO_HOLDER_GRACE_SECS = 10
 HEARTBEAT_MISSING_SENTINEL = 999999999
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -104,11 +110,6 @@ class Member:
 
 
 # --- small pure helpers ----------------------------------------------------------------------------
-
-
-def lock_path(lease_dir: str) -> str:
-    """The flock file of the join: `<lockdir>-holders.lock`, beside the lockdir, never inside it."""
-    return rsc.beside(lease_dir, LOCK_SUFFIX) + ".lock"
 
 
 def valid_lease_id(value) -> bool:
@@ -173,12 +174,14 @@ def run_status(repo: str, run_id: str) -> str:
     return r.stdout.rstrip("\n") if r.returncode == 0 else "in_progress"
 
 
-def _grace_secs() -> int:
+def grace_secs() -> int:
     raw = os.environ.get("RIG_LEASE_NOHOLDER_GRACE_SECS", "")
     return int(raw) if raw.isascii() and raw.isdigit() else NO_HOLDER_GRACE_SECS
 
 
-def _default_stale_secs() -> int:
+def default_stale_secs() -> int:
+    """RIG_LEASE_STALE_SECS (a positive integer) or 5400: the threshold of a holder without its own when
+    the caller passes none (a release, a beat)."""
     raw = os.environ.get("RIG_LEASE_STALE_SECS", "")
     return int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else DEFAULT_STALE_SECS
 
@@ -194,12 +197,21 @@ def _age_at(dfd: int, name: str, now: float) -> int:
 
 
 def read_json_at(dfd: int, name: str):
-    """-> (exists, the parsed object or None). A file that vanishes after the open is absent."""
+    """-> (exists, the parsed object or None). A file that vanishes after the open is absent; anything
+    but a regular file (a directory, a FIFO: opened O_NONBLOCK, so it never blocks) is unreadable and its
+    fd is closed before any fdopen."""
     try:
-        fd = os.open(name, os.O_RDONLY | _NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+        fd = os.open(name, os.O_RDONLY | _NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
     except FileNotFoundError:
         return False, None
     except OSError:
+        return True, None
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
         return True, None
     with os.fdopen(fd, encoding="utf-8") as f:
         try:
@@ -232,8 +244,13 @@ def touch_at(dfd: int, name: str) -> None:
 
 
 def _unlink_at(dfd: int, name: str) -> None:
-    with contextlib.suppress(FileNotFoundError):
+    """Remove NAME; an absent one is fine, a (planted, empty) directory is removed as one."""
+    try:
         os.unlink(name, dir_fd=dfd)
+    except FileNotFoundError:
+        pass
+    except IsADirectoryError:
+        os.rmdir(name, dir_fd=dfd)
 
 
 def open_holders(dfd: int) -> Optional[int]:
@@ -276,9 +293,10 @@ def members_of(lease_dir: str, now: Optional[float] = None) -> Optional[list]:
         os.close(dfd)
 
 
-def record_by_lease_id(lease_dir: str, lease_id: str) -> Optional[dict]:
+def record_by_lease_id(lease_dir: str, lease_id: str, *, under_foreign_top: bool = False) -> Optional[dict]:
     """The record of the holder with LEASE_ID: its own file in the new format, else a top holder.json
-    of the single-holder format that carries it. None when no holder has it."""
+    of the single-holder format that carries it. None when no holder has it, and (unless
+    UNDER_FOREIGN_TOP, for its own release) when a top naming no holder has taken the lockdir over."""
     if not valid_lease_id(lease_id):
         return None
     try:
@@ -290,9 +308,13 @@ def record_by_lease_id(lease_dir: str, lease_id: str) -> Optional[dict]:
         if hfd is not None:
             try:
                 _, data = read_json_at(hfd, lease_id + ".json")
+                if data is None or data.get("lease_id") != lease_id:
+                    return None
+                if not under_foreign_top and lost(dfd, hfd):
+                    return None
+                return data
             finally:
                 os.close(hfd)
-            return data if data is not None and data.get("lease_id") == lease_id else None
         _, top = read_json_at(dfd, TOP)
         return top if top is not None and top.get("lease_id") == lease_id else None
     finally:
@@ -319,11 +341,12 @@ def _earliest(members: list) -> list:
     return sorted(members, key=key)
 
 
-def top_record(live: list, keep: Optional[str] = None) -> dict:
+def top_record(live: list, keep: Optional[str] = None, default_stale: int = DEFAULT_STALE_SECS) -> dict:
     """The top holder.json for LIVE (non-empty, earliest first): the record of the holder KEEP (the
     current top's lease id) while it lives, else the earliest one's; the union of every holder's atoms
-    and the largest `stale_secs` (see the module doc). An unreadable holder record counts as the whole
-    rig with no `stale_secs`."""
+    and the largest threshold this side judges a holder by (its own `stale_secs`, else DEFAULT_STALE), so
+    camera-box's copy never judges the top heartbeat by a shorter one. An unreadable holder record counts
+    as the whole rig."""
     base = next((m.data for m in live if m.data is not None and m.lease_id == keep), None)
     if base is None:
         base = next((m.data for m in live if m.data is not None), None)
@@ -333,16 +356,18 @@ def top_record(live: list, keep: Optional[str] = None) -> dict:
         top.pop("resources", None)
     else:
         top["resources"] = _canonical({a for atoms in declared for a in atoms})
-    own = [positive_int((m.data or {}).get("stale_secs")) for m in live]
-    if all(own):
-        top["stale_secs"] = max(own)
-    else:
-        top.pop("stale_secs", None)
+    top["stale_secs"] = max(own_stale_secs(m.data, default_stale) for m in live)
     return top
 
 
-def _write_top(dfd: int, live: list, keep: Optional[str] = None) -> None:
-    write_json_at(dfd, TOP, top_record(live, keep))
+def write_top(dfd: int, live: list, keep: Optional[str] = None, default_stale: int = DEFAULT_STALE_SECS) -> None:
+    write_json_at(dfd, TOP, top_record(live, keep, default_stale))
+
+
+def lost(dfd: int, hfd: int) -> bool:
+    """True when the lockdir's top names none of its holders: camera-box's copy took it over."""
+    top_exists, top = read_json_at(dfd, TOP)
+    return not top_is_member(top_exists, top, {m.lease_id for m in read_members(hfd, time.time())})
 
 
 def top_is_member(top_exists: bool, top, ids) -> bool:
@@ -364,7 +389,7 @@ def old_top_dead(dfd: int, top_exists: bool, top, default_stale: int, now: float
             dmtime = os.fstat(dfd).st_mtime
         except OSError:
             return True
-        return int(now - dmtime) >= _grace_secs()
+        return int(now - dmtime) >= grace_secs()
     if not is_fresh(_age_at(dfd, TOP_BEAT, now), own_stale_secs(top, default_stale)):
         return True
     return status(*owner(top)) == "not_in_progress"
@@ -379,7 +404,8 @@ def member_dead(m: Member, default_stale: int, status: Callable[[str, str], str]
 
 
 def _warn_dead(what: str, data) -> None:
-    print(f"::warning title=RIG LEASE STALE RECLAIM (#830)::previous holder ({summary(data)}) {what} looks dead "
+    what = f" {what}" if what else ""
+    print(f"::warning title=RIG LEASE STALE RECLAIM (#830)::previous holder ({summary(data)}){what} looks dead "
           "-- heartbeat stale and/or its run is no longer in progress. Reclaiming the rig lease now rather than "
           "deadlocking (mirrors the #657 self-heal principle: never a permanent deadlock).", file=sys.stderr)
 
@@ -414,12 +440,13 @@ def new_record(repo: str, run_id: str, run_url: str, job: str, expected_release_
     return data
 
 
-def _add(dfd: int, hfd: int, record: dict, others: list, keep: Optional[str] = None) -> None:
+def _add(dfd: int, hfd: int, record: dict, others: list, keep: Optional[str] = None,
+         default_stale: int = DEFAULT_STALE_SECS) -> None:
     """Write the top record from OTHERS + RECORD (KEEP: the current top's lease id) and the top beat,
     then RECORD's own beat and file. Every crash point fails closed: a top naming a holder whose file
     is not written yet reads as an old-protocol whole-rig holder until its beat ages, and a holder file
     never exists without its beat (it would read dead)."""
-    _write_top(dfd, _earliest(others + [Member(record["lease_id"], record, 0)]), keep)
+    write_top(dfd, _earliest(others + [Member(record["lease_id"], record, 0)]), keep, default_stale)
     touch_at(dfd, TOP_BEAT)
     touch_at(hfd, record["lease_id"] + ".heartbeat")
     write_json_at(hfd, record["lease_id"] + ".json", record)
@@ -456,7 +483,7 @@ def _join_once(lease_dir: str, record: dict, default_stale: int, status) -> tupl
         if created:
             hfd = _make_holders(dfd)
             try:
-                _add(dfd, hfd, record, [])
+                _add(dfd, hfd, record, [], default_stale=default_stale)
             finally:
                 os.close(hfd)
             return "RIG_LEASE_ACQUIRED", RC_OK
@@ -472,7 +499,7 @@ def _join_once(lease_dir: str, record: dict, default_stale: int, status) -> tupl
                 return "RIG_LEASE_HELD_BY=" + summary(top, top_exists), RC_HELD
             hfd = _make_holders(dfd)
             try:
-                _add(dfd, hfd, record, [])
+                _add(dfd, hfd, record, [], default_stale=default_stale)
             finally:
                 os.close(hfd)
             return "RIG_LEASE_RECLAIMED", RC_OK
@@ -505,7 +532,7 @@ def _join_once(lease_dir: str, record: dict, default_stale: int, status) -> tupl
                     _warn_dead("of %s" % (",".join(atoms_of(m.data) or ["the whole rig"])), m.data)
                 _drop(hfd, m)
                 reclaimed = True
-            _add(dfd, hfd, record, live, top.get("lease_id") if isinstance(top, dict) else None)
+            _add(dfd, hfd, record, live, top.get("lease_id") if isinstance(top, dict) else None, default_stale)
             return ("RIG_LEASE_RECLAIMED" if reclaimed else "RIG_LEASE_ACQUIRED"), RC_OK
         finally:
             os.close(hfd)
@@ -542,7 +569,7 @@ def _teardown(lease_dir: str) -> str:
 def release(lease_dir: str, run_id: str, lease_id: str = "", default_stale: Optional[int] = None,
             status: Callable[[str, str], str] = run_status) -> tuple:
     """Release RUN_ID's holder (with LEASE_ID, only that one) -> (message, rc). See the module doc."""
-    default_stale = default_stale or _default_stale_secs()
+    default_stale = default_stale or default_stale_secs()
     with rsc.locked(rsc.beside(lease_dir, LOCK_SUFFIX)):
         try:
             dfd = os.open(lease_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -575,7 +602,7 @@ def release(lease_dir: str, run_id: str, lease_id: str = "", default_stale: Opti
                 if foreign:
                     return "[rig-lease] released (an old-protocol holder still holds the lockdir).", RC_OK
                 if live:
-                    _write_top(dfd, live, top.get("lease_id") if isinstance(top, dict) else None)
+                    write_top(dfd, live, top.get("lease_id") if isinstance(top, dict) else None, default_stale)
                     return f"[rig-lease] released; {len(live)} other holder(s) keep their part.", RC_OK
             finally:
                 os.close(hfd)

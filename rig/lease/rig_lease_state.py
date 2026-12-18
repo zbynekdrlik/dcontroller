@@ -46,8 +46,9 @@ import rig_lease_holders as rlho
 import rig_lease_resources as rlr
 
 # Matches scripts/lib/rig-lease.sh::rig_lease_heartbeat_age_seconds's sentinel exactly (a missing
-# heartbeat file prints `999999999`) -- a huge, never-fresh age, never null.
-HEARTBEAT_MISSING_SENTINEL = 999999999
+# heartbeat file prints `999999999`) -- a huge, never-fresh age, never null. One value with
+# scripts/rig_lease_holders.py (dcontroller#259).
+HEARTBEAT_MISSING_SENTINEL = rlho.HEARTBEAT_MISSING_SENTINEL
 
 # The exact timestamp format scripts/lib/rig-lease.sh::rig_lease_write_holder writes via
 # `date -u +%Y-%m-%dT%H:%M:%SZ` -- used for both holder.json's own timestamps and this module's
@@ -75,8 +76,9 @@ DEFAULT_STALE_SECS = 5400
 # issue 1432: a lockdir with no holder.json is an acquire in progress (mkdir done, holder.json not
 # yet written) for a few ms, and a crashed acquire's leftover after that. It is reclaimable only once
 # the lockdir is this many seconds old -- mirrors RIG_LEASE_NOHOLDER_GRACE_SECS in
-# scripts/lib/rig-lease.sh (pinned equal by test_rig_lease_write_1432.py).
-NO_HOLDER_GRACE_SECS = 10
+# scripts/lib/rig-lease.sh (pinned equal by test_rig_lease_write_1432.py); one value with
+# scripts/rig_lease_holders.py (dcontroller#259).
+NO_HOLDER_GRACE_SECS = rlho.NO_HOLDER_GRACE_SECS
 
 
 def format_ts(dt: datetime) -> str:
@@ -113,7 +115,7 @@ def _heartbeat_age_seconds(lease_dir: str, now: datetime) -> int:
 
 def _is_fresh(age_s: int, stale_secs: int) -> bool:
     """Mirror rig_lease_is_fresh: non-negative AND strictly under the threshold."""
-    return age_s >= 0 and age_s < stale_secs
+    return rlho.is_fresh(age_s, stale_secs)
 
 
 def _read_holder(lease_dir: str):
@@ -148,17 +150,12 @@ def holder_stale_secs(holder_data, default: int) -> int:
     positive int in holder.json; the HTTP write routes write 180 for a remote holder that beats
     every 30 s). Mirrors scripts/lib/rig-lease.sh::rig_lease_is_stale: anything else (absent, a
     string, a bool, <= 0, an unparseable holder) falls back to the caller's threshold."""
-    if isinstance(holder_data, dict):
-        value = holder_data.get("stale_secs")
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return value
-    return default
+    return rlho.own_stale_secs(holder_data, default)
 
 
 def _no_holder_grace_secs() -> int:
     """NO_HOLDER_GRACE_SECS, or the RIG_LEASE_NOHOLDER_GRACE_SECS override bash honours too."""
-    raw = os.environ.get("RIG_LEASE_NOHOLDER_GRACE_SECS", "")
-    return int(raw) if raw.isascii() and raw.isdigit() else NO_HOLDER_GRACE_SECS
+    return rlho.grace_secs()
 
 
 def _no_holder_grace_expired(lease_dir: str, now: datetime) -> bool:
@@ -257,9 +254,9 @@ def _dir_state(lease_dir: str, now: datetime, stale_secs: int):
 # dcontroller#259: the lockdir may hold SEVERAL holders (`holders/<lease_id>.json`, each with its own
 # beat, scripts/rig_lease_holders.py). Each atom is held by the holder that covers it, with that
 # holder's own heartbeat age and staleness; `holders` (after `groups`) lists every holder. A top
-# holder.json that names none of them (camera-box's copy over the dir) or a lockdir with no readable
-# holder covers every atom, as before. When two holders cover one atom (a dead one beside a live one)
-# the live one answers, then the earliest.
+# holder.json that names none of them (camera-box's copy over the dir) is read like a single-holder top
+# always was: it covers its declared atoms, every atom when it declares none or nothing is readable.
+# When two holders cover one atom (a dead one beside a live one) the live one answers, then the earliest.
 # ---------------------------------------------------------------------------------------------------
 
 
