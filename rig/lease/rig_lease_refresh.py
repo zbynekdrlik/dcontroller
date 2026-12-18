@@ -160,9 +160,10 @@ def _find_member(hfd: int, repo: str, run_id: str, lease_id: str = ""):
 
 
 def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_id: str, data: dict,
-                    before_rename: Optional[Callable[[], None]]):
-    """dcontroller#259: replace this holder's own record (and the top, when the top is its record), unless a
-    release or a reclaim won meanwhile. The caller holds the holders flock."""
+                    before_rename: Optional[Callable[[], None]], carry: bool):
+    """dcontroller#259: replace this holder's own record (and, when CARRY -- the top heartbeat was fresh --
+    the top, when the top is its record), unless a release or a reclaim won meanwhile. The caller holds
+    the holders flock."""
     name = member.lease_id + ".json"
     if before_rename is not None:
         before_rename()  # test seam: where a concurrent reclaim of camera-box's copy (no flock) lands
@@ -175,7 +176,8 @@ def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_i
     if lost:
         return RC_NOT_OURS, lost
     rlho.write_json_at(hfd, name, data)
-    rlho.carry_to_top(dfd, member.lease_id, data)
+    if carry:
+        rlho.carry_to_top(dfd, member.lease_id, data)
     return RC_REFRESHED, ""
 
 
@@ -209,8 +211,9 @@ def _refresh_member(dfd: int, hfd: int, lease_dir: str, repo: str, run_id: str, 
         top_was_fresh = rlho.top_fresh(dfd, default)
         rlho.touch_at(hfd, member.lease_id + ".heartbeat")
         rlho.touch_at(dfd, "heartbeat")
-        if top_was_fresh:  # else camera-box's copy may be reclaiming right now: the next beat hands on
+        if top_was_fresh:  # else camera-box's copy may be reclaiming right now: the next beat does this
             _hand_on(dfd, hfd, default)
+            rlho.carry_to_top(dfd, member.lease_id, data)  # an extend made under a stale top catches up
         if _declared(data):
             return RC_REFRESHED, "refreshed expected_release_at=%s" % data.get("expected_release_at")
         target = now + timedelta(seconds=lookahead_s)
@@ -218,7 +221,7 @@ def _refresh_member(dfd: int, hfd: int, lease_dir: str, repo: str, run_id: str, 
         if current is not None and current >= target:
             return RC_REFRESHED, "refreshed expected_release_at=%s" % data["expected_release_at"]
         data["expected_release_at"] = target.strftime(ISO)
-        rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename)
+        rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename, top_was_fresh)
     if rc != RC_REFRESHED:
         return rc, why
     return RC_REFRESHED, "refreshed expected_release_at=%s" % data["expected_release_at"]
@@ -319,7 +322,8 @@ def _set_hold_in(dfd: int, lease_dir: str, repo: str, run_id: str, hold_s: int, 
                 data = _with_hold(member.data, hold_s)
                 if data is None:
                     return RC_OVER_HOLD, "over-hold acquired_at=unparseable"
-                rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename)
+                carry = rlho.top_fresh(dfd, rlho.default_stale_secs())
+                rc, why = _replace_member(dfd, hfd, lease_dir, member, repo, run_id, data, before_rename, carry)
         finally:
             os.close(hfd)
         if rc != RC_REFRESHED:

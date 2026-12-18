@@ -290,6 +290,18 @@ rig_lease_is_stale() {
   # routes write 180 for a remote holder beating every 30 s). Only a positive JSON integer counts
   # (a JSON string "180" does not, like rig_lease_state.holder_stale_secs); anything else keeps the
   # caller's threshold.
+  # dcontroller#259 review: an acquire writes holder.json, THEN touches the heartbeat. A holder.json with
+  # no heartbeat yet is that acquire in progress (a few ms), reclaimable only once holder.json is
+  # RIG_LEASE_NOHOLDER_GRACE_SECS old -- else two acquirers both hold. (The :8890 view keeps reading a
+  # missing heartbeat as stale; this is the acquire's decision, like rig_lease_holders.old_top_dead.)
+  if [ ! -f "$(rig_lease_heartbeat_path)" ]; then
+    local hgrace="${RIG_LEASE_NOHOLDER_GRACE_SECS:-10}" hmtime
+    case "$hgrace" in "" | *[!0123456789]*) hgrace=10 ;; esac
+    hmtime="$(stat -c %Y "$path" 2>/dev/null)" || return 0
+    [ "$(( $(date +%s) - hmtime ))" -ge "$hgrace" ] && return 0
+    return 1
+  fi
+
   local own
   own="$(python3 -c '
 import json, sys

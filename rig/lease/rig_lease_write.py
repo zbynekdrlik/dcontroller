@@ -283,15 +283,17 @@ def _ask(lease_dir: str, **ask) -> None:
         print(f"[rig-lease] ask of {ask.get('repo')}#{ask.get('run_id')} not recorded: {exc}", file=sys.stderr)
 
 
-def _in_the_way(lease_dir: str, stale_secs: int, scope: str) -> dict:
+def _in_the_way(lease_dir: str, stale_secs: int, scope: str, refused_by_a_holder: bool) -> dict:
     """dcontroller#259: the v1 answer for the acquirer's own atoms (SCOPE, "" = the whole rig): the holder
-    in its way. When no holder covers those atoms (an old-protocol top refuses every join, whatever atoms it
-    declared) or the resource table is unreadable, the whole-rig answer: a refusal always names a holder."""
+    in its way. A refusal BY A HOLDER (REFUSED_BY_A_HOLDER) always names one: when none covers those atoms
+    (an old-protocol top refuses every join, whatever atoms it declared) the whole-rig answer. A refusal by
+    an earlier waiter keeps the scoped answer (null when no holder is in the way: `queued` names the
+    waiter). An unreadable resource table answers for the whole rig."""
     now = datetime.now(timezone.utc)
     if scope:
         try:
             doc = rls.lease_view(lease_dir, now, stale_secs, scope=scope)
-            if doc.get("held"):
+            if doc.get("held") or not refused_by_a_holder:
                 return doc
         except rlr.TableError:
             pass
@@ -307,8 +309,8 @@ def _waiter_ahead(line: list, repo: str, run_id: str, atoms):
 
 
 def _refused(lease_dir: str, stale_secs: int, line: list, repo: str, run_id: str, scope: str = "",
-             **extra) -> Reply:
-    state = _in_the_way(lease_dir, stale_secs, scope)
+             by_a_holder: bool = True, **extra) -> Reply:
+    state = _in_the_way(lease_dir, stale_secs, scope, by_a_holder)
     payload = {"acquired": False, "holder": state.get("holder"), "heartbeat_age_s": state.get("heartbeat_age_s"),
                "queue_position": rlq.position(line, repo, run_id), "queue": line}
     payload.update(extra)
@@ -343,7 +345,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     if ahead is not None:
         # issue 1580: the head of the line gets the free rig, never whoever polls first; dcontroller#259:
         # a waiter that overlaps no earlier one goes at once. This acquirer keeps its place and retries.
-        reply = _refused(lease_dir, stale_secs, line, repo, run_id, resources,
+        reply = _refused(lease_dir, stale_secs, line, repo, run_id, resources, by_a_holder=False,
                          queued={k: ahead[k] for k in ("repo", "run_id", "run_url", "job", "since", "beat")})
         reply.note = note
         return reply

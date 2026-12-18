@@ -393,7 +393,9 @@ def top_is_member(top_exists: bool, top, ids) -> bool:
 
 def carry_to_top(dfd: int, lease_id: str, data: dict) -> None:
     """After holder LEASE_ID's record became DATA: when the top is its record, the top becomes DATA too,
-    keeping the top's own union `resources` and largest `stale_secs`. Under the holders flock."""
+    keeping the top's own union `resources` and largest `stale_secs` (no write when nothing changed). Under
+    the holders flock, and only while the top heartbeat was fresh (top_fresh): never over a top camera-box's
+    copy may be reclaiming."""
     _, top = read_json_at(dfd, TOP)
     if top is None or top.get("lease_id") != lease_id:
         return
@@ -403,7 +405,8 @@ def carry_to_top(dfd: int, lease_id: str, data: dict) -> None:
             new_top[key] = top[key]
         else:
             new_top.pop(key, None)
-    write_json_at(dfd, TOP, new_top)
+    if new_top != top:
+        write_json_at(dfd, TOP, new_top)
 
 
 def _alive(_repo: str, _run_id: str) -> str:
@@ -444,13 +447,25 @@ def top_fresh(dfd: int, default_stale: int, now: Optional[float] = None) -> bool
 
 def old_top_dead(dfd: int, top_exists: bool, top, default_stale: int, now: float,
                  status: Callable[[str, str], str]) -> bool:
-    """rig_lease_is_stale on the top holder.json + top heartbeat, the rule camera-box's copy applies."""
+    """rig_lease_is_stale on the top holder.json + top heartbeat, the rule camera-box's copy applies (with
+    the no-holder grace for a holder.json whose acquire has not beaten yet)."""
     if not top_exists:
         try:
             dmtime = os.fstat(dfd).st_mtime
         except OSError:
             return True
         return int(now - dmtime) >= grace_secs()
+    try:
+        os.stat(TOP_BEAT, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        # an acquire writes holder.json, THEN touches the heartbeat: a holder.json with no beat yet is
+        # that acquire in progress, dead only once holder.json is past the no-holder grace (the review
+        # of 18.12.2026: a join in between took camera-box's fresh lockdir)
+        try:
+            tmtime = os.stat(TOP, dir_fd=dfd, follow_symlinks=False).st_mtime
+        except OSError:
+            return True
+        return int(now - tmtime) >= grace_secs()
     if not is_fresh(_age_at(dfd, TOP_BEAT, now), own_stale_secs(top, default_stale)):
         return True
     return status(*owner(top)) == "not_in_progress"
@@ -504,14 +519,14 @@ def new_record(repo: str, run_id: str, run_url: str, job: str, expected_release_
 def _add(dfd: int, hfd: int, record: dict, others: list, keep: Optional[str] = None,
          default_stale: int = DEFAULT_STALE_SECS) -> None:
     """Write RECORD's own beat and file, then the top record from OTHERS + RECORD (KEEP: the current top's
-    lease id) and the top beat. So the top only ever names a written holder (another holder's beat never
+    lease id), the top beat first. So the top only ever names a written holder (another holder's beat never
     reads it as camera-box's takeover) and a reader sees the joiner's atoms held as soon as the top can name
     them; a holder file never exists without its beat (it would read dead). A crash before the top leaves
     a holder the next join judges by its own beat."""
     touch_at(hfd, record["lease_id"] + ".heartbeat")
     write_json_at(hfd, record["lease_id"] + ".json", record)
+    touch_at(dfd, TOP_BEAT)  # before the top: camera-box's copy never reads a new top with a stale beat
     write_top(dfd, _earliest(others + [Member(record["lease_id"], record, 0)]), keep, default_stale)
-    touch_at(dfd, TOP_BEAT)
 
 
 def _make_holders(dfd: int) -> int:
@@ -582,8 +597,12 @@ def _join_holders(dfd: int, hfd: int, top_exists: bool, top, record: dict, defau
             _warn_same_run(repo, run_id)
         else:
             _warn_dead("of %s" % (",".join(atoms_of(m.data) or ["the whole rig"])), m.data)
-        _drop(hfd, m)
         reclaimed = True
+        try:
+            _drop(hfd, m)
+        except OSError as exc:  # the hold is taken: a leftover dead file is dropped by the next join
+            print(f"[rig-lease] the dead holder {m.lease_id} was not removed ({exc}) -- the next join drops it",
+                  file=sys.stderr)
     return ("RIG_LEASE_RECLAIMED" if reclaimed else "RIG_LEASE_ACQUIRED"), RC_OK
 
 
