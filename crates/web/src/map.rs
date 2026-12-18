@@ -2779,7 +2779,7 @@ mod tests {
             lost_1h: n,
             lost_3h: n,
             lost_6h: n,
-            covered_s: 0,
+            covered_s: [0; 4],
         };
         for (span, ok, warn, bad) in [
             (Span::M5, 5, 6, 15),
@@ -2812,15 +2812,25 @@ mod tests {
         // A camera read for one minute only (a fresh box or camera): its
         // rate is over that minute, never the whole range (review 4 of PR
         // #291); less than a minute counts as one.
-        let short = |n: u64, covered_s: u64| dcontroller_api::VideoCapture { covered_s, ..c(n) };
+        let short = |n: u64, covered: u64| dcontroller_api::VideoCapture {
+            covered_s: [covered; 4],
+            ..c(n)
+        };
         assert_eq!(capture_state(&short(10, 60), Span::M5), State::Bad);
         assert_eq!(capture_state(&short(2, 60), Span::M5), State::Warn);
         assert_eq!(capture_state(&short(1, 20), Span::M5), State::Ok);
         assert_eq!(
-            capture_state(&short(5, 600), Span::M5),
-            State::Ok,
-            "a history longer than the range: the range"
+            capture_state(&short(6, 600), Span::M5),
+            State::Warn,
+            "never more than the range"
         );
+        // Each range by what it read (review 5 of PR #291).
+        let windows = dcontroller_api::VideoCapture {
+            covered_s: [60, 3600, 10_800, 21_600],
+            ..c(10)
+        };
+        assert_eq!(capture_state(&windows, Span::M5), State::Bad);
+        assert_eq!(capture_state(&windows, Span::H1), State::Ok);
     }
 
     #[test]
@@ -2838,7 +2848,7 @@ mod tests {
             lost_1h: h1,
             lost_3h: h1,
             lost_6h: h1,
-            covered_s: 0,
+            covered_s: [0; 4],
         };
         let conn = |id: &str, source: &str| VideoConn {
             id: id.into(),

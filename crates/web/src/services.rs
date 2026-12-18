@@ -929,6 +929,41 @@ mod tests {
     }
 
     #[test]
+    fn two_cameras_on_one_pc_are_told_apart_by_the_port_of_their_video_node() {
+        // Review 5 of PR #291: vcapture serves its video read and its
+        // status on one port, so on a PC with two cameras the node at the
+        // service's port is its camera, also while another camera of that
+        // PC has no node in the report yet.
+        let mut v = strih_video();
+        for (k, port) in [(0, 8896), (1, 8897)] {
+            v.nodes[k].host = Some("10.77.9.70".into());
+            v.nodes[k].port = Some(port);
+        }
+        let pc = |id: &str, m: &str| vcapture(id, Some("mediabox-x"), jxs_leg("warn", &[m]));
+        let g = video_rig(
+            &v,
+            &[pc("10.77.9.70:8896", "a"), pc("10.77.9.70:8897", "b")],
+        );
+        assert_eq!(video_line(&g, CAM2).trouble.as_deref(), Some("a"));
+        assert_eq!(
+            video_line(&g, "jxs:strih-snv:JXS cam3 src")
+                .trouble
+                .as_deref(),
+            Some("b")
+        );
+        // The second camera not in the report: its leg is its own line,
+        // never the first camera's.
+        let mut one = v.clone();
+        one.nodes.remove(1);
+        let g = video_rig(
+            &one,
+            &[pc("10.77.9.70:8896", "a"), pc("10.77.9.70:8897", "b")],
+        );
+        assert_eq!(video_line(&g, CAM2).trouble.as_deref(), Some("a"));
+        assert_eq!(legs_of(&g, "10.77.9.70:8897"), 1);
+    }
+
+    #[test]
     fn a_leg_reaches_the_box_the_map_knows_else_one_of_its_own() {
         let (mut g, d) = graph();
         let links = serde_json::json!([

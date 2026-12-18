@@ -1632,22 +1632,25 @@ mod tests {
                 lost_1h: 7,
                 lost_3h: 12,
                 lost_6h: 12,
-                // Its oldest read, 7 h ago (#292).
-                covered_s: 7 * 3600,
+                // Its reads in each window, one read every 10 s (#292).
+                covered_s: [10, 20, 30, 30],
             })
         );
         assert_eq!(r.nodes[1].capture, None);
-        // A camera read for a minute only says so.
-        history
-            .add_video(&capture_id("cam7"), &p(now - 60, 0))
-            .unwrap();
-        history
-            .add_video(&capture_id("cam7"), &p(now - 10, 9))
-            .unwrap();
+        // A camera back after weeks off (rows are kept 30 days): what it
+        // read since, never since its first row (review 5 of PR #291).
+        let cam7 = capture_id("cam7");
+        history.add_video(&cam7, &p(now - 20 * 86_400, 0)).unwrap();
+        for k in 0..6 {
+            let lost = if k == 5 { 9 } else { 0 };
+            history
+                .add_video(&cam7, &p(now - 50 + k * 10, lost))
+                .unwrap();
+        }
         latest.write().unwrap().nodes = vec![node("cam7", Some(api::VideoCapture::default()))];
         let r = report(&latest, &history, now).unwrap();
         let c = r.nodes[0].capture.clone().unwrap();
-        assert_eq!((c.lost_5m, c.covered_s), (9, 60));
+        assert_eq!((c.lost_5m, c.covered_s), (9, [60, 60, 60, 60]));
     }
 
     #[test]
@@ -1676,10 +1679,7 @@ mod tests {
             let mut st = latest.write().unwrap();
             st.nodes = vec![node("strih-snv"), node("cam2"), node("stream-snv")];
             // As the reader keeps them at each read of the list.
-            st.hosts = listed
-                .iter()
-                .filter_map(|l| url_host(&l.url).map(|h| (l.name.clone(), h.to_owned())))
-                .collect();
+            st.hosts = hosts_of(&listed);
         }
         let r = report(&latest, &history, 1_800_000_000).unwrap();
         let host = |name: &str| {
@@ -1694,6 +1694,11 @@ mod tests {
         assert_eq!(host("cam2").as_deref(), Some("cam2.lan"));
         // A node the list gave no host for: none, never a guess.
         assert_eq!(host("stream-snv"), None);
+        // And the port of its URL (review 5 of PR #291: two cameras on
+        // one PC are told apart by it).
+        let port = |name: &str| r.nodes.iter().find(|n| n.name == name).unwrap().port;
+        assert_eq!(port("strih-snv"), Some(8899));
+        assert_eq!(port("cam2"), None, "no port in its URL");
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains(r#""host":"10.77.9.202""#), "{json}");
     }
