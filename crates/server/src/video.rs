@@ -697,14 +697,16 @@ impl CaptureReads {
     /// A read of `id` at `at` (monotonic) and `t` (unix): the loss it adds
     /// ([`delta`]) and the time it covers, s: since the last read of the
     /// same run (the camera ran on, its counters carry the gap); for a new
-    /// run since its start (`counters_since`), at most since the last read;
-    /// a first read, or a start it cannot read, one read's interval.
+    /// run since its start (`counters_since`), at most since the last read,
+    /// and since the last read when its start does not read; a first read
+    /// one read's interval (it counts no loss). Whole seconds, rounded.
     pub fn read(&mut self, id: &str, now: Counters, at: std::time::Instant, t: i64) -> (u64, u64) {
         let every = READ_EVERY.as_secs();
         let before = self.last.get(id);
         let (lost, _, _) = delta(before.map(|b| &b.0), &now);
         let covered = before.map_or(every, |(b, was)| {
-            let since_last = at.saturating_duration_since(*was).as_secs();
+            // Rounded, never cut: a 10.9 s round is 11 s, not 10.
+            let since_last = at.saturating_duration_since(*was).as_secs_f64().round() as u64;
             if b.run_id == now.run_id && b.since == now.since {
                 since_last
             } else {
@@ -714,7 +716,7 @@ impl CaptureReads {
                 )
                 .ok()
                 .and_then(|s| u64::try_from(t - s.unix_timestamp()).ok())
-                .map_or(every, |s| s.min(since_last))
+                .map_or(since_last, |s| s.min(since_last))
             }
         });
         self.last.insert(id.to_owned(), (now, at));
@@ -1840,10 +1842,7 @@ mod tests {
         latest.write().unwrap().nodes = vec![node("cam9", Some(api::VideoCapture::default()))];
         let r = report(&latest, &history, now).unwrap();
         let c = r.nodes[0].capture.clone().unwrap().covered_s;
-        assert_eq!(
-            c[1], 3600,
-            "the last hour read whole, never more than the window"
-        );
+        assert_eq!(c[1], 3600, "the last hour's 360 reads, 10 s each");
         assert_eq!(
             c[3],
             1800 + 30 + 3590,
@@ -1852,8 +1851,7 @@ mod tests {
         // A camera that ran on while it could not be read for 10 min (review
         // 8 of PR #291): the read after the gap carries the gap's loss and
         // says it covered the gap (`covered`, stored per read), so the gap
-        // is time read. Its first read reaches back before the 5 min window:
-        // only its part inside counts.
+        // is time read.
         let cam10 = capture_id("cam10");
         let read = |t, lost, covered| api::VideoPoint {
             covered: Some(covered),
