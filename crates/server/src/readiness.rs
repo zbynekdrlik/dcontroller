@@ -21,9 +21,15 @@
 //!   (within [`LINE_FRESH_S`]) and frames arrive: the frames its newest
 //!   read received (`VideoConn.received`, camera-box's `frames_received`
 //!   grown since the read before: a frozen NDI input keeps being reported
-//!   with the same count, the same last latency and its node answering);
-//!   a node that counts none is judged by its JPEG XS window's fps, else by
-//!   being reported.
+//!   with the same count, the same last latency and its node answering).
+//!   A counting node's first read has nothing to compare yet: idle until
+//!   the next. A node that counts none is judged by its JPEG XS window's
+//!   fps, else by being reported.
+//!
+//! The reads are the readers' live state, never the history DB
+//! (`video::live`, `Services::snapshot`, `dante::snapshot`). A change of an
+//! entry's state is logged when the set is read (the Map reads it every
+//! 10 s while open, the rig test before it grades).
 
 use std::sync::Mutex;
 
@@ -100,7 +106,7 @@ impl Entry {
 /// Checks the config's event set against its `[[services]]` ids (from
 /// `services::check`): each entry a plain name (at most [`NAME_MAX`]
 /// characters, none twice, case aside) with exactly one read, a service
-/// one `[[services]]` names, a `pointer` (a JSON pointer: empty or `/…`)
+/// one `[[services]]` names, a `pointer` (a JSON pointer to a field, `/…`)
 /// and `equals` only with a service, `equals` only with a `pointer`.
 pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
     let mut names: Vec<&str> = Vec::new();
@@ -143,11 +149,12 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
         if e.equals.is_some() && e.pointer.is_none() {
             return Err(format!("event {name:?}: equals needs a pointer"));
         }
+        // A field, never the whole status (`""` would compare all of it).
         if let Some(p) = &e.pointer
-            && !(p.is_empty() || p.starts_with('/'))
+            && !(p.starts_with('/') && p.len() > 1)
         {
             return Err(format!(
-                "event {name:?}: pointer {p:?} is no JSON pointer (it starts with /)"
+                "event {name:?}: pointer {p:?} names no field (a JSON pointer, /…)"
             ));
         }
     }
@@ -155,13 +162,13 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
 }
 
 /// Every entry judged by its read (pure, in the config's order): the rig
-/// services as last read, the Dante devices listed now, the video report
-/// (or why it did not read).
+/// services as last read, the Dante devices listed now, the video network
+/// as its reader last saw it ([`video_now`]).
 pub fn judge(
     entries: &[Entry],
     services: &[svc::Service],
     devices: &api::Devices,
-    video: Result<&api::VideoReport, &str>,
+    video: &api::VideoReport,
 ) -> Vec<api::ReadyItem> {
     entries
         .iter()
@@ -273,16 +280,7 @@ fn device(name: &str, devices: &api::Devices) -> (ReadyState, String) {
 }
 
 /// A video node: ok while it answers.
-fn video_node(name: &str, video: Result<&api::VideoReport, &str>) -> (ReadyState, String) {
-    let v = match video {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                ReadyState::Off,
-                format!("the video report did not read: {e}"),
-            );
-        }
-    };
+fn video_node(name: &str, v: &api::VideoReport) -> (ReadyState, String) {
     let Some(n) = v.nodes.iter().find(|n| n.name.eq_ignore_ascii_case(name)) else {
         let why = match &v.discovery_error {
             Some(e) => format!("not in the video node list (the list did not read: {e})"),
@@ -298,17 +296,9 @@ fn video_node(name: &str, video: Result<&api::VideoReport, &str>) -> (ReadyState
 }
 
 /// A video connection: off while no node reports it (or not for longer
-/// than [`LINE_FRESH_S`]); idle while no frames arrive; else ok.
-fn video_line(id: &str, video: Result<&api::VideoReport, &str>) -> (ReadyState, String) {
-    let v = match video {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                ReadyState::Off,
-                format!("the video report did not read: {e}"),
-            );
-        }
-    };
+/// than [`LINE_FRESH_S`]); idle while no frames arrive, or while a node
+/// that counts them has read it once (nothing to compare yet); else ok.
+fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String) {
     let Some(c) = v.connections.iter().find(|c| c.id == id) else {
         return (ReadyState::Off, "no video node reports it".to_owned());
     };
@@ -316,21 +306,31 @@ fn video_line(id: &str, video: Result<&api::VideoReport, &str>) -> (ReadyState, 
     if age > LINE_FRESH_S {
         return (ReadyState::Off, format!("not reported for {age} s"));
     }
-    match (c.received, c.fps.filter(|f| f.is_finite())) {
-        (Some(0), _) => (
+    match (
+        c.received,
+        c.counts_received,
+        c.fps.filter(|f| f.is_finite()),
+    ) {
+        (Some(0), ..) => (
             ReadyState::Idle,
             "no frames received in the newest read".to_owned(),
         ),
-        (Some(n), _) => (
+        (Some(n), ..) => (
             ReadyState::Ok,
             format!("{n} frames received in the newest read"),
         ),
-        (None, Some(f)) if f > 0.0 => (
+        // Its node counts frames, its first read: a frozen input reads so
+        // too, so no ok before the next read.
+        (None, true, _) => (
+            ReadyState::Idle,
+            "frames not compared yet: its first read".to_owned(),
+        ),
+        (None, false, Some(f)) if f > 0.0 => (
             ReadyState::Ok,
             format!("{} fps", svc::figure(&Value::from(f))),
         ),
-        (None, Some(_)) => (ReadyState::Idle, "0 fps in its newest window".to_owned()),
-        (None, None) => (
+        (None, false, Some(_)) => (ReadyState::Idle, "0 fps in its newest window".to_owned()),
+        (None, false, None) => (
             ReadyState::Ok,
             format!("reported {age} s ago; its node counts no frames received"),
         ),
@@ -352,23 +352,28 @@ impl Event {
         Self { entries, said }
     }
 
-    /// The log's lines for `items` (an answer of [`judge`] on
-    /// [`Self::entries`]), each with whether it is a warning: an entry not
-    /// ok at the first answer, and every change of an entry's state after
-    /// it, once.
-    pub fn changes(&self, items: &[api::ReadyItem]) -> Vec<(bool, String)> {
+    /// The set judged by `judged` (a call of [`judge`] on
+    /// [`Self::entries`]) and the log's lines for it, each with whether it
+    /// is a warning: an entry not ok at the first answer, and every change
+    /// of an entry's state after it, once. One answer at a time, so two
+    /// reads at once never log an older answer after a newer one.
+    pub fn judged(
+        &self,
+        judged: impl FnOnce() -> Vec<api::ReadyItem>,
+    ) -> (Vec<api::ReadyItem>, Vec<(bool, String)>) {
         let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        let items = judged();
         said.resize(items.len(), None);
-        let mut out = Vec::new();
-        for (was, i) in said.iter_mut().zip(items) {
-            let line = match *was {
+        let mut lines = Vec::new();
+        for (was, i) in said.iter_mut().zip(&items) {
+            let was_word = match *was {
                 Some(w) if w == i.state => None,
                 Some(w) => Some(format!(" (was {})", w.word())),
                 None if i.state == ReadyState::Ok => None,
                 None => Some(String::new()),
             };
-            if let Some(was_word) = line {
-                out.push((
+            if let Some(was_word) = was_word {
+                lines.push((
                     i.state != ReadyState::Ok,
                     format!(
                         "readiness: {} {}{was_word}: {}",
@@ -380,56 +385,67 @@ impl Event {
             }
             *was = Some(i.state);
         }
-        out
+        (items, lines)
     }
 }
 
-/// The event set judged now: every read it needs, made now (blocking: the
-/// video report reads the history DB). An empty set reads nothing.
-pub fn now(s: &crate::Shared) -> api::Readiness {
+/// The video network as its reader last saw it ([`crate::video::live`]),
+/// with what [`judge`] reads of a connection: its id, its node, its age,
+/// the frames its newest read received and whether its node counts them,
+/// its JPEG XS window's fps. No windows: never the history DB, so a DB
+/// that fails turns no entry off and costs the Map's reads nothing.
+pub fn video_now(latest: &crate::video::Latest) -> api::VideoReport {
+    let (discovery_error, nodes, seen) = crate::video::live(latest);
+    let connections = seen
+        .into_iter()
+        .map(|s| api::VideoConn {
+            age_s: Some(i64::try_from(s.at.elapsed().as_secs()).unwrap_or(i64::MAX)),
+            fps: crate::video::Quality::of(&s.conn).0.fps,
+            received: s.received,
+            counts_received: s.conn.frames_received.as_u64().is_some(),
+            id: s.conn.id,
+            node: s.node,
+            kind: s.conn.kind,
+            direction: s.conn.direction,
+            ..api::VideoConn::default()
+        })
+        .collect();
+    api::VideoReport {
+        discovery_error,
+        nodes,
+        connections,
+        ..api::VideoReport::default()
+    }
+}
+
+/// The event set judged now from the readers' live state (no DB, no
+/// request to any machine); an empty set reads nothing.
+pub fn now(s: &crate::Shared) -> Vec<api::ReadyItem> {
     let entries = &s.readiness.entries;
     if entries.is_empty() {
-        return api::Readiness::default();
+        return Vec::new();
     }
-    // The video report (the history DB) only for a set that reads it.
-    let video = if entries
-        .iter()
-        .any(|e| e.video.is_some() || e.video_line.is_some())
-    {
-        crate::video::report(&s.video, &s.history, crate::history::unix_now())
-    } else {
-        Ok(api::VideoReport::default())
-    };
-    if let Err(e) = &video {
-        warn!(error = %e, "readiness: the video report did not read");
-    }
+    let video = video_now(&s.video);
     let devices = crate::dante::snapshot(&s.dante);
     let services = s.services.snapshot(std::time::Instant::now());
-    api::Readiness {
-        items: judge(
-            entries,
-            &services,
-            &devices,
-            video.as_ref().map_err(String::as_str),
-        ),
-    }
+    judge(entries, &services, &devices, &video)
 }
 
 /// `GET /api/readiness`: the event set judged now (#294); each change of
-/// an entry's state is said in the log once.
+/// an entry's state is logged once, when the set is read.
 pub async fn route(
     State(s): State<crate::Shared>,
 ) -> Result<axum::Json<api::Readiness>, StatusCode> {
     tokio::task::spawn_blocking(move || {
-        let r = now(&s);
-        for (bad, line) in s.readiness.changes(&r.items) {
+        let (items, lines) = s.readiness.judged(|| now(&s));
+        for (bad, line) in lines {
             if bad {
                 warn!("{line}");
             } else {
                 info!("{line}");
             }
         }
-        r
+        api::Readiness { items }
     })
     .await
     .map(axum::Json)

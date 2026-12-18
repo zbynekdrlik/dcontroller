@@ -90,7 +90,8 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
     // its job, by name, first in the strip.
     let event = m.ready.with(|r| match r {
         Some(Ok(r)) => crate::readiness::tile(r),
-        _ => None,
+        Some(Err(e)) => Some(crate::readiness::unread(e)),
+        None => None,
     });
     let mdns = expect_context::<crate::MdnsNow>().0.with(|x| {
         x.as_ref().map(|x| {

@@ -975,6 +975,11 @@ pub struct VideoConn {
     /// none, and on its first read.
     #[serde(default)]
     pub received: Option<u64>,
+    /// Its node counts the frames it received (its newest read carried
+    /// `frames_received`): with `received` still `None`, a first read with
+    /// nothing to compare yet, never "counts none".
+    #[serde(default)]
+    pub counts_received: bool,
 }
 
 /// One loss on a video node's PC, as the node timed it: packets per

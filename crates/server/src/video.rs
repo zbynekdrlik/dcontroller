@@ -998,6 +998,37 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
     }
 }
 
+/// What the reader last saw, without the history DB: the list's error,
+/// the nodes (each with its age and where it runs) and every connection as
+/// last read. [`report`] adds the windows; the event's readiness (#294)
+/// judges from it alone.
+pub fn live(latest: &Latest) -> (Option<String>, Vec<api::VideoNode>, Vec<Seen>) {
+    let st = latest.read().unwrap_or_else(|e| e.into_inner());
+    (
+        st.discovery_error.clone(),
+        st.nodes
+            .iter()
+            .map(|(n, at)| api::VideoNode {
+                age_s: at.map(|a| i64::try_from(a.elapsed().as_secs()).unwrap_or(i64::MAX)),
+                // Where it runs (#260): the host of its URL as the
+                // list last gave it.
+                host: st
+                    .hosts
+                    .iter()
+                    .find(|(name, _, _)| *name == n.name)
+                    .map(|(_, h, _)| h.clone()),
+                port: st
+                    .hosts
+                    .iter()
+                    .find(|(name, _, _)| *name == n.name)
+                    .and_then(|(_, _, p)| *p),
+                ..n.clone()
+            })
+            .collect(),
+        st.conns.values().cloned().collect(),
+    )
+}
+
 /// The report `GET /api/video` gives: the nodes and each connection seen,
 /// with its windows from the history store.
 pub fn report(
@@ -1005,32 +1036,7 @@ pub fn report(
     history: &crate::history::Store,
     now: i64,
 ) -> Result<api::VideoReport, String> {
-    let (discovery_error, mut nodes, seen): (Option<String>, Vec<api::VideoNode>, Vec<Seen>) = {
-        let st = latest.read().unwrap_or_else(|e| e.into_inner());
-        (
-            st.discovery_error.clone(),
-            st.nodes
-                .iter()
-                .map(|(n, at)| api::VideoNode {
-                    age_s: at.map(|a| i64::try_from(a.elapsed().as_secs()).unwrap_or(i64::MAX)),
-                    // Where it runs (#260): the host of its URL as the
-                    // list last gave it.
-                    host: st
-                        .hosts
-                        .iter()
-                        .find(|(name, _, _)| *name == n.name)
-                        .map(|(_, h, _)| h.clone()),
-                    port: st
-                        .hosts
-                        .iter()
-                        .find(|(name, _, _)| *name == n.name)
-                        .and_then(|(_, _, p)| *p),
-                    ..n.clone()
-                })
-                .collect(),
-            st.conns.values().cloned().collect(),
-        )
-    };
+    let (discovery_error, mut nodes, seen) = live(latest);
     // A camera node's own loss, from what was stored of it.
     for n in &mut nodes {
         if n.capture.is_some() {
@@ -1089,6 +1095,7 @@ pub fn report(
             resend_hold_ms,
             resend,
             received: s.received,
+            counts_received: s.conn.frames_received.as_u64().is_some(),
         });
     }
     connections.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1410,15 +1417,19 @@ mod tests {
         let history = crate::history::Store::memory().unwrap();
         let latest: Latest = Arc::default();
         let long_ago = Instant::now().checked_sub(Duration::from_secs(45)).unwrap();
-        for c in parse_node(QUALITY).unwrap().connections {
+        for mut c in parse_node(QUALITY).unwrap().connections {
             // The program output was last reported 45 s ago.
             let at = if c.direction == "out" {
                 long_ago
             } else {
                 Instant::now()
             };
-            // The frames its newest read received (#294): the inputs'.
+            // The frames its newest read received (#294): the inputs
+            // count them.
             let received = (c.direction == "in").then_some(300);
+            if c.direction == "in" {
+                c.frames_received = serde_json::json!(98765);
+            }
             latest.write().unwrap().conns.insert(
                 c.id.clone(),
                 Seen {
@@ -1433,7 +1444,7 @@ mod tests {
         let by = |id: &str| r.connections.iter().find(|c| c.id == id).unwrap();
         let cam = by("jxs:strih-snv:JXS cam1 src");
         assert_eq!((cam.bpp, cam.fps), (Some(4.0), Some(30.0)));
-        assert_eq!(cam.received, Some(300));
+        assert_eq!((cam.received, cam.counts_received), (Some(300), true));
         assert_eq!(
             cam.quality_detail.as_deref(),
             Some("4 bpp (cap 4) · 30.0 fps · lost 0/5 s")
@@ -1441,7 +1452,7 @@ mod tests {
         assert_eq!(cam.quality_health.as_deref(), Some("ok"));
         let pgm = by("jxs:strih-snv:camera-box JPEG XS program");
         assert_eq!(pgm.quality_health.as_deref(), Some("bad"));
-        assert_eq!(pgm.received, None);
+        assert_eq!((pgm.received, pgm.counts_received), (None, false));
         assert_eq!(pgm.quality_problems.len(), 1);
         assert!(
             pgm.quality_problems[0].starts_with("not read for 4"),

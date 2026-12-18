@@ -46,14 +46,9 @@ fn listed(names: &[&str]) -> api::Devices {
 }
 
 fn one(e: Entry, services: &[svc::Service]) -> api::ReadyItem {
-    judge(
-        &[e],
-        services,
-        &listed(&[]),
-        Ok(&api::VideoReport::default()),
-    )
-    .pop()
-    .unwrap()
+    judge(&[e], services, &listed(&[]), &api::VideoReport::default())
+        .pop()
+        .unwrap()
 }
 
 fn said(i: &api::ReadyItem) -> (ReadyState, &str) {
@@ -135,8 +130,18 @@ fn an_event_set_is_checked_at_load_each_entry_one_read_a_service_of_the_config()
             pointer: Some("live".into()),
             ..on_service(DISPLAY, "ptr")
         }),
-        r#"event "ptr": pointer "live" is no JSON pointer (it starts with /)"#
+        r#"event "ptr": pointer "live" names no field (a JSON pointer, /…)"#
     );
+    // The whole status is no field the event needs.
+    for whole in ["", "/"] {
+        assert_eq!(
+            refused(Entry {
+                pointer: Some(whole.into()),
+                ..on_service(DISPLAY, "all")
+            }),
+            format!(r#"event "all": pointer {whole:?} names no field (a JSON pointer, /…)"#)
+        );
+    }
     for bad in ["", "  ", "a\tb", &"x".repeat(NAME_MAX + 1)] {
         assert!(
             refused(Entry {
@@ -347,7 +352,7 @@ fn a_device_is_ok_while_listed_now() {
         ..entry("resolume-pp")
     };
     let item = |d: &api::Devices| {
-        judge(&[e()], &[], d, Ok(&api::VideoReport::default()))
+        judge(&[e()], &[], d, &api::VideoReport::default())
             .pop()
             .unwrap()
     };
@@ -385,7 +390,7 @@ fn a_video_node_is_ok_while_it_answers() {
         video: Some("cam4".into()),
         ..entry("cam4")
     };
-    let item = |v: Result<&api::VideoReport, &str>| {
+    let item = |v: &api::VideoReport| {
         judge(std::slice::from_ref(&e), &[], &listed(&[]), v)
             .pop()
             .unwrap()
@@ -402,15 +407,15 @@ fn a_video_node_is_ok_while_it_answers() {
         ..api::VideoReport::default()
     };
     assert_eq!(
-        said(&item(Ok(&report(node(None))))),
+        said(&item(&report(node(None)))),
         (ReadyState::Ok, "answers")
     );
     assert_eq!(
-        said(&item(Ok(&report(node(Some("timed out")))))),
+        said(&item(&report(node(Some("timed out"))))),
         (ReadyState::Off, "not read: timed out")
     );
     assert_eq!(
-        said(&item(Ok(&report(node(Some(svc::NOT_ASKED)))))),
+        said(&item(&report(node(Some(svc::NOT_ASKED))))),
         (ReadyState::Off, "not asked yet")
     );
     let unlisted = api::VideoReport {
@@ -418,22 +423,15 @@ fn a_video_node_is_ok_while_it_answers() {
         ..api::VideoReport::default()
     };
     assert_eq!(
-        said(&item(Ok(&unlisted))),
+        said(&item(&unlisted)),
         (
             ReadyState::Off,
             "not in the video node list (the list did not read: connection refused)"
         )
     );
     assert_eq!(
-        said(&item(Ok(&api::VideoReport::default()))),
+        said(&item(&api::VideoReport::default())),
         (ReadyState::Off, "not in the video node list")
-    );
-    assert_eq!(
-        said(&item(Err("disk I/O error"))),
-        (
-            ReadyState::Off,
-            "the video report did not read: disk I/O error"
-        )
     );
 }
 
@@ -444,6 +442,7 @@ fn a_video_line_is_ok_while_frames_arrive_idle_when_frozen_off_when_not_reported
         video_line: Some(ID.into()),
         ..entry("resolume-pp graphics")
     };
+    // A line its node counts frames of (camera-box's OBS inputs).
     let line = |age: i64, received: Option<u64>, fps: Option<f64>| api::VideoReport {
         connections: vec![api::VideoConn {
             id: ID.into(),
@@ -454,13 +453,20 @@ fn a_video_line_is_ok_while_frames_arrive_idle_when_frozen_off_when_not_reported
             // The last audit's latency stays while the source is off.
             latency_ms: Some(41.0),
             received,
+            counts_received: true,
             fps,
             ..api::VideoConn::default()
         }],
         ..api::VideoReport::default()
     };
+    // One whose node counts none.
+    let uncounted = |age: i64, fps: Option<f64>| {
+        let mut v = line(age, None, fps);
+        v.connections[0].counts_received = false;
+        v
+    };
     let item = |v: &api::VideoReport| {
-        judge(std::slice::from_ref(&e), &[], &listed(&[]), Ok(v))
+        judge(std::slice::from_ref(&e), &[], &listed(&[]), v)
             .pop()
             .unwrap()
     };
@@ -484,18 +490,26 @@ fn a_video_line_is_ok_while_frames_arrive_idle_when_frozen_off_when_not_reported
         said(&item(&api::VideoReport::default())),
         (ReadyState::Off, "no video node reports it")
     );
+    // Its first read (after a start, or a line just come): a frozen input
+    // reads the same, so never ok before a second read, whatever its fps.
+    for fps in [None, Some(30.0)] {
+        assert_eq!(
+            said(&item(&line(3, None, fps))),
+            (ReadyState::Idle, "frames not compared yet: its first read")
+        );
+    }
     // A node that counts no frames received: its JPEG XS window, else
     // being reported.
     assert_eq!(
-        said(&item(&line(3, None, Some(29.97)))),
+        said(&item(&uncounted(3, Some(29.97)))),
         (ReadyState::Ok, "29.97 fps")
     );
     assert_eq!(
-        said(&item(&line(3, None, Some(0.0)))),
+        said(&item(&uncounted(3, Some(0.0)))),
         (ReadyState::Idle, "0 fps in its newest window")
     );
     assert_eq!(
-        said(&item(&line(4, None, None))),
+        said(&item(&uncounted(4, None))),
         (
             ReadyState::Ok,
             "reported 4 s ago; its node counts no frames received"
@@ -531,20 +545,21 @@ fn the_answer_keeps_the_config_order_and_a_change_of_state_is_said_once() {
         &entries,
         &s,
         &listed(&["desk"]),
-        Ok(&api::VideoReport::default()),
+        &api::VideoReport::default(),
     );
     let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["desk", "stage display", "cam4"]);
     assert_eq!(items[1].read.target, DISPLAY);
+    let lines = |items: &[api::ReadyItem]| ev.judged(|| items.to_vec()).1;
     // The first answer says what is not ok; the same answer says nothing.
     assert_eq!(
-        ev.changes(&items),
+        lines(&items),
         [(
             true,
             "readiness: cam4 off: not in the video node list".to_owned()
         )]
     );
-    assert!(ev.changes(&items).is_empty());
+    assert!(lines(&items).is_empty());
     // The display switched off, the camera back: both said once.
     let off = [svc::Service {
         state: Some("off".into()),
@@ -558,9 +573,9 @@ fn the_answer_keeps_the_config_order_and_a_change_of_state_is_said_once() {
         }],
         ..api::VideoReport::default()
     };
-    let items = judge(&entries, &off, &listed(&["desk"]), Ok(&cam));
+    let items = judge(&entries, &off, &listed(&["desk"]), &cam);
     assert_eq!(
-        ev.changes(&items),
+        lines(&items),
         [
             (
                 true,
@@ -569,7 +584,89 @@ fn the_answer_keeps_the_config_order_and_a_change_of_state_is_said_once() {
             (false, "readiness: cam4 ok (was off): answers".to_owned()),
         ]
     );
-    assert!(ev.changes(&items).is_empty());
+    assert!(lines(&items).is_empty());
     // A box with no event set reads nothing and says nothing.
-    assert!(Event::default().changes(&[]).is_empty());
+    let (none, said) = Event::default().judged(Vec::new);
+    assert!(none.is_empty() && said.is_empty());
+}
+
+#[test]
+fn the_video_network_is_read_from_the_readers_live_state_without_the_history_db() {
+    use std::time::{Duration, Instant};
+    let latest = crate::video::Latest::default();
+    {
+        let mut st = latest.write().unwrap();
+        st.nodes.push((
+            api::VideoNode {
+                name: "strih-pp".into(),
+                kind: "obs".into(),
+                ..api::VideoNode::default()
+            },
+            Some(Instant::now()),
+        ));
+        let conn = |id: &str, body: Value| crate::video::ConnRead {
+            id: id.into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            ..serde_json::from_value(body).unwrap()
+        };
+        let mut put = |id: &str, body: Value, ago: u64, received: Option<u64>| {
+            st.conns.insert(
+                id.into(),
+                crate::video::Seen {
+                    node: "strih-pp".into(),
+                    conn: conn(id, body),
+                    at: Instant::now()
+                        .checked_sub(Duration::from_secs(ago))
+                        .unwrap(),
+                    received,
+                },
+            );
+        };
+        put(
+            "ndi:strih-pp:CG-obs",
+            json!({"id": "x", "frames_received": 98765}),
+            2,
+            Some(300),
+        );
+        put(
+            "jxs:strih-pp:JXS cam1 src",
+            json!({"id": "x", "fps": 29.97, "quality_health": "ok"}),
+            45,
+            None,
+        );
+    }
+    let v = video_now(&latest);
+    assert_eq!(v.nodes.len(), 1);
+    assert_eq!(v.nodes[0].age_s, Some(0));
+    let by = |id: &str| v.connections.iter().find(|c| c.id == id).unwrap();
+    let cg = by("ndi:strih-pp:CG-obs");
+    assert_eq!(
+        (cg.node.as_str(), cg.received, cg.counts_received, cg.age_s),
+        ("strih-pp", Some(300), true, Some(2))
+    );
+    let cam = by("jxs:strih-pp:JXS cam1 src");
+    assert_eq!(
+        (cam.received, cam.counts_received, cam.fps, cam.age_s),
+        (None, false, Some(29.97), Some(45))
+    );
+    // Judged from it: the counted line by its frames, the silent one off.
+    let lines = [
+        Entry {
+            video_line: Some("ndi:strih-pp:CG-obs".into()),
+            ..entry("resolume-pp graphics")
+        },
+        Entry {
+            video_line: Some("jxs:strih-pp:JXS cam1 src".into()),
+            ..entry("cam1")
+        },
+    ];
+    let items = judge(&lines, &[], &listed(&[]), &v);
+    assert_eq!(
+        items.iter().map(said).collect::<Vec<_>>(),
+        [
+            (ReadyState::Ok, "300 frames received in the newest read"),
+            (ReadyState::Off, "not reported for 45 s"),
+        ]
+    );
 }

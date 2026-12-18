@@ -70,6 +70,19 @@ pub fn tile(r: &Readiness) -> Option<Tile> {
     })
 }
 
+/// The event tile while `/api/readiness` does not read: amber, the error
+/// in its sub, so a read that fails never looks like a ready event.
+pub fn unread(error: &str) -> Tile {
+    Tile {
+        id: "tile-event",
+        title: "Event".to_owned(),
+        value: "not read".to_owned(),
+        sub: error.to_owned(),
+        class: "warn",
+        href: "#map".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +183,17 @@ mod tests {
         let t = tile(&idle).unwrap();
         assert_eq!(t.value, "2 not working");
         assert_eq!(t.href, "#map/service/strih-pp%3A8770");
+    }
+
+    #[test]
+    fn a_read_that_fails_is_an_amber_tile_never_a_ready_event() {
+        let t = unread("server answered 500");
+        assert_eq!(
+            (t.id, t.class, t.value.as_str()),
+            ("tile-event", "warn", "not read")
+        );
+        assert_eq!(t.sub, "server answered 500");
+        assert!(crate::mapstrip::shows(t.id, t.class));
     }
 
     #[test]

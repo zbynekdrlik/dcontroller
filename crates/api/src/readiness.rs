@@ -37,14 +37,15 @@ pub struct ReadyItem {
     pub read: ReadyRead,
 }
 
-/// What an entry's read says.
+/// What an entry's read says. An item that names none reads as off: a
+/// missing word is never "ready".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReadyState {
     /// On and doing its job.
-    #[default]
     Ok,
     /// Not there: no answer, switched off, not listed, not reported.
+    #[default]
     Off,
     /// It answers but does not do its job: its own health bad, the field
     /// the event needs not as wanted, no frames arriving.
@@ -137,5 +138,9 @@ mod tests {
             serde_json::from_str::<Readiness>("{}").unwrap(),
             Readiness::default()
         );
+        // An item that names no state is never ready.
+        let bare: Readiness = serde_json::from_str(r#"{"items": [{"name": "tv"}]}"#).unwrap();
+        assert_eq!(bare.items[0].state, ReadyState::Off);
+        assert_eq!(bare.not_ok().count(), 1);
     }
 }
