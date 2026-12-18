@@ -185,7 +185,8 @@ pub struct ListReport {
     pub minutes: u32,
     pub started: Option<String>,
     pub ended: Option<String>,
-    pub verdict: String,
+    /// `null` while the test runs (its partial report).
+    pub verdict: Option<String>,
     pub steps: Vec<rt::Step>,
 }
 
@@ -207,8 +208,8 @@ pub fn list_of(answer: Result<Answer, String>) -> Result<List, String> {
 }
 
 /// `venue`'s runs in `list`: those running, and the newest
-/// [`RUNS_SHOWN`] reports, newest first (by their start; one whose start
-/// does not read last).
+/// [`RUNS_SHOWN`] finished reports, newest first (by their start; one whose
+/// start does not read last).
 pub fn of_venue(list: List, venue: &str) -> (Vec<rt::Running>, Vec<rt::Report>) {
     let running = list
         .running
@@ -224,14 +225,16 @@ pub fn of_venue(list: List, venue: &str) -> (Vec<rt::Running>, Vec<rt::Report>) 
     let mut runs: Vec<rt::Report> = list
         .runs
         .into_iter()
-        .filter(|r| r.venue == venue)
+        // A running test's partial report (no end, no verdict) is its
+        // running entry, never a report.
+        .filter(|r| r.venue == venue && r.ended.is_some())
         .map(|r| rt::Report {
             started: unix_of(r.started.as_deref()),
             ended: unix_of(r.ended.as_deref()),
             id: r.id,
             venue: r.venue,
             minutes: r.minutes,
-            verdict: r.verdict,
+            verdict: r.verdict.unwrap_or_default(),
             steps: r.steps,
         })
         .collect();
