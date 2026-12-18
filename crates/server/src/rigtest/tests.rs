@@ -1,0 +1,176 @@
+use super::*;
+
+fn cfg(url: &str, venue: &str, file: &str) -> Config {
+    Config {
+        url: url.into(),
+        venue: venue.into(),
+        token_file: PathBuf::from(file),
+    }
+}
+
+fn answer(code: u16, body: &str) -> Result<Answer, String> {
+    Ok(Answer {
+        code,
+        etag: None,
+        body: body.into(),
+    })
+}
+
+#[test]
+fn the_config_takes_a_bare_http_host_a_short_venue_and_an_absolute_token_file() {
+    let file = "/etc/dcontroller/rig-test.token";
+    assert_eq!(check(&cfg("http://100.104.8.125:8890", "pp", file)), Ok(()));
+    assert_eq!(check(&cfg("http://dev1:8890/", "snv", file)), Ok(()));
+    // A path, a query or a user would send the token elsewhere; no TLS
+    // client here.
+    for url in [
+        "http://100.104.8.125:8890/x",
+        "http://h:1?a",
+        "http://user@h:1",
+        "https://h:1",
+        "h:1",
+        "http://",
+    ] {
+        assert!(check(&cfg(url, "pp", file)).is_err(), "{url}");
+    }
+    for venue in ["", "PP", "p p", "pp/x", &"p".repeat(33)] {
+        assert!(check(&cfg("http://h:1", venue, file)).is_err(), "{venue:?}");
+    }
+    let e = check(&cfg("http://h:1", "pp", "rig-test.token")).unwrap_err();
+    assert!(e.contains("absolute"), "{e}");
+    assert_eq!(cfg("http://h:1/", "pp", file).base(), "http://h:1");
+}
+
+#[test]
+fn a_start_asks_one_to_120_minutes_and_sends_the_venue_and_the_minutes() {
+    assert_eq!(minutes_refusal(1), None);
+    assert_eq!(minutes_refusal(120), None);
+    assert_eq!(
+        minutes_refusal(0).as_deref(),
+        Some("not started: a rig test runs 1 to 120 minutes, not 0")
+    );
+    assert!(minutes_refusal(121).is_some());
+    let body: serde_json::Value = serde_json::from_str(&start_body("pp", 10)).unwrap();
+    assert_eq!(body, serde_json::json!({"venue": "pp", "minutes": 10}));
+}
+
+#[test]
+fn a_starts_answer_is_its_id_or_the_refusal_in_the_rig_servers_words() {
+    assert_eq!(
+        reply_of(answer(202, r#"{"id": "pp-1797"}"#)),
+        rt::Reply {
+            ok: true,
+            id: Some("pp-1797".into()),
+            message: "started pp-1797".into(),
+        }
+    );
+    let none = reply_of(answer(202, "{}"));
+    assert!(none.ok && none.id.is_none());
+    assert_eq!(none.message, "started; the rig server named no id");
+    assert_eq!(
+        reply_of(answer(409, r#"{"error": "a pp rig test runs already"}"#)),
+        rt::Reply {
+            ok: false,
+            id: None,
+            message: "refused by the rig server: HTTP 409: a pp rig test runs already".into(),
+        }
+    );
+    assert_eq!(
+        reply_of(answer(401, "")).message,
+        "refused by the rig server: HTTP 401"
+    );
+    assert_eq!(
+        reply_of(Err("Connection Failed: Connect error: refused".into())).message,
+        "not started: the rig server did not answer: Connection Failed: Connect error: refused"
+    );
+}
+
+#[test]
+fn the_list_keeps_this_venues_runs_newest_first_with_unix_times() {
+    let body = r#"{
+        "running": [
+            {"id": "snv-9", "venue": "snv", "minutes": 10, "started": "2026-12-18T18:00:00Z"},
+            {"id": "pp-3", "venue": "pp", "minutes": 20, "started": "2026-12-18T19:30:00+01:00"}
+        ],
+        "runs": [
+            {"id": "pp-1", "venue": "pp", "minutes": 10, "started": "2026-12-18T17:00:00Z",
+             "ended": "2026-12-18T17:11:00Z", "verdict": "pass",
+             "steps": [{"step": "lease", "ok": true, "lines": ["held"]}]},
+            {"id": "snv-2", "venue": "snv", "minutes": 10, "started": "2026-12-18T17:30:00Z",
+             "ended": null, "verdict": "error", "steps": []},
+            {"id": "pp-2", "venue": "pp", "minutes": 10, "started": "2026-12-18T18:00:00Z",
+             "ended": "not a time", "verdict": "fail",
+             "steps": [{"step": "readiness", "ok": false, "lines": ["resolume-pp off"]}]}
+        ]
+    }"#;
+    let list = list_of(answer(200, body)).unwrap();
+    let (running, runs) = of_venue(list, "pp");
+    assert_eq!(
+        running,
+        [rt::Running {
+            id: "pp-3".into(),
+            venue: "pp".into(),
+            minutes: 20,
+            started: Some(1_797_618_600),
+        }]
+    );
+    let ids: Vec<&str> = runs.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["pp-2", "pp-1"], "newest first, other venues out");
+    assert_eq!(runs[0].ended, None, "a time that does not read");
+    assert_eq!(runs[0].steps[0].lines, ["resolume-pp off"]);
+    assert_eq!(
+        (runs[1].started, runs[1].ended),
+        (Some(1_797_613_200), Some(1_797_613_860))
+    );
+    assert_eq!(unix_of(None), None);
+}
+
+#[test]
+fn the_list_keeps_at_most_ten_reports_and_says_why_it_did_not_read() {
+    let runs: Vec<serde_json::Value> = (0..14)
+        .map(|i| {
+            serde_json::json!({"id": format!("pp-{i}"), "venue": "pp",
+                "started": format!("2026-12-18T10:{i:02}:00Z"), "verdict": "pass"})
+        })
+        .collect();
+    let body = serde_json::json!({ "running": [], "runs": runs }).to_string();
+    let (_, kept) = of_venue(list_of(answer(200, &body)).unwrap(), "pp");
+    assert_eq!(kept.len(), RUNS_SHOWN);
+    assert_eq!(kept[0].id, "pp-13");
+    assert_eq!(
+        list_of(answer(500, r#"{"error": "runs dir unreadable"}"#)).unwrap_err(),
+        "the rig server answered HTTP 500: runs dir unreadable"
+    );
+    assert!(
+        list_of(answer(200, "<html>"))
+            .unwrap_err()
+            .starts_with("the rig server's list did not read: ")
+    );
+    assert_eq!(
+        list_of(Err("timed out".into())).unwrap_err(),
+        "the rig server did not answer: timed out"
+    );
+}
+
+#[test]
+fn a_box_without_a_rig_test_says_so_and_logs_a_start_refused() {
+    let log = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let changes = crate::change::Changes::new(log.to_path_buf());
+    let none = RigTest::default();
+    assert_eq!(none.now().error.as_deref(), Some(NOT_HERE));
+    assert_eq!(none.now().venue, None);
+    let r = none.start(&rt::Start { minutes: 10 }, "op@example.com", &changes);
+    assert_eq!((r.ok, r.message.as_str()), (false, NOT_HERE));
+    let logged = changes.list().unwrap();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(
+        (
+            logged[0].kind.as_str(),
+            logged[0].what.as_str(),
+            logged[0].ok
+        ),
+        ("rig-test", "start", false)
+    );
+    assert_eq!(logged[0].name_asked.as_deref(), Some("10 min"));
+    assert_eq!(logged[0].user, "op@example.com");
+}

@@ -27,7 +27,7 @@ pub struct Token(String);
 
 impl Token {
     /// The value, for the `Authorization` header only.
-    fn expose(&self) -> &str {
+    pub(crate) fn expose(&self) -> &str {
         &self.0
     }
 }

@@ -250,10 +250,10 @@ fn transport(t: &ureq::Transport) -> String {
     )
 }
 
-/// Sends one request with `headers` (`If-Match`, a switch's
-/// `Authorization`: never logged); any HTTP status is an [`Answer`], only a
-/// request that got none is `Err`.
-fn send(
+/// Sends one request with `headers` (`If-Match`, a switch's or the rig
+/// test's `Authorization`: never logged); any HTTP status is an [`Answer`],
+/// only a request that got none is `Err`.
+pub(crate) fn send(
     agent: &ureq::Agent,
     method: &str,
     url: &str,
