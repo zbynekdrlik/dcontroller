@@ -149,10 +149,11 @@ def _replace_holder(dfd: int, lease_dir: str, repo: str, run_id: str, data: dict
 
 
 def _find_member(hfd: int, repo: str, run_id: str, lease_id: str = ""):
-    """dcontroller#259: -> (this run's holder in `holders/` (with LEASE_ID, only that one) or None,
-    every holder)."""
+    """dcontroller#259: -> (this run's NEWEST holder in `holders/` (with LEASE_ID, only that one) or None,
+    every holder). A run's earlier record whose same-run drop failed may still sit beside its new one: the
+    beat keeps the new one alive, never the dead attempt."""
     members = rlho.read_members(hfd, datetime.now(timezone.utc).timestamp())
-    for m in members:
+    for m in reversed(members):
         if m.data is not None and _owner(m.data) == (repo, run_id) \
                 and (not lease_id or str(m.data.get("lease_id", "")) == lease_id):
             return m, members
