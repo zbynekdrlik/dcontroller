@@ -154,6 +154,21 @@ pub fn preview_with(
                     push_once(&mut warnings, line);
                 }
             }
+            // A source listed whose TX labels are read and none is the
+            // row's (#164: renamed or reset since the scene was saved).
+            if let Some(s) = &r.source
+                && let Some(tx) = listed(devices, &s.device)
+                    .and_then(|d| d.channels.as_ref())
+                    .map(|c| &c.tx)
+                && !tx.iter().any(|t| t.label.eq_ignore_ascii_case(&s.channel))
+            {
+                let line = format!(
+                    "{} has no TX channel {:?} now: the subscription will stay unresolved",
+                    s.device, s.channel
+                );
+                w.push(line.clone());
+                push_once(&mut warnings, line);
+            }
             let missing = !matches!(ch, Some(Some(_)));
             let change = !missing && !held && !change::same(&now, &r.source);
             api::PreviewRow {
