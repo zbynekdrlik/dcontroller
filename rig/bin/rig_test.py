@@ -160,8 +160,9 @@ class Ports:
         if abort is not None and abort.is_set():
             raise LeaseLost()
         deadline = time.monotonic() + timeout
-        p = subprocess.Popen([str(c) for c in cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+        with _shielded():  # a stop here would leave a started child without its SIGINT
+            p = subprocess.Popen([str(c) for c in cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
         try:
             while True:
                 left = deadline - time.monotonic()
@@ -174,7 +175,8 @@ class Ports:
                     if time.monotonic() >= deadline:
                         raise subprocess.TimeoutExpired(cmd, timeout)
         except BaseException:
-            _interrupt(p)
+            with _shielded():  # the child's SIGINT, its grace and the SIGKILL fallback run to their end
+                _interrupt(p)
             raise
 
     def which(self, tool: str) -> bool:
@@ -411,18 +413,44 @@ class Beater(threading.Thread):
 
 _CLEANING = False
 _STOPPED = False
+_SHIELD = 0
+_PENDING = False
+
+
+def _reset_stop() -> None:
+    global _CLEANING, _STOPPED, _SHIELD, _PENDING
+    _CLEANING = _STOPPED = _PENDING = False
+    _SHIELD = 0
 
 
 def _on_term(signum, frame):
     """SIGTERM (`systemctl --user stop rig-test-<id>`) or SIGINT (Ctrl-C): the run stops where it is and cleans
     up. Only the first stop raises: a second one, or any stop once the clean-up runs, is only a line, so the load
-    and the lease are never left half-stopped and the report always gets its verdict."""
-    global _STOPPED
+    and the lease are never left half-stopped and the report always gets its verdict. Inside a shielded section
+    (a child's start, its interruption) the first stop waits for the section's end."""
+    global _STOPPED, _PENDING
     if _CLEANING or _STOPPED:
         print("rig-test: stop asked again: the run is already stopping and cleaning up", file=sys.stderr)
         return
     _STOPPED = True
+    if _SHIELD:
+        _PENDING = True
+        return
     raise Stopped()
+
+
+@contextlib.contextmanager
+def _shielded():
+    """A section a stop must not cut: a stop asked inside it raises Stopped at its end."""
+    global _SHIELD, _PENDING
+    _SHIELD += 1
+    try:
+        yield
+    finally:
+        _SHIELD -= 1
+    if not _SHIELD and _PENDING and not _CLEANING:
+        _PENDING = False
+        raise Stopped()
 
 
 def install_stop_handlers() -> None:
@@ -613,25 +641,28 @@ class RigTest:
         self.need(step, error=error)
 
     def run(self) -> dict:
-        global _CLEANING, _STOPPED
-        _CLEANING = _STOPPED = False
+        _reset_stop()
         failed = error = False
         try:
-            self.work = tempfile.mkdtemp(prefix=f"rig-test-{self.id}-")
-            self.steps()
-        except Failed as f:
-            failed, error = True, f.error
-        except LeaseLost:
-            failed = error = True
-            self.add(Step("lease lost", False, [self.beater.lost if self.beater and self.beater.lost
-                                                else "the lease was lost", "the step running was stopped"]))
-        except Stopped:
+            try:
+                self.work = tempfile.mkdtemp(prefix=f"rig-test-{self.id}-")
+                self.steps()
+            except Failed as f:
+                failed, error = True, f.error
+            except LeaseLost:
+                failed = error = True
+                self.add(Step("lease lost", False, [self.beater.lost if self.beater and self.beater.lost
+                                                    else "the lease was lost", "the step running was stopped"]))
+            except Stopped:
+                failed = error = True
+                self.add(Step("stopped", False, [f"the runner was stopped at {store.utc(self.ports.now())}"]))
+            except Exception as exc:  # noqa: BLE001 - a bug is a named line of the report, its traceback on stderr
+                traceback.print_exc()
+                failed = error = True
+                self.add(Step("internal", False, [f"{type(exc).__name__}: {exc}"]))
+        except Stopped:  # the first stop, landed inside one of the handlers above: a second one is only a line
             failed = error = True
             self.add(Step("stopped", False, [f"the runner was stopped at {store.utc(self.ports.now())}"]))
-        except Exception as exc:  # noqa: BLE001 - a bug is a named line of the report, its traceback on stderr
-            traceback.print_exc()
-            failed = error = True
-            self.add(Step("internal", False, [f"{type(exc).__name__}: {exc}"]))
         finally:
             cleaned = self.finish()
         failed = failed or not cleaned
@@ -679,11 +710,12 @@ def summary(report: dict, out: str) -> str:
     return "\n".join(rows)
 
 
-def _refused(a, now: datetime, why: str) -> int:
+def _refused(a, now: datetime, why: str, write: bool = True) -> int:
     """A refusal before any step: one stderr line; when the rig server named the run (--id and --out), also its
-    report, so the page shows why instead of a runner that never finished."""
+    report, so the page shows why instead of a runner that never finished. WRITE False: the report is another
+    runner's (it holds its lock), never touched."""
     print(f"rig-test: refused: {why}", file=sys.stderr)
-    if a.out and a.id and store.ID.fullmatch(a.id):
+    if write and a.out and a.id and store.ID.fullmatch(a.id):
         report = {"id": a.id, "venue": a.venue, "minutes": a.minutes, "started": store.utc(now),
                   "ended": store.utc(now), "verdict": "error",
                   "steps": [{"step": "refused", "ok": False, "lines": [why]}]}
@@ -702,6 +734,7 @@ def main(argv=None, ports: Ports | None = None) -> int:
     p.add_argument("--out", help="the report file (default <$RIG_TEST_DIR or /var/lib/rig-test>/<id>.json)")
     p.add_argument("--id", help="the run's id (the rig server names it; default: a new one)")
     a = p.parse_args(argv)
+    _reset_stop()
     ports = ports or Ports()
     now = ports.now()
     try:
@@ -726,8 +759,8 @@ def main(argv=None, ports: Ports | None = None) -> int:
         try:
             held.enter_context(store.runner_lock(out))
             test.save()
-        except store.StoreError as exc:
-            return _refused(a, now, str(exc))
+        except store.StoreError as exc:  # only the lock refuses so: another runner writes that report
+            return _refused(a, now, str(exc), write=False)
         except OSError as exc:
             return _refused(a, now, f"the report {out} cannot be written: {exc}")
         except Stopped:

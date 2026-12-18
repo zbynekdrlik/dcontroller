@@ -423,8 +423,10 @@ def test_a_ctrl_c_stops_like_a_sigterm_through_the_clis_handlers(tmp_path):
         ports = FakePorts(tmp_path)
         mark, ports.during_grade = _slow_grade(tmp_path)
         sender = _when(mark, lambda: os.kill(os.getpid(), signal.SIGINT))
-        rc, report = _run(tmp_path, ports)
-        sender.join(timeout=30)
+        try:
+            rc, report = _run(tmp_path, ports)
+        finally:
+            sender.join(timeout=30)
     finally:
         for sig, handler in old.items():
             signal.signal(sig, handler)
@@ -501,12 +503,78 @@ def test_a_timed_out_acquire_still_releases_what_it_took(tmp_path):
     assert not _lease_dir().exists(), "the holder the timed-out join wrote is released"
 
 
-def test_a_second_runner_on_the_same_report_is_refused(tmp_path, capsys):
+def test_a_second_runner_on_the_same_report_is_refused_and_never_touches_it(tmp_path, capsys):
     out = tmp_path / "report.json"
+    live = {"id": "pp-test-1", "venue": "pp", "minutes": 1, "started": "2026-12-19T18:00:00Z", "ended": None,
+            "verdict": None, "steps": [{"step": "prepare", "ok": True, "lines": []}]}
     with rt.store.runner_lock(str(out)):
+        out.write_text(json.dumps(live))
         assert rt.main(["--venue", "pp", "--minutes", "1", "--out", str(out), "--id", "pp-test-1"],
                        ports=FakePorts(tmp_path)) == 2
+        assert json.loads(out.read_text()) == live, "the running runner's report is never overwritten"
+        assert rt.store.lock_held(str(out))
     assert f"another runner holds {out}.lock" in capsys.readouterr().err
+
+
+def test_a_lock_file_unlinked_before_its_flock_is_taken_again(tmp_path, monkeypatch):
+    out = str(tmp_path / "report.json")
+    real_flock, calls = rt.store.fcntl.flock, []
+
+    def flock(fd, op):
+        calls.append(op)
+        if len(calls) == 1:  # a dead lock dropped (or a runner's end) between this runner's open and its flock
+            os.unlink(out + ".lock")
+        return real_flock(fd, op)
+
+    monkeypatch.setattr(rt.store.fcntl, "flock", flock)
+    with rt.store.runner_lock(out):
+        monkeypatch.setattr(rt.store.fcntl, "flock", real_flock)
+        assert len(calls) == 2 and rt.store.lock_held(out), "the lock held is the file at the path"
+
+
+def test_a_stop_inside_a_shielded_section_waits_for_its_end():
+    rt._reset_stop()
+    ran = []
+    with pytest.raises(rt.Stopped):
+        with rt._shielded():
+            rt._on_term(signal.SIGTERM, None)  # a child's start or its interruption is never cut
+            ran.append("the section ran to its end")
+    assert ran == ["the section ran to its end"]
+    rt._reset_stop()
+
+
+def test_a_stop_before_the_test_began_is_a_refusal_in_its_report(tmp_path, monkeypatch, capsys):
+    real_write, calls = rt.store.rlsc.write_json, []
+
+    def write_json(path, data):
+        calls.append(path)
+        if len(calls) == 1:  # the first save: a stop that comes before the run
+            raise rt.Stopped()
+        return real_write(path, data)
+
+    monkeypatch.setattr(rt.store.rlsc, "write_json", write_json)
+    ports = FakePorts(tmp_path)
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and report["verdict"] == "error"
+    assert report["steps"] == [{"step": "refused", "ok": False, "lines": ["stopped before the test began"]}]
+    assert ports.kinds() == [] and not _lease_dir().exists()
+
+
+def test_the_cli_names_a_stop_that_came_before_the_run(capsys):
+    old = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+    real_main = rt.main
+
+    def stopped():
+        raise rt.Stopped()
+
+    try:
+        rt.main = stopped
+        assert rt.cli() == 2
+    finally:
+        rt.main = real_main
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+    assert "stopped before the test began" in capsys.readouterr().err
 
 
 def test_no_command_starts_once_the_lease_is_lost(tmp_path):

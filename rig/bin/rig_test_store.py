@@ -134,12 +134,19 @@ def runner_lock(report: str):
     taken at once or refused (StoreError: another runner writes that report). Removed after the run, once the
     report's last version is written."""
     path = lock_path(report)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0), rlsc.SHARED_FILE_MODE)
-    try:
+    for _ in range(3):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0), rlsc.SHARED_FILE_MODE)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
+            os.close(fd)
             raise StoreError(f"another runner holds {path}") from exc
+        if _same_file(fd, path):
+            break
+        os.close(fd)  # unlinked between the open and the flock (a dead lock dropped, a runner's end): again
+    else:
+        raise StoreError(f"{path} kept being replaced while it was locked")
+    try:
         try:
             yield
         finally:
@@ -149,6 +156,16 @@ def runner_lock(report: str):
                 print(f"[rig-test] {path} not removed: {exc}", file=sys.stderr)
     finally:
         os.close(fd)
+
+
+def _same_file(fd: int, path: str) -> bool:
+    """Whether the file open on FD is still the one at PATH (a lock on an unlinked file locks nothing)."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    fst = os.fstat(fd)
+    return (st.st_dev, st.st_ino) == (fst.st_dev, fst.st_ino)
 
 
 def drop_dead_lock(report: str) -> None:
