@@ -10,11 +10,14 @@ use super::Counters;
 
 /// What `now`'s received frames grew by since `before`: a new run or a
 /// reconnect (`counters_since`), or a count that fell, counts its new
-/// value from zero. `None` while its node counts none, and on the first
-/// read that counts (what it counted came before dcontroller looked).
-pub fn delta_received(before: Option<&Counters>, now: &Counters) -> Option<u64> {
+/// value from zero. `None` while its node counts none, on the first read
+/// that counts (what it counted came before dcontroller looked), and on a
+/// read after an ask of the node that failed (`missed`: `before` is older
+/// than one read, and the frames it counted before an input froze would
+/// make the frozen input look alive for a read).
+pub fn delta_received(before: Option<&Counters>, now: &Counters, missed: bool) -> Option<u64> {
     let z = now.received?;
-    let b = before?;
+    let b = before.filter(|_| !missed)?;
     let a = b.received?;
     let fresh = b.run_id != now.run_id || b.since != now.since;
     Some(if fresh || z < a { z } else { z - a })
@@ -38,28 +41,40 @@ mod tests {
     fn the_frames_a_read_received_are_what_its_count_grew_by_and_a_frozen_input_is_zero() {
         let first = read("r1", "s1", Some(1000));
         // The first read: what it counted came before dcontroller looked.
-        assert_eq!(delta_received(None, &first), None);
+        assert_eq!(delta_received(None, &first, false), None);
         // Frames arriving: ~30 a second over a 10 s read.
         let next = read("r1", "s1", Some(1300));
-        assert_eq!(delta_received(Some(&first), &next), Some(300));
+        assert_eq!(delta_received(Some(&first), &next, false), Some(300));
         // The source off behind the input: reported, the count unmoved.
-        assert_eq!(delta_received(Some(&next), &next), Some(0));
+        assert_eq!(delta_received(Some(&next), &next, false), Some(0));
         // A new run, a reconnect, a count that fell: from zero.
         assert_eq!(
-            delta_received(Some(&next), &read("r2", "s1", Some(40))),
+            delta_received(Some(&next), &read("r2", "s1", Some(40)), false),
             Some(40)
         );
         assert_eq!(
-            delta_received(Some(&next), &read("r1", "s2", Some(2000))),
+            delta_received(Some(&next), &read("r1", "s2", Some(2000)), false),
             Some(2000)
         );
         assert_eq!(
-            delta_received(Some(&next), &read("r1", "s1", Some(7))),
+            delta_received(Some(&next), &read("r1", "s1", Some(7)), false),
             Some(7)
         );
         // A node that counts none, or starts to count: no figure yet.
-        assert_eq!(delta_received(Some(&next), &read("r1", "s1", None)), None);
-        assert_eq!(delta_received(Some(&read("r1", "s1", None)), &next), None);
+        assert_eq!(
+            delta_received(Some(&next), &read("r1", "s1", None), false),
+            None
+        );
+        assert_eq!(
+            delta_received(Some(&read("r1", "s1", None)), &next, false),
+            None
+        );
+        // The node silent for a read or more, then back in the same run:
+        // the frames counted before it went silent (an input that froze
+        // meanwhile) are no growth of this read.
+        let back = read("r1", "s1", Some(1300));
+        assert_eq!(delta_received(Some(&first), &back, true), None);
+        assert_eq!(delta_received(Some(&back), &back, false), Some(0));
     }
 
     #[test]

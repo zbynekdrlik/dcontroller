@@ -28,8 +28,8 @@ test("the event tile names what is off and why, red; a service switched off join
 
   // The server's reads: every stand-in answers (the video node's first
   // read can take a minute), the device nobody runs is off. The line's
-  // first read has no count to compare (its JPEG XS window's fps judges
-  // it); from its second, the frames that read received.
+  // first read has no count to compare ("frames not compared yet"); from
+  // its second, the frames that read received.
   const lineWhy = async () => (await ready()).find((i) => i.name === EVENT.line)?.why ?? "unread";
   await expect.poll(lineWhy, { timeout: 150_000 }).toMatch(/^[1-9]\d* frames received in the newest read$/);
   expect(await states()).toEqual({ [EVENT.display]: "ok", [EVENT.device]: "ok", [EVENT.obs]: "ok", [EVENT.line]: "ok", [EVENT.missing]: "off" });

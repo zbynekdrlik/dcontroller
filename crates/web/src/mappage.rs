@@ -51,8 +51,8 @@ pub struct MapCtl {
     /// The rig services (#197), as `/api/services` last gave them.
     pub services: RwSignal<Option<Result<Vec<dcontroller_api::service::Service>, String>>>,
     /// The venue's event set judged (#294), as `/api/readiness` last gave
-    /// it: the strip's event tile.
-    pub ready: RwSignal<Option<Result<dcontroller_api::Readiness, String>>>,
+    /// it, with the failed reads since: the strip's event tile.
+    pub ready: RwSignal<crate::readiness::Now>,
 }
 
 pub(crate) async fn send_place(
@@ -219,8 +219,9 @@ pub async fn fetch_links(m: MapCtl) {
     if m.services.with_untracked(|old| old.as_ref() != Some(&s)) {
         m.services.set(Some(s));
     }
-    if m.ready.with_untracked(|old| old.as_ref() != Some(&e)) {
-        m.ready.set(Some(e));
+    let ready = m.ready.with_untracked(|old| old.after(e));
+    if m.ready.with_untracked(|old| *old != ready) {
+        m.ready.set(ready);
     }
 }
 

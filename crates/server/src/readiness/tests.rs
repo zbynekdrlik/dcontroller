@@ -495,7 +495,7 @@ fn a_video_line_is_ok_while_frames_arrive_idle_when_frozen_off_when_not_reported
     for fps in [None, Some(30.0)] {
         assert_eq!(
             said(&item(&line(3, None, fps))),
-            (ReadyState::Idle, "frames not compared yet: its first read")
+            (ReadyState::Idle, "frames not compared yet: no earlier read")
         );
     }
     // A node that counts no frames received: its JPEG XS window, else

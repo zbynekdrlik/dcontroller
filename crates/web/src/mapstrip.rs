@@ -88,11 +88,7 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
     let value = format!("{} / {}", hl.clean, hl.measured);
     // The venue's event set (#294): what it needs that is off or not doing
     // its job, by name, first in the strip.
-    let event = m.ready.with(|r| match r {
-        Some(Ok(r)) => crate::readiness::tile(r),
-        Some(Err(e)) => Some(crate::readiness::unread(e)),
-        None => None,
-    });
+    let event = m.ready.with(crate::readiness::Now::tile);
     let mdns = expect_context::<crate::MdnsNow>().0.with(|x| {
         x.as_ref().map(|x| {
             let (value, sub, class) = crate::mdns::tile(x);

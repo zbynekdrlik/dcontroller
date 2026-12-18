@@ -22,7 +22,8 @@
 //!   read received (`VideoConn.received`, camera-box's `frames_received`
 //!   grown since the read before: a frozen NDI input keeps being reported
 //!   with the same count, the same last latency and its node answering).
-//!   A counting node's first read has nothing to compare yet: idle until
+//!   A counting node's first read (or its first after a failed ask) has
+//!   nothing to compare: idle until the next. A frozen input reads so too.
 //!   the next. A node that counts none is judged by its JPEG XS window's
 //!   fps, else by being reported.
 //!
@@ -319,11 +320,12 @@ fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String) {
             ReadyState::Ok,
             format!("{n} frames received in the newest read"),
         ),
-        // Its node counts frames, its first read: a frozen input reads so
-        // too, so no ok before the next read.
+        // Its node counts frames but this read has no earlier one to
+        // compare (its first, or the first after a failed ask): a frozen
+        // input reads so too, so no ok before the next read.
         (None, true, _) => (
             ReadyState::Idle,
-            "frames not compared yet: its first read".to_owned(),
+            "frames not compared yet: no earlier read".to_owned(),
         ),
         (None, false, Some(f)) if f > 0.0 => (
             ReadyState::Ok,
@@ -353,10 +355,11 @@ impl Event {
     }
 
     /// The set judged by `judged` (a call of [`judge`] on
-    /// [`Self::entries`]) and the log's lines for it, each with whether it
+    /// [`Self::entries`]), with the lines it logged, each with whether it
     /// is a warning: an entry not ok at the first answer, and every change
-    /// of an entry's state after it, once. One answer at a time, so two
-    /// reads at once never log an older answer after a newer one.
+    /// of an entry's state after it, once. One answer at a time, logged
+    /// before the next is judged, so two reads at once never log an older
+    /// answer after a newer one.
     pub fn judged(
         &self,
         judged: impl FnOnce() -> Vec<api::ReadyItem>,
@@ -384,6 +387,13 @@ impl Event {
                 ));
             }
             *was = Some(i.state);
+        }
+        for (bad, line) in &lines {
+            if *bad {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
         }
         (items, lines)
     }
@@ -437,14 +447,7 @@ pub async fn route(
     State(s): State<crate::Shared>,
 ) -> Result<axum::Json<api::Readiness>, StatusCode> {
     tokio::task::spawn_blocking(move || {
-        let (items, lines) = s.readiness.judged(|| now(&s));
-        for (bad, line) in lines {
-            if bad {
-                warn!("{line}");
-            } else {
-                info!("{line}");
-            }
-        }
+        let (items, _logged) = s.readiness.judged(|| now(&s));
         api::Readiness { items }
     })
     .await

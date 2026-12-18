@@ -70,6 +70,51 @@ pub fn tile(r: &Readiness) -> Option<Tile> {
     })
 }
 
+/// Failed reads of `/api/readiness` in a row after which the tile says
+/// the set is not read: two of the page's 10 s reads, so a server
+/// restart's one failed read is no colour (web.md: what passes by itself
+/// is no alarm until it lasts).
+pub const MISSES: u32 = 2;
+
+/// The page's answers of `/api/readiness`: the newest good one, and the
+/// failed reads in a row since it with the newest error.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Now {
+    pub last: Option<Readiness>,
+    pub misses: u32,
+    pub error: Option<String>,
+}
+
+impl Now {
+    /// After one more read.
+    pub fn after(&self, read: Result<Readiness, String>) -> Self {
+        match read {
+            Ok(r) => Self {
+                last: Some(r),
+                misses: 0,
+                error: None,
+            },
+            Err(e) => Self {
+                last: self.last.clone(),
+                misses: self.misses.saturating_add(1),
+                error: Some(e),
+            },
+        }
+    }
+
+    /// The strip's tile: the newest good answer's ([`tile`]); amber "not
+    /// read" ([`unread`]) once [`MISSES`] reads in a row failed, unless the
+    /// newest good answer named no event set (a box without one never
+    /// shows the tile).
+    pub fn tile(&self) -> Option<Tile> {
+        let named = self.last.as_ref().is_none_or(|r| !r.items.is_empty());
+        match &self.error {
+            Some(e) if self.misses >= MISSES && named => Some(unread(e)),
+            _ => self.last.as_ref().and_then(tile),
+        }
+    }
+}
+
 /// The event tile while `/api/readiness` does not read: amber, the error
 /// in its sub, so a read that fails never looks like a ready event.
 pub fn unread(error: &str) -> Tile {
@@ -186,14 +231,55 @@ mod tests {
     }
 
     #[test]
-    fn a_read_that_fails_is_an_amber_tile_never_a_ready_event() {
-        let t = unread("server answered 500");
-        assert_eq!(
-            (t.id, t.class, t.value.as_str()),
-            ("tile-event", "warn", "not read")
+    fn reads_that_keep_failing_are_an_amber_tile_never_a_ready_event() {
+        let off = item(
+            "stage display",
+            ReadyState::Off,
+            "not on the Dante network",
+            ReadKind::Device,
+            "stage-pp",
         );
-        assert_eq!(t.sub, "server answered 500");
+        let failed = || Err::<Readiness, String>("server answered 500".into());
+        // A good answer, then one failed read (a server restart): the
+        // good answer's tile stays.
+        let now = Now::default().after(Ok(set(vec![off.clone()])));
+        let one = now.after(failed());
+        assert_eq!(one.tile().unwrap().value, "1 off");
+        // Two in a row: amber, the error in its sub.
+        let two = one.after(failed());
+        let t = two.tile().unwrap();
+        assert_eq!(
+            (t.id, t.class, t.value.as_str(), t.sub.as_str()),
+            ("tile-event", "warn", "not read", "server answered 500")
+        );
         assert!(crate::mapstrip::shows(t.id, t.class));
+        // Read again: its words again, the misses gone.
+        let back = two.after(Ok(set(vec![off])));
+        assert_eq!(
+            (back.misses, back.tile().unwrap().value.as_str()),
+            (0, "1 off")
+        );
+        // Never read at all: amber after the same two.
+        assert!(Now::default().after(failed()).tile().is_none());
+        assert_eq!(
+            Now::default()
+                .after(failed())
+                .after(failed())
+                .tile()
+                .unwrap()
+                .class,
+            "warn"
+        );
+        // A box with no event set never shows the tile, failing or not.
+        let none = Now::default().after(Ok(Readiness::default()));
+        assert!(none.tile().is_none());
+        assert!(
+            none.after(failed())
+                .after(failed())
+                .after(failed())
+                .tile()
+                .is_none()
+        );
     }
 
     #[test]
