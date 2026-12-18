@@ -665,6 +665,14 @@ fn the_video_network_is_read_from_the_readers_live_state_without_the_history_db(
             45,
             None,
         );
+        // A dead output its node still reports with its last fps.
+        put(
+            "jxs:strih-pp:JXS cam4 src",
+            json!({"id": "x", "fps": 29.97, "quality_health": "bad",
+                "quality_problems": ["no frames for 20 s"]}),
+            3,
+            None,
+        );
     }
     let v = video_now(&latest);
     assert_eq!(v.nodes.len(), 1);
@@ -679,6 +687,16 @@ fn the_video_network_is_read_from_the_readers_live_state_without_the_history_db(
     assert_eq!(
         (cam.received, cam.counts_received, cam.fps, cam.age_s),
         (None, false, Some(29.97), Some(45))
+    );
+    // Its node's quality passes along (review of PR #295).
+    assert_eq!(cam.quality_health.as_deref(), Some("ok"));
+    let dead = by("jxs:strih-pp:JXS cam4 src");
+    assert_eq!(
+        (
+            dead.quality_health.as_deref(),
+            dead.quality_problems.clone()
+        ),
+        (Some("bad"), vec!["no frames for 20 s".to_owned()])
     );
     // Judged from it: the counted line by its frames, the silent one off.
     let lines = [

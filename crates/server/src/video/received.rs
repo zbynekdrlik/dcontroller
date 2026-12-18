@@ -46,7 +46,13 @@ mod tests {
         assert_eq!(delta_received(Some(&first), &next), Some(300));
         // The source off behind the input: reported, the count unmoved.
         assert_eq!(delta_received(Some(&next), &next), Some(0));
-        // A new run, a reconnect, a count that fell: from zero.
+        // A new run counts from zero, even when its count is higher than
+        // the old run's last.
+        assert_eq!(
+            delta_received(Some(&next), &read("r2", "s1", Some(5000))),
+            Some(5000)
+        );
+        // A new run, a count that fell: from zero.
         assert_eq!(
             delta_received(Some(&next), &read("r2", "s1", Some(40))),
             Some(40)
@@ -70,8 +76,9 @@ mod tests {
         assert_eq!(delta_received(Some(&next), &read("r1", "s1", None)), None);
         assert_eq!(delta_received(Some(&read("r1", "s1", None)), &next), None);
         // The node silent for a read (one ask timed out), then back in the
-        // same run: its growth since the last read it answered, never "not
-        // compared" (review of PR #295: the strip flashed red for a read).
+        // same run: the reader hands the last read it answered (`run`'s
+        // error branch keeps the counters), so the growth since that read,
+        // never "not compared" (review of PR #295: the strip flashed red).
         let back = read("r1", "s1", Some(1300));
         assert_eq!(delta_received(Some(&first), &back), Some(300));
         assert_eq!(delta_received(Some(&back), &back), Some(0));
