@@ -889,10 +889,10 @@ pub struct VideoCapture {
     /// The last 6 hours (#200).
     #[serde(default)]
     pub lost_6h: u64,
-    /// What each window read of it, s (since its oldest read there, plus
-    /// one read's interval, at most the window; windows as `lost_*`): the
-    /// rate a minute is over what was read (#292). 0 with no read there or
-    /// from a server before it: the whole window.
+    /// What each window read of it, s (`video::read_time`: each read's
+    /// covered time inside the window, at most the window; windows as
+    /// `lost_*`): the rate a minute is over what was read (#292). 0 with no
+    /// read there or from a server before it: the whole window.
     #[serde(default)]
     pub covered_s: [u64; 4],
 }
@@ -1095,6 +1095,11 @@ pub struct VideoPoint {
     pub late: Option<u64>,
     #[serde(default)]
     pub nothing: Option<u64>,
+    /// A camera's capture read (#292): the time it covers, s (since its
+    /// run's last read; one read's interval for a first read or a new
+    /// run); `None`: not stored (an older row, a connection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered: Option<u64>,
 }
 
 /// A picture lost within this many seconds of a loss on its receiver's PC
