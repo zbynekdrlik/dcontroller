@@ -972,6 +972,28 @@ mod tests {
     }
 
     #[test]
+    fn the_one_camera_of_a_pc_is_its_whatever_port_its_list_names() {
+        // Review 6 of PR #291: a camera's node is listed at camera-box's
+        // port (8899) while its vcapture is listed at 8896, on a PC whose
+        // services say the PC's name: still its one camera. A port another
+        // service of that PC is listed at is that service's camera.
+        let mut v = strih_video();
+        v.nodes[0].host = Some("10.77.9.70".into());
+        v.nodes[0].port = Some(8899);
+        let one = vcapture(
+            "10.77.9.70:8896",
+            Some("mediabox-x"),
+            jxs_leg("warn", &["a"]),
+        );
+        let g = video_rig(&v, std::slice::from_ref(&one));
+        assert_eq!(legs_of(&g, "10.77.9.70:8896"), 0);
+        assert_eq!(video_line(&g, CAM2).trouble.as_deref(), Some("a"));
+        let other = vcapture("10.77.9.70:8899", Some("mediabox-x"), jxs_leg("ok", &[]));
+        let g = video_rig(&v, &[one, other]);
+        assert_eq!(legs_of(&g, "10.77.9.70:8896"), 1, "8899 is the other's");
+    }
+
+    #[test]
     fn a_leg_reaches_the_box_the_map_knows_else_one_of_its_own() {
         let (mut g, d) = graph();
         let links = serde_json::json!([

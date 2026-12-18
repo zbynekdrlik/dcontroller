@@ -1657,8 +1657,9 @@ mod tests {
                 lost_1h: 7,
                 lost_3h: 12,
                 lost_6h: 12,
-                // Its reads in each window, one read every 10 s (#292).
-                covered_s: [10, 20, 30, 30],
+                // What each window read of it: since its oldest read there,
+                // plus that read's own interval (#292).
+                covered_s: [70, 1810, 7210, 7210],
             })
         );
         assert_eq!(r.nodes[1].capture, None);
@@ -1676,6 +1677,15 @@ mod tests {
         let r = report(&latest, &history, now).unwrap();
         let c = r.nodes[0].capture.clone().unwrap();
         assert_eq!((c.lost_5m, c.covered_s), (9, [60, 60, 60, 60]));
+        // A round of reads that takes 12 s, not 10 (slow or silent nodes in
+        // the list, review 6 of PR #291): the time read, never reads × 10 s.
+        let cam8 = capture_id("cam8");
+        for k in 0..25 {
+            history.add_video(&cam8, &p(now - 288 + k * 12, 0)).unwrap();
+        }
+        latest.write().unwrap().nodes = vec![node("cam8", Some(api::VideoCapture::default()))];
+        let r = report(&latest, &history, now).unwrap();
+        assert_eq!(r.nodes[0].capture.clone().unwrap().covered_s[0], 298);
     }
 
     #[test]
