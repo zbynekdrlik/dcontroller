@@ -1,0 +1,324 @@
+//! The on-demand rig test over HTTP (#259 step 3): the box forwards a
+//! start to dev1's rig server with its venue and token, logs it in
+//! Changes, and reads its venue's runs back; every answer is a 200.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use dcontroller::{Config, app};
+use dcontroller_api::rigtest as rt;
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+mod common;
+use common::{off, post_as_op, web};
+
+const TOKEN: &str = "rig-test-token-of-the-box";
+
+/// What the stand-in heard: method and path, `Authorization`, body.
+type Heard = Arc<Mutex<Vec<(String, Option<String>, String)>>>;
+
+/// dev1's rig server on loopback (an external network service: a test
+/// double is allowed), speaking its contract: a start with the token is
+/// 202 `{id}`, a second one of that venue 409, without the token 401; the
+/// list holds both venues' runs.
+fn rig_server() -> (String, Heard) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let heard: Heard = Arc::default();
+    let kept = Arc::clone(&heard);
+    std::thread::spawn(move || {
+        let mut started: Vec<String> = Vec::new();
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let (mut len, mut auth) = (0usize, None);
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                let (k, v) = line.split_once(':').unwrap();
+                match k.to_ascii_lowercase().as_str() {
+                    "content-length" => len = v.trim().parse().unwrap(),
+                    "authorization" => auth = Some(v.trim().to_owned()),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            let at: Vec<&str> = first.split(' ').take(2).collect();
+            let at = at.join(" ");
+            kept.lock()
+                .unwrap()
+                .push((at.clone(), auth.clone(), body.clone()));
+            let (code, answer) = match at.as_str() {
+                "POST /rig-test/start" if auth.as_deref() != Some(&format!("Bearer {TOKEN}")) => {
+                    (401, r#"{"error": "no valid token"}"#.to_owned())
+                }
+                "POST /rig-test/start" => {
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    let venue = v["venue"].as_str().unwrap().to_owned();
+                    if started.contains(&venue) {
+                        (409, format!(r#"{{"error": "a {venue} rig test runs already"}}"#))
+                    } else {
+                        started.push(venue.clone());
+                        (202, format!(r#"{{"id": "{venue}-1"}}"#))
+                    }
+                }
+                "GET /rig-test.json" => (
+                    200,
+                    r#"{"running": [
+                        {"id": "pp-1", "venue": "pp", "minutes": 10, "started": "2026-12-18T18:30:00Z"},
+                        {"id": "snv-4", "venue": "snv", "minutes": 10, "started": "2026-12-18T18:31:00Z"}],
+                       "runs": [
+                        {"id": "snv-3", "venue": "snv", "minutes": 10, "started": "2026-12-18T17:00:00Z",
+                         "ended": "2026-12-18T17:10:30Z", "verdict": "pass", "steps": []},
+                        {"id": "pp-0", "venue": "pp", "minutes": 10, "started": "2026-12-18T16:00:00Z",
+                         "ended": "2026-12-18T16:10:30Z", "verdict": "fail",
+                         "steps": [{"step": "readiness", "ok": false, "lines": ["resolume-pp off: not answering"]}]}]}"#
+                        .to_owned(),
+                ),
+                _ => (404, r#"{"error": "not found"}"#.to_owned()),
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (addr, heard)
+}
+
+/// An address nothing listens on: a port bound, then let go.
+fn nobody() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().to_string()
+}
+
+/// The box's token file, as provisioned: `0640`.
+fn token_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let f = dir.path().join("rig-test.token");
+    std::fs::write(&f, format!("{TOKEN}\n")).unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+    f
+}
+
+fn shared_for(url: &str, token: &std::path::Path) -> dcontroller::Shared {
+    let cfg = Config::parse(&format!(
+        "web_dir = \"d\"\n[rig_test]\nurl = \"http://{url}\"\nvenue = \"pp\"\ntoken_file = \"{}\"\n",
+        token.display()
+    ))
+    .unwrap();
+    dcontroller::Shared {
+        rigtest: Arc::new(dcontroller::rigtest::RigTest::new(cfg.rig_test)),
+        ..off()
+    }
+}
+
+async fn tests_now(shared: dcontroller::Shared) -> rt::Tests {
+    let d = web();
+    let res = app(d.path(), shared)
+        .oneshot(Request::get("/api/rigtest").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+async fn start(shared: dcontroller::Shared, minutes: u32) -> rt::Reply {
+    let (status, body) = post_as_op(
+        shared,
+        "/api/rigtest/start",
+        &format!(r#"{{"minutes": {minutes}}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+fn rig_entries(shared: &dcontroller::Shared) -> Vec<dcontroller_api::ChangeEntry> {
+    let mut e = shared.changes.list().unwrap();
+    e.retain(|e| e.kind == "rig-test");
+    e
+}
+
+#[tokio::test]
+async fn a_box_without_a_rig_test_says_so_in_a_200_and_logs_the_start_refused() {
+    let shared = off();
+    let now = tests_now(shared.clone()).await;
+    assert_eq!(now.venue, None);
+    assert_eq!(now.error.as_deref(), Some("no rig test on this box"));
+    let r = start(shared.clone(), 10).await;
+    assert_eq!(
+        (r.ok, r.message.as_str()),
+        (false, "no rig test on this box")
+    );
+    let logged = rig_entries(&shared);
+    assert_eq!(logged.len(), 1);
+    assert!(!logged[0].ok);
+    assert_eq!(logged[0].user, "op@example.com");
+    assert_eq!(logged[0].rx_device, "this box");
+    assert_eq!(logged[0].name_asked.as_deref(), Some("10 min"));
+}
+
+#[test]
+fn rig_test_in_the_config_is_checked_at_load() {
+    let ok = Config::parse(
+        "web_dir = \"d\"\n[rig_test]\nurl = \"http://100.104.8.125:8890\"\nvenue = \"pp\"\ntoken_file = \"/etc/dcontroller/rig-test.token\"\n",
+    )
+    .unwrap();
+    let r = ok.rig_test.unwrap();
+    assert_eq!(
+        (r.url.as_str(), r.venue.as_str()),
+        ("http://100.104.8.125:8890", "pp")
+    );
+    assert_eq!(Config::parse("web_dir = \"d\"").unwrap().rig_test, None);
+    for bad in [
+        // A path after the host would send the token elsewhere.
+        "url = \"http://h:1/rig\"\nvenue = \"pp\"\ntoken_file = \"/t\"",
+        "url = \"http://h:1\"\nvenue = \"PP\"\ntoken_file = \"/t\"",
+        "url = \"http://h:1\"\nvenue = \"pp\"\ntoken_file = \"t\"",
+        "url = \"http://h:1\"\nvenue = \"pp\"",
+        "url = \"http://h:1\"\nvenue = \"pp\"\ntoken_file = \"/t\"\ntoken = \"x\"",
+    ] {
+        assert!(
+            Config::parse(&format!("web_dir = \"d\"\n[rig_test]\n{bad}\n")).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_start_goes_to_the_rig_server_with_the_venue_and_the_token_and_is_logged() {
+    let (url, heard) = rig_server();
+    let dir = tempfile::tempdir().unwrap();
+    let token = token_file(&dir);
+    let shared = shared_for(&url, &token);
+
+    let r = start(shared.clone(), 10).await;
+    assert_eq!(
+        r,
+        rt::Reply {
+            ok: true,
+            id: Some("pp-1".into()),
+            message: "started pp-1".into(),
+        }
+    );
+    {
+        let h = heard.lock().unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].0, "POST /rig-test/start");
+        assert_eq!(h[0].1.as_deref(), Some(format!("Bearer {TOKEN}").as_str()));
+        let body: serde_json::Value = serde_json::from_str(&h[0].2).unwrap();
+        assert_eq!(body, serde_json::json!({"venue": "pp", "minutes": 10}));
+    }
+    // One of the venue runs: the rig server's refusal, in its words.
+    let again = start(shared.clone(), 20).await;
+    assert!(!again.ok);
+    assert_eq!(
+        again.message,
+        "refused by the rig server: HTTP 409: a pp rig test runs already"
+    );
+
+    // Others may read the token file: nothing is sent.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let open = start(shared.clone(), 10).await;
+    assert!(!open.ok);
+    assert!(
+        open.message.contains("may be read by others"),
+        "{}",
+        open.message
+    );
+    // No token file: nothing is sent either.
+    std::fs::remove_file(&token).unwrap();
+    let gone = start(shared.clone(), 10).await;
+    assert!(!gone.ok);
+    assert!(
+        gone.message.starts_with("not started: token file "),
+        "{}",
+        gone.message
+    );
+    // Minutes out of range: refused unsent.
+    let zero = start(shared.clone(), 0).await;
+    assert_eq!(
+        zero.message,
+        "not started: a rig test runs 1 to 120 minutes, not 0"
+    );
+    assert_eq!(
+        heard.lock().unwrap().len(),
+        2,
+        "only the two starts with a token went out"
+    );
+
+    // Every start is in Changes, who asked, the minutes, the id; never the
+    // token.
+    let logged = rig_entries(&shared);
+    assert_eq!(logged.len(), 5);
+    let ok: Vec<_> = logged.iter().filter(|e| e.ok).collect();
+    assert_eq!(ok.len(), 1);
+    assert_eq!(
+        (
+            ok[0].what.as_str(),
+            ok[0].rx_device.as_str(),
+            ok[0].name_asked.as_deref(),
+            ok[0].name_after.as_deref(),
+            ok[0].user.as_str()
+        ),
+        (
+            "start",
+            "pp",
+            Some("10 min"),
+            Some("pp-1"),
+            "op@example.com"
+        )
+    );
+    let text = serde_json::to_string(&logged).unwrap();
+    assert!(!text.contains(TOKEN));
+    assert!(text.contains("HTTP 409: a pp rig test runs already"));
+
+    // The runs read back: this venue's only.
+    let now = tests_now(shared).await;
+    assert_eq!(now.venue.as_deref(), Some("pp"));
+    assert_eq!(now.error, None);
+    let running: Vec<&str> = now.running.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(running, ["pp-1"]);
+    let runs: Vec<&str> = now.runs.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(runs, ["pp-0"]);
+    assert_eq!(now.runs[0].verdict, "fail");
+    assert_eq!(
+        now.runs[0].steps[0].lines,
+        ["resolume-pp off: not answering"]
+    );
+    assert_eq!(now.runs[0].ended, Some(1_797_610_230));
+}
+
+#[tokio::test]
+async fn a_rig_server_that_does_not_answer_is_said_in_a_200() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = shared_for(&nobody(), &token_file(&dir));
+    let now = tests_now(shared.clone()).await;
+    assert_eq!(now.venue.as_deref(), Some("pp"));
+    assert!(now.running.is_empty() && now.runs.is_empty());
+    let e = now.error.unwrap();
+    assert!(e.starts_with("the rig server did not answer: "), "{e}");
+    let r = start(shared, 10).await;
+    assert!(!r.ok);
+    assert!(
+        r.message
+            .starts_with("not started: the rig server did not answer: "),
+        "{}",
+        r.message
+    );
+}

@@ -37,6 +37,7 @@ pub fn off() -> dcontroller::Shared {
         dstack_pins: std::sync::Arc::default(),
         tally_wifi: std::sync::Arc::default(),
         readiness: std::sync::Arc::default(),
+        rigtest: std::sync::Arc::default(),
     }
 }
 

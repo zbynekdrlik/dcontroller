@@ -1,0 +1,348 @@
+"""dcontroller#259 step 3 -- the rig test's routes on the rig server: POST /rig-test/start and GET /rig-test.json,
+through the REAL rig-lease-server ThreadingHTTPServer on an ephemeral port (http.client, never a mock of the
+server). Only systemd is a stand-in: the spawn records the systemd-run line, the unit's state is a set."""
+from __future__ import annotations
+
+import http.client
+import importlib.util
+import json
+import os
+import pathlib
+import secrets
+import sys
+import threading
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+LEASE = ROOT / "rig" / "lease"
+sys.path.insert(0, str(LEASE))
+import rig_test_routes as rtr  # noqa: E402
+import rig_test_store as store  # noqa: E402
+
+
+def _server_module():
+    spec = importlib.util.spec_from_file_location("rig_lease_server_259_test", LEASE / "rig-lease-server.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+srv_mod = _server_module()
+TOKEN = secrets.token_hex(16)
+
+
+class Systemd:
+    """The units: `spawn` records each systemd-run line and marks its unit running; `running` is the set."""
+
+    def __init__(self, fail=None):
+        self.lines, self.running, self.fail = [], set(), fail
+
+    def spawn(self, cmd):
+        if self.fail:
+            raise OSError(self.fail)
+        self.lines.append(cmd)
+        self.running.add(cmd[cmd.index("--unit") + 1])
+
+    def unit_running(self, name):
+        return name in self.running
+
+
+class Server:
+    def __init__(self, tmp, routes=True, token=TOKEN, mode=0o600, systemd=None, clock=None):
+        self.report_dir = str(tmp / "reports")
+        token_file = tmp / "rig-test-token"
+        token_file.write_text(token + "\n")
+        token_file.chmod(mode)
+        self.systemd = systemd or Systemd()
+        self.clock = clock or [datetime(2026, 12, 19, 18, 0, tzinfo=timezone.utc)]
+        self.routes = rtr.Routes(report_dir=self.report_dir, token_file=str(token_file), spawn=self.systemd.spawn,
+                                 unit_running=self.systemd.unit_running, now=self._now,
+                                 runner_env={"RIG_LEASE_DIR": "/the/server/lease"}) if routes else None
+        self.server = srv_mod.make_server("127.0.0.1", 0, str(tmp / "lock"), 5400, rig_test=self.routes)
+        self.host, self.port = self.server.server_address
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def _now(self):
+        self.clock[0] += timedelta(seconds=1)
+        return self.clock[0]
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def request(self, method, path, body=None, token=TOKEN, raw=None):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=10)
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+        try:
+            conn.request(method, path, body=data, headers=headers)
+            r = conn.getresponse()
+            payload = r.read()
+            return r.status, json.loads(payload) if payload else None
+        finally:
+            conn.close()
+
+    def start(self, venue="pp", minutes=10, **kw):
+        return self.request("POST", rtr.START_PATH, {"venue": venue, "minutes": minutes}, **kw)
+
+    def listing(self):
+        status, body = self.request("GET", rtr.LIST_PATH, token=None)
+        assert status == 200, body
+        return body
+
+    def reports(self):
+        return sorted(os.listdir(self.report_dir)) if os.path.isdir(self.report_dir) else []
+
+
+# --- the start -------------------------------------------------------------------------------------------
+
+def test_a_start_writes_the_first_report_and_runs_the_runner_of_this_release(tmp_path):
+    with Server(tmp_path) as s:
+        status, body = s.start(minutes=12)
+    assert status == 202 and set(body) == {"id"}
+    run_id = body["id"]
+    assert run_id.startswith("pp-20261219-1800") and store.ID.fullmatch(run_id)
+    report = json.loads(pathlib.Path(s.report_dir, f"{run_id}.json").read_text())
+    assert report == {"id": run_id, "venue": "pp", "minutes": 12, "started": report["started"], "ended": None,
+                      "verdict": None, "steps": []}
+    [line] = s.systemd.lines
+    assert line[:6] == ["systemd-run", "--user", "--unit", f"rig-test-{run_id}", "--collect", "--quiet"]
+    assert "--property=KillMode=mixed" in line and f"--property=TimeoutStopSec={rtr.STOP_GRACE_S}" in line
+    assert "--setenv=RIG_LEASE_DIR=/the/server/lease" in line and f"--setenv=RIG_TEST_DIR={s.report_dir}" in line
+    runner = line[line.index("--") + 1:]
+    assert runner == [sys.executable, str((ROOT / "rig" / "bin" / "rig-test").resolve()), "--venue", "pp",
+                      "--minutes", "12", "--id", run_id, "--out", os.path.join(s.report_dir, f"{run_id}.json")]
+
+
+def test_a_second_start_of_the_venue_is_refused_while_its_test_runs(tmp_path):
+    with Server(tmp_path) as s:
+        first = s.start()[1]["id"]
+        status, body = s.start()
+        assert status == 409 and body["error"].startswith(f"a rig test of pp runs: {first} since ")
+        assert len(s.systemd.lines) == 1 and len(s.reports()) == 1
+        # the runner wrote its end: the venue is free again
+        path = pathlib.Path(s.report_dir, f"{first}.json")
+        report = json.loads(path.read_text())
+        report.update(ended="2026-12-19T18:15:00Z", verdict="pass")
+        store.write_report(s.report_dir, report)
+        s.systemd.running.clear()
+        status, body = s.start()
+        assert status == 202 and body["id"] != first
+
+
+def test_a_runner_that_died_frees_the_venue_and_its_report_is_finished_once_as_an_error(tmp_path):
+    with Server(tmp_path) as s:
+        dead = s.start()[1]["id"]
+        s.systemd.running.clear()  # the unit ended (killed, a reboot) and never finished its report
+        listing = s.listing()
+        assert listing["running"] == []
+        [run] = listing["runs"]
+        assert run["id"] == dead and run["verdict"] == "error" and run["ended"] is not None
+        assert run["steps"][-1] == {"step": "runner", "ok": False, "lines": [
+            f"the runner ended without finishing its report (no lock, unit rig-test-{dead} not running)"]}
+        assert json.loads(pathlib.Path(s.report_dir, f"{dead}.json").read_text()) == run, "written back once"
+        asked = []
+        s.routes.unit_running = lambda name: asked.append(name) or False
+        assert s.listing()["runs"] == [run] and asked == [], "a finished report never asks systemd again"
+        assert s.start()[0] == 202
+
+
+def test_a_runner_that_died_after_its_lease_names_the_clean_up_that_did_not_run(tmp_path):
+    """dev1 rebooted or the runner was killed past its stop timeout: the load, OBS's stream and recording and the
+    lease may be left on, and the report says so (#259 review: a killed grade stops nothing)."""
+    with Server(tmp_path) as s:
+        dead = s.start()[1]["id"]
+        report = store.read_report(store.report_path(s.report_dir, dead))
+        report["steps"] = [{"step": "prepare", "ok": True, "lines": []}, {"step": "lease", "ok": True, "lines": []},
+                           {"step": "readiness", "ok": True, "lines": []}, {"step": "load", "ok": True, "lines": []}]
+        store.write_report(s.report_dir, report)
+        s.systemd.running.clear()
+        [run] = s.listing()["runs"]
+        assert run["steps"][-1] == {"step": "runner", "ok": False, "lines": [
+            f"the runner ended without finishing its report (no lock, unit rig-test-{dead} not running)",
+            "its clean-up did not run or did not finish: the event load may still run, the stream PC's OBS may "
+            "still stream and record, and the lease stays held until its beat is stale"]}
+
+
+def test_a_runner_that_ends_between_the_read_and_the_check_keeps_its_verdict(tmp_path):
+    """The listing reads every report, then asks whether each unfinished one runs. A runner that writes its last
+    version and lets its lock go in between must keep its verdict."""
+    with Server(tmp_path) as s:
+        run_id = s.start()[1]["id"]
+        path = store.report_path(s.report_dir, run_id)
+
+        def ended_meanwhile(name):
+            report = json.loads(pathlib.Path(path).read_text())
+            store.write_report(s.report_dir, dict(report, ended="2026-12-19T18:20:00Z", verdict="pass"))
+            return False
+
+        s.routes.unit_running = ended_meanwhile
+        [run] = s.listing()["runs"]
+    assert run["verdict"] == "pass" and run["ended"] == "2026-12-19T18:20:00Z"
+    assert json.loads(pathlib.Path(path).read_text())["verdict"] == "pass"
+
+
+def test_a_lock_left_by_a_killed_runner_goes_with_its_report(tmp_path):
+    with Server(tmp_path) as s:
+        run_id = s.start()[1]["id"]
+        path = store.report_path(s.report_dir, run_id)
+        pathlib.Path(path + ".lock").write_text("")  # a runner killed with SIGKILL leaves its lock file
+        s.systemd.running.clear()
+        [run] = s.listing()["runs"]
+    assert run["verdict"] == "error" and not os.path.exists(path + ".lock")
+
+
+def test_a_run_by_hand_holds_its_lock_and_counts_as_running(tmp_path):
+    """A runner started from the command line has no unit: its report's lock says it runs (the 409 and the
+    listing), and once it let go, its report is its own."""
+    with Server(tmp_path) as s:
+        store.ensure_dir(s.report_dir)
+        path = store.report_path(s.report_dir, "pp-by-hand")
+        report = {"id": "pp-by-hand", "venue": "pp", "minutes": 5, "started": "2026-12-19T17:00:00Z", "ended": None,
+                  "verdict": None, "steps": []}
+        with store.runner_lock(path):
+            store.write_report(s.report_dir, report)
+            status, body = s.start()
+            assert status == 409 and "pp-by-hand" in body["error"]
+            assert s.listing()["running"] == [{"id": "pp-by-hand", "venue": "pp", "minutes": 5,
+                                               "started": "2026-12-19T17:00:00Z"}]
+            store.write_report(s.report_dir, dict(report, ended="2026-12-19T17:08:00Z", verdict="pass"))
+        assert not os.path.exists(path + ".lock")
+        assert s.listing()["running"] == []
+        assert s.start()[0] == 202
+
+
+@pytest.mark.parametrize("kw", [{"token": None}, {"token": "wrong"}])
+def test_a_start_without_the_token_is_401_and_starts_nothing(tmp_path, kw):
+    with Server(tmp_path) as s:
+        status, body = s.start(**kw)
+    assert status == 401 and body == {"error": "unauthorized"}
+    assert s.systemd.lines == [] and s.reports() == []
+
+
+def test_a_token_file_others_can_read_refuses_every_start(tmp_path):
+    with Server(tmp_path, mode=0o644) as s:
+        assert s.start()[0] == 401
+    assert s.systemd.lines == []
+
+
+@pytest.mark.parametrize("body, error", [
+    ({"venue": "snv", "minutes": 10}, "venue must be one of: pp"),
+    ({"minutes": 10}, "venue must be one of: pp"),
+    ({"venue": "pp", "minutes": 0}, "minutes must be a whole number from 1 to 30"),
+    ({"venue": "pp", "minutes": 31}, "minutes must be a whole number from 1 to 30"),
+    ({"venue": "pp", "minutes": "10"}, "minutes must be a whole number from 1 to 30"),
+    ({"venue": "pp", "minutes": True}, "minutes must be a whole number from 1 to 30"),
+    ({"venue": "pp", "minutes": 10.5}, "minutes must be a whole number from 1 to 30"),
+    ([1, 2], "the body is no JSON object"),
+])
+def test_a_bad_body_is_400_and_starts_nothing(tmp_path, body, error):
+    with Server(tmp_path) as s:
+        status, got = s.request("POST", rtr.START_PATH, body)
+    assert status == 400 and got == {"error": error}
+    assert s.systemd.lines == [] and s.reports() == []
+
+
+def test_a_body_that_is_no_json_or_too_long_is_400(tmp_path):
+    with Server(tmp_path) as s:
+        assert s.request("POST", rtr.START_PATH, raw=b"{nope")[0] == 400
+        status, got = s.request("POST", rtr.START_PATH, raw=b"x" * (rtr.MAX_BODY + 1))
+    assert status == 400 and "at most" in got["error"]
+    assert s.systemd.lines == []
+
+
+def test_a_runner_that_cannot_start_is_503_and_its_report_says_why(tmp_path):
+    with Server(tmp_path, systemd=Systemd(fail="systemd-run rc 1: Failed to connect to bus")) as s:
+        status, body = s.start()
+        [run] = s.listing()["runs"]
+    assert status == 503 and body["error"] == "the runner could not start: systemd-run rc 1: Failed to connect to bus"
+    assert run["verdict"] == "error" and run["ended"] is not None
+    assert run["steps"] == [{"step": "start", "ok": False, "lines": [body["error"]]}]
+
+
+def test_a_report_dir_an_outsider_could_write_is_503(tmp_path):
+    with Server(tmp_path) as s:
+        os.makedirs(s.report_dir)
+        os.chmod(s.report_dir, 0o777)
+        status, body = s.start()
+    assert status == 503 and "is writable by every account" in body["error"]
+    assert s.systemd.lines == []
+
+
+# --- the listing -----------------------------------------------------------------------------------------
+
+def test_the_listing_names_the_running_test_and_the_last_20_reports_newest_first(tmp_path):
+    with Server(tmp_path) as s:
+        base = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        store.ensure_dir(s.report_dir)
+        for i in range(25):
+            store.write_report(s.report_dir, {"id": f"pp-old-{i:02d}", "venue": "pp", "minutes": 5,
+                                              "started": store.utc(base + timedelta(hours=i)),
+                                              "ended": store.utc(base + timedelta(hours=i, minutes=7)),
+                                              "verdict": "pass", "steps": []})
+        run_id = s.start()[1]["id"]
+        listing = s.listing()
+    assert listing["running"] == [{"id": run_id, "venue": "pp", "minutes": 10,
+                                   "started": listing["runs"][0]["started"]}]
+    runs = listing["runs"]
+    assert len(runs) == rtr.RUNS
+    assert [r["id"] for r in runs] == [run_id] + [f"pp-old-{i:02d}" for i in range(24, 5, -1)]
+    assert runs[0]["ended"] is None and runs[0]["steps"] == []
+
+
+def test_the_listing_of_an_empty_or_missing_dir_is_empty(tmp_path):
+    with Server(tmp_path) as s:
+        assert s.listing() == {"running": [], "runs": []}
+
+
+def test_without_the_routes_both_paths_are_404(tmp_path):
+    with Server(tmp_path, routes=False) as s:
+        assert s.request("GET", rtr.LIST_PATH)[0] == 404
+        assert s.start()[0] == 404
+
+
+# --- the defaults ----------------------------------------------------------------------------------------
+
+def test_the_token_file_and_the_report_dir_follow_the_environment(monkeypatch):
+    monkeypatch.setenv("RIG_TEST_TOKEN_FILE", "/x/token")
+    monkeypatch.setenv("RIG_TEST_DIR", "/x/reports")
+    assert rtr.default_token_file() == "/x/token" and store.report_dir() == "/x/reports"
+    monkeypatch.delenv("RIG_TEST_TOKEN_FILE")
+    monkeypatch.delenv("RIG_TEST_DIR")
+    assert rtr.default_token_file() == os.path.join(os.path.expanduser("~"), ".secrets", "rig-test-token")
+    assert store.report_dir() == "/var/lib/rig-test"
+
+
+def test_the_unit_names_the_token_file_and_the_report_dir():
+    unit = (ROOT / "rig" / "units" / "rig-lease-server.service").read_text().splitlines()
+    assert "Environment=RIG_TEST_TOKEN_FILE=%h/.secrets/rig-test-token" in unit
+    assert "Environment=RIG_TEST_DIR=/var/lib/rig-test" in unit
+
+
+def test_a_report_file_that_names_another_id_is_not_read(tmp_path):
+    store.ensure_dir(str(tmp_path))
+    pathlib.Path(tmp_path, "pp-a.json").write_text(json.dumps({"id": "pp-b", "steps": []}))
+    pathlib.Path(tmp_path, "pp-c.json").write_text(json.dumps({"id": "pp-c", "steps": []}))
+    assert [r["id"] for r in store.read_reports(str(tmp_path))] == ["pp-c"]
+
+
+def test_the_venues_are_the_facts_file():
+    venues = store.load_venues()
+    assert set(venues) == {"pp"}
+    assert venues["pp"]["lease"] == "pp" and venues["pp"]["readiness_url"].endswith("/api/readiness")
+
+
+def test_a_venue_without_its_facts_is_refused(tmp_path):
+    bad = tmp_path / "venues.toml"
+    bad.write_text('[pp]\nlease = "pp"\n')
+    with pytest.raises(store.StoreError, match=r"\[pp\] has no readiness_url, cam_login, stream_login"):
+        store.load_venues(bad)

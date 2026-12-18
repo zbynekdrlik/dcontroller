@@ -524,3 +524,53 @@ pub(crate) fn source_row(color: String, s: &hist::SourceHistory, tier_s: i64) ->
         </tr>
     }
 }
+
+/// Reads of one page in turn (#224, the Changes page; #259, the Rig test
+/// page): each read takes the next number, and its answer shows only when
+/// it is newer than the one shown. A slow older answer never puts older
+/// rows back, and answers that land while newer reads are out still show
+/// (on a rig the device list, which starts a Changes read, changes on
+/// every poll; a Rig test poll and the read after a start can cross).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Turns {
+    started: u64,
+    shown: u64,
+}
+
+impl Turns {
+    /// A new read's number.
+    pub(crate) fn start(&mut self) -> u64 {
+        self.started += 1;
+        self.started
+    }
+
+    /// Whether the answer of read `mine` shows; it is then the one shown.
+    pub(crate) fn take(&mut self, mine: u64) -> bool {
+        let newer = mine > self.shown;
+        if newer {
+            self.shown = mine;
+        }
+        newer
+    }
+}
+
+#[cfg(test)]
+mod turns_tests {
+    use super::Turns;
+
+    #[test]
+    fn an_answer_shows_only_when_it_is_newer_than_the_one_shown() {
+        let mut t = Turns::default();
+        let (one, two, three) = (t.start(), t.start(), t.start());
+        assert!(one < two && two < three);
+        // Answers that come while newer reads are out still show (a rig's
+        // device list changes on every poll: no answer would ever show).
+        assert!(t.take(one));
+        // A slow older answer after a newer one is not shown.
+        assert!(t.take(three));
+        assert!(!t.take(two));
+        assert!(!t.take(three));
+        let four = t.start();
+        assert!(t.take(four));
+    }
+}

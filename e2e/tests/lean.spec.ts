@@ -43,7 +43,7 @@ test("the menu: every-day pages on top, the rest under a closed Advanced, each p
   // Closed on an every-day page: its pages are behind its head.
   const advanced = page.getByTestId("menu-advanced");
   await expect(advanced).not.toHaveAttribute("open");
-  for (const slug of ["map-tables", "clock", "network", "changes"]) {
+  for (const slug of ["map-tables", "clock", "network", "changes", "rig-test"]) {
     await expect(page.getByTestId(`tab-${slug}`), slug).toBeHidden();
   }
   await page.getByTestId("menu-advanced-open").click();

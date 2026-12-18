@@ -1,0 +1,177 @@
+import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+import { RIG, nav, newEntries } from "../env";
+
+// The venue's on-demand rig test (#259 step 3, owner 18.12.2026: start
+// the test, later read one report): the Rig test page starts it through
+// a confirm, the box's server forwards it to the rig server (a stand-in,
+// `startRig`) with its venue and token, shows it running, then its
+// report: the verdict big, where the problem is, the failed step's lines
+// first. A second start while it runs is the rig server's refusal in
+// words; every start is in Changes.
+
+function watchConsole(page: Page): string[] {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  return msgs;
+}
+
+type Entry = {
+  kind: string;
+  what: string;
+  rx_device: string;
+  name_asked: string | null;
+  name_after: string | null;
+  ok: boolean;
+  message: string;
+};
+type Sent = { auth: boolean; venue: string | null; minutes: number | null };
+
+const changes = async (page: Page) => (await (await page.request.get("/api/changes")).json()) as Entry[];
+const sent = async (page: Page) => (await (await page.request.get(`http://${RIG.at}/_test/starts`)).json()) as Sent[];
+
+test("the rig test: started through its confirm, running, its report by verdict and lines; a second start refused in words; every start in Changes", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs = watchConsole(page);
+  expect((await page.request.post(`http://${RIG.at}/_test/reset`)).ok()).toBe(true);
+  const before = await changes(page);
+  const posted: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/rigtest/start")) posted.push(r.postData() ?? "");
+  });
+  try {
+    await page.goto("/#map");
+    await expect(page.getByTestId("map")).toBeVisible({ timeout: 30_000 });
+    await nav(page, "rig-test");
+    await expect(page).toHaveURL(/#rig-test$/);
+    await expect(page.locator(".page-head h1")).toHaveText("Rig test");
+    await expect(page.getByTestId("tab-rig-test")).toHaveClass(/\bon\b/);
+    const p = page.getByTestId("rigtest-page");
+    await expect(p.getByTestId("rigtest-venue")).toHaveText(RIG.venue);
+    // Nothing of this venue yet; another venue's report never shows.
+    await expect(p.getByTestId("rigtest-no-report")).toBeVisible();
+    await expect(p.getByTestId("rigtest-report")).toHaveCount(0);
+    await expect(p.getByTestId("rigtest-running-panel")).toHaveCount(0);
+
+    // 10 minutes chosen first. A dismissed confirm sends nothing.
+    await expect(p.locator('[data-testid="rigtest-minutes"].on')).toHaveAttribute("data-value", "10");
+    const asked: string[] = [];
+    page.once("dialog", (d) => {
+      asked.push(d.message());
+      void d.dismiss();
+    });
+    await p.getByTestId("rigtest-start").click();
+    await expect.poll(() => asked.length).toBe(1);
+    expect(asked).toEqual([`Start the rig test at ${RIG.venue} for 10 min?`]);
+    expect(posted).toEqual([]);
+    expect(await sent(page)).toEqual([]);
+
+    // The token file is read at each start: a wrong one is the rig
+    // server's 401, in words.
+    writeFileSync(RIG.tokenFile, "e2e-not-the-rig-token\n");
+    await p.locator('[data-testid="rigtest-minutes"][data-value="5"]').click();
+    await expect(p.locator('[data-testid="rigtest-minutes"].on')).toHaveAttribute("data-value", "5");
+    page.once("dialog", (d) => void d.accept());
+    await p.getByTestId("rigtest-start").click();
+    const note = p.getByTestId("rigtest-note");
+    await expect(note).toHaveText("refused by the rig server: HTTP 401: no valid token");
+    await expect(note).toHaveAttribute("data-ok", "false");
+    writeFileSync(RIG.tokenFile, `${RIG.token}\n`);
+
+    // The start: the confirm names the venue and the minutes; it runs.
+    page.once("dialog", (d) => {
+      asked.push(d.message());
+      void d.accept();
+    });
+    await p.getByTestId("rigtest-start").click();
+    await expect(note).toHaveText(new RegExp(`^started ${RIG.venue}-\\d+$`));
+    await expect(note).toHaveAttribute("data-ok", "true");
+    expect(asked[1]).toBe(`Start the rig test at ${RIG.venue} for 5 min?`);
+    const id = (await note.textContent())!.replace("started ", "");
+    const run = p.locator(`[data-testid="rigtest-running"][data-id="${id}"]`);
+    await expect(run).toBeVisible();
+    await expect(run).toContainText(RIG.venue);
+    await expect(run).toContainText("5 min");
+    // Its partial report (verdict null, no end) is listed by the rig server
+    // while it runs: the page shows it as running, never as a report.
+    await expect(p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`)).toHaveCount(0);
+    // Its start in local time (sk-SK: "18. 12. 2026 21:08:28").
+    await expect(run).toContainText(/started \d{1,2}\. \d{1,2}\. \d{4} \d{1,2}:\d{2}:\d{2}/);
+    // The rig server got this box's venue, the minutes chosen, and the
+    // token only the second time.
+    expect((await sent(page)).map((s) => [s.auth, s.venue, s.minutes])).toEqual([
+      [false, RIG.venue, 5],
+      [true, RIG.venue, 5],
+    ]);
+
+    // A second start while it runs: the rig server's refusal, in words.
+    page.once("dialog", (d) => void d.accept());
+    await p.getByTestId("rigtest-start").click();
+    await expect(note).toHaveText(`refused by the rig server: HTTP 409: a rig test of ${RIG.venue} runs already (${id})`);
+    await expect(run).toBeVisible();
+
+    // Its report once it ends: the verdict big and red, where the
+    // problem is, the failed step and its lines first.
+    const report = p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`);
+    await expect(report).toBeVisible({ timeout: RIG.runMs + 30_000 });
+    await expect(run).toHaveCount(0);
+    await expect(p.getByTestId("rigtest-no-report")).toHaveCount(0);
+    await expect(report).toHaveAttribute("data-verdict", "fail");
+    const verdict = report.getByTestId("rigtest-verdict");
+    await expect(verdict).toHaveText("FAIL");
+    await expect(verdict).toHaveClass(/\bbad\b/);
+    expect(await verdict.evaluate((e) => parseFloat(getComputedStyle(e).fontSize))).toBeGreaterThan(30);
+    await expect(report.getByTestId("rigtest-summary")).toHaveText("problem in readiness");
+    const steps = report.getByTestId("rigtest-step");
+    await expect(steps).toHaveCount(3);
+    expect(await steps.evaluateAll((s) => s.map((e) => [e.getAttribute("data-step"), e.getAttribute("data-ok")]))).toEqual([
+      ["readiness", "false"],
+      ["lease", "true"],
+      ["clean-up", "true"],
+    ]);
+    await expect(steps.first().getByTestId("rigtest-line")).toHaveText(["resolume off: not answering", "stage display off: switched off"]);
+    await expect(steps.nth(1).getByTestId("rigtest-line")).toHaveText([`held ${RIG.venue}-cams, strih-${RIG.venue}, stream-${RIG.venue}`]);
+    await expect(p.locator(`[data-testid="rigtest-report"][data-id^="${RIG.other}"]`)).toHaveCount(0);
+    await expect(p.getByTestId("rigtest-report")).toHaveCount(1);
+
+    // Every start is in Changes (newest first): the 401, the run, the 409;
+    // the dismissed one is not.
+    const mine = newEntries(before, await changes(page)).filter((e) => e.kind === "rig-test");
+    expect(mine.map((e) => [e.what, e.rx_device, e.ok, e.name_asked, e.name_after])).toEqual([
+      ["start", RIG.venue, false, "5 min", null],
+      ["start", RIG.venue, true, "5 min", id],
+      ["start", RIG.venue, false, "5 min", null],
+    ]);
+    expect(mine[0].message).toBe(`refused by the rig server: HTTP 409: a rig test of ${RIG.venue} runs already (${id})`);
+    expect(JSON.stringify(mine)).not.toContain(RIG.token);
+    // And on the Changes page, by name.
+    await nav(page, "changes");
+    const row = page.locator('[data-testid="change-row"][data-kind="rig-test"]').filter({ hasText: `started ${id}` });
+    await expect(row).toHaveCount(1, { timeout: 15_000 });
+    await expect(row).toContainText(`rig test @ ${RIG.venue}`);
+    await expect(row).toContainText("5 min");
+
+    // A second run: its report comes first, its verdict the page's
+    // headline, the older one's smaller.
+    await nav(page, "rig-test");
+    await expect(p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`)).toBeVisible();
+    page.once("dialog", (d) => void d.accept());
+    await p.getByTestId("rigtest-start").click();
+    await expect(p.getByTestId("rigtest-note")).toHaveText(new RegExp(`^started ${RIG.venue}-\\d+$`));
+    const id2 = (await p.getByTestId("rigtest-note").textContent())!.replace("started ", "");
+    expect(id2).not.toBe(id);
+    await expect(p.getByTestId("rigtest-report")).toHaveCount(2, { timeout: RIG.runMs + 30_000 });
+    const shown = await p.getByTestId("rigtest-report").evaluateAll((rs) =>
+      rs.map((r) => [r.getAttribute("data-id"), parseFloat(getComputedStyle(r.querySelector('[data-testid="rigtest-verdict"]')!).fontSize)]),
+    );
+    expect(shown.map((r) => r[0])).toEqual([id2, id]);
+    expect(shown[0][1] as number).toBeGreaterThan(shown[1][1] as number);
+  } finally {
+    writeFileSync(RIG.tokenFile, `${RIG.token}\n`);
+    await page.request.post(`http://${RIG.at}/_test/reset`);
+  }
+  expect(msgs).toEqual([]);
+});

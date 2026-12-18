@@ -5,11 +5,13 @@ Everything dcontroller runs from dev1 against the whole rig: the rig test, TEST 
 | Directory | What lives here |
 |---|---|
 | `bin/` | entry points: the rig test, TEST / EVENT, the fleet roll |
-| `lib/` | shell libraries the rig scripts source (today the lease client `rig-lease.sh`) |
+| `lib/` | shell libraries the rig scripts source (the lease client `rig-lease.sh`, camera-box's event load `e2e-production-load.sh`) |
+| `e2e-load/` | the event load's generators the load lib copies to the stream box (`phones.sh`, `shading.sh`) |
 | `watch/` | rig-wide watchdogs and their pure `*_decision.py` |
 | `lease/` | the rig lease and its HTTP server (:8890); the lockdir is `/var/lib/rig-lease/lock` |
 | `units/` | the systemd user units |
-| `facts/` | the relations between boxes, per venue (which camera feeds which strih, layouts, Dante names) |
+| `facts/` | the relations between boxes, per venue (which camera feeds which strih, layouts, Dante names); `venues.toml`: the venues the rig test knows |
+| `pins.toml` | the external, read-only inputs (mediabox's helper bundle, vstack's probe tools), each by its sha256 |
 | `tests/` | the tests of everything above |
 
 ## Runs only from an installed release
@@ -26,6 +28,49 @@ The lease server runs as the dcontroller account; camera-box's scripts take the 
 
 - Under the default ACL the umask is not applied: a file's create mode sets the ACL mask that caps the other account. Lease files are created `0666` / `0660`, dirs `0777` / `0770`; a `0600` file would lock the other account out.
 - A file the other account wrote is trusted by `lease/rig_lease_trust.py`: a regular, not world-writable file in a dir no outsider can write (no world bit, no plain group write, made by this account or root or inside a parent they share by a default ACL). A world-writable file or dir, a symlink in the serve dir and another account's file in sticky `/var/tmp` or `/home/<someone>` are refused.
+
+## The rig test (#259 step 3)
+
+On demand, one report: everything OK under the event's load, or each problem by name (owner 18.12.2026). The owner switches the venue on and starts the test in dcontroller's page; the page calls the rig server, which runs the runner on dev1.
+
+`bin/rig-test --venue pp --minutes 10 [--readiness-url URL] [--out FILE] [--id ID]` (`bin/rig_test.py`; exit 0 pass, 1 fail, 2 error or refused). Its steps, each one entry of the report, the first failing one ending the run after the clean-up:
+
+| Step | What |
+|---|---|
+| `prepare` | the pinned inputs (`pins.toml`), the venue's box facts from the bundle, the tools (`sshpass`, `ssh`, `scp`, `curl`, `timeout`, `setsid`, Python's `websocket` for `obs_phase2.py`, `airuleset.py`) |
+| `lease` | the venue's group (`facts/venues.toml` `lease`, `pp` = pp-cams, strih-pp, stream-pp, resolume-pp) through `lib/rig-lease.sh` as a scoped holder: declared hold = the window + every later step's own limit (`HOLD_EXTRA_S`), beats every 30 s, `stale_secs` 180. Held by another holder = `error`, the holder named, no wait. A beat that finds the lease gone stops the step running at once (`lease lost`, `error`) |
+| `readiness` | the venue dcontroller's `GET /api/readiness` (#294) every 10 s until two reads agree (a read not all ok only after 20 s: a video line reads idle ~10 s after a restart; at most 90 s): every item ok, else each one not ok by name with its reason. An empty event set fails |
+| `load` | `bin/rig-test-load.sh start`: the event load of camera-box issue 1569 (cambox monitors on `<strih> (interkom)`, phones on the hub's MJPEG, the shading panel with active shading) for the window + 10 min (it outlasts the grade; the clean-up stops it); the venue's cameras, strih and stream box come from the bundle's `strih-boxes/*.env` |
+| `grade` | the stream PC's OBS read first (below): either output on = `error`, the grade does not start and nothing is stopped. Then `bin/rig_links_check.py --venue V --minutes N --drive`: stream + record on for the window, off after it (it refuses while either runs), every link graded. A stop it could not do (its stderr line `rig-links-check: Stop<out> failed: ...`) is a `FAIL` line of the step |
+| `clean-up` | always, each part even when another fails: the stream PC's OBS checked first, right after the grade (below); `rig-test-load.sh stop`; the lease released (also after an interrupted acquire: the release only takes this run's holder) |
+| `load totals` | the load's own totals at its stop: every monitor a frame rate above 0, every phone bytes above 0, the shading panel previews above 0 |
+
+Verdict: `pass`; `fail` = the rig (not ready, the load not running, a link or a version off, a clean-up problem); `error` = the test could not judge (an input or tool missing, the lease held by another or lost, the grade refused or without a result, a stop). A stop (`SIGTERM`, `SIGINT`) or a lost lease interrupts the step it is in (the grade gets `SIGINT`, so it stops the stream and the recording it started; `SIGKILL` 30 s later) and runs the clean-up; a stop during the clean-up is only a line. A refusal before any step (an unknown venue, minutes out of 1..30) of a run the rig server named (`--id`, `--out`) is written into its report as a `refused` step.
+
+**OBS around the grade** (`bin/obs_outputs.py --venue V [--stop | --until-off]`, through `rig_links_check`'s own `venue()` and `Obs`: box facts and `obs_phase2.py` from the bundle, `RIG_MEDIABOX_SCRIPTS`; the websocket needs no login; JSON on stdout, its contract and `parse()` in the script; an 80 s deadline of its own, wherever it lands (a stop OBS never answers included) the check ends there and still prints what it did, under the runner's 100 s). The grade stops the stream and the recording in its own `finally`, but a stop that fails there is only a line on its stderr, and a grade killed past its grace (`SIGKILL`) stops nothing. And it refuses only after its first reads, so a grade stopped or dead before that was never refused. So:
+
+- Before the grade the runner reads OBS (no flag). Either output on, or OBS not read, is an `error`: the grade does not start and nothing of OBS is stopped (an event may be live).
+- In the clean-up, only after that read showed both off and the grade ran, OBS is checked first: right after the grade, before the load's stop (it can take up to 340 s with its kill, time enough for an operator to start the event's stream), while the lease is still held. How depends on how the grade ended:
+  - It may have left an output on: interrupted by a stop, past its limit or killed (by the runner, or a signal: no `finally`), its stderr has a `rig-links-check: Stop<out> failed: ...` line, or it ended without a result (it may have died after OBS acted on a Start whose answer never came: the output on, not in its `started`; the check runs right after the grade, so an output on then is the run's own). Then `--stop` stops each output still on and reads both again for up to 60 s (a recording first closes its file): `the stream PC's OBS: the stream was still on: stopped (off after 0.4 s)`.
+  - It ended by itself with a result and no such line: its `finally` stopped what it started, so an output on is somebody else's. `--until-off` only reads, for up to 60 s until both are off, and never stops anything: `... the recording was on after the grade: off after 2 s`; still on = `FAIL: the stream PC's OBS: the stream is on after the grade: not stopped by the rig test, check who started it`.
+  - The step names what it found and did (`the stream PC's OBS: stream and record off`); an output still on, or OBS not read, is a `FAIL` line and the step is not ok.
+- A grade that refused (exit 2: OBS came on since the read, or a usage error) started nothing: OBS is not touched, a line says so. With the lease lost (the grade was interrupted by it too) OBS is only read (`--until-off`): an output on may be the new holder's, so it is a `FAIL` line, never stopped.
+- A runner killed itself (a reboot, the unit's `SIGKILL`) runs no clean-up: the rig server's `runner` step then says its clean-up did not run or did not finish: the load, OBS's stream and recording and the lease may still be on.
+
+The logins reach only the load's start and stop, through `airuleset.py secret exec` (`CAM_PW`, `STREAM_PW`; the secret names are in `facts/venues.toml`).
+
+**The report** (`bin/rig_test_store.py`), one JSON file `<report dir>/<id>.json`: `{id, venue, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}`, times UTC `YYYY-MM-DDTHH:MM:SSZ`; while the test runs `ended` and `verdict` are null and `steps` holds the steps done. The report dir is `$RIG_TEST_DIR`, else `/var/lib/rig-test`: a shared parent like the lease's (root-owned, per-uid ACL, made by airuleset), written the lease's way (an O_EXCL temp created 0660, then a rename) and read only when `rig_lease_trust` trusts it.
+
+**The routes** on the rig server (`lease/rig_test_routes.py`, :8890), the contract dcontroller's page uses:
+
+| Route | Answer |
+|---|---|
+| `POST /rig-test/start {venue, minutes}` + `Authorization: Bearer <token>` | `202 {id}`; `400 {error}` (no JSON object, a venue `facts/venues.toml` does not name, minutes not a whole 1..30); `401 {error}`; `409 {error}` while a test of that venue runs; `503 {error}` (the report dir unusable, the unit not started) |
+| `GET /rig-test.json` | `{running: [{id, venue, minutes, started}], runs: [report, ...]}`: the last 20 reports newest first, a running one's partial report included; a report whose runner died is finished by the server once: `verdict: "error"`, `ended`, a `runner` step (after the lease, it also says the clean-up did not run) |
+
+The token file is `--rig-test-token-file` (default `$RIG_TEST_TOKEN_FILE` or `~/.secrets/rig-test-token`, the unit names it): this account's own `0600` file, read per request, unusable = every start refused. A start writes the report's first version, then runs the runner of the server's OWN release (realpath) as the transient user unit `rig-test-<id>` (`systemd-run --user --collect`, `KillMode=mixed`, `TimeoutStopSec=720`: the running child's interruption and the clean-up with each part past its limit, `rig_test.STOP_S`), passing the server's lease dir and report dir on; a restart of the server never stops a test. A test runs while its report has no `ended` and its runner holds `<report>.lock` (an flock the runner takes before its report's first version and lets go after its last; a run by hand counts too) or its unit is active.
+
+**The pinned inputs** (`pins.toml`, `bin/rig_artifacts.py`): mediabox's helper bundle (box facts, pins, `camera-set.sh`, `obs_phase2.py`; plus `scripts/capture-release.pin`, which the bundle does not carry yet) and vstack's probe tools (`ndi-recv-probe`). Each is fetched once into `$RIG_ARTIFACTS_DIR` (default `~/.cache/rig/artifacts`) as `<name>-<key of its hashes>/`, its sha256 checked before anything is unpacked (tarfile's `data` filter); `bin/rig_artifacts.py fetch` does it ahead of a run. The imported camera-box parts and their changes: `bin/PROVENANCE.md`.
 
 ## Boundaries
 
