@@ -156,10 +156,16 @@ pub fn preview_with(
             }
             // A source listed whose TX labels are read and none is the
             // row's (#164: renamed or reset since the scene was saved).
+            // Not while the receiver reads that source connected: Dante
+            // still answers a relabelled channel by its default name.
+            let heard = matches!(ch, Some(Some(x))
+                if x.state.as_deref() == Some("connected") && change::same(&x.source, &r.source));
             if let Some(s) = &r.source
+                && !heard
                 && let Some(tx) = listed(devices, &s.device)
                     .and_then(|d| d.channels.as_ref())
                     .map(|c| &c.tx)
+                    .filter(|tx| !tx.is_empty())
                 && !tx.iter().any(|t| t.label.eq_ignore_ascii_case(&s.channel))
             {
                 let line = format!(
