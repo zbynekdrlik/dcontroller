@@ -2803,6 +2803,18 @@ mod tests {
             capture_badge(&c(0), Span::M5),
             ("capture ok".to_owned(), State::Ok)
         );
+        // A camera read for one minute only (a fresh box or camera): its
+        // rate is over that minute, never the whole range (review 4 of PR
+        // #291); less than a minute counts as one.
+        let short = |n: u64, covered_s: u64| dcontroller_api::VideoCapture { covered_s, ..c(n) };
+        assert_eq!(capture_state(&short(10, 60), Span::M5), State::Bad);
+        assert_eq!(capture_state(&short(2, 60), Span::M5), State::Warn);
+        assert_eq!(capture_state(&short(1, 20), Span::M5), State::Ok);
+        assert_eq!(
+            capture_state(&short(5, 600), Span::M5),
+            State::Ok,
+            "a history longer than the range: the range"
+        );
     }
 
     #[test]
