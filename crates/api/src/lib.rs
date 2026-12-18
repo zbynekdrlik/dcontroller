@@ -1097,8 +1097,9 @@ pub struct VideoPoint {
     pub nothing: Option<u64>,
     /// A camera's capture read (#292): the time it covers, s
     /// (`video::CaptureReads::read`: since its run's last read; a new run
-    /// since its start, at most since the last read; a first read one
-    /// read's interval); `None`: not stored (an older row, a connection).
+    /// since its start, at most since the last read, since the last read
+    /// when its start does not read; a first read one read's interval);
+    /// `None`: not stored (an older row, a connection).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered: Option<u64>,
 }

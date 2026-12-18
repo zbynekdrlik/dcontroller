@@ -1717,6 +1717,31 @@ mod tests {
             ),
             (0, 11)
         );
+        // ... and 10.4 s counts 10, never rounded up (review 11).
+        assert_eq!(
+            r.read(
+                "cam2",
+                c("a", "?", 5),
+                at + s(4400) + std::time::Duration::from_millis(21_300),
+                start + 272
+            ),
+            (0, 10)
+        );
+        // A new run whose start reads before the last read (its clock an
+        // hour behind): at most the time since the last read (review 11).
+        let behind = time::OffsetDateTime::from_unix_timestamp(start + 272 - 3600)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        assert_eq!(
+            r.read(
+                "cam2",
+                c("z", &behind, 7),
+                at + s(4400) + std::time::Duration::from_millis(121_300),
+                start + 372
+            ),
+            (7, 100)
+        );
     }
 
     #[test]
