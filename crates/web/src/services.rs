@@ -739,6 +739,72 @@ mod tests {
     }
 
     #[test]
+    fn a_sender_that_stopped_answering_leaves_its_line_as_the_strih_reads_it() {
+        // Review 2 of PR #291: the server keeps the last status of a
+        // service that stopped answering; its old leg says nothing now.
+        let v = strih_video();
+        for off in [false, true] {
+            let mut cam2 = vcapture(
+                "10.77.9.62:8896",
+                Some("cam2"),
+                jxs_leg("bad", &["no picture"]),
+            );
+            if off {
+                cam2.state = Some("off".into());
+                assert!(cam2.off());
+            } else {
+                cam2.error = Some("connection refused".into());
+                assert!(cam2.unreachable());
+            }
+            let g = video_rig(&v, std::slice::from_ref(&cam2));
+            let line = video_line(&g, CAM2);
+            assert_eq!(
+                (line.state, line.words.as_deref()),
+                (State::Ok, None),
+                "off {off}"
+            );
+            assert!(!line.title.contains("sender"), "{}", line.title);
+            assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0, "never a second line");
+            assert!(leg_troubles(std::slice::from_ref(&cam2), Some(&v)).is_empty());
+        }
+        // A report the graph was not built from: no line of its own either.
+        let cam2 = vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("warn", &["x"]));
+        let d = Devices::default();
+        let mut g = map::build(&d, None, map::Span::default());
+        with_services(&mut g, std::slice::from_ref(&cam2), &d, Some(&v));
+        assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0);
+    }
+
+    #[test]
+    fn a_camera_is_also_the_video_node_at_the_services_address_and_its_row_says_the_leg() {
+        // Review 2 of PR #291: SNV lists its services by address and a
+        // machine may be named otherwise; `/api/video` gives each node's
+        // host.
+        let mut v = strih_video();
+        v.nodes[0].host = Some("10.77.9.62".into());
+        let cap = "the receiver caps the link at 4 bpp";
+        let cam2 = vcapture("10.77.9.62:8896", Some("camera-2"), jxs_leg("warn", &[cap]));
+        let mut g = video_rig(&v, std::slice::from_ref(&cam2));
+        assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0);
+        assert_eq!(video_line(&g, CAM2).state, State::Warn);
+        // Its row in its PC box says the leg as it would any other leg.
+        crate::map::machines::rows::settle(&mut g);
+        let at = map::service_node_of(&g, "10.77.9.62:8896").unwrap();
+        assert_eq!(
+            g.nodes[at].leg_lines,
+            vec![(State::Warn, format!("jxs: {cap}"))]
+        );
+        let fine = vcapture("10.77.9.62:8896", Some("camera-2"), jxs_leg("ok", &[]));
+        let mut g = video_rig(&v, std::slice::from_ref(&fine));
+        crate::map::machines::rows::settle(&mut g);
+        let at = map::service_node_of(&g, "10.77.9.62:8896").unwrap();
+        assert_eq!(
+            g.nodes[at].leg_lines,
+            vec![(State::Ok, "jxs: 1 link ok".to_owned())]
+        );
+    }
+
+    #[test]
     fn a_leg_reaches_the_box_the_map_knows_else_one_of_its_own() {
         let (mut g, d) = graph();
         let links = serde_json::json!([
