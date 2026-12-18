@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""dcontroller#259 step 3 -- the rig test's reports and venues, shared by the runner (bin/rig-test) and the rig
+server's routes (lease/rig_test_routes.py).
+
+A report is one JSON file `<dir>/<id>.json`:
+  {id, venue, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}
+`started` / `ended` are UTC `YYYY-MM-DDTHH:MM:SSZ`; `verdict` is "pass" | "fail" | "error". While the test
+runs, `ended` and `verdict` are null and `steps` holds the steps done so far: the server writes the first
+version before it starts the runner, and the runner rewrites it after every step.
+
+The dir is `$RIG_TEST_DIR`, else `/var/lib/rig-test` (a shared parent like the lease's `/var/lib/rig-lease`:
+root-owned with a per-uid ACL, made by airuleset). Files are written the lease's way
+(`rig_lease_sidecar.write_json`: an O_EXCL temp created 0660, then a rename), so under a default ACL the other
+rig account can read them, and read only when `rig_lease_trust` trusts them.
+
+A runner holds an exclusive flock on `<report>.lock` (`runner_lock`) from before its report's first version to
+after its last, so a reader tells a running test from a dead one by the lock alone (`lock_held`), whether the rig
+server started it as a unit or someone ran it by hand; the kernel drops the lock with the process.
+
+The venues are rig/facts/venues.toml (`load_venues`).
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import re
+import secrets
+import sys
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent
+sys.path.insert(0, str(HERE.parent / "lease"))
+import rig_lease_sidecar as rlsc  # noqa: E402
+import rig_lease_trust as rlt  # noqa: E402
+
+DEFAULT_DIR = "/var/lib/rig-test"
+VENUES = HERE.parent / "facts" / "venues.toml"
+DIR_MODE_SHARED = 0o770
+DIR_MODE_PRIVATE = 0o700
+ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
+VENUE = re.compile(r"[a-z][a-z0-9-]{0,15}", re.ASCII)
+VERDICTS = ("pass", "fail", "error")
+VENUE_KEYS = ("lease", "readiness_url", "cam_login", "stream_login")
+
+
+class StoreError(Exception):
+    """The report dir or the venues file cannot be used: the reason in plain words."""
+
+
+def report_dir() -> str:
+    return os.environ.get("RIG_TEST_DIR") or DEFAULT_DIR
+
+
+def utc(ts: datetime) -> str:
+    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_id(venue: str, now: datetime) -> str:
+    """`<venue>-<UTC date>-<time>-<4 hex>`: sorts by time, one name for the report file and the unit."""
+    return f"{venue}-{now.astimezone(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+
+
+def load_venues(path: Path = VENUES) -> dict[str, dict]:
+    """{venue: {lease, readiness_url, cam_login, stream_login}}; every key a non-empty string."""
+    try:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise StoreError(f"{path}: unreadable ({exc})") from exc
+    venues = {}
+    for name, entry in data.items():
+        if not VENUE.fullmatch(name) or not isinstance(entry, dict):
+            raise StoreError(f"{path}: [{name}] is no venue table")
+        missing = [k for k in VENUE_KEYS if not isinstance(entry.get(k), str) or not entry[k].strip()]
+        if missing:
+            raise StoreError(f"{path}: [{name}] has no {', '.join(missing)}")
+        venues[name] = {k: entry[k].strip() for k in VENUE_KEYS}
+    return venues
+
+
+def ensure_dir(path: str) -> None:
+    """Create the report dir if missing (0770 under a parent with a default ACL, else 0700) and refuse one an
+    outsider could write. Raises StoreError with the reason."""
+    try:
+        if not os.path.isdir(path):
+            parent = os.path.dirname(os.path.abspath(path))
+            shared = os.path.isdir(parent) and rlt.has_acl(parent, rlt.DEFAULT_ACL)
+            os.makedirs(path, mode=DIR_MODE_SHARED if shared else DIR_MODE_PRIVATE, exist_ok=True)
+    except OSError as exc:
+        raise StoreError(f"the report dir {path} cannot be made: {exc.strerror or exc}") from exc
+    problem = rlt.path_dir_problem(path)
+    if problem:
+        raise StoreError(f"the report dir {path} {problem}")
+
+
+def report_path(directory: str, report_id: str) -> str:
+    if not ID.fullmatch(report_id):
+        raise StoreError(f"bad report id {report_id!r}")
+    return os.path.join(directory, f"{report_id}.json")
+
+
+def write_report(directory: str, report: dict) -> str:
+    """Replace `<dir>/<id>.json` atomically. Raises StoreError."""
+    path = report_path(directory, str(report.get("id", "")))
+    try:
+        rlsc.write_json(path, report)
+    except OSError as exc:
+        raise StoreError(f"the report {path} cannot be written: {exc.strerror or exc}") from exc
+    return path
+
+
+def read_report(path: str) -> dict | None:
+    """A report file, or None when it is absent, untrusted, unreadable or not a report: its `id` must be its
+    file's name (a unit and a lock are named from it) and its `steps` a list (one stderr line otherwise)."""
+    data = rlsc.read_json(path, "rig test report")
+    if data is None:
+        return None
+    stem = os.path.basename(path)[:-len(".json")] if path.endswith(".json") else None
+    if data.get("id") != stem or not ID.fullmatch(stem or "") or not isinstance(data.get("steps"), list):
+        print(f"[rig-test] {path} is no report of its own name -- skipped", file=sys.stderr)
+        return None
+    return data
+
+
+def lock_path(report: str) -> str:
+    return report + ".lock"
+
+
+@contextlib.contextmanager
+def runner_lock(report: str):
+    """Held by the runner for its whole run: an exclusive flock on `<report>.lock` (created 0660 like the report),
+    taken at once or refused (StoreError: another runner writes that report). Removed after the run, once the
+    report's last version is written."""
+    path = lock_path(report)
+    for _ in range(3):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0), rlsc.SHARED_FILE_MODE)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            same = _same_file(fd, path)
+        except BlockingIOError as exc:
+            os.close(fd)
+            raise StoreError(f"another runner holds {path}") from exc
+        except BaseException:
+            os.close(fd)
+            raise
+        if same:
+            break
+        os.close(fd)  # unlinked between the open and the flock (a dead lock dropped, a runner's end): again
+    else:
+        raise StoreError(f"{path} kept being replaced while it was locked")
+    try:
+        try:
+            yield
+        finally:
+            try:
+                os.unlink(path)
+            except OSError as exc:
+                print(f"[rig-test] {path} not removed: {exc}", file=sys.stderr)
+    finally:
+        os.close(fd)
+
+
+def _same_file(fd: int, path: str) -> bool:
+    """Whether the file open on FD is still the one at PATH (a lock on an unlinked file locks nothing)."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    fst = os.fstat(fd)
+    return (st.st_dev, st.st_ino) == (fst.st_dev, fst.st_ino)
+
+
+def drop_dead_lock(report: str) -> None:
+    """Remove `<report>.lock` when no runner holds it (a runner killed with SIGKILL leaves the file)."""
+    path = lock_path(report)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        print(f"[rig-test] {path} cannot be opened ({exc}): left", file=sys.stderr)
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.unlink(path)
+    except OSError as exc:
+        print(f"[rig-test] {path} left ({exc})", file=sys.stderr)
+    finally:
+        os.close(fd)
+
+
+def lock_held(report: str) -> bool:
+    """Whether a runner holds `<report>.lock` now. No lock file = none; a lock this account cannot open reads as
+    held (a start is refused rather than run twice)."""
+    try:
+        fd = os.open(lock_path(report), os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        print(f"[rig-test] {lock_path(report)} cannot be opened ({exc}): read as a running test", file=sys.stderr)
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def read_reports(directory: str) -> list[dict]:
+    """Every report of the dir, newest first (by `started`, then id). An unreadable dir is no report."""
+    try:
+        names = [n for n in os.listdir(directory) if n.endswith(".json") and ID.fullmatch(n[:-5])]
+    except OSError:
+        return []
+    reports = [r for r in (read_report(os.path.join(directory, n)) for n in names) if r is not None]
+    reports.sort(key=lambda r: (str(r.get("started") or ""), str(r.get("id"))), reverse=True)
+    return reports

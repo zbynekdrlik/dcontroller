@@ -323,7 +323,7 @@ def test_a_running_release_resolves_its_own_files_never_through_current(tmp_path
     running must keep its own release's bash client and resource table, never mix in the next one:
     the lease's modules resolve their directory with realpath."""
     rel = tmp_path / "rig-live" / "v1"
-    for part in ("lease", "lib"):
+    for part in ("lease", "lib", "bin", "facts"):  # #259 step 3: the server imports bin/rig_test_store.py
         shutil.copytree(ROOT / "rig" / part, rel / part, ignore=shutil.ignore_patterns("__pycache__"))
     (tmp_path / "rig-live" / "current").symlink_to("v1")
     lease = tmp_path / "rig-live" / "current" / "lease"

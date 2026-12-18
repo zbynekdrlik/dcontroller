@@ -49,10 +49,15 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           the lock itself stays scripts/lib/rig-lease.sh. issue 1580 adds
                           /rig-lease/extend (a longer declared hold, granted by camera-box's ceiling or
                           booking). Any other POST path -> 404.
+  POST /rig-test/start, GET /rig-test.json -> dcontroller#259 step 3: start a venue's rig test (bearer token of
+                          --rig-test-token-file) and read the running tests and the last reports; logic and
+                          contract in rig/lease/rig_test_routes.py, the runner rig/bin/rig-test.
   any other METHOD (PUT/DELETE/OPTIONS/...) -> the stdlib default 501 Not Implemented.
 
-No authentication on the GET routes: the payload is a boolean + holder metadata (repo/run_id/job/timestamps) + a TTL
-number -- nothing secret, matching the issue's own explicit call. The default bind (0.0.0.0) is
+No authentication on the GET routes: the lease payload is a boolean + holder metadata (repo/run_id/job/timestamps) +
+a TTL number, and /rig-test.json the rig test reports (the rig's box names and addresses, its steps' lines, tails of
+the load's and the grade's output; never a login: those reach only the load's own process) -- nothing secret,
+matching the issue's own explicit call. The default bind (0.0.0.0) is
 safe here ONLY because dev1 has no public IP exposure -- it is reachable exclusively via the two
 private interfaces (LAN, reached by the name dev1 since the DHCP address drifts; tailscale 100.104.8.125), and its firewall is already LAN-open
 (verified in the issue before this was designed), so this widens reachable SURFACE on an already-
@@ -61,7 +66,8 @@ without narrowing --bind to a private interface explicitly.
 
 Usage:
   python3 rig-lease-server.py [--bind 0.0.0.0] [--port 8890] [--lease-dir DIR] [--stale-secs N]
-                              [--serve-dir DIR]
+                              [--serve-dir DIR] [--token-file FILE] [--rig-test-token-file FILE]
+                              [--rig-test-dir DIR]
 
 `--lease-dir` defaults to `$RIG_LEASE_DIR` (matching scripts/lib/rig-lease.sh's own env override,
 so both halves of the #830 contract read the exact same env-overridable path) or
@@ -88,6 +94,7 @@ import rig_lease_queue as rlq  # noqa: E402
 import rig_lease_state as rls  # noqa: E402
 import rig_serve_files as rsf  # noqa: E402
 import rig_lease_write as rlw  # noqa: E402
+import rig_test_routes as rtr  # noqa: E402
 
 DEFAULT_BIND = "0.0.0.0"
 DEFAULT_PORT = 8890
@@ -154,6 +161,8 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
     # issue 1432: the bearer-token file the three POST /rig-lease/* write routes check
     # (scripts/rig_lease_write.py); an absent/unusable file refuses every write.
     token_file = None
+    # dcontroller#259 step 3: the rig test's routes (rig_test_routes.Routes); None = both are a 404.
+    rig_test = None
     # One write at a time through this server (the real guards are the bash lib's mkdir lock and, for
     # several holders, the flock of scripts/rig_lease_holders.py).
     _write_lock = threading.Lock()
@@ -188,6 +197,17 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
             self._send(200, "text/plain", b"ok")
             return
 
+        if path == rtr.LIST_PATH and self.rig_test is not None:
+            try:
+                body = json.dumps(self.rig_test.listing()).encode("utf-8")
+            except Exception as exc:  # a report dir this server cannot read is a 503, never a dropped connection
+                log(f"{rtr.LIST_PATH} raised {exc!r} -- serving 503")
+                self._send(503, "application/json", json.dumps({"error": type(exc).__name__}).encode("utf-8"),
+                           no_store=True)
+                return
+            self._send(200, "application/json", body, no_store=True)
+            return
+
         if path == "/rig-qpsk-markers.csv" and self.serve_dir:
             try:
                 mirror = rsf.read_mirror(os.path.join(self.serve_dir, rsf.MARKERS_NAME), time.time())
@@ -202,10 +222,26 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
 
         self._send(404, "text/plain", b"")
 
+    def _body(self, limit: int):
+        """The request body when its Content-Length is 0..limit, else None (and the connection closes)."""
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = -1
+        if 0 <= length <= limit:
+            return self.rfile.read(length)
+        self.close_connection = True
+        return None
+
     def do_POST(self):
         # issue 1432: the authenticated write routes. Every other POST path is a 404 and never
         # reads the body; the other verbs keep the stdlib 501.
         path = self._request_path()
+        if path == rtr.START_PATH and self.rig_test is not None:
+            reply = self.rig_test.start(self.headers.get("Authorization"), self._body(rtr.MAX_BODY))
+            log(f"POST {path} -> {reply.status} {reply.payload.get('error', '')} {reply.note}".rstrip())
+            self._send(reply.status, "application/json", json.dumps(reply.payload).encode("utf-8"), no_store=True)
+            return
         raw = None
         if path in rlw.WRITE_PATHS:
             try:
@@ -227,16 +263,19 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
 
 
 def make_server(bind: str, port: int, lease_dir: str, stale_secs: int,
-                serve_dir: str | None = None, token_file: str | None = None) -> ThreadingHTTPServer:
+                serve_dir: str | None = None, token_file: str | None = None,
+                rig_test=None) -> ThreadingHTTPServer:
     """Build a ThreadingHTTPServer bound to a handler CLASS carrying (lease_dir, stale_secs,
     serve_dir) -- BaseHTTPRequestHandler subclasses are instantiated per-request by the server, so
     the config is threaded via class attributes on a small bound subclass rather than instance
-    state. serve_dir None (the default) keeps the issue-1404 marker route a plain 404."""
+    state. serve_dir None (the default) keeps the issue-1404 marker route a plain 404; rig_test None
+    (a rig_test_routes.Routes otherwise) keeps the rig test's two routes a plain 404."""
     bound_handler = type(
         "BoundRigLeaseHandler",
         (RigLeaseHandler,),
         {"lease_dir": lease_dir, "stale_secs": stale_secs, "serve_dir": serve_dir,
-         "token_file": token_file if token_file is not None else rlw.default_token_file()},
+         "token_file": token_file if token_file is not None else rlw.default_token_file(),
+         "rig_test": rig_test},
     )
     return ThreadingHTTPServer((bind, port), bound_handler)
 
@@ -265,6 +304,15 @@ def main(argv=None) -> int:
         help="issue 1432: the 0600 bearer-token file of the POST /rig-lease/* write routes "
              "(default $RIG_LEASE_TOKEN_FILE or ~/.secrets/rig-lease-token)",
     )
+    parser.add_argument(
+        "--rig-test-token-file", default=rtr.default_token_file(),
+        help="dcontroller#259: the 0600 bearer-token file of POST /rig-test/start "
+             "(default $RIG_TEST_TOKEN_FILE or ~/.secrets/rig-test-token); unusable = every start refused",
+    )
+    parser.add_argument(
+        "--rig-test-dir", default=rtr.store.report_dir(),
+        help=f"dcontroller#259: the rig test reports (default $RIG_TEST_DIR or {rtr.store.DEFAULT_DIR})",
+    )
     args = parser.parse_args(argv)
     # Only the lease-dir case stops the server: ownership/permissions are checked per served file,
     # so a bad serve dir never takes the lease endpoint itself down.
@@ -272,12 +320,16 @@ def main(argv=None) -> int:
     if inside:
         parser.error(inside)
 
+    rig_test = rtr.Routes(report_dir=args.rig_test_dir, token_file=args.rig_test_token_file,
+                          runner_env={"RIG_LEASE_DIR": args.lease_dir})
     server = make_server(args.bind, args.port, args.lease_dir, args.stale_secs, serve_dir=args.serve_dir,
-                         token_file=args.token_file)
+                         token_file=args.token_file, rig_test=rig_test)
     log(
         f"rig-lease-server listening on {args.bind}:{args.port} "
         f"(lease_dir={args.lease_dir}, stale_secs={args.stale_secs}, serve_dir={args.serve_dir}, "
-        f"writes={'enabled' if rlw.read_token(args.token_file) else 'refused (no usable token file)'})"
+        f"writes={'enabled' if rlw.read_token(args.token_file) else 'refused (no usable token file)'}, "
+        f"rig test reports={args.rig_test_dir}, rig test starts="
+        f"{'enabled' if rlw.read_token(args.rig_test_token_file) else 'refused (no usable token file)'})"
     )
     try:
         server.serve_forever()

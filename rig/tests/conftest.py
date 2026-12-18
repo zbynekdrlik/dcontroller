@@ -19,6 +19,19 @@ def _never_the_live_lease(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_the_live_rig_test(tmp_path_factory, monkeypatch):
+    """#259 step 3: no test writes a report into dev1's /var/lib/rig-test, reads the account's rig-test token,
+    fetches a pinned input into ~/.cache/rig, runs the account's airuleset.py or looks at its secret store: a test of
+    a default deletes the variable itself."""
+    base = tmp_path_factory.mktemp("rig-test-env")
+    monkeypatch.setenv("RIG_TEST_DIR", str(base / "reports"))
+    monkeypatch.setenv("RIG_TEST_TOKEN_FILE", str(base / "no-token"))
+    monkeypatch.setenv("RIG_ARTIFACTS_DIR", str(base / "artifacts"))
+    monkeypatch.setenv("RIG_AIRULESET", str(base / "no-airuleset.py"))
+    monkeypatch.setenv("RIG_SECRETS_DIR", str(base / "no-secrets"))
+
+
+@pytest.fixture(autouse=True)
 def _every_hour_open(monkeypatch):
     """The owner's restreamer window (00:00-07:00 local, camera-box#1580) would make every test that
     holds the rig as restreamer pass or fail by the clock, in this process and in every server or CLI a

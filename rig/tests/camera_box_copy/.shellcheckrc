@@ -1,0 +1,3 @@
+# dcontroller#259: byte-for-byte copies of camera-box files, the tests' stand-ins for the old lease client and
+# mediabox's camera-set.sh. camera-set.sh sources a helper of the bundle that is not copied here.
+disable=SC1091
