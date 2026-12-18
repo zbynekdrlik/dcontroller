@@ -458,9 +458,9 @@ def old_top_dead(dfd: int, top_exists: bool, top, default_stale: int, now: float
     try:
         os.stat(TOP_BEAT, dir_fd=dfd, follow_symlinks=False)
     except FileNotFoundError:
-        # an acquire writes holder.json, THEN touches the heartbeat: a holder.json with no beat yet is
-        # that acquire in progress, dead only once holder.json is past the no-holder grace (the review
-        # of 18.12.2026: a join in between took camera-box's fresh lockdir)
+        # camera-box's acquire writes holder.json, THEN touches the heartbeat: a holder.json with no beat
+        # yet is that acquire in progress, dead only once holder.json is past the no-holder grace (the
+        # review of 18.12.2026: a join in between took camera-box's fresh lockdir)
         try:
             tmtime = os.stat(TOP, dir_fd=dfd, follow_symlinks=False).st_mtime
         except OSError:
