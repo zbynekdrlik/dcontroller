@@ -48,6 +48,13 @@ test("a camera's JPEG XS leg from vcapture is the strih's line, never a second o
   // No leg of its own: one line between the two boxes.
   await expect(page.locator(`[data-testid="map-edge"][data-edge^="#map/leg/${enc(id)}"]`)).toHaveCount(0);
   await expect(page.locator(`[data-testid="map-edge"][data-from="${VIDEO.cam}"][data-to="${VIDEO.obs}"]`)).toHaveCount(1);
+  // The service's panel: its leg's row opens that line, never a leg.
+  await page.goto(`/#map/service/${enc(id)}`);
+  await expect(page.getByTestId("map-title")).toContainText(id, { timeout: 30_000 });
+  await expect(page.locator('[data-testid="svc-leg"][data-leg="jxs"] [data-testid="svc-leg-open"]')).toHaveAttribute(
+    "href",
+    `#map/video/${enc(VIDEO.conn)}`,
+  );
   await page.unroute("**/api/services");
   expect(msgs).toEqual([]);
 });

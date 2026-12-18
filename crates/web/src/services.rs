@@ -87,7 +87,7 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
 /// strip's connections tile: (the leg's end, its words, its state).
 pub fn leg_troubles(
     services: &[Service],
-    _video: Option<&VideoReport>,
+    video: Option<&VideoReport>,
 ) -> Vec<(String, String, State)> {
     let mut out: Vec<(String, String, State)> = services
         .iter()
@@ -95,6 +95,8 @@ pub fn leg_troubles(
             let lamps = s.lamps().unwrap_or_default();
             s.links()
                 .into_iter()
+                // A leg that is a video line counts as that line (#289).
+                .filter(move |l| drawn(video, s, l) == Drawn::Own)
                 .filter_map(move |l| {
                     let (state, words) = leg_state(&lamps, &l);
                     (state >= State::Warn).then(|| {
@@ -122,31 +124,32 @@ pub fn leg_troubles(
 fn with_legs(
     g: &mut Graph,
     services: &[Service],
-    _video: Option<&VideoReport>,
+    video: Option<&VideoReport>,
     s: &Service,
     from: usize,
 ) {
     let lamps = s.lamps().unwrap_or_default();
     for l in s.links() {
+        let (state, weak) = leg_state(&lamps, &l);
+        // A camera's JPEG XS leg is the strih's line of the same link (#289).
+        match drawn(video, s, &l) {
+            Drawn::LeftOut => continue,
+            Drawn::Video(id) => {
+                if let Some(e) = g
+                    .edges
+                    .iter_mut()
+                    .find(|e| e.sel == Sel::Video { id: id.clone() })
+                {
+                    merge(e, state, weak, &l);
+                    continue;
+                }
+            }
+            Drawn::Own => {}
+        }
         let (to, own) = match leg_target(g, services, from, &l.to) {
             Some(i) => (i, false),
             None => (own_box(g, from, &l), true),
         };
-        let (state, weak) = leg_state(&lamps, &l);
-        // A camera's JPEG XS leg (#289, vstack#98) and the strih's receive
-        // record of the same link are one line: the receiver's, which alone
-        // sees what arrived, the worse state on it, the sender's words.
-        if !own && let Some(k) = jxs_line(g, s, from, to, &l) {
-            let e = &mut g.edges[k];
-            if state > e.state {
-                e.state = state;
-                e.trouble = weak.clone().or_else(|| e.trouble.clone());
-            }
-            if !l.detail.is_empty() {
-                e.title.push_str(&format!(" · sender: {}", l.detail));
-            }
-            continue;
-        }
         if own && state >= State::Warn {
             // What the leg reaches has a box of its own (a sound card, a
             // screen): it is down with its leg, in its words (owner
@@ -188,22 +191,84 @@ fn with_legs(
     }
 }
 
-/// The video line a camera's JPEG XS leg is (#289): the strih's in record
-/// from the leg's camera (the service's machine, else the box it hangs
-/// from) to the box the leg reaches.
-fn jxs_line(g: &Graph, s: &Service, from: usize, to: usize, l: &Link) -> Option<usize> {
-    if !l.kind.eq_ignore_ascii_case("jpeg-xs") {
-        return None;
-    }
-    let camera = |i: usize| {
-        g.nodes[from].of == Some(i)
-            || s.machine
-                .as_ref()
-                .is_some_and(|m| g.nodes[i].name.eq_ignore_ascii_case(&m.name))
+/// How a rig service's leg is drawn on the Map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drawn {
+    /// A line of its own.
+    Own,
+    /// The video line of this id (#289).
+    Video(String),
+    /// Nothing: an end is a video node left out of the Map (#182).
+    LeftOut,
+}
+
+/// How a leg is drawn (#289, vstack#98): a camera's JPEG XS leg is the
+/// strih's receive record of the same link (the `jxs` video line from the
+/// camera to the leg's end), never a second line; with the camera or that
+/// end left out of the Map (#182) it draws nothing, as the video line it
+/// is; any other leg, or one with no video read, is its own line. The
+/// camera is the service's machine, else its host by name (`host_box`'s
+/// rule: an address is no name).
+pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
+    let Some(v) = video.filter(|_| l.kind.eq_ignore_ascii_case("jpeg-xs")) else {
+        return Drawn::Own;
     };
-    g.edges
+    let by_name = s.host.parse::<std::net::IpAddr>().is_err();
+    let short = s.host.split('.').next().unwrap_or(&s.host);
+    let camera: Vec<&str> = s
+        .machine
         .iter()
-        .position(|e| matches!(e.sel, Sel::Video { .. }) && e.to == to && camera(e.from))
+        .map(|m| m.name.as_str())
+        .chain([s.host.as_str(), short].into_iter().filter(|_| by_name))
+        .collect();
+    if camera.iter().chain([&l.to.as_str()]).any(|n| v.left_out(n)) {
+        return Drawn::LeftOut;
+    }
+    v.drawn()
+        .find(|c| {
+            c.kind == "jxs"
+                && c.sink.eq_ignore_ascii_case(&l.to)
+                && camera.iter().any(|n| c.from_name().eq_ignore_ascii_case(n))
+        })
+        .map_or(Drawn::Own, |c| Drawn::Video(c.id.clone()))
+}
+
+/// Where the service panel's row of a leg leads: its line, the video line
+/// it is (#289), none when it draws nothing.
+pub fn leg_hash(video: Option<&VideoReport>, s: &Service, l: &Link) -> Option<String> {
+    match drawn(video, s, l) {
+        Drawn::Own => Some(
+            Sel::Leg {
+                service: s.id.clone(),
+                id: l.id.clone(),
+            }
+            .hash(),
+        ),
+        Drawn::Video(id) => Some(Sel::Video { id }.hash()),
+        Drawn::LeftOut => None,
+    }
+}
+
+/// A camera's JPEG XS leg on the strih's line (#289): the line takes the
+/// leg's state when it is worse, with the leg's words, so the strip counts
+/// it as a video line's quality (#245, `map::health`); a sender's ok never
+/// makes a line its receiver does not measure clean. Its hover says what
+/// the sender says.
+fn merge(e: &mut Edge, state: State, weak: Option<String>, l: &Link) {
+    if state > e.state && (e.state != State::Unknown || state >= State::Warn) {
+        let words = weak.unwrap_or_else(|| format!("the sender says {}", l.state()));
+        e.state = state;
+        e.words = Some(words.clone());
+        e.trouble = Some(words);
+    }
+    let said: Vec<&str> = std::iter::once(l.detail.as_str())
+        .chain(l.problems.iter().map(String::as_str))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if !said.is_empty() {
+        e.title
+            .push_str(&format!(" · sender: {}", said.join(" · ")));
+    }
 }
 
 /// The leg's own box under its service, made when missing.

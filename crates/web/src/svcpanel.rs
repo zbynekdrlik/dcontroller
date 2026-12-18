@@ -324,7 +324,7 @@ fn legs(
     s: &svc::Service,
     chosen: Option<&str>,
     only: bool,
-    _video: Option<&dcontroller_api::VideoReport>,
+    video: Option<&dcontroller_api::VideoReport>,
 ) -> Option<impl IntoView + use<>> {
     let all: Vec<svc::Link> = s
         .links()
@@ -340,11 +340,8 @@ fn legs(
         .into_iter()
         .map(|l| {
             let on = chosen == Some(l.id.as_str());
-            let hash = crate::map::Sel::Leg {
-                service: s.id.clone(),
-                id: l.id.clone(),
-            }
-            .hash();
+            // A camera's JPEG XS leg opens the video line it is (#289).
+            let hash = crate::services::leg_hash(video, s, &l);
             let (st, weak) = crate::services::leg_state(&lamps, &l);
             let state = st.class();
             let chip = match state {
