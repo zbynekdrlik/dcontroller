@@ -8,18 +8,17 @@
 
 use super::Counters;
 
-/// What `now`'s received frames grew by since `before`: a new run or a
-/// reconnect (`counters_since`), or a count that fell, counts its new
-/// value from zero. `None` while its node counts none, on the first read
-/// that counts (what it counted came before dcontroller looked), and on a
-/// read after an ask of the node that failed (`missed`: `before` is older
-/// than one read, and the frames it counted before an input froze would
-/// make the frozen input look alive for a read).
-pub fn delta_received(before: Option<&Counters>, now: &Counters, missed: bool) -> Option<u64> {
+/// What `now`'s received frames grew by since `before` (its node's last
+/// read that answered, also across a timed-out ask: a frozen input then
+/// reads 0 one read later, never a red flash for one missed ask): a new
+/// run, or a count that fell, counts its new value from zero; the same
+/// run's follower restarted (`counters_since` moved, the cumulative count
+/// kept) counts its growth. `None` while its node counts none, and on the
+/// first read that counts (what it counted came before dcontroller looked).
+pub fn delta_received(before: Option<&Counters>, now: &Counters) -> Option<u64> {
     let z = now.received?;
-    let b = before.filter(|_| !missed)?;
-    let a = b.received?;
-    let fresh = b.run_id != now.run_id || b.since != now.since;
+    let a = before?.received?;
+    let fresh = before.is_some_and(|b| b.run_id != now.run_id);
     Some(if fresh || z < a { z } else { z - a })
 }
 

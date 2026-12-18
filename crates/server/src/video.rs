@@ -905,9 +905,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         info!(node = %l.name, "video: node answers");
                     }
                     st.nodes[slot].1 = Some(Instant::now());
-                    // An ask of it failed since its last read: its counts
-                    // are not compared with that read (#294).
-                    let missed = misses.insert(l.name.clone(), 0).is_some_and(|m| m > 0);
+                    misses.insert(l.name.clone(), 0);
                     // The camera's own loss, stored like a connection's;
                     // the node counts one only while its read carries it
                     // (the report fills in the windows).
@@ -967,7 +965,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     for c in r.connections {
                         let now = Counters::of(&r.run_id, &c);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
-                        let received = delta_received(counters.get(&c.id), &now, missed);
+                        let received = delta_received(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
                         let (late, nothing) = delta_pictures(counters.get(&c.id), &now);
                         let now = now.keeping(counters.get(&c.id));

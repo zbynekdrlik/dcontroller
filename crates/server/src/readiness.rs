@@ -22,10 +22,11 @@
 //!   read received (`VideoConn.received`, camera-box's `frames_received`
 //!   grown since the read before: a frozen NDI input keeps being reported
 //!   with the same count, the same last latency and its node answering).
-//!   A counting node's first read (or its first after a failed ask) has
-//!   nothing to compare: idle until the next. A frozen input reads so too.
-//!   the next. A node that counts none is judged by its JPEG XS window's
-//!   fps, else by being reported.
+//!   A counting node's first read has nothing to compare: idle until the
+//!   next (a frozen input reads so too); after a timed-out ask its growth
+//!   is since the last read it answered. A node that counts none is judged
+//!   by its node's quality (bad: idle), then its JPEG XS window's fps, else
+//!   by being reported.
 //!
 //! The reads are the readers' live state, never the history DB
 //! (`video::live`, `Services::snapshot`, `dante::snapshot`). A change of an
@@ -219,7 +220,10 @@ fn service(
     if s.off() {
         return (ReadyState::Off, "switched off".to_owned());
     }
+    // With a field the event names, the field decides: the service's own
+    // health may be about another part (a presenter's other TV).
     match health {
+        _ if pointer.is_some() => {}
         "ok" | "warn" => {}
         "bad" => {
             return (
@@ -321,11 +325,20 @@ fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String) {
             format!("{n} frames received in the newest read"),
         ),
         // Its node counts frames but this read has no earlier one to
-        // compare (its first, or the first after a failed ask): a frozen
-        // input reads so too, so no ok before the next read.
+        // compare (its first): a frozen input reads so too, so no ok
+        // before the next read.
         (None, true, _) => (
             ReadyState::Idle,
             "frames not compared yet: no earlier read".to_owned(),
+        ),
+        // Its node judges its newest window bad (no picture: camera-box
+        // keeps the last fps), whatever the fps says.
+        (None, false, _) if c.quality_health.as_deref() == Some("bad") => (
+            ReadyState::Idle,
+            c.quality_problems.first().map_or_else(
+                || "its node judges it bad".to_owned(),
+                |p| format!("its node judges it bad: {p}"),
+            ),
         ),
         (None, false, Some(f)) if f > 0.0 => (
             ReadyState::Ok,
@@ -408,16 +421,21 @@ pub fn video_now(latest: &crate::video::Latest) -> api::VideoReport {
     let (discovery_error, nodes, seen) = crate::video::live(latest);
     let connections = seen
         .into_iter()
-        .map(|s| api::VideoConn {
-            age_s: Some(i64::try_from(s.at.elapsed().as_secs()).unwrap_or(i64::MAX)),
-            fps: crate::video::Quality::of(&s.conn).0.fps,
-            received: s.received,
-            counts_received: s.conn.frames_received.as_u64().is_some(),
-            id: s.conn.id,
-            node: s.node,
-            kind: s.conn.kind,
-            direction: s.conn.direction,
-            ..api::VideoConn::default()
+        .map(|s| {
+            let quality = crate::video::Quality::of(&s.conn).0;
+            api::VideoConn {
+                age_s: Some(i64::try_from(s.at.elapsed().as_secs()).unwrap_or(i64::MAX)),
+                fps: quality.fps,
+                quality_health: quality.health,
+                quality_problems: quality.problems,
+                received: s.received,
+                counts_received: s.conn.frames_received.as_u64().is_some(),
+                id: s.conn.id,
+                node: s.node,
+                kind: s.conn.kind,
+                direction: s.conn.direction,
+                ..api::VideoConn::default()
+            }
         })
         .collect();
     api::VideoReport {
