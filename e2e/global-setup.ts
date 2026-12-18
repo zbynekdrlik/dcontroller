@@ -90,7 +90,12 @@ function startRig(): Promise<Server> {
           t.unref();
           timers.add(t);
           send(202, { id: r.id });
-        } else if (at === "GET /rig-test.json") send(200, { running, runs: [...runs, other] });
+        } else if (at === "GET /rig-test.json") {
+          // As dev1's rig server: a running test's partial report is listed
+          // too, verdict null and no end (review of PR #296).
+          const partial = running.map((r) => ({ ...r, ended: null, verdict: null, steps: [{ step: "lease", ok: true, lines: [] }] }));
+          send(200, { running, runs: [...partial, ...runs, other] });
+        }
         else if (at === "GET /_test/starts") send(200, starts);
         else if (at === "POST /_test/reset") {
           for (const t of timers) clearTimeout(t);

@@ -95,6 +95,9 @@ test("the rig test: started through its confirm, running, its report by verdict 
     await expect(run).toBeVisible();
     await expect(run).toContainText(RIG.venue);
     await expect(run).toContainText("5 min");
+    // Its partial report (verdict null, no end) is listed by the rig server
+    // while it runs: the page shows it as running, never as a report.
+    await expect(p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`)).toHaveCount(0);
     // Its start in local time (sk-SK: "18. 12. 2026 21:08:28").
     await expect(run).toContainText(/started \d{1,2}\. \d{1,2}\. \d{4} \d{1,2}:\d{2}:\d{2}/);
     // The rig server got this box's venue, the minutes chosen, and the
