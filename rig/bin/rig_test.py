@@ -34,6 +34,8 @@ of the report, never a traceback (a bug's traceback goes to stderr, the report n
 from __future__ import annotations
 
 import argparse
+import contextlib
+import http.client
 import json
 import os
 import re
@@ -155,9 +157,11 @@ class Ports:
     def run(self, cmd: list, env: dict, timeout: float, abort: threading.Event | None = None) -> Result:
         """One command in a session of its own. On a timeout, a stop or ABORT set (the lease lost) its group gets
         SIGINT, then SIGKILL, and subprocess.TimeoutExpired / Stopped / LeaseLost goes on."""
+        if abort is not None and abort.is_set():
+            raise LeaseLost()
+        deadline = time.monotonic() + timeout
         p = subprocess.Popen([str(c) for c in cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
-        deadline = time.monotonic() + timeout
         try:
             while True:
                 left = deadline - time.monotonic()
@@ -230,7 +234,7 @@ def read_readiness(ports: Ports, url: str) -> tuple:
         data = ports.http_json(url, READ_TIMEOUT_S)
     except ValueError as exc:
         return ("bad", f"the answer is no JSON ({exc})")
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         return ("unreachable", f"{type(exc).__name__}: {exc}")
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -331,6 +335,7 @@ class Lease:
 
     def __init__(self, ports: Ports, run_id: str, venue: str, group: str, hold_s: int, minutes: int):
         self.ports, self.run_id, self.group, self.hold_s = ports, run_id, group, hold_s
+        self.refused = False  # another holder holds the rig: nothing of this run was written
         self.job = f"rig-test {venue}"
         self.reason = f"dcontroller rig test of {venue}, {minutes} min under the event's load (#259)"
 
@@ -356,6 +361,7 @@ class Lease:
             return Step("lease", True, [f"the lease of {self.group} {how}, held until {until}"])
         held = re.search(r"RIG_LEASE_HELD_BY=(.*)", r.out)
         if r.rc == 1 and held:
+            self.refused = True
             return Step("lease", False, [f"the rig ({self.group}) is held by {held.group(1).strip()}"])
         return Step("lease", False, [f"the lease of {self.group} could not be taken (rc {r.rc})"] + _tail(r.out + r.err))
 
@@ -404,15 +410,24 @@ class Beater(threading.Thread):
 
 
 _CLEANING = False
+_STOPPED = False
 
 
 def _on_term(signum, frame):
     """SIGTERM (`systemctl --user stop rig-test-<id>`) or SIGINT (Ctrl-C): the run stops where it is and cleans
-    up. Once the clean-up runs, a stop is only a line: the load and the lease are never left half-stopped."""
-    if _CLEANING:
-        print("rig-test: stop asked during the clean-up: the clean-up goes on", file=sys.stderr)
+    up. Only the first stop raises: a second one, or any stop once the clean-up runs, is only a line, so the load
+    and the lease are never left half-stopped and the report always gets its verdict."""
+    global _STOPPED
+    if _CLEANING or _STOPPED:
+        print("rig-test: stop asked again: the run is already stopping and cleaning up", file=sys.stderr)
         return
+    _STOPPED = True
     raise Stopped()
+
+
+def install_stop_handlers() -> None:
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
 
 
 class RigTest:
@@ -585,8 +600,8 @@ class RigTest:
         self.lease = Lease(self.ports, self.id, self.venue, self.facts["lease"], self.minutes * 60 + HOLD_EXTRA_S,
                            self.minutes)
         step = self.lease.acquire()
-        if not step.ok:
-            self.lease = None  # refused: another holder's lease is never touched
+        if self.lease.refused:
+            self.lease = None  # held by another holder: nothing to release (a timed-out join may have written ours)
         self.lease_held = step.ok
         self.need(step, error=True)
         self.beater = Beater(self.lease, self.abort, self.beat_every)
@@ -598,8 +613,8 @@ class RigTest:
         self.need(step, error=error)
 
     def run(self) -> dict:
-        global _CLEANING
-        _CLEANING = False
+        global _CLEANING, _STOPPED
+        _CLEANING = _STOPPED = False
         failed = error = False
         try:
             self.work = tempfile.mkdtemp(prefix=f"rig-test-{self.id}-")
@@ -707,20 +722,28 @@ def main(argv=None, ports: Ports | None = None) -> int:
     except store.StoreError as exc:
         return _refused(a, now, str(exc))
     test = RigTest(ports, run_id, a.venue, a.minutes, venues[a.venue], out, a.readiness_url)
-    try:
-        with store.runner_lock(out):
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(store.runner_lock(out))
             test.save()
-            report = test.run()
-    except OSError as exc:
-        return _refused(a, now, f"the report {out} cannot be written: {exc}")
+        except store.StoreError as exc:
+            return _refused(a, now, str(exc))
+        except OSError as exc:
+            return _refused(a, now, f"the report {out} cannot be written: {exc}")
+        except Stopped:
+            return _refused(a, now, "stopped before the test began")
+        report = test.run()
     print(summary(report, out))
     return EXIT[report["verdict"]]
 
 
 def cli() -> int:
-    signal.signal(signal.SIGTERM, _on_term)
-    signal.signal(signal.SIGINT, _on_term)
-    return main()
+    install_stop_handlers()
+    try:
+        return main()
+    except Stopped:
+        print("rig-test: stopped before the test began", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

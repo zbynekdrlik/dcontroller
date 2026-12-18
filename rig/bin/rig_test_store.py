@@ -130,16 +130,43 @@ def lock_path(report: str) -> str:
 
 @contextlib.contextmanager
 def runner_lock(report: str):
-    """Held by the runner for its whole run: an exclusive flock on `<report>.lock` (created 0660 like the report).
-    Removed after the run, once the report's last version is written."""
+    """Held by the runner for its whole run: an exclusive flock on `<report>.lock` (created 0660 like the report),
+    taken at once or refused (StoreError: another runner writes that report). Removed after the run, once the
+    report's last version is written."""
     path = lock_path(report)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0), rlsc.SHARED_FILE_MODE)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise StoreError(f"another runner holds {path}") from exc
+        try:
+            yield
+        finally:
+            try:
+                os.unlink(path)
+            except OSError as exc:
+                print(f"[rig-test] {path} not removed: {exc}", file=sys.stderr)
     finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(path)
+        os.close(fd)
+
+
+def drop_dead_lock(report: str) -> None:
+    """Remove `<report>.lock` when no runner holds it (a runner killed with SIGKILL leaves the file)."""
+    path = lock_path(report)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        print(f"[rig-test] {path} cannot be opened ({exc}): left", file=sys.stderr)
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.unlink(path)
+    except OSError as exc:
+        print(f"[rig-test] {path} left ({exc})", file=sys.stderr)
+    finally:
         os.close(fd)
 
 

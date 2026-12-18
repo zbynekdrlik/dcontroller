@@ -156,6 +156,34 @@ def test_a_runner_that_died_frees_the_venue_and_its_report_is_finished_once_as_a
         assert s.start()[0] == 202
 
 
+def test_a_runner_that_ends_between_the_read_and_the_check_keeps_its_verdict(tmp_path):
+    """The listing reads every report, then asks whether each unfinished one runs. A runner that writes its last
+    version and lets its lock go in between must keep its verdict."""
+    with Server(tmp_path) as s:
+        run_id = s.start()[1]["id"]
+        path = store.report_path(s.report_dir, run_id)
+
+        def ended_meanwhile(name):
+            report = json.loads(pathlib.Path(path).read_text())
+            store.write_report(s.report_dir, dict(report, ended="2026-12-19T18:20:00Z", verdict="pass"))
+            return False
+
+        s.routes.unit_running = ended_meanwhile
+        [run] = s.listing()["runs"]
+    assert run["verdict"] == "pass" and run["ended"] == "2026-12-19T18:20:00Z"
+    assert json.loads(pathlib.Path(path).read_text())["verdict"] == "pass"
+
+
+def test_a_lock_left_by_a_killed_runner_goes_with_its_report(tmp_path):
+    with Server(tmp_path) as s:
+        run_id = s.start()[1]["id"]
+        path = store.report_path(s.report_dir, run_id)
+        pathlib.Path(path + ".lock").write_text("")  # a runner killed with SIGKILL leaves its lock file
+        s.systemd.running.clear()
+        [run] = s.listing()["runs"]
+    assert run["verdict"] == "error" and not os.path.exists(path + ".lock")
+
+
 def test_a_run_by_hand_holds_its_lock_and_counts_as_running(tmp_path):
     """A runner started from the command line has no unit: its report's lock says it runs (the 409 and the
     listing), and once it let go, its report is its own."""

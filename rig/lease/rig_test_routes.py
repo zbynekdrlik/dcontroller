@@ -124,6 +124,11 @@ class Routes:
         path = store.report_path(self.report_dir, run_id)
         if store.lock_held(path) or self.unit_running(unit_name(run_id)):
             return report, True
+        # The runner writes its last version before it lets its lock go: read it again, it may have just ended.
+        report = store.read_report(path) or report
+        if report.get("ended") is not None:
+            return report, False
+        store.drop_dead_lock(path)
         dead = dict(report, ended=store.utc(self.now()), verdict="error", steps=list(report.get("steps") or []) + [{
             "step": "runner", "ok": False,
             "lines": [f"the runner ended without finishing its report (no lock, unit {unit_name(run_id)} "

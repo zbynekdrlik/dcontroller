@@ -7,6 +7,7 @@ fake sshpass (test_e2e_production_load_1569.py's), so the venue's camera address
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
@@ -296,6 +297,9 @@ def test_an_unreachable_venue_box_and_an_empty_event_set_fail_by_name(tmp_path):
                                                      "(no [[event]] in its config)"]
     ports.reads = [{"nothing": 1}]
     assert "answered no readiness" in rt.readiness(ports, "http://x").lines[0]
+    ports.reads = [http.client.IncompleteRead(b"{\"ite")]
+    assert rt.readiness(ports, "http://x").lines[0].startswith("the venue's dcontroller (http://x) does not answer: "
+                                                               "IncompleteRead")
     ports.reads = [ValueError("Expecting value: line 1 column 1 (char 0)")]
     assert rt.readiness(ports, "http://x").lines == ["the venue's dcontroller (http://x) answered no readiness: the "
                                                      "answer is no JSON (Expecting value: line 1 column 1 (char 0))"]
@@ -333,6 +337,7 @@ SLOW_CHILD = """import signal, sys, time
 from pathlib import Path
 mark = Path(sys.argv[1])
 def stop(*a):
+    time.sleep(float(sys.argv[2]))  # a child that takes its time to stop what it started
     mark.write_text("SIGINT")
     sys.exit(0)
 signal.signal(signal.SIGINT, stop)
@@ -341,34 +346,43 @@ time.sleep(60)
 """
 
 
-def _slow_grade(tmp_path):
-    """A grade that runs as a real child through the real Ports.run: it marks its start and a SIGINT."""
+def _slow_grade(tmp_path, stop_s=0.0):
+    """A grade that runs as a real child through the real Ports.run: it marks its start and a SIGINT (STOP_S
+    seconds after it)."""
     mark = tmp_path / "child.mark"
     script = tmp_path / "slow_child.py"
     script.write_text(SLOW_CHILD)
 
     def grade(cmd, env, timeout, abort):
-        return rt.Ports.run(rt.Ports(), [sys.executable, str(script), str(mark)], env, timeout, abort=abort)
+        return rt.Ports.run(rt.Ports(), [sys.executable, str(script), str(mark), str(stop_s)], env, timeout,
+                            abort=abort)
     return mark, grade
 
 
 def _when(mark, then):
+    """THEN once the child marked its start; never when it did not start in 20 s (the test then fails on its own).
+    A test that sends a signal joins the thread before it puts the old handler back."""
     def wait():
         deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and not (mark.exists() and mark.read_text() == "started"):
+        while time.monotonic() < deadline:
+            if mark.exists() and mark.read_text() == "started":
+                then()
+                return
             time.sleep(0.05)
-        then()
-    threading.Thread(target=wait, daemon=True).start()
+    t = threading.Thread(target=wait, daemon=True)
+    t.start()
+    return t
 
 
 def test_a_lease_lost_during_the_grade_stops_it_at_once_and_is_an_error(tmp_path):
     ports = FakePorts(tmp_path)
     mark, ports.during_grade = _slow_grade(tmp_path)
-    _when(mark, lambda: _bash_lease('rig_lease_release "$@"', "pp-test-1"))
+    releaser = _when(mark, lambda: _bash_lease('rig_lease_release "$@"', "pp-test-1"))
     venues = rt.store.load_venues()
     test = rt.RigTest(ports, "pp-test-1", "pp", 10, venues["pp"], str(tmp_path / "r.json"), beat_every=0.1)
     t0 = time.monotonic()
     report = test.run()
+    releaser.join(timeout=30)
     assert time.monotonic() - t0 < 30, "the grade must not run on without the lease"
     assert mark.read_text() == "SIGINT", "the grade's child gets SIGINT, so it stops what it started"
     assert report["verdict"] == "error"
@@ -382,17 +396,62 @@ def test_a_lease_lost_during_the_grade_stops_it_at_once_and_is_an_error(tmp_path
 def test_a_sigterm_interrupts_the_grade_with_sigint_and_cleans_up(tmp_path):
     ports = FakePorts(tmp_path)
     mark, ports.during_grade = _slow_grade(tmp_path)
-    _when(mark, lambda: os.kill(os.getpid(), signal.SIGTERM))
     old = signal.signal(signal.SIGTERM, rt._on_term)
+    sender = _when(mark, lambda: os.kill(os.getpid(), signal.SIGTERM))
     try:
         rc, report = _run(tmp_path, ports)
     finally:
+        sender.join(timeout=30)
         signal.signal(signal.SIGTERM, old)
     assert rc == 2 and report["verdict"] == "error"
     assert mark.read_text() == "SIGINT"
     assert [s for s, _ in _steps(report)] == ["prepare", "lease", "readiness", "load", "stopped", "clean-up",
                                              "load totals"]
     assert "load-stop" in ports.kinds() and not _lease_dir().exists()
+
+
+def test_a_ctrl_c_stops_like_a_sigterm_through_the_clis_handlers(tmp_path):
+    old = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+    real_main = rt.main
+    try:
+        rt.main = lambda: 0
+        try:
+            assert rt.cli() == 0
+        finally:
+            rt.main = real_main
+        assert signal.getsignal(signal.SIGTERM) is rt._on_term and signal.getsignal(signal.SIGINT) is rt._on_term
+        ports = FakePorts(tmp_path)
+        mark, ports.during_grade = _slow_grade(tmp_path)
+        sender = _when(mark, lambda: os.kill(os.getpid(), signal.SIGINT))
+        rc, report = _run(tmp_path, ports)
+        sender.join(timeout=30)
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+    assert rc == 2 and mark.read_text() == "SIGINT"
+    assert "stopped" in [s for s, _ in _steps(report)] and not _lease_dir().exists()
+
+
+def test_a_second_stop_while_stopping_is_only_a_line(tmp_path, capsys):
+    ports = FakePorts(tmp_path)
+    mark, ports.during_grade = _slow_grade(tmp_path, stop_s=2.0)  # still stopping when the second stop comes
+
+    def twice():
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.5)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    old = signal.signal(signal.SIGTERM, rt._on_term)
+    sender = _when(mark, twice)
+    try:
+        rc, report = _run(tmp_path, ports)
+    finally:
+        sender.join(timeout=30)
+        signal.signal(signal.SIGTERM, old)
+    assert mark.read_text() == "SIGINT"
+    assert rc == 2 and report["verdict"] == "error" and report["ended"] is not None
+    assert not _lease_dir().exists()
+    assert "the run is already stopping and cleaning up" in capsys.readouterr().err
 
 
 def test_a_sigterm_during_the_clean_up_never_stops_it(tmp_path, capsys):
@@ -420,7 +479,7 @@ def test_a_sigterm_during_the_clean_up_never_stops_it(tmp_path, capsys):
     assert rc == 0 and report["verdict"] == "pass", report
     assert "stopped" not in [s for s, _ in _steps(report)]
     assert "the lease of pp released" in report["steps"][5]["lines"] and not _lease_dir().exists()
-    assert "stop asked during the clean-up: the clean-up goes on" in capsys.readouterr().err
+    assert "the run is already stopping and cleaning up" in capsys.readouterr().err
 
 
 def test_an_interrupted_acquire_still_releases_what_it_took(tmp_path):
@@ -430,6 +489,32 @@ def test_an_interrupted_acquire_still_releases_what_it_took(tmp_path):
     assert rc == 2 and [s for s, _ in _steps(report)] == ["prepare", "stopped", "clean-up"]
     assert report["steps"][2]["lines"] == ["the lease of pp released (its acquire was interrupted)"]
     assert not _lease_dir().exists(), "the holder the interrupted join wrote is released"
+
+
+def test_a_timed_out_acquire_still_releases_what_it_took(tmp_path):
+    ports = FakePorts(tmp_path)
+    ports.acquire_then = subprocess.TimeoutExpired("rig_lease_acquire", 30)
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and [s for s, _ in _steps(report)] == ["prepare", "lease", "clean-up"]
+    assert report["steps"][1]["lines"] == ["the lease of pp was not answered in 30 s"]
+    assert report["steps"][2]["lines"] == ["the lease of pp released (its acquire was interrupted)"]
+    assert not _lease_dir().exists(), "the holder the timed-out join wrote is released"
+
+
+def test_a_second_runner_on_the_same_report_is_refused(tmp_path, capsys):
+    out = tmp_path / "report.json"
+    with rt.store.runner_lock(str(out)):
+        assert rt.main(["--venue", "pp", "--minutes", "1", "--out", str(out), "--id", "pp-test-1"],
+                       ports=FakePorts(tmp_path)) == 2
+    assert f"another runner holds {out}.lock" in capsys.readouterr().err
+
+
+def test_no_command_starts_once_the_lease_is_lost(tmp_path):
+    lost = threading.Event()
+    lost.set()
+    with pytest.raises(rt.LeaseLost):
+        rt.Ports().run(["touch", str(tmp_path / "ran")], dict(os.environ), 10, abort=lost)
+    assert not (tmp_path / "ran").exists()
 
 
 # --- prepare ---------------------------------------------------------------------------------------------
