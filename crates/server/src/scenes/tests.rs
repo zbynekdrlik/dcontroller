@@ -253,7 +253,17 @@ fn the_preview_warns_of_a_source_label_its_device_does_not_have() {
     assert!(p.warnings.iter().any(|w| w == line), "{:?}", p.warnings);
     // Still sent (it is the scene's row), so a switch shows it.
     assert!(p.rows[1].change && !p.rows[1].held);
-    // Its TX labels not read yet: no guess.
+    // A receiver that reads the row's source connected hears it (Dante
+    // still answers a relabelled channel by its default name): no word.
+    let mut on = d.clone();
+    on.devices[0].channels.as_mut().unwrap().rx[0] =
+        rx(2, "R", src("ZUZKA mic 01", "tx-a"), Some("connected"));
+    assert!(preview(&scene, &on, &[]).rows[1].warnings.is_empty());
+    // Listed with no TX label read yet (a device just up): no guess.
+    let mut fresh = d.clone();
+    fresh.devices[1].channels.as_mut().unwrap().tx.clear();
+    assert!(preview(&scene, &fresh, &[]).rows[1].warnings.is_empty());
+    // Its channels not read at all: no guess either.
     d.devices[1].channels = None;
     assert!(preview(&scene, &d, &[]).rows[1].warnings.is_empty());
 }
