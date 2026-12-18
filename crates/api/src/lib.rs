@@ -870,6 +870,11 @@ pub struct VideoNode {
     /// `None` from a server before it.
     #[serde(default)]
     pub host: Option<String>,
+    /// The port of its URL in the node list, when it names one: vcapture
+    /// serves its status on the same port, so two cameras on one PC are
+    /// told apart by it (#289).
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
 /// A camera node's pictures lost at its capture in the last 5 minutes,
@@ -884,12 +889,11 @@ pub struct VideoCapture {
     /// The last 6 hours (#200).
     #[serde(default)]
     pub lost_6h: u64,
-    /// How long its stored history is, s (now less its oldest read): a
-    /// window longer than that holds only this much (#292: the rate a
-    /// minute is over what was read). 0 from a server before it: the
-    /// whole window.
+    /// What each window read of it, s (its reads there, one every 10 s;
+    /// windows as `lost_*`): the rate a minute is over what was read (#292).
+    /// 0 from a server before it: the whole window.
     #[serde(default)]
-    pub covered_s: u64,
+    pub covered_s: [u64; 4],
 }
 
 /// One video connection: a source into a sink, as the node that reports it

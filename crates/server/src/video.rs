@@ -596,8 +596,9 @@ pub struct State {
     pub conns: HashMap<String, Seen>,
     /// Each listed node's name and the host of its URL: the switch
     /// ports name a device by its address with it (#215), and the report
-    /// gives it as the node's `host` (#260: the machine it runs on).
-    pub hosts: Vec<(String, String)>,
+    /// gives it as the node's `host` (#260: the machine it runs on) and
+    /// the URL's port as its `port` (#289).
+    pub hosts: Vec<(String, String, Option<u16>)>,
     /// Each node's `loss_stages` as last read (#283): the nodes that
     /// publish them.
     pub stages: HashMap<String, Stages>,
@@ -663,6 +664,26 @@ pub fn url_host(url: &str) -> Option<&str> {
     let netloc = rest.split('/').next()?;
     let host = netloc.rsplit_once(':').map_or(netloc, |(h, _)| h);
     (!host.is_empty()).then_some(host)
+}
+
+/// Each listed node's name, the host of its URL and its port (when the
+/// URL names one), as [`State::hosts`] keeps them.
+pub fn hosts_of(listed: &[Listed]) -> Vec<(String, String, Option<u16>)> {
+    listed
+        .iter()
+        .filter_map(|l| {
+            let host = url_host(&l.url)?;
+            Some((l.name.clone(), host.to_owned(), url_port(&l.url)))
+        })
+        .collect()
+}
+
+/// The port of `url` when it names one (`http://10.77.9.62:8896/video.json`
+/// → 8896).
+pub fn url_port(url: &str) -> Option<u16> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let netloc = rest.split('/').next()?;
+    netloc.rsplit_once(':')?.1.parse().ok()
 }
 
 pub type Latest = Arc<RwLock<State>>;
@@ -773,6 +794,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                             error: Some("not asked yet".into()),
                                             capture: None,
                                             host: None,
+                                            port: None,
                                         },
                                         None,
                                     )
@@ -781,10 +803,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         .collect();
                     let names: Vec<&str> = nodes.iter().map(|l| l.name.as_str()).collect();
                     keep_listed(&mut st.conns, &names);
-                    st.hosts = nodes
-                        .iter()
-                        .filter_map(|l| url_host(&l.url).map(|h| (l.name.clone(), h.to_owned())))
-                        .collect();
+                    st.hosts = hosts_of(&nodes);
                     listed = nodes;
                 }
                 Err(e) => {
@@ -968,8 +987,13 @@ pub fn report(
                     host: st
                         .hosts
                         .iter()
-                        .find(|(name, _)| *name == n.name)
-                        .map(|(_, h)| h.clone()),
+                        .find(|(name, _, _)| *name == n.name)
+                        .map(|(_, h, _)| h.clone()),
+                    port: st
+                        .hosts
+                        .iter()
+                        .find(|(name, _, _)| *name == n.name)
+                        .and_then(|(_, _, p)| *p),
                     ..n.clone()
                 })
                 .collect(),
@@ -981,13 +1005,14 @@ pub fn report(
         if n.capture.is_some() {
             let id = capture_id(&n.name);
             let w = history.video_windows(&id, now)?;
-            let first = history.video_first(&id)?;
+            // What each window read of it: its reads, one every READ_EVERY.
+            let reads = history.video_reads(&id, now)?;
             n.capture = Some(api::VideoCapture {
                 lost_5m: w[0].0,
                 lost_1h: w[1].0,
                 lost_3h: w[2].0,
                 lost_6h: w[3].0,
-                covered_s: first.map_or(0, |t| u64::try_from(now - t).unwrap_or(0)),
+                covered_s: reads.map(|r| r * READ_EVERY.as_secs()),
             });
         }
     }

@@ -719,7 +719,7 @@ impl Reader {
                 k.by_ip.insert(ip, app);
             }
         }
-        for (name, host) in &self
+        for (name, host, _) in &self
             .sources
             .video
             .read()

@@ -920,13 +920,21 @@ impl Store {
         Ok(out)
     }
 
-    /// The time of a video connection's (or a camera's capture's) oldest
-    /// stored read, `None` with none (#292).
-    pub fn video_first(&self, conn: &str) -> Result<Option<i64>, String> {
-        self.conn()
-            .prepare_cached("SELECT MIN(t) FROM video WHERE conn = ?1")
-            .and_then(|mut q| q.query_row(params![conn], |r| r.get(0)))
-            .map_err(|e| e.to_string())
+    /// A video connection's (or a camera's capture's) reads stored in each
+    /// window of [`Store::video_windows`]: one row a read (#292).
+    pub fn video_reads(&self, conn: &str, now: i64) -> Result<[u64; 4], String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached("SELECT COUNT(*) FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3")
+            .map_err(|e| e.to_string())?;
+        let mut out = [0; 4];
+        for (i, span) in [300, 3600, 3 * 3600, 6 * 3600].into_iter().enumerate() {
+            let n: i64 = q
+                .query_row(params![conn, now - span, now], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            out[i] = u64::try_from(n).unwrap_or(0);
+        }
+        Ok(out)
     }
 
     /// A JPEG XS link's lost slices and its resend's counts (#281) in the
