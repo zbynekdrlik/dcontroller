@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """dcontroller#259 step 3 -- the stream PC's OBS outputs around the rig test's grade: is the stream on, is the
-recording on; with --stop each one on is stopped and both are read again (rig_test.py runs it before the grade
-without --stop, and in its clean-up).
+recording on; with --stop each one on is stopped and both are read again until off; with --until-off nothing is
+stopped, both are only read again until off (rig_test.py runs it before the grade with neither, and in its clean-up).
 
-    obs_outputs.py --venue pp [--stop] [--wait 60] [--deadline 80]
+    obs_outputs.py --venue pp [--stop | --until-off] [--wait 60] [--deadline 80]
 
 The grade (rig_links_check.py --drive) stops what it started in its `finally`, but a stop that fails there is only a
 line on its stderr, and a grade killed past its grace (SIGKILL) stops nothing. Whether an output on is the test's own
 is the caller's call: the rig test stops only after its own read before the grade showed both off, while it still
-holds the venue's lease.
+holds the venue's lease, and only when the grade may have left an output on (it did not end by itself, or a stop of
+its `finally` failed); after a grade that ended by itself it only reads (--until-off: a recording closes its file
+first), since an output on then is somebody else's.
 
 The venue's stream PC and the OBS client are rig_links_check's own (`venue()`, `Obs`): the box facts and
 obs_phase2.py come from mediabox's helper bundle through RIG_MEDIABOX_SCRIPTS (rig/bin/PROVENANCE.md). OBS's
@@ -16,12 +18,13 @@ websocket is on the rig LAN without a login.
 
 Prints one JSON object on stdout once OBS was read (`parse()` reads it back):
     {"before": {"streaming": bool, "recording": bool}, "stopped": ["Stream" | "Record", ...],
-     "stop_failed": {"Stream" | "Record": "<error>"}, "off_after": {"Stream" | "Record": <s after the stops>},
+     "stop_failed": {"Stream" | "Record": "<error>"}, "off_after": {"Stream" | "Record": <s until it read off>},
      "after": {"streaming": bool, "recording": bool} | null, "error": "<why after is null>" | null}
-Without --stop nothing is stopped and "after" is "before". "after" is null when the read after the stops failed or
-the deadline cut it. Every read and every stop is a line on stderr.
+Without --stop nothing is stopped ("stopped" and "stop_failed" stay empty); without --stop and --until-off "after" is
+"before". "after" is null when a read after the first one failed or the deadline cut it. Every read and every stop is
+a line on stderr. "off_after" counts from the stops (--stop) or from the first read (--until-off).
 
-Exit: 0 both off at the end; 1 one still on, or not read after the stops; 2 OBS could not be read at all (stderr
+Exit: 0 both off at the end; 1 one still on, or not read again; 2 OBS could not be read at all (stderr
 names why, no JSON) or usage.
 """
 from __future__ import annotations
@@ -87,19 +90,19 @@ def parse(text: str) -> dict | None:
     return found
 
 
-def outputs(host: str, stop: bool, found: dict, wait: float = WAIT_S) -> dict:
+def outputs(host: str, stop: bool, found: dict, wait: float = WAIT_S, until_off: bool = False) -> dict:
     """Fill FOUND (the caller's: what was done survives an exception) with OBS's two outputs on HOST. With STOP each
-    one on is stopped, on a connection of its own as rig_links_check's `finally` does, and both are read every
-    READ_EVERY_S until off or WAIT has passed. A stop that fails is named and the read after it still runs; a read
-    that fails raises."""
+    one on is stopped, on a connection of its own as rig_links_check's `finally` does; with STOP or UNTIL_OFF both
+    are read every READ_EVERY_S until off or WAIT has passed. A stop that fails is named and the read after it still
+    runs; a read that fails raises."""
     before = rig_links_check.Obs(host).load()
     found.update(before=before, stopped=[], stop_failed={}, off_after={}, after=None, error=None)
     _log(f"{host}: {_said(before)}")
-    if not stop or not any(before.values()):
+    if not (stop or until_off) or not any(before.values()):
         found["after"] = before
         return found
     for out, key in OUTPUTS:
-        if not before[key]:
+        if not stop or not before[key]:
             continue
         try:
             rig_links_check.Obs(host).call(f"Stop{out}")
@@ -123,7 +126,7 @@ def outputs(host: str, stop: bool, found: dict, wait: float = WAIT_S) -> dict:
             break
         time.sleep(READ_EVERY_S)
     found["after"] = after
-    _log(f"{host} {took:g} s after the stops: {_said(after)}")
+    _log(f"{host} {took:g} s {'after the stops' if stop else 'later'}: {_said(after)}")
     return found
 
 
@@ -137,8 +140,10 @@ def _seconds(text: str) -> float:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--venue", required=True)
-    p.add_argument("--stop", action="store_true", help="stop each output that is on, then read both again")
-    p.add_argument("--wait", type=float, default=WAIT_S, help="seconds a stopped output may take to read off")
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--stop", action="store_true", help="stop each output that is on, then read both again")
+    how.add_argument("--until-off", action="store_true", help="stop nothing, read both again until they are off")
+    p.add_argument("--wait", type=float, default=WAIT_S, help="seconds an output may take to read off")
     p.add_argument("--deadline", type=_seconds, default=DEADLINE_S, help="seconds for the whole check")
     a = p.parse_args(argv)
     found, armed = {}, [True]
@@ -151,7 +156,7 @@ def main(argv=None) -> int:
     signal.setitimer(signal.ITIMER_REAL, a.deadline)
     try:
         try:
-            outputs(rig_links_check.venue(a.venue)["stream"], a.stop, found, a.wait)
+            outputs(rig_links_check.venue(a.venue)["stream"], a.stop, found, a.wait, a.until_off)
         finally:
             armed[0] = False
             signal.setitimer(signal.ITIMER_REAL, 0)
@@ -161,7 +166,7 @@ def main(argv=None) -> int:
             return 2
         if found["after"] is None:
             found["error"] = f"{type(exc).__name__}: {exc}"
-            _log(f"OBS of venue {a.venue} not read after the stops: {found['error']}")
+            _log(f"OBS of venue {a.venue} not read again: {found['error']}")
     print(json.dumps(found))
     return 0 if found["after"] is not None and not any(found["after"].values()) else 1
 
