@@ -48,6 +48,14 @@ known duration and a reason; problem fixes have priority):
     (beaten by its own retries); only the HEAD of the fresh line gets the free rig, and a waiting
     camera-box gate is always the head. A 409 carries `queue_position` + `queue` (+ `queued`, the head).
 
+dcontroller#259 (the declared resources are HELD): two acquires on disjoint resources both get the
+lease (scripts/rig_lease_holders.py, through rig_lease_acquire). The line lets a waiter through at once
+when its atoms overlap no earlier waiter's (a ticket without `resources`, every camera-box gate's, holds
+the whole rig and so blocks everyone behind it); `queued` names the first overlapping waiter ahead of it
+(the head in plain FIFO). A 409's `holder` is the holder in the way: of the holders holding any of the
+acquirer's atoms, a live one first, then the earliest. The heartbeat, extend and release routes find the holder by its lease_id: its own
+`holders/<lease_id>.json`, or the single-holder holder.json.
+
 The lock itself is NEVER reimplemented here: every write runs the existing functions of
 scripts/lib/rig-lease.sh (rig_lease_acquire / rig_lease_refresh_if_mine / rig_lease_release) in a
 `bash` subprocess, arguments as argv only, with RIG_LEASE_DIR set to the server's lease dir. So the
@@ -82,6 +90,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import rig_lease_booking as rlb
+import rig_lease_holders as rlho
 import rig_lease_queue as rlq
 import rig_lease_refresh as rlh
 import rig_lease_resources as rlr
@@ -196,12 +205,12 @@ def _declared(body: dict, repo: str):
     return min(expected, rlb.ceiling_s(repo)), expected, reason, True
 
 
-def _resources(body: dict) -> str:
-    """issue 1450: the declared `resources` as the CSV RIG_LEASE_RESOURCES carries to the bash lib;
-    "" = undeclared (the whole rig). 400 on anything the table cannot resolve."""
+def _resources(body: dict):
+    """issue 1450: the declared `resources` -> (the CSV RIG_LEASE_RESOURCES carries to the bash lib, the
+    resolved atoms); ("", None) = undeclared (the whole rig). 400 on anything the table cannot resolve."""
     value = body.get("resources")
     if value is None:
-        return ""
+        return "", None
     if isinstance(value, str):
         names = rlr.split_names(value)
     elif isinstance(value, list) and all(isinstance(v, str) for v in value):
@@ -211,12 +220,12 @@ def _resources(body: dict) -> str:
     if not names:
         raise Reply(400, {"error": "bad_field", "field": "resources"})
     try:
-        rlr.resolve(names, rlr.load_table())
+        atoms = rlr.resolve(names, rlr.load_table())
     except rlr.UnknownResources as exc:
         raise Reply(400, {"error": "bad_field", "field": "resources", "unknown": exc.names})
     except rlr.TableError as exc:
         raise Reply(503, {"error": "lease_io", "detail": "resource table: %s" % exc})
-    return ",".join(names)
+    return ",".join(names), atoms
 
 
 def _bash(lease_dir: str, script: str, args: list, extra_env: dict | None = None):
@@ -231,15 +240,6 @@ def _bash(lease_dir: str, script: str, args: list, extra_env: dict | None = None
         raise Reply(503, {"error": "lease_io", "detail": type(exc).__name__})
 
 
-def _read_holder(lease_dir: str):
-    try:
-        with open(os.path.join(lease_dir, "holder.json"), encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
 def _public_holder(holder: dict | None):
     if holder is None:
         return None
@@ -247,11 +247,12 @@ def _public_holder(holder: dict | None):
 
 
 def _line(lease_dir: str, repo: str, run_id: str, run_url: str, job: str, hold: int, reason: str,
-          now: datetime) -> list:
-    """Beat this acquirer's ticket and return the fresh line. A side-file error is logged and the
-    line read as it stands: ordering fails open, the lock never does."""
+          now: datetime, atoms=None) -> list:
+    """Beat this acquirer's ticket (with its atoms, dcontroller#259) and return the fresh line. A
+    side-file error is logged and the line read as it stands: ordering fails open, the lock never does."""
     try:
-        rlq.beat(lease_dir, repo, run_id, run_url, job, now=now, priority=False, reason=reason, max_hold_s=hold)
+        rlq.beat(lease_dir, repo, run_id, run_url, job, now=now, priority=False, reason=reason, max_hold_s=hold,
+                 resources=atoms)
     except OSError as exc:
         print(f"[rig-lease] queue ticket for {repo}#{run_id} not written: {exc}", file=sys.stderr)
     return rlq.queue(lease_dir, now)
@@ -282,8 +283,34 @@ def _ask(lease_dir: str, **ask) -> None:
         print(f"[rig-lease] ask of {ask.get('repo')}#{ask.get('run_id')} not recorded: {exc}", file=sys.stderr)
 
 
-def _refused(lease_dir: str, stale_secs: int, line: list, repo: str, run_id: str, **extra) -> Reply:
-    state = rls.lease_state(lease_dir, datetime.now(timezone.utc), stale_secs)
+def _in_the_way(lease_dir: str, stale_secs: int, scope: str, refused_by_a_holder: bool) -> dict:
+    """dcontroller#259: the v1 answer for the acquirer's own atoms (SCOPE, "" = the whole rig): the holder
+    in its way. A refusal BY A HOLDER (REFUSED_BY_A_HOLDER) always names one: when none covers those atoms
+    (an old-protocol top refuses every join, whatever atoms it declared) the whole-rig answer. A refusal by
+    an earlier waiter keeps the scoped answer (null when no holder is in the way: `queued` names the
+    waiter). An unreadable resource table answers for the whole rig."""
+    now = datetime.now(timezone.utc)
+    if scope:
+        try:
+            doc = rls.lease_view(lease_dir, now, stale_secs, scope=scope)
+            if doc.get("held") or not refused_by_a_holder:
+                return doc
+        except rlr.TableError:
+            pass
+    return rls.lease_state(lease_dir, now, stale_secs)
+
+
+def _waiter_ahead(line: list, repo: str, run_id: str, atoms):
+    """dcontroller#259: the first waiter ahead of (repo, run_id) whose atoms overlap ATOMS, or None. Not
+    in the line (its ticket could not be written): every waiter is ahead of it."""
+    mine = rlq.position(line, repo, run_id)
+    ahead = line[:mine - 1] if mine else line
+    return next((e for e in ahead if rlho.overlap(e.get("resources"), atoms)), None)
+
+
+def _refused(lease_dir: str, stale_secs: int, line: list, repo: str, run_id: str, scope: str = "",
+             by_a_holder: bool = True, **extra) -> Reply:
+    state = _in_the_way(lease_dir, stale_secs, scope, by_a_holder)
     payload = {"acquired": False, "holder": state.get("holder"), "heartbeat_age_s": state.get("heartbeat_age_s"),
                "queue_position": rlq.position(line, repo, run_id), "queue": line}
     payload.update(extra)
@@ -304,7 +331,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     run_url = _field(body, "run_url", _RUN_URL)
     job = _field(body, "job", _JOB)
     hold, ceiling_hold, reason, legacy = _declared(body, repo)
-    resources = _resources(body)
+    resources, atoms = _resources(body)
     now = now or datetime.now(timezone.utc)
     note = f"by {repo}#{run_id} hold={hold}s{' legacy' if legacy else ''}"
     admission = rlb.admit(lease_dir, repo, run_id, hold, now)
@@ -313,13 +340,13 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
         _clear_ticket(lease_dir, repo, run_id)  # a peer stops on a 403: its place must not block the line
         return Reply(403, {"acquired": False, "error": "booking_required", "ceiling_s": admission.ceiling_s,
                            "window": rlb.window_text(repo), "max_hold_s": hold}, note)
-    line = _line(lease_dir, repo, run_id, run_url, job, hold, reason, now)
-    head = line[0] if line else None
-    if head is not None and (head["repo"], head["run_id"]) != (repo, run_id):
-        # issue 1580: the head of the line gets the free rig, never whoever polls first; this
-        # acquirer keeps its place and retries
-        reply = _refused(lease_dir, stale_secs, line, repo, run_id,
-                         queued={k: head[k] for k in ("repo", "run_id", "run_url", "job", "since", "beat")})
+    line = _line(lease_dir, repo, run_id, run_url, job, hold, reason, now, atoms)
+    ahead = _waiter_ahead(line, repo, run_id, atoms)
+    if ahead is not None:
+        # issue 1580: the head of the line gets the free rig, never whoever polls first; dcontroller#259:
+        # a waiter that overlaps no earlier one goes at once. This acquirer keeps its place and retries.
+        reply = _refused(lease_dir, stale_secs, line, repo, run_id, resources, by_a_holder=False,
+                         queued={k: ahead[k] for k in ("repo", "run_id", "run_url", "job", "since", "beat")})
         reply.note = note
         return reply
     release_at = rls.format_ts(now + timedelta(seconds=hold))
@@ -337,8 +364,8 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
             "RIG_LEASE_RESOURCES": resources,
         },
     )
-    holder = _read_holder(lease_dir)
-    if r.returncode == 0 and holder is not None and holder.get("lease_id") == lease_id:
+    holder = rlho.record_by_lease_id(lease_dir, lease_id)
+    if r.returncode == 0 and holder is not None:
         _clear_ticket(lease_dir, repo, run_id)
         if admission.booking is not None:
             _bind(lease_dir, repo, run_id, hold, now)
@@ -354,15 +381,18 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
             "legacy": legacy,
         }, note)
     if r.returncode == 1 and "RIG_LEASE_HELD_BY=" in r.stdout:
-        reply = _refused(lease_dir, stale_secs, line, repo, run_id)
+        reply = _refused(lease_dir, stale_secs, line, repo, run_id, resources)
         reply.note = note
         return reply
     raise Reply(503, {"error": "lease_io", "detail": "acquire rc=%d" % r.returncode})
 
 
-def _owned_holder(lease_dir: str, body: dict):
+def _owned_holder(lease_dir: str, body: dict, under_foreign_top: bool = False):
+    """The holder the body's lease_id names. dcontroller#259: a holder whose lockdir camera-box's copy took
+    over has lost the lease (heartbeat / extend 404); only its release (UNDER_FOREIGN_TOP) still finds it,
+    to clear its own files."""
     lease_id = _field(body, "lease_id", _LEASE_ID)
-    holder = _read_holder(lease_dir)
+    holder = rlho.record_by_lease_id(lease_dir, lease_id, under_foreign_top=under_foreign_top)
     if holder is None or not hmac.compare_digest(str(holder.get("lease_id", "")), lease_id):
         return None
     return holder
@@ -429,21 +459,21 @@ def _extend(lease_dir: str, body: dict, now: datetime | None) -> Reply:
         raise Reply(503, {"error": "lease_io", "detail": "extend %s" % status}, note)
     if admission.booking is not None:
         _bind(lease_dir, repo, run_id, hold, now)
-    after = _read_holder(lease_dir) or {}
+    after = rlho.record_by_lease_id(lease_dir, str(holder.get("lease_id", ""))) or {}
     return Reply(200, {"extended": True, "expected_release_at": after.get("expected_release_at"),
                        "max_hold_s": hold}, note)
 
 
 def release(lease_dir: str, body: dict) -> Reply:
-    holder = _owned_holder(lease_dir, body)
+    holder = _owned_holder(lease_dir, body, under_foreign_top=True)
     if holder is None:
         return Reply(200, {"released": False})
     r = _bash(lease_dir, 'rig_lease_release "$@"',
               [str(holder.get("run_id", "")), str(holder.get("lease_id", ""))])
     if r.returncode != 0:
         raise Reply(503, {"error": "lease_io", "detail": "release rc=%d" % r.returncode})
-    still = _read_holder(lease_dir)
-    return Reply(200, {"released": still is None or still.get("lease_id") != holder.get("lease_id")})
+    still = rlho.record_by_lease_id(lease_dir, str(holder.get("lease_id", "")), under_foreign_top=True)
+    return Reply(200, {"released": still is None})
 
 
 def handle(path: str, auth_header: str | None, raw_body: bytes | None, lease_dir: str,
