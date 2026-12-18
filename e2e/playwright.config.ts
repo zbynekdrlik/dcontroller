@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
-import { DSYNC, EVENT, FAR, INTERCOM, NOSETTINGS, PIN, SERVICE, SWITCHES, TLS, VDISPLAY, VIDEO, root, routed, run } from "./env";
+import { DSYNC, EVENT, FAR, INTERCOM, NOSETTINGS, PIN, RIG, SERVICE, SWITCHES, TLS, VDISPLAY, VIDEO, root, routed, run } from "./env";
 
 // The suite sends real Dante and mDNS packets (a test device, fake dstack
 // peers, floods, 96 s browsers): only inside isolated.sh's network
@@ -42,6 +42,9 @@ if (!process.env.TEST_WORKER_INDEX) {
   // not read it (`writeFileSync`'s mode is only a new file's, so set it).
   writeFileSync(SERVICE.tokenFile, `${SERVICE.token}\n`);
   chmodSync(SERVICE.tokenFile, 0o640);
+  // The rig test's token (#259), kept the same way.
+  writeFileSync(RIG.tokenFile, `${RIG.token}\n`);
+  chmodSync(RIG.tokenFile, 0o640);
 }
 writeFileSync(
   config,
@@ -58,6 +61,8 @@ writeFileSync(
     `[[event]]\nname = "${EVENT.obs}"\nvideo = "${VIDEO.obs}"\n` +
     `[[event]]\nname = "${EVENT.line}"\nvideo_line = "${VIDEO.conn}"\n` +
     `[[event]]\nname = "${EVENT.missing}"\ndevice = "${EVENT.missingDevice}"\n` +
+    // The rig test (#259 step 3): the stand-in rig server.
+    `[rig_test]\nurl = "http://${RIG.at}"\nvenue = "${RIG.venue}"\ntoken_file = "${RIG.tokenFile}"\n` +
     // The switch ports (#215): the stand-in switches on e2e1.
     `[switches]\ncommunity = "${SWITCHES.community}"\ninterface = "e2e1"\n` +
     // The web UI's own TLS (#247): the ACME and Cloudflare doubles.

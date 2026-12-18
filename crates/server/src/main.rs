@@ -224,6 +224,11 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         .tls
         .as_ref()
         .map(|t| Arc::new(dcontroller::tls::State::new(t)));
+    // The rig test's forwarding to dev1's rig server (#259 step 3): only
+    // with `[rig_test]`.
+    if let Some(r) = &cfg.rig_test {
+        info!(rig_server = %r.url, venue = %r.venue, token_file = %r.token_file.display(), "rig test");
+    }
     let shared = dcontroller::Shared {
         tls: tls_state.clone(),
         resend,
@@ -247,6 +252,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         dstack_pins,
         tally_wifi: Arc::new(cfg.tally_wifi.clone()),
         readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
+        rigtest: Arc::new(dcontroller::rigtest::RigTest::new(cfg.rig_test.clone())),
     };
     let router = app(&cfg.web_dir, shared);
     // The same router on the TLS listeners (each request marked by its

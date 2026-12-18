@@ -19,7 +19,9 @@ fn name_text(n: &Option<String>) -> String {
 /// "default", which only a rename's or a setting's absence means.
 fn value_text(kind: &str, n: &Option<String>) -> String {
     match (kind, n) {
-        ("tally", None) => "\u{2014}".to_owned(),
+        // A tally light or a rig test start (#259): no value is a dash,
+        // never "default".
+        ("tally" | "rig-test", None) => "\u{2014}".to_owned(),
         _ => name_text(n),
     }
 }
@@ -83,6 +85,9 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         // A service switched on or off (#260): its app and machine.
         ("service", "state") => format!("on/off of {} @ {}", e.rx_label, e.rx_device),
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
+        // The venue's rig test started (#259 step 3): asked the minutes,
+        // after the run's id.
+        ("rig-test", _) => format!("rig test @ {}", e.rx_device),
         // A tally light's number (#246): its letter, its service.
         ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
         // A device seen on a new switch port (#215), by its name and MAC.
@@ -194,6 +199,7 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
             | "resend"
             | "addressing"
             | "tally"
+            | "rig-test"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {
@@ -292,34 +298,6 @@ fn outage_row(o: &changes::Outage) -> AnyView {
     .into_any()
 }
 
-/// The reads of the changes in turn (#224): each read takes the next
-/// number, and its answer shows only when it is newer than the one shown.
-/// A slow older answer never puts older rows back, and answers that land
-/// while newer reads are out still show (on a rig the device list, which
-/// starts a read, changes on every poll).
-#[derive(Debug, Default, Clone, Copy)]
-struct Turns {
-    started: u64,
-    shown: u64,
-}
-
-impl Turns {
-    /// A new read's number.
-    fn start(&mut self) -> u64 {
-        self.started += 1;
-        self.started
-    }
-
-    /// Whether the answer of read `mine` shows; it is then the one shown.
-    fn take(&mut self, mine: u64) -> bool {
-        let newer = mine > self.shown;
-        if newer {
-            self.shown = mine;
-        }
-        newer
-    }
-}
-
 /// How many rows the Changes page shows before "show older".
 const CHANGES_PAGE: usize = 100;
 
@@ -329,12 +307,12 @@ pub fn ChangeLog() -> impl IntoView {
     // Read on open and again, in place, whenever the device list changes
     // (a change on the network shows): the page is never built again for
     // it, so its choices and scroll hold. An answer shows when it is newer
-    // than the one shown ([`Turns`]).
+    // than the one shown ([`pages::Turns`]).
     let devices = expect_context::<Ctl>().devices;
-    let turns = StoredValue::new(Turns::default());
+    let turns = StoredValue::new(pages::Turns::default());
     Effect::new(move |_| {
         devices.track();
-        let Some(mine) = turns.try_update_value(Turns::start) else {
+        let Some(mine) = turns.try_update_value(pages::Turns::start) else {
             return;
         };
         spawn_local(async move {
@@ -442,22 +420,6 @@ pub fn ChangeLog() -> impl IntoView {
 mod tests {
     use super::*;
     use crate::tests::site;
-
-    #[test]
-    fn an_answer_shows_only_when_it_is_newer_than_the_one_shown() {
-        let mut t = Turns::default();
-        let (one, two, three) = (t.start(), t.start(), t.start());
-        assert!(one < two && two < three);
-        // Answers that come while newer reads are out still show (a rig's
-        // device list changes on every poll: no answer would ever show).
-        assert!(t.take(one));
-        // A slow older answer after a newer one is not shown.
-        assert!(t.take(three));
-        assert!(!t.take(two));
-        assert!(!t.take(three));
-        let four = t.start();
-        assert!(t.take(four));
-    }
 
     #[test]
     fn a_map_setting_entry_names_its_device_and_both_words() {
@@ -657,6 +619,19 @@ mod tests {
         assert_eq!(value_text("tally", &None), "\u{2014}");
         assert_eq!(value_text("tally", &Some("cam3".into())), "cam3");
         assert_eq!(value_text("rename", &None), "default");
+        // The venue's rig test started (#259): the minutes asked, the run's
+        // id after; a refusal has none.
+        let rt = ChangeEntry {
+            kind: "rig-test".into(),
+            what: "start".into(),
+            rx_device: "pp".into(),
+            name_asked: Some("10 min".into()),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(change_target(&ix, &rt), "rig test @ pp");
+        assert_eq!(value_text("rig-test", &rt.name_after), "\u{2014}");
+        assert_eq!(value_text("rig-test", &rt.name_asked), "10 min");
+        assert_eq!(changes::device_of(&rt), None);
         assert_eq!(value_text("setting", &None), "default");
     }
 

@@ -637,3 +637,20 @@ table.sw-stints { min-width: 0; }
 .sw-tile small { display: block; color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; }
 .sw-tile b { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 .sw-detail .chart { min-height: 240px; }
+/* The venue's rig test (#259 step 3): Start, the test running, the
+   reports; the newest report's verdict is the page's headline. */
+.rt-start { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
+.rt-running { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }
+.rt-report { border-top: 1px solid var(--border); padding: 0.9rem 0; }
+.rt-report:first-of-type { border-top: 0; padding-top: 0.2rem; }
+.rt-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 1rem; margin-bottom: 0.6rem; }
+.rt-verdict { font-weight: 750; font-size: 1.25rem; letter-spacing: 0.03em; }
+.rt-report:first-of-type .rt-verdict { font-size: 2.4rem; line-height: 1.1; }
+.rt-verdict.ok { color: var(--ok); }
+.rt-verdict.warn { color: var(--warn); }
+.rt-verdict.bad { color: var(--bad); }
+.rt-sum { font-weight: 600; }
+.rt-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.55rem; }
+.rt-step-head { display: flex; align-items: center; gap: 0.5rem; }
+.rt-lines { margin: 0.2rem 0 0; padding-left: 1.2rem; font-family: var(--mono); font-size: 0.82rem; overflow-wrap: anywhere; }
+.rt-step.bad .rt-lines { color: var(--bad); }

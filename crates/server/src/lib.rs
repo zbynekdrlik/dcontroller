@@ -23,6 +23,7 @@ pub mod othernet;
 pub mod readiness;
 pub mod reroute;
 pub mod resend;
+pub mod rigtest;
 pub mod samename;
 pub mod scenes;
 pub mod services;
@@ -141,6 +142,13 @@ pub struct Config {
     /// the box's config.
     #[serde(default)]
     pub event: Vec<readiness::Entry>,
+    /// The on-demand rig test (#259 step 3): `[rig_test] url, venue,
+    /// token_file` names dev1's rig server, this box's venue and the
+    /// bearer token's file; the page starts the venue's test through it
+    /// and reads its reports. Site facts: in the box's config. Without it
+    /// the page says there is no rig test here.
+    #[serde(default)]
+    pub rig_test: Option<rigtest::Config>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -168,6 +176,9 @@ impl Config {
         }
         if let Some(t) = &cfg.tls {
             tls::check(t, cfg.bind).map_err(anyhow::Error::msg)?;
+        }
+        if let Some(r) = &cfg.rig_test {
+            rigtest::check(r).map_err(anyhow::Error::msg)?;
         }
         if let Some(proxy) = &cfg.sni {
             let others = sni::Others::new(cfg.bind, cfg.tls.as_ref());
@@ -263,6 +274,8 @@ pub struct Shared {
     pub tally_wifi: std::sync::Arc<Vec<String>>,
     /// The venue's event set and what the log last said of it (#294).
     pub readiness: std::sync::Arc<readiness::Event>,
+    /// The rig test's forwarding to dev1's rig server (#259 step 3).
+    pub rigtest: std::sync::Arc<rigtest::RigTest>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -1230,6 +1243,8 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/far", get(far_report).post(far_action))
         .route("/api/services", get(services_now))
         .route("/api/readiness", get(readiness::route))
+        .route("/api/rigtest", get(rigtest::now_route))
+        .route("/api/rigtest/start", post(rigtest::start_route))
         .route("/api/switches", get(switches::api::report_route))
         .route("/api/switches/port", get(switches::api::port_route))
         .route("/api/switches/devices", get(switches::api::devices_route))
