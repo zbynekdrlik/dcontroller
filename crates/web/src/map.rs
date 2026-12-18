@@ -404,6 +404,20 @@ pub struct Edge {
     /// (#219: a Dante line's late packets, still missing and its resend
     /// link); `None`: the kind's words for its state.
     pub words: Option<String>,
+    /// A camera's JPEG XS leg this video line also is (#289): the
+    /// service's row in its PC box says it as its leg
+    /// (`machines::rows::settle`); `None` for every other line.
+    pub sender: Option<Sender>,
+}
+
+/// What a camera's JPEG XS leg says of the video line it is (#289): its
+/// service's id, the leg's id, its own state and words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sender {
+    pub service: String,
+    pub leg: String,
+    pub state: State,
+    pub words: Option<String>,
 }
 
 /// A rig service's leg as the Map draws it (#198): its kind (`data-kind`
@@ -980,6 +994,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .map(|t| format!(" · {t}"))
             .collect();
         g.edges.push(Edge {
+            sender: None,
             sel: Sel::Video { id: c.id.clone() },
             from,
             to,
@@ -1284,6 +1299,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 sum.map_or(State::Unknown, |s| link_state(s, span))
             };
             g.edges.push(Edge {
+                sender: None,
                 sel: Sel::Link {
                     from: g.nodes[from].name.clone(),
                     to: dev.name.clone(),
@@ -1339,6 +1355,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 ("Dante", name.as_str())
             };
             g.edges.push(Edge {
+                sender: None,
                 sel: Sel::Bridge {
                     device: g.nodes[dev].name.clone(),
                     to_dante: dante,

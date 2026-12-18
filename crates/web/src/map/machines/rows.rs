@@ -186,12 +186,17 @@ pub fn settle(g: &mut Graph) {
     }
 }
 
-/// A leg in trouble in words: `cam1: no signal`.
-fn leg_words(g: &Graph, e: &super::super::Edge) -> String {
-    let id = match &e.sel {
+/// A leg's name in its service's lines: its id, else what it reaches.
+fn leg_id(g: &Graph, e: &super::super::Edge) -> String {
+    match &e.sel {
         super::super::Sel::Leg { id, .. } => id.clone(),
         _ => g.nodes[e.to].name.clone(),
-    };
+    }
+}
+
+/// A leg in trouble in words: `cam1: no signal`.
+fn leg_words(g: &Graph, e: &super::super::Edge) -> String {
+    let id = leg_id(g, e);
     format!(
         "{id}: {}",
         e.trouble
@@ -271,23 +276,32 @@ pub fn runs(names: &[String]) -> String {
 /// The lines about service `s`'s legs to other boxes (not its own parts
 /// in its frame): one for the fine ones, one each for those in trouble.
 fn legs_lines(g: &Graph, s: usize) -> Vec<(State, String)> {
-    let legs: Vec<_> = g
+    // Its legs drawn as lines, then a camera's JPEG XS leg that is a video
+    // line (#289): each with its own id, state and words.
+    let own = g
         .edges
         .iter()
         .filter(|e| e.leg.is_some() && e.from == s && !hidden_leg(g, e))
-        .collect();
+        .map(|e| (leg_id(g, e), e.state, e.trouble.clone()));
+    let merged = g
+        .edges
+        .iter()
+        .filter_map(|e| e.sender.as_ref())
+        .filter(|x| x.service == g.nodes[s].name)
+        .map(|x| (x.leg.clone(), x.state, x.words.clone()));
+    let legs: Vec<(String, State, Option<String>)> = own.chain(merged).collect();
     let mut out: Vec<(State, String)> = legs
         .iter()
-        .filter(|e| e.state >= State::Warn)
-        .map(|e| (e.state, leg_words(g, e)))
+        .filter(|l| l.1 >= State::Warn)
+        .map(|(id, state, words)| {
+            let words = words.clone().unwrap_or_else(|| state.class().to_owned());
+            (*state, format!("{id}: {words}"))
+        })
         .collect();
     let fine: Vec<String> = legs
         .iter()
-        .filter(|e| e.state < State::Warn)
-        .map(|e| match &e.sel {
-            super::super::Sel::Leg { id, .. } => id.clone(),
-            _ => g.nodes[e.to].name.clone(),
-        })
+        .filter(|l| l.1 < State::Warn)
+        .map(|l| l.0.clone())
         .collect();
     let mut fine = fine;
     fine.sort_by_key(|n| natural(n));

@@ -134,15 +134,20 @@ fn with_legs(
         // A camera's JPEG XS leg is the strih's line of the same link (#289).
         match drawn(video, s, &l) {
             Drawn::LeftOut => continue,
+            // `drawn` reads the report `map::with_video` drew, so the line
+            // is there; never a second line for it. A service that is off
+            // or not answering says nothing of it now: the server keeps its
+            // last status (review 2 of PR #291).
             Drawn::Video(id) => {
                 if let Some(e) = g
                     .edges
                     .iter_mut()
                     .find(|e| e.sel == Sel::Video { id: id.clone() })
+                    .filter(|_| !s.off() && !s.unreachable())
                 {
-                    merge(e, state, weak, &l);
-                    continue;
+                    merge(e, s, state, weak, &l);
                 }
+                continue;
             }
             Drawn::Own => {}
         }
@@ -166,6 +171,7 @@ fn with_legs(
             }
         }
         g.edges.push(Edge {
+            sender: None,
             sel: Sel::Leg {
                 service: s.id.clone(),
                 id: l.id.clone(),
@@ -207,8 +213,9 @@ pub enum Drawn {
 /// camera to the leg's end), never a second line; with the camera or that
 /// end left out of the Map (#182) it draws nothing, as the video line it
 /// is; any other leg, or one with no video read, is its own line. The
-/// camera is the service's machine, else its host by name (`host_box`'s
-/// rule: an address is no name).
+/// camera is the service's machine, its host by name (`host_box`'s rule:
+/// an address is no name), or the video node the report says runs at its
+/// host (`VideoNode.host`, #260).
 pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
     let Some(v) = video.filter(|_| l.kind.eq_ignore_ascii_case("jpeg-xs")) else {
         return Drawn::Own;
@@ -220,6 +227,16 @@ pub fn drawn(video: Option<&VideoReport>, s: &Service, l: &Link) -> Drawn {
         .iter()
         .map(|m| m.name.as_str())
         .chain([s.host.as_str(), short].into_iter().filter(|_| by_name))
+        .chain(
+            v.nodes
+                .iter()
+                .filter(|n| {
+                    n.host
+                        .as_deref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(&s.host))
+                })
+                .map(|n| n.name.as_str()),
+        )
         .collect();
     if camera.iter().chain([&l.to.as_str()]).any(|n| v.left_out(n)) {
         return Drawn::LeftOut;
@@ -254,7 +271,13 @@ pub fn leg_hash(video: Option<&VideoReport>, s: &Service, l: &Link) -> Option<St
 /// it as a video line's quality (#245, `map::health`); a sender's ok never
 /// makes a line its receiver does not measure clean. Its hover says what
 /// the sender says.
-fn merge(e: &mut Edge, state: State, weak: Option<String>, l: &Link) {
+fn merge(e: &mut Edge, s: &Service, state: State, weak: Option<String>, l: &Link) {
+    e.sender = Some(map::Sender {
+        service: s.id.clone(),
+        leg: l.id.clone(),
+        state,
+        words: weak.clone(),
+    });
     if state > e.state && (e.state != State::Unknown || state >= State::Warn) {
         let words = weak.unwrap_or_else(|| format!("the sender says {}", l.state()));
         e.state = state;
@@ -1076,6 +1099,7 @@ mod tests {
             {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "bad"}
         ]);
         g.edges.push(Edge {
+            sender: None,
             sel: Sel::Link {
                 from: "stage-io".into(),
                 to: "cambox2".into(),

@@ -435,9 +435,9 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
                 </div>
             }
         });
-        // The video report as last read: a camera's JPEG XS leg opens its
-        // video line (#289); a new report alone draws no panel again.
-        let legs = m.video.with_untracked(|v| {
+        // A camera's JPEG XS leg opens the video line it is (#289), as the
+        // report read now says.
+        let legs = m.video.with(|v| {
             let v = v.as_ref().and_then(|v| v.as_ref().ok());
             leg.with_value(|l| legs(&s, l.as_deref(), false, v))
         });
@@ -659,7 +659,7 @@ pub fn LegRow(service: String, id: String) -> impl IntoView {
                     .into_any()
             }
             Some(s) => {
-                let row = m.video.with_untracked(|v| {
+                let row = m.video.with(|v| {
                     let v = v.as_ref().and_then(|v| v.as_ref().ok());
                     id.with_value(|id| legs(&s, Some(id), true, v))
                 });
