@@ -386,6 +386,18 @@ test.describe("renames", () => {
       expect(saved.ok, saved.message).toBe(true);
       expect(await sceneRow()).toEqual({ channel: OLD, device: DEVICE });
 
+      // The scene's preview says the row whose source label the device
+      // does not have yet (#164: a switch would leave it unresolved).
+      await page.goto("/#map");
+      await nav(page, "scenes");
+      await page.locator(`[data-testid="scene-row"][data-name="${SCENE}"]`).getByTestId("scene-preview").click();
+      const missing = `${DEVICE} has no TX channel "${NEW}" now: the subscription will stay unresolved`;
+      await expect(page.locator(`[data-testid="preview-row"][data-rx="${LISTENER}/In R"]`)).toContainText(missing, {
+        timeout: 30_000,
+      });
+      await expect(page.getByTestId("scene-warning").filter({ hasText: missing })).toHaveCount(1);
+      await expect(page.locator(`[data-testid="preview-row"][data-rx="${LISTENER}/In L"]`)).not.toContainText("has no TX channel");
+
       // The dialog from the TX channel's head: its subscription, then the plan.
       await page.goto("/#routing");
       const matrix = page.getByTestId("matrix");

@@ -58,7 +58,21 @@ fn site() -> api::Devices {
                 rx(1, "L", src("Out 1", "tx-a"), Some("connected")),
             ],
         ),
-        dev("tx-a", "10.0.0.3:4440", vec![]),
+        // A transmitter has the TX labels the rows name.
+        api::Device {
+            channels: Some(api::Channels {
+                tx: ["Out 1", "Out 2"]
+                    .iter()
+                    .zip(1..)
+                    .map(|(label, channel)| api::TxChannel {
+                        channel,
+                        label: (*label).into(),
+                    })
+                    .collect(),
+                rx: vec![],
+            }),
+            ..dev("tx-a", "10.0.0.3:4440", vec![])
+        },
     ])
 }
 
@@ -204,6 +218,54 @@ fn the_preview_warns_about_missing_offline_moved_and_absent_sources() {
     // Rows a switch cannot set are marked, not counted as changes.
     assert!(!p.rows[0].missing && p.rows[1].missing && p.rows[2].missing);
     assert_eq!(p.changes, 0);
+}
+
+#[test]
+fn the_preview_warns_of_a_source_label_its_device_does_not_have() {
+    // #164: the tascam's TX 1 was reset from "ZUZKA mic 01" to "01" while
+    // two saved scenes still named the old label; a switch subscribed it
+    // and the row stayed unresolved, with no word in the preview.
+    let mut d = site();
+    d.devices[1].channels.as_mut().unwrap().tx = vec![
+        api::TxChannel {
+            channel: 1,
+            label: "01".into(),
+        },
+        api::TxChannel {
+            channel: 2,
+            label: "Out 1".into(),
+        },
+    ];
+    let scene = api::Scene {
+        name: "snv".into(),
+        devices: vec!["rx-a".into()],
+        rows: vec![
+            row("rx-a", 1, "L", src("OUT 1", "tx-a")),
+            row("rx-a", 2, "R", src("ZUZKA mic 01", "tx-a")),
+        ],
+        ..api::Scene::default()
+    };
+    let p = preview(&scene, &d, &[]);
+    // A label the device has, case aside: no word.
+    assert!(p.rows[0].warnings.is_empty(), "{:?}", p.rows[0].warnings);
+    let line = "tx-a has no TX channel \"ZUZKA mic 01\" now: the subscription will stay unresolved";
+    assert_eq!(p.rows[1].warnings, [line]);
+    assert!(p.warnings.iter().any(|w| w == line), "{:?}", p.warnings);
+    // Still sent (it is the scene's row), so a switch shows it.
+    assert!(p.rows[1].change && !p.rows[1].held);
+    // A receiver that reads the row's source connected hears it (Dante
+    // still answers a relabelled channel by its default name): no word.
+    let mut on = d.clone();
+    on.devices[0].channels.as_mut().unwrap().rx[0] =
+        rx(2, "R", src("ZUZKA mic 01", "tx-a"), Some("connected"));
+    assert!(preview(&scene, &on, &[]).rows[1].warnings.is_empty());
+    // Listed with no TX label read yet (a device just up): no guess.
+    let mut fresh = d.clone();
+    fresh.devices[1].channels.as_mut().unwrap().tx.clear();
+    assert!(preview(&scene, &fresh, &[]).rows[1].warnings.is_empty());
+    // Its channels not read at all: no guess either.
+    d.devices[1].channels = None;
+    assert!(preview(&scene, &d, &[]).rows[1].warnings.is_empty());
 }
 
 #[test]
