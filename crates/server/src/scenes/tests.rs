@@ -58,7 +58,21 @@ fn site() -> api::Devices {
                 rx(1, "L", src("Out 1", "tx-a"), Some("connected")),
             ],
         ),
-        dev("tx-a", "10.0.0.3:4440", vec![]),
+        // A transmitter has the TX labels the rows name.
+        api::Device {
+            channels: Some(api::Channels {
+                tx: ["Out 1", "Out 2"]
+                    .iter()
+                    .zip(1..)
+                    .map(|(label, channel)| api::TxChannel {
+                        channel,
+                        label: (*label).into(),
+                    })
+                    .collect(),
+                rx: vec![],
+            }),
+            ..dev("tx-a", "10.0.0.3:4440", vec![])
+        },
     ])
 }
 
