@@ -86,6 +86,12 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
         m.span.get(),
     );
     let value = format!("{} / {}", hl.clean, hl.measured);
+    // The venue's event set (#294): what it needs that is off or not doing
+    // its job, by name, first in the strip.
+    let event = m.ready.with(|r| match r {
+        Some(Ok(r)) => crate::readiness::tile(r),
+        _ => None,
+    });
     let mdns = expect_context::<crate::MdnsNow>().0.with(|x| {
         x.as_ref().map(|x| {
             let (value, sub, class) = crate::mdns::tile(x);
@@ -119,6 +125,7 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
         href: worst.unwrap_or_else(|| "#map".to_owned()),
     };
     let tiles = [
+        event,
         Some(connections),
         bridges,
         Some(devices),
@@ -286,6 +293,7 @@ mod tests {
             "tile-subs",
             "tile-network",
             "tile-mdns",
+            "tile-event",
         ] {
             assert!(!shows(id, "ok"), "{id} ok is hidden");
             assert!(shows(id, "warn"), "{id} warn shows");

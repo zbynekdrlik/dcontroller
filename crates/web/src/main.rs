@@ -42,6 +42,7 @@ mod netcfg;
 mod pages;
 mod panelmeters;
 mod parts;
+mod readiness;
 mod rename;
 mod renamed;
 mod resend;
@@ -147,6 +148,7 @@ fn App() -> impl IntoView {
         machine_draft: RwSignal::new(None),
         machine_note: RwSignal::new(None),
         services: RwSignal::new(None),
+        ready: RwSignal::new(None),
     };
     provide_context(mp);
     // A rig service's settings form (#197), kept across the detail's redraws.
