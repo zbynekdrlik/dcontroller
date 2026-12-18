@@ -1625,19 +1625,64 @@ mod tests {
 
     #[test]
     fn a_read_covers_the_time_since_the_last_read_of_the_same_run() {
-        // Review 8 of PR #291: a read of the same run covers the time since
-        // the run's last read (the camera ran on, its counters carry it); a
-        // first read or a new run covers one read's interval.
-        let c = |run: &str, lost| Counters {
+        // Review 8 and 9 of PR #291: a read of the same run covers the time
+        // since the run's last read (monotonic: a clock step moves nothing);
+        // a new run (another run_id, or the same with its counters' start
+        // moved) covers the time since its start, at most since the last
+        // read; a first read covers one read's interval and counts nothing.
+        let c = |run: &str, since: &str, lost| Counters {
             run_id: run.into(),
-            since: "s".into(),
+            since: since.into(),
             lost,
             ..Counters::default()
         };
-        let before = c("a", 3);
-        assert_eq!(covered_by(Some((&before, 1000)), &c("a", 9), 1600), 600);
-        assert_eq!(covered_by(Some((&before, 1000)), &c("b", 1), 1600), 10);
-        assert_eq!(covered_by(None, &c("a", 9), 1600), 10);
+        let at = std::time::Instant::now();
+        let s = std::time::Duration::from_secs;
+        let mut r = CaptureReads::default();
+        let t = 1_800_000_000;
+        assert_eq!(
+            r.read("cam", c("a", "2027-01-15T08:00:00Z", 3), at, t),
+            (0, 10)
+        );
+        assert_eq!(
+            r.read(
+                "cam",
+                c("a", "2027-01-15T08:00:00Z", 9),
+                at + s(600),
+                t + 9_999
+            ),
+            (6, 600)
+        );
+        // A new run started 120 s before its first read, an hour after the
+        // last: its loss since its start over those 120 s.
+        let start = t + 600 + 3600 - 120;
+        let since = time::OffsetDateTime::from_unix_timestamp(start)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        assert_eq!(
+            r.read("cam", c("b", &since, 4), at + s(4200), start + 120),
+            (4, 120)
+        );
+        // The same run_id with its start moved: a new run as well.
+        let later = time::OffsetDateTime::from_unix_timestamp(start + 100)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        assert_eq!(
+            r.read("cam", c("b", &later, 2), at + s(4230), start + 150),
+            (2, 30)
+        );
+        // A start it cannot read: one read's interval.
+        assert_eq!(
+            r.read("cam", c("x", "?", 1), at + s(4240), start + 160),
+            (1, 10)
+        );
+        // Another camera is its own.
+        assert_eq!(
+            r.read("cam2", c("a", "?", 5), at + s(4240), start + 160),
+            (0, 10)
+        );
     }
 
     #[test]
@@ -1805,15 +1850,17 @@ mod tests {
         let r = report(&latest, &history, now).unwrap();
         let c = r.nodes[0].capture.clone().unwrap().covered_s;
         assert_eq!(c[1], 610 + 600 + 1800, "the unread 10 min were read time");
-        assert_eq!(r.nodes[1].capture.clone().unwrap().covered_s[0], 10);
-        // Never more than the window (review 8 of PR #291: no earlier case
-        // passed it): 295 inside it and 10 more.
+        // A read in a window brings its whole time with its whole loss (review
+        // 9 of PR #291: clipped time beside unclipped loss read 30 a minute
+        // for a camera losing 1): the rate is the reads' loss over the reads'
+        // time, whatever the window's length.
+        assert_eq!(r.nodes[1].capture.clone().unwrap().covered_s[0], 600);
         let cam12 = capture_id("cam12");
         history.add_video(&cam12, &read(now - 5, 0, 400)).unwrap();
         history.add_video(&cam12, &read(now, 0, 10)).unwrap();
         latest.write().unwrap().nodes = vec![node("cam12", Some(api::VideoCapture::default()))];
         let r = report(&latest, &history, now).unwrap();
-        assert_eq!(r.nodes[0].capture.clone().unwrap().covered_s[0], 300);
+        assert_eq!(r.nodes[0].capture.clone().unwrap().covered_s[0], 410);
     }
 
     #[test]

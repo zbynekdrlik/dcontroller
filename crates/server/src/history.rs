@@ -2177,6 +2177,26 @@ mod bridge_tests {
     }
 
     #[test]
+    fn a_thinned_capture_point_keeps_the_time_its_reads_covered() {
+        // Review 9 of PR #291: a chart point made of several reads covers
+        // all their time.
+        let p = |t, covered| api::VideoPoint {
+            t,
+            lost: 1,
+            covered,
+            ..api::VideoPoint::default()
+        };
+        let out = thin_video(
+            vec![p(1, Some(10)), p(2, Some(600)), p(3, None), p(4, Some(10))],
+            2,
+        );
+        assert_eq!(
+            out.iter().map(|p| (p.lost, p.covered)).collect::<Vec<_>>(),
+            [(2, Some(610)), (2, Some(10))]
+        );
+    }
+
+    #[test]
     fn a_links_resend_counts_are_kept_thinned_and_none_stays_none() {
         let st = Store::memory().unwrap();
         for t in 0..4000 {

@@ -2821,8 +2821,8 @@ mod tests {
         assert_eq!(capture_state(&short(1, 20), Span::M5), State::Ok);
         assert_eq!(
             capture_state(&short(6, 600), Span::M5),
-            State::Warn,
-            "never more than the range"
+            State::Ok,
+            "its reads' loss over its reads' time: 0.6 a minute (review 9 of PR #291)"
         );
         // Each range by what it read (review 5 of PR #291).
         let windows = dcontroller_api::VideoCapture {
