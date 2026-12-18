@@ -141,8 +141,9 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
 /// What the connections tile says beside the lines' own health: the
 /// boxes' troubles and the video network's.
 pub struct Troubles<'a> {
-    /// Cameras losing frames at their capture (#124), by name.
-    pub capture: &'a [(String, u64)],
+    /// Cameras losing frames at their capture (#124) amber or red by the
+    /// rate (#292), worst first: (name, lost, state).
+    pub capture: &'a [(String, u64, map::State)],
     /// JPEG XS outputs a node judges warn or bad (#245).
     pub encoders: &'a [(String, String, map::State)],
     /// Cameras with a cambox whose tally light is not on its USB (#265).
@@ -151,6 +152,21 @@ pub struct Troubles<'a> {
     pub legs: &'a [(String, String, map::State)],
     /// The video network not seen (#124).
     pub video: Option<&'a str>,
+}
+
+/// The tile's words for the cameras losing frames at their capture at
+/// `state` (#292): the first one and its count, `and N more` of that state.
+fn capture_words(capture: &[(String, u64, map::State)], state: map::State) -> Option<String> {
+    let of: Vec<&(String, u64, map::State)> = capture.iter().filter(|c| c.2 == state).collect();
+    let (name, n, _) = of.first()?;
+    let more = match of.len() {
+        1 => String::new(),
+        k => format!(" and {} more", k - 1),
+    };
+    Some(format!(
+        "camera losing frames: {name} ({} lost at capture){more}",
+        map::num(*n)
+    ))
 }
 
 /// The tile's words for the legs of `state` in `legs` (worst first): the
@@ -166,12 +182,13 @@ fn leg_words(legs: &[(String, String, map::State)], state: map::State) -> Option
 
 /// The connections tile's class and words (#122, pure): the first
 /// trouble in this order wins — channels no live flow carries, audio lost,
-/// video frames lost, a camera losing frames at its capture, a JPEG XS
-/// output its node judges bad (the program encoder, #245), a video line
-/// its quality makes bad, the video network not seen, an output judged
-/// warn, a video line its quality makes warn, a cambox camera's tally
-/// light not on its USB (#265), video frames duplicated or skipped — else
-/// ok; the lines not measured are said after.
+/// video frames lost, a camera losing frames at its capture at 3 a minute
+/// or more (#292), a JPEG XS output its node judges bad (the program
+/// encoder, #245), a video line its quality makes bad, the video network
+/// not seen, an output judged warn, a video line its quality makes warn, a
+/// camera losing more than 1 a minute, a cambox camera's tally light not
+/// on its USB (#265), video frames duplicated or skipped — else ok; the
+/// lines not measured are said after.
 pub fn connections_words(
     hl: &map::Health,
     t: &Troubles,
@@ -208,15 +225,8 @@ pub fn connections_words(
                 more(hl.lost_video.len())
             ),
         )
-    } else if let Some((name, n)) = t.capture.first() {
-        (
-            "bad",
-            format!(
-                "camera losing frames: {name} ({} lost at capture){}",
-                map::num(*n),
-                more(t.capture.len())
-            ),
-        )
+    } else if let Some(w) = capture_words(t.capture, map::State::Bad) {
+        ("bad", w)
     } else if let Some(w) = map::encoder_words(t.encoders, map::State::Bad) {
         ("bad", w)
     } else if let Some(w) = map::quality_words(&hl.quality, map::State::Bad) {
@@ -228,6 +238,8 @@ pub fn connections_words(
     } else if let Some(w) = map::encoder_words(t.encoders, map::State::Warn) {
         ("warn", w)
     } else if let Some(w) = map::quality_words(&hl.quality, map::State::Warn) {
+        ("warn", w)
+    } else if let Some(w) = capture_words(t.capture, map::State::Warn) {
         ("warn", w)
     } else if let Some(w) = crate::lamps::tile_words(t.lamps) {
         ("warn", w)
@@ -357,7 +369,7 @@ mod tests {
             warn: 2,
             ..Health::default()
         };
-        let capture = vec![("cam4".to_owned(), 7)];
+        let capture = vec![("cam4".to_owned(), 7, State::Bad)];
         // The strih's program encoders (#245): one bad, one warn.
         let mut encoders = vec![
             q("strih · camera-box JPEG XS program", State::Bad),
@@ -365,7 +377,7 @@ mod tests {
         ];
         let trouble = Some("video node not answering: cam9 (timed out)");
         let words = |hl: &Health,
-                     capture: &[(String, u64)],
+                     capture: &[(String, u64, State)],
                      encoders: &[(String, String, State)],
                      t: Option<&str>| {
             let troubles = Troubles {
@@ -490,7 +502,7 @@ mod tests {
             warn: 2,
             ..Health::default()
         };
-        let say = |hl: &Health, lamps: &[(String, Trouble)], capture: &[(String, u64)]| {
+        let say = |hl: &Health, lamps: &[(String, Trouble)], capture: &[(String, u64, State)]| {
             connections_words(
                 hl,
                 &Troubles {
@@ -504,8 +516,26 @@ mod tests {
             )
         };
         // A camera losing frames and a line's quality come first.
-        let capture = [("cam4".to_owned(), 3)];
+        let capture = [("cam4".to_owned(), 3, State::Bad)];
         assert_eq!(say(&hl, &lamps, &capture).0, "bad");
+        // An amber capture loss (#292) after a line's amber quality, before
+        // the tally lights.
+        let amber = [("cam6".to_owned(), 8, State::Warn)];
+        assert_eq!(
+            say(&hl, &lamps, &amber).1,
+            "video cam2 → strih (quality now: cam2 → strih)"
+        );
+        let calm = Health {
+            quality: Vec::new(),
+            ..hl.clone()
+        };
+        assert_eq!(
+            say(&calm, &lamps, &amber),
+            (
+                "warn",
+                "camera losing frames: cam6 (8 lost at capture)".to_owned()
+            )
+        );
         assert_eq!(
             say(&hl, &lamps, &[]),
             (

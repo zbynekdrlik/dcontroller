@@ -890,7 +890,7 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
             ..calm("desk", "clock unlocked")
         }
     );
-    g.nodes[strih].capture = Some(("capture 3 lost".into(), false));
+    g.nodes[strih].capture = Some(("capture 3 lost".into(), State::Bad));
     assert_eq!(row(&g, strih).words, "capture 3 lost");
     g.nodes[hub].health = Some(State::Warn);
     assert_eq!(

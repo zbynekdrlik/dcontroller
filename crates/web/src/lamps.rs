@@ -363,7 +363,7 @@ mod tests {
         // A capture loss beside it: the worse state, both said.
         let mut g2 = graph(&[tally(json!([]))]);
         let cam3 = map::video_node_of(&g2, "cam3").unwrap();
-        g2.nodes[cam3].capture = Some(("capture 4 lost".into(), false));
+        g2.nodes[cam3].capture = Some(("capture 4 lost".into(), State::Bad));
         assert_eq!(
             map::node_state(&g2, cam3),
             (State::Bad, "capture 4 lost · no tally light".to_owned())

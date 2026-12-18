@@ -290,10 +290,12 @@ pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
             if n.leg_open && firewall {
                 trouble.push((State::Bad, crate::leg::OPEN.to_owned()));
             }
-            for (text, good) in [&n.badge, &n.capture].into_iter().flatten() {
-                if !good {
-                    trouble.push((State::Bad, text.clone()));
-                }
+            if let Some((text, false)) = &n.badge {
+                trouble.push((State::Bad, text.clone()));
+            }
+            // Its capture loss by its rate (#292).
+            if let Some((text, st)) = n.capture.as_ref().filter(|c| c.1 >= State::Warn) {
+                trouble.push((*st, text.clone()));
             }
             if let Some((text, st)) = n.dsync.as_ref().filter(|d| d.1 >= State::Warn) {
                 trouble.push((*st, text.clone()));

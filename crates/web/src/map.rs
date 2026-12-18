@@ -275,9 +275,10 @@ pub struct Node {
     /// Its own dsync clock (the device's follower or its PC's service,
     /// #124): the word and whether it is good; `None` when it gives none.
     pub dsync: Option<(String, State)>,
-    /// A camera's own loss at its capture (#124): the word and whether it
-    /// is clean; `None` for a box that counts none.
-    pub capture: Option<(String, bool)>,
+    /// A camera's own loss at its capture (#124): the word and its state
+    /// by its rate (#292, `capture_state`); `None` for a box that counts
+    /// none.
+    pub capture: Option<(String, State)>,
     /// The quality of the JPEG XS outputs a video node reports (#245: the
     /// strih's program encoder), its worst: the word and its state; `None`
     /// for a box that reports none.
@@ -1094,26 +1095,49 @@ pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
     }
 }
 
-/// A camera's box badge: its capture clean, or the frames it lost there.
-pub fn capture_badge(c: &dcontroller_api::VideoCapture, span: Span) -> (String, bool) {
-    match capture_lost(c, span) {
-        0 => ("capture ok".to_owned(), true),
-        n => (format!("capture {} lost", num(n)), false),
+/// A camera's capture loss as a colour by its rate in the window, lost
+/// pictures a minute (owner 18.12.2026, #292: "do 1 za minutu by to
+/// nemalo svietit … 2 za minutu zlto a 3 a viac cerveno"): up to 1 a
+/// minute none, above 1 amber, 3 and more red.
+pub fn capture_state(c: &dcontroller_api::VideoCapture, span: Span) -> State {
+    let per_min = capture_lost(c, span).saturating_mul(60);
+    let secs = span.secs().unsigned_abs();
+    if per_min <= secs {
+        State::Ok
+    } else if per_min < 3 * secs {
+        State::Warn
+    } else {
+        State::Bad
     }
 }
 
-/// The camera nodes that lost frames at their capture in the window, the
-/// most first: for the rig's health strip.
-pub fn capture_losses(v: &dcontroller_api::VideoReport, span: Span) -> Vec<(String, u64)> {
-    let mut out: Vec<(String, u64)> = v
+/// A camera's box badge: its capture clean, or the frames it lost there,
+/// coloured by their rate ([`capture_state`]).
+pub fn capture_badge(c: &dcontroller_api::VideoCapture, span: Span) -> (String, State) {
+    match capture_lost(c, span) {
+        0 => ("capture ok".to_owned(), State::Ok),
+        n => (format!("capture {} lost", num(n)), capture_state(c, span)),
+    }
+}
+
+/// The camera nodes whose capture loss in the window is amber or red
+/// ([`capture_state`]), the worst first, then the most lost: for the
+/// rig's health strip.
+pub fn capture_losses(v: &dcontroller_api::VideoReport, span: Span) -> Vec<(String, u64, State)> {
+    let mut out: Vec<(String, u64, State)> = v
         .nodes
         .iter()
         .filter_map(|n| {
-            let lost = capture_lost(n.capture.as_ref()?, span);
-            (lost > 0).then(|| (n.name.clone(), lost))
+            let c = n.capture.as_ref()?;
+            let state = capture_state(c, span);
+            (state >= State::Warn).then(|| (n.name.clone(), capture_lost(c, span), state))
         })
         .collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     out
 }
 
@@ -2741,6 +2765,46 @@ mod tests {
     }
 
     #[test]
+    fn a_cameras_capture_loss_is_coloured_by_its_rate_a_minute() {
+        // Owner 18.12.2026 (#292): up to 1 a minute no colour, above 1
+        // amber, 3 and more red; the same rate in every range.
+        let c = |n: u64| dcontroller_api::VideoCapture {
+            lost_5m: n,
+            lost_1h: n,
+            lost_3h: n,
+            lost_6h: n,
+        };
+        for (span, ok, warn, bad) in [
+            (Span::M5, 5, 6, 15),
+            (Span::H1, 60, 61, 180),
+            (Span::H6, 360, 361, 1080),
+        ] {
+            assert_eq!(capture_state(&c(0), span), State::Ok, "{span:?}");
+            assert_eq!(capture_state(&c(ok), span), State::Ok, "{span:?} {ok}");
+            assert_eq!(
+                capture_state(&c(warn), span),
+                State::Warn,
+                "{span:?} {warn}"
+            );
+            assert_eq!(
+                capture_state(&c(bad - 1), span),
+                State::Warn,
+                "{span:?} {}",
+                bad - 1
+            );
+            assert_eq!(capture_state(&c(bad), span), State::Bad, "{span:?} {bad}");
+        }
+        assert_eq!(
+            capture_badge(&c(5), Span::M5),
+            ("capture 5 lost".to_owned(), State::Ok)
+        );
+        assert_eq!(
+            capture_badge(&c(0), Span::M5),
+            ("capture ok".to_owned(), State::Ok)
+        );
+    }
+
+    #[test]
     fn a_cameras_capture_loss_is_its_boxs_badge_and_a_line_in_the_strip() {
         use dcontroller_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
         let mut g = build(&net(), None, Span::H1);
@@ -2770,7 +2834,7 @@ mod tests {
             nodes: vec![
                 node("cam2", "cambox", Some(lost(0, 1200))),
                 node("cam3", "cambox", Some(lost(0, 0))),
-                node("cam9", "cambox", Some(lost(4, 4))),
+                node("cam9", "cambox", Some(lost(8, 8))),
                 node("strih", "obs", None),
             ],
             connections: vec![conn("a", "cam2"), conn("b", "cam3")],
@@ -2785,23 +2849,28 @@ mod tests {
         };
         assert_eq!(
             badge("cam2"),
-            Some(("capture 1 200 lost".to_owned(), false))
+            Some(("capture 1 200 lost".to_owned(), State::Bad))
         );
-        assert_eq!(badge("cam3"), Some(("capture ok".to_owned(), true)));
+        assert_eq!(badge("cam3"), Some(("capture ok".to_owned(), State::Ok)));
         // An OBS box counts no capture: no badge.
         assert_eq!(badge("strih"), None);
         // A camera with no line has no box; the strip still names it.
         assert!(g.nodes.iter().all(|n| n.name != "cam9"));
+        // By the rate (#292): cam2's 20 a minute is red in the hour, cam9's
+        // 8 are amber in 5 minutes (1.6 a minute) and nothing in the hour.
         assert_eq!(
             capture_losses(&v, Span::H1),
-            [("cam2".to_owned(), 1200), ("cam9".to_owned(), 4)]
+            [("cam2".to_owned(), 1200, State::Bad)]
         );
-        assert_eq!(capture_losses(&v, Span::M5), [("cam9".to_owned(), 4)]);
+        assert_eq!(
+            capture_losses(&v, Span::M5),
+            [("cam9".to_owned(), 8, State::Warn)]
+        );
         // In 5 minutes cam2 lost nothing: its badge says so.
         let mut g5 = build(&net(), None, Span::M5);
         with_video(&mut g5, &v, Span::M5);
         let b = g5.nodes.iter().find(|n| n.name == "cam2").unwrap();
-        assert_eq!(b.capture, Some(("capture ok".to_owned(), true)));
+        assert_eq!(b.capture, Some(("capture ok".to_owned(), State::Ok)));
         // A box that already has its clock's badge (a Dante device of the
         // same name) keeps both, each in its own place.
         let mut gd = build(&net(), None, Span::H1);
@@ -2819,7 +2888,8 @@ mod tests {
         with_video(&mut gd, &both, Span::H1);
         let n = gd.nodes.iter().find(|n| n.name == dev).unwrap();
         assert!(n.badge.is_some());
-        assert_eq!(n.capture, Some(("capture 2 lost".to_owned(), false)));
+        // 2 in the hour: said, no colour (#292).
+        assert_eq!(n.capture, Some(("capture 2 lost".to_owned(), State::Ok)));
         let out = svg(&gd, &layout(&gd), None);
         assert!(out.contains(r#"data-testid="map-node-capture""#), "{out}");
     }

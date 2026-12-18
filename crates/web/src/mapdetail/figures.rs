@@ -100,7 +100,7 @@ fn device(d: Detail, name: &str) -> AnyView {
             (k, b) => format!("{k} · {b} in trouble"),
         };
         let (st, word) = map::node_state(g, n);
-        let word_of = |b: &Option<(String, bool)>| b.as_ref().map_or_else(|| "–".to_owned(), |c| c.0.clone());
+        let word_of = |b: Option<&String>| b.map_or_else(|| "–".to_owned(), Clone::clone);
         let own = match node.kind {
             map::NodeKind::Missing => tile(
                 "map-fig-state",
@@ -110,18 +110,20 @@ fn device(d: Detail, name: &str) -> AnyView {
                 false,
             )
             .into_any(),
-            map::NodeKind::Video => tile(
+            // Amber or red by its rate (#292).
+            map::NodeKind::Video => tile_in(
                 "map-fig-state",
                 "Capture".to_owned(),
-                word_of(&node.capture),
+                word_of(node.capture.as_ref().map(|c| &c.0)),
                 node.lines[0].clone(),
-                node.capture.as_ref().is_some_and(|c| !c.1),
+                node.capture.as_ref().map_or(map::State::Ok, |c| c.1),
+                String::new(),
             )
             .into_any(),
             _ => tile(
                 "map-fig-state",
                 "Clock".to_owned(),
-                word_of(&node.badge),
+                word_of(node.badge.as_ref().map(|c| &c.0)),
                 node.dsync.as_ref().map_or_else(String::new, |c| c.0.clone()),
                 node.badge.as_ref().is_some_and(|c| !c.1),
             )
