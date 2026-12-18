@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
-import { DSYNC, FAR, INTERCOM, NOSETTINGS, PIN, SERVICE, SWITCHES, TLS, VDISPLAY, VIDEO, root, routed, run } from "./env";
+import { DSYNC, EVENT, FAR, INTERCOM, NOSETTINGS, PIN, SERVICE, SWITCHES, TLS, VDISPLAY, VIDEO, root, routed, run } from "./env";
 
 // The suite sends real Dante and mDNS packets (a test device, fake dstack
 // peers, floods, 96 s browsers): only inside isolated.sh's network
@@ -51,6 +51,13 @@ writeFileSync(
     `[[services]]\naddress = "${SERVICE.at}"\ntoken_file = "${SERVICE.tokenFile}"\n[[services]]\naddress = "${INTERCOM.at}"\n[[services]]\naddress = "${VDISPLAY.at}"\n[[services]]\naddress = "${NOSETTINGS.at}"\n` +
     // The rig's pin file (#277): the stand-in global-setup.ts serves.
     `[[dstack_pins]]\nmodel = "${PIN.model}"\nurl = "http://${PIN.at}${PIN.path}"\nkey = "${PIN.key}"\n` +
+    // The venue's event set (#294): stand-ins that answer, and one device
+    // nobody runs.
+    `[[event]]\nname = "${EVENT.display}"\nservice = "${SERVICE.at}"\n` +
+    `[[event]]\nname = "${EVENT.device}"\ndevice = "${SERVICE.device}"\n` +
+    `[[event]]\nname = "${EVENT.obs}"\nvideo = "${VIDEO.obs}"\n` +
+    `[[event]]\nname = "${EVENT.line}"\nvideo_line = "${VIDEO.conn}"\n` +
+    `[[event]]\nname = "${EVENT.missing}"\ndevice = "${EVENT.missingDevice}"\n` +
     // The switch ports (#215): the stand-in switches on e2e1.
     `[switches]\ncommunity = "${SWITCHES.community}"\ninterface = "e2e1"\n` +
     // The web UI's own TLS (#247): the ACME and Cloudflare doubles.

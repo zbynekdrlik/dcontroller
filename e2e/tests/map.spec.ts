@@ -97,7 +97,9 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(top.getByTestId("tile-clock")).toHaveClass(/\bbad\b/);
   // The bridge's underruns, the devices, subscriptions, network and mDNS:
   // shown only in trouble (each forced into it in `lean.spec.ts`).
-  const okTiles = await top.locator(".tile.ok").evaluateAll((l) => l.map((t) => (t as HTMLElement).dataset.testid));
+  // Class and testid read in one go (a tile's element is reused by
+  // position when another comes before it, lean.spec.ts).
+  const okTiles = await top.locator("a.tile").evaluateAll((l) => l.filter((t) => t.classList.contains("ok")).map((t) => (t as HTMLElement).dataset.testid));
   expect(okTiles.filter((id) => id !== "tile-connections" && id !== "tile-clock")).toEqual([]);
   // None cuts its text (#213, owner 8.12.2026: the strip wraps instead,
   // here at 1280 px).

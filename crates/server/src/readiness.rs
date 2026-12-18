@@ -1,0 +1,462 @@
+//! The venue's readiness for an event (#294, owner 18.12.2026: "teraz som
+//! zistil ze stage display nebol zapnuty, predtym ze shading nb nebol
+//! zapnuty"): the box's config names every machine and screen an event
+//! needs (`[[event]]`, a site fact), each with ONE read dcontroller already
+//! makes. [`judge`] (pure) turns those reads into ok / off / idle with the
+//! reason; `GET /api/readiness` gives it, the Map's strip says the ones not
+//! ok by name, the rig test reads it first and fails on them by name.
+//!
+//! A thing's own verdict is its project's (the ROZHODNUTÉ on #294): a rig
+//! service is judged by its contract v2 status (`health`, `state`), and the
+//! event may name one field of that status that must hold (`pointer` +
+//! `equals`); dcontroller never re-implements a project's "doing its job"
+//! from its private endpoints. The kinds of read:
+//!
+//! - `service = "<id as in [[services]]>"`: ok while it answers, its
+//!   health is ok or warn, it is not switched off, and its `pointer` (a
+//!   JSON pointer into its status) equals `equals` (default `true`).
+//! - `device = "<Dante device name>"`: ok while it is listed now.
+//! - `video = "<video node name>"`: ok while it answers.
+//! - `video_line = "<video connection id>"`: ok while its node reports it
+//!   (within [`LINE_FRESH_S`]) and frames arrive: the frames its newest
+//!   read received (`VideoConn.received`, camera-box's `frames_received`
+//!   grown since the read before: a frozen NDI input keeps being reported
+//!   with the same count, the same last latency and its node answering).
+//!   A counting node's first read (or its first after a failed ask) has
+//!   nothing to compare: idle until the next. A frozen input reads so too.
+//!   the next. A node that counts none is judged by its JPEG XS window's
+//!   fps, else by being reported.
+//!
+//! The reads are the readers' live state, never the history DB
+//! (`video::live`, `Services::snapshot`, `dante::snapshot`). A change of an
+//! entry's state is logged when the set is read (the Map reads it every
+//! 10 s while open, the rig test before it grades).
+
+use std::sync::Mutex;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use dcontroller_api as api;
+use dcontroller_api::service as svc;
+use serde::Deserialize;
+use serde_json::Value;
+use tracing::{info, warn};
+
+use api::{ReadKind, ReadyState};
+
+/// How long a video connection may go unreported and still count, s: its
+/// node's last [`crate::video::MISSES`] reads.
+pub const LINE_FRESH_S: i64 =
+    crate::video::MISSES as i64 * crate::video::READ_EVERY.as_secs() as i64;
+/// The longest name an entry may carry (a place's name's limit).
+pub const NAME_MAX: usize = 64;
+
+/// One `[[event]]` entry of the box's config: the owner's word for a
+/// thing the event needs and the one read that says it is on and doing its
+/// job.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    /// The owner's word, shown as it is.
+    pub name: String,
+    /// A rig service by its id, as `[[services]]` names it.
+    #[serde(default)]
+    pub service: Option<String>,
+    /// A field of the service's status that must hold (a JSON pointer).
+    #[serde(default)]
+    pub pointer: Option<String>,
+    /// What that field must equal (default `true`).
+    #[serde(default)]
+    pub equals: Option<Value>,
+    /// A Dante device by its name.
+    #[serde(default)]
+    pub device: Option<String>,
+    /// A video node by its name.
+    #[serde(default)]
+    pub video: Option<String>,
+    /// A video connection by its id.
+    #[serde(default)]
+    pub video_line: Option<String>,
+}
+
+impl Entry {
+    /// Its read: the kind and what it names (exactly one, [`check`]).
+    pub fn read(&self) -> api::ReadyRead {
+        let (kind, target) = [
+            (ReadKind::Service, &self.service),
+            (ReadKind::Device, &self.device),
+            (ReadKind::Video, &self.video),
+            (ReadKind::VideoLine, &self.video_line),
+        ]
+        .into_iter()
+        .find_map(|(k, t)| Some((k, t.as_ref()?.trim().to_owned())))
+        .unwrap_or_default();
+        let target = match kind {
+            // The id the reader keeps (`host:port`, port 80 when none).
+            ReadKind::Service => crate::services::address(&target).unwrap_or(target),
+            _ => target,
+        };
+        api::ReadyRead {
+            kind,
+            target,
+            pointer: self.pointer.clone(),
+        }
+    }
+}
+
+/// Checks the config's event set against its `[[services]]` ids (from
+/// `services::check`): each entry a plain name (at most [`NAME_MAX`]
+/// characters, none twice, case aside) with exactly one read, a service
+/// one `[[services]]` names, a `pointer` (a JSON pointer to a field, `/…`)
+/// and `equals` only with a service, `equals` only with a `pointer`.
+pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
+    let mut names: Vec<&str> = Vec::new();
+    for e in entries {
+        let name = e.name.trim();
+        if name.is_empty() || name.chars().count() > NAME_MAX || name.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "event {:?}: a name is 1 to {NAME_MAX} plain characters",
+                e.name
+            ));
+        }
+        if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            return Err(format!("event {name:?} is named twice in [[event]]"));
+        }
+        names.push(name);
+        let reads = [&e.service, &e.device, &e.video, &e.video_line];
+        if reads.iter().filter(|r| r.is_some()).count() != 1 {
+            return Err(format!(
+                "event {name:?}: names exactly one read: service, device, video or video_line"
+            ));
+        }
+        if let Some(t) = reads.into_iter().flatten().next()
+            && (t.trim().is_empty() || t.chars().any(char::is_control))
+        {
+            return Err(format!("event {name:?}: its read names nothing"));
+        }
+        if let Some(s) = &e.service {
+            let id = crate::services::address(s).map_err(|m| format!("event {name:?}: {m}"))?;
+            if !services.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                return Err(format!(
+                    "event {name:?}: service {id} is not in [[services]]"
+                ));
+            }
+        } else if e.pointer.is_some() || e.equals.is_some() {
+            return Err(format!(
+                "event {name:?}: pointer and equals read a service's status"
+            ));
+        }
+        if e.equals.is_some() && e.pointer.is_none() {
+            return Err(format!("event {name:?}: equals needs a pointer"));
+        }
+        // A field, never the whole status (`""` would compare all of it).
+        if let Some(p) = &e.pointer
+            && !(p.starts_with('/') && p.len() > 1)
+        {
+            return Err(format!(
+                "event {name:?}: pointer {p:?} names no field (a JSON pointer, /…)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every entry judged by its read (pure, in the config's order): the rig
+/// services as last read, the Dante devices listed now, the video network
+/// as its reader last saw it ([`video_now`]).
+pub fn judge(
+    entries: &[Entry],
+    services: &[svc::Service],
+    devices: &api::Devices,
+    video: &api::VideoReport,
+) -> Vec<api::ReadyItem> {
+    entries
+        .iter()
+        .map(|e| {
+            let read = e.read();
+            let (state, why) = match read.kind {
+                ReadKind::Service => service(
+                    &read.target,
+                    e.pointer.as_deref(),
+                    e.equals.as_ref(),
+                    services,
+                ),
+                ReadKind::Device => device(&read.target, devices),
+                ReadKind::Video => video_node(&read.target, video),
+                ReadKind::VideoLine => video_line(&read.target, video),
+            };
+            api::ReadyItem {
+                name: e.name.trim().to_owned(),
+                state,
+                why,
+                read,
+            }
+        })
+        .collect()
+}
+
+/// A rig service: off while it does not answer or is switched off; idle
+/// while its own health is bad (or names none) or the field the event
+/// needs does not hold; else ok.
+fn service(
+    id: &str,
+    pointer: Option<&str>,
+    equals: Option<&Value>,
+    all: &[svc::Service],
+) -> (ReadyState, String) {
+    let Some(s) = all.iter().find(|s| s.id.eq_ignore_ascii_case(id)) else {
+        return (
+            ReadyState::Off,
+            "not among the rig services read".to_owned(),
+        );
+    };
+    let (health, words) = s.state();
+    if s.error.is_some() {
+        // "no answer: …", or "not asked yet" right after the start.
+        return (ReadyState::Off, words);
+    }
+    if s.off() {
+        return (ReadyState::Off, "switched off".to_owned());
+    }
+    match health {
+        "ok" | "warn" => {}
+        "bad" => {
+            return (
+                ReadyState::Idle,
+                s.problems
+                    .first()
+                    .map_or_else(|| "health bad".to_owned(), |p| format!("health bad: {p}")),
+            );
+        }
+        // Its status names no health, or one the contract has no word for.
+        _ => return (ReadyState::Idle, words),
+    }
+    if let Some(p) = pointer {
+        let want = equals.cloned().unwrap_or(Value::Bool(true));
+        match s.status.pointer(p) {
+            None => return (ReadyState::Idle, format!("{p} is not in its status")),
+            Some(v) if !same(v, &want) => {
+                return (ReadyState::Idle, format!("{p} is {v}, wanted {want}"));
+            }
+            Some(_) => {}
+        }
+    }
+    let why = match (health, s.problems.first()) {
+        ("warn", Some(p)) => format!("answers, warn: {p}"),
+        ("warn", None) => "answers, warn".to_owned(),
+        _ => "answers, health ok".to_owned(),
+    };
+    (ReadyState::Ok, why)
+}
+
+/// Two JSON values alike: numbers by their value (`1` and `1.0`), the rest
+/// exactly.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// A Dante device: ok while it is listed now.
+fn device(name: &str, devices: &api::Devices) -> (ReadyState, String) {
+    if devices
+        .devices
+        .iter()
+        .any(|d| d.name.eq_ignore_ascii_case(name))
+    {
+        return (ReadyState::Ok, "on the Dante network".to_owned());
+    }
+    let why = if devices.enabled {
+        "not on the Dante network".to_owned()
+    } else {
+        // No discovery on this box: nothing can be listed.
+        format!(
+            "Dante discovery does not run: {}",
+            devices.error.as_deref().unwrap_or("no Dante interface")
+        )
+    };
+    (ReadyState::Off, why)
+}
+
+/// A video node: ok while it answers.
+fn video_node(name: &str, v: &api::VideoReport) -> (ReadyState, String) {
+    let Some(n) = v.nodes.iter().find(|n| n.name.eq_ignore_ascii_case(name)) else {
+        let why = match &v.discovery_error {
+            Some(e) => format!("not in the video node list (the list did not read: {e})"),
+            None => "not in the video node list".to_owned(),
+        };
+        return (ReadyState::Off, why);
+    };
+    match &n.error {
+        Some(e) if e == svc::NOT_ASKED => (ReadyState::Off, e.clone()),
+        Some(e) => (ReadyState::Off, format!("not read: {e}")),
+        None => (ReadyState::Ok, "answers".to_owned()),
+    }
+}
+
+/// A video connection: off while no node reports it (or not for longer
+/// than [`LINE_FRESH_S`]); idle while no frames arrive, or while a node
+/// that counts them has read it once (nothing to compare yet); else ok.
+fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String) {
+    let Some(c) = v.connections.iter().find(|c| c.id == id) else {
+        return (ReadyState::Off, "no video node reports it".to_owned());
+    };
+    let age = c.age_s.unwrap_or(i64::MAX);
+    if age > LINE_FRESH_S {
+        return (ReadyState::Off, format!("not reported for {age} s"));
+    }
+    match (
+        c.received,
+        c.counts_received,
+        c.fps.filter(|f| f.is_finite()),
+    ) {
+        (Some(0), ..) => (
+            ReadyState::Idle,
+            "no frames received in the newest read".to_owned(),
+        ),
+        (Some(n), ..) => (
+            ReadyState::Ok,
+            format!("{n} frames received in the newest read"),
+        ),
+        // Its node counts frames but this read has no earlier one to
+        // compare (its first, or the first after a failed ask): a frozen
+        // input reads so too, so no ok before the next read.
+        (None, true, _) => (
+            ReadyState::Idle,
+            "frames not compared yet: no earlier read".to_owned(),
+        ),
+        (None, false, Some(f)) if f > 0.0 => (
+            ReadyState::Ok,
+            format!("{} fps", svc::figure(&Value::from(f))),
+        ),
+        (None, false, Some(_)) => (ReadyState::Idle, "0 fps in its newest window".to_owned()),
+        (None, false, None) => (
+            ReadyState::Ok,
+            format!("reported {age} s ago; its node counts no frames received"),
+        ),
+    }
+}
+
+/// The event set from the box's config, and each entry's state as the
+/// log last said it.
+#[derive(Debug, Default)]
+pub struct Event {
+    pub entries: Vec<Entry>,
+    /// Each entry's state as last said; `None` before the first answer.
+    said: Mutex<Vec<Option<ReadyState>>>,
+}
+
+impl Event {
+    pub fn new(entries: Vec<Entry>) -> Self {
+        let said = Mutex::new(vec![None; entries.len()]);
+        Self { entries, said }
+    }
+
+    /// The set judged by `judged` (a call of [`judge`] on
+    /// [`Self::entries`]), with the lines it logged, each with whether it
+    /// is a warning: an entry not ok at the first answer, and every change
+    /// of an entry's state after it, once. One answer at a time, logged
+    /// before the next is judged, so two reads at once never log an older
+    /// answer after a newer one.
+    pub fn judged(
+        &self,
+        judged: impl FnOnce() -> Vec<api::ReadyItem>,
+    ) -> (Vec<api::ReadyItem>, Vec<(bool, String)>) {
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        let items = judged();
+        said.resize(items.len(), None);
+        let mut lines = Vec::new();
+        for (was, i) in said.iter_mut().zip(&items) {
+            let was_word = match *was {
+                Some(w) if w == i.state => None,
+                Some(w) => Some(format!(" (was {})", w.word())),
+                None if i.state == ReadyState::Ok => None,
+                None => Some(String::new()),
+            };
+            if let Some(was_word) = was_word {
+                lines.push((
+                    i.state != ReadyState::Ok,
+                    format!(
+                        "readiness: {} {}{was_word}: {}",
+                        i.name,
+                        i.state.word(),
+                        i.why
+                    ),
+                ));
+            }
+            *was = Some(i.state);
+        }
+        for (bad, line) in &lines {
+            if *bad {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+        }
+        (items, lines)
+    }
+}
+
+/// The video network as its reader last saw it ([`crate::video::live`]),
+/// with what [`judge`] reads of a connection: its id, its node, its age,
+/// the frames its newest read received and whether its node counts them,
+/// its JPEG XS window's fps. No windows: never the history DB, so a DB
+/// that fails turns no entry off and costs the Map's reads nothing.
+pub fn video_now(latest: &crate::video::Latest) -> api::VideoReport {
+    let (discovery_error, nodes, seen) = crate::video::live(latest);
+    let connections = seen
+        .into_iter()
+        .map(|s| api::VideoConn {
+            age_s: Some(i64::try_from(s.at.elapsed().as_secs()).unwrap_or(i64::MAX)),
+            fps: crate::video::Quality::of(&s.conn).0.fps,
+            received: s.received,
+            counts_received: s.conn.frames_received.as_u64().is_some(),
+            id: s.conn.id,
+            node: s.node,
+            kind: s.conn.kind,
+            direction: s.conn.direction,
+            ..api::VideoConn::default()
+        })
+        .collect();
+    api::VideoReport {
+        discovery_error,
+        nodes,
+        connections,
+        ..api::VideoReport::default()
+    }
+}
+
+/// The event set judged now from the readers' live state (no DB, no
+/// request to any machine); an empty set reads nothing.
+pub fn now(s: &crate::Shared) -> Vec<api::ReadyItem> {
+    let entries = &s.readiness.entries;
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let video = video_now(&s.video);
+    let devices = crate::dante::snapshot(&s.dante);
+    let services = s.services.snapshot(std::time::Instant::now());
+    judge(entries, &services, &devices, &video)
+}
+
+/// `GET /api/readiness`: the event set judged now (#294); each change of
+/// an entry's state is logged once, when the set is read.
+pub async fn route(
+    State(s): State<crate::Shared>,
+) -> Result<axum::Json<api::Readiness>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let (items, _logged) = s.readiness.judged(|| now(&s));
+        api::Readiness { items }
+    })
+    .await
+    .map(axum::Json)
+    .map_err(|e| {
+        tracing::error!(error = %e, "readiness: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
+
+#[cfg(test)]
+mod tests;
