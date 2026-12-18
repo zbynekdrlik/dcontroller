@@ -1,0 +1,381 @@
+"""dcontroller#259 step 3 (review of PR #296) -- the stream PC's OBS around the rig test's grade.
+
+rig_links_check.py (imported byte for byte, never edited) stops the stream and the recording it started in its
+`finally`, but a stop that fails there is only a line on its stderr, and a grade killed past its grace stops nothing.
+So the runner reads OBS itself (rig/bin/obs_outputs.py): before the grade (both off, else the grade does not start)
+and in the clean-up (what is still on is stopped and named). The runner's outside world is test_rig_test_259's
+FakePorts; obs_outputs.py runs for real against a stand-in of mediabox's obs_phase2.py (the OBS websocket).
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_rig_test_259 import (  # noqa: E402  (the runner's stand-ins)
+    OBS, OBS_OFF, OBS_OUTPUTS, OFF, STREAM_ON, FakePorts, _bash_lease, _bundle, _lease_dir, _off, _run, _slow_grade,
+    _steps, _when, obs_answer, rt)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lease"))
+import rig_test_routes as rtr  # noqa: E402
+
+ON = {"streaming": True, "recording": True}
+RECORDING_ON = {"streaming": False, "recording": True}
+
+
+# --- the grade's own stop -------------------------------------------------------------------------------
+
+STOP_FAILED = "rig-links-check: StopRecord failed: TimeoutError: obs-websocket request 'StopRecord' got no response\n"
+TRACEBACK = "Traceback (most recent call last):\n" + '  File "rig_links_check.py", line 1, in main\n' * 20
+
+
+@pytest.mark.parametrize("grade, err, verdict, line", [
+    ((0, {"pass": True, "fails": [], "notes": []}), STOP_FAILED, "fail",
+     "FAIL: StopRecord failed: TimeoutError: obs-websocket request 'StopRecord' got no response"),
+    # a grade that died after its finally: the stop's line is above a traceback longer than the tail
+    ((1, None), "rig-links-check: StopStream failed: ConnectionRefusedError: [Errno 111] Connection refused\n"
+     + TRACEBACK, "error", "FAIL: StopStream failed: ConnectionRefusedError: [Errno 111] Connection refused"),
+], ids=["with-a-result", "died-after-its-finally"])
+def test_a_stop_the_grade_could_not_do_fails_the_grade(tmp_path, grade, err, verdict, line):
+    ports = FakePorts(tmp_path, grade=grade, grade_err=err)
+    rc, report = _run(tmp_path, ports)
+    assert report["verdict"] == verdict and rc == rt.EXIT[verdict], report
+    step = report["steps"][4]
+    assert step["step"] == "grade" and not step["ok"] and line in step["lines"], step
+
+
+def test_the_grades_stop_line_is_the_imported_files_own():
+    """The runner reads a stop the grade could not do from this one line of rig_links_check.py: a re-import that
+    rewords it must fail here, not drop the FAIL silently."""
+    assert 'print(f"rig-links-check: Stop{out} failed: {e}", file=sys.stderr)' in rt.LINKS_CHECK.read_text()
+    assert rt._STOP_FAILED.findall("x\nrig-links-check: StopStream failed: OSError: down\n") == [
+        "StopStream failed: OSError: down"]
+
+
+# --- obs_outputs.py against a stand-in OBS ---------------------------------------------------------------
+
+FAKE_OBS = '''"""A stand-in for mediabox's obs_phase2.py: OBS's two outputs in a JSON file ($FAKE_OBS_STATE)."""
+import json
+import os
+import time
+
+STATE = os.environ["FAKE_OBS_STATE"]
+OUTPUT = {"GetStreamStatus": "streaming", "GetRecordStatus": "recording", "StopStream": "streaming",
+          "StopRecord": "recording"}
+
+
+def _load():
+    with open(STATE) as f:
+        return json.load(f)
+
+
+def _save(s):
+    with open(STATE, "w") as f:
+        json.dump(s, f)
+
+
+def _conn(host, password="", port=None):
+    s = _load()
+    s["hosts"].append(host)
+    _save(s)
+    if s.get("unreachable"):
+        raise ConnectionRefusedError(111, "Connection refused")
+    return host
+
+
+def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
+    """A stop that works turns its output off after `off_after_reads` more status reads of it (a recording closes
+    its file); `hang_after_stop` makes every read after a stop hang, `hang` the requests it names (a request OBS
+    never answers)."""
+    s = _load()
+    s["calls"].append(rtype)
+    key = OUTPUT[rtype]
+    if rtype.startswith("Stop"):
+        s["stops"].append(rtype)
+        if rtype not in s.get("stop_fails", []) and rtype not in s.get("stop_ignored", []):
+            s["closing"][key] = s.get("off_after_reads", 0)
+    elif key in s["closing"]:
+        if s["closing"][key] <= 0:
+            s[key] = False
+            del s["closing"][key]
+        else:
+            s["closing"][key] -= 1
+    _save(s)
+    if (rtype.startswith("Get") and s.get("hang_after_stop") and s["stops"]) or rtype in s.get("hang", []):
+        time.sleep(30)
+    if rtype in s.get("stop_fails", []):
+        raise RuntimeError(rtype + " failed: code 500")
+    return {"outputActive": s[key]} if rtype.startswith("Get") else {}
+'''
+
+
+def _fake_obs(tmp, monkeypatch, **state):
+    """The bundle's obs_phase2.py replaced by FAKE_OBS (the stream PC's OBS websocket), its state in a file."""
+    scripts = tmp / "mediabox-helpers" / "scripts"
+    (scripts / "obs_phase2.py").write_text(FAKE_OBS)
+    path = tmp / "obs-state.json"
+    path.write_text(json.dumps(dict({"streaming": False, "recording": False, "hosts": [], "calls": [], "stops": [],
+                                     "closing": {}}, **state)))
+    monkeypatch.setenv("FAKE_OBS_STATE", str(path))
+    return scripts, path
+
+
+def _obs_outputs(scripts, *args, venue="pp"):
+    return subprocess.run([sys.executable, str(OBS_OUTPUTS), "--venue", venue, *args], capture_output=True, text=True,
+                          timeout=60, env=dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(scripts)))
+
+
+def test_obs_outputs_stops_only_what_is_on_on_the_venues_stream_pc(tmp_path, monkeypatch):
+    scripts, state = _fake_obs(_bundle(tmp_path), monkeypatch, streaming=True)
+    r = _obs_outputs(scripts, "--stop")
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    assert set(got["off_after"]) == {"Stream"} and got["off_after"]["Stream"] >= 0
+    assert dict(got, off_after={}) == obs_answer(STREAM_ON, OFF, stopped=["Stream"])
+    s = json.loads(state.read_text())
+    assert set(s["hosts"]) == {"stream-pp.remote.lan"}, "rig_links_check's venue(): the stream PC as dev1 dials it"
+    assert s["stops"] == ["StopStream"]
+    assert "StopStream done" in r.stderr
+
+
+def test_obs_outputs_reads_again_until_a_stopped_recording_has_closed_its_file(tmp_path, monkeypatch):
+    scripts, state = _fake_obs(_bundle(tmp_path), monkeypatch, recording=True, off_after_reads=3)
+    r = _obs_outputs(scripts, "--stop")
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    assert got["after"] == OFF and got["stopped"] == ["Record"] and got["off_after"]["Record"] >= 2 * 1.0
+    calls = json.loads(state.read_text())["calls"]
+    assert calls[calls.index("StopRecord"):].count("GetRecordStatus") == 4, calls
+
+
+def test_obs_outputs_without_stop_only_reads(tmp_path, monkeypatch):
+    scripts, state = _fake_obs(_bundle(tmp_path), monkeypatch, streaming=True, recording=True)
+    r = _obs_outputs(scripts)
+    assert r.returncode == 1 and json.loads(r.stdout) == obs_answer(ON, ON)
+    assert json.loads(state.read_text())["stops"] == []
+
+
+def test_obs_outputs_names_a_failed_stop_and_an_output_that_stays_on(tmp_path, monkeypatch):
+    scripts, _ = _fake_obs(_bundle(tmp_path), monkeypatch, streaming=True, recording=True,
+                           stop_fails=["StopStream"], stop_ignored=["StopRecord"])
+    r = _obs_outputs(scripts, "--stop", "--wait", "0.5")
+    assert r.returncode == 1, r.stderr
+    assert json.loads(r.stdout) == obs_answer(ON, ON, stopped=["Record"],
+                                              stop_failed={"Stream": "RuntimeError: StopStream failed: code 500"})
+
+
+def test_obs_outputs_past_its_deadline_still_says_what_it_did(tmp_path, monkeypatch):
+    scripts, _ = _fake_obs(_bundle(tmp_path), monkeypatch, streaming=True, hang_after_stop=True)
+    r = _obs_outputs(scripts, "--stop", "--deadline", "2")
+    assert r.returncode == 1, r.stderr
+    assert json.loads(r.stdout) == obs_answer(STREAM_ON, None, stopped=["Stream"],
+                                              error="OutOfTime: no answer within 2 s")
+
+
+def test_obs_outputs_cut_inside_a_stop_still_says_what_it_did_and_ends_at_its_deadline(tmp_path, monkeypatch):
+    """The stop OBS never answers is the case the deadline is for: it must not become a failed stop the script runs
+    on past (the alarm fires once)."""
+    scripts, state = _fake_obs(_bundle(tmp_path), monkeypatch, streaming=True, recording=True, hang=["StopStream"])
+    t0 = time.monotonic()
+    r = _obs_outputs(scripts, "--stop", "--deadline", "2")
+    assert time.monotonic() - t0 < 10, "the deadline ends the check"
+    assert r.returncode == 1, r.stderr
+    assert json.loads(r.stdout) == obs_answer(ON, None, stop_failed={"Stream": "OutOfTime: no answer within 2 s"},
+                                              error="OutOfTime: no answer within 2 s")
+    assert json.loads(state.read_text())["stops"] == ["StopStream"], "nothing more after the deadline"
+
+
+def test_obs_outputs_refuses_a_deadline_that_is_no_deadline(tmp_path):
+    scripts = _bundle(tmp_path) / "mediabox-helpers" / "scripts"
+    for bad in ("0", "-1"):
+        r = _obs_outputs(scripts, "--deadline", bad)
+        assert r.returncode == 2 and "--deadline" in r.stderr and r.stdout == "", r.stderr
+
+
+@pytest.mark.parametrize("state, venue, words", [
+    ({"unreachable": True}, "pp", "ConnectionRefusedError"),
+    (None, "pp", "obs_phase2 stand-in: never run in a test"),  # the bundle's obs_phase2.py exits (no websocket-client)
+    ({}, "snv", "declare no whole venue 'snv'"),
+], ids=["unreachable", "no-websocket-client", "unknown-venue"])
+def test_obs_outputs_that_cannot_read_obs_exits_2_naming_why(tmp_path, monkeypatch, state, venue, words):
+    scripts = _bundle(tmp_path) / "mediabox-helpers" / "scripts"
+    if state is not None:
+        scripts, _ = _fake_obs(tmp_path, monkeypatch, **state)
+    r = _obs_outputs(scripts, "--stop", venue=venue)
+    assert r.returncode == 2 and r.stdout == "" and words in r.stderr, r.stderr
+
+
+def test_the_runner_reads_the_obs_answer_through_the_scripts_own_contract():
+    assert rt.obs_outputs.parse(json.dumps(OBS_OFF)) == OBS_OFF
+    for bad in ("", "[]", json.dumps(dict(OBS_OFF, after={"streaming": True})), json.dumps(dict(OBS_OFF, stopped=None)),
+                json.dumps(dict(OBS_OFF, stopped=["Fire"])), json.dumps(dict(OBS_OFF, stop_failed={"Fire": "x"})),
+                json.dumps(dict(OBS_OFF, stop_failed={"Stream": 1})), json.dumps(dict(OBS_OFF, off_after={"Fire": 1})),
+                json.dumps(dict(OBS_OFF, off_after={"Stream": "1 s"})), json.dumps(dict(OBS_OFF, off_after={"Stream": True})),
+                json.dumps(dict(OBS_OFF, after=None, error=None))):
+        assert rt.obs_outputs.parse(bad) is None, bad
+    assert rt.obs_outputs.parse(json.dumps(dict(OBS_OFF, off_after={"Record": 3}))) is not None
+
+
+# --- before the grade: the runner's own read -------------------------------------------------------------
+
+@pytest.mark.parametrize("pre, line", [
+    ((1, obs_answer(STREAM_ON, STREAM_ON), ""),
+     f"{OBS}: the stream is already on: the grade did not start and nothing is stopped (an event may be live)"),
+    ((1, obs_answer(ON, ON), ""), f"{OBS}: the stream and the recording are already on: the grade did not start "
+                                  "and nothing is stopped (an event may be live)"),
+    ((2, None, "obs-outputs: OBS of venue pp could not be read: ConnectionRefusedError: [Errno 111] refused\n"),
+     f"{OBS} could not be read before the grade (rc 2): the grade did not start"),
+    (subprocess.TimeoutExpired("obs_outputs.py", 100),
+     f"{OBS} did not answer before the grade in 100 s: the grade did not start"),
+], ids=["stream-on", "both-on", "not-read", "no-answer"])
+def test_the_grade_starts_only_when_obs_reads_both_outputs_off(tmp_path, pre, line):
+    """The drive's own refusal comes after rig_links_check's first reads: a grade that dies or is stopped before it
+    was never refused, so only the runner's own read lets the clean-up stop anything."""
+    ports = FakePorts(tmp_path, obs_pre=pre)
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and report["verdict"] == "error", report
+    grade = report["steps"][4]
+    assert grade["step"] == "grade" and not grade["ok"] and line in grade["lines"], grade
+    assert ports.kinds() == ["read", "read", "load-start", "obs", "load-stop"], "no grade, no clean-up OBS check"
+    assert "--stop" not in ports.calls[3][1]
+    assert _steps(report)[-2:] == [("clean-up", True), ("load totals", True)]
+    assert not any("OBS" in ln for ln in report["steps"][5]["lines"]), report["steps"][5]
+
+
+# --- the clean-up ----------------------------------------------------------------------------------------
+
+def test_the_clean_up_stops_what_the_grade_left_on_and_says_so(tmp_path, monkeypatch):
+    ports = FakePorts(tmp_path, obs_pre="real", obs="real")
+    _, state = _fake_obs(tmp_path, monkeypatch)
+
+    def leave_the_stream_on(cmd, env, timeout, abort):  # the grade's own StopStream did not take
+        s = json.loads(state.read_text())
+        state.write_text(json.dumps(dict(s, streaming=True)))
+
+    ports.during_grade = leave_the_stream_on
+    rc, report = _run(tmp_path, ports)
+    assert rc == 0 and report["verdict"] == "pass", report
+    assert ports.kinds() == ["read", "read", "load-start", "obs", "grade", "load-stop", "obs"]
+    pre, post = [c for c in ports.calls if c[0] == "obs"]
+    assert pre[1] == [sys.executable, str(OBS_OUTPUTS), "--venue", "pp"]
+    assert post[1] == [sys.executable, str(OBS_OUTPUTS), "--venue", "pp", "--stop"]
+    assert post[2]["RIG_MEDIABOX_SCRIPTS"] == str(tmp_path / "mediabox-helpers" / "scripts")
+    assert post[3], "OBS is checked while the run still holds the lease"
+    clean = report["steps"][5]["lines"]
+    stopped = [ln for ln in clean if ln.startswith(f"{OBS}: the stream was still on: stopped (off after ")]
+    assert len(stopped) == 1 and f"{OBS}: stream and record off" in clean, clean
+    assert clean.index(f"{OBS}: stream and record off") < clean.index("the lease of pp released")
+    s = json.loads(state.read_text())
+    assert s["streaming"] is False and s["stops"] == ["StopStream"]
+    assert not _lease_dir().exists()
+
+
+@pytest.mark.parametrize("obs, line", [
+    ((1, obs_answer(RECORDING_ON, RECORDING_ON, stopped=["Record"]), ""),
+     f"FAIL: {OBS}: the recording was still on: StopRecord sent, it is still on"),
+    ((1, obs_answer(STREAM_ON, STREAM_ON, stop_failed={"Stream": "RuntimeError: StopStream failed: code 500"}), ""),
+     f"FAIL: {OBS}: the stream was still on: StopStream failed: RuntimeError: StopStream failed: code 500"),
+    ((1, obs_answer(STREAM_ON, None, stopped=["Stream"], error="OutOfTime: no answer within 80 s"), ""),
+     f"FAIL: {OBS} could not be read after the stop (OutOfTime: no answer within 80 s): the stream and the "
+     "recording may still be on"),
+    ((2, None, "obs-outputs: OBS of venue pp could not be read: ConnectionRefusedError: [Errno 111] refused\n"),
+     f"FAIL: {OBS} could not be read (rc 2): the stream and the recording may still be on"),
+    ((0, "not json", ""), f"FAIL: {OBS} could not be read (rc 0): the stream and the recording may still be on"),
+    (subprocess.TimeoutExpired("obs_outputs.py", 100),
+     f"FAIL: {OBS} did not answer in 100 s: the stream and the recording may still be on"),
+], ids=["stays-on", "stop-failed", "out-of-time", "not-read", "not-json", "no-answer"])
+def test_the_clean_up_fails_when_an_output_stays_on_or_obs_cannot_be_read(tmp_path, obs, line):
+    ports = FakePorts(tmp_path, obs=obs)
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail", report
+    clean = report["steps"][5]
+    assert clean["step"] == "clean-up" and not clean["ok"] and line in clean["lines"], clean
+    assert "the lease of pp released" in clean["lines"] and not _lease_dir().exists()
+
+
+def test_a_stopped_output_that_closes_on_its_own_with_a_failed_stop_is_named_and_ok(tmp_path):
+    ports = FakePorts(tmp_path, obs=(0, obs_answer(RECORDING_ON, OFF, stop_failed={
+        "Record": "RuntimeError: StopRecord failed: code 501"}, off_after={"Record": 3.2}), ""))
+    rc, report = _run(tmp_path, ports)
+    assert rc == 0, report
+    assert (f"{OBS}: the recording was still on: StopRecord failed: RuntimeError: StopRecord failed: code 501; "
+            "off after 3.2 s") in report["steps"][5]["lines"]
+
+
+def test_the_clean_up_leaves_obs_alone_when_the_grade_refused_or_never_ran(tmp_path):
+    # refused (exit 2): OBS came on between the runner's read and the drive's check, so the grade started nothing
+    ports = FakePorts(tmp_path / "refused", grade=(2, None),
+                      grade_err="rig-links-check: refused, the stream PC is already streaming or recording\n")
+    rc, report = _run(tmp_path / "refused", ports)
+    assert rc == 2 and ports.kinds().count("obs") == 1 and ports.kinds().index("obs") < ports.kinds().index("grade")
+    clean = report["steps"][5]
+    assert clean["step"] == "clean-up" and clean["ok"], clean
+    assert f"{OBS}: not touched: the grade refused (exit 2), so it started nothing" in clean["lines"]
+    # never ran: the readiness or the load failed before it
+    for name, kw in (("not-ready", {"reads": [_off(), _off(), _off(), _off()]}),
+                     ("no-load", {"start": (1, "", "ERROR: the event load is NOT running\n")})):
+        ports = FakePorts(tmp_path / name, **kw)
+        _, report = _run(tmp_path / name, ports)
+        assert "grade" not in ports.kinds() and "obs" not in ports.kinds(), name
+        assert not any("OBS" in ln for s in report["steps"] for ln in s["lines"]), report
+
+
+IGNORING_CHILD = """import signal, sys, time
+from pathlib import Path
+signal.signal(signal.SIGINT, signal.SIG_IGN)  # a grade that never gets to its finally: SIGKILL after the grace
+Path(sys.argv[1]).write_text("started")
+time.sleep(60)
+"""
+
+
+def test_a_grade_killed_mid_run_still_gets_the_obs_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(rt, "INTERRUPT_GRACE_S", 0.5)
+    ports = FakePorts(tmp_path, obs=(0, obs_answer(STREAM_ON, OFF, stopped=["Stream"], off_after={"Stream": 0.4}), ""))
+    mark, script = tmp_path / "child.mark", tmp_path / "ignoring_child.py"
+    script.write_text(IGNORING_CHILD)
+    ports.during_grade = lambda cmd, env, timeout, abort: rt.Ports.run(
+        rt.Ports(), [sys.executable, str(script), str(mark)], env, timeout, abort=abort)
+    old = signal.signal(signal.SIGTERM, rt._on_term)
+    sender = _when(mark, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    try:
+        rc, report = _run(tmp_path, ports)
+    finally:
+        sender.join(timeout=30)
+        signal.signal(signal.SIGTERM, old)
+    assert mark.read_text() == "started", "the child never ran a finally: it was killed"
+    assert rc == 2 and [s for s, _ in _steps(report)] == ["prepare", "lease", "readiness", "load", "stopped",
+                                                         "clean-up", "load totals"]
+    assert ports.kinds()[-2:] == ["load-stop", "obs"] and ports.calls[-1][1][-1] == "--stop"
+    clean = report["steps"][5]
+    assert clean["ok"] and f"{OBS}: the stream was still on: stopped (off after 0.4 s)" in clean["lines"], clean
+    assert not _lease_dir().exists()
+
+
+def test_a_lost_lease_reads_obs_but_never_stops_it(tmp_path):
+    """The lease is no longer this run's: an output on may be the new holder's (an event may be live)."""
+    ports = FakePorts(tmp_path, obs=(1, obs_answer(STREAM_ON, STREAM_ON), ""))
+    mark, ports.during_grade = _slow_grade(tmp_path)
+    releaser = _when(mark, lambda: _bash_lease('rig_lease_release "$@"', "pp-test-1"))
+    venues = rt.store.load_venues()
+    report = rt.RigTest(ports, "pp-test-1", "pp", 10, venues["pp"], str(tmp_path / "r.json"), beat_every=0.1).run()
+    releaser.join(timeout=30)
+    assert report["verdict"] == "error"
+    post = [c for c in ports.calls if c[0] == "obs"][1:]
+    assert len(post) == 1 and post[0][1] == [sys.executable, str(OBS_OUTPUTS), "--venue", "pp"], post
+    clean = report["steps"][5]
+    assert f"FAIL: {OBS}: the stream is on, not stopped: the lease is no longer this run's" in clean["lines"], clean
+
+
+def test_the_units_stop_timeout_and_the_lease_cover_the_clean_up():
+    """A systemctl stop of a test: the running child's SIGINT grace and SIGKILL, then the whole clean-up (the load's
+    stop, OBS, the beat, the release, each past its own limit) end before systemd's SIGKILL of the runner."""
+    assert rt.OBS_TIMEOUT_S > rt.obs_outputs.DEADLINE_S
+    assert rt.STOP_S >= rt.INTERRUPT_GRACE_S + rt.CLEANUP_S
+    assert rtr.STOP_GRACE_S >= rt.STOP_S

@@ -29,6 +29,7 @@ import rig_test as rt  # noqa: E402
 import test_e2e_production_load_1569 as load_base  # noqa: E402  (its fake sshpass, hub and panel)
 
 CAMSET = ROOT / "rig" / "tests" / "camera_box_copy" / "camera-set.sh"
+OBS_OUTPUTS = BIN / "obs_outputs.py"
 STRIH_PP = """STRIH_ROLE=strih
 STRIH_VENUE=pp
 STRIH_IP=10.77.8.202
@@ -54,6 +55,18 @@ TOTALS = ("cam1 monitor: 5s window: 150 frames = 30.00 fps\ncam4 monitor: 5s win
           "shading: previews=1800 preview_errors=0 steps=300 step_errors=0 skipped=40\n")
 READY = {"items": [{"name": "stage display", "state": "ok", "why": "health ok"},
                    {"name": "resolume-pp", "state": "ok", "why": "1500 frames received in the newest read"}]}
+OFF = {"streaming": False, "recording": False}
+STREAM_ON = {"streaming": True, "recording": False}
+OBS = "the stream PC's OBS"
+
+
+def obs_answer(before, after, stopped=(), stop_failed=None, off_after=None, error=None):
+    """obs_outputs.py's JSON (rig/bin/obs_outputs.py holds its contract)."""
+    return {"before": before, "stopped": list(stopped), "stop_failed": stop_failed or {}, "off_after": off_after or {},
+            "after": after, "error": error}
+
+
+OBS_OFF = obs_answer(OFF, OFF)
 
 
 def _bundle(tmp: Path) -> Path:
@@ -80,11 +93,16 @@ class FakePorts(rt.Ports):
     when the run sleeps; the lease commands run for real."""
 
     def __init__(self, tmp: Path, reads=None, start=(0, STARTED, ""), stop=(0, "[load] stopped\n", ""), totals=TOTALS,
-                 grade=None, tools_missing=(), websocket=True):
+                 grade=None, tools_missing=(), websocket=True, grade_err=None, obs_pre=(0, OBS_OFF, ""),
+                 obs=(0, OBS_OFF, "")):
         self.tmp = _bundle(tmp)
         self.reads = list(reads if reads is not None else [READY, READY])
         self.start, self.stop, self.totals = start, stop, totals
         self.grade = grade if grade is not None else (0, {"pass": True, "fails": [], "notes": ["cam4: 1 captured frames lost"]})
+        self.grade_err = grade_err
+        # obs_outputs.py before the grade (OBS_PRE) and after it (OBS): (rc, its JSON or raw stdout, stderr), an
+        # exception, or "real" (the script runs, against the bundle's obs_phase2.py)
+        self.obs_pre, self.obs = obs_pre, obs
         self.tools_missing, self.websocket = set(tools_missing), websocket
         self.clock = 1000.0
         self.calls = []
@@ -135,7 +153,18 @@ class FakePorts(rt.Ports):
             if result is not None:
                 Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps(result))
             last = "RIG CHECK pp: PASS (10 min, 4 cameras, stream + recording)" if rc == 0 else "RIG CHECK pp: FAIL"
-            return rt.Result(rc, f"{last}\n", "" if result is not None else "Traceback ...\nFileNotFoundError: x\n")
+            err = self.grade_err if self.grade_err is not None else (
+                "" if result is not None else "Traceback ...\nFileNotFoundError: x\n")
+            return rt.Result(rc, f"{last}\n", err)
+        if str(OBS_OUTPUTS) in cmd:
+            got = self.obs_pre if "grade" not in self.kinds() else self.obs
+            self.calls.append(("obs", cmd, env, _lease_dir().exists()))
+            if got == "real":
+                return super().run(cmd, env, timeout, abort)
+            if isinstance(got, BaseException):
+                raise got
+            rc, answer, err = got
+            return rt.Result(rc, answer if isinstance(answer, str) else json.dumps(answer) if answer else "", err)
         raise AssertionError(f"unexpected command {cmd}")
 
     def which(self, tool):
@@ -190,9 +219,10 @@ def test_a_ready_rig_under_load_passes_with_every_step_in_order(tmp_path, capsys
     assert report["started"].endswith("Z") and report["ended"].endswith("Z") and report["ended"] >= report["started"]
     for s in report["steps"]:
         assert set(s) == {"step", "ok", "lines"} and all(isinstance(x, str) for x in s["lines"])
-    assert ports.kinds() == ["read", "read", "load-start", "grade", "load-stop"]
+    assert ports.kinds() == ["read", "read", "load-start", "obs", "grade", "load-stop", "obs"]
     assert "note: cam4: 1 captured frames lost" in report["steps"][4]["lines"]
     assert "the lease of pp released" in report["steps"][5]["lines"]
+    assert f"{OBS}: stream and record off" in report["steps"][5]["lines"]
     assert not _lease_dir().exists(), "the lease must be released"
     out = capsys.readouterr().out
     assert "RIG TEST pp-test-1: PASS (pp, 10 min)" in out
@@ -239,8 +269,9 @@ def test_the_lease_is_held_scoped_with_its_hold_and_reason_while_the_test_runs(t
     hold = 10 * 60 + rt.HOLD_EXTRA_S
     assert h["stale_secs"] == 180 and h["declared_hold_s"] == hold and h["max_hold_s"] == hold
     # the hold covers every step's own limit after the acquire
-    assert rt.HOLD_EXTRA_S >= (rt.READ_BUDGET_S + rt.LOAD_TIMEOUT_S + rt.GRADE_EXTRA_S + rt.STOP_TIMEOUT_S
-                               + 2 * rt.LEASE_TIMEOUT_S)
+    assert rt.CLEANUP_S >= rt.STOP_TIMEOUT_S + rt.OBS_TIMEOUT_S + 2 * rt.LEASE_TIMEOUT_S
+    assert rt.HOLD_EXTRA_S >= (rt.READ_BUDGET_S + rt.LOAD_TIMEOUT_S + rt.OBS_TIMEOUT_S + rt.GRADE_EXTRA_S
+                               + rt.CLEANUP_S)
     assert rt.LOAD_EXTRA_S >= rt.GRADE_EXTRA_S, "the load must outlast the grade"
     assert "rig test of pp" in h["reason"]
 
