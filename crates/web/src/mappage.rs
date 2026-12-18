@@ -50,6 +50,9 @@ pub struct MapCtl {
     pub machine_note: RwSignal<Option<(String, String)>>,
     /// The rig services (#197), as `/api/services` last gave them.
     pub services: RwSignal<Option<Result<Vec<dcontroller_api::service::Service>, String>>>,
+    /// The venue's event set judged (#294), as `/api/readiness` last gave
+    /// it, with the failed reads since: the strip's event tile.
+    pub ready: RwSignal<crate::readiness::Now>,
 }
 
 pub(crate) async fn send_place(
@@ -198,7 +201,8 @@ pub async fn fetch_links(m: MapCtl) {
     let p = pages::get_json::<dcontroller_api::Places>("/api/places").await;
     let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
     let s = read_services().await;
-    // All four set in one go, each only when it changed: the schema is
+    let e = pages::get_json::<dcontroller_api::Readiness>("/api/readiness").await;
+    // All five set in one go, each only when it changed: the schema is
     // drawn again once, not once per answer (its boxes are replaced on
     // every draw).
     if m.links.with_untracked(|old| old.as_ref() != Some(&r)) {
@@ -214,6 +218,10 @@ pub async fn fetch_links(m: MapCtl) {
     }
     if m.services.with_untracked(|old| old.as_ref() != Some(&s)) {
         m.services.set(Some(s));
+    }
+    let ready = m.ready.with_untracked(|old| old.after(e));
+    if m.ready.with_untracked(|old| *old != ready) {
+        m.ready.set(ready);
     }
 }
 

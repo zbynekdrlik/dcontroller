@@ -20,6 +20,7 @@ pub mod mdns;
 pub mod meters;
 pub mod netcfg;
 pub mod othernet;
+pub mod readiness;
 pub mod reroute;
 pub mod resend;
 pub mod samename;
@@ -134,6 +135,12 @@ pub struct Config {
     /// Site facts: in the box's config.
     #[serde(default)]
     pub tally_wifi: Vec<String>,
+    /// The venue's event set (#294): every machine and screen an event
+    /// needs, `[[event]] name` with one read (`service`, `device`, `video`
+    /// or `video_line`), judged by `GET /api/readiness`. Site facts: in
+    /// the box's config.
+    #[serde(default)]
+    pub event: Vec<readiness::Entry>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -153,7 +160,8 @@ impl Config {
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let cfg: Self = toml::from_str(text)?;
         far::check(&cfg.far_bridges, &cfg.far_control).map_err(anyhow::Error::msg)?;
-        services::check(&cfg.services).map_err(anyhow::Error::msg)?;
+        let service_ids = services::check(&cfg.services).map_err(anyhow::Error::msg)?;
+        readiness::check(&cfg.event, &service_ids).map_err(anyhow::Error::msg)?;
         dstackver::check(&cfg.dstack_pins).map_err(anyhow::Error::msg)?;
         if let Some(sw) = &cfg.switches {
             switches::check(sw, cfg.dante_interface.as_deref()).map_err(anyhow::Error::msg)?;
@@ -253,6 +261,8 @@ pub struct Shared {
     /// The cameras whose tally light may run on WiFi (#292, config
     /// `tally_wifi`), given with the video report.
     pub tally_wifi: std::sync::Arc<Vec<String>>,
+    /// The venue's event set and what the log last said of it (#294).
+    pub readiness: std::sync::Arc<readiness::Event>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -1219,6 +1229,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/mdns", get(mdns_report))
         .route("/api/far", get(far_report).post(far_action))
         .route("/api/services", get(services_now))
+        .route("/api/readiness", get(readiness::route))
         .route("/api/switches", get(switches::api::report_route))
         .route("/api/switches/port", get(switches::api::port_route))
         .route("/api/switches/devices", get(switches::api::devices_route))

@@ -186,6 +186,21 @@ export const NOSETTINGS = {
   app: "e2e-tally",
 } as const;
 
+// The venue's event set (#294, `[[event]]` in the suite's config): the
+// rig service's double (`display`, ok while it answers and is on: its
+// health is warn), the test device, the OBS stand-in node and its JPEG XS
+// input from the camera (frames received grow every read), and a Dante
+// device nobody runs (`missing`, its device `missingDevice`), so the
+// strip's event tile shows in every spec, red, naming it.
+export const EVENT = {
+  display: "e2e display",
+  device: "test device",
+  obs: "OBS",
+  line: "camera line",
+  missing: "stage display",
+  missingDevice: "dc-e2e-stage-display",
+} as const;
+
 // Two MikroTik switches (#215): `e2e/fake-switch.ts` stands in for them on
 // e2e1 (`isolated.sh`'s 10.198.0.11 and .12), announcing by MNDP to the
 // server's address there and answering SNMP v2c with `community` only.

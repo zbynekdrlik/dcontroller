@@ -118,7 +118,11 @@ test("the strip: Connections and Clock always, any other tile only while it is i
   const strip = page.getByTestId("map-tiles-top");
   await expect(strip.getByTestId("tile-connections")).toBeVisible({ timeout: 30_000 });
   await expect(strip.getByTestId("tile-clock")).toBeVisible();
-  const ok = async () => strip.locator(".tile.ok").evaluateAll((l) => l.map((t) => (t as HTMLElement).dataset.testid));
+  // A tile's class and testid read in one go: the strip's elements are
+  // reused by position when a tile comes before others (#294's event
+  // tile), and a locator's match and its evaluation are two steps, so a
+  // `.tile.ok` match could be read back as the tile now in its place.
+  const ok = async () => strip.locator("a.tile").evaluateAll((l) => l.filter((t) => t.classList.contains("ok")).map((t) => (t as HTMLElement).dataset.testid));
   expect((await ok()).filter((id) => id !== "tile-connections" && id !== "tile-clock")).toEqual([]);
   await expect(strip.getByTestId("tile-devices")).toHaveCount(0);
 
