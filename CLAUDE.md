@@ -18,6 +18,7 @@ Web Dante controller, so Dante control does not depend on a Windows PC with Dant
 - dstack pin → `.claude/rules/dstack-pin.md` (auto-loads on `crates/server/Cargo.toml`)
 - Known devices / rename follow / far host → `.claude/rules/known.md` (auto-loads on `crates/server/src/known/**`, `far/host.rs`)
 - Scenes: read-back, arrival, switch lock → `.claude/rules/scenes.md` (auto-loads on `crates/server/src/scenes.rs`, `scenes/**`)
+- The venue's event set: `[[event]]`, `/api/readiness`, the strip's event tile → `.claude/rules/readiness.md` (auto-loads on `crates/server/src/readiness*`, `video/received.rs`, the api/web `readiness.rs`, `readiness.spec.ts`)
 - Rig services, contract v2, what a machine join may do → `.claude/rules/services.md` (auto-loads on `crates/server/src/services*`, `crates/api/src/service*`, `crates/api/src/machines*`)
 - Switch ports (MNDP, SNMP, MAC table) → `.claude/rules/switches.md` (auto-loads on `crates/server/src/switches*`, the web's switch files, `e2e/fake-switch.ts`)
 - Whole-rig tooling from camera-box (install from a tag, lease, CI lane) → `.claude/rules/rig.md` (auto-loads on `rig/**`)
