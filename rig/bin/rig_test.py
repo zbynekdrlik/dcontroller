@@ -22,10 +22,12 @@ The steps, in order, each one entry of the report (rig_test_store.py holds its f
                not start and nothing of OBS is stopped (an event may be live). Then rig/bin/rig_links_check.py
                --venue V --minutes N --drive: stream + record on for the window and off after it, every link graded
                over the window; a stop it could not do (only a line on its stderr) fails it
-  clean-up     always, each part even when another fails: the load stopped; after a grade that started on OBS read
-               off and did not refuse, OBS read again and an output still on stopped (the grade's own stop can fail
-               or be killed; with the lease lost OBS is only read: an output on may be the new holder's); the lease
-               released
+  clean-up     always, each part even when another fails: after a grade that ran (OBS read off before it) and did
+               not refuse, OBS checked first, right after it and under the lease: an output on is stopped only when
+               the grade may have left it on (interrupted, timed out, killed, a failed stop on its stderr), else OBS
+               is only read for up to 60 s and an output still on is a FAIL line, never stopped (an operator may
+               have started the event's stream; with the lease lost it may be the new holder's); the load stopped;
+               the lease released
   load totals  the load's own totals at its stop: every monitor received frames, every phone got bytes, the
                shading panel served previews (camera-box 18.12.2026: a load that did not run fails the test)
 The first step that fails ends the run, after the clean-up.
@@ -239,30 +241,39 @@ def _on(read: dict) -> list:
     return [_OBS_NAMES[key] for _, key in obs_outputs.OUTPUTS if read[key]]
 
 
-def obs_lines(found: dict, stopping: bool) -> tuple:
-    """-> (ok, lines) of obs_outputs.py's answer in the clean-up: what was on, what was done, what is still on or
-    not read after the stops (a FAIL line each)."""
+# How the clean-up checks OBS after the grade (obs_outputs.py's flag): STOP what is on (the grade may have left it
+# on), READ only (the grade ended by itself: an output on is somebody else's), or read with the LEASE LOST
+STOP, READ, LEASE_LOST = "--stop", "--until-off", "lease lost"
+
+
+def obs_lines(found: dict, how: str) -> tuple:
+    """-> (ok, lines) of obs_outputs.py's answer in the clean-up, checked HOW (STOP, READ or LEASE_LOST): what was
+    on, what was done, what is still on or not read again (a FAIL line each)."""
     lines, after = [], found["after"]
     for out, key in obs_outputs.OUTPUTS:
         name, was, now = _OBS_NAMES[key], found["before"][key], None if after is None else after[key]
         off = "" if out not in found["off_after"] else f"off after {found['off_after'][out]:g} s"
         if not was and not now:
             continue
-        if not was:
+        if how != STOP:
+            state = "is on" if now else "was on"
+            said = (f"{name} was on after the grade: {off or 'off'}" if now is False else
+                    f"{name} {state} after the grade: not stopped by the rig test, check who started it" if how == READ
+                    else f"{name} {state}, not stopped: the lease is no longer this run's")
+        elif not was:
             said = f"{name} is on"
         elif out in found["stopped"]:
             said = f"{name} was still on: " + (f"stopped ({off})" if now is False else
                                                f"Stop{out} sent, it is still on" if now else f"Stop{out} sent")
         elif out in found["stop_failed"]:
             said = f"{name} was still on: Stop{out} failed: {found['stop_failed'][out]}" + (f"; {off}" if off else "")
-        elif not stopping:
-            said = f"{name} is on, not stopped: the lease is no longer this run's"
         else:
             said = f"{name} was still on: not stopped"
         lines.append(f"{OBS_NAME}: {said}" if now is False else f"FAIL: {OBS_NAME}: {said}")
     if after is None:
-        return False, lines + [f"FAIL: {OBS_NAME} could not be read after the stop ({found['error']}): the stream "
-                               "and the recording may still be on"]
+        again = "after the stop" if how == STOP else "again"
+        return False, lines + [f"FAIL: {OBS_NAME} could not be read {again} ({found['error']}): the stream and the "
+                               "recording may still be on"]
     if _on(after):
         return False, lines
     return True, lines + [f"{OBS_NAME}: stream and record off"]
@@ -537,8 +548,11 @@ class RigTest:
         self.lease, self.lease_held, self.beater = None, False, None
         self.abort = threading.Event()
         self.load_tried, self.load_started = False, ""
-        # obs_was_off: OBS read both outputs off right before the grade, so one on after it is this run's own
-        self.obs_was_off, self.grade_refused = False, False
+        # obs_was_off: OBS read both outputs off right before the grade, which then ran: the clean-up checks OBS.
+        # grade_refused: it exited 2, so it started nothing. grade_left_on: it may have left an output on (it was
+        # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
+        # every stop done, then an output on is somebody else's and the clean-up only reads
+        self.obs_was_off, self.grade_refused, self.grade_left_on = False, False, True
 
     # -- the report ----------------------------------------------------------------------------------------
     def save(self) -> None:
@@ -622,8 +636,9 @@ class RigTest:
                                                               "login is missing)"]), True
         return Step("load", False, _tail(r.out + r.err) + ["the event load is not running"]), False
 
-    def _obs_run(self, stop: bool, abort: threading.Event | None = None) -> Result:
-        cmd = [sys.executable, str(OBS_OUTPUTS), "--venue", self.venue] + (["--stop"] if stop else [])
+    def _obs_run(self, flag: str | None, abort: threading.Event | None = None) -> Result:
+        """obs_outputs.py: FLAG None reads once, STOP stops what is on, READ reads until off."""
+        cmd = [sys.executable, str(OBS_OUTPUTS), "--venue", self.venue] + ([flag] if flag else [])
         return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), OBS_TIMEOUT_S, abort=abort)
 
     def _obs_before_grade(self) -> Step | None:
@@ -631,7 +646,7 @@ class RigTest:
         drive's own refusal comes only after its first reads, so a grade that dies or is stopped before it was never
         refused: this read is what lets the clean-up stop an output."""
         try:
-            r = self._obs_run(stop=False, abort=self.abort)
+            r = self._obs_run(None, abort=self.abort)
         except subprocess.TimeoutExpired:
             return Step("grade", False, [f"{OBS_NAME} did not answer before the grade in {OBS_TIMEOUT_S} s: the grade "
                                          "did not start"])
@@ -650,7 +665,7 @@ class RigTest:
         step = self._obs_before_grade()
         if step is not None:
             return step, True
-        self.obs_was_off = True  # from here on an output on is this run's: the clean-up checks OBS
+        self.obs_was_off = True  # from here on the clean-up checks OBS; grade_left_on until the grade ends by itself
         result = os.path.join(self.work, "links-check.json")
         cmd = [sys.executable, str(LINKS_CHECK), "--venue", self.venue, "--minutes", str(self.minutes), "--drive",
                "--out", result]
@@ -669,6 +684,9 @@ class RigTest:
         if r.rc == 2:  # refused (OBS came on since the read above) or a usage error: it started nothing
             self.grade_refused = True
             return Step("grade", False, ["the grade refused to run:"] + rest), True
+        # it ended by itself, so its `finally` ran and stopped what it started (none when it died before
+        # StartStream), unless a stop there failed or a signal killed it (a negative rc: no `finally`)
+        self.grade_left_on = bool(stops) or r.rc < 0
         if r.rc not in (0, 1) or not isinstance(data, dict) or not isinstance(data.get("fails"), list):
             return Step("grade", False, [f"the grade ended without a result (rc {r.rc}):"] + stops + rest), True
         summary = [ln for ln in r.out.splitlines() if ln.startswith("RIG CHECK")]
@@ -687,14 +705,17 @@ class RigTest:
         return True, _tail(r.out, 40)
 
     def _obs(self) -> tuple:
-        """The stream PC's stream and recording after a grade that started on OBS read off. A grade that refused
-        (exit 2) started nothing, so OBS is left alone; with the lease lost OBS is only read (an output on may be the
-        new holder's); else an output still on is the run's own and is stopped."""
+        """The stream PC's stream and recording right after a grade that started on OBS read off, before the load's
+        stop (it may take minutes: time enough for an operator to start the event's stream), under the lease. A grade
+        that refused (exit 2) started nothing, so OBS is left alone. With the lease lost OBS is only read (an output
+        on may be the new holder's). An output is stopped only when the grade may have left it on (grade_left_on);
+        after a grade that ended by itself OBS is only read, until both are off (a recording closes its file first):
+        an output still on is somebody else's, a FAIL line, never stopped."""
         if self.grade_refused:
             return True, [f"{OBS_NAME}: not touched: the grade refused (exit 2), so it started nothing"]
-        stopping = not self.abort.is_set()
+        how = LEASE_LOST if self.abort.is_set() else STOP if self.grade_left_on else READ
         try:
-            r = self._obs_run(stop=stopping)
+            r = self._obs_run(STOP if how == STOP else READ)
         except subprocess.TimeoutExpired:
             return False, [f"FAIL: {OBS_NAME} did not answer in {OBS_TIMEOUT_S} s: the stream and the recording "
                            "may still be on"]
@@ -702,7 +723,7 @@ class RigTest:
         if found is None:
             return False, ([f"FAIL: {OBS_NAME} could not be read (rc {r.rc}): the stream and the recording may "
                             "still be on"] + _tail(r.out + r.err))
-        return obs_lines(found, stopping)
+        return obs_lines(found, how)
 
     def _release(self) -> tuple:
         how = "" if self.lease_held else " (its acquire was interrupted)"
@@ -717,10 +738,10 @@ class RigTest:
     def clean_up(self) -> Step:
         """Every part runs even when another fails; a part's own failure is a named line."""
         parts = []
+        if self.obs_was_off:  # right after the grade, before the load's stop, while the lease is held and beaten
+            parts.append((f"{OBS_NAME} check", self._obs))
         if self.load_tried:
             parts.append(("the load's stop", self._stop_load))
-        if self.obs_was_off:  # after the load's stop, while the lease is still held and beaten
-            parts.append((f"{OBS_NAME} check", self._obs))
         if self.beater is not None:
             parts.append(("the lease's beat", lambda: (self.beater.stop(), (True, []))[1]))
         if self.lease is not None:
