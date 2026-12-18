@@ -666,6 +666,21 @@ pub fn url_host(url: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
+/// What a window of `span` s before `now` read of a node (#292): its first
+/// read's interval and each gap to the next read, a gap up to three reads'
+/// interval (a round of reads takes longer than READ_EVERY; a longer gap is
+/// the node off, no time read), at most the window. `times` oldest first.
+pub fn read_time(times: &[i64], now: i64, span: i64) -> u64 {
+    let every = READ_EVERY.as_secs();
+    let mut read = 0;
+    let mut prev: Option<i64> = None;
+    for &t in times.iter().filter(|t| **t > now - span && **t <= now) {
+        read += prev.map_or(every, |p| u64::try_from(t - p).unwrap_or(0).min(3 * every));
+        prev = Some(t);
+    }
+    read.min(u64::try_from(span).unwrap_or(0))
+}
+
 /// Each listed node's name, the host of its URL and its port (when the
 /// URL names one), as [`State::hosts`] keeps them.
 pub fn hosts_of(listed: &[Listed]) -> Vec<(String, String, Option<u16>)> {
@@ -1005,20 +1020,14 @@ pub fn report(
         if n.capture.is_some() {
             let id = capture_id(&n.name);
             let w = history.video_windows(&id, now)?;
-            // What each window read of it: since its oldest read there, plus
-            // that read's own interval, at most the window (a round of reads
-            // can take longer than READ_EVERY: never reads × READ_EVERY).
-            let oldest = history.video_oldest(&id, now)?;
+            let times = history.video_read_times(&id, now)?;
             n.capture = Some(api::VideoCapture {
                 lost_5m: w[0].0,
                 lost_1h: w[1].0,
                 lost_3h: w[2].0,
                 lost_6h: w[3].0,
                 covered_s: std::array::from_fn(|i| {
-                    let span = [300, 3600, 3 * 3600, 6 * 3600][i];
-                    oldest[i].map_or(0, |t| {
-                        (u64::try_from(now - t).unwrap_or(0) + READ_EVERY.as_secs()).min(span)
-                    })
+                    read_time(&times, now, [300, 3600, 3 * 3600, 6 * 3600][i])
                 }),
             });
         }

@@ -248,12 +248,18 @@ pub fn drawn(video: Option<&VideoReport>, services: &[Service], s: &Service, l: 
         })
         .collect();
     let by_port = at_host.iter().find(|n| n.port.is_some() && n.port == port);
-    // A port another service of that PC is listed at is that one's camera.
+    // A port another service of that PC is listed at is that one's camera:
+    // of that PC by its host or by its machine's name (one listed by name,
+    // the other by address).
+    let same_pc = |o: &Service| {
+        o.host.eq_ignore_ascii_case(&s.host)
+            || matches!((&o.machine, &s.machine), (Some(a), Some(b)) if a.name.eq_ignore_ascii_case(&b.name))
+    };
     let claimed = |p: Option<u16>| {
         p.is_some()
-            && services.iter().any(|o| {
-                o.id != s.id && o.host.eq_ignore_ascii_case(&s.host) && port_of(&o.id) == p
-            })
+            && services
+                .iter()
+                .any(|o| o.id != s.id && same_pc(o) && port_of(&o.id) == p)
     };
     let lone = (at_host.len() == 1 && !claimed(at_host[0].port)).then(|| at_host[0]);
     let camera: Vec<&str> = s
