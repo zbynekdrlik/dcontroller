@@ -124,6 +124,20 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
             None => (own_box(g, from, &l), true),
         };
         let (state, weak) = leg_state(&lamps, &l);
+        // A camera's JPEG XS leg (#289, vstack#98) and the strih's receive
+        // record of the same link are one line: the receiver's, which alone
+        // sees what arrived, the worse state on it, the sender's words.
+        if !own && let Some(k) = jxs_line(g, s, from, to, &l) {
+            let e = &mut g.edges[k];
+            if state > e.state {
+                e.state = state;
+                e.trouble = weak.clone().or_else(|| e.trouble.clone());
+            }
+            if !l.detail.is_empty() {
+                e.title.push_str(&format!(" · sender: {}", l.detail));
+            }
+            continue;
+        }
         if own && state >= State::Warn {
             // What the leg reaches has a box of its own (a sound card, a
             // screen): it is down with its leg, in its words (owner
@@ -163,6 +177,24 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
             trouble: weak,
         });
     }
+}
+
+/// The video line a camera's JPEG XS leg is (#289): the strih's in record
+/// from the leg's camera (the service's machine, else the box it hangs
+/// from) to the box the leg reaches.
+fn jxs_line(g: &Graph, s: &Service, from: usize, to: usize, l: &Link) -> Option<usize> {
+    if !l.kind.eq_ignore_ascii_case("jpeg-xs") {
+        return None;
+    }
+    let camera = |i: usize| {
+        g.nodes[from].of == Some(i)
+            || s.machine
+                .as_ref()
+                .is_some_and(|m| g.nodes[i].name.eq_ignore_ascii_case(&m.name))
+    };
+    g.edges
+        .iter()
+        .position(|e| matches!(e.sel, Sel::Video { .. }) && e.to == to && camera(e.from))
 }
 
 /// The leg's own box under its service, made when missing.
