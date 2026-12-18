@@ -133,6 +133,33 @@ fn the_list_keeps_this_venues_runs_newest_first_with_unix_times() {
 }
 
 #[test]
+fn a_running_tests_partial_report_neither_breaks_the_list_nor_shows_as_a_report() {
+    // Review of PR #296: dev1's rig server lists a running test's partial
+    // report with `"verdict": null` and no `ended`; the list must still read
+    // (every venue's page went blank for the whole run) and the partial one
+    // is the running entry, never a report.
+    let body = r#"{"running": [{"id": "pp-2", "venue": "pp", "minutes": 10,
+            "started": "2026-12-19T10:00:00+01:00"}],
+        "runs": [
+            {"id": "pp-2", "venue": "pp", "minutes": 10, "started": "2026-12-19T10:00:00+01:00",
+             "ended": null, "verdict": null, "steps": [{"step": "lease", "ok": true, "lines": []}]},
+            {"id": "pp-1", "venue": "pp", "minutes": 10, "started": "2026-12-19T09:00:00+01:00",
+             "ended": "2026-12-19T09:11:00+01:00", "verdict": "pass", "steps": []}]}"#;
+    let list = list_of(answer(200, body)).expect("a running report reads");
+    let (running, runs) = of_venue(list, "pp");
+    assert_eq!(
+        running.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["pp-2"]
+    );
+    assert_eq!(
+        runs.iter()
+            .map(|r| (r.id.as_str(), r.verdict.as_str()))
+            .collect::<Vec<_>>(),
+        [("pp-1", "pass")]
+    );
+}
+
+#[test]
 fn the_list_keeps_at_most_ten_reports_and_says_why_it_did_not_read() {
     let runs: Vec<serde_json::Value> = (0..14)
         .map(|i| {
