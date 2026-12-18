@@ -46,6 +46,7 @@ mod readiness;
 mod rename;
 mod renamed;
 mod resend;
+mod rigtest;
 mod samename;
 mod scenes;
 mod services;
@@ -482,6 +483,14 @@ fn App() -> impl IntoView {
             c.secs.set(c.secs.get_untracked());
         }
     });
+    // The venue's rig test (#259 step 3), read while its page shows, at
+    // once when it opens.
+    let rt = rigtest::provide(move || view_now.get_untracked() == View::RigTest);
+    Effect::new(move |_| {
+        if view_now.get() == View::RigTest {
+            rigtest::load(rt);
+        }
+    });
     // A tab open across a deploy keeps running the old app: when the
     // server answers another version, load the new one, once no dialog
     // or change is open.
@@ -592,6 +601,9 @@ fn App() -> impl IntoView {
                 // its changes again in place, so its filter and rows shown
                 // hold; it opens on everything when it is entered.
                 (View::Changes, _) => view! { <ChangeLog/> }.into_any(),
+                // Mounted once while it shows: a start's answer and the
+                // reports hold across the device poll (#259).
+                (View::RigTest, _) => view! { <rigtest::RigTestPage/> }.into_any(),
                 // The search box stays outside the matrix, which is built
                 // again on every change, so it keeps its focus (#176).
                 (View::Routing, _) => view! {
@@ -610,7 +622,8 @@ fn App() -> impl IntoView {
                         | View::Routing
                         | View::Network
                         | View::Switches
-                        | View::Changes => {
+                        | View::Changes
+                        | View::RigTest => {
                             ().into_any()
                         }
                     },
@@ -642,12 +655,14 @@ enum View {
     Network,
     Scenes,
     Changes,
+    /// The venue's on-demand rig test and its reports (#259 step 3).
+    RigTest,
 }
 
 impl View {
     /// Every view; the menu orders them (`menu.rs`, #221).
     /// The Overview and Devices pages live on the Map now (#130).
-    const ALL: [View; 8] = [
+    const ALL: [View; 9] = [
         View::Map,
         View::Routing,
         View::Meters,
@@ -656,6 +671,7 @@ impl View {
         View::Network,
         View::Scenes,
         View::Changes,
+        View::RigTest,
     ];
 
     fn slug(self) -> &'static str {
@@ -668,6 +684,7 @@ impl View {
             View::Network => "network",
             View::Scenes => "scenes",
             View::Changes => "changes",
+            View::RigTest => "rig-test",
         }
     }
 
@@ -681,6 +698,7 @@ impl View {
             View::Network => "Network",
             View::Scenes => "Scenes",
             View::Changes => "Changes",
+            View::RigTest => "Rig test",
         }
     }
 

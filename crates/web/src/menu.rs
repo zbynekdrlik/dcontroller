@@ -2,7 +2,7 @@
 //! every-day pages on top (Map, Routing, Meters, Switches, Scenes), the rest
 //! in an "Advanced" group that stays closed on an every-day page and opens
 //! while one of its own pages shows: the Map as tables (its Links and
-//! Devices modes), Clock, Network, Changes. Nothing is deleted: every page
+//! Devices modes), Clock, Network, Changes, Rig test (#259). Nothing is deleted: every page
 //! keeps its hash and its control's `data-testid` (#200's use counts).
 
 use super::*;
@@ -27,11 +27,12 @@ pub const EVERY_DAY: [Entry; 5] = [
 ];
 
 /// The "Advanced" group, in the menu's order.
-pub const ADVANCED: [Entry; 4] = [
+pub const ADVANCED: [Entry; 5] = [
     Entry::MapTables,
     Entry::Page(View::Clock),
     Entry::Page(View::Network),
     Entry::Page(View::Changes),
+    Entry::Page(View::RigTest),
 ];
 
 impl Entry {
@@ -88,6 +89,7 @@ fn icon(e: Entry) -> impl IntoView {
         Entry::Page(View::Network) => "M12 3v6M5 21v-4h14v4M12 9v8M5 13h14M5 13v4M19 13v4",
         Entry::Page(View::Scenes) => "M4 5h16v4H4zM4 15h16v4H4zM8 9v6M16 9v6",
         Entry::Page(View::Changes) => "M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3",
+        Entry::Page(View::RigTest) => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 8.5v7l5.5-3.5z",
         Entry::MapTables => "M4 5h16v14H4zM4 10h16M4 15h16M10 5v14",
     };
     view! {
@@ -182,17 +184,21 @@ mod tests {
                 "map-tables",
                 "clock",
                 "network",
-                "changes"
+                "changes",
+                "rig-test"
             ]
         );
     }
 
     #[test]
-    fn the_advanced_group_holds_the_tables_clock_network_and_changes() {
+    fn the_advanced_group_holds_the_tables_clock_network_changes_and_the_rig_test() {
         assert!(!Entry::Page(View::Map).advanced());
         assert!(!Entry::Page(View::Switches).advanced());
         assert!(Entry::MapTables.advanced());
         assert!(Entry::Page(View::Network).advanced());
+        assert!(Entry::Page(View::RigTest).advanced());
+        assert_eq!(Entry::Page(View::RigTest).hash(), "#rig-test");
+        assert_eq!(Entry::Page(View::RigTest).title(), "Rig test");
         // The Map in a table mode is the "Map as tables" line, the drawing
         // the Map's; any other page its own whatever the Map's mode.
         assert_eq!(Entry::of(View::Map, true), Entry::MapTables);

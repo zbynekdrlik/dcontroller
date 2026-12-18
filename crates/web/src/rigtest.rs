@@ -1,0 +1,499 @@
+//! The Rig test page (#259 step 3, owner 18.12.2026: "vzdy vsetko
+//! pozapiname a dam test, a na poziadanie dostanem report ci je vsetko pod
+//! zatazou ok alebo je nejaky problem a aky"): Start with a minutes choice
+//! (confirmed, logged by the server in Changes), the test running now, and
+//! this box's venue's last reports, newest first: the verdict big (pass
+//! green, fail red, error amber), each step with its lines, a failed step
+//! first. The test runs on dev1's rig server; this box's server forwards
+//! the start and reads the runs (`POST /api/rigtest/start`, `GET
+//! /api/rigtest`, every answer a 200).
+//!
+//! The state is [`RtCtl`] (a context), read from the App every [`POLL`]
+//! while the page shows; the page is mounted outside the device poll, and
+//! a report is keyed by its id, so a poll never rebuilds one. A read that
+//! fails keeps the last good reports on the page with its error above.
+
+use dcontroller_api::rigtest::{Reply, Report, Start, Step, Tests};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+
+use crate::{changes, pages};
+
+/// How often the runs are read while the page shows.
+pub const POLL: std::time::Duration = std::time::Duration::from_secs(10);
+/// The test's lengths offered, minutes.
+pub const MINUTES: [u32; 4] = [5, 10, 20, 30];
+/// The length chosen when the page opens.
+pub const DEFAULT_MINUTES: u32 = 10;
+
+const START_HOVER: &str = "Starts the venue's rig test on dev1's rig server: it takes the venue's lease, checks that every machine of the event is on, puts the event's load on, turns stream and record on, grades every link for the minutes chosen, puts it all back and gives one report.";
+const MINUTES_HOVER: &str = "How long the links are graded under the event's load.";
+const RUNNING_HOVER: &str = "Read again every 10 s; its report comes below when it ends.";
+
+/// Which read is the newest asked and which the newest shown: an answer
+/// older than the one shown is dropped (a poll and a read after a start
+/// can cross).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reads {
+    asked: u64,
+    shown: u64,
+}
+
+impl Reads {
+    /// A new read's number.
+    pub fn ask(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
+    /// Whether read `n`'s answer is newer than the one shown (it is shown
+    /// then).
+    pub fn take(&mut self, n: u64) -> bool {
+        if n <= self.shown {
+            return false;
+        }
+        self.shown = n;
+        true
+    }
+}
+
+/// The page's state: the newest answer, the newest answer the rig server
+/// gave (its reports stay through a failed read), the minutes chosen, the
+/// last start's answer and whether one is under way.
+#[derive(Clone, Copy)]
+pub struct RtCtl {
+    pub data: RwSignal<Option<Result<Tests, String>>>,
+    pub good: RwSignal<Option<Tests>>,
+    pub minutes: RwSignal<u32>,
+    pub note: RwSignal<Option<(bool, String)>>,
+    pub busy: RwSignal<bool>,
+    reads: StoredValue<Reads>,
+}
+
+/// The newest answer the rig server gave in `r`, if it did.
+pub fn good_of(r: &Result<Tests, String>) -> Option<&Tests> {
+    r.as_ref().ok().filter(|t| t.error.is_none())
+}
+
+/// The confirm's question (under 60 characters for a venue's word).
+pub fn question(venue: &str, minutes: u32) -> String {
+    format!("Start the rig test at {venue} for {minutes} min?")
+}
+
+/// The answer to a start, as its note says it: ok and the words.
+pub fn note_of(reply: &Result<Reply, String>) -> (bool, String) {
+    match reply {
+        Ok(r) => (r.ok, r.message.clone()),
+        Err(e) => (false, format!("not sent: {e}")),
+    }
+}
+
+/// A verdict's colour class: pass green, fail red, anything else amber.
+pub fn verdict_class(verdict: &str) -> &'static str {
+    match verdict {
+        "pass" => "ok",
+        "fail" => "bad",
+        _ => "warn",
+    }
+}
+
+/// A verdict as the report's headline.
+pub fn verdict_word(verdict: &str) -> String {
+    if verdict.is_empty() {
+        "NO VERDICT".to_owned()
+    } else {
+        verdict.to_uppercase()
+    }
+}
+
+/// What a report says under its verdict: all OK under load, else where
+/// the problems are (the steps that failed, in their order).
+pub fn summary(r: &Report) -> String {
+    let failed: Vec<&str> = r
+        .steps
+        .iter()
+        .filter(|s| !s.ok)
+        .map(|s| s.step.as_str())
+        .collect();
+    match (r.verdict.as_str(), failed.as_slice()) {
+        ("pass", []) => "all OK under load".to_owned(),
+        (_, []) => "no step failed".to_owned(),
+        (_, [one]) => format!("problem in {one}"),
+        (_, many) => format!("problems in {}", many.join(", ")),
+    }
+}
+
+/// A report's steps as shown: the failed ones first, each group in the
+/// order the test ran them.
+pub fn in_order(steps: &[Step]) -> Vec<&Step> {
+    let mut v: Vec<&Step> = steps.iter().collect();
+    v.sort_by_key(|s| s.ok);
+    v
+}
+
+/// How long a run took, in words; `None` when a time did not read.
+pub fn took(r: &Report) -> Option<String> {
+    let (s, e) = (r.started?, r.ended?);
+    u64::try_from(e - s).ok().map(changes::span)
+}
+
+/// A time of the rig server, local; `?` when it did not read.
+fn when(t: Option<i64>) -> String {
+    t.map_or_else(|| "?".to_owned(), pages::time_text)
+}
+
+/// Puts the context in place and reads every [`POLL`] while `shown` says
+/// the page is open.
+pub fn provide(shown: impl Fn() -> bool + Copy + Send + Sync + 'static) -> RtCtl {
+    let c = RtCtl {
+        data: RwSignal::new(None),
+        good: RwSignal::new(None),
+        minutes: RwSignal::new(DEFAULT_MINUTES),
+        note: RwSignal::new(None),
+        busy: RwSignal::new(false),
+        reads: StoredValue::new(Reads::default()),
+    };
+    provide_context(c);
+    let _ = set_interval_with_handle(
+        move || {
+            if shown() {
+                load(c);
+            }
+        },
+        POLL,
+    );
+    c
+}
+
+/// Reads the runs now; an answer older than the one shown is dropped.
+pub fn load(c: RtCtl) {
+    let Some(n) = c.reads.try_update_value(Reads::ask) else {
+        return;
+    };
+    spawn_local(async move {
+        let r = pages::get_json::<Tests>("/api/rigtest").await;
+        if let Err(e) = &r {
+            leptos::logging::log!("rig test: {e}");
+        }
+        if !c.reads.try_update_value(|x| x.take(n)).unwrap_or(false) {
+            return;
+        }
+        if let Some(g) = good_of(&r)
+            && c.good.with_untracked(|o| o.as_ref() != Some(g))
+        {
+            c.good.set(Some(g.clone()));
+        }
+        let new = Some(r);
+        if c.data.with_untracked(|o| *o != new) {
+            c.data.set(new);
+        }
+    });
+}
+
+/// The start: asks first, then `POST /api/rigtest/start`; its answer is
+/// the note, and the runs are read again.
+fn start(c: RtCtl, venue: &str) {
+    let minutes = c.minutes.get_untracked();
+    if !window()
+        .confirm_with_message(&question(venue, minutes))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    c.busy.set(true);
+    c.note.set(None);
+    spawn_local(async move {
+        let reply =
+            crate::scenes::post_json::<Start, Reply>("/api/rigtest/start", &Start { minutes })
+                .await;
+        c.note.set(Some(note_of(&reply)));
+        c.busy.set(false);
+        load(c);
+    });
+}
+
+/// The Rig test page.
+#[component]
+pub fn RigTestPage() -> impl IntoView {
+    let c = expect_context::<RtCtl>();
+    let venue = Memo::new(move |_| {
+        c.data.with(|d| {
+            d.as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|t| t.venue.clone())
+        })
+    });
+    // A box with no rig test says so plainly; a read that failed, red.
+    let line = move || {
+        c.data.with(|d| match d {
+            None => Some(("status", "rigtest-reading", "Reading…".to_owned())),
+            Some(Err(e)) => Some(("status error", "rigtest-error", format!("Not read: {e}"))),
+            Some(Ok(t)) => t.error.clone().map(|e| match t.venue {
+                None => ("status", "rigtest-none", e),
+                Some(_) => ("status error", "rigtest-error", e),
+            }),
+        })
+    };
+    view! {
+        <div class="rigtest" data-testid="rigtest-page">
+            {move || line().map(|(class, id, words)| view! { <p class=class data-testid=id>{words}</p> })}
+            {move || venue.get().map(|v| view! {
+                <StartPanel venue=v/>
+                <RunningPanel/>
+                <ReportsPanel/>
+            })}
+        </div>
+    }
+}
+
+#[component]
+fn StartPanel(venue: String) -> impl IntoView {
+    let c = expect_context::<RtCtl>();
+    let venue = StoredValue::new(venue);
+    let minutes = MINUTES
+        .iter()
+        .map(|&m| {
+            view! {
+                <button data-testid="rigtest-minutes" data-value=m.to_string() title=MINUTES_HOVER
+                    class=move || if c.minutes.get() == m { "seg on" } else { "seg" }
+                    on:click=move |_| c.minutes.set(m)>{format!("{m} min")}</button>
+            }
+        })
+        .collect_view();
+    let note = move || {
+        c.note.get().map(|(ok, words)| {
+            view! {
+                <span class={if ok { "status ok" } else { "status err" }} data-testid="rigtest-note"
+                    data-ok=ok.to_string()>{words}</span>
+            }
+        })
+    };
+    view! {
+        <section class="panel" data-testid="rigtest-start-panel">
+            <div class="panel-head">
+                <h2>"Start"</h2>
+                <span class="strong" data-testid="rigtest-venue">{venue.get_value()}</span>
+            </div>
+            <div class="rt-start">
+                <div class="seg-group">{minutes}</div>
+                <button class="primary" data-testid="rigtest-start" title=START_HOVER
+                    disabled=move || c.busy.get()
+                    on:click=move |_| start(c, &venue.get_value())>"Start…"</button>
+                {note}
+            </div>
+        </section>
+    }
+}
+
+#[component]
+fn RunningPanel() -> impl IntoView {
+    let c = expect_context::<RtCtl>();
+    let running = Memo::new(move |_| {
+        c.data.with(|d| {
+            d.as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|t| t.running.clone())
+                .unwrap_or_default()
+        })
+    });
+    move || {
+        let all = running.get();
+        (!all.is_empty()).then(|| {
+            view! {
+                <section class="panel" data-testid="rigtest-running-panel">
+                    <div class="panel-head">
+                        <h2>"Running"</h2>
+                        <span class="live" title=RUNNING_HOVER>"live"</span>
+                    </div>
+                    {all.into_iter().map(|r| view! {
+                        <div class="rt-running" data-testid="rigtest-running" data-id=r.id.clone()>
+                            <span class="strong">{r.venue.clone()}</span>
+                            <span>{format!("started {}", when(r.started))}</span>
+                            <span>{format!("{} min", r.minutes)}</span>
+                            <span class="muted mono">{r.id.clone()}</span>
+                        </div>
+                    }).collect_view()}
+                </section>
+            }
+        })
+    }
+}
+
+#[component]
+fn ReportsPanel() -> impl IntoView {
+    let c = expect_context::<RtCtl>();
+    let runs = Memo::new(move |_| c.good.with(|g| g.as_ref().map(|t| t.runs.clone())));
+    let none = move || runs.with(|r| r.as_ref().is_some_and(Vec::is_empty));
+    view! {
+        <section class="panel" data-testid="rigtest-reports">
+            <div class="panel-head"><h2>"Reports"</h2></div>
+            {move || none().then(|| view! { <p class="status" data-testid="rigtest-no-report">"No report yet"</p> })}
+            <For each=move || runs.get().unwrap_or_default() key=|r| r.id.clone() let:r>
+                {report_view(r)}
+            </For>
+        </section>
+    }
+}
+
+fn report_view(r: Report) -> impl IntoView {
+    let class = format!("rt-verdict {}", verdict_class(&r.verdict));
+    let mut about = vec![r.venue.clone(), format!("started {}", when(r.started))];
+    about.push(format!("{} min", r.minutes));
+    if let Some(t) = took(&r) {
+        about.push(format!("took {t}"));
+    }
+    let steps = in_order(&r.steps)
+        .into_iter()
+        .map(|s| step_view(s.clone()))
+        .collect_view();
+    view! {
+        <article class="rt-report" data-testid="rigtest-report" data-id=r.id.clone()
+            data-verdict=r.verdict.clone()>
+            <div class="rt-head">
+                <span class=class data-testid="rigtest-verdict">{verdict_word(&r.verdict)}</span>
+                <span class="rt-sum" data-testid="rigtest-summary">{summary(&r)}</span>
+                <span class="muted small">{about.join(" · ")}</span>
+            </div>
+            <ol class="rt-steps">{steps}</ol>
+        </article>
+    }
+}
+
+fn step_view(s: Step) -> impl IntoView {
+    let lines = s
+        .lines
+        .into_iter()
+        .map(|l| view! { <li data-testid="rigtest-line">{l}</li> })
+        .collect_view();
+    view! {
+        <li class={if s.ok { "rt-step ok" } else { "rt-step bad" }} data-testid="rigtest-step"
+            data-step=s.step.clone() data-ok=s.ok.to_string()>
+            <div class="rt-step-head">
+                <span class="strong">{s.step.clone()}</span>
+                <span class={if s.ok { "chip ok" } else { "chip bad" }}>{if s.ok { "ok" } else { "FAIL" }}</span>
+            </div>
+            <ul class="rt-lines">{lines}</ul>
+        </li>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(name: &str, ok: bool) -> Step {
+        Step {
+            step: name.into(),
+            ok,
+            lines: vec![format!("{name} line")],
+        }
+    }
+
+    fn report(verdict: &str, steps: Vec<Step>) -> Report {
+        Report {
+            id: "pp-1".into(),
+            venue: "pp".into(),
+            minutes: 10,
+            started: Some(1_797_613_200),
+            ended: Some(1_797_613_830),
+            verdict: verdict.into(),
+            steps,
+        }
+    }
+
+    #[test]
+    fn a_verdict_is_big_in_its_colour_and_says_where_the_problems_are() {
+        assert_eq!(verdict_class("pass"), "ok");
+        assert_eq!(verdict_class("fail"), "bad");
+        assert_eq!(verdict_class("error"), "warn");
+        assert_eq!(verdict_class("later"), "warn", "a word of a newer runner");
+        assert_eq!(verdict_word("fail"), "FAIL");
+        assert_eq!(verdict_word(""), "NO VERDICT");
+        let all = vec![step("lease", true), step("grade", true)];
+        assert_eq!(summary(&report("pass", all)), "all OK under load");
+        let one = vec![step("lease", true), step("readiness", false)];
+        assert_eq!(summary(&report("fail", one)), "problem in readiness");
+        let two = vec![
+            step("readiness", false),
+            step("load", true),
+            step("grade", false),
+        ];
+        assert_eq!(
+            summary(&report("fail", two)),
+            "problems in readiness, grade"
+        );
+        assert_eq!(summary(&report("error", vec![])), "no step failed");
+        assert_eq!(
+            took(&report("pass", vec![])).as_deref(),
+            Some("10 min 30 s")
+        );
+        let mut open = report("error", vec![]);
+        open.ended = None;
+        assert_eq!(took(&open), None);
+    }
+
+    #[test]
+    fn a_failed_steps_lines_come_first_each_group_in_the_tests_order() {
+        let steps = vec![
+            step("lease", true),
+            step("readiness", false),
+            step("load", true),
+            step("grade", false),
+            step("clean-up", true),
+        ];
+        let names: Vec<&str> = in_order(&steps).iter().map(|s| s.step.as_str()).collect();
+        assert_eq!(names, ["readiness", "grade", "lease", "load", "clean-up"]);
+    }
+
+    #[test]
+    fn the_confirm_is_short_and_a_starts_answer_is_its_note() {
+        let q = question("pp", 10);
+        assert_eq!(q, "Start the rig test at pp for 10 min?");
+        assert!(question("snv", 120).chars().count() < 60);
+        assert_eq!(
+            note_of(&Ok(Reply {
+                ok: true,
+                id: Some("pp-1".into()),
+                message: "started pp-1".into(),
+            })),
+            (true, "started pp-1".to_owned())
+        );
+        assert_eq!(
+            note_of(&Ok(Reply {
+                message: "refused by the rig server: HTTP 409: a pp rig test runs already".into(),
+                ..Reply::default()
+            })),
+            (
+                false,
+                "refused by the rig server: HTTP 409: a pp rig test runs already".to_owned()
+            )
+        );
+        assert_eq!(
+            note_of(&Err("server answered 502".into())),
+            (false, "not sent: server answered 502".to_owned())
+        );
+        assert!(MINUTES.contains(&DEFAULT_MINUTES));
+    }
+
+    #[test]
+    fn only_a_newer_read_is_shown_and_a_failed_read_keeps_the_good_reports() {
+        let mut r = Reads::default();
+        let (poll, after_start) = (r.ask(), r.ask());
+        assert!(r.take(after_start));
+        assert!(!r.take(poll), "the older poll answered last");
+        let next = r.ask();
+        assert!(r.take(next));
+        let ok = Ok(Tests {
+            venue: Some("pp".into()),
+            ..Tests::default()
+        });
+        assert!(good_of(&ok).is_some());
+        let unread = Ok(Tests {
+            venue: Some("pp".into()),
+            error: Some("the rig server did not answer: timed out".into()),
+            ..Tests::default()
+        });
+        assert!(good_of(&unread).is_none());
+        assert!(good_of(&Err("server answered 502".into())).is_none());
+    }
+}

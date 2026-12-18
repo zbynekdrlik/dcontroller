@@ -47,6 +47,7 @@ mod tests {
         ("rename.rs", include_str!("rename.rs")),
         ("renamed.rs", include_str!("renamed.rs")),
         ("resend.rs", include_str!("resend.rs")),
+        ("rigtest.rs", include_str!("rigtest.rs")),
         ("samename.rs", include_str!("samename.rs")),
         ("scenes.rs", include_str!("scenes.rs")),
         ("services.rs", include_str!("services.rs")),

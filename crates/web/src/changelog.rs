@@ -19,7 +19,9 @@ fn name_text(n: &Option<String>) -> String {
 /// "default", which only a rename's or a setting's absence means.
 fn value_text(kind: &str, n: &Option<String>) -> String {
     match (kind, n) {
-        ("tally", None) => "\u{2014}".to_owned(),
+        // A tally light or a rig test start (#259): no value is a dash,
+        // never "default".
+        ("tally" | "rig-test", None) => "\u{2014}".to_owned(),
         _ => name_text(n),
     }
 }
@@ -83,6 +85,9 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         // A service switched on or off (#260): its app and machine.
         ("service", "state") => format!("on/off of {} @ {}", e.rx_label, e.rx_device),
         ("service", _) => format!("{} settings @ {}", e.rx_label, e.rx_device),
+        // The venue's rig test started (#259 step 3): asked the minutes,
+        // after the run's id.
+        ("rig-test", _) => format!("rig test @ {}", e.rx_device),
         // A tally light's number (#246): its letter, its service.
         ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
         // A device seen on a new switch port (#215), by its name and MAC.
@@ -194,6 +199,7 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
             | "resend"
             | "addressing"
             | "tally"
+            | "rig-test"
     );
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {
@@ -657,6 +663,19 @@ mod tests {
         assert_eq!(value_text("tally", &None), "\u{2014}");
         assert_eq!(value_text("tally", &Some("cam3".into())), "cam3");
         assert_eq!(value_text("rename", &None), "default");
+        // The venue's rig test started (#259): the minutes asked, the run's
+        // id after; a refusal has none.
+        let rt = ChangeEntry {
+            kind: "rig-test".into(),
+            what: "start".into(),
+            rx_device: "pp".into(),
+            name_asked: Some("10 min".into()),
+            ..ChangeEntry::default()
+        };
+        assert_eq!(change_target(&ix, &rt), "rig test @ pp");
+        assert_eq!(value_text("rig-test", &rt.name_after), "\u{2014}");
+        assert_eq!(value_text("rig-test", &rt.name_asked), "10 min");
+        assert_eq!(changes::device_of(&rt), None);
         assert_eq!(value_text("setting", &None), "default");
     }
 
