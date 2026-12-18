@@ -13,7 +13,7 @@ rig test"):
   GET /rig-test.json  {running: [{id, venue, minutes, started}], runs: [report, ...]}
        `runs` = the last RUNS reports, newest first, a running test's partial one included; a report whose
        runner ended without finishing it is finished by the server: `verdict: "error"`, `ended`, and a step
-       `runner` naming that.
+       `runner` naming that (and, when it held the lease, that its clean-up did not run or did not finish).
 
 The token file is `--rig-test-token-file` of the server (default $RIG_TEST_TOKEN_FILE or
 ~/.secrets/rig-test-token): a regular file of this account with no group/other bits, read per request
@@ -46,7 +46,9 @@ RUNS = 20
 UNIT_PREFIX = "rig-test-"
 SYSTEMCTL_TIMEOUT_S = 10
 RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
-STOP_GRACE_S = 600  # the runner's clean-up after a stop (the grade's stop, the load's stop, the lease)
+# the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
+# OBS's check, the lease), each part past its own limit: rig_test.STOP_S (test_rig_test_obs_259 checks it)
+STOP_GRACE_S = 720
 
 
 def default_token_file() -> str:
@@ -129,10 +131,14 @@ class Routes:
         if report.get("ended") is not None:
             return report, False
         store.drop_dead_lock(path)
-        dead = dict(report, ended=store.utc(self.now()), verdict="error", steps=list(report.get("steps") or []) + [{
-            "step": "runner", "ok": False,
-            "lines": [f"the runner ended without finishing its report (no lock, unit {unit_name(run_id)} "
-                      "not running)"]}])
+        steps = list(report.get("steps") or [])
+        lines = [f"the runner ended without finishing its report (no lock, unit {unit_name(run_id)} not running)"]
+        names = {s.get("step"): s.get("ok") for s in steps if isinstance(s, dict)}
+        if names.get("lease") is True and "clean-up" not in names:  # killed with the rig held (a reboot, a SIGKILL)
+            lines.append("its clean-up did not run or did not finish: the event load may still run, the stream "
+                         "PC's OBS may still stream and record, and the lease stays held until its beat is stale")
+        dead = dict(report, ended=store.utc(self.now()), verdict="error",
+                    steps=steps + [{"step": "runner", "ok": False, "lines": lines}])
         try:
             store.write_report(self.report_dir, dead)
         except store.StoreError as exc:
