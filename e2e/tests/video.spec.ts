@@ -432,3 +432,42 @@ test("a video node left out of the Map: its box and lines go, the Video view lis
     await page.request.post("/api/video/leave-out", { data: { node: VIDEO.cam, out: false } });
   }
 });
+
+// #292 (owner 18.12.2026, review 5 of PR #291): a camera's capture badge
+// is coloured by its loss a minute over what each range read of it. The
+// real `/api/video` passed on with the camera's capture fixed: 10 lost in
+// 5 min is amber over a full 5 min read, red over one minute read.
+test("a camera's capture colour is its loss a minute over what the range read", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await expect
+    .poll(async () => {
+      const v = await (await page.request.get("/api/video")).json();
+      return v.nodes.some((n: any) => n.name === VIDEO.cam && n.capture);
+    }, { timeout: 90_000, intervals: [2_000] })
+    .toBe(true);
+  for (const [read, want] of [
+    [300, "warn"],
+    [60, "bad"],
+  ] as const) {
+    await page.route("**/api/video", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const n of json.nodes) {
+        if (n.name === VIDEO.cam) n.capture = { lost_5m: 10, lost_1h: 10, lost_3h: 10, lost_6h: 10, covered_s: [read, read, read, read] };
+      }
+      await route.fulfill({ response, json });
+    });
+    await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
+    const badge = page.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"] [data-testid="map-node-capture"]`);
+    await expect(badge).toHaveText("capture 10 lost", { timeout: 30_000 });
+    await expect(badge).toHaveAttribute("data-state", want);
+    await expect(badge).toHaveClass(new RegExp(`\\b${want}\\b`));
+    await page.unroute("**/api/video");
+  }
+  expect(msgs).toEqual([]);
+});
