@@ -355,10 +355,14 @@ pub fn MapPage() -> impl IntoView {
                 }
             });
             // The rig services (#197), under their hosts' boxes.
-            m.services.with(|s| {
-                if let Some(Ok(s)) = s {
-                    crate::services::with_services(&mut g, s, &d);
-                }
+            // A camera's JPEG XS leg is its video line (#289).
+            m.video.with(|v| {
+                m.services.with(|s| {
+                    if let Some(Ok(s)) = s {
+                        let v = v.as_ref().and_then(|v| v.as_ref().ok());
+                        crate::services::with_services(&mut g, s, &d, v);
+                    }
+                })
             });
             // A camera's tally light not on its cambox's USB (#265): from
             // the video nodes and the services, on the camera's box.

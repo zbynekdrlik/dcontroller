@@ -457,8 +457,9 @@ fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_sta
     lone.state = Some("off".into());
     services.extend([machine, capture, vdisplay, lone]);
     let mut g = build(&d, None, Span::H1);
-    super::super::with_video(&mut g, &snv_video(), Span::H1);
-    crate::services::with_services(&mut g, &services, &d);
+    let video = snv_video();
+    super::super::with_video(&mut g, &video, Span::H1);
+    crate::services::with_services(&mut g, &services, &d, Some(&video));
     let g = with_machines(&g, &d, Some(&snv_video()), &services, &[]);
     let names = |m: &str| -> Vec<String> {
         let i = machine_node_of(&g, m).unwrap();

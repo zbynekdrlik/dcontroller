@@ -566,7 +566,7 @@ mod tests {
             age_s: Some(1),
             ..Service::default()
         };
-        crate::services::with_services(&mut g, &[hub], &d);
+        crate::services::with_services(&mut g, &[hub], &d, None);
         let v = only(&g, Layer::Intercom);
         assert_eq!(v.nodes[at(&v, "10.0.7.21:8790")].of, Some(at(&v, "desk")));
         let p = layout(&v);

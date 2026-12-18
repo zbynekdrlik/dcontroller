@@ -3,8 +3,8 @@
 //! the Map has one; a line per leg its status reports (#198), from its box
 //! to what the leg reaches. Pure, so it is tested on the host.
 
-use dcontroller_api::Devices;
 use dcontroller_api::service::{Lamp, Link, Service};
+use dcontroller_api::{Devices, VideoReport};
 
 use crate::map::{self, Edge, Graph, LegLine, Node, NodeKind, Sel, State};
 
@@ -85,13 +85,18 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
 
 /// Every service's legs in trouble with their words, worst first, for the
 /// strip's connections tile: (the leg's end, its words, its state).
-pub fn leg_troubles(services: &[Service]) -> Vec<(String, String, State)> {
+pub fn leg_troubles(
+    services: &[Service],
+    video: Option<&VideoReport>,
+) -> Vec<(String, String, State)> {
     let mut out: Vec<(String, String, State)> = services
         .iter()
         .flat_map(|s| {
             let lamps = s.lamps().unwrap_or_default();
             s.links()
                 .into_iter()
+                // A leg that is a video line counts as that line (#289).
+                .filter(move |l| drawn(video, services, s, l) == Drawn::Own)
                 .filter_map(move |l| {
                     let (state, words) = leg_state(&lamps, &l);
                     (state >= State::Warn).then(|| {
@@ -116,14 +121,37 @@ pub fn leg_troubles(services: &[Service]) -> Vec<(String, String, State)> {
 /// labelled with its latency when the service names it (#213) and no style
 /// of its kind: the kind leads its hover (#206, owner 7.12.2026). A weak
 /// lamp's words are also its label (#265).
-fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
+fn with_legs(
+    g: &mut Graph,
+    services: &[Service],
+    video: Option<&VideoReport>,
+    s: &Service,
+    from: usize,
+) {
     let lamps = s.lamps().unwrap_or_default();
     for l in s.links() {
+        let (state, weak) = leg_state(&lamps, &l);
+        // A camera's JPEG XS leg is the strih's line of the same link (#289).
+        match drawn(video, services, s, &l) {
+            Drawn::Nothing => continue,
+            // `drawn` reads the report `map::with_video` drew, so the line
+            // is there; never a second line for it.
+            Drawn::Video(id) => {
+                if let Some(e) = g
+                    .edges
+                    .iter_mut()
+                    .find(|e| e.sel == Sel::Video { id: id.clone() })
+                {
+                    merge(e, s, state, weak, &l);
+                }
+                continue;
+            }
+            Drawn::Own => {}
+        }
         let (to, own) = match leg_target(g, services, from, &l.to) {
             Some(i) => (i, false),
             None => (own_box(g, from, &l), true),
         };
-        let (state, weak) = leg_state(&lamps, &l);
         if own && state >= State::Warn {
             // What the leg reaches has a box of its own (a sound card, a
             // screen): it is down with its leg, in its words (owner
@@ -140,6 +168,7 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
             }
         }
         g.edges.push(Edge {
+            senders: Vec::new(),
             sel: Sel::Leg {
                 service: s.id.clone(),
                 id: l.id.clone(),
@@ -165,6 +194,152 @@ fn with_legs(g: &mut Graph, services: &[Service], s: &Service, from: usize) {
     }
 }
 
+/// How a rig service's leg is drawn on the Map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drawn {
+    /// A line of its own.
+    Own,
+    /// The video line of this id (#289).
+    Video(String),
+    /// Nothing: an end is a video node left out of the Map (#182), or the
+    /// camera's service is off or not answering (the server keeps its last
+    /// status: its leg says nothing of now, review 2 and 3 of PR #291).
+    Nothing,
+}
+
+/// How a leg is drawn (#289, vstack#98): a camera's JPEG XS leg is the
+/// strih's receive record of the same link (the `jxs` video line from the
+/// camera to the leg's end), never a second line; with the camera or that
+/// end left out of the Map (#182), or its service off or not answering,
+/// it draws nothing; any other leg, or one with no video read, is its own
+/// line. The camera is found by its names: the service's machine, its host
+/// by name (`host_box`'s rule: an address is no name), and the video node
+/// the report says runs at its host (`VideoNode.host`, #260) at the
+/// service's own port (`VideoNode.port`: vcapture serves both on one), else
+/// the only node there unless another service of that PC is listed at its
+/// port: every service on a PC says the PC's name (contract §2), so on a PC
+/// with two cameras the port tells them apart, and without it a leg stays
+/// its own line.
+pub fn drawn(video: Option<&VideoReport>, services: &[Service], s: &Service, l: &Link) -> Drawn {
+    if !l.kind.eq_ignore_ascii_case("jpeg-xs") {
+        return Drawn::Own;
+    }
+    if s.off() || s.unreachable() {
+        return Drawn::Nothing;
+    }
+    let Some(v) = video else {
+        return Drawn::Own;
+    };
+    let by_name = s.host.parse::<std::net::IpAddr>().is_err();
+    let short = s.host.split('.').next().unwrap_or(&s.host);
+    // Its camera at its host: the node at its own port (vcapture serves
+    // its video read and its status on one port), else the only node there
+    // when no other service of that PC is listed at that node's port.
+    let port =
+        s.id.rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok());
+    let at_host: Vec<&dcontroller_api::VideoNode> = v
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.host
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&s.host))
+        })
+        .collect();
+    let by_port = at_host.iter().find(|n| n.port.is_some() && n.port == port);
+    // A port another service of that PC is listed at is that one's camera:
+    // of that PC by its host or by its machine's name (one listed by name,
+    // the other by address).
+    let same_pc = |o: &Service| {
+        o.host.eq_ignore_ascii_case(&s.host)
+            || matches!((&o.machine, &s.machine), (Some(a), Some(b)) if a.name.eq_ignore_ascii_case(&b.name))
+    };
+    let claimed = |p: Option<u16>| {
+        p.is_some()
+            && services
+                .iter()
+                .any(|o| o.id != s.id && same_pc(o) && port_of(&o.id) == p)
+    };
+    let lone = (at_host.len() == 1 && !claimed(at_host[0].port)).then(|| at_host[0]);
+    let camera: Vec<&str> = s
+        .machine
+        .iter()
+        .map(|m| m.name.as_str())
+        .chain([s.host.as_str(), short].into_iter().filter(|_| by_name))
+        .chain(by_port.copied().or(lone).map(|n| n.name.as_str()))
+        .collect();
+    let record = |name: &str| {
+        v.connections.iter().find(|c| {
+            c.direction == "in"
+                && c.kind == "jxs"
+                && c.sink.eq_ignore_ascii_case(&l.to)
+                && c.from_name().eq_ignore_ascii_case(name)
+        })
+    };
+    match camera.iter().copied().find_map(record) {
+        Some(c) if v.drawn().any(|d| d.id == c.id) => Drawn::Video(c.id.clone()),
+        // Its line has an end left out (#182).
+        Some(_) => Drawn::Nothing,
+        None if v.left_out(&l.to) || camera.iter().any(|n| v.left_out(n)) => Drawn::Nothing,
+        None => Drawn::Own,
+    }
+}
+
+/// The port of a service's id (`host:port`), `None` without one.
+fn port_of(id: &str) -> Option<u16> {
+    id.rsplit_once(':').and_then(|(_, p)| p.parse().ok())
+}
+
+/// Where the service panel's row of a leg leads: its line, the video line
+/// it is (#289), none when it draws nothing.
+pub fn leg_hash(
+    video: Option<&VideoReport>,
+    services: &[Service],
+    s: &Service,
+    l: &Link,
+) -> Option<String> {
+    match drawn(video, services, s, l) {
+        Drawn::Own => Some(
+            Sel::Leg {
+                service: s.id.clone(),
+                id: l.id.clone(),
+            }
+            .hash(),
+        ),
+        Drawn::Video(id) => Some(Sel::Video { id }.hash()),
+        Drawn::Nothing => None,
+    }
+}
+
+/// A camera's JPEG XS leg on the strih's line (#289): the line takes the
+/// leg's state when it is worse, with the leg's words, so the strip counts
+/// it as a video line's quality (#245, `map::health`); a sender's ok never
+/// makes a line its receiver does not measure clean. Its hover says what
+/// the sender says.
+fn merge(e: &mut Edge, s: &Service, state: State, weak: Option<String>, l: &Link) {
+    e.senders.push(map::Sender {
+        service: s.id.clone(),
+        leg: l.id.clone(),
+        state,
+        words: weak.clone(),
+    });
+    if state > e.state && (e.state != State::Unknown || state >= State::Warn) {
+        let words = weak.unwrap_or_else(|| format!("the sender says {}", l.state()));
+        e.state = state;
+        e.words = Some(words.clone());
+        e.trouble = Some(words);
+    }
+    let said: Vec<&str> = std::iter::once(l.detail.as_str())
+        .chain(l.problems.iter().map(String::as_str))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if !said.is_empty() {
+        e.title
+            .push_str(&format!(" · sender: {}", said.join(" · ")));
+    }
+}
+
 /// The leg's own box under its service, made when missing.
 fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
     if let Some(i) = g.nodes.iter().position(|n| {
@@ -183,7 +358,12 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
 /// host's box when there is one, its lines the app and version and its
 /// first problem (or why it says nothing); then every service's legs, once
 /// all the boxes a leg may reach are there.
-pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
+pub fn with_services(
+    g: &mut Graph,
+    services: &[Service],
+    d: &Devices,
+    video: Option<&VideoReport>,
+) {
     for s in services {
         let of = host_box(g, &s.host, d);
         let app = match (&s.app, &s.version) {
@@ -211,7 +391,7 @@ pub fn with_services(g: &mut Graph, services: &[Service], d: &Devices) {
     }
     for s in services {
         if let Some(from) = map::service_node_of(g, &s.id) {
-            with_legs(g, services, s, from);
+            with_legs(g, services, video, s, from);
         }
     }
 }
@@ -265,7 +445,7 @@ mod tests {
             svc("10.0.7.21:9000", "ok"),
             svc("10.9.9.9:8790", "bad"),
         ];
-        with_services(&mut g, &services, &d);
+        with_services(&mut g, &services, &d, None);
         let cam = g.nodes.iter().position(|n| n.name == "cambox2").unwrap();
         let dev = map::node_of(&g, "stage-io").unwrap();
         let at = |id: &str| &g.nodes[map::service_node_of(&g, id).unwrap()];
@@ -311,6 +491,7 @@ mod tests {
             &mut g,
             &[svc("10.0.7.21:9000", "warn"), svc("10.9.9.9:1", "ok")],
             &d,
+            None,
         );
         let p = map::layout(&g);
         let dev = map::node_of(&g, "stage-io").unwrap();
@@ -339,6 +520,7 @@ mod tests {
             &mut g,
             &[svc("10.9.9.9:1", "bad"), svc("10.9.9.8:1", "ok")],
             &d,
+            None,
         );
         let p = map::layout(&g);
         let show = map::Show {
@@ -372,6 +554,522 @@ mod tests {
         s
     }
 
+    /// A vcapture status (vstack 1.9.8): its camera's JPEG XS leg; its
+    /// machine named or not.
+    fn vcapture(id: &str, machine: Option<&str>, links: serde_json::Value) -> Service {
+        let mut s = svc(id, "ok");
+        s.app = Some("vcapture".into());
+        s.machine = machine.map(|m| dcontroller_api::service::ServiceMachine {
+            name: m.into(),
+            addresses: vec![id.rsplit_once(':').unwrap().0.into()],
+        });
+        s.status = serde_json::json!({"app": "vcapture", "health": "ok", "links": links});
+        s
+    }
+
+    fn jxs_leg(health: &str, problems: &[&str]) -> serde_json::Value {
+        serde_json::json!([{"id": "jxs", "to": "strih-snv", "kind": "jpeg-xs",
+            "direction": "up", "health": health, "problems": problems,
+            "detail": "4 bpp (cap 4) · 30.0 fps · lost 0/5 s"}])
+    }
+
+    const CAM2: &str = "jxs:strih-snv:JXS cam2 src";
+    const CAM2_NDI: &str = "ndi:strih-snv:NDI cam2";
+    const CAM4: &str = "jxs:strih-snv:JXS cam4 src";
+
+    /// The strih's receive records (#289): cam2 by NDI (listed first) and
+    /// by JPEG XS, cam3 by JPEG XS, cam4 by JPEG XS with no figure yet.
+    fn strih_video() -> dcontroller_api::VideoReport {
+        use dcontroller_api::{VideoConn, VideoNode, VideoReport};
+        let node = |name: &str, kind: &str| VideoNode {
+            name: name.into(),
+            kind: kind.into(),
+            ..VideoNode::default()
+        };
+        let input = |cam: &str, kind: &str, latency_ms: Option<f64>| VideoConn {
+            id: format!("{kind}:strih-snv:{} {cam} src", kind.to_uppercase()),
+            node: "strih-snv".into(),
+            sink: "strih-snv".into(),
+            sink_input: format!("{} {cam} src", kind.to_uppercase()),
+            source: cam.into(),
+            kind: kind.into(),
+            direction: "in".into(),
+            latency_ms,
+            ..VideoConn::default()
+        };
+        let mut ndi = input("cam2", "ndi", Some(5.0));
+        ndi.id = CAM2_NDI.into();
+        VideoReport {
+            nodes: ["cam2", "cam3", "cam4", "cam5"]
+                .map(|c| node(c, "cambox"))
+                .into_iter()
+                .chain([node("strih-snv", "obs")])
+                .collect(),
+            connections: vec![
+                ndi,
+                input("cam2", "jxs", Some(70.0)),
+                input("cam3", "jxs", Some(70.0)),
+                input("cam4", "jxs", None),
+            ],
+            ..VideoReport::default()
+        }
+    }
+
+    /// The graph as the page builds it: video lines, then the services.
+    fn video_rig(v: &dcontroller_api::VideoReport, services: &[Service]) -> Graph {
+        let d = Devices::default();
+        let mut g = map::build(&d, None, map::Span::default());
+        map::with_video(&mut g, v, map::Span::H1);
+        with_services(&mut g, services, &d, Some(v));
+        g
+    }
+
+    fn video_line<'a>(g: &'a Graph, id: &str) -> &'a Edge {
+        g.edges
+            .iter()
+            .find(|e| e.sel == Sel::Video { id: id.into() })
+            .unwrap()
+    }
+
+    fn legs_of(g: &Graph, id: &str) -> usize {
+        g.edges
+            .iter()
+            .filter(|e| matches!(&e.sel, Sel::Leg { service, .. } if service == id))
+            .count()
+    }
+
+    #[test]
+    fn a_cameras_jpeg_xs_leg_and_the_strihs_receive_record_are_one_line() {
+        // #289 (vstack#98): vcapture's leg and the strih's JPEG XS record of
+        // the same camera -> strih link are one line, the sender's warning
+        // on it as the strip counts a video line's quality (#245).
+        let cap = "the receiver caps the link at 4 bpp";
+        let services = [
+            vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("warn", &[cap])),
+            // A camera on the older program: no leg.
+            vcapture("10.77.9.63:8896", Some("cam3"), serde_json::json!([])),
+            // A leg the strih does not report: drawn on its own.
+            vcapture("10.77.9.65:8896", Some("cam5"), jxs_leg("ok", &[])),
+        ];
+        let v = strih_video();
+        let g = video_rig(&v, &services);
+        assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0);
+        let cam2 = video_line(&g, CAM2);
+        assert_eq!(cam2.state, State::Warn);
+        assert_eq!(cam2.words.as_deref(), Some(cap));
+        assert_eq!(cam2.trouble.as_deref(), Some(cap));
+        assert!(
+            cam2.title
+                .ends_with(" · sender: 4 bpp (cap 4) · 30.0 fps · lost 0/5 s · the receiver caps the link at 4 bpp"),
+            "{}",
+            cam2.title
+        );
+        // Its NDI line is another flow: untouched.
+        let ndi = video_line(&g, CAM2_NDI);
+        assert_eq!((ndi.state, ndi.words.is_none()), (State::Ok, true));
+        assert!(!ndi.title.contains("sender"), "{}", ndi.title);
+        let h = map::health(&g);
+        assert_eq!(
+            h.quality,
+            vec![("cam2 → strih-snv".to_owned(), cap.to_owned(), State::Warn)]
+        );
+        assert!(h.lost_video.is_empty(), "{:?}", h.lost_video);
+        assert_eq!(h.warn, 0, "no frames duplicated or skipped");
+        assert_eq!(
+            video_line(&g, "jxs:strih-snv:JXS cam3 src").state,
+            State::Ok
+        );
+        assert_eq!(legs_of(&g, "10.77.9.65:8896"), 1);
+    }
+
+    #[test]
+    fn a_worse_receive_record_keeps_its_words_and_a_senders_ok_measures_nothing() {
+        let mut v = strih_video();
+        v.connections[1].lost_1h = 12;
+        let warn = vcapture(
+            "10.77.9.62:8896",
+            Some("cam2"),
+            jxs_leg("warn", &["the automatic bpp stepped down to 3 (loss)"]),
+        );
+        let g = video_rig(&v, &[warn]);
+        let cam2 = video_line(&g, CAM2);
+        assert_eq!((cam2.state, cam2.words.as_deref()), (State::Bad, None));
+        assert!(cam2.lost.is_some());
+        assert!(
+            cam2.title.contains(" · sender: 4 bpp (cap 4) · 30.0 fps · lost 0/5 s · the automatic bpp stepped down to 3 (loss)"),
+            "an equal or lower sender still says itself in the hover: {}",
+            cam2.title
+        );
+        // A record with no figure is not measured: a sender's ok does not
+        // make it clean; a sender's fault does make it red.
+        let v = strih_video();
+        let ok = vcapture("10.77.9.64:8896", Some("cam4"), jxs_leg("ok", &[]));
+        let g = video_rig(&v, &[ok]);
+        assert_eq!(video_line(&g, CAM4).state, State::Unknown);
+        assert_eq!(legs_of(&g, "10.77.9.64:8896"), 0);
+        let bad = vcapture(
+            "10.77.9.64:8896",
+            Some("cam4"),
+            jxs_leg("bad", &["no picture"]),
+        );
+        let g = video_rig(&v, &[bad]);
+        let cam4 = video_line(&g, CAM4);
+        assert_eq!(
+            (cam4.state, cam4.words.as_deref()),
+            (State::Bad, Some("no picture"))
+        );
+        let h = map::health(&g);
+        assert!(h.lost_video.is_empty(), "{:?}", h.lost_video);
+        assert_eq!(
+            h.quality,
+            vec![(
+                "cam4 → strih-snv".to_owned(),
+                "no picture".to_owned(),
+                State::Bad
+            )]
+        );
+    }
+
+    #[test]
+    fn a_merged_leg_counts_once_and_a_bare_bad_sender_says_so() {
+        let v = strih_video();
+        let services = [
+            vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("bad", &[])),
+            vcapture(
+                "10.77.9.65:8896",
+                Some("cam5"),
+                jxs_leg("warn", &["starting"]),
+            ),
+        ];
+        let g = video_rig(&v, &services);
+        assert_eq!(
+            video_line(&g, CAM2).words.as_deref(),
+            Some("the sender says bad")
+        );
+        // The strip: the merged leg is its video line's, never a leg too.
+        assert_eq!(
+            leg_troubles(&services, Some(&v)),
+            vec![("strih-snv".to_owned(), "starting".to_owned(), State::Warn)]
+        );
+        // With no video read, every leg is its own line, so counted.
+        assert_eq!(leg_troubles(&services, None).len(), 2);
+    }
+
+    #[test]
+    fn a_camera_is_its_machine_or_its_host_and_one_left_out_draws_no_leg() {
+        let v = strih_video();
+        // No machine said: the host's name is the camera's; the kind's case
+        // aside.
+        let mut by_host = vcapture("cam2.lan:8896", None, jxs_leg("warn", &["x"]));
+        by_host.status["links"][0]["kind"] = "JPEG-XS".into();
+        let g = video_rig(&v, std::slice::from_ref(&by_host));
+        assert_eq!(legs_of(&g, "cam2.lan:8896"), 0);
+        assert_eq!(video_line(&g, CAM2).state, State::Warn);
+        // An address is no name: nothing to merge with.
+        let by_ip = vcapture("10.77.9.62:8896", None, jxs_leg("warn", &["x"]));
+        let g = video_rig(&v, std::slice::from_ref(&by_ip));
+        assert_eq!(legs_of(&g, "10.77.9.62:8896"), 1);
+        assert_eq!(video_line(&g, CAM2).state, State::Ok);
+        // Another kind of leg to the strih is never its video line.
+        let mut other = vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("warn", &["x"]));
+        other.status["links"][0]["kind"] = "ndi".into();
+        let g = video_rig(&v, std::slice::from_ref(&other));
+        assert_eq!(legs_of(&g, "10.77.9.62:8896"), 1);
+        assert_eq!(video_line(&g, CAM2_NDI).state, State::Ok);
+        // The panel's row opens the line the leg is.
+        let cam2 = vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("ok", &[]));
+        let l = &cam2.links()[0];
+        assert_eq!(
+            leg_hash(Some(&v), &[], &cam2, l),
+            Some(Sel::Video { id: CAM2.into() }.hash())
+        );
+        assert_eq!(
+            leg_hash(None, &[], &cam2, l),
+            Some(
+                Sel::Leg {
+                    service: "10.77.9.62:8896".into(),
+                    id: "jxs".into()
+                }
+                .hash()
+            )
+        );
+        // A camera or a strih left out of the Map (#182): no line at all.
+        for out in ["CAM2", "strih-snv"] {
+            let mut v = strih_video();
+            v.left_out = vec![out.into()];
+            let g = video_rig(&v, std::slice::from_ref(&cam2));
+            assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0, "{out}");
+            assert!(
+                !g.nodes.iter().any(|n| n.kind == NodeKind::Leg),
+                "{out}: no box of the leg's own"
+            );
+            assert_eq!(leg_hash(Some(&v), &[], &cam2, l), None, "{out}");
+        }
+    }
+
+    #[test]
+    fn a_sender_that_stopped_answering_leaves_its_line_as_the_strih_reads_it() {
+        // Review 2 of PR #291: the server keeps the last status of a
+        // service that stopped answering; its old leg says nothing now.
+        let v = strih_video();
+        for off in [false, true] {
+            let mut cam2 = vcapture(
+                "10.77.9.62:8896",
+                Some("cam2"),
+                jxs_leg("bad", &["no picture"]),
+            );
+            if off {
+                cam2.state = Some("off".into());
+                assert!(cam2.off());
+            } else {
+                cam2.error = Some("connection refused".into());
+                assert!(cam2.unreachable());
+            }
+            let g = video_rig(&v, std::slice::from_ref(&cam2));
+            let line = video_line(&g, CAM2);
+            assert_eq!(
+                (line.state, line.words.as_deref()),
+                (State::Ok, None),
+                "off {off}"
+            );
+            assert!(!line.title.contains("sender"), "{}", line.title);
+            assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0, "never a second line");
+            assert!(leg_troubles(std::slice::from_ref(&cam2), Some(&v)).is_empty());
+        }
+        // A report the graph was not built from: no line of its own either.
+        let cam2 = vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("warn", &["x"]));
+        let d = Devices::default();
+        let mut g = map::build(&d, None, map::Span::default());
+        with_services(&mut g, std::slice::from_ref(&cam2), &d, Some(&v));
+        assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0);
+    }
+
+    #[test]
+    fn a_camera_is_also_the_video_node_at_the_services_address_and_its_row_says_the_leg() {
+        // Review 2 of PR #291: SNV lists its services by address and a
+        // machine may be named otherwise; `/api/video` gives each node's
+        // host.
+        let mut v = strih_video();
+        v.nodes[0].host = Some("10.77.9.62".into());
+        let cap = "the receiver caps the link at 4 bpp";
+        let cam2 = vcapture("10.77.9.62:8896", Some("camera-2"), jxs_leg("warn", &[cap]));
+        let mut g = video_rig(&v, std::slice::from_ref(&cam2));
+        assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0);
+        assert_eq!(video_line(&g, CAM2).state, State::Warn);
+        // Its row in its PC box says the leg as it would any other leg.
+        crate::map::machines::rows::settle(&mut g);
+        let at = map::service_node_of(&g, "10.77.9.62:8896").unwrap();
+        assert_eq!(
+            g.nodes[at].leg_lines,
+            vec![(State::Warn, format!("jxs: {cap}"))]
+        );
+        let fine = vcapture("10.77.9.62:8896", Some("camera-2"), jxs_leg("ok", &[]));
+        let mut g = video_rig(&v, std::slice::from_ref(&fine));
+        crate::map::machines::rows::settle(&mut g);
+        let at = map::service_node_of(&g, "10.77.9.62:8896").unwrap();
+        assert_eq!(
+            g.nodes[at].leg_lines,
+            vec![(State::Ok, "jxs: 1 link ok".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_silent_cameras_leg_is_never_drawn_and_two_cameras_on_one_pc_keep_their_own_lines() {
+        // Review 3 of PR #291. A vcapture that stopped answering with no
+        // receive record of the strih: its stale leg is no line either.
+        let v = strih_video();
+        let mut cam5 = vcapture("10.77.9.65:8896", Some("cam5"), jxs_leg("ok", &[]));
+        cam5.error = Some("connection refused".into());
+        assert!(cam5.unreachable());
+        let g = video_rig(&v, std::slice::from_ref(&cam5));
+        assert_eq!(legs_of(&g, "10.77.9.65:8896"), 0);
+        assert!(!g.nodes.iter().any(|n| n.kind == NodeKind::Leg));
+        assert!(leg_troubles(std::slice::from_ref(&cam5), Some(&v)).is_empty());
+        assert_eq!(leg_hash(Some(&v), &[], &cam5, &cam5.links()[0]), None);
+        // Two cameras on one PC (one host): each vcapture is its own
+        // machine's camera, never the first node at the host; a node left
+        // out there leaves the other's line alone.
+        let mut v = strih_video();
+        v.nodes[0].host = Some("10.77.9.70".into());
+        v.nodes[1].host = Some("10.77.9.70".into());
+        let warn = |id: &str, m: &str| vcapture(id, Some(m), jxs_leg("warn", &[m]));
+        let (a, b) = (
+            warn("10.77.9.70:8896", "cam3"),
+            warn("10.77.9.70:8897", "cam2"),
+        );
+        let g = video_rig(&v, &[a.clone(), b.clone()]);
+        assert_eq!(video_line(&g, CAM2).trouble.as_deref(), Some("cam2"));
+        assert_eq!(
+            video_line(&g, "jxs:strih-snv:JXS cam3 src")
+                .trouble
+                .as_deref(),
+            Some("cam3")
+        );
+        let mut out = v.clone();
+        out.left_out = vec!["cam2".into()];
+        let g = video_rig(&out, std::slice::from_ref(&a));
+        assert_eq!(
+            video_line(&g, "jxs:strih-snv:JXS cam3 src").state,
+            State::Warn,
+            "cam2 left out at the same host takes nothing from cam3"
+        );
+        // One record told by two listings (by address and by name): both
+        // rows say the leg.
+        let by_ip = vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("ok", &[]));
+        let by_name = vcapture("cam2.lan:8896", Some("cam2"), jxs_leg("ok", &[]));
+        let mut g = video_rig(&strih_video(), &[by_ip, by_name]);
+        crate::map::machines::rows::settle(&mut g);
+        for id in ["10.77.9.62:8896", "cam2.lan:8896"] {
+            let at = map::service_node_of(&g, id).unwrap();
+            assert_eq!(
+                g.nodes[at].leg_lines,
+                vec![(State::Ok, "jxs: 1 link ok".to_owned())],
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pc_with_two_cameras_merges_by_the_camera_alone_and_one_left_out_stays_out() {
+        // Review 4 of PR #291: every service on a box says the PC's name
+        // (contract §2: `mediabox-besiedka-snv`), so on a PC with two
+        // cameras neither the machine nor the host tells which camera a
+        // leg is: it stays its own line, never the first camera's.
+        let mut v = strih_video();
+        v.nodes[0].host = Some("10.77.9.70".into());
+        v.nodes[1].host = Some("10.77.9.70".into());
+        let pc = |id: &str| vcapture(id, Some("mediabox-x"), jxs_leg("warn", &["x"]));
+        let (a, b) = (pc("10.77.9.70:8896"), pc("10.77.9.70:8897"));
+        let g = video_rig(&v, &[a, b]);
+        assert_eq!(legs_of(&g, "10.77.9.70:8896"), 1);
+        assert_eq!(legs_of(&g, "10.77.9.70:8897"), 1);
+        assert_eq!(video_line(&g, CAM2).state, State::Ok);
+        assert!(video_line(&g, CAM2).senders.is_empty());
+        // The one camera at its host is its camera; left out (#182) with no
+        // record of the strih, it draws nothing.
+        let mut v = strih_video();
+        v.nodes[3].host = Some("10.77.9.75".into());
+        v.left_out = vec!["cam5".into()];
+        let lone = vcapture(
+            "10.77.9.75:8896",
+            Some("mediabox-y"),
+            jxs_leg("warn", &["x"]),
+        );
+        let g = video_rig(&v, std::slice::from_ref(&lone));
+        assert_eq!(legs_of(&g, "10.77.9.75:8896"), 0);
+        assert!(leg_troubles(std::slice::from_ref(&lone), Some(&v)).is_empty());
+    }
+
+    #[test]
+    fn two_cameras_on_one_pc_are_told_apart_by_the_port_of_their_video_node() {
+        // Review 5 of PR #291: vcapture serves its video read and its
+        // status on one port, so on a PC with two cameras the node at the
+        // service's port is its camera, also while another camera of that
+        // PC has no node in the report yet.
+        let mut v = strih_video();
+        for (k, port) in [(0, 8896), (1, 8897)] {
+            v.nodes[k].host = Some("10.77.9.70".into());
+            v.nodes[k].port = Some(port);
+        }
+        let pc = |id: &str, m: &str| vcapture(id, Some("mediabox-x"), jxs_leg("warn", &[m]));
+        let g = video_rig(
+            &v,
+            &[pc("10.77.9.70:8896", "a"), pc("10.77.9.70:8897", "b")],
+        );
+        assert_eq!(video_line(&g, CAM2).trouble.as_deref(), Some("a"));
+        assert_eq!(
+            video_line(&g, "jxs:strih-snv:JXS cam3 src")
+                .trouble
+                .as_deref(),
+            Some("b")
+        );
+        // The second camera not in the report: its leg is its own line,
+        // never the first camera's.
+        let mut one = v.clone();
+        one.nodes.remove(1);
+        let g = video_rig(
+            &one,
+            &[pc("10.77.9.70:8896", "a"), pc("10.77.9.70:8897", "b")],
+        );
+        assert_eq!(video_line(&g, CAM2).trouble.as_deref(), Some("a"));
+        assert_eq!(legs_of(&g, "10.77.9.70:8897"), 1);
+    }
+
+    #[test]
+    fn the_one_camera_of_a_pc_is_its_whatever_port_its_list_names() {
+        // Review 6 of PR #291: a camera's node is listed at camera-box's
+        // port (8899) while its vcapture is listed at 8896, on a PC whose
+        // services say the PC's name: still its one camera. A port another
+        // service of that PC is listed at is that service's camera.
+        let mut v = strih_video();
+        v.nodes[0].host = Some("10.77.9.70".into());
+        v.nodes[0].port = Some(8899);
+        let one = vcapture(
+            "10.77.9.70:8896",
+            Some("mediabox-x"),
+            jxs_leg("warn", &["a"]),
+        );
+        let g = video_rig(&v, std::slice::from_ref(&one));
+        assert_eq!(legs_of(&g, "10.77.9.70:8896"), 0);
+        assert_eq!(video_line(&g, CAM2).trouble.as_deref(), Some("a"));
+        let other = vcapture("10.77.9.70:8899", Some("mediabox-x"), jxs_leg("ok", &[]));
+        let g = video_rig(&v, &[one, other]);
+        assert_eq!(legs_of(&g, "10.77.9.70:8896"), 1, "8899 is the other's");
+    }
+
+    #[test]
+    fn a_port_is_claimed_by_a_service_of_the_same_pc_by_its_name_or_its_host_only() {
+        // Review 7 of PR #291: the other service of the PC is listed by
+        // name, this one by address: one PC by its machine name. A service
+        // of another PC at that port claims nothing.
+        let mut v = strih_video();
+        v.nodes[1].host = Some("10.77.9.70".into());
+        v.nodes[1].port = Some(8897);
+        let a = vcapture(
+            "10.77.9.70:8896",
+            Some("mediabox-x"),
+            jxs_leg("warn", &["a"]),
+        );
+        let mut b = vcapture(
+            "mediabox-x.lan:8897",
+            Some("mediabox-x"),
+            jxs_leg("ok", &[]),
+        );
+        b.host = "mediabox-x.lan".into();
+        let g = video_rig(&v, &[a.clone(), b]);
+        assert_eq!(legs_of(&g, "10.77.9.70:8896"), 1, "cam3 is the other's");
+        let elsewhere = vcapture("10.77.9.71:8897", Some("mediabox-y"), jxs_leg("ok", &[]));
+        let g = video_rig(&v, &[a.clone(), elsewhere.clone()]);
+        assert_eq!(
+            legs_of(&g, "10.77.9.70:8896"),
+            0,
+            "another PC's port is no claim"
+        );
+        // The panel's row follows the same rule with every service.
+        let l = &a.links()[0];
+        assert_eq!(
+            leg_hash(Some(&v), &[a.clone(), elsewhere], &a, l),
+            Some(
+                Sel::Video {
+                    id: "jxs:strih-snv:JXS cam3 src".into()
+                }
+                .hash()
+            )
+        );
+        let mut c = vcapture("10.77.9.70:8897", Some("mediabox-x"), jxs_leg("ok", &[]));
+        c.host = "10.77.9.70".into();
+        assert_eq!(
+            leg_hash(Some(&v), &[a.clone(), c], &a, l),
+            Some(
+                Sel::Leg {
+                    service: a.id.clone(),
+                    id: "jxs".into()
+                }
+                .hash()
+            )
+        );
+    }
+
     #[test]
     fn a_leg_reaches_the_box_the_map_knows_else_one_of_its_own() {
         let (mut g, d) = graph();
@@ -386,7 +1084,7 @@ mod tests {
         ]);
         let display = svc("10.9.9.9:8790", "ok");
         let services = [hub(links), display];
-        with_services(&mut g, &services, &d);
+        with_services(&mut g, &services, &d, None);
         let from = map::service_node_of(&g, "10.0.7.21:8790").unwrap();
         let leg = |id: &str| {
             g.edges
@@ -454,7 +1152,7 @@ mod tests {
         assert_eq!(leg("self").leg.as_ref().unwrap().kind, "alsa");
         // A service with no links draws no leg.
         let (mut g2, d2) = graph();
-        with_services(&mut g2, &[svc("10.9.9.9:8790", "warn")], &d2);
+        with_services(&mut g2, &[svc("10.9.9.9:8790", "warn")], &d2, None);
         assert!(g2.edges.iter().all(|e| e.leg.is_none()));
     }
 
@@ -469,7 +1167,7 @@ mod tests {
         let mut h = hub(links);
         h.app = Some("intercom-hub".into());
         h.status["app"] = serde_json::json!("intercom-hub");
-        with_services(&mut g, &[h], &d);
+        with_services(&mut g, &[h], &d, None);
         let ic = map::only(&g, map::Layer::Intercom);
         let names: Vec<&str> = ic.nodes.iter().map(|n| n.name.as_str()).collect();
         assert!(names.contains(&"10.0.7.21:8790"), "{names:?}");
@@ -480,7 +1178,7 @@ mod tests {
         let (mut g2, d2) = graph();
         let mut other = hub(serde_json::json!([{"id": "x", "to": "cambox2", "kind": "vban"}]));
         other.app = Some("vdisplay".into());
-        with_services(&mut g2, &[other], &d2);
+        with_services(&mut g2, &[other], &d2, None);
         assert!(map::only(&g2, map::Layer::Intercom).edges.is_empty());
     }
 
@@ -499,7 +1197,7 @@ mod tests {
         let mut h = hub(links);
         h.id = "10.0.7.99:8790".into();
         h.host = "10.0.7.99".into();
-        with_services(&mut g, &[h], &d);
+        with_services(&mut g, &[h], &d, None);
         let node = |name: &str| g.nodes.iter().find(|n| n.name == name).unwrap();
         // An ok leg's box: no state, no words, whatever its leg lists.
         assert_eq!(node("tv").health, None);
@@ -528,7 +1226,7 @@ mod tests {
         h.id = "10.0.7.99:8790".into();
         h.host = "10.0.7.99".into();
         let other = svc("10.0.7.21:9000", "ok");
-        with_services(&mut g, &[h, other], &d);
+        with_services(&mut g, &[h, other], &d, None);
         let ic = map::only(&g, map::Layer::Intercom);
         let names: Vec<&str> = ic.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["cambox2", "10.0.7.99:8790", "phone-ana"]);
@@ -623,7 +1321,7 @@ mod tests {
             {"id": "a", "to": "phone-a", "kind": "webrtc", "direction": "up", "health": "ok"},
             {"id": "desk", "to": "stage-io", "kind": "dante", "direction": "both", "health": "ok"}
         ]);
-        with_services(&mut g, &[hub(links)], &d);
+        with_services(&mut g, &[hub(links)], &d, None);
         let ic = map::only(&g, map::Layer::Intercom);
         let at = |n: &str| ic.nodes.iter().position(|x| x.name == n).unwrap();
         let p = map::layout(&ic);
@@ -644,6 +1342,7 @@ mod tests {
             {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "bad"}
         ]);
         g.edges.push(Edge {
+            senders: Vec::new(),
             sel: Sel::Link {
                 from: "stage-io".into(),
                 to: "cambox2".into(),
@@ -661,7 +1360,7 @@ mod tests {
             more: String::new(),
             trouble: None,
         });
-        with_services(&mut g, &[hub(links)], &d);
+        with_services(&mut g, &[hub(links)], &d, None);
         assert!(
             map::worst(&g).unwrap().leg.is_some(),
             "the bad leg is worse"
@@ -676,6 +1375,7 @@ mod tests {
             &mut g2,
             &[hub(serde_json::json!([{"to": "phone-b", "health": "bad"}]))],
             &d2,
+            None,
         );
         assert_eq!(map::worst_connection(&g2), None);
     }

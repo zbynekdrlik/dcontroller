@@ -810,10 +810,20 @@ pub struct VideoReport {
     /// the editing rig (a camera with another role).
     #[serde(default)]
     pub left_out: Vec<String>,
+    /// The cameras whose tally light may run on WiFi (#292): the box's
+    /// config `tally_wifi`, as written there.
+    #[serde(default)]
+    pub tally_wifi: Vec<String>,
 }
 
 impl VideoReport {
     /// `name` is left out of the Map (#182), the case aside.
+    /// A WiFi tally light is this camera's own way (#292, `tally_wifi`),
+    /// the case aside.
+    pub fn wifi_tally(&self, name: &str) -> bool {
+        self.tally_wifi.iter().any(|x| x.eq_ignore_ascii_case(name))
+    }
+
     pub fn left_out(&self, name: &str) -> bool {
         self.left_out.iter().any(|x| x.eq_ignore_ascii_case(name))
     }
@@ -850,8 +860,9 @@ pub struct VideoNode {
     pub age_s: Option<i64>,
     /// Why the last ask failed (or its schema is newer than read here).
     pub error: Option<String>,
-    /// A camera node's own loss (#124): frames lost, dropped and corrupted
-    /// at its capture; `None` for a node that counts none (an OBS box).
+    /// A camera node's own loss (#124): the pictures its capture never
+    /// delivered or delivered corrupted (`video::capture_of`); `None` for
+    /// a node that counts none (an OBS box).
     #[serde(default)]
     pub capture: Option<VideoCapture>,
     /// The host of its URL in the node list (#260): the machine it runs
@@ -859,11 +870,17 @@ pub struct VideoNode {
     /// `None` from a server before it.
     #[serde(default)]
     pub host: Option<String>,
+    /// The port of its URL in the node list, when it names one: vcapture
+    /// serves its status on the same port, so two cameras on one PC are
+    /// told apart by it (#289).
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
-/// A camera node's frames lost at its capture (`capture_lost` +
-/// `capture_dropped` + `capture_corrupted`) in the last 5 minutes, hour,
-/// 3 hours and 6 hours: the Map's windows (#200).
+/// A camera node's pictures lost at its capture in the last 5 minutes,
+/// hour, 3 hours and 6 hours, the Map's windows (#200): vcapture's
+/// `capture_lost_pictures` + `capture_corrupted` (#292, vstack#93), an
+/// older camera's `capture_lost` + `capture_dropped` + `capture_corrupted`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoCapture {
     pub lost_5m: u64,
@@ -872,6 +889,12 @@ pub struct VideoCapture {
     /// The last 6 hours (#200).
     #[serde(default)]
     pub lost_6h: u64,
+    /// The time the window's reads of it covered, s (`video::read_time`:
+    /// each read's covered time whole, as its loss; windows as `lost_*`):
+    /// the rate a minute is their loss over this (#292). 0 with no read there
+    /// or from a server before it: the whole window.
+    #[serde(default)]
+    pub covered_s: [u64; 4],
 }
 
 /// One video connection: a source into a sink, as the node that reports it
@@ -1072,6 +1095,13 @@ pub struct VideoPoint {
     pub late: Option<u64>,
     #[serde(default)]
     pub nothing: Option<u64>,
+    /// A camera's capture read (#292): the time it covers, s
+    /// (`video::CaptureReads::read`: since its run's last read; a new run
+    /// since its start, at most since the last read, since the last read
+    /// when its start does not read; a first read one read's interval);
+    /// `None`: not stored (an older row, a connection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered: Option<u64>,
 }
 
 /// A picture lost within this many seconds of a loss on its receiver's PC

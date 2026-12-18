@@ -308,15 +308,21 @@ pub struct NodeRead {
     pub schema: Option<u64>,
     #[serde(default, deserialize_with = "text")]
     pub run_id: String,
-    /// A camera node's own counters (camera-box 1.8.19 on, cambox only):
-    /// frames lost, dropped and corrupted at its capture, since
-    /// `counters_since`.
+    /// A camera node's own counters (camera-box 1.8.19 on, cambox only),
+    /// since `counters_since`: grid repeats (vcapture 1.9.x; lost frames
+    /// before it), dropped and corrupted at its capture.
     #[serde(default)]
     pub capture_lost: Option<u64>,
     #[serde(default)]
     pub capture_dropped: Option<u64>,
     #[serde(default)]
     pub capture_corrupted: Option<u64>,
+    /// The pictures the device never delivered (vstack#93, vcapture
+    /// 1.9.x): `capture_dropped` + `capture_gap_pictures`. When a camera
+    /// says it, its loss is this and its corrupted pictures:
+    /// `capture_lost` is then the emit grid's repeats, no picture lost.
+    #[serde(default)]
+    pub capture_lost_pictures: Option<u64>,
     #[serde(default, deserialize_with = "text")]
     pub counters_since: String,
     #[serde(default)]
@@ -425,9 +431,14 @@ pub fn capture_id(node: &str) -> String {
 }
 
 /// A camera node's capture counters as one loss, or `None` when the node
-/// counts none (an OBS box).
+/// counts none (an OBS box): the pictures it never delivered and those it
+/// delivered corrupted (vstack#93, dcontroller#292); a camera before
+/// `capture_lost_pictures` by its three counters.
 pub fn capture_of(n: &NodeRead) -> Option<Counters> {
-    let all = [n.capture_lost, n.capture_dropped, n.capture_corrupted];
+    let all = match n.capture_lost_pictures {
+        Some(pictures) => [Some(pictures), n.capture_corrupted, None],
+        None => [n.capture_lost, n.capture_dropped, n.capture_corrupted],
+    };
     if all.iter().all(Option::is_none) {
         return None;
     }
@@ -585,8 +596,9 @@ pub struct State {
     pub conns: HashMap<String, Seen>,
     /// Each listed node's name and the host of its URL: the switch
     /// ports name a device by its address with it (#215), and the report
-    /// gives it as the node's `host` (#260: the machine it runs on).
-    pub hosts: Vec<(String, String)>,
+    /// gives it as the node's `host` (#260: the machine it runs on) and
+    /// the URL's port as its `port` (#289).
+    pub hosts: Vec<(String, String, Option<u16>)>,
     /// Each node's `loss_stages` as last read (#283): the nodes that
     /// publish them.
     pub stages: HashMap<String, Stages>,
@@ -652,6 +664,84 @@ pub fn url_host(url: &str) -> Option<&str> {
     let netloc = rest.split('/').next()?;
     let host = netloc.rsplit_once(':').map_or(netloc, |(h, _)| h);
     (!host.is_empty()).then_some(host)
+}
+
+/// What the reads of a window of `span` s before `now` covered (#292):
+/// the sum of each read's covered time as stored (`covered`,
+/// [`CaptureReads::read`]), whole, as its loss is counted whole: the rate is
+/// the reads' loss over the reads' time. An older row without it counts its
+/// first read's interval and each gap to the next read up to three reads'
+/// interval (a longer gap is the node off). `reads` oldest first.
+pub fn read_time(reads: &[(i64, Option<i64>)], now: i64, span: i64) -> u64 {
+    let every = READ_EVERY.as_secs();
+    let mut read = 0;
+    let mut prev: Option<i64> = None;
+    for &(t, covered) in reads.iter().filter(|r| r.0 > now - span && r.0 <= now) {
+        read += match covered {
+            Some(c) => u64::try_from(c).unwrap_or(0),
+            None => prev.map_or(every, |p| u64::try_from(t - p).unwrap_or(0).min(3 * every)),
+        };
+        prev = Some(t);
+    }
+    read
+}
+
+/// Each camera's capture as last read (#292): its counters and when, on the
+/// monotonic clock, so a read gives its loss and the time it covers.
+#[derive(Debug, Default)]
+pub struct CaptureReads {
+    last: HashMap<String, (Counters, std::time::Instant)>,
+}
+
+impl CaptureReads {
+    /// A read of `id` at `at` (monotonic) and `t` (unix): the loss it adds
+    /// ([`delta`]) and the time it covers, s: since the last read of the
+    /// same run (the camera ran on, its counters carry the gap); for a new
+    /// run since its start (`counters_since`), at most since the last read,
+    /// and since the last read when its start does not read; a first read
+    /// one read's interval (it counts no loss). Whole seconds, rounded.
+    pub fn read(&mut self, id: &str, now: Counters, at: std::time::Instant, t: i64) -> (u64, u64) {
+        let every = READ_EVERY.as_secs();
+        let before = self.last.get(id);
+        let (lost, _, _) = delta(before.map(|b| &b.0), &now);
+        let covered = before.map_or(every, |(b, was)| {
+            // Rounded, never cut: a 10.9 s round is 11 s, not 10.
+            let since_last = at.saturating_duration_since(*was).as_secs_f64().round() as u64;
+            if b.run_id == now.run_id && b.since == now.since {
+                since_last
+            } else {
+                time::OffsetDateTime::parse(
+                    &now.since,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .ok()
+                .and_then(|s| u64::try_from(t - s.unix_timestamp()).ok())
+                .map_or(since_last, |s| s.min(since_last))
+            }
+        });
+        self.last.insert(id.to_owned(), (now, at));
+        (lost, covered)
+    }
+}
+
+/// Each listed node's name, the host of its URL and its port (when the
+/// URL names one), as [`State::hosts`] keeps them.
+pub fn hosts_of(listed: &[Listed]) -> Vec<(String, String, Option<u16>)> {
+    listed
+        .iter()
+        .filter_map(|l| {
+            let host = url_host(&l.url)?;
+            Some((l.name.clone(), host.to_owned(), url_port(&l.url)))
+        })
+        .collect()
+}
+
+/// The port of `url` when it names one (`http://10.77.9.62:8896/video.json`
+/// → 8896).
+pub fn url_port(url: &str) -> Option<u16> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let netloc = rest.split('/').next()?;
+    netloc.rsplit_once(':')?.1.parse().ok()
 }
 
 pub type Latest = Arc<RwLock<State>>;
@@ -723,6 +813,8 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
     let mut listed: Vec<Listed> = Vec::new();
     let mut discovered: Option<Instant> = None;
     let mut counters: HashMap<String, Counters> = HashMap::new();
+    // Each camera's capture as last read (#292: the time a read covers).
+    let mut captures = CaptureReads::default();
     let mut misses: HashMap<String, u32> = HashMap::new();
     // Per connection: the quality fields that did not fit, as last said,
     // and what its quality log last said (#245).
@@ -762,6 +854,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                             error: Some("not asked yet".into()),
                                             capture: None,
                                             host: None,
+                                            port: None,
                                         },
                                         None,
                                     )
@@ -770,10 +863,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         .collect();
                     let names: Vec<&str> = nodes.iter().map(|l| l.name.as_str()).collect();
                     keep_listed(&mut st.conns, &names);
-                    st.hosts = nodes
-                        .iter()
-                        .filter_map(|l| url_host(&l.url).map(|h| (l.name.clone(), h.to_owned())))
-                        .collect();
+                    st.hosts = hosts_of(&nodes);
                     listed = nodes;
                 }
                 Err(e) => {
@@ -810,11 +900,11 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         capture.as_ref().map(|_| api::VideoCapture::default());
                     if let Some(now) = capture {
                         let id = capture_id(&l.name);
-                        let (lost, _, _) = delta(counters.get(&id), &now);
-                        counters.insert(id.clone(), now);
+                        let (lost, covered) = captures.read(&id, now, std::time::Instant::now(), t);
                         let p = api::VideoPoint {
                             t,
                             lost,
+                            covered: Some(covered),
                             ..api::VideoPoint::default()
                         };
                         if let Err(e) = history.add_video(&id, &p) {
@@ -875,6 +965,8 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                             resend,
                             late,
                             nothing,
+                            // A connection's read covers no capture time.
+                            covered: None,
                         };
                         if let Err(e) = history.add_video(&c.id, &p) {
                             warn!(conn = %c.id, error = %e, "video: read not stored");
@@ -957,8 +1049,13 @@ pub fn report(
                     host: st
                         .hosts
                         .iter()
-                        .find(|(name, _)| *name == n.name)
-                        .map(|(_, h)| h.clone()),
+                        .find(|(name, _, _)| *name == n.name)
+                        .map(|(_, h, _)| h.clone()),
+                    port: st
+                        .hosts
+                        .iter()
+                        .find(|(name, _, _)| *name == n.name)
+                        .and_then(|(_, _, p)| *p),
                     ..n.clone()
                 })
                 .collect(),
@@ -968,12 +1065,17 @@ pub fn report(
     // A camera node's own loss, from what was stored of it.
     for n in &mut nodes {
         if n.capture.is_some() {
-            let w = history.video_windows(&capture_id(&n.name), now)?;
+            let id = capture_id(&n.name);
+            let w = history.video_windows(&id, now)?;
+            let times = history.video_read_times(&id, now)?;
             n.capture = Some(api::VideoCapture {
                 lost_5m: w[0].0,
                 lost_1h: w[1].0,
                 lost_3h: w[2].0,
                 lost_6h: w[3].0,
+                covered_s: std::array::from_fn(|i| {
+                    read_time(&times, now, [300, 3600, 3 * 3600, 6 * 3600][i])
+                }),
             });
         }
     }
@@ -1026,6 +1128,8 @@ pub fn report(
         nodes,
         connections,
         left_out: history.left_out()?,
+        // The box's `tally_wifi`, set by the handler (#292).
+        tally_wifi: Vec::new(),
     })
 }
 
@@ -1541,6 +1645,136 @@ mod tests {
     }
 
     #[test]
+    fn a_read_covers_the_time_since_the_last_read_of_the_same_run() {
+        // Review 8 and 9 of PR #291: a read of the same run covers the time
+        // since the run's last read (monotonic: a clock step moves nothing);
+        // a new run (another run_id, or the same with its counters' start
+        // moved) covers the time since its start, at most since the last
+        // read; a first read covers one read's interval and counts nothing.
+        let c = |run: &str, since: &str, lost| Counters {
+            run_id: run.into(),
+            since: since.into(),
+            lost,
+            ..Counters::default()
+        };
+        let at = std::time::Instant::now();
+        let s = std::time::Duration::from_secs;
+        let mut r = CaptureReads::default();
+        let t = 1_800_000_000;
+        assert_eq!(
+            r.read("cam", c("a", "2027-01-15T08:00:00Z", 3), at, t),
+            (0, 10)
+        );
+        assert_eq!(
+            r.read(
+                "cam",
+                c("a", "2027-01-15T08:00:00Z", 9),
+                at + s(600),
+                t + 9_999
+            ),
+            (6, 600)
+        );
+        // A new run started 120 s before its first read, an hour after the
+        // last: its loss since its start over those 120 s.
+        let start = t + 600 + 3600 - 120;
+        let since = time::OffsetDateTime::from_unix_timestamp(start)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        assert_eq!(
+            r.read("cam", c("b", &since, 4), at + s(4200), start + 120),
+            (4, 120)
+        );
+        // The same run_id with its start moved: a new run as well, since
+        // its start (50 s), not since the last read (100 s).
+        let later = time::OffsetDateTime::from_unix_timestamp(start + 100)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        assert_eq!(
+            r.read("cam", c("b", &later, 2), at + s(4300), start + 150),
+            (2, 50)
+        );
+        // A start it cannot read: its loss since then over the time since
+        // the last read (review 10 of PR #291), never one read's 10 s.
+        assert_eq!(
+            r.read("cam", c("x", "?", 1), at + s(4400), start + 250),
+            (1, 100)
+        );
+        // Another camera is its own.
+        assert_eq!(
+            r.read("cam2", c("a", "?", 5), at + s(4400), start + 250),
+            (0, 10)
+        );
+        // A round of 10.9 s counts 11 s, not 10 (review 10: a fraction
+        // dropped every read made the rate 9 % high).
+        assert_eq!(
+            r.read(
+                "cam2",
+                c("a", "?", 5),
+                at + s(4400) + std::time::Duration::from_millis(10_900),
+                start + 261
+            ),
+            (0, 11)
+        );
+        // ... and 10.4 s counts 10, never rounded up (review 11).
+        assert_eq!(
+            r.read(
+                "cam2",
+                c("a", "?", 5),
+                at + s(4400) + std::time::Duration::from_millis(21_300),
+                start + 272
+            ),
+            (0, 10)
+        );
+        // A new run whose start reads before the last read (its clock an
+        // hour behind): at most the time since the last read (review 11).
+        let behind = time::OffsetDateTime::from_unix_timestamp(start + 272 - 3600)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        assert_eq!(
+            r.read(
+                "cam2",
+                c("z", &behind, 7),
+                at + s(4400) + std::time::Duration::from_millis(121_300),
+                start + 372
+            ),
+            (7, 100)
+        );
+    }
+
+    #[test]
+    fn a_camera_that_counts_its_lost_pictures_is_read_by_them_never_by_its_grid_repeats() {
+        // dcontroller#292, vstack#93: `capture_lost` is the emit grid's
+        // repeats (a slower source clock raises it with nothing lost); the
+        // pictures the device never delivered are `capture_lost_pictures`
+        // (= `capture_dropped` + `capture_gap_pictures`). PP cam4, vcapture
+        // 1.9.8, 18.12.2026 17:04 CET.
+        let cam4 = CAM
+            .replace(
+                r#""capture_lost":169"#,
+                r#""capture_lost":9,"capture_lost_pictures":36,"capture_gap_pictures":8"#,
+            )
+            .replace(r#""capture_dropped":0"#, r#""capture_dropped":28"#)
+            .replace(r#""capture_corrupted":0"#, r#""capture_corrupted":21"#);
+        assert!(
+            cam4.contains("capture_lost_pictures"),
+            "the fixture changed"
+        );
+        assert!(
+            cam4.contains(r#""capture_dropped":28"#),
+            "the fixture changed"
+        );
+        let c = capture_of(&parse_node(&cam4).unwrap()).unwrap();
+        assert_eq!(
+            c.lost,
+            36 + 21,
+            "lost pictures + corrupted, no grid repeats, no dropped twice"
+        );
+    }
+
+    #[test]
     fn the_report_gives_a_camera_its_capture_loss_by_window() {
         let history = crate::history::Store::memory().unwrap();
         let now = 1_800_000_000;
@@ -1585,10 +1819,103 @@ mod tests {
                 lost_5m: 3,
                 lost_1h: 7,
                 lost_3h: 12,
-                lost_6h: 12
+                lost_6h: 12,
+                // What each window read of it (#292): its first read's 10 s
+                // and each gap to the next up to 30 s (these reads are far
+                // apart: the camera was off between them).
+                covered_s: [10, 40, 70, 70],
             })
         );
         assert_eq!(r.nodes[1].capture, None);
+        // A camera back after weeks off (rows are kept 30 days): what it
+        // read since, never since its first row (review 5 of PR #291).
+        let cam7 = capture_id("cam7");
+        history.add_video(&cam7, &p(now - 20 * 86_400, 0)).unwrap();
+        for k in 0..6 {
+            let lost = if k == 5 { 9 } else { 0 };
+            history
+                .add_video(&cam7, &p(now - 50 + k * 10, lost))
+                .unwrap();
+        }
+        latest.write().unwrap().nodes = vec![node("cam7", Some(api::VideoCapture::default()))];
+        let r = report(&latest, &history, now).unwrap();
+        let c = r.nodes[0].capture.clone().unwrap();
+        assert_eq!((c.lost_5m, c.covered_s), (9, [60, 60, 60, 60]));
+        // A round of reads that takes 12 s, not 10 (slow or silent nodes in
+        // the list, review 6 of PR #291): the time read, never reads × 10 s.
+        let cam8 = capture_id("cam8");
+        for k in 0..25 {
+            history.add_video(&cam8, &p(now - 288 + k * 12, 0)).unwrap();
+        }
+        latest.write().unwrap().nodes = vec![node("cam8", Some(api::VideoCapture::default()))];
+        let r = report(&latest, &history, now).unwrap();
+        assert_eq!(r.nodes[0].capture.clone().unwrap().covered_s[0], 298);
+        // A gap inside a window is no time read (review 7 of PR #291): read
+        // 30 min this morning, off, back for the last hour; each gap
+        // between reads counts up to three reads' interval.
+        let cam9 = capture_id("cam9");
+        for k in 0..180 {
+            history
+                .add_video(&cam9, &p(now - 5 * 3600 + k * 10, 0))
+                .unwrap();
+        }
+        for k in 0..360 {
+            history
+                .add_video(&cam9, &p(now - 3590 + k * 10, 0))
+                .unwrap();
+        }
+        latest.write().unwrap().nodes = vec![node("cam9", Some(api::VideoCapture::default()))];
+        let r = report(&latest, &history, now).unwrap();
+        let c = r.nodes[0].capture.clone().unwrap().covered_s;
+        assert_eq!(c[1], 3600, "the last hour's 360 reads, 10 s each");
+        assert_eq!(
+            c[3],
+            1800 + 30 + 3590,
+            "the morning's 30 min, one gap of 30 s, the hour's reads after its first"
+        );
+        // A camera that ran on while it could not be read for 10 min (review
+        // 8 of PR #291): the read after the gap carries the gap's loss and
+        // says it covered the gap (`covered`, stored per read), so the gap
+        // is time read.
+        let cam10 = capture_id("cam10");
+        let read = |t, lost, covered| api::VideoPoint {
+            covered: Some(covered),
+            ..p(t, lost)
+        };
+        for k in 0..=60 {
+            history
+                .add_video(&cam10, &read(now - 3000 + k * 10, 0, 10))
+                .unwrap();
+        }
+        history
+            .add_video(&cam10, &read(now - 1800, 9, 600))
+            .unwrap();
+        for k in 1..=180 {
+            history
+                .add_video(&cam10, &read(now - 1800 + k * 10, 0, 10))
+                .unwrap();
+        }
+        history
+            .add_video(&capture_id("cam11"), &read(now - 290, 1, 600))
+            .unwrap();
+        latest.write().unwrap().nodes = vec![
+            node("cam10", Some(api::VideoCapture::default())),
+            node("cam11", Some(api::VideoCapture::default())),
+        ];
+        let r = report(&latest, &history, now).unwrap();
+        let c = r.nodes[0].capture.clone().unwrap().covered_s;
+        assert_eq!(c[1], 610 + 600 + 1800, "the unread 10 min were read time");
+        // A read in a window brings its whole time with its whole loss (review
+        // 9 of PR #291: clipped time beside unclipped loss read 30 a minute
+        // for a camera losing 1): the rate is the reads' loss over the reads'
+        // time, whatever the window's length.
+        assert_eq!(r.nodes[1].capture.clone().unwrap().covered_s[0], 600);
+        let cam12 = capture_id("cam12");
+        history.add_video(&cam12, &read(now - 5, 0, 400)).unwrap();
+        history.add_video(&cam12, &read(now, 0, 10)).unwrap();
+        latest.write().unwrap().nodes = vec![node("cam12", Some(api::VideoCapture::default()))];
+        let r = report(&latest, &history, now).unwrap();
+        assert_eq!(r.nodes[0].capture.clone().unwrap().covered_s[0], 410);
     }
 
     #[test]
@@ -1617,10 +1944,7 @@ mod tests {
             let mut st = latest.write().unwrap();
             st.nodes = vec![node("strih-snv"), node("cam2"), node("stream-snv")];
             // As the reader keeps them at each read of the list.
-            st.hosts = listed
-                .iter()
-                .filter_map(|l| url_host(&l.url).map(|h| (l.name.clone(), h.to_owned())))
-                .collect();
+            st.hosts = hosts_of(&listed);
         }
         let r = report(&latest, &history, 1_800_000_000).unwrap();
         let host = |name: &str| {
@@ -1635,6 +1959,11 @@ mod tests {
         assert_eq!(host("cam2").as_deref(), Some("cam2.lan"));
         // A node the list gave no host for: none, never a guess.
         assert_eq!(host("stream-snv"), None);
+        // And the port of its URL (review 5 of PR #291: two cameras on
+        // one PC are told apart by it).
+        let port = |name: &str| r.nodes.iter().find(|n| n.name == name).unwrap().port;
+        assert_eq!(port("strih-snv"), Some(8899));
+        assert_eq!(port("cam2"), None, "no port in its URL");
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains(r#""host":"10.77.9.202""#), "{json}");
     }

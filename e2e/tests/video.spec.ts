@@ -36,6 +36,9 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   expect(cap.lost_3h).toBeGreaterThanOrEqual(cap.lost_1h);
   expect(cap.lost_6h).toBeGreaterThanOrEqual(cap.lost_3h);
   expect(cap).not.toHaveProperty("lost_24h");
+  // dcontroller#292: the lost pictures only, never the grid's repeats (the
+  // stand-in's capture_lost runs 1000 a read).
+  expect(cap.lost_6h).toBeLessThan(1000);
   // An OBS box counts no capture of its own.
   expect(v.nodes.find((n: any) => n.name === VIDEO.obs).capture).toBeNull();
   const capHist = await (await page.request.get(`/api/video/${encodeURIComponent(`capture:${VIDEO.cam}`)}`)).json();
@@ -89,10 +92,23 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await page.getByTestId("map-layer-video").click();
   await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"]`)).toHaveClass(/\bvideo\b/, { timeout: 30_000 });
-  // The camera's own loss is its box's badge, red; the OBS box has none.
+  // The camera's own loss is its box's badge, coloured by its rate a
+  // minute in the 5 min range (#292, owner 18.12.2026: up to 1 none, above
+  // 1 amber, 3 and more red), over at most the camera's history (a shorter
+  // one only raises the rate); the OBS box has none. Text and state come
+  // from one drawing: read both at once.
   const camBadge = map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"] [data-testid="map-node-capture"]`);
   await expect(camBadge).toHaveText(/^capture [1-9][\d ]* lost$/, { timeout: 20_000 });
-  await expect(camBadge).toHaveClass(/\bbad\b/);
+  await expect(async () => {
+    const [text, state, cls] = await camBadge.evaluate((e) => [e.textContent ?? "", e.getAttribute("data-state"), e.getAttribute("class") ?? ""]);
+    const n = Number(text.replace(/[^\d]/g, ""));
+    const rank = ["ok", "warn", "bad"];
+    const least = n * 60 >= 900 ? "bad" : n * 60 > 300 ? "warn" : "ok";
+    expect(n).toBeGreaterThan(0);
+    expect(rank.indexOf(state ?? "")).toBeGreaterThanOrEqual(rank.indexOf(least));
+    expect(cls.split(" ").includes("bad")).toBe(state === "bad");
+    expect(cls.split(" ").includes("warn")).toBe(state === "warn");
+  }).toPass({ timeout: 10_000 });
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"] [data-testid="map-node-capture"]`)).toHaveCount(0);
   await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/link/"]')).toHaveCount(0);
   // Every video node answers: no note on why the view would be short.
@@ -415,4 +431,45 @@ test("a video node left out of the Map: its box and lines go, the Video view lis
     // Later specs expect the camera on the Map.
     await page.request.post("/api/video/leave-out", { data: { node: VIDEO.cam, out: false } });
   }
+});
+
+// #292 (owner 18.12.2026, review 5 of PR #291): a camera's capture badge
+// is coloured by its loss a minute over what each range read of it. The
+// real `/api/video` passed on with the camera's capture fixed: 10 lost in
+// 5 min is amber over a full 5 min read, red over one minute read.
+test("a camera's capture colour is its loss a minute over what the range read", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await expect
+    .poll(async () => {
+      const v = await (await page.request.get("/api/video")).json();
+      return v.nodes.some((n: any) => n.name === VIDEO.cam && n.capture);
+    }, { timeout: 90_000, intervals: [2_000] })
+    .toBe(true);
+  for (const [read, want] of [
+    [300, "warn"],
+    [60, "bad"],
+  ] as const) {
+    await page.route("**/api/video", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const n of json.nodes) {
+        if (n.name === VIDEO.cam) n.capture = { lost_5m: 10, lost_1h: 10, lost_3h: 10, lost_6h: 10, covered_s: [read, read, read, read] };
+      }
+      await route.fulfill({ response, json });
+    });
+    await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
+    const badge = page.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"] [data-testid="map-node-capture"]`);
+    // The same address twice is no new load: the page's next read of the
+    // video report brings the new answer.
+    await expect(badge).toHaveText("capture 10 lost", { timeout: 30_000 });
+    await expect(badge).toHaveAttribute("data-state", want, { timeout: 30_000 });
+    await expect(badge).toHaveClass(new RegExp(`\\b${want}\\b`));
+    await page.unroute("**/api/video");
+  }
+  expect(msgs).toEqual([]);
 });

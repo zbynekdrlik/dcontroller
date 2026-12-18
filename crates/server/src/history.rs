@@ -157,6 +157,9 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX video_loss_t ON video_loss (t);
      CREATE TABLE video_measured (node TEXT NOT NULL, since INTEGER NOT NULL, t INTEGER NOT NULL,
          PRIMARY KEY (node, since)) WITHOUT ROWID;",
+    // 23: the time a camera's capture read covers (#292; NULL: an older
+    // row or a connection's): its rate a minute is over what was read.
+    "ALTER TABLE video ADD COLUMN covered INTEGER;",
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -192,6 +195,8 @@ fn thin_video(rows: Vec<api::VideoPoint>, max: usize) -> Vec<api::VideoPoint> {
             };
             p.late = both(p.late, a.late);
             p.nothing = both(p.nothing, a.nothing);
+            // A capture point covers all its reads' time (#292).
+            p.covered = both(p.covered, a.covered);
             p.resend = match (p.resend, a.resend) {
                 (Some(mut x), Some(y)) => {
                     x += y;
@@ -874,8 +879,9 @@ impl Store {
         self.conn()
             .execute(
                 "INSERT OR REPLACE INTO video (conn, t, latency_ms, lost, duplicated, skipped,
-                     slices, asked_packets, asked_slices, recovered, too_late, late, no_packet)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                     slices, asked_packets, asked_slices, recovered, too_late, late, no_packet,
+                     covered)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     conn,
                     p.t,
@@ -890,6 +896,7 @@ impl Store {
                     p.resend.map(|r| i(r.too_late)),
                     p.late.map(i),
                     p.nothing.map(i),
+                    p.covered.map(i),
                 ],
             )
             .map(|_| ())
@@ -918,6 +925,27 @@ impl Store {
             out[i] = (u(a), u(b), u(c));
         }
         Ok(out)
+    }
+
+    /// A video connection's (or a camera's capture's) reads stored in the
+    /// last 6 hours (the Map's longest window), oldest first: each read's
+    /// time and the time it covers when stored (#292).
+    pub fn video_read_times(
+        &self,
+        conn: &str,
+        now: i64,
+    ) -> Result<Vec<(i64, Option<i64>)>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT t, covered FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3 ORDER BY t",
+            )
+            .map_err(|e| e.to_string())?;
+        q.query_map(params![conn, now - 6 * 3600, now], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| e.to_string())
     }
 
     /// A JPEG XS link's lost slices and its resend's counts (#281) in the
@@ -1118,7 +1146,7 @@ impl Store {
         let mut q = db
             .prepare_cached(
                 "SELECT t, latency_ms, lost, duplicated, skipped, slices,
-                        asked_packets, asked_slices, recovered, too_late, late, no_packet
+                        asked_packets, asked_slices, recovered, too_late, late, no_packet, covered
                  FROM video
                  WHERE conn = ?1 AND t >= ?2 AND t <= ?3 AND (NOT ?4 OR lost > 0 OR late > 0 OR no_packet > 0)
                  ORDER BY t",
@@ -1145,6 +1173,7 @@ impl Store {
                 },
                 late: r.get::<_, Option<i64>>(10)?.map(u),
                 nothing: r.get::<_, Option<i64>>(11)?.map(u),
+                covered: r.get::<_, Option<i64>>(12)?.map(u),
             })
         })
         .map_err(|e| e.to_string())?
@@ -2147,6 +2176,26 @@ mod bridge_tests {
         assert!(st.video_losses("strih-pp", 0, day).unwrap().is_empty());
         st.rollup(now + KEEP_MINUTES + 1000, 3600).unwrap();
         assert!(st.video_losses("stream-pp", 0, day).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_thinned_capture_point_keeps_the_time_its_reads_covered() {
+        // Review 9 of PR #291: a chart point made of several reads covers
+        // all their time.
+        let p = |t, covered| api::VideoPoint {
+            t,
+            lost: 1,
+            covered,
+            ..api::VideoPoint::default()
+        };
+        let out = thin_video(
+            vec![p(1, Some(10)), p(2, Some(600)), p(3, None), p(4, Some(10))],
+            2,
+        );
+        assert_eq!(
+            out.iter().map(|p| (p.lost, p.covered)).collect::<Vec<_>>(),
+            [(2, Some(610)), (2, Some(10))]
+        );
     }
 
     #[test]

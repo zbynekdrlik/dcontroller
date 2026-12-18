@@ -147,7 +147,7 @@ pub fn rig_facts() -> (
             ]),
         ),
     ];
-    crate::services::with_services(&mut g, &services, &d);
+    crate::services::with_services(&mut g, &services, &d, None);
     (g, d, v, services.to_vec())
 }
 

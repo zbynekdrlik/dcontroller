@@ -320,7 +320,13 @@ fn sections(
 /// The legs part (#198): a row per leg the service reports, the chosen one
 /// marked; each row chooses its leg on the Map. With `only`, that leg's
 /// row alone (a leg's own panel, #213).
-fn legs(s: &svc::Service, chosen: Option<&str>, only: bool) -> Option<impl IntoView + use<>> {
+fn legs(
+    s: &svc::Service,
+    chosen: Option<&str>,
+    only: bool,
+    video: Option<&dcontroller_api::VideoReport>,
+    services: &[svc::Service],
+) -> Option<impl IntoView + use<>> {
     let all: Vec<svc::Link> = s
         .links()
         .into_iter()
@@ -335,11 +341,8 @@ fn legs(s: &svc::Service, chosen: Option<&str>, only: bool) -> Option<impl IntoV
         .into_iter()
         .map(|l| {
             let on = chosen == Some(l.id.as_str());
-            let hash = crate::map::Sel::Leg {
-                service: s.id.clone(),
-                id: l.id.clone(),
-            }
-            .hash();
+            // A camera's JPEG XS leg opens the video line it is (#289).
+            let hash = crate::services::leg_hash(video, services, s, &l);
             let (st, weak) = crate::services::leg_state(&lamps, &l);
             let state = st.class();
             let chip = match state {
@@ -433,7 +436,18 @@ pub fn Status(id: String, leg: Option<String>) -> impl IntoView {
                 </div>
             }
         });
-        let legs = leg.with_value(|l| legs(&s, l.as_deref(), false));
+        // A camera's JPEG XS leg opens the video line it is (#289), as the
+        // report read now says.
+        let legs = m.video.with(|v| {
+            let v = v.as_ref().and_then(|v| v.as_ref().ok());
+            m.services.with(|all| {
+                let all = all
+                    .as_ref()
+                    .and_then(|a| a.as_ref().ok())
+                    .map_or(&[][..], |a| a.as_slice());
+                leg.with_value(|l| legs(&s, l.as_deref(), false, v, all))
+            })
+        });
         view! {
             <div class="svc-panel" data-testid="svc-panel" data-service=s.id.clone()>
                 {problems}
@@ -652,7 +666,16 @@ pub fn LegRow(service: String, id: String) -> impl IntoView {
                     .into_any()
             }
             Some(s) => {
-                let row = id.with_value(|id| legs(&s, Some(id), true));
+                let row = m.video.with(|v| {
+                    let v = v.as_ref().and_then(|v| v.as_ref().ok());
+                    m.services.with(|all| {
+                        let all = all
+                            .as_ref()
+                            .and_then(|a| a.as_ref().ok())
+                            .map_or(&[][..], |a| a.as_slice());
+                        id.with_value(|id| legs(&s, Some(id), true, v, all))
+                    })
+                });
                 view! { <div data-testid="svc-leg-part" data-service=s.id.clone()>{row}</div> }
                     .into_any()
             }

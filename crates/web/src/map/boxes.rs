@@ -183,10 +183,14 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
     });
     // A camera's capture state: where the clock's badge is, or under
     // it on a box that has both.
-    let capture = n.capture.as_ref().map_or(String::new(), |(text, good)| {
+    let capture = n.capture.as_ref().map_or(String::new(), |(text, st)| {
         format!(
-            r#"<text class="badge{}" data-testid="map-node-capture" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
-            if *good { "" } else { " bad" },
+            r#"<text class="badge{}" data-testid="map-node-capture" data-state="{}" x="{:.1}" y="{:.1}" text-anchor="end">{}</text>"#,
+            match st {
+                State::Warn | State::Bad => format!(" {}", st.class()),
+                State::Ok | State::Unknown => String::new(),
+            },
+            st.class(),
             r.x + r.w - 10.0,
             r.y + if n.badge.is_some() { 36.0 } else { 20.0 },
             esc(text)

@@ -62,8 +62,10 @@ impl Trouble {
 /// such a camera runs on its USB, tally#1); or only old lights that name no
 /// driver (they reach the service over WiFi, [`Lamp::on_wifi`]). An old
 /// light beside the cambox's own is unknown, no fault: it may be the one on
-/// the USB until the cambox updates it. Nothing while no tally service
-/// answers ([`Service::lamps`] `None`): unknown is no fault.
+/// the USB until the cambox updates it. A camera whose light may run on
+/// WiFi (the box's `tally_wifi`, #292: cam1, cam3, cam4) warns only with
+/// no light at all. Nothing while no tally service answers
+/// ([`Service::lamps`] `None`): unknown is no fault.
 pub fn troubles(v: &VideoReport, services: &[Service]) -> Vec<(String, Trouble)> {
     let known: Vec<Vec<Lamp>> = services.iter().filter_map(Service::lamps).collect();
     if known.is_empty() {
@@ -81,6 +83,9 @@ pub fn troubles(v: &VideoReport, services: &[Service]) -> Vec<(String, Trouble)>
                 .collect();
             if mine.is_empty() {
                 Some((n.name.clone(), Trouble::Missing))
+            } else if v.wifi_tally(&n.name) {
+                // Its light may run on WiFi (#292, the box's `tally_wifi`).
+                None
             } else if mine.iter().any(|l| l.says_wifi()) {
                 Some((n.name.clone(), Trouble::Wifi))
             } else if mine.iter().any(|l| l.on_cambox()) {
@@ -244,6 +249,35 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_whose_light_may_run_on_wifi_warns_only_with_no_light() {
+        // #292, owner 18.12.2026: cam1, cam3 and cam4 may have their light
+        // on WiFi (the box's `tally_wifi`); every other camera keeps the
+        // warning, and no light at all still warns.
+        let mut v = video();
+        v.tally_wifi = vec!["CAM3".into()];
+        let s = tally(json!([
+            lamp("ESP-412110-3", "cam3", Some("wifi"), Some(-62)),
+            lamp("ESP-HAND-7", "cam7", Some("wifi"), Some(-60)),
+        ]));
+        assert_eq!(
+            troubles(&v, std::slice::from_ref(&s)),
+            [("cam7".to_owned(), Trouble::Wifi)]
+        );
+        let old = tally(json!([lamp("ESP-OLD-3", "cam3", None, None)]));
+        assert_eq!(
+            troubles(&v, &[old]),
+            [("cam7".to_owned(), Trouble::Missing)],
+            "an old light on cam3 is its WiFi way too"
+        );
+        let none = tally(json!([lamp("CAM7-usb", "cam7", Some("cambox"), None)]));
+        assert_eq!(
+            troubles(&v, &[none]),
+            [("cam3".to_owned(), Trouble::Missing)],
+            "no light at all warns whatever its way"
+        );
+    }
+
+    #[test]
     fn a_cambox_camera_with_no_light_or_one_naming_no_driver_warns() {
         let s = tally(json!([lamp("ESP-OLD-3", "cam3", None, None)]));
         assert_eq!(
@@ -304,7 +338,7 @@ mod tests {
         let v = video();
         let mut g = map::build(&d, None, map::Span::default());
         map::with_video(&mut g, &v, map::Span::default());
-        crate::services::with_services(&mut g, services, &d);
+        crate::services::with_services(&mut g, services, &d, Some(&v));
         with_lamps(&mut g, &troubles(&v, services));
         g
     }
@@ -363,7 +397,7 @@ mod tests {
         // A capture loss beside it: the worse state, both said.
         let mut g2 = graph(&[tally(json!([]))]);
         let cam3 = map::video_node_of(&g2, "cam3").unwrap();
-        g2.nodes[cam3].capture = Some(("capture 4 lost".into(), false));
+        g2.nodes[cam3].capture = Some(("capture 4 lost".into(), State::Bad));
         assert_eq!(
             map::node_state(&g2, cam3),
             (State::Bad, "capture 4 lost · no tally light".to_owned())
@@ -512,7 +546,7 @@ mod tests {
         let d = Devices::default();
         let mut g = map::build(&d, None, map::Span::default());
         map::with_video(&mut g, &v, map::Span::default());
-        crate::services::with_services(&mut g, std::slice::from_ref(&s), &d);
+        crate::services::with_services(&mut g, std::slice::from_ref(&s), &d, Some(&v));
         let t = troubles(&v, &[s]);
         assert!(t.contains(&("cam5".to_owned(), Trouble::Wifi)), "{t:?}");
         with_lamps(&mut g, &t);

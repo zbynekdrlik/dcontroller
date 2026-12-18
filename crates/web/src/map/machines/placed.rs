@@ -61,8 +61,9 @@ fn rig(
     let mut services = snv_services();
     services.extend_from_slice(more);
     let mut g = build(d, None, Span::H1);
-    with_video(&mut g, &snv_video(), Span::H1);
-    crate::services::with_services(&mut g, &services, d);
+    let video = snv_video();
+    with_video(&mut g, &video, Span::H1);
+    crate::services::with_services(&mut g, &services, d, Some(&video));
     g.places = places
         .iter()
         .map(|(n, p)| ((*n).to_owned(), (*p).to_owned()))
