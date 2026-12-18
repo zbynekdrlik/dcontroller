@@ -1098,15 +1098,15 @@ pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
 /// A camera's capture loss as a colour by its rate in the window, lost
 /// pictures a minute (owner 18.12.2026, #292: "do 1 za minutu by to
 /// nemalo svietit … 2 za minutu zlto a 3 a viac cerveno"): up to 1 a
-/// minute none, above 1 amber, 3 and more red. Over what the range read
-/// of it (`covered_s`, its reads there; a camera back after days off is
-/// read only since), at least a minute, never more than the range.
+/// minute none, above 1 amber, 3 and more red: the range's reads' loss over
+/// the time those reads covered (`covered_s`; a camera back after days off
+/// is read only since), at least a minute; the whole range from a server
+/// that does not say it.
 pub fn capture_state(c: &dcontroller_api::VideoCapture, span: Span) -> State {
     let per_min = capture_lost(c, span).saturating_mul(60);
-    let range = span.secs().unsigned_abs();
     let secs = match c.covered_s[video_slot(span)] {
-        0 => range,
-        read => range.min(read.max(60)),
+        0 => span.secs().unsigned_abs(),
+        read => read.max(60),
     };
     if per_min <= secs {
         State::Ok

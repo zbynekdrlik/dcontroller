@@ -195,6 +195,8 @@ fn thin_video(rows: Vec<api::VideoPoint>, max: usize) -> Vec<api::VideoPoint> {
             };
             p.late = both(p.late, a.late);
             p.nothing = both(p.nothing, a.nothing);
+            // A capture point covers all its reads' time (#292).
+            p.covered = both(p.covered, a.covered);
             p.resend = match (p.resend, a.resend) {
                 (Some(mut x), Some(y)) => {
                     x += y;

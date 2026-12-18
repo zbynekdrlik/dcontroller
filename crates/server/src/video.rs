@@ -666,36 +666,59 @@ pub fn url_host(url: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
-/// What a window of `span` s before `now` read of a node (#292): each
-/// read's covered time as stored (`covered`, [`covered_by`]), only its part
-/// inside the window; an older row without it its first read's interval and
-/// each gap to the next read up to three reads' interval (a longer gap is
-/// the node off); at most the window. `reads` oldest first.
+/// What the reads of a window of `span` s before `now` covered (#292):
+/// the sum of each read's covered time as stored (`covered`,
+/// [`CaptureReads::read`]), whole, as its loss is counted whole: the rate is
+/// the reads' loss over the reads' time. An older row without it counts its
+/// first read's interval and each gap to the next read up to three reads'
+/// interval (a longer gap is the node off). `reads` oldest first.
 pub fn read_time(reads: &[(i64, Option<i64>)], now: i64, span: i64) -> u64 {
     let every = READ_EVERY.as_secs();
-    let start = now - span;
     let mut read = 0;
     let mut prev: Option<i64> = None;
-    for &(t, covered) in reads.iter().filter(|r| r.0 > start && r.0 <= now) {
-        let gap = |c: i64| u64::try_from(c.min(t - start)).unwrap_or(0);
+    for &(t, covered) in reads.iter().filter(|r| r.0 > now - span && r.0 <= now) {
         read += match covered {
-            Some(c) => gap(c),
+            Some(c) => u64::try_from(c).unwrap_or(0),
             None => prev.map_or(every, |p| u64::try_from(t - p).unwrap_or(0).min(3 * every)),
         };
         prev = Some(t);
     }
-    read.min(u64::try_from(span).unwrap_or(0))
+    read
 }
 
-/// The time a camera's capture read at `t` covers (#292): since the last
-/// read of the same run (the camera ran on, its counters carry the gap),
-/// else one read's interval (a first read, a new run).
-pub fn covered_by(before: Option<(&Counters, i64)>, now: &Counters, t: i64) -> u64 {
-    match before {
-        Some((b, at)) if b.run_id == now.run_id && b.since == now.since && t > at => {
-            u64::try_from(t - at).unwrap_or(0)
-        }
-        _ => READ_EVERY.as_secs(),
+/// Each camera's capture as last read (#292): its counters and when, on the
+/// monotonic clock, so a read gives its loss and the time it covers.
+#[derive(Debug, Default)]
+pub struct CaptureReads {
+    last: HashMap<String, (Counters, std::time::Instant)>,
+}
+
+impl CaptureReads {
+    /// A read of `id` at `at` (monotonic) and `t` (unix): the loss it adds
+    /// ([`delta`]) and the time it covers, s: since the last read of the
+    /// same run (the camera ran on, its counters carry the gap); for a new
+    /// run since its start (`counters_since`), at most since the last read;
+    /// a first read, or a start it cannot read, one read's interval.
+    pub fn read(&mut self, id: &str, now: Counters, at: std::time::Instant, t: i64) -> (u64, u64) {
+        let every = READ_EVERY.as_secs();
+        let before = self.last.get(id);
+        let (lost, _, _) = delta(before.map(|b| &b.0), &now);
+        let covered = before.map_or(every, |(b, was)| {
+            let since_last = at.saturating_duration_since(*was).as_secs();
+            if b.run_id == now.run_id && b.since == now.since {
+                since_last
+            } else {
+                time::OffsetDateTime::parse(
+                    &now.since,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .ok()
+                .and_then(|s| u64::try_from(t - s.unix_timestamp()).ok())
+                .map_or(every, |s| s.min(since_last))
+            }
+        });
+        self.last.insert(id.to_owned(), (now, at));
+        (lost, covered)
     }
 }
 
@@ -788,8 +811,8 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
     let mut listed: Vec<Listed> = Vec::new();
     let mut discovered: Option<Instant> = None;
     let mut counters: HashMap<String, Counters> = HashMap::new();
-    // When each capture was last read (#292: the time a read covers).
-    let mut read_at: HashMap<String, i64> = HashMap::new();
+    // Each camera's capture as last read (#292: the time a read covers).
+    let mut captures = CaptureReads::default();
     let mut misses: HashMap<String, u32> = HashMap::new();
     // Per connection: the quality fields that did not fit, as last said,
     // and what its quality log last said (#245).
@@ -875,11 +898,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         capture.as_ref().map(|_| api::VideoCapture::default());
                     if let Some(now) = capture {
                         let id = capture_id(&l.name);
-                        let (lost, _, _) = delta(counters.get(&id), &now);
-                        let before = counters.get(&id).zip(read_at.get(&id).copied());
-                        let covered = covered_by(before, &now, t);
-                        counters.insert(id.clone(), now);
-                        read_at.insert(id.clone(), t);
+                        let (lost, covered) = captures.read(&id, now, std::time::Instant::now(), t);
                         let p = api::VideoPoint {
                             t,
                             lost,
