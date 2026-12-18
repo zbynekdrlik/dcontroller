@@ -894,6 +894,37 @@ mod tests {
     }
 
     #[test]
+    fn a_pc_with_two_cameras_merges_by_the_camera_alone_and_one_left_out_stays_out() {
+        // Review 4 of PR #291: every service on a box says the PC's name
+        // (contract §2: `mediabox-besiedka-snv`), so on a PC with two
+        // cameras neither the machine nor the host tells which camera a
+        // leg is: it stays its own line, never the first camera's.
+        let mut v = strih_video();
+        v.nodes[0].host = Some("10.77.9.70".into());
+        v.nodes[1].host = Some("10.77.9.70".into());
+        let pc = |id: &str| vcapture(id, Some("mediabox-x"), jxs_leg("warn", &["x"]));
+        let (a, b) = (pc("10.77.9.70:8896"), pc("10.77.9.70:8897"));
+        let g = video_rig(&v, &[a, b]);
+        assert_eq!(legs_of(&g, "10.77.9.70:8896"), 1);
+        assert_eq!(legs_of(&g, "10.77.9.70:8897"), 1);
+        assert_eq!(video_line(&g, CAM2).state, State::Ok);
+        assert!(video_line(&g, CAM2).senders.is_empty());
+        // The one camera at its host is its camera; left out (#182) with no
+        // record of the strih, it draws nothing.
+        let mut v = strih_video();
+        v.nodes[3].host = Some("10.77.9.75".into());
+        v.left_out = vec!["cam5".into()];
+        let lone = vcapture(
+            "10.77.9.75:8896",
+            Some("mediabox-y"),
+            jxs_leg("warn", &["x"]),
+        );
+        let g = video_rig(&v, std::slice::from_ref(&lone));
+        assert_eq!(legs_of(&g, "10.77.9.75:8896"), 0);
+        assert!(leg_troubles(std::slice::from_ref(&lone), Some(&v)).is_empty());
+    }
+
+    #[test]
     fn a_leg_reaches_the_box_the_map_knows_else_one_of_its_own() {
         let (mut g, d) = graph();
         let links = serde_json::json!([
