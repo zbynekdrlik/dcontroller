@@ -12,6 +12,7 @@ holder.json + top heartbeat, unchanged. Every test runs in its own temp lease di
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
 import importlib.util
 import json
@@ -426,6 +427,7 @@ def test_the_line_lets_a_waiter_through_only_when_it_overlaps_no_earlier_waiter(
     # tally's snv-cams is free of holders, but obs waits for it first: FIFO among overlapping ones
     tally = rlw.acquire(lease, _body("zbynekdrlik/tally", "4", "snv-cams"), 5400)
     assert tally.status == 409 and tally.payload["queued"]["repo"] == "zbynekdrlik/obs", tally.payload
+    assert tally.payload["holder"] is None, "no holder is in tally's way, only the earlier waiter"
     assert [q["repo"] for q in rlq.queue(lease)] == ["zbynekdrlik/obs", "zbynekdrlik/tally"]
     assert rlq.queue(lease)[0]["resources"] == ["snv-cams", "strih-snv"]
 
@@ -709,3 +711,129 @@ def test_a_planted_non_empty_directory_never_wedges_a_join_or_a_release(tmp_path
     assert r.stdout.splitlines()[-1] == "rc=0", r.stdout + r.stderr
     assert _bash(lease, 'rig_lease_release "$@"', "3").returncode == 0
     assert set(_members(lease)) == {"1", "2"}
+
+
+# --- the third review of 18.12.2026 ---------------------------------------------------------------------
+
+
+def test_a_join_never_takes_a_lockdir_camera_box_is_writing_right_now(tmp_path):
+    """camera-box's acquire: mkdir, holder.json, THEN the heartbeat. A holder.json with no heartbeat
+    yet is that acquire in progress, never a dead holder (the no-holder grace on holder.json's age)."""
+    lease = tmp_path / "lock"
+    lease.mkdir()
+    (lease / "holder.json").write_text(json.dumps({
+        "repo": CB, "run_id": "47904353395", "run_url": "https://x", "job": "full-path",
+        "acquired_at": "2026-12-18T12:00:00Z", "expected_release_at": "2099-01-01T00:00:00Z"}))
+    r = _acquire(lease, SP, "2", "resolume-snv")
+    assert r.stdout.splitlines()[-1] == "rc=1" and f"RIG_LEASE_HELD_BY={CB}#47904353395 " in r.stdout, r.stdout
+    r = _acquire(lease, RS, "1")  # a whole-rig acquire of this lib: the same rule
+    assert r.stdout.splitlines()[-1] == "rc=1", r.stdout + r.stderr
+    _age(lease / "holder.json", 60)  # past the grace with still no beat: a crashed acquire, reclaimable
+    _ok(_acquire(lease, SP, "2", "resolume-snv"))
+
+
+def test_a_join_beats_the_top_before_it_writes_it(tmp_path, monkeypatch):
+    lease = tmp_path / "lock"
+    _ok(_acquire(lease, RS, "1", "strih-snv", stale=180))
+    _age(lease / "heartbeat", 170)
+    seen = []
+    real = rlho.write_json_at
+
+    def spy(dfd, name, data):
+        if name == rlho.TOP:
+            seen.append(time.time() - os.stat(lease / "heartbeat").st_mtime < 60)
+        real(dfd, name, data)
+
+    monkeypatch.setattr(rlho, "write_json_at", spy)
+    record = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", atoms=["resolume-snv"])
+    assert rlho.join(str(lease), record, 5400, status=lambda *_: "in_progress")[1] == 0
+    assert seen == [True], "camera-box's copy could read the new top with a stale beat"
+
+
+def test_the_beat_extend_and_lookup_judge_the_top_under_the_holders_flock(tmp_path, monkeypatch):
+    import rig_lease_refresh as rlh
+    import rig_lease_sidecar as rsc
+    lease = tmp_path / "lock"
+    for repo, run, atoms in ((RS, "1", ["strih-snv"]), (SP, "2", ["resolume-snv"])):
+        rec = rlho.new_record(repo, run, "https://x", "job", "2026-01-01T00:00:00Z", stale_secs="180", atoms=atoms)
+        assert rlho.join(str(lease), rec, 5400, status=lambda *_: "in_progress")[1] == 0
+    _age(_member_beat(lease, "1"), 600)  # a dead kept top: the beat hands it on
+    inside, calls = [], []
+    real_locked = rsc.locked
+
+    @contextlib.contextmanager
+    def spy(path):
+        with real_locked(path):
+            inside.append(path)
+            try:
+                yield
+            finally:
+                inside.pop()
+
+    def checked(name, fn):
+        def wrapper(*a, **k):
+            calls.append((name, bool(inside)))
+            return fn(*a, **k)
+        return wrapper
+
+    monkeypatch.setattr(rsc, "locked", spy)
+    monkeypatch.setattr(rlho, "lost", checked("lost", rlho.lost))
+    monkeypatch.setattr(rlho, "hand_on_dead_top", checked("hand_on", rlho.hand_on_dead_top))
+    monkeypatch.setattr(rlh, "_replace_member", checked("replace", rlh._replace_member))
+    assert rlh.refresh(str(lease), SP, "2", 900, 6900)[0] == rlh.RC_REFRESHED
+    lease_id = _members(lease)["2"][0]
+    assert rlh.set_hold(str(lease), SP, "2", 1000, lease_id=lease_id)[0] == rlh.RC_REFRESHED
+    assert rlho.record_by_lease_id(str(lease), lease_id) is not None
+    assert {n for n, _ in calls} == {"lost", "hand_on", "replace"}, calls
+    assert all(ok for _, ok in calls), calls
+
+
+def test_the_hand_on_never_renames_over_a_top_camera_box_rewrote_meanwhile(tmp_path, monkeypatch):
+    lease = tmp_path / "lock"
+    _two_disjoint(lease, stale=180)
+    _age(_member_beat(lease, "1"), 600)
+    cb_top = {"repo": CB, "run_id": "47904353395", "run_url": "https://x", "job": "full-path",
+              "acquired_at": "2026-12-18T12:00:00Z", "expected_release_at": "2099-01-01T00:00:00Z"}
+    real = rlho.top_record
+
+    def racing(*a, **k):
+        out = real(*a, **k)
+        (lease / "holder.json").write_text(json.dumps(cb_top))  # camera-box's reclaim lands here
+        return out
+
+    monkeypatch.setattr(rlho, "top_record", racing)
+    import rig_lease_refresh as rlh
+    rlh.refresh(str(lease), SP, "2", 900, 6900)
+    assert _top(lease) == cb_top
+
+
+def test_a_failed_drop_after_the_join_never_turns_the_hold_into_an_error(tmp_path, monkeypatch):
+    lease = tmp_path / "lock"
+    _two_disjoint(lease, stale=180)
+    _age(_member_beat(lease, "1"), 600)
+
+    def refuse(hfd, m):
+        raise PermissionError("EACCES")
+
+    monkeypatch.setattr(rlho, "_drop", refuse)
+    record = rlho.new_record("zbynekdrlik/obs", "3", "https://x/3", "job", "2099-01-01T00:00:00Z",
+                             stale_secs="180", atoms=["strih-snv"])
+    assert rlho.join(str(lease), record, 5400, status=lambda *_: "in_progress") == ("RIG_LEASE_RECLAIMED", 0)
+    assert "3" in _members(lease)
+
+
+def test_an_extend_under_a_stale_top_writes_only_the_holder_and_a_later_beat_carries_it(tmp_path):
+    import rig_lease_refresh as rlh
+    lease = tmp_path / "lock"
+    _ok(_acquire(lease, SP, "2", "resolume-snv", stale=180))
+    lease_id = _members(lease)["2"][0]
+    for p in (lease / "heartbeat", _member_beat(lease, "2")):
+        _age(p, 600)  # silent past the top threshold: camera-box's copy may be reclaiming
+    top = (lease / "holder.json").read_text()
+    assert rlh.set_hold(str(lease), SP, "2", 1000, lease_id=lease_id)[0] == rlh.RC_REFRESHED
+    assert (lease / "holder.json").read_text() == top, "never a write over a top that may be changing hands"
+    assert _members(lease)["2"][1]["declared_hold_s"] == 1000
+    rlh.refresh(str(lease), SP, "2", 900, 6900)  # the top was stale before this beat: touch only
+    assert (lease / "holder.json").read_text() == top
+    rlh.refresh(str(lease), SP, "2", 900, 6900)  # fresh now: the top catches up with its holder
+    assert _top(lease)["declared_hold_s"] == 1000
