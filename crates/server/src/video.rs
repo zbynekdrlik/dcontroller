@@ -1664,9 +1664,10 @@ mod tests {
                 lost_1h: 7,
                 lost_3h: 12,
                 lost_6h: 12,
-                // What each window read of it: since its oldest read there,
-                // plus that read's own interval (#292).
-                covered_s: [70, 1810, 7210, 7210],
+                // What each window read of it (#292): its first read's 10 s
+                // and each gap to the next up to 30 s (these reads are far
+                // apart: the camera was off between them).
+                covered_s: [10, 40, 70, 70],
             })
         );
         assert_eq!(r.nodes[1].capture, None);
