@@ -533,3 +533,88 @@ def test_the_new_files_in_the_shared_parent_are_usable_by_the_other_lease_accoun
         want = 0o7 if p.is_dir() else 0o6
         assert _granted(p, other) & want == want, f"{p.relative_to(parent)}: {_granted(p, other):o}"
         assert p.stat().st_mode & 0o007 == 0, f"{p.relative_to(parent)}: no account outside the lease"
+
+
+# --- the review of 18.12.2026 ---------------------------------------------------------------------------
+
+
+def _camera_box_over_dead_holders(lease):
+    """Two holders (stale_secs 180) stop beating; camera-box's copy reclaims the dir (it rewrites the top
+    only, holders/ stays). -> the lease ids of the two holders."""
+    _two_disjoint(lease, stale=180)
+    ids = {run: lid for run, (lid, _) in _members(lease).items()}
+    for p in (lease / "heartbeat", _member_beat(lease, "1"), _member_beat(lease, "2")):
+        _age(p, 600)
+    _ok(_acquire(lease, CB, "47904353395", lib=CAMERA_BOX_LIB))
+    return ids
+
+
+def test_a_holder_never_beats_or_extends_under_camera_box_s_reclaim(tmp_path):
+    import rig_lease_refresh as rlh
+    lease = tmp_path / "lock"
+    ids = _camera_box_over_dead_holders(lease)
+    _age(lease / "heartbeat", 100)
+    beat_before = os.stat(lease / "heartbeat").st_mtime
+    r = _bash(lease, 'rig_lease_refresh_if_mine "$@"', SP, "2", "900")
+    assert r.returncode == 1 and "not-mine" in r.stdout, r.stdout + r.stderr
+    assert os.stat(lease / "heartbeat").st_mtime == beat_before, "a lost holder must not keep camera-box fresh"
+    assert time.time() - os.stat(_member_beat(lease, "2")).st_mtime > 500
+    assert rlh.set_hold(str(lease), SP, "2", 1000, lease_id=ids["2"])[0] == rlh.RC_NOT_OURS
+    token = tmp_path / "token"
+    token.write_text(TOKEN + "\n")
+    token.chmod(0o600)
+    with _Server(lease, token) as s:
+        assert s.call("POST", "/rig-lease/heartbeat", {"lease_id": ids["2"]})[0] == 404
+        st, _ = s.call("POST", "/rig-lease/extend", {"lease_id": ids["2"], "max_hold_s": 1000, "reason": "more"})
+        assert st == 404
+        # its release still clears its own files, never camera-box's lockdir
+        st, rel = s.call("POST", "/rig-lease/release", {"lease_id": ids["2"]})
+        assert st == 200 and rel["released"] is True, rel
+    assert lease.is_dir() and _top(lease)["run_id"] == "47904353395"
+    assert "2" not in _members(lease)
+    assert os.stat(lease / "heartbeat").st_mtime == beat_before
+
+
+def _open_fds():
+    return len(os.listdir("/proc/self/fd"))
+
+
+def test_a_directory_or_fifo_in_place_of_a_holder_file_neither_leaks_nor_blocks(tmp_path):
+    lease = tmp_path / "lock"
+    _two_disjoint(lease)
+    (lease / "holders" / ("a" * 32 + ".json")).mkdir()
+    os.mkfifo(lease / "holders" / ("b" * 32 + ".json"))
+    before = _open_fds()
+    done = []
+    t = threading.Thread(target=lambda: done.append(
+        [rls.lease_view(str(lease), datetime.now(timezone.utc), 5400) for _ in range(5)]), daemon=True)
+    t.start()
+    t.join(timeout=20)
+    assert done, "a FIFO named like a holder file blocked the view"
+    assert _open_fds() == before, "a directory named like a holder file leaked an fd"
+    assert len(done[0][-1]["holders"]) == 4
+    # both read as unreadable holders with no beat: dead, so the next join drops them and goes on
+    r = _acquire(lease, "zbynekdrlik/obs", "3", "stream-pp")
+    assert r.stdout.splitlines() == ["RIG_LEASE_RECLAIMED", "rc=0"], r.stdout + r.stderr
+    assert not (lease / "holders" / ("a" * 32 + ".json")).exists()
+    assert not (lease / "holders" / ("b" * 32 + ".json")).exists()
+    assert set(_members(lease)) == {"1", "2", "3"}
+
+
+def test_the_top_threshold_counts_a_holder_without_its_own_as_the_joiners_default(tmp_path):
+    lease = tmp_path / "lock"
+    _ok(_acquire(lease, RS, "1", "strih-snv", stale=180))
+    _ok(_acquire(lease, SP, "2", "resolume-snv"))  # no stale_secs of its own: judged by the default 5400
+    assert _top(lease)["stale_secs"] == 5400, "camera-box's copy must never judge it by a shorter threshold"
+
+
+def test_a_beat_gives_the_top_to_a_live_holder_once_the_kept_one_is_dead(tmp_path):
+    lease = tmp_path / "lock"
+    _two_disjoint(lease, stale=180)
+    assert _top(lease)["run_id"] == "1"
+    _age(_member_beat(lease, "1"), 600)
+    r = _bash(lease, 'rig_lease_refresh_if_mine "$@"', SP, "2", "900")
+    assert r.returncode == 0, r.stdout + r.stderr
+    top = _top(lease)
+    assert top["run_id"] == "2" and top["resources"] == ["resolume-snv"], top
+    assert set(_members(lease)) == {"1", "2"}, "a beat drops nothing: the next join or release does"
