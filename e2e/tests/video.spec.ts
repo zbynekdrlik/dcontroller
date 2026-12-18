@@ -36,6 +36,9 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   expect(cap.lost_3h).toBeGreaterThanOrEqual(cap.lost_1h);
   expect(cap.lost_6h).toBeGreaterThanOrEqual(cap.lost_3h);
   expect(cap).not.toHaveProperty("lost_24h");
+  // dcontroller#292: the lost pictures only, never the grid's repeats (the
+  // stand-in's capture_lost runs 1000 a read).
+  expect(cap.lost_6h).toBeLessThan(1000);
   // An OBS box counts no capture of its own.
   expect(v.nodes.find((n: any) => n.name === VIDEO.obs).capture).toBeNull();
   const capHist = await (await page.request.get(`/api/video/${encodeURIComponent(`capture:${VIDEO.cam}`)}`)).json();

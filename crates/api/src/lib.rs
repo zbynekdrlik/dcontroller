@@ -850,8 +850,9 @@ pub struct VideoNode {
     pub age_s: Option<i64>,
     /// Why the last ask failed (or its schema is newer than read here).
     pub error: Option<String>,
-    /// A camera node's own loss (#124): frames lost, dropped and corrupted
-    /// at its capture; `None` for a node that counts none (an OBS box).
+    /// A camera node's own loss (#124): the pictures its capture never
+    /// delivered or delivered corrupted (`video::capture_of`); `None` for
+    /// a node that counts none (an OBS box).
     #[serde(default)]
     pub capture: Option<VideoCapture>,
     /// The host of its URL in the node list (#260): the machine it runs
@@ -861,9 +862,10 @@ pub struct VideoNode {
     pub host: Option<String>,
 }
 
-/// A camera node's frames lost at its capture (`capture_lost` +
-/// `capture_dropped` + `capture_corrupted`) in the last 5 minutes, hour,
-/// 3 hours and 6 hours: the Map's windows (#200).
+/// A camera node's pictures lost at its capture in the last 5 minutes,
+/// hour, 3 hours and 6 hours, the Map's windows (#200): vcapture's
+/// `capture_lost_pictures` + `capture_corrupted` (#292, vstack#93), an
+/// older camera's `capture_lost` + `capture_dropped` + `capture_corrupted`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoCapture {
     pub lost_5m: u64,

@@ -84,7 +84,12 @@ function startVideo(): Promise<Server[]> {
         kind: "cambox",
         counters_since: "2026-11-20T00:00:01Z",
         capture_frames: camReads * 500,
-        capture_lost: Math.max(0, camReads - 3),
+        // vcapture 1.9.x (vstack#93, dcontroller#292): the pictures never
+        // delivered are capture_lost_pictures; capture_lost is the emit
+        // grid's repeats, no loss, so it runs far ahead and must never count.
+        capture_lost: camReads * 1000,
+        capture_lost_pictures: Math.max(0, camReads - 3),
+        capture_gap_pictures: Math.max(0, camReads - 3),
         capture_dropped: 0,
         capture_corrupted: 0,
         connections: [

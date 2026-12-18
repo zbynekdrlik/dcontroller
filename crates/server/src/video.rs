@@ -308,9 +308,9 @@ pub struct NodeRead {
     pub schema: Option<u64>,
     #[serde(default, deserialize_with = "text")]
     pub run_id: String,
-    /// A camera node's own counters (camera-box 1.8.19 on, cambox only):
-    /// frames lost, dropped and corrupted at its capture, since
-    /// `counters_since`.
+    /// A camera node's own counters (camera-box 1.8.19 on, cambox only),
+    /// since `counters_since`: grid repeats (vcapture 1.9.x; lost frames
+    /// before it), dropped and corrupted at its capture.
     #[serde(default)]
     pub capture_lost: Option<u64>,
     #[serde(default)]
