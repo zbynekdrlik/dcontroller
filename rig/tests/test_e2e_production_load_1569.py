@@ -16,11 +16,10 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-LIB = REPO / "scripts" / "lib" / "e2e-production-load.sh"
-CAMSET = REPO / "scripts" / "camera-set.sh"
-PHONES = REPO / "scripts" / "e2e-load" / "phones.sh"
-SHADING = REPO / "scripts" / "e2e-load" / "shading.sh"
-E2E = REPO / "scripts" / "recording-e2e.sh"
+LIB = REPO / "rig" / "lib" / "e2e-production-load.sh"
+CAMSET = REPO / "rig" / "tests" / "camera_box_copy" / "camera-set.sh"
+PHONES = REPO / "rig" / "e2e-load" / "phones.sh"
+SHADING = REPO / "rig" / "e2e-load" / "shading.sh"
 
 
 def _bash(script, *args, env=None, timeout=60):
@@ -215,7 +214,8 @@ def _rig(tmp_path, probe=FAKE_PROBE):
         d.mkdir()
     env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", FAKE_LOG=str(tmp_path / "ssh.log"),
                E2E_LOAD_CAM_DIR=str(cam), E2E_LOAD_STREAM_DIR=str(st), E2E_LOAD_SETTLE_S="2",
-               CAMERA_ACTIVE_SET="cam1 cam3 cam4", CAM_PW="campw", STREAM_PW="streampw", STREAM_USER="nl")
+               CAMERA_ACTIVE_SET="cam1 cam3 cam4", CAM_PW="campw", STREAM_PW="streampw", STREAM_USER="nl",
+               E2E_LOAD_INTERKOM_SOURCE="STRIH-SNV (interkom)")
     served = _served()
     env.update(E2E_LOAD_PANEL_URL=served, E2E_LOAD_MJPEG_URL=f"{served}/interkom.mjpeg")
     env.pop("E2E_PRODUCTION_LOAD", None)
@@ -308,44 +308,6 @@ def test_stop_without_a_start_is_a_no_op(tmp_path):
     r = _bash('set -euo pipefail\n. "$1"\ne2e_production_load_stop "$2"\ne2e_production_load_stop ""\necho DONE\n',
               str(LIB), str(tmp_path))
     assert r.returncode == 0 and r.stdout == "DONE\n", r.stdout + r.stderr
-
-
-# --- the E2E wiring ------------------------------------------------------------------------------
-
-def test_the_e2e_starts_the_load_before_startrecord_and_stops_it_after_the_window():
-    s = E2E.read_text()
-    assert s.count('. "$HERE/lib/e2e-production-load.sh"') == 1
-    start = 'e2e_production_load_start "$OUTDIR" "$STRIH" "$STREAM" "$PROBE_BIN_DIR" "$((DURATION + 900))" || exit 1'
-    assert s.count(start) == 1
-    stop = 'e2e_production_load_stop "$OUTDIR"   # issue 1569'
-    assert s.count(stop) == 1
-    assert s.index('. "$HERE/lib/e2e-production-load.sh"') < s.index("\ncleanup() {")
-    assert s.index(start) < s.index('echo "[5/8] StartRecord')
-    assert s.index('genlock_session_continuity_mark stop') < s.index(stop)
-    assert s.index('--action stop) \\') < s.index(stop)
-
-
-def test_cleanup_stops_the_load_once():
-    s = E2E.read_text()
-    body = s[s.index("\ncleanup() {"):s.index("\ntrap cleanup EXIT HUP INT TERM")]
-    assert body.count('e2e_production_load_stop "${OUTDIR:-}"') == 1
-
-
-def test_the_pinned_probe_tools_carry_ndi_recv_probe():
-    # issue 1599: capture_release_fetch refuses a release without one of these programs
-    lib = (REPO / "scripts/lib/capture-release.sh").read_text()
-    assert "ndi-recv-probe" in lib[lib.index("CAPTURE_PROBE_TOOLS="):].split('"')[1].split()
-
-
-def test_the_e2e_takes_its_tools_from_the_pin_and_builds_nothing():
-    # E2E 46789771750 attempt 2 (2.12.2026 04:02) aborted: its own build left out ndi-recv-probe
-    s = E2E.read_text()
-    assert not [ln for ln in s.splitlines() if ln.strip().startswith("cargo build")]
-    block = s[s.index('echo "[1/8] the pinned capture release'):]
-    block = block[:block.index("\nfi\n")]
-    assert 'capture_release_fetch "$HERE/.." probe "$PROBE_BIN_DIR" || exit 1' in block
-    assert 'capture_release_check_binary "$HERE/.." "$PROBE_BIN_DIR/vcapture" || exit 1' in block
-
 
 
 def test_the_stream_box_loops_run_in_the_background_slice_1553():

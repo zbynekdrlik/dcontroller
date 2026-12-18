@@ -2,15 +2,13 @@
 
 The bad case is stream-pp on 16.12.2026 (issue 1553): the resend read "on" with a 7 ms reserve, every check was green and
 1226 pictures of the service were damaged."""
-import copy
 import importlib.util
-import json
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-spec = importlib.util.spec_from_file_location("rig_links_check", ROOT / "scripts" / "rig_links_check.py")
+spec = importlib.util.spec_from_file_location("rig_links_check", ROOT / "rig" / "bin" / "rig_links_check.py")
 rlc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rlc)
 
@@ -124,13 +122,3 @@ def test_a_resend_switched_off_is_named():
     b["stream"]["connections"][0]["resend_hold_ms"] = 0
     assert any("resend is off" in f for f in _grade(a, b)["fails"])
 
-
-def test_the_pins_come_from_the_pin_files():
-    p = rlc.pins()
-    assert p["obs"].startswith("v0.") and p["dsync"].count(".") == 2 and p["vcapture"] and p["intercom-cambox"] and p["intercom-hub"]
-
-
-def test_the_venue_comes_from_the_box_facts():
-    v = rlc.venue("pp")
-    assert v["cameras"] == ["cam1", "cam4", "cam6", "cam7"] and v["strih"] != v["stream"]
-    json.dumps(copy.deepcopy(v))

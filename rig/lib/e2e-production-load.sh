@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016,SC1091  # dcontroller#259: box-side text is single-quoted on purpose; strih-box-facts.sh is mediabox's
 # airuleset:script-ok source-only lib (defines functions only, sets no shell options: sourcing runs it
 # in the CALLER's shell -- recording-e2e.sh under `set -euo pipefail` -- which owns the strict mode).
 #

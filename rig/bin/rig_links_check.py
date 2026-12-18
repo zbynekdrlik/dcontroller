@@ -20,13 +20,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
 import urllib.request
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+# dcontroller#259: the pin files, the box facts (strih-boxes/*.env) and obs_phase2.py are mediabox's, read from its pinned
+# helper bundle's scripts/ (rig/bin/rig_artifacts.py), never copied here.
+HERE = Path(os.environ.get("RIG_MEDIABOX_SCRIPTS") or Path(__file__).resolve().parent).resolve()
 FPS = 30
 MIN_FRAMES = 0.98          # of the expected pictures over the window (two reads are never exactly the window apart)
 CAPTURE_LOST_PER_MIN = 1   # a camera's single repeated frame is a note, more is a fault

@@ -6,3 +6,9 @@ line-length = 120
 # ruff's classic default set, written out so a newer ruff or a user config never changes the gate:
 # pyflakes (F) and the pycodestyle errors E4 (imports), E7 (statements), E9 (syntax/IO).
 select = ["E4", "E7", "E9", "F"]
+
+[lint.per-file-ignores]
+# Imported from camera-box unchanged (rig/bin/PROVENANCE.md): its pytest-fixture import shadowed by a test's own
+# `panel`, and one-letter loop names. camera-box's ruff does not select these.
+"**/tests/test_e2e_load_preflight_1553.py" = ["F811", "E741"]
+"**/tests/test_e2e_production_load_1569.py" = ["E741"]
