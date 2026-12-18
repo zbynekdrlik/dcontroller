@@ -828,6 +828,62 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_cameras_leg_is_never_drawn_and_two_cameras_on_one_pc_keep_their_own_lines() {
+        // Review 3 of PR #291. A vcapture that stopped answering with no
+        // receive record of the strih: its stale leg is no line either.
+        let v = strih_video();
+        let mut cam5 = vcapture("10.77.9.65:8896", Some("cam5"), jxs_leg("ok", &[]));
+        cam5.error = Some("connection refused".into());
+        assert!(cam5.unreachable());
+        let g = video_rig(&v, std::slice::from_ref(&cam5));
+        assert_eq!(legs_of(&g, "10.77.9.65:8896"), 0);
+        assert!(!g.nodes.iter().any(|n| n.kind == NodeKind::Leg));
+        assert!(leg_troubles(std::slice::from_ref(&cam5), Some(&v)).is_empty());
+        assert_eq!(leg_hash(Some(&v), &cam5, &cam5.links()[0]), None);
+        // Two cameras on one PC (one host): each vcapture is its own
+        // machine's camera, never the first node at the host; a node left
+        // out there leaves the other's line alone.
+        let mut v = strih_video();
+        v.nodes[0].host = Some("10.77.9.70".into());
+        v.nodes[1].host = Some("10.77.9.70".into());
+        let warn = |id: &str, m: &str| vcapture(id, Some(m), jxs_leg("warn", &[m]));
+        let (a, b) = (
+            warn("10.77.9.70:8896", "cam3"),
+            warn("10.77.9.70:8897", "cam2"),
+        );
+        let g = video_rig(&v, &[a.clone(), b.clone()]);
+        assert_eq!(video_line(&g, CAM2).trouble.as_deref(), Some("cam2"));
+        assert_eq!(
+            video_line(&g, "jxs:strih-snv:JXS cam3 src")
+                .trouble
+                .as_deref(),
+            Some("cam3")
+        );
+        let mut out = v.clone();
+        out.left_out = vec!["cam2".into()];
+        let g = video_rig(&out, std::slice::from_ref(&a));
+        assert_eq!(
+            video_line(&g, "jxs:strih-snv:JXS cam3 src").state,
+            State::Warn,
+            "cam2 left out at the same host takes nothing from cam3"
+        );
+        // One record told by two listings (by address and by name): both
+        // rows say the leg.
+        let by_ip = vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("ok", &[]));
+        let by_name = vcapture("cam2.lan:8896", Some("cam2"), jxs_leg("ok", &[]));
+        let mut g = video_rig(&strih_video(), &[by_ip, by_name]);
+        crate::map::machines::rows::settle(&mut g);
+        for id in ["10.77.9.62:8896", "cam2.lan:8896"] {
+            let at = map::service_node_of(&g, id).unwrap();
+            assert_eq!(
+                g.nodes[at].leg_lines,
+                vec![(State::Ok, "jxs: 1 link ok".to_owned())],
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn a_leg_reaches_the_box_the_map_knows_else_one_of_its_own() {
         let (mut g, d) = graph();
         let links = serde_json::json!([
