@@ -13,10 +13,16 @@ root-owned with a per-uid ACL, made by airuleset). Files are written the lease's
 (`rig_lease_sidecar.write_json`: an O_EXCL temp created 0660, then a rename), so under a default ACL the other
 rig account can read them, and read only when `rig_lease_trust` trusts them.
 
+A runner holds an exclusive flock on `<report>.lock` (`runner_lock`) from before its report's first version to
+after its last, so a reader tells a running test from a dead one by the lock alone (`lock_held`), whether the rig
+server started it as a unit or someone ran it by hand; the kernel drops the lock with the process.
+
 The venues are rig/facts/venues.toml (`load_venues`).
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import re
 import secrets
@@ -106,11 +112,54 @@ def write_report(directory: str, report: dict) -> str:
 
 
 def read_report(path: str) -> dict | None:
-    """A report file, or None when it is absent, untrusted, unreadable or not a report (one stderr line)."""
+    """A report file, or None when it is absent, untrusted, unreadable or not a report: its `id` must be its
+    file's name (a unit and a lock are named from it) and its `steps` a list (one stderr line otherwise)."""
     data = rlsc.read_json(path, "rig test report")
-    if data is None or not isinstance(data.get("id"), str) or not isinstance(data.get("steps"), list):
+    if data is None:
+        return None
+    stem = os.path.basename(path)[:-len(".json")] if path.endswith(".json") else None
+    if data.get("id") != stem or not ID.fullmatch(stem or "") or not isinstance(data.get("steps"), list):
+        print(f"[rig-test] {path} is no report of its own name -- skipped", file=sys.stderr)
         return None
     return data
+
+
+def lock_path(report: str) -> str:
+    return report + ".lock"
+
+
+@contextlib.contextmanager
+def runner_lock(report: str):
+    """Held by the runner for its whole run: an exclusive flock on `<report>.lock` (created 0660 like the report).
+    Removed after the run, once the report's last version is written."""
+    path = lock_path(report)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0), rlsc.SHARED_FILE_MODE)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+        os.close(fd)
+
+
+def lock_held(report: str) -> bool:
+    """Whether a runner holds `<report>.lock` now. No lock file = none; a lock this account cannot open reads as
+    held (a start is refused rather than run twice)."""
+    try:
+        fd = os.open(lock_path(report), os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        print(f"[rig-test] {lock_path(report)} cannot be opened ({exc}): read as a running test", file=sys.stderr)
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
 
 
 def read_reports(directory: str) -> list[dict]:

@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -89,6 +91,10 @@ class FakePorts(rt.Ports):
         airuleset = tmp / "airuleset.py"
         airuleset.write_text("# stand-in: the runner only checks that it is there\n")
         os.environ["RIG_AIRULESET"] = str(airuleset)
+        logins = Path(os.environ["RIG_SECRETS_DIR"])
+        logins.mkdir(exist_ok=True)
+        (logins / "rig-cam-login").write_text("stand-in: the runner only checks that it is there\n")
+        self.acquire_then = None
 
     def artifact(self, name):
         return {"mediabox-helpers": self.tmp / "mediabox-helpers", "probe-tools": self.tmp / "probe-tools"}[name]
@@ -100,10 +106,13 @@ class FakePorts(rt.Ports):
             raise r
         return r
 
-    def run(self, cmd, env, timeout):
+    def run(self, cmd, env, timeout, abort=None):
         cmd = [str(c) for c in cmd]
         if cmd[0] == "bash" and "rig_lease_" in cmd[2]:
-            return super().run(cmd, env, timeout)  # the real lease
+            r = super().run(cmd, env, timeout)  # the real lease
+            if "rig_lease_acquire" in cmd[2] and self.acquire_then is not None:
+                raise self.acquire_then
+            return r
         if str(rt.LOAD_SH) in cmd:
             kind = cmd[cmd.index(str(rt.LOAD_SH)) + 1]
             self.calls.append((f"load-{kind}", cmd, env))
@@ -116,7 +125,9 @@ class FakePorts(rt.Ports):
         if str(rt.LINKS_CHECK) in cmd:
             self.calls.append(("grade", cmd, env))
             if self.during_grade:
-                self.during_grade()
+                got = self.during_grade(cmd, env, timeout, abort)
+                if got is not None:
+                    return got
             if isinstance(self.grade, BaseException):
                 raise self.grade
             rc, result = self.grade
@@ -191,12 +202,12 @@ def test_the_load_and_the_grade_get_the_venue_from_the_bundle_and_the_logins_onl
     _run(tmp_path, ports)
     _, start, env = next(c for c in ports.calls if c[0] == "load-start")
     tool = [sys.executable, str(tmp_path / "airuleset.py"), "secret", "exec"]
-    secrets_dir = os.path.join(os.path.expanduser("~"), ".secrets")
+    secrets_dir = os.environ["RIG_SECRETS_DIR"]
     assert start[:9] == tool + ["--file", os.path.join(secrets_dir, "rig-cam-login"), "--env", "CAM_PW", "--"]
     assert start[9:18] == tool + ["--file", os.path.join(secrets_dir, "rig-cam-login"), "--env", "STREAM_PW", "--"]
     work = start[21]
     assert start[18:] == ["bash", str(rt.LOAD_SH), "start", work, "10.77.8.202", "stream-pp.remote.lan",
-                          str(tmp_path / "probe-tools"), "900"]
+                          str(tmp_path / "probe-tools"), str(10 * 60 + rt.LOAD_EXTRA_S)]
     assert env["CAMERA_ACTIVE_SET"] == "cam1 cam4 cam6 cam7"
     assert env["E2E_LOAD_INTERKOM_SOURCE"] == "STRIH-PP (interkom)"
     assert env["RIG_TEST_CAMERA_NET"] == "10.76.9" and env["PREFLIGHT_EXCLUDED_CAMS"] == ""
@@ -219,12 +230,17 @@ def test_the_lease_is_held_scoped_with_its_hold_and_reason_while_the_test_runs(t
         holders = list((_lease_dir() / "holders").glob("*.json"))
         seen["holder"] = json.loads(holders[0].read_text())
 
-    ports.during_grade = look
+    ports.during_grade = lambda *a: look()
     _run(tmp_path, ports)
     h = seen["holder"]
     assert h["repo"] == "zbynekdrlik/dcontroller" and h["run_id"] == "pp-test-1" and h["job"] == "rig-test pp"
     assert h["resources"] == ["pp-cams", "strih-pp", "stream-pp", "resolume-pp"]
-    assert h["stale_secs"] == 180 and h["declared_hold_s"] == 10 * 60 + 900 and h["max_hold_s"] == 1500
+    hold = 10 * 60 + rt.HOLD_EXTRA_S
+    assert h["stale_secs"] == 180 and h["declared_hold_s"] == hold and h["max_hold_s"] == hold
+    # the hold covers every step's own limit after the acquire
+    assert rt.HOLD_EXTRA_S >= (rt.READ_BUDGET_S + rt.LOAD_TIMEOUT_S + rt.GRADE_EXTRA_S + rt.STOP_TIMEOUT_S
+                               + 2 * rt.LEASE_TIMEOUT_S)
+    assert rt.LOAD_EXTRA_S >= rt.GRADE_EXTRA_S, "the load must outlast the grade"
     assert "rig test of pp" in h["reason"]
 
 
@@ -280,6 +296,9 @@ def test_an_unreachable_venue_box_and_an_empty_event_set_fail_by_name(tmp_path):
                                                      "(no [[event]] in its config)"]
     ports.reads = [{"nothing": 1}]
     assert "answered no readiness" in rt.readiness(ports, "http://x").lines[0]
+    ports.reads = [ValueError("Expecting value: line 1 column 1 (char 0)")]
+    assert rt.readiness(ports, "http://x").lines == ["the venue's dcontroller (http://x) answered no readiness: the "
+                                                     "answer is no JSON (Expecting value: line 1 column 1 (char 0))"]
     ports.reads = [{"items": [{"name": "tv"}]}]
     assert rt.readiness(ports, "http://x").lines == ["tv: (no state)"]
 
@@ -291,7 +310,7 @@ def test_the_readiness_url_can_be_given(tmp_path):
     ports2 = FakePorts(tmp_path / "b")
     (tmp_path / "b").mkdir(exist_ok=True)
     _run(tmp_path / "b", ports2)
-    assert ("read", "http://100.101.72.101:18797/api/readiness") in ports2.calls
+    assert ("read", "http://companion-pp:18797/api/readiness") in ports2.calls
 
 
 # --- the lease -------------------------------------------------------------------------------------------
@@ -310,23 +329,107 @@ def test_a_rig_held_by_another_holder_is_an_error_naming_it_and_the_holder_keeps
     assert holders == ["777"], "the other holder's lease is never released"
 
 
-def test_a_lease_lost_during_the_test_is_an_error(tmp_path):
-    ports = FakePorts(tmp_path)
-    venues = rt.store.load_venues()
+SLOW_CHILD = """import signal, sys, time
+from pathlib import Path
+mark = Path(sys.argv[1])
+def stop(*a):
+    mark.write_text("SIGINT")
+    sys.exit(0)
+signal.signal(signal.SIGINT, stop)
+mark.write_text("started")
+time.sleep(60)
+"""
 
-    def take_it_away():
-        assert _bash_lease('rig_lease_release "$@"', "pp-test-1").returncode == 0
-        deadline = time.monotonic() + 10
-        while test.beater.lost is None and time.monotonic() < deadline:
+
+def _slow_grade(tmp_path):
+    """A grade that runs as a real child through the real Ports.run: it marks its start and a SIGINT."""
+    mark = tmp_path / "child.mark"
+    script = tmp_path / "slow_child.py"
+    script.write_text(SLOW_CHILD)
+
+    def grade(cmd, env, timeout, abort):
+        return rt.Ports.run(rt.Ports(), [sys.executable, str(script), str(mark)], env, timeout, abort=abort)
+    return mark, grade
+
+
+def _when(mark, then):
+    def wait():
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not (mark.exists() and mark.read_text() == "started"):
             time.sleep(0.05)
+        then()
+    threading.Thread(target=wait, daemon=True).start()
 
-    ports.during_grade = take_it_away
+
+def test_a_lease_lost_during_the_grade_stops_it_at_once_and_is_an_error(tmp_path):
+    ports = FakePorts(tmp_path)
+    mark, ports.during_grade = _slow_grade(tmp_path)
+    _when(mark, lambda: _bash_lease('rig_lease_release "$@"', "pp-test-1"))
+    venues = rt.store.load_venues()
     test = rt.RigTest(ports, "pp-test-1", "pp", 10, venues["pp"], str(tmp_path / "r.json"), beat_every=0.1)
+    t0 = time.monotonic()
     report = test.run()
+    assert time.monotonic() - t0 < 30, "the grade must not run on without the lease"
+    assert mark.read_text() == "SIGINT", "the grade's child gets SIGINT, so it stops what it started"
     assert report["verdict"] == "error"
-    clean = report["steps"][-2]
-    assert clean["step"] == "clean-up" and not clean["ok"]
-    assert any(ln.startswith("the lease was lost at") for ln in clean["lines"]), clean
+    names = [s["step"] for s in report["steps"]]
+    assert names == ["prepare", "lease", "readiness", "load", "lease lost", "clean-up", "load totals"], names
+    assert report["steps"][4]["lines"][0].startswith("the lease was lost at")
+    clean = report["steps"][5]
+    assert not clean["ok"] and any(ln.startswith("the lease was lost at") for ln in clean["lines"]), clean
+
+
+def test_a_sigterm_interrupts_the_grade_with_sigint_and_cleans_up(tmp_path):
+    ports = FakePorts(tmp_path)
+    mark, ports.during_grade = _slow_grade(tmp_path)
+    _when(mark, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    old = signal.signal(signal.SIGTERM, rt._on_term)
+    try:
+        rc, report = _run(tmp_path, ports)
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert rc == 2 and report["verdict"] == "error"
+    assert mark.read_text() == "SIGINT"
+    assert [s for s, _ in _steps(report)] == ["prepare", "lease", "readiness", "load", "stopped", "clean-up",
+                                             "load totals"]
+    assert "load-stop" in ports.kinds() and not _lease_dir().exists()
+
+
+def test_a_sigterm_during_the_clean_up_never_stops_it(tmp_path, capsys):
+    ports = FakePorts(tmp_path)
+    stop = ports.stop
+
+    def stop_then_sigterm():
+        os.kill(os.getpid(), signal.SIGTERM)
+        return stop
+
+    ports.stop = None
+    real_run = ports.run
+
+    def run(cmd, env, timeout, abort=None):
+        if str(rt.LOAD_SH) in [str(c) for c in cmd] and "stop" in [str(c) for c in cmd]:
+            ports.stop = stop_then_sigterm()
+        return real_run(cmd, env, timeout, abort)
+
+    ports.run = run
+    old = signal.signal(signal.SIGTERM, rt._on_term)
+    try:
+        rc, report = _run(tmp_path, ports)
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert rc == 0 and report["verdict"] == "pass", report
+    assert "stopped" not in [s for s, _ in _steps(report)]
+    assert "the lease of pp released" in report["steps"][5]["lines"] and not _lease_dir().exists()
+    assert "stop asked during the clean-up: the clean-up goes on" in capsys.readouterr().err
+
+
+def test_an_interrupted_acquire_still_releases_what_it_took(tmp_path):
+    ports = FakePorts(tmp_path)
+    ports.acquire_then = rt.Stopped()
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and [s for s, _ in _steps(report)] == ["prepare", "stopped", "clean-up"]
+    assert report["steps"][2]["lines"] == ["the lease of pp released (its acquire was interrupted)"]
+    assert not _lease_dir().exists(), "the holder the interrupted join wrote is released"
 
 
 # --- prepare ---------------------------------------------------------------------------------------------
@@ -342,6 +445,15 @@ def test_a_missing_tool_is_an_error_before_the_lease(tmp_path, ports_kw, missing
     assert _steps(report) == [("prepare", False), ("clean-up", True)]
     assert any(missing in ln for ln in report["steps"][0]["lines"]), report["steps"][0]
     assert not _lease_dir().exists() and ports.kinds() == []
+
+
+def test_a_missing_login_is_an_error_before_the_lease(tmp_path):
+    ports = FakePorts(tmp_path)
+    (Path(os.environ["RIG_SECRETS_DIR"]) / "rig-cam-login").unlink()
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and not _lease_dir().exists()
+    assert any(ln.startswith("missing: the login rig-cam-login in this account's secret store")
+               for ln in report["steps"][0]["lines"]), report["steps"][0]
 
 
 def test_the_probe_tools_must_carry_ndi_recv_probe(tmp_path):
@@ -381,7 +493,7 @@ def test_the_box_facts_follow_rig_links_check_and_its_pins_come_from_the_bundle(
     assert mine["stream"] == got["venue"]["stream"] == "stream-pp.remote.lan"
     assert mine["camera_net"] == got["venue"]["camera_net"] == "10.76.9"
     assert (mine["strih_lan"], mine["ndi_prefix"]) == ("10.77.8.202", "STRIH-PP")
-    with pytest.raises(ValueError, match="no strih and stream box of venue 'snv'"):
+    with pytest.raises(ValueError, match="declare no whole venue 'snv'"):
         rt.box_facts(scripts, "snv")
 
 
@@ -399,6 +511,36 @@ def test_a_load_that_does_not_start_fails_and_is_still_stopped(tmp_path):
     assert ports.kinds()[-1] == "load-stop" and "grade" not in ports.kinds()
 
 
+def test_a_load_whose_wrapper_refuses_is_an_error(tmp_path):
+    ports = FakePorts(tmp_path, start=(2, "", "rig-test-load: STREAM_PW is not set\n"))
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and report["verdict"] == "error"
+    assert report["steps"][3]["lines"] == ["rig-test-load: STREAM_PW is not set",
+                                           "the load could not be started (rc 2: an input or a login is missing)"]
+
+
+@pytest.mark.parametrize("stop, line", [
+    ((1, "", "ssh: connect to host stream-pp.remote.lan port 22: No route to host\n"), "the load's stop failed (rc 1)"),
+    (subprocess.TimeoutExpired("rig-test-load.sh", 300), "the load's stop did not end in 300 s"),
+])
+def test_a_load_stop_that_fails_fails_the_test_and_the_lease_is_still_released(tmp_path, stop, line):
+    ports = FakePorts(tmp_path, stop=stop, totals=None)
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail"
+    clean = report["steps"][5]
+    assert clean["step"] == "clean-up" and not clean["ok"] and line in clean["lines"]
+    assert "the lease of pp released" in clean["lines"] and not _lease_dir().exists()
+
+
+def test_a_clean_up_part_that_raises_never_skips_the_release(tmp_path):
+    ports = FakePorts(tmp_path, stop=OSError("[Errno 12] Cannot allocate memory"))
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1
+    clean = report["steps"][5]["lines"]
+    assert "the load's stop failed: OSError: [Errno 12] Cannot allocate memory" in clean
+    assert "the lease of pp released" in clean and not _lease_dir().exists()
+
+
 def test_a_grade_fail_names_every_problem(tmp_path):
     ports = FakePorts(tmp_path, grade=(1, {"pass": False, "fails": ["JXS PGM src: 3 damaged pictures"], "notes": []}))
     rc, report = _run(tmp_path, ports)
@@ -410,7 +552,7 @@ def test_a_grade_fail_names_every_problem(tmp_path):
 @pytest.mark.parametrize("grade, first", [
     ((2, None), "the grade refused to run:"),
     ((1, None), "the grade ended without a result (rc 1):"),
-    (subprocess.TimeoutExpired("rig_links_check", 900), "the grade did not end in 900 s"),
+    (subprocess.TimeoutExpired("rig_links_check", 1200), f"the grade did not end in {10 * 60 + rt.GRADE_EXTRA_S} s"),
 ])
 def test_a_grade_without_a_verdict_is_an_error_and_the_rig_is_still_cleaned(tmp_path, grade, first):
     ports = FakePorts(tmp_path, grade=grade)
@@ -455,10 +597,17 @@ def test_a_bug_is_a_named_line_never_a_traceback_in_the_report(tmp_path):
 def test_the_partial_report_is_written_after_every_step(tmp_path):
     ports = FakePorts(tmp_path)
     seen = {}
-    ports.during_grade = lambda: seen.update(json.loads((tmp_path / "report.json").read_text()))
+    out = tmp_path / "report.json"
+
+    def look(*a):
+        seen.update(json.loads(out.read_text()), lock=rt.store.lock_held(str(out)))
+
+    ports.during_grade = look
     _run(tmp_path, ports)
     assert seen["ended"] is None and seen["verdict"] is None
     assert [s["step"] for s in seen["steps"]] == ["prepare", "lease", "readiness", "load"]
+    assert seen["lock"] is True, "the runner holds its report's lock while it runs"
+    assert not rt.store.lock_held(str(out)) and not Path(str(out) + ".lock").exists()
 
 
 # --- the load totals and the load's own lib --------------------------------------------------------------
@@ -525,6 +674,20 @@ def test_the_command_line_refuses_before_touching_anything(tmp_path, capsys, arg
     assert rt.main(argv + ["--out", str(tmp_path / "r.json")], ports=ports) == 2
     assert words in capsys.readouterr().err
     assert not (tmp_path / "r.json").exists() and ports.kinds() == []
+
+
+def test_a_refusal_of_a_run_the_server_named_is_written_into_its_report(tmp_path, capsys):
+    ports = FakePorts(tmp_path)
+    out = tmp_path / "pp-x.json"
+    assert rt.main(["--venue", "pp", "--minutes", "45", "--id", "pp-x", "--out", str(out)], ports=ports) == 2
+    report = json.loads(out.read_text())
+    assert report["verdict"] == "error" and report["ended"] is not None
+    assert report["steps"] == [{"step": "refused", "ok": False, "lines": ["--minutes must be 1..30"]}]
+
+
+def test_the_logins_default_to_the_accounts_secret_store_by_name(monkeypatch):
+    monkeypatch.delenv("RIG_SECRETS_DIR")
+    assert rt._secret_file("rig-cam-login") == os.path.join(os.path.expanduser("~"), ".secrets", "rig-cam-login")
 
 
 def test_the_default_report_goes_to_the_report_dir(tmp_path):

@@ -7,10 +7,12 @@ report ci je vsetko pod zatazou ok alebo je nejaky problem a aky").
 
 The steps, in order, each one entry of the report (rig_test_store.py holds its format):
   prepare      the pinned inputs (rig/pins.toml: mediabox's helper bundle, vstack's probe tools), the venue's box
-               facts from the bundle, and the tools the load and the grade run (bash, sshpass, ssh, scp, curl,
-               timeout, setsid, the Python module websocket of obs_phase2.py, airuleset.py for the logins)
+               facts from the bundle, the login files (by name, never read here) and the tools the load and the
+               grade run (bash, sshpass, ssh, scp, curl, timeout, setsid, Python's websocket for obs_phase2.py,
+               airuleset.py for the logins)
   lease        the venue's lease group (rig/facts/venues.toml `lease`) through rig/lib/rig-lease.sh: a scoped
-               holder that declares its hold and reason and beats every 30 s (reclaimable 180 s after a death)
+               holder that declares its hold and reason and beats every 30 s (reclaimable 180 s after a death).
+               A lease lost while the test runs stops the step running at once
   readiness    the venue dcontroller's GET /api/readiness (#294), read every 10 s until two reads agree; a read
                that is not all ok waits until 20 s have passed (a video line reads idle for ~10 s after a
                restart). Every item ok, else each one not ok by name with its reason
@@ -18,7 +20,7 @@ The steps, in order, each one entry of the report (rig_test_store.py holds its f
                intercom NDI, phones on the hub's MJPEG, the shading panel with active shading
   grade        rig/bin/rig_links_check.py --venue V --minutes N --drive: stream + record on for the window and
                off after it, every link graded over the window
-  clean-up     always: the load stopped, the lease released
+  clean-up     always, each part even when another fails: the load stopped, the lease released
   load totals  the load's own totals at its stop: every monitor received frames, every phone got bytes, the
                shading panel served previews (camera-box 18.12.2026: a load that did not run fails the test)
 The first step that fails ends the run, after the clean-up.
@@ -26,7 +28,8 @@ The first step that fails ends the run, after the clean-up.
 Verdict and exit: pass 0; fail 1 (the rig: not ready, the load not running, a link or a version off, a clean-up
 problem); error 2 (the test could not judge: an input or a tool missing, the lease held by another holder or lost,
 the grade refused or without a result, a stop). Every external call has a timeout; every failure is a named line
-of the report, never a traceback (a bug's traceback goes to stderr, the report names it).
+of the report, never a traceback (a bug's traceback goes to stderr, the report names it). The runner holds
+`<report>.lock` for its whole run (rig_test_store.runner_lock): that is how the rig server tells it runs.
 """
 from __future__ import annotations
 
@@ -50,6 +53,7 @@ from pathlib import Path
 HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import rig_artifacts  # noqa: E402
+import rig_links_check  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
 LEASE_LIB = HERE.parent / "lib" / "rig-lease.sh"
@@ -58,8 +62,6 @@ LINKS_CHECK = HERE / "rig_links_check.py"
 REPO = "zbynekdrlik/dcontroller"
 TOOLS = ("bash", "sshpass", "ssh", "scp", "curl", "timeout", "setsid")
 MINUTES = range(1, 31)
-HOLD_EXTRA_S = 900        # the lease's hold past the window: readiness, the load's start and stop, the drive
-LOAD_EXTRA_S = 300        # the load runs this long past the window (it is stopped right after the grade)
 LEASE_STALE_S = 180       # this holder beats every BEAT_S: three minutes of silence make it reclaimable
 BEAT_S = 30
 READ_INTERVAL_S = 10
@@ -69,14 +71,24 @@ READ_TIMEOUT_S = 5
 LEASE_TIMEOUT_S = 30
 LOAD_TIMEOUT_S = 600      # the lib's every ssh / scp has its own 60 s limit
 STOP_TIMEOUT_S = 300
-GRADE_EXTRA_S = 300
+# rig_links_check past its window: the drive's 16 s, two snapshots of up to ~12 reads of 10 s each, OBS's calls
+GRADE_EXTRA_S = 600
+LOAD_EXTRA_S = GRADE_EXTRA_S  # the load outlasts the grade (it is stopped right after it)
+# the lease's declared hold past the window: every step's own limit after the acquire, plus a margin
+HOLD_EXTRA_S = (READ_BUDGET_S + READ_INTERVAL_S + LOAD_TIMEOUT_S + GRADE_EXTRA_S + STOP_TIMEOUT_S
+                + 2 * LEASE_TIMEOUT_S + 120)
 INTERRUPT_GRACE_S = 30    # after a SIGINT (rig_links_check stops the stream and the recording it started)
+POLL_S = 1.0              # how often a running command looks whether the lease was lost
 TAIL = 15
 EXIT = {"pass": 0, "fail": 1, "error": 2}
 
 
 class Stopped(Exception):
-    """The runner was asked to stop (SIGTERM): the clean-up still runs."""
+    """The runner was asked to stop (SIGTERM, SIGINT): the clean-up still runs."""
+
+
+class LeaseLost(Exception):
+    """The lease's beat said it is not this run's any more: the step running stops, the clean-up still runs."""
 
 
 class Failed(Exception):
@@ -105,7 +117,9 @@ class Step:
 
 
 def _secret_file(name: str) -> str:
-    return os.path.join(os.path.expanduser("~"), ".secrets", name)
+    """A login of this account's secret store, by name (`$RIG_SECRETS_DIR`, else ~/.secrets). Never read here:
+    only `airuleset.py secret exec` reads it."""
+    return os.path.join(os.environ.get("RIG_SECRETS_DIR") or os.path.join(os.path.expanduser("~"), ".secrets"), name)
 
 
 def _airuleset() -> str:
@@ -138,17 +152,26 @@ class Ports:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             return json.loads(r.read(4 * 1024 * 1024))
 
-    def run(self, cmd: list, env: dict, timeout: float) -> Result:
-        """One command in a session of its own. On a timeout or a stop its group gets SIGINT, then SIGKILL,
-        and the exception goes on (subprocess.TimeoutExpired, Stopped)."""
+    def run(self, cmd: list, env: dict, timeout: float, abort: threading.Event | None = None) -> Result:
+        """One command in a session of its own. On a timeout, a stop or ABORT set (the lease lost) its group gets
+        SIGINT, then SIGKILL, and subprocess.TimeoutExpired / Stopped / LeaseLost goes on."""
         p = subprocess.Popen([str(c) for c in cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+        deadline = time.monotonic() + timeout
         try:
-            out, err = p.communicate(timeout=timeout)
+            while True:
+                left = deadline - time.monotonic()
+                try:
+                    out, err = p.communicate(timeout=max(0.01, min(left, POLL_S) if abort is not None else left))
+                    return Result(p.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if abort is not None and abort.is_set():
+                        raise LeaseLost()
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(cmd, timeout)
         except BaseException:
             _interrupt(p)
             raise
-        return Result(p.returncode, out, err)
 
     def which(self, tool: str) -> bool:
         return shutil.which(tool) is not None
@@ -179,36 +202,35 @@ def _tail(text: str, n: int = TAIL) -> list:
 
 
 def box_facts(scripts: Path, venue: str) -> dict:
-    """The venue's boxes from mediabox's box facts (`strih-boxes/*.env` of the helper bundle): its cameras, the
-    strih's LAN address (the stream box's view of it), the strih's NDI prefix, the stream box as dev1 dials it
-    (rig_links_check.venue's rule: Poprad's boxes by name through its router, SNV's by address) and dev1's net
-    of the cameras (empty = their LAN address). Raises ValueError naming what is missing."""
-    boxes = {}
-    for f in sorted((scripts / "strih-boxes").glob("*.env")):
+    """The venue's boxes from mediabox's box facts (the helper bundle's `strih-boxes/*.env`): rig_links_check's own
+    `venue()` (the cameras, the strih and the stream box as this machine dials them, the cameras' net), plus the
+    strih's LAN address (the stream box's view of it, for the phone and shading loops) and its NDI prefix. Raises
+    ValueError naming what is missing."""
+    rig_links_check.HERE = Path(scripts)  # the module reads its facts from HERE at call time
+    try:
+        v = rig_links_check.venue(venue)
+    except SystemExit as exc:
+        raise ValueError(str(exc)) from exc
+    except KeyError as exc:
+        raise ValueError(f"the box facts of venue '{venue}' lack {exc}") from exc
+    strih = None
+    for f in sorted((Path(scripts) / "strih-boxes").glob("*.env")):
         facts = dict(re.findall(r"^([A-Z0-9_]+)=(.*)$", f.read_text(encoding="utf-8"), re.MULTILINE))
-        if facts.get("STRIH_VENUE") == venue and facts.get("STRIH_ROLE") in ("strih", "stream"):
-            boxes[facts["STRIH_ROLE"]] = (f.stem, facts)
-    if set(boxes) != {"strih", "stream"}:
-        raise ValueError(f"the helper bundle's box facts declare no strih and stream box of venue '{venue}'")
-    (_, strih), (stream_name, stream) = boxes["strih"], boxes["stream"]
-    need = [k for k, d in (("STRIH_IP", strih), ("STRIH_NDI_PREFIX", strih), ("STRIH_CAMERAS", strih),
-                           ("STRIH_IP", stream)) if not d.get(k, "").strip()]
-    if need:
-        raise ValueError(f"the box facts of venue '{venue}' lack {', '.join(need)}")
-    cameras = [f"cam{n}" for n in strih["STRIH_CAMERAS"].split() if n.isdigit()]
-    if not cameras:
-        raise ValueError(f"the strih of venue '{venue}' names no camera (STRIH_CAMERAS)")
-    net = strih.get("STRIH_CAMERA_DEV1_NET", "").strip()
-    return {"cameras": cameras, "strih_lan": strih["STRIH_IP"].strip(), "ndi_prefix": strih["STRIH_NDI_PREFIX"].strip(),
-            "stream": f"{stream_name}.remote.lan" if venue == "pp" else stream["STRIH_IP"].strip(),
-            "camera_net": "" if net in ("", "none") else net}
+        if facts.get("STRIH_VENUE") == venue and facts.get("STRIH_ROLE") == "strih":
+            strih = facts
+    need = [k for k in ("STRIH_IP", "STRIH_NDI_PREFIX") if not (strih or {}).get(k, "").strip()]
+    if need or not v["cameras"]:
+        raise ValueError(f"the strih of venue '{venue}' lacks {', '.join(need) or 'STRIH_CAMERAS'}")
+    return dict(v, strih_lan=strih["STRIH_IP"].strip(), ndi_prefix=strih["STRIH_NDI_PREFIX"].strip())
 
 
 def read_readiness(ports: Ports, url: str) -> tuple:
     """One read: ("items", [(name, state, why)]) | ("unreachable", reason) | ("bad", reason)."""
     try:
         data = ports.http_json(url, READ_TIMEOUT_S)
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
+        return ("bad", f"the answer is no JSON ({exc})")
+    except OSError as exc:
         return ("unreachable", f"{type(exc).__name__}: {exc}")
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -232,7 +254,7 @@ def _all_ok(read: tuple) -> bool:
     return read[0] == "items" and bool(read[1]) and all(s == "ok" for _, s, _ in read[1])
 
 
-def readiness(ports: Ports, url: str) -> Step:
+def readiness(ports: Ports, url: str, abort: threading.Event | None = None) -> Step:
     """Read until two reads agree (all ok at once, else after READ_SETTLE_S), at most READ_BUDGET_S."""
     t0, prev, reads, agreed = ports.monotonic(), None, 0, False
     while True:
@@ -244,6 +266,8 @@ def readiness(ports: Ports, url: str) -> Step:
             break
         if elapsed >= READ_BUDGET_S:
             break
+        if abort is not None and abort.is_set():
+            raise LeaseLost()
         prev = cur
         ports.sleep(READ_INTERVAL_S)
     lines = [] if agreed else [f"the reads did not agree in {elapsed:.0f} s ({reads} reads); the last read:"]
@@ -340,16 +364,18 @@ class Lease:
             "RIG_LEASE_MAX_HOLD_SECS": str(self.hold_s)})
 
     def release(self) -> Result:
+        """Releases only a holder of this run (the lib's rule), so it is safe after an interrupted acquire too."""
         return self._bash('rig_lease_release "$@"', [self.run_id], {})
 
 
 class Beater(threading.Thread):
     """The holder's beat every BEAT_S. A beat that says the lease is not ours any more (rc 1) or past its
-    declared hold (rc 3) ends it and names the loss; a filesystem error (rc 2) is retried."""
+    declared hold (rc 3) names the loss, sets ABORT (the running step stops) and ends; a filesystem error (rc 2)
+    is retried."""
 
-    def __init__(self, lease: Lease, every: float = BEAT_S):
+    def __init__(self, lease: Lease, abort: threading.Event, every: float = BEAT_S):
         super().__init__(name="rig-test-lease-beat", daemon=True)
-        self.lease, self.every, self.halt = lease, every, threading.Event()
+        self.lease, self.abort, self.every, self.halt = lease, abort, every, threading.Event()
         self.lost = None
         self.errors = 0
 
@@ -365,6 +391,7 @@ class Beater(threading.Thread):
                 status = re.search(r"RIG_LEASE_REFRESH=(\S+)", r.out)
                 self.lost = (f"the lease was lost at {store.utc(self.lease.ports.now())} "
                              f"({status.group(1) if status else f'rc {r.rc}'})")
+                self.abort.set()
                 return
             if r.rc:
                 self.errors += 1
@@ -374,6 +401,18 @@ class Beater(threading.Thread):
         self.halt.set()
         if self.is_alive():
             self.join(timeout=LEASE_TIMEOUT_S + 5)
+
+
+_CLEANING = False
+
+
+def _on_term(signum, frame):
+    """SIGTERM (`systemctl --user stop rig-test-<id>`) or SIGINT (Ctrl-C): the run stops where it is and cleans
+    up. Once the clean-up runs, a stop is only a line: the load and the lease are never left half-stopped."""
+    if _CLEANING:
+        print("rig-test: stop asked during the clean-up: the clean-up goes on", file=sys.stderr)
+        return
+    raise Stopped()
 
 
 class RigTest:
@@ -387,7 +426,9 @@ class RigTest:
         self.report = {"id": run_id, "venue": venue, "minutes": minutes, "started": store.utc(ports.now()),
                        "ended": None, "verdict": None, "steps": []}
         self.boxes, self.scripts, self.probe, self.work = None, None, None, None
-        self.lease, self.beater, self.load_tried, self.load_started = None, None, False, ""
+        self.lease, self.lease_held, self.beater = None, False, None
+        self.abort = threading.Event()
+        self.load_tried, self.load_started = False, ""
 
     # -- the report ----------------------------------------------------------------------------------------
     def save(self) -> None:
@@ -422,10 +463,12 @@ class RigTest:
         b = self.boxes
         lines.append(f"{self.venue}: cameras {' '.join(b['cameras'])}, strih {b['strih_lan']} ({b['ndi_prefix']}), "
                      f"stream {b['stream']}")
-        for path, what in ((self.probe / "ndi-recv-probe", "ndi-recv-probe in the probe tools"),
+        logins = {self.facts["cam_login"], self.facts["stream_login"]}
+        for path, what in [(self.probe / "ndi-recv-probe", "ndi-recv-probe in the probe tools"),
                            (self.scripts / "camera-set.sh", "camera-set.sh in the helper bundle"),
                            (self.scripts / "obs_phase2.py", "obs_phase2.py in the helper bundle"),
-                           (Path(_airuleset()), "airuleset.py (the logins)")):
+                           (Path(_airuleset()), "airuleset.py (the logins)")] + [
+                (Path(_secret_file(n)), f"the login {n} in this account's secret store") for n in sorted(logins)]:
             if not self.ports.is_file(str(path)):
                 ok = False
                 lines.append(f"missing: {what} ({path})")
@@ -450,20 +493,24 @@ class RigTest:
         return (tool + ["--file", _secret_file(self.facts["cam_login"]), "--env", "CAM_PW", "--"]
                 + tool + ["--file", _secret_file(self.facts["stream_login"]), "--env", "STREAM_PW", "--"] + cmd)
 
-    def load(self) -> Step:
+    def load(self) -> tuple:
+        """-> (Step, error): error = the load's wrapper refused (rc 2: an input or a login missing)."""
         b = self.boxes
         secs = self.minutes * 60 + LOAD_EXTRA_S
         cmd = self._with_logins(["bash", str(LOAD_SH), "start", self.work, b["strih_lan"], b["stream"],
                                  str(self.probe), str(secs)])
         self.load_tried = True
         try:
-            r = self.ports.run(cmd, self._load_env(), LOAD_TIMEOUT_S)
+            r = self.ports.run(cmd, self._load_env(), LOAD_TIMEOUT_S, abort=self.abort)
         except subprocess.TimeoutExpired:
-            return Step("load", False, [f"the load's start did not end in {LOAD_TIMEOUT_S} s"])
+            return Step("load", False, [f"the load's start did not end in {LOAD_TIMEOUT_S} s"]), False
         if r.rc == 0:
             self.load_started = r.out
-            return Step("load", True, _tail(r.out, 40))
-        return Step("load", False, _tail(r.out + r.err) + ["the event load is not running"])
+            return Step("load", True, _tail(r.out, 40)), False
+        if r.rc == 2:
+            return Step("load", False, _tail(r.out + r.err) + ["the load could not be started (rc 2: an input or a "
+                                                              "login is missing)"]), True
+        return Step("load", False, _tail(r.out + r.err) + ["the event load is not running"]), False
 
     def grade(self) -> tuple:
         """-> (Step, error): error = the grade refused or gave no result."""
@@ -472,7 +519,7 @@ class RigTest:
                "--out", result]
         limit = self.minutes * 60 + GRADE_EXTRA_S
         try:
-            r = self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), limit)
+            r = self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), limit, abort=self.abort)
         except subprocess.TimeoutExpired:
             return Step("grade", False, [f"the grade did not end in {limit} s"]), True
         try:
@@ -488,32 +535,44 @@ class RigTest:
         lines = summary + [f"FAIL: {x}" for x in data["fails"]] + [f"note: {x}" for x in data.get("notes") or []]
         return Step("grade", r.rc == 0 and not data["fails"], lines), False
 
+    def _stop_load(self) -> tuple:
+        try:
+            r = self.ports.run(self._with_logins(["bash", str(LOAD_SH), "stop", self.work]), self._load_env(),
+                               STOP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return False, [f"the load's stop did not end in {STOP_TIMEOUT_S} s"]
+        if r.rc != 0:
+            return False, _tail(r.out, 40) + [f"the load's stop failed (rc {r.rc})"] + _tail(r.err)
+        return True, _tail(r.out, 40)
+
+    def _release(self) -> tuple:
+        how = "" if self.lease_held else " (its acquire was interrupted)"
+        try:
+            r = self.lease.release()
+        except subprocess.TimeoutExpired:
+            return False, [f"the lease's release did not end in {LEASE_TIMEOUT_S} s"]
+        if r.rc != 0:
+            return False, [f"the lease of {self.lease.group} was not released (rc {r.rc})"] + _tail(r.out + r.err)
+        return True, [f"the lease of {self.lease.group} released{how}"]
+
     def clean_up(self) -> Step:
-        lines, ok = [], True
+        """Every part runs even when another fails; a part's own failure is a named line."""
+        parts = []
         if self.load_tried:
-            try:
-                r = self.ports.run(self._with_logins(["bash", str(LOAD_SH), "stop", self.work]), self._load_env(),
-                                   STOP_TIMEOUT_S)
-                lines += _tail(r.out, 40)
-                if r.rc != 0:
-                    ok = False
-                    lines += [f"the load's stop failed (rc {r.rc})"] + _tail(r.err)
-            except subprocess.TimeoutExpired:
-                ok = False
-                lines.append(f"the load's stop did not end in {STOP_TIMEOUT_S} s")
+            parts.append(("the load's stop", self._stop_load))
         if self.beater is not None:
-            self.beater.stop()
+            parts.append(("the lease's beat", lambda: (self.beater.stop(), (True, []))[1]))
         if self.lease is not None:
+            parts.append(("the lease's release", self._release))
+        lines, ok = [], True
+        for what, part in parts:
             try:
-                r = self.lease.release()
-                if r.rc == 0:
-                    lines.append(f"the lease of {self.lease.group} released")
-                else:
-                    ok = False
-                    lines += [f"the lease of {self.lease.group} was not released (rc {r.rc})"] + _tail(r.out + r.err)
-            except subprocess.TimeoutExpired:
-                ok = False
-                lines.append(f"the lease's release did not end in {LEASE_TIMEOUT_S} s")
+                good, said = part()
+            except Exception as exc:  # noqa: BLE001 - one part's failure never skips the next (the lease)
+                traceback.print_exc()
+                good, said = False, [f"{what} failed: {type(exc).__name__}: {exc}"]
+            ok = ok and good
+            lines += said
         if self.beater is not None and self.beater.lost:
             ok = False
             lines.append(self.beater.lost)
@@ -523,18 +582,20 @@ class RigTest:
     def steps(self) -> None:
         """Every step in order; a failing one raises Failed."""
         self.need(self.prepare(), error=True)
-        lease = Lease(self.ports, self.id, self.venue, self.facts["lease"], self.minutes * 60 + HOLD_EXTRA_S,
-                      self.minutes)
-        step = lease.acquire()
-        if step.ok:
-            self.lease = lease  # only a lease this run holds is ever released
+        self.lease = Lease(self.ports, self.id, self.venue, self.facts["lease"], self.minutes * 60 + HOLD_EXTRA_S,
+                           self.minutes)
+        step = self.lease.acquire()
+        if not step.ok:
+            self.lease = None  # refused: another holder's lease is never touched
+        self.lease_held = step.ok
         self.need(step, error=True)
-        self.beater = Beater(self.lease, self.beat_every)
+        self.beater = Beater(self.lease, self.abort, self.beat_every)
         self.beater.start()
-        self.need(readiness(self.ports, self.url))
-        self.need(self.load())
-        step, grade_error = self.grade()
-        self.need(step, error=grade_error)
+        self.need(readiness(self.ports, self.url, self.abort))
+        step, error = self.load()
+        self.need(step, error=error)
+        step, error = self.grade()
+        self.need(step, error=error)
 
     def run(self) -> dict:
         global _CLEANING
@@ -545,6 +606,10 @@ class RigTest:
             self.steps()
         except Failed as f:
             failed, error = True, f.error
+        except LeaseLost:
+            failed = error = True
+            self.add(Step("lease lost", False, [self.beater.lost if self.beater and self.beater.lost
+                                                else "the lease was lost", "the step running was stopped"]))
         except Stopped:
             failed = error = True
             self.add(Step("stopped", False, [f"the runner was stopped at {store.utc(self.ports.now())}"]))
@@ -554,9 +619,8 @@ class RigTest:
             self.add(Step("internal", False, [f"{type(exc).__name__}: {exc}"]))
         finally:
             cleaned = self.finish()
-        lost = bool(self.beater is not None and self.beater.lost)
         failed = failed or not cleaned
-        error = error or lost
+        error = error or bool(self.beater is not None and self.beater.lost)
         self.report["verdict"] = "error" if error else "fail" if failed else "pass"
         self.report["ended"] = store.utc(self.ports.now())
         try:
@@ -566,12 +630,12 @@ class RigTest:
         return self.report
 
     def finish(self) -> bool:
-        """The clean-up and the load totals; True when both are fine. A stop no longer interrupts from here."""
+        """The clean-up and the load totals; True when both are fine. A stop no longer interrupts from here,
+        and nothing here raises: a bug is a named line."""
         global _CLEANING
         _CLEANING = True
         try:
-            step = self.add(self.clean_up())
-            ok = step.ok
+            ok = self.add(self.clean_up()).ok
             if self.load_started:
                 monitors, phones = planned_load(self.load_started)
                 try:
@@ -581,6 +645,10 @@ class RigTest:
                     print(f"rig-test: no load totals: {exc}", file=sys.stderr)
                 ok = self.add(load_totals(text, monitors, phones)).ok and ok
             return ok
+        except Exception as exc:  # noqa: BLE001 - the report still gets its verdict
+            traceback.print_exc()
+            self.add(Step("internal", False, [f"the clean-up: {type(exc).__name__}: {exc}"]))
+            return False
         finally:
             if self.work:
                 shutil.rmtree(self.work, ignore_errors=True)
@@ -596,16 +664,19 @@ def summary(report: dict, out: str) -> str:
     return "\n".join(rows)
 
 
-_CLEANING = False
-
-
-def _on_term(signum, frame):
-    """SIGTERM (`systemctl --user stop rig-test-<id>`): the run stops where it is and cleans up. Once the clean-up
-    runs, a stop is only a line: the load and the lease are never left behind half-stopped."""
-    if _CLEANING:
-        print("rig-test: stop asked during the clean-up: the clean-up goes on", file=sys.stderr)
-        return
-    raise Stopped()
+def _refused(a, now: datetime, why: str) -> int:
+    """A refusal before any step: one stderr line; when the rig server named the run (--id and --out), also its
+    report, so the page shows why instead of a runner that never finished."""
+    print(f"rig-test: refused: {why}", file=sys.stderr)
+    if a.out and a.id and store.ID.fullmatch(a.id):
+        report = {"id": a.id, "venue": a.venue, "minutes": a.minutes, "started": store.utc(now),
+                  "ended": store.utc(now), "verdict": "error",
+                  "steps": [{"step": "refused", "ok": False, "lines": [why]}]}
+        try:
+            store.rlsc.write_json(a.out, report)
+        except OSError as exc:
+            print(f"rig-test: the report {a.out} could not be written: {exc}", file=sys.stderr)
+    return 2
 
 
 def main(argv=None, ports: Ports | None = None) -> int:
@@ -617,41 +688,38 @@ def main(argv=None, ports: Ports | None = None) -> int:
     p.add_argument("--id", help="the run's id (the rig server names it; default: a new one)")
     a = p.parse_args(argv)
     ports = ports or Ports()
+    now = ports.now()
     try:
         venues = store.load_venues()
     except store.StoreError as exc:
-        print(f"rig-test: refused: {exc}", file=sys.stderr)
-        return 2
+        return _refused(a, now, str(exc))
     if a.venue not in venues:
-        print(f"rig-test: refused: unknown venue '{a.venue}' (known: {', '.join(venues) or 'none'})", file=sys.stderr)
-        return 2
+        return _refused(a, now, f"unknown venue '{a.venue}' (known: {', '.join(venues) or 'none'})")
     if a.minutes not in MINUTES:
-        print(f"rig-test: refused: --minutes must be {MINUTES.start}..{MINUTES.stop - 1}", file=sys.stderr)
-        return 2
-    run_id = a.id or store.new_id(a.venue, ports.now())
+        return _refused(a, now, f"--minutes must be {MINUTES.start}..{MINUTES.stop - 1}")
+    run_id = a.id or store.new_id(a.venue, now)
     if not store.ID.fullmatch(run_id):
-        print(f"rig-test: refused: bad id '{run_id}'", file=sys.stderr)
-        return 2
+        return _refused(a, now, f"bad id '{run_id}'")
     try:
         if not a.out:
             store.ensure_dir(store.report_dir())
         out = a.out or store.report_path(store.report_dir(), run_id)
     except store.StoreError as exc:
-        print(f"rig-test: refused: {exc}", file=sys.stderr)
-        return 2
+        return _refused(a, now, str(exc))
     test = RigTest(ports, run_id, a.venue, a.minutes, venues[a.venue], out, a.readiness_url)
     try:
-        test.save()
+        with store.runner_lock(out):
+            test.save()
+            report = test.run()
     except OSError as exc:
-        print(f"rig-test: refused: the report {out} cannot be written: {exc}", file=sys.stderr)
-        return 2
-    report = test.run()
+        return _refused(a, now, f"the report {out} cannot be written: {exc}")
     print(summary(report, out))
     return EXIT[report["verdict"]]
 
 
 def cli() -> int:
     signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
     return main()
 
 

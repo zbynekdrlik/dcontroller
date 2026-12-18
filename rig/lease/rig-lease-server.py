@@ -54,8 +54,10 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           contract in rig/lease/rig_test_routes.py, the runner rig/bin/rig-test.
   any other METHOD (PUT/DELETE/OPTIONS/...) -> the stdlib default 501 Not Implemented.
 
-No authentication on the GET routes: the payload is a boolean + holder metadata (repo/run_id/job/timestamps) + a TTL
-number -- nothing secret, matching the issue's own explicit call. The default bind (0.0.0.0) is
+No authentication on the GET routes: the lease payload is a boolean + holder metadata (repo/run_id/job/timestamps) +
+a TTL number, and /rig-test.json the rig test reports (the rig's box names and addresses, its steps' lines, tails of
+the load's and the grade's output; never a login: those reach only the load's own process) -- nothing secret,
+matching the issue's own explicit call. The default bind (0.0.0.0) is
 safe here ONLY because dev1 has no public IP exposure -- it is reachable exclusively via the two
 private interfaces (LAN, reached by the name dev1 since the DHCP address drifts; tailscale 100.104.8.125), and its firewall is already LAN-open
 (verified in the issue before this was designed), so this widens reachable SURFACE on an already-
@@ -64,7 +66,8 @@ without narrowing --bind to a private interface explicitly.
 
 Usage:
   python3 rig-lease-server.py [--bind 0.0.0.0] [--port 8890] [--lease-dir DIR] [--stale-secs N]
-                              [--serve-dir DIR]
+                              [--serve-dir DIR] [--token-file FILE] [--rig-test-token-file FILE]
+                              [--rig-test-dir DIR]
 
 `--lease-dir` defaults to `$RIG_LEASE_DIR` (matching scripts/lib/rig-lease.sh's own env override,
 so both halves of the #830 contract read the exact same env-overridable path) or

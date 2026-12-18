@@ -18,7 +18,7 @@ Imported on 18.12.2026 for dcontroller#259 step 3 (the on-demand rig test, owner
 | `rig/tests/test_rig_links_check_1563.py` | `tests/python/test_rig_links_check_1563.py` | `fd39bd8a7274` | the module path `rig/bin/rig_links_check.py`; 2 tests not imported (below) and the two imports only they used (`copy`, `json`) |
 | `rig/tests/test_e2e_production_load_1569.py` | `tests/python/test_e2e_production_load_1569.py` | `8bbec59f3ed8` | path constants (`LIB`, `PHONES`, `SHADING`; `CAMSET` = `rig/tests/camera_box_copy/camera-set.sh`; `E2E` dropped with its tests); the start tests' environment names `E2E_LOAD_INTERKOM_SOURCE="STRIH-SNV (interkom)"` (the lib's fallback reads it from mediabox's `strih-box-facts.sh`, not here; the rig test always names the source); 4 tests not imported (below) |
 | `rig/tests/test_e2e_load_preflight_1553.py` | `tests/python/test_e2e_load_preflight_1553.py` | `7577bd14d4ca` | no |
-| `rig/tests/camera_box_copy/camera-set.sh` | `scripts/camera-set.sh` (bundle v1.8.40) | `aa9edde3fc90` | no; `rig/tests/camera_box_copy/.shellcheckrc` disables SC1091 there (it sources a bundle helper not copied here) |
+| `rig/tests/camera_box_copy/camera-set.sh` | `scripts/camera-set.sh` (bundle v1.8.40) | `aa9edde3fc90` | no; `rig/tests/camera_box_copy/.shellcheckrc` disables SC1091 there (it sources a bundle helper not copied here). A test fixture only (the load tests' camera resolver), never sourced by the rig tools, which take the bundle's; `test_rig_artifacts_259.py` pins it to the bundle `rig/pins.toml` names |
 
 `rig/ruff.toml` ignores F811 (the fixture import a test's own `panel` shadows) and E741 (one-letter loop names) for the two imported load test files: camera-box's ruff does not select them, and the files stay as imported.
 

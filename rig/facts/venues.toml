@@ -6,8 +6,8 @@
 [pp]
 # the venue's group of rig/lease/rig-lease-resources.txt: pp-cams, strih-pp, stream-pp, resolume-pp
 lease = "pp"
-# GET /api/readiness of PP's dcontroller (#294), as dev1 reaches it
-readiness_url = "http://100.101.72.101:18797/api/readiness"
+# GET /api/readiness of PP's dcontroller (#294), as dev1 reaches it (companion-pp: its MagicDNS name on the tailnet)
+readiness_url = "http://companion-pp:18797/api/readiness"
 # airuleset.py secret exec --file ~/.secrets/<name>: the cameras' root login and the stream box's login
 cam_login = "rig-cam-login"
 stream_login = "rig-cam-login"

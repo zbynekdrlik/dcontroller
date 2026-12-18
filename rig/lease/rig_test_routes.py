@@ -12,13 +12,14 @@ rig test"):
        503 {error}    the report dir cannot be used, or the unit could not be started
   GET /rig-test.json  {running: [{id, venue, minutes, started}], runs: [report, ...]}
        `runs` = the last RUNS reports, newest first, a running test's partial one included; a report whose
-       runner ended without finishing it reads `verdict: "error"` with a step naming that (the file is not
-       changed).
+       runner ended without finishing it is finished by the server: `verdict: "error"`, `ended`, and a step
+       `runner` naming that.
 
 The token file is `--rig-test-token-file` of the server (default $RIG_TEST_TOKEN_FILE or
 ~/.secrets/rig-test-token): a regular file of this account with no group/other bits, read per request
-(rig_lease_write.read_token), never printed. A test runs while its report has no `ended` and its unit is active;
-the server writes the report's first version BEFORE it starts the unit, so a second start sees it at once.
+(rig_lease_write.read_token), never printed. A test runs while its report has no `ended` and its runner holds the
+report's lock (rig_test_store.runner_lock; a run by hand too) or its unit is active; the server writes the report's
+first version BEFORE it starts the unit, under the routes' lock, so a second start sees it at once.
 """
 from __future__ import annotations
 
@@ -108,30 +109,41 @@ class Routes:
     unit_running: Callable[[str], bool] = unit_running
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
     runner_env: dict = field(default_factory=dict)
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    # One start or one listing at a time: the window between a start's first report and its unit is never seen
+    # as a dead runner (re-entrant: a start checks the running tests under it).
+    lock: threading.RLock = field(default_factory=threading.RLock)
 
     # -- GET /rig-test.json -------------------------------------------------------------------------------
     def _view(self, report: dict) -> tuple:
-        """-> (the report as listed, running?)."""
+        """-> (the report as listed, running?). A test runs while its report has no `ended` and its runner holds
+        the report's lock (a run by hand too) or its unit is active. A report whose runner is gone is finished
+        here once, as an error naming that: the next reads never ask systemd for it again."""
         if report.get("ended") is not None:
             return report, False
-        if self.unit_running(unit_name(str(report.get("id")))):
+        run_id = str(report.get("id"))
+        path = store.report_path(self.report_dir, run_id)
+        if store.lock_held(path) or self.unit_running(unit_name(run_id)):
             return report, True
-        dead = dict(report, verdict="error", steps=list(report.get("steps") or []) + [{
+        dead = dict(report, ended=store.utc(self.now()), verdict="error", steps=list(report.get("steps") or []) + [{
             "step": "runner", "ok": False,
-            "lines": [f"the runner ended without finishing its report (unit {unit_name(str(report.get('id')))} "
-                      "is not running)"]}])
+            "lines": [f"the runner ended without finishing its report (no lock, unit {unit_name(run_id)} "
+                      "not running)"]}])
+        try:
+            store.write_report(self.report_dir, dead)
+        except store.StoreError as exc:
+            print(f"rig-test routes: {exc}", file=sys.stderr)
         return dead, False
 
     def listing(self) -> dict:
         running, runs = [], []
-        for i, report in enumerate(store.read_reports(self.report_dir)):
-            if i < RUNS or report.get("ended") is None:
-                view, live = self._view(report)
-                if live:
-                    running.append({k: report.get(k) for k in ("id", "venue", "minutes", "started")})
-                if i < RUNS:
-                    runs.append(view)
+        with self.lock:
+            for i, report in enumerate(store.read_reports(self.report_dir)):
+                if i < RUNS or report.get("ended") is None:
+                    view, live = self._view(report)
+                    if live:
+                        running.append({k: report.get(k) for k in ("id", "venue", "minutes", "started")})
+                    if i < RUNS:
+                        runs.append(view)
         return {"running": running, "runs": runs}
 
     # -- POST /rig-test/start -----------------------------------------------------------------------------

@@ -139,17 +139,40 @@ def test_a_second_start_of_the_venue_is_refused_while_its_test_runs(tmp_path):
         assert status == 202 and body["id"] != first
 
 
-def test_a_runner_that_died_frees_the_venue_and_is_listed_as_an_error(tmp_path):
+def test_a_runner_that_died_frees_the_venue_and_its_report_is_finished_once_as_an_error(tmp_path):
     with Server(tmp_path) as s:
         dead = s.start()[1]["id"]
         s.systemd.running.clear()  # the unit ended (killed, a reboot) and never finished its report
         listing = s.listing()
         assert listing["running"] == []
         [run] = listing["runs"]
-        assert run["id"] == dead and run["verdict"] == "error" and run["ended"] is None
+        assert run["id"] == dead and run["verdict"] == "error" and run["ended"] is not None
         assert run["steps"][-1] == {"step": "runner", "ok": False, "lines": [
-            f"the runner ended without finishing its report (unit rig-test-{dead} is not running)"]}
-        assert json.loads(pathlib.Path(s.report_dir, f"{dead}.json").read_text())["verdict"] is None
+            f"the runner ended without finishing its report (no lock, unit rig-test-{dead} not running)"]}
+        assert json.loads(pathlib.Path(s.report_dir, f"{dead}.json").read_text()) == run, "written back once"
+        asked = []
+        s.routes.unit_running = lambda name: asked.append(name) or False
+        assert s.listing()["runs"] == [run] and asked == [], "a finished report never asks systemd again"
+        assert s.start()[0] == 202
+
+
+def test_a_run_by_hand_holds_its_lock_and_counts_as_running(tmp_path):
+    """A runner started from the command line has no unit: its report's lock says it runs (the 409 and the
+    listing), and once it let go, its report is its own."""
+    with Server(tmp_path) as s:
+        store.ensure_dir(s.report_dir)
+        path = store.report_path(s.report_dir, "pp-by-hand")
+        report = {"id": "pp-by-hand", "venue": "pp", "minutes": 5, "started": "2026-12-19T17:00:00Z", "ended": None,
+                  "verdict": None, "steps": []}
+        with store.runner_lock(path):
+            store.write_report(s.report_dir, report)
+            status, body = s.start()
+            assert status == 409 and "pp-by-hand" in body["error"]
+            assert s.listing()["running"] == [{"id": "pp-by-hand", "venue": "pp", "minutes": 5,
+                                               "started": "2026-12-19T17:00:00Z"}]
+            store.write_report(s.report_dir, dict(report, ended="2026-12-19T17:08:00Z", verdict="pass"))
+        assert not os.path.exists(path + ".lock")
+        assert s.listing()["running"] == []
         assert s.start()[0] == 202
 
 
@@ -258,6 +281,13 @@ def test_the_unit_names_the_token_file_and_the_report_dir():
     unit = (ROOT / "rig" / "units" / "rig-lease-server.service").read_text().splitlines()
     assert "Environment=RIG_TEST_TOKEN_FILE=%h/.secrets/rig-test-token" in unit
     assert "Environment=RIG_TEST_DIR=/var/lib/rig-test" in unit
+
+
+def test_a_report_file_that_names_another_id_is_not_read(tmp_path):
+    store.ensure_dir(str(tmp_path))
+    pathlib.Path(tmp_path, "pp-a.json").write_text(json.dumps({"id": "pp-b", "steps": []}))
+    pathlib.Path(tmp_path, "pp-c.json").write_text(json.dumps({"id": "pp-c", "steps": []}))
+    assert [r["id"] for r in store.read_reports(str(tmp_path))] == ["pp-c"]
 
 
 def test_the_venues_are_the_facts_file():
