@@ -684,10 +684,13 @@ class RigTest:
         if r.rc == 2:  # refused (OBS came on since the read above) or a usage error: it started nothing
             self.grade_refused = True
             return Step("grade", False, ["the grade refused to run:"] + rest), True
-        # it ended by itself, so its `finally` ran and stopped what it started (none when it died before
-        # StartStream), unless a stop there failed or a signal killed it (a negative rc: no `finally`)
-        self.grade_left_on = bool(stops) or r.rc < 0
-        if r.rc not in (0, 1) or not isinstance(data, dict) or not isinstance(data.get("fails"), list):
+        # With a result it ended by itself, so its `finally` ran and stopped what it started, unless a stop there
+        # failed or a signal killed it (a negative rc: no `finally`). Without a result it may have died after OBS
+        # acted on a Start whose answer never came (the output on, not in its `started`): the check runs right
+        # after the grade, so an output on then is the run's own (review 3 of PR #296).
+        no_result = r.rc not in (0, 1) or not isinstance(data, dict) or not isinstance(data.get("fails"), list)
+        self.grade_left_on = bool(stops) or r.rc < 0 or no_result
+        if no_result:
             return Step("grade", False, [f"the grade ended without a result (rc {r.rc}):"] + stops + rest), True
         summary = [ln for ln in r.out.splitlines() if ln.startswith("RIG CHECK")]
         lines = (summary + stops + [f"FAIL: {x}" for x in data["fails"]]
