@@ -281,13 +281,17 @@ pub(crate) fn send(
     Ok(Answer { code, etag, body })
 }
 
-/// A refusal in the service's own words: its `error` field, else its body
-/// (cut), with the HTTP status.
+/// A refusal in the service's own words: its `error` field, else its body,
+/// cut either way (it goes into Changes and the page), with the HTTP
+/// status.
 pub fn refusal(a: &Answer) -> String {
-    let said = serde_json::from_str::<Value>(&a.body)
+    let said: String = serde_json::from_str::<Value>(&a.body)
         .ok()
         .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_else(|| a.body.trim().chars().take(ANSWER_TEXT).collect());
+        .unwrap_or_else(|| a.body.trim().to_owned())
+        .chars()
+        .take(ANSWER_TEXT)
+        .collect();
     if said.is_empty() {
         format!("HTTP {}", a.code)
     } else {

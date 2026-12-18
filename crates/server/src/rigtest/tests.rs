@@ -33,7 +33,7 @@ fn the_config_takes_a_bare_http_host_a_short_venue_and_an_absolute_token_file() 
     ] {
         assert!(check(&cfg(url, "pp", file)).is_err(), "{url}");
     }
-    for venue in ["", "PP", "p p", "pp/x", &"p".repeat(33)] {
+    for venue in ["", "PP", "p p", "pp/x", &"p".repeat(17)] {
         assert!(check(&cfg("http://h:1", venue, file)).is_err(), "{venue:?}");
     }
     let e = check(&cfg("http://h:1", "pp", "rig-test.token")).unwrap_err();
@@ -78,6 +78,13 @@ fn a_starts_answer_is_its_id_or_the_refusal_in_the_rig_servers_words() {
     assert_eq!(
         reply_of(answer(401, "")).message,
         "refused by the rig server: HTTP 401"
+    );
+    // Its words are cut: they go into Changes and the page.
+    let long = serde_json::json!({ "error": "x".repeat(5000) }).to_string();
+    let cut = reply_of(answer(400, &long)).message;
+    assert_eq!(
+        cut.len(),
+        "refused by the rig server: HTTP 400: ".len() + 300
     );
     assert_eq!(
         reply_of(Err("Connection Failed: Connect error: refused".into())).message,
@@ -153,24 +160,16 @@ fn the_list_keeps_at_most_ten_reports_and_says_why_it_did_not_read() {
 }
 
 #[test]
-fn a_box_without_a_rig_test_says_so_and_logs_a_start_refused() {
-    let log = tempfile::NamedTempFile::new().unwrap().into_temp_path();
-    let changes = crate::change::Changes::new(log.to_path_buf());
-    let none = RigTest::default();
-    assert_eq!(none.now().error.as_deref(), Some(NOT_HERE));
-    assert_eq!(none.now().venue, None);
-    let r = none.start(&rt::Start { minutes: 10 }, "op@example.com", &changes);
-    assert_eq!((r.ok, r.message.as_str()), (false, NOT_HERE));
-    let logged = changes.list().unwrap();
-    assert_eq!(logged.len(), 1);
-    assert_eq!(
-        (
-            logged[0].kind.as_str(),
-            logged[0].what.as_str(),
-            logged[0].ok
-        ),
-        ("rig-test", "start", false)
+fn an_unread_list_is_logged_once_per_change_of_its_error() {
+    let r = RigTest::default();
+    let (a, b) = ("timed out".to_owned(), "HTTP 500".to_owned());
+    assert!(!r.note_read("pp", None), "nothing to say before any error");
+    assert!(r.note_read("pp", Some(&a)));
+    assert!(
+        !r.note_read("pp", Some(&a)),
+        "the same error again: no line"
     );
-    assert_eq!(logged[0].name_asked.as_deref(), Some("10 min"));
-    assert_eq!(logged[0].user, "op@example.com");
+    assert!(r.note_read("pp", Some(&b)));
+    assert!(r.note_read("pp", None), "read again: one line");
+    assert!(!r.note_read("pp", None));
 }

@@ -35,6 +35,9 @@ use crate::services::{self, Answer};
 
 /// What a box with no `[rig_test]` answers.
 pub const NOT_HERE: &str = "no rig test on this box";
+/// The venue a start is logged under on such a box (only an API call gets
+/// there: the page offers no Start without a venue).
+pub const NO_VENUE: &str = "this box";
 /// How long a start waits for the rig server (it starts the runner as a
 /// unit and answers at once).
 pub const START_WAIT: Duration = Duration::from_secs(10);
@@ -44,8 +47,8 @@ pub const READ_WAIT: Duration = Duration::from_secs(3);
 pub const MAX_MINUTES: u32 = 120;
 /// The finished runs the page gets, newest first.
 pub const RUNS_SHOWN: usize = 10;
-/// The longest venue name.
-const VENUE_LEN: usize = 32;
+/// The longest venue name (the page's confirm stays under 60 characters).
+const VENUE_LEN: usize = 16;
 
 /// `[rig_test]` in the box's config: site facts, never in code.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -282,7 +285,7 @@ impl RigTest {
             rx_device: self
                 .cfg
                 .as_ref()
-                .map_or_else(String::new, |c| c.venue.clone()),
+                .map_or_else(|| NO_VENUE.to_owned(), |c| c.venue.clone()),
             name_asked: Some(format!("{} min", req.minutes)),
             name_after: reply.id.clone(),
             ok: reply.ok,
@@ -367,17 +370,18 @@ impl RigTest {
     }
 
     /// Logs a read's error when it differs from the last one, and the
-    /// first good read after one.
-    fn note_read(&self, venue: &str, error: Option<&String>) {
+    /// first good read after one; whether it logged.
+    fn note_read(&self, venue: &str, error: Option<&String>) -> bool {
         let mut last = self.read_error.lock().unwrap_or_else(|e| e.into_inner());
         if last.as_ref() == error {
-            return;
+            return false;
         }
         match error {
             Some(e) => warn!(venue, error = %e, "rig test: runs not read"),
             None => info!(venue, "rig test: runs read again"),
         }
         *last = error.cloned();
+        true
     }
 }
 

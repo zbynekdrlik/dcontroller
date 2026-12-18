@@ -168,6 +168,8 @@ async fn a_box_without_a_rig_test_says_so_in_a_200_and_logs_the_start_refused() 
     assert_eq!(logged.len(), 1);
     assert!(!logged[0].ok);
     assert_eq!(logged[0].user, "op@example.com");
+    assert_eq!(logged[0].rx_device, "this box");
+    assert_eq!(logged[0].name_asked.as_deref(), Some("10 min"));
 }
 
 #[test]

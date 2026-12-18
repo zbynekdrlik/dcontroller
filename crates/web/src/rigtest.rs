@@ -11,7 +11,8 @@
 //! The state is [`RtCtl`] (a context), read from the App every [`POLL`]
 //! while the page shows; the page is mounted outside the device poll, and
 //! a report is keyed by its id, so a poll never rebuilds one. A read that
-//! fails keeps the last good reports on the page with its error above.
+//! fails (the box's own, or the box's of the rig server) keeps the panels
+//! and the last good reports with its error above.
 
 use dcontroller_api::rigtest::{Reply, Report, Start, Step, Tests};
 use leptos::prelude::*;
@@ -30,44 +31,21 @@ const START_HOVER: &str = "Starts the venue's rig test on dev1's rig server: it 
 const MINUTES_HOVER: &str = "How long the links are graded under the event's load.";
 const RUNNING_HOVER: &str = "Read again every 10 s; its report comes below when it ends.";
 
-/// Which read is the newest asked and which the newest shown: an answer
-/// older than the one shown is dropped (a poll and a read after a start
-/// can cross).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Reads {
-    asked: u64,
-    shown: u64,
-}
-
-impl Reads {
-    /// A new read's number.
-    pub fn ask(&mut self) -> u64 {
-        self.asked += 1;
-        self.asked
-    }
-
-    /// Whether read `n`'s answer is newer than the one shown (it is shown
-    /// then).
-    pub fn take(&mut self, n: u64) -> bool {
-        if n <= self.shown {
-            return false;
-        }
-        self.shown = n;
-        true
-    }
-}
-
-/// The page's state: the newest answer, the newest answer the rig server
-/// gave (its reports stay through a failed read), the minutes chosen, the
-/// last start's answer and whether one is under way.
+/// The page's state: the newest answer; the box's venue as its newest
+/// answer said it (a failed read of the box keeps it, so the panels stay);
+/// the newest answer the rig server gave (its reports stay through a
+/// failed read); the minutes chosen, the last start's answer and whether
+/// one is under way. An answer older than the one shown is dropped
+/// ([`pages::Turns`]: a poll and the read after a start can cross).
 #[derive(Clone, Copy)]
 pub struct RtCtl {
     pub data: RwSignal<Option<Result<Tests, String>>>,
+    pub venue: RwSignal<Option<String>>,
     pub good: RwSignal<Option<Tests>>,
     pub minutes: RwSignal<u32>,
     pub note: RwSignal<Option<(bool, String)>>,
     pub busy: RwSignal<bool>,
-    reads: StoredValue<Reads>,
+    turns: StoredValue<pages::Turns>,
 }
 
 /// The newest answer the rig server gave in `r`, if it did.
@@ -75,7 +53,27 @@ pub fn good_of(r: &Result<Tests, String>) -> Option<&Tests> {
     r.as_ref().ok().filter(|t| t.error.is_none())
 }
 
-/// The confirm's question (under 60 characters for a venue's word).
+/// The box's venue `r` says, `None` when the box did not answer (the venue
+/// known stays then).
+pub fn venue_of(r: &Result<Tests, String>) -> Option<Option<String>> {
+    r.as_ref().ok().map(|t| t.venue.clone())
+}
+
+/// The line above the panels: its class, testid and words. Reading at
+/// first; a box with no rig test says so plainly; a read that failed (the
+/// box's own, or the rig server's) in red; nothing while all reads.
+pub fn line_of(d: &Option<Result<Tests, String>>) -> Option<(&'static str, &'static str, String)> {
+    match d {
+        None => Some(("status", "rigtest-reading", "Reading…".to_owned())),
+        Some(Err(e)) => Some(("status error", "rigtest-error", format!("Not read: {e}"))),
+        Some(Ok(t)) => t.error.clone().map(|e| match t.venue {
+            None => ("status", "rigtest-none", e),
+            Some(_) => ("status error", "rigtest-error", e),
+        }),
+    }
+}
+
+/// The confirm's question (under 60 characters: a venue has at most 16).
 pub fn question(venue: &str, minutes: u32) -> String {
     format!("Start the rig test at {venue} for {minutes} min?")
 }
@@ -147,11 +145,12 @@ fn when(t: Option<i64>) -> String {
 pub fn provide(shown: impl Fn() -> bool + Copy + Send + Sync + 'static) -> RtCtl {
     let c = RtCtl {
         data: RwSignal::new(None),
+        venue: RwSignal::new(None),
         good: RwSignal::new(None),
         minutes: RwSignal::new(DEFAULT_MINUTES),
         note: RwSignal::new(None),
         busy: RwSignal::new(false),
-        reads: StoredValue::new(Reads::default()),
+        turns: StoredValue::new(pages::Turns::default()),
     };
     provide_context(c);
     let _ = set_interval_with_handle(
@@ -167,7 +166,7 @@ pub fn provide(shown: impl Fn() -> bool + Copy + Send + Sync + 'static) -> RtCtl
 
 /// Reads the runs now; an answer older than the one shown is dropped.
 pub fn load(c: RtCtl) {
-    let Some(n) = c.reads.try_update_value(Reads::ask) else {
+    let Some(n) = c.turns.try_update_value(pages::Turns::start) else {
         return;
     };
     spawn_local(async move {
@@ -175,8 +174,13 @@ pub fn load(c: RtCtl) {
         if let Err(e) = &r {
             leptos::logging::log!("rig test: {e}");
         }
-        if !c.reads.try_update_value(|x| x.take(n)).unwrap_or(false) {
+        if !c.turns.try_update_value(|x| x.take(n)).unwrap_or(false) {
             return;
+        }
+        if let Some(v) = venue_of(&r)
+            && c.venue.with_untracked(|o| *o != v)
+        {
+            c.venue.set(v);
         }
         if let Some(g) = good_of(&r)
             && c.good.with_untracked(|o| o.as_ref() != Some(g))
@@ -216,28 +220,10 @@ fn start(c: RtCtl, venue: &str) {
 #[component]
 pub fn RigTestPage() -> impl IntoView {
     let c = expect_context::<RtCtl>();
-    let venue = Memo::new(move |_| {
-        c.data.with(|d| {
-            d.as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .and_then(|t| t.venue.clone())
-        })
-    });
-    // A box with no rig test says so plainly; a read that failed, red.
-    let line = move || {
-        c.data.with(|d| match d {
-            None => Some(("status", "rigtest-reading", "Reading…".to_owned())),
-            Some(Err(e)) => Some(("status error", "rigtest-error", format!("Not read: {e}"))),
-            Some(Ok(t)) => t.error.clone().map(|e| match t.venue {
-                None => ("status", "rigtest-none", e),
-                Some(_) => ("status error", "rigtest-error", e),
-            }),
-        })
-    };
     view! {
         <div class="rigtest" data-testid="rigtest-page">
-            {move || line().map(|(class, id, words)| view! { <p class=class data-testid=id>{words}</p> })}
-            {move || venue.get().map(|v| view! {
+            {move || c.data.with(line_of).map(|(class, id, words)| view! { <p class=class data-testid=id>{words}</p> })}
+            {move || c.venue.get().map(|v| view! {
                 <StartPanel venue=v/>
                 <RunningPanel/>
                 <ReportsPanel/>
@@ -449,7 +435,9 @@ mod tests {
     fn the_confirm_is_short_and_a_starts_answer_is_its_note() {
         let q = question("pp", 10);
         assert_eq!(q, "Start the rig test at pp for 10 min?");
-        assert!(question("snv", 120).chars().count() < 60);
+        // The longest venue the server's config takes (16), the longest
+        // test (120 min).
+        assert!(question(&"v".repeat(16), 120).chars().count() < 60);
         assert_eq!(
             note_of(&Ok(Reply {
                 ok: true,
@@ -476,13 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_newer_read_is_shown_and_a_failed_read_keeps_the_good_reports() {
-        let mut r = Reads::default();
-        let (poll, after_start) = (r.ask(), r.ask());
-        assert!(r.take(after_start));
-        assert!(!r.take(poll), "the older poll answered last");
-        let next = r.ask();
-        assert!(r.take(next));
+    fn a_failed_read_keeps_the_venue_and_the_good_reports_and_says_why() {
         let ok = Ok(Tests {
             venue: Some("pp".into()),
             ..Tests::default()
@@ -494,6 +476,43 @@ mod tests {
             ..Tests::default()
         });
         assert!(good_of(&unread).is_none());
-        assert!(good_of(&Err("server answered 502".into())).is_none());
+        let down: Result<Tests, String> = Err("server answered 502".into());
+        assert!(good_of(&down).is_none());
+        // The box's own read failing keeps the venue known (the panels
+        // stay); the rig server not answering still names it.
+        assert_eq!(venue_of(&down), None);
+        assert_eq!(venue_of(&unread), Some(Some("pp".into())));
+        assert_eq!(venue_of(&Ok(Tests::default())), Some(None));
+        // The line above the panels.
+        assert_eq!(line_of(&None).map(|l| l.1), Some("rigtest-reading"));
+        assert_eq!(line_of(&Some(ok)), None);
+        assert_eq!(
+            line_of(&Some(down)),
+            Some((
+                "status error",
+                "rigtest-error",
+                "Not read: server answered 502".to_owned()
+            ))
+        );
+        assert_eq!(
+            line_of(&Some(unread)),
+            Some((
+                "status error",
+                "rigtest-error",
+                "the rig server did not answer: timed out".to_owned()
+            ))
+        );
+        let none = Ok(Tests {
+            error: Some("no rig test on this box".into()),
+            ..Tests::default()
+        });
+        assert_eq!(
+            line_of(&Some(none)),
+            Some((
+                "status",
+                "rigtest-none",
+                "no rig test on this box".to_owned()
+            ))
+        );
     }
 }

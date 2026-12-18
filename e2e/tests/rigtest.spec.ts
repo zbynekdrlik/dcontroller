@@ -95,6 +95,8 @@ test("the rig test: started through its confirm, running, its report by verdict 
     await expect(run).toBeVisible();
     await expect(run).toContainText(RIG.venue);
     await expect(run).toContainText("5 min");
+    // Its start in local time (sk-SK: "18. 12. 2026 21:08:28").
+    await expect(run).toContainText(/started \d{1,2}\. \d{1,2}\. \d{4} \d{1,2}:\d{2}:\d{2}/);
     // The rig server got this box's venue, the minutes chosen, and the
     // token only the second time.
     expect((await sent(page)).map((s) => [s.auth, s.venue, s.minutes])).toEqual([
@@ -148,6 +150,22 @@ test("the rig test: started through its confirm, running, its report by verdict 
     await expect(row).toHaveCount(1, { timeout: 15_000 });
     await expect(row).toContainText(`rig test @ ${RIG.venue}`);
     await expect(row).toContainText("5 min");
+
+    // A second run: its report comes first, its verdict the page's
+    // headline, the older one's smaller.
+    await nav(page, "rig-test");
+    await expect(p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`)).toBeVisible();
+    page.once("dialog", (d) => void d.accept());
+    await p.getByTestId("rigtest-start").click();
+    await expect(p.getByTestId("rigtest-note")).toHaveText(new RegExp(`^started ${RIG.venue}-\\d+$`));
+    const id2 = (await p.getByTestId("rigtest-note").textContent())!.replace("started ", "");
+    expect(id2).not.toBe(id);
+    await expect(p.getByTestId("rigtest-report")).toHaveCount(2, { timeout: RIG.runMs + 30_000 });
+    const shown = await p.getByTestId("rigtest-report").evaluateAll((rs) =>
+      rs.map((r) => [r.getAttribute("data-id"), parseFloat(getComputedStyle(r.querySelector('[data-testid="rigtest-verdict"]')!).fontSize)]),
+    );
+    expect(shown.map((r) => r[0])).toEqual([id2, id]);
+    expect(shown[0][1] as number).toBeGreaterThan(shown[1][1] as number);
   } finally {
     writeFileSync(RIG.tokenFile, `${RIG.token}\n`);
     await page.request.post(`http://${RIG.at}/_test/reset`);
