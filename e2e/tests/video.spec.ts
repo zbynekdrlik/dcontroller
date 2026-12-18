@@ -464,8 +464,10 @@ test("a camera's capture colour is its loss a minute over what the range read", 
     await page.goto("/#map");
     await page.getByTestId("map-layer-video").click();
     const badge = page.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"] [data-testid="map-node-capture"]`);
+    // The same address twice is no new load: the page's next read of the
+    // video report brings the new answer.
     await expect(badge).toHaveText("capture 10 lost", { timeout: 30_000 });
-    await expect(badge).toHaveAttribute("data-state", want);
+    await expect(badge).toHaveAttribute("data-state", want, { timeout: 30_000 });
     await expect(badge).toHaveClass(new RegExp(`\\b${want}\\b`));
     await page.unroute("**/api/video");
   }
