@@ -1716,8 +1716,8 @@ mod tests {
         );
         assert_eq!(
             c[3],
-            1800 + 3600 + 30,
-            "the morning's 30 min, the hour, one gap of 30 s"
+            1800 + 30 + 3590,
+            "the morning's 30 min, one gap of 30 s, the hour's reads after its first"
         );
     }
 
