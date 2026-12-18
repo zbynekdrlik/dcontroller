@@ -325,13 +325,22 @@ def test_the_clean_up_stops_what_the_grade_left_on_and_says_so(tmp_path, monkeyp
     assert not _lease_dir().exists()
 
 
+DIED_BEFORE_STARTING = "Traceback (most recent call last):\nConnectionRefusedError: [Errno 111] Connection refused\n"
+
+
 @pytest.mark.parametrize("grade, err, verdict", [
     (rt.Stopped(), None, "error"),
     (subprocess.TimeoutExpired("rig_links_check", 1200), None, "error"),
     ((-9, None), "", "error"),  # killed by a signal (not the runner's): its `finally` never ran
     ((0, {"pass": True, "fails": [], "notes": []}), STREAM_STOP_FAILED, "fail"),
     ((1, None), STREAM_STOP_FAILED + TRACEBACK, "error"),
-], ids=["stopped", "timed-out", "killed", "stop-failed", "stop-failed-then-died"])
+    # A grade with no result may have died after OBS acted on a Start whose answer never came (a 60 s timeout,
+    # a reset socket): the output is on but not in its `started`, so its `finally` left it on. The check runs
+    # right after the grade, so the output on is the run's own (review 3 of PR #296).
+    ((1, None), "Traceback (most recent call last):\nTimeoutError: StartStream: no answer within 60 s\n", "error"),
+    ((1, None), DIED_BEFORE_STARTING, "error"),
+], ids=["stopped", "timed-out", "killed", "stop-failed", "stop-failed-then-died", "start-unanswered",
+        "died-without-a-result"])
 def test_a_grade_that_may_have_left_an_output_on_gets_the_stop(tmp_path, grade, err, verdict):
     ports = FakePorts(tmp_path, grade=grade, grade_err=err,
                       obs=(0, obs_answer(STREAM_ON, OFF, stopped=["Stream"], off_after={"Stream": 0.4}), ""))
@@ -344,15 +353,10 @@ def test_a_grade_that_may_have_left_an_output_on_gets_the_stop(tmp_path, grade, 
     assert not _lease_dir().exists()
 
 
-DIED_BEFORE_STARTING = "Traceback (most recent call last):\nConnectionRefusedError: [Errno 111] Connection refused\n"
-
-
 @pytest.mark.parametrize("grade, err, verdict", [
     ((0, {"pass": True, "fails": [], "notes": []}), "", "fail"),
     ((1, {"pass": False, "fails": ["JXS PGM src: 3 damaged pictures"], "notes": []}), "", "fail"),
-    # Obs() could not connect, pins() raised ...: it died before StartStream, its `finally` had nothing to stop
-    ((1, None), DIED_BEFORE_STARTING, "error"),
-], ids=["passed", "failed", "died-before-starting"])
+], ids=["passed", "failed"])
 def test_after_a_grade_that_ended_by_itself_obs_is_only_read_never_stopped(tmp_path, grade, err, verdict):
     """Its own `finally` stopped what it started: an output on after it is somebody's, maybe the event's stream an
     operator started meanwhile. It is named, never stopped."""
