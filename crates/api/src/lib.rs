@@ -14,6 +14,8 @@ mod machine;
 pub use machine::*;
 mod scene;
 pub use scene::*;
+mod readiness;
+pub use readiness::*;
 pub mod machines;
 pub mod service;
 pub mod switch;
@@ -967,6 +969,12 @@ pub struct VideoConn {
     /// publishes no resend counts (never 0 then).
     #[serde(default)]
     pub resend: Option<[VideoResend; 4]>,
+    /// The frames its node counted received in its newest read (#294):
+    /// what its `frames_received` grew by since the read before (a new
+    /// run or reconnect counts from zero). `None` while its node counts
+    /// none, and on its first read.
+    #[serde(default)]
+    pub received: Option<u64>,
 }
 
 /// One loss on a video node's PC, as the node timed it: packets per

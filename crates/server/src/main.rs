@@ -246,6 +246,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         reroute: Arc::default(),
         dstack_pins,
         tally_wifi: Arc::new(cfg.tally_wifi.clone()),
+        readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
     };
     let router = app(&cfg.web_dir, shared);
     // The same router on the TLS listeners (each request marked by its

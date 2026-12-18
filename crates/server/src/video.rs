@@ -20,6 +20,9 @@ use dcontroller_api as api;
 use serde::Deserialize;
 use tracing::{info, warn};
 
+mod received;
+pub use received::delta_received;
+
 /// How often every node is asked (and its connections stored).
 pub const READ_EVERY: Duration = Duration::from_secs(10);
 /// How often the node list is read again.
@@ -73,6 +76,12 @@ pub struct ConnRead {
     pub direction: String,
     #[serde(default)]
     pub latency_ms: Option<f64>,
+    /// The frames its node received since `counters_since` (camera-box's
+    /// OBS inputs, cumulative; #294: a frozen NDI input keeps answering
+    /// with the same count). As read: absent while the node counts none,
+    /// and one of the wrong type never refuses the node's read.
+    #[serde(default)]
+    pub frames_received: serde_json::Value,
     #[serde(default)]
     pub frames_lost: u64,
     /// JPEG XS slices lost on the way (camera-box's OBS reads).
@@ -489,6 +498,8 @@ pub struct Counters {
     /// Pictures taken too late, pictures nothing of arrived.
     pub late: Option<u64>,
     pub nothing: Option<u64>,
+    /// The frames received (#294); `None` while the node counts none.
+    pub received: Option<u64>,
 }
 
 impl Counters {
@@ -504,6 +515,7 @@ impl Counters {
             resend: c.resend(),
             late: c.jxs_dropped_unread.as_u64(),
             nothing: c.jxs_frames_skipped.as_u64(),
+            received: c.frames_received.as_u64(),
         }
     }
 
@@ -585,6 +597,8 @@ pub struct Seen {
     pub node: String,
     pub conn: ConnRead,
     pub at: Instant,
+    /// The frames that read received ([`delta_received`], #294).
+    pub received: Option<u64>,
 }
 
 /// What the reader last saw: the discovery's error, the nodes with when
@@ -906,6 +920,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     for c in r.connections {
                         let now = Counters::of(&r.run_id, &c);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
+                        let received = delta_received(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
                         let (late, nothing) = delta_pictures(counters.get(&c.id), &now);
                         let now = now.keeping(counters.get(&c.id));
@@ -960,6 +975,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                 node: l.name.clone(),
                                 conn: c,
                                 at: Instant::now(),
+                                received,
                             },
                         );
                     }
@@ -1072,6 +1088,7 @@ pub fn report(
             slices,
             resend_hold_ms,
             resend,
+            received: s.received,
         });
     }
     connections.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1112,6 +1129,7 @@ mod tests {
                         ..ConnRead::default()
                     },
                     at: Instant::now(),
+                    received: None,
                 },
             )
         };
@@ -1399,12 +1417,15 @@ mod tests {
             } else {
                 Instant::now()
             };
+            // The frames its newest read received (#294): the inputs'.
+            let received = (c.direction == "in").then_some(300);
             latest.write().unwrap().conns.insert(
                 c.id.clone(),
                 Seen {
                     node: "strih-snv".into(),
                     conn: c,
                     at,
+                    received,
                 },
             );
         }
@@ -1412,6 +1433,7 @@ mod tests {
         let by = |id: &str| r.connections.iter().find(|c| c.id == id).unwrap();
         let cam = by("jxs:strih-snv:JXS cam1 src");
         assert_eq!((cam.bpp, cam.fps), (Some(4.0), Some(30.0)));
+        assert_eq!(cam.received, Some(300));
         assert_eq!(
             cam.quality_detail.as_deref(),
             Some("4 bpp (cap 4) · 30.0 fps · lost 0/5 s")
@@ -1419,6 +1441,7 @@ mod tests {
         assert_eq!(cam.quality_health.as_deref(), Some("ok"));
         let pgm = by("jxs:strih-snv:camera-box JPEG XS program");
         assert_eq!(pgm.quality_health.as_deref(), Some("bad"));
+        assert_eq!(pgm.received, None);
         assert_eq!(pgm.quality_problems.len(), 1);
         assert!(
             pgm.quality_problems[0].starts_with("not read for 4"),
@@ -2010,6 +2033,7 @@ mod tests {
                 node: "stream-pp".into(),
                 at: Instant::now(),
                 conn,
+                received: None,
             };
             latest.write().unwrap().conns = [(seen.conn.id.clone(), seen)].into_iter().collect();
         };
