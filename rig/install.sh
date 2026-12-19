@@ -110,6 +110,33 @@ log "tag $TAG = commit $COMMIT, rig/ has $FILES files, units: ${UNITS//$'\n'/ }"
 
 DEST="$PREFIX/$TAG"
 CURRENT="$PREFIX/current"
+# The release's manifest (dcontroller#293, the trust boundary decided 19.12.2026 by airuleset and
+# camera-box): `sha256sum` lines of every file, paths below the release root, sorted. A caller copies
+# its pins (tag + sha256 per file, in its own repo) from it; it is never read at run time as the
+# trusted list. Published beside the release before `current` moves and never changed in place.
+MANIFEST="$PREFIX/$TAG.sha256"
+manifest_of() {
+  (cd "$1" && find . -type f -printf '%P\n' | LC_ALL=C sort | while IFS= read -r f; do sha256sum -- "$f"; done)
+}
+# The tag's own manifest, from its blobs (WANT's order: by path): known before anything is installed,
+# so a differing published one refuses the install (and the dry run) before any change.
+TAG_MANIFEST="$(printf '%s\n' "$WANT" | while IFS="$TAB" read -r head path; do
+  sum="$(git_ cat-file blob "${head#* }" | sha256sum)" || exit 1
+  printf '%s  %s\n' "${sum%% *}" "$path"
+done)" || die "could not read a blob of tag $TAG for its manifest"
+[ "$(printf '%s\n' "$TAG_MANIFEST" | grep -cE '^[0-9a-f]{64}  ')" -eq "$FILES" ] ||
+  die "could not hash every one of the $FILES files of tag $TAG for its manifest"
+# manifest_state: "missing", "matches" or "differs" (a symlink or another content).
+manifest_state() {
+  if [ ! -e "$MANIFEST" ] && [ ! -L "$MANIFEST" ]; then
+    echo missing
+  elif [ ! -L "$MANIFEST" ] && [ -f "$MANIFEST" ] && [ "$(cat -- "$MANIFEST")" = "$TAG_MANIFEST" ]; then
+    echo matches
+  else
+    echo differs
+  fi
+}
+MANIFEST_REFUSED="the manifest $MANIFEST differs from tag $TAG: a published manifest is never changed in place; move it aside first"
 [ ! -L "$DEST" ] || die "$DEST is a symlink: a release is a directory of its own"
 if [ -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
   die "$CURRENT exists and is not a link: move it aside first"
@@ -156,6 +183,11 @@ if [ "$DRY_RUN" = 1 ]; then
   else
     log "dry run: would extract rig/ of $TAG into $DEST, verify it and set its modes (dirs and executables 0555, files 0444)"
   fi
+  case "$(manifest_state)" in
+    matches) log "dry run: the manifest $MANIFEST matches the tag: would keep it" ;;
+    missing) log "dry run: would publish the manifest $MANIFEST (sha256 of every file, 0444)" ;;
+    *) die "dry run: $MANIFEST_REFUSED (the install would refuse)" ;;
+  esac
   log "dry run: would point $CURRENT at $TAG (now: $(readlink "$CURRENT" 2>/dev/null || echo none))"
   while IFS= read -r u; do
     [ -z "$u" ] || log "dry run: would copy units/$u into $UNITS_DIR/"
@@ -173,7 +205,7 @@ on_exit() {
     chmod -R u+w "$STAGE" 2>/dev/null || true
     rm -rf "$STAGE"
   fi
-  rm -f "$PREFIX/.current.$$"
+  rm -f "$PREFIX/.current.$$" "$PREFIX/.$TAG.sha256.$$"
   if [ "$STARTED" = 1 ] && [ "$rc" -ne 0 ]; then
     printf '%s tag=%s commit=%s failed rc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAG" "$COMMIT" "$rc" \
       >>"$PREFIX/install.log" || true
@@ -188,6 +220,10 @@ flock -w 60 9 || die "another install holds $PREFIX/.install.lock"
 STARTED=1
 OLD_CURRENT="$(readlink "$CURRENT" 2>/dev/null || true)"
 printf '%s tag=%s commit=%s start\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAG" "$COMMIT" >>"$PREFIX/install.log"
+
+# 1b. A published manifest that differs from the tag refuses the install before anything changes.
+MANIFEST_NOW="$(manifest_state)"
+[ "$MANIFEST_NOW" != differs ] || die "$MANIFEST_REFUSED"
 
 # 2. The release directory: extracted into a staging dir beside it, verified, then one rename.
 if [ -e "$DEST" ]; then
@@ -209,6 +245,20 @@ else
   mv -T "$STAGE" "$DEST"
   STAGE=""
   log "installed $DEST (read-only: dirs and executables 0555, files 0444)"
+fi
+
+# 2b. The manifest: the tag's (checked above against a published one), cross-checked against the
+# verified release's own files, published when missing (a release an older install.sh made has none).
+[ "$(manifest_of "$DEST")" = "$TAG_MANIFEST" ] ||
+  die "the files of $DEST do not hash to tag $TAG's manifest: nothing published, current not moved"
+if [ "$MANIFEST_NOW" = matches ]; then
+  log "manifest $MANIFEST matches the tag: kept"
+else
+  printf '%s\n' "$TAG_MANIFEST" >"$PREFIX/.$TAG.sha256.$$"
+  chmod 00444 "$PREFIX/.$TAG.sha256.$$"
+  sync -- "$PREFIX/.$TAG.sha256.$$"
+  mv -T "$PREFIX/.$TAG.sha256.$$" "$MANIFEST"
+  log "published the manifest $MANIFEST (sha256 of all $FILES files, 0444)"
 fi
 
 # 3. The current link: a new link beside it, renamed over the old one (atomic for every reader).
