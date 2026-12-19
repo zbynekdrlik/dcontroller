@@ -114,11 +114,34 @@
 # when it is sourced: the file's realpath (a symlinked file or the `current` link lead to the release they
 # name), then `pwd -P`. Never through the caller's path or working directory (a relative source path and a
 # later `cd` would lose it), and never through `current` at call time (a shell that sourced one release
-# never runs the next one's helpers after an install moves the link).
+# never runs the next one's helpers after an install moves the link). Sourcing therefore needs `realpath`
+# and sets one global, _RIG_LEASE_RELEASE (declare -g: a caller's `local` of the name cannot hide it). A
+# file that cannot name its release (no path of its own, as in an `eval` of its text; `realpath` failing;
+# no lease/ beside it) never guesses one from the working directory, where anyone may plant a lease/*.py:
+# the source prints one line and returns 1, and every helper call refuses (_rig_lease_helper). The helpers
+# run with `python3 -B`: a release is read-only, and bytecode written into it (by root, or a writable
+# copy) would make the next install of the same tag refuse it.
 
-_RIG_LEASE_RELEASE="$(CDPATH='' cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/.." && pwd -P)" || {
-  echo "[rig-lease] cannot resolve the directory of ${BASH_SOURCE[0]}: its helpers (lease/*.py) are beside it" >&2
+if _rig_lease_found="$(_rig_lease_self="$(realpath -e -- "${BASH_SOURCE[0]:-}")" &&
+  CDPATH='' cd -- "$(dirname -- "$_rig_lease_self")/.." && pwd -P)" &&
+  [ -f "$_rig_lease_found/lease/rig_lease_holders.py" ]; then
+  declare -g _RIG_LEASE_RELEASE="$_rig_lease_found"
+  unset _rig_lease_found
+else
+  declare -g _RIG_LEASE_RELEASE=""
+  unset _rig_lease_found
+  echo "[rig-lease] cannot find the release of ${BASH_SOURCE[0]:-this lib} (no lease/*.py beside it): not loaded" >&2
   return 1
+fi
+
+# _rig_lease_helper <name> -> print the path of lease/<name> in this lib's own release; one stderr line and
+# rc 1 when the lib was loaded without its release (then the caller runs nothing).
+_rig_lease_helper() {
+  if [ -z "${_RIG_LEASE_RELEASE:-}" ] || [ ! -f "$_RIG_LEASE_RELEASE/lease/$1" ]; then
+    echo "[rig-lease] lease/$1 is not beside this lib (release '${_RIG_LEASE_RELEASE:-unknown}'): source rig-lease.sh by its path" >&2
+    return 1
+  fi
+  printf '%s\n' "$_RIG_LEASE_RELEASE/lease/$1"
 }
 
 rig_lease_dir() {
@@ -432,8 +455,12 @@ rig_lease_refresh_if_mine() {
   case "$max_hold" in
     "" | *[!0-9]*) max_hold=6900 ;;
   esac
-  python3 "$_RIG_LEASE_RELEASE/lease/rig_lease_refresh.py" \
-    "$(rig_lease_dir)" "$repo" "$run_id" "$lookahead" "$max_hold"
+  local py
+  py="$(_rig_lease_helper rig_lease_refresh.py)" || {
+    printf 'RIG_LEASE_REFRESH=error lease/rig_lease_refresh.py not beside this lib\n'
+    return 2
+  }
+  python3 -B "$py" "$(rig_lease_dir)" "$repo" "$run_id" "$lookahead" "$max_hold"
 }
 
 # rig_lease_keepalive_spawn <repo> <run_id> -> detach a LEASE-ONLY keep-alive (issue 1383) that runs
@@ -496,7 +523,9 @@ rig_lease_try_acquire() {
 # (a blank declaration prints nothing: undeclared = the whole rig); rc 2 = unknown name(s), printed
 # as CSV; rc 3 = the table is unreadable (reason on stderr).
 rig_lease_resources_resolve() {
-  python3 "$_RIG_LEASE_RELEASE/lease/rig_lease_resources.py" resolve "${1:-}"
+  local py
+  py="$(_rig_lease_helper rig_lease_resources.py)" || return 3
+  python3 -B "$py" resolve "${1:-}"
 }
 
 # rig_lease_parent_problem -> issue 1603: print why the lockdir's parent cannot hold the lease and
@@ -568,7 +597,9 @@ rig_lease_acquire() {
 
   # dcontroller#259: a scoped holder, or any holder of a lockdir that already has holders/, joins.
   if [ -n "$resolved" ] || [ -d "$(rig_lease_dir)/holders" ]; then
-    python3 "$_RIG_LEASE_RELEASE/lease/rig_lease_holders.py" join "$(rig_lease_dir)" \
+    local py
+    py="$(_rig_lease_helper rig_lease_holders.py)" || return 4
+    python3 -B "$py" join "$(rig_lease_dir)" \
       "$repo" "$run_id" "$run_url" "$job" "$expected_release_at" "$stale_secs" "$resolved"
     return $?
   fi
@@ -632,9 +663,9 @@ rig_lease_release() {
   # dcontroller#259: a lockdir with holders/ releases only this run's holder; the last one removes it.
   # rc 5 = no holders/ (any more): the single-holder release below.
   if [ -d "$d/holders" ]; then
-    local rc=0
-    python3 "$_RIG_LEASE_RELEASE/lease/rig_lease_holders.py" release "$d" "$run_id" "$lease_id" \
-      || rc=$?
+    local rc=0 py
+    py="$(_rig_lease_helper rig_lease_holders.py)" || return 4
+    python3 -B "$py" release "$d" "$run_id" "$lease_id" || rc=$?
     [ "$rc" -eq 5 ] || return "$rc"
     [ -d "$d" ] || return 0
   fi

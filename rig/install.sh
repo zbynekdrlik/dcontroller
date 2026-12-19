@@ -114,6 +114,11 @@ CURRENT="$PREFIX/current"
 if [ -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
   die "$CURRENT exists and is not a link: move it aside first"
 fi
+# The root is shared (dcontroller#293): every lease account must read and enter it, or no release in it
+# reaches them. airuleset makes /opt/rig-live 0755; a root this install makes is 0755 too (below).
+if [ -d "$PREFIX" ] && [ -z "$(find "$PREFIX" -maxdepth 0 -perm -005)" ]; then
+  die "the release root $PREFIX (mode $(stat -c %a "$PREFIX")) is not readable by other accounts: the lease users could not source the client (it must be o+rx, e.g. 0755)"
+fi
 
 # verify_tree DIR [release]: DIR holds exactly the tag's files, each with the tag's blob hash and
 # exec bit, and no empty directory; an installed release ("release") also has no write bit anywhere
@@ -194,10 +199,13 @@ else
   git_ archive --format=tar "$COMMIT" rig/ | tar -x -C "$STAGE" --strip-components=1
   log "extracted rig/ of $TAG into $STAGE"
   verify_tree "$STAGE" || die "the extracted tree does not match tag $TAG"
-  # The fixed modes, never the umask's (dcontroller#293): files first, the directories last.
-  find "$STAGE" -type f -perm /111 -exec chmod 0555 {} +
-  find "$STAGE" -type f ! -perm /111 -exec chmod 0444 {} +
-  find "$STAGE" -type d -exec chmod 0555 {} +
+  # The fixed modes, never the umask's (dcontroller#293). A 5-digit mode, because GNU chmod keeps a
+  # directory's setgid bit on a plain 0555 (under a setgid root the release would read 2555). Then the
+  # release check the next install runs, so a mode this install set wrongly never goes live.
+  find "$STAGE" -type f -perm /111 -exec chmod 00555 {} +
+  find "$STAGE" -type f ! -perm /111 -exec chmod 00444 {} +
+  find "$STAGE" -type d -exec chmod 00555 {} +
+  verify_tree "$STAGE" release || die "the release modes of $STAGE are not the fixed ones"
   mv -T "$STAGE" "$DEST"
   STAGE=""
   log "installed $DEST (read-only: dirs and executables 0555, files 0444)"
