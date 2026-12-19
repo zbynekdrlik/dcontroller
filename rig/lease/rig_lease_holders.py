@@ -56,6 +56,11 @@ CLI (rig/lib/rig-lease.sh):
   rig_lease_holders.py release <lockdir> <run_id> [<lease_id>]
       rc 0 done; rc 4 a filesystem error; rc 5 the lockdir has no `holders/` (the caller runs the
       single-holder release).
+  rig_lease_holders.py holder <lockdir> <atoms csv> [<own_run_id>]
+      read-only (dcontroller#293, rig_lease_atom_holder): the summary line of the earliest LIVE holder other
+      than OWN_RUN_ID whose atoms overlap the given ones (rc 0), nothing (rc 1). See holder_of.
+  Every rc 4 also prints `RIG_LEASE_IO_ERROR=<what>` on stdout (dcontroller#293): a caller that reads only
+  stdout never takes it for a held rig.
 """
 from __future__ import annotations
 
@@ -91,6 +96,7 @@ TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 RC_OK = 0
 RC_HELD = 1
+RC_NONE = 1        # holder: no other live holder covers the atoms
 RC_IO = 4
 RC_NOT_MULTI = 5
 
@@ -705,7 +711,70 @@ def release(lease_dir: str, run_id: str, lease_id: str = "", default_stale: Opti
         return _teardown(lease_dir), RC_OK
 
 
+# --- the read for camera-box's checks (dcontroller#293) -------------------------------------------
+
+
+def holder_of(lease_dir: str, atoms: list, own_run_id: str = "", default_stale: Optional[int] = None,
+              status: Callable[[str, str], str] = run_status) -> Optional[str]:
+    """The summary line of the earliest LIVE holder other than OWN_RUN_ID that holds any of ATOMS, or None.
+
+    "Do I hold it?" questions read the top holder.json, which with several holders is one holder's record
+    with the union of the atoms: a scoped holder that is not the top was taken for someone else. This read
+    goes by the holders and the rules of a join instead:
+      - no lockdir: nobody;
+      - a lockdir without `holders/` (a whole-rig holder of this lib, or camera-box's copy), or one whose top
+        names no holder (camera-box's copy took the dir over): its top holds the WHOLE lockdir, whatever
+        atoms it declares (nobody can join while it lives), judged like the join judges it (old_top_dead:
+        the top heartbeat by its threshold, the run status, the no-holder grace of an acquire in progress);
+        the holders under such a top have lost the lease and are never named;
+      - else each holder by member_dead, earliest first; no `resources` = the whole rig.
+    Read-only: under the holders flock (a consistent view against a join or a release), nothing is written,
+    dropped or beaten."""
+    default_stale = default_stale or default_stale_secs()
+    if not os.path.isdir(lease_dir):
+        return None
+    with rsc.locked(rsc.beside(lease_dir, LOCK_SUFFIX)):
+        try:
+            dfd = os.open(lease_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        try:
+            now = time.time()
+            top_exists, top = read_json_at(dfd, TOP)
+            hfd = open_holders(dfd)
+            members = None
+            if hfd is not None:
+                try:
+                    members = read_members(hfd, now)
+                finally:
+                    os.close(hfd)
+            if members is None or not top_is_member(top_exists, top, {m.lease_id for m in members}):
+                if old_top_dead(dfd, top_exists, top, default_stale, now, status):
+                    return None
+                if own_run_id and owner(top)[1] == own_run_id:
+                    return None
+                return summary(top, top_exists)
+            for m in members:
+                if own_run_id and owner(m.data)[1] == own_run_id:
+                    continue
+                if member_dead(m, default_stale, status):
+                    continue
+                if overlap(atoms_of(m.data), atoms):
+                    return summary(m.data)
+            return None
+        finally:
+            os.close(dfd)
+
+
 # --- CLI -------------------------------------------------------------------------------------------
+
+
+def _io_error(what: str) -> int:
+    """rc 4 with its one stdout line (and the stderr line it always had)."""
+    what = " ".join(str(what).split())
+    print(f"[rig-lease] lease I/O error: {what}", file=sys.stderr)
+    print(f"RIG_LEASE_IO_ERROR={what}")
+    return RC_IO
 
 
 def main(argv) -> int:
@@ -714,8 +783,7 @@ def main(argv) -> int:
             _, _, lease_dir, repo, run_id, run_url, job, expected, stale, csv = argv
             lease_id = os.environ.get("RIG_LEASE_HOLDER_LEASE_ID", "")
             if lease_id and not valid_lease_id(lease_id):
-                print("[rig-lease] refused -- RIG_LEASE_HOLDER_LEASE_ID is not 32 hex characters", file=sys.stderr)
-                return RC_IO
+                return _io_error("RIG_LEASE_HOLDER_LEASE_ID is not 32 hex characters, refused")
             record = new_record(
                 repo, run_id, run_url, job, expected, lease_id=lease_id,
                 stale_secs=os.environ.get("RIG_LEASE_HOLDER_STALE_SECS", ""),
@@ -732,9 +800,18 @@ def main(argv) -> int:
             if msg:
                 print(msg, file=sys.stderr if msg.startswith("[rig-lease] NOT") else sys.stdout)
             return rc
+        if len(argv) in (4, 5) and argv[1] == "holder":
+            atoms = [a for a in argv[3].split(",") if a]
+            if not atoms:
+                print("[rig-lease] holder: no atoms given", file=sys.stderr)
+                return 2
+            line = holder_of(argv[2], atoms, argv[4] if len(argv) == 5 else "")
+            if line is None:
+                return RC_NONE
+            print(line)
+            return RC_OK
     except OSError as exc:
-        print(f"[rig-lease] lease I/O error: {exc}", file=sys.stderr)
-        return RC_IO
+        return _io_error(str(exc))
     print(__doc__.split("CLI (rig/lib/rig-lease.sh):", 1)[1].rstrip(), file=sys.stderr)
     return 2
 
