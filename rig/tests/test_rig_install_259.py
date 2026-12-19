@@ -340,7 +340,7 @@ def test_a_symlinked_release_dir_is_refused(tmp_path):
     box = _box(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    box.live.mkdir()
+    box.live.mkdir(parents=True)
     (box.live / "v1").symlink_to(elsewhere)
     r = box.run("v1")
     assert r.returncode == 1 and "is a symlink" in r.stderr, r.stderr
