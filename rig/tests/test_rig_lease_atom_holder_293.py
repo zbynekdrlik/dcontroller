@@ -311,7 +311,6 @@ def _scenarios(tmp_path):
     lease = fresh("empty-holders")
     lease.mkdir()
     (lease / "holders").mkdir()
-    _age(lease, 7200)
     out.append(("an empty holders/", lease, {}))
     return out
 
@@ -363,7 +362,8 @@ def test_a_crash_of_the_read_is_an_io_error_never_free(tmp_path):
     rc, out, err = _holder_of_lib(rel / "lib" / "rig-lease.sh", lease,
                                   f"printf 'raise RuntimeError(\"broken\")\\n' > {rel}/lease/rig_lease_sidecar.py; "
                                   "rig_lease_atom_holder pp-cams run-x")
-    assert rc == 4 and len(out) == 1 and out[0].startswith("RIG_LEASE_IO_ERROR="), (rc, out, err)
+    assert (rc, out) == (4, ["RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py holder exited 1"]), (rc, out, err)
+    assert "RuntimeError: broken" in err, "the traceback stays on stderr"
 
 
 def test_an_undecodable_run_status_reads_as_in_progress(tmp_path):
@@ -380,7 +380,7 @@ def test_a_lease_the_read_cannot_look_into_is_never_free(tmp_path):
     lease = tmp_path / "parent" / "lock"
     lease.parent.mkdir()
     _acquire(lease, RS, "1", "pp-video")
-    lease.parent.chmod(0o600)  # no search: the holder inside cannot be read
+    lease.parent.chmod(0o600)  # no search: the holder inside cannot be read (tests run as non-root)
     try:
         assert _holder(lease, "pp-cams", "run-x")[:2] == (3, [f"RIG_LEASE_DIR_UNUSABLE={lease.parent}"])
     finally:
@@ -412,3 +412,38 @@ def test_a_release_that_lost_its_helpers_says_io_error_never_a_bad_name(tmp_path
     rc, out, _ = _holder_of_lib(rel / "lib" / "rig-lease.sh", lease,
                                 f"rm -- {rel}/lease/rig_lease_holders.py; rig_lease_release 1")
     assert (rc, out) == (4, ["RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib"])
+
+
+def test_an_exception_inside_the_helper_is_rc_4_with_its_line_and_its_traceback(tmp_path):
+    """Any exception of the helper's CLI (here: a holder record that cannot be printed under a strict UTF-8
+    stdout) is rc 4 with RIG_LEASE_IO_ERROR, for the read and for the join; never rc 1 ("none" / "held")."""
+    lease = tmp_path / "lock"
+    _acquire(lease, RS, "1", "pp-video")
+    record = _member_beat(lease, "1").with_suffix(".json")
+    record.write_text(record.read_text().replace('"repo": "zbynekdrlik/restreamer"', '"repo": "\\udc80"'))
+    strict = {"PYTHONIOENCODING": "utf-8:strict"}
+    rc, out, err = _holder(lease, "pp-cams", "run-x", env=strict)
+    assert rc == 4 and len(out) == 1 and out[0].startswith("RIG_LEASE_IO_ERROR=UnicodeEncodeError"), (rc, out, err)
+    assert "Traceback" in err, err
+    r = _bash(lease, 'rig_lease_acquire "$@"; echo "rc=$?"', SP, "2", "https://x/2", "job", SOON,
+              env=dict(strict, RIG_LEASE_RESOURCES="pp-cams"))
+    lines = r.stdout.splitlines()
+    assert lines[-1] == "rc=4" and lines[0].startswith("RIG_LEASE_IO_ERROR=UnicodeEncodeError"), r.stdout + r.stderr
+
+
+def test_a_heartbeat_the_read_cannot_stat_is_never_a_dead_holder(tmp_path):
+    lease = tmp_path / "lock"
+    _acquire(lease, RS, "1", "pp-video")
+    (lease / "holders").chmod(0o644)  # listable, not searchable: a holder's beat cannot be read
+    try:
+        rc, out, err = _holder(lease, "pp-cams", "run-x")
+    finally:
+        (lease / "holders").chmod(0o777)
+    assert rc == 4 and len(out) == 1 and out[0].startswith("RIG_LEASE_IO_ERROR="), (rc, out, err)
+
+
+def test_a_dangling_link_in_place_of_the_lockdir_is_never_free(tmp_path):
+    lease = tmp_path / "lock"
+    lease.symlink_to(tmp_path / "nowhere")
+    rc, out, err = _holder(lease, "pp-cams", "run-x")
+    assert rc == 4 and len(out) == 1 and out[0].startswith("RIG_LEASE_IO_ERROR="), (rc, out, err)
