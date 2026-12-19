@@ -1037,7 +1037,7 @@ def test_the_wrapper_refuses_without_its_inputs(tmp_path):
 # --- the command line ------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("argv, words", [
-    (["--venue", "xx"], "unknown venue 'xx' (known: pp)"),
+    (["--venue", "xx"], "unknown venue 'xx' (known: pp, snv)"),
     (["--venue", "pp", "--minutes", "0"], "--minutes must be 1..30"),
     (["--venue", "pp", "--minutes", "31"], "--minutes must be 1..30"),
     (["--venue", "pp", "--id", "Bad Id"], "bad id 'Bad Id'"),
