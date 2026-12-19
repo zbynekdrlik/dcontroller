@@ -40,6 +40,8 @@
 # mask. The lockdir (`mkdir`), holder.json (`open(.., "w")`) and the heartbeat (`touch`) are created
 # with open modes (0777 / 0666), so the mask stays rwx / rw-; never create a lease file 0600 here (it
 # would lock the other account out). No umask is set: it would change nothing in the ACL dir.
+# The lease used to live in a lockdir under sticky /var/tmp, where a lockdir of one account cannot be
+# removed by another (a dead lease after the first crash of either side).
 #
 # ROLLING KEEP-ALIVE (issue 1383): while the holder is alive, rig_lease_refresh_if_mine bumps the
 # heartbeat and rolls expected_release_at forward to max(current, now + look-ahead), ONLY for the
@@ -105,6 +107,51 @@
 #                              so the :8890 view tells a reader which boxes are held. Empty/unset =
 #                              the whole rig (no `resources` key, today's holder); an unknown name
 #                              refuses the acquire (rc 2) -- a typo never means "no protection".
+#
+# ITS OWN RELEASE (dcontroller#293): camera-box's scripts/lib/rig-lease.sh is a shim that sources this
+# file from the shared release root (/opt/rig-live/current/lib/rig-lease.sh), and the peers' CI source it
+# from their own accounts. So the helpers it runs (lease/*.py) are found beside THIS file, resolved ONCE
+# when it is sourced: the file's realpath (a symlinked file or the `current` link lead to the release they
+# name), then `pwd -P`. Never through the caller's path or working directory (a relative source path and a
+# later `cd` would lose it), and never through `current` at call time (a shell that sourced one release
+# never runs the next one's helpers after an install moves the link). Sourcing therefore needs `realpath`
+# and sets one global, _RIG_LEASE_RELEASE (declare -g: a caller's `local` of the name cannot hide it). A
+# file that cannot name its release (no path of its own, as in an `eval` of its text; `realpath` failing;
+# no lease/ beside it) never guesses one from the working directory, where anyone may plant a lease/*.py:
+# the source prints one line and returns 1, and every helper call refuses (_rig_lease_helper). The helpers
+# run with `python3 -B`: a release is read-only, and bytecode written into it (by root, or a writable
+# copy) would make the next install of the same tag refuse it.
+
+if _rig_lease_found="$(_rig_lease_self="$(realpath -e -- "${BASH_SOURCE[0]:-}")" &&
+  CDPATH='' cd -- "$(dirname -- "$_rig_lease_self")/.." && pwd -P)" &&
+  [ -f "$_rig_lease_found/lease/rig_lease_holders.py" ]; then
+  declare -g _RIG_LEASE_RELEASE="$_rig_lease_found"
+  unset _rig_lease_found
+else
+  declare -g _RIG_LEASE_RELEASE=""
+  unset _rig_lease_found
+  echo "[rig-lease] cannot find the release of ${BASH_SOURCE[0]:-this lib} (no lease/*.py beside it): not loaded" >&2
+  return 1
+fi
+
+# _rig_lease_helper <name> -> print the path of lease/<name> in this lib's own release; one stderr line and
+# rc 1 when the lib was loaded without its release (then the caller runs nothing).
+_rig_lease_helper() {
+  if [ -z "${_RIG_LEASE_RELEASE:-}" ] || [ ! -f "$_RIG_LEASE_RELEASE/lease/$1" ]; then
+    echo "[rig-lease] lease/$1 is not beside this lib (release '${_RIG_LEASE_RELEASE:-unknown}'): source rig-lease.sh by its path" >&2
+    return 1
+  fi
+  printf '%s\n' "$_RIG_LEASE_RELEASE/lease/$1"
+}
+
+# _rig_lease_io_error <what> -> the rc 4 lines (dcontroller#293), as rig_lease_holders.py prints them: one
+# stderr line and `RIG_LEASE_IO_ERROR=<what>` on stdout, so a caller reading stdout never takes rc 4 for a
+# held rig. The caller returns 4.
+_rig_lease_io_error() {
+  local what="${1//[$'\r\n']/ }"
+  echo "[rig-lease] lease I/O error: ${what}" >&2
+  printf 'RIG_LEASE_IO_ERROR=%s\n' "$what"
+}
 
 rig_lease_dir() {
   printf '%s\n' "${RIG_LEASE_DIR:-/var/lib/rig-lease/lock}"
@@ -417,8 +464,12 @@ rig_lease_refresh_if_mine() {
   case "$max_hold" in
     "" | *[!0-9]*) max_hold=6900 ;;
   esac
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_refresh.py" \
-    "$(rig_lease_dir)" "$repo" "$run_id" "$lookahead" "$max_hold"
+  local py
+  py="$(_rig_lease_helper rig_lease_refresh.py)" || {
+    printf 'RIG_LEASE_REFRESH=error lease/rig_lease_refresh.py not beside this lib\n'
+    return 2
+  }
+  python3 -B "$py" "$(rig_lease_dir)" "$repo" "$run_id" "$lookahead" "$max_hold"
 }
 
 # rig_lease_keepalive_spawn <repo> <run_id> -> detach a LEASE-ONLY keep-alive (issue 1383) that runs
@@ -481,7 +532,85 @@ rig_lease_try_acquire() {
 # (a blank declaration prints nothing: undeclared = the whole rig); rc 2 = unknown name(s), printed
 # as CSV; rc 3 = the table is unreadable (reason on stderr).
 rig_lease_resources_resolve() {
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_resources.py" resolve "${1:-}"
+  local py
+  py="$(_rig_lease_helper rig_lease_resources.py)" || return 3
+  python3 -B "$py" resolve "${1:-}"
+}
+
+# rig_lease_parent_problem -> issue 1603: print why the lockdir's parent cannot hold the lease and
+# return 0; print nothing and return 1 when it is usable (an existing directory this account may create
+# in -- `[ -w ]` is access(2), so it honours the shared parent's ACL).
+rig_lease_parent_problem() {
+  local parent; parent="$(dirname "$(rig_lease_dir)")"
+  if [ ! -e "$parent" ]; then
+    printf 'the lease parent %s does not exist (on dev1 airuleset makes /var/lib/rig-lease with the ACL of the lease accounts, airuleset#1485)\n' "$parent"
+  elif [ ! -d "$parent" ]; then
+    printf 'the lease parent %s is not a directory\n' "$parent"
+  elif [ ! -w "$parent" ] || [ ! -x "$parent" ]; then
+    printf 'the lease parent %s is not writable by uid %s (the lease ACL must name this account)\n' "$parent" "$(id -u)"
+  else
+    return 1
+  fi
+  return 0
+}
+
+# rig_lease_atom_holder <atom-or-group> [<own_run_id>] -> dcontroller#293: who ELSE holds a part of the rig.
+# A "may this run touch that box?" check must not read the top holder.json (rig_lease_held_by,
+# rig_lease_read_holder_field, rig_lease_holder_covers): with several holders the top is one holder's record
+# with the union of the atoms, so a scoped run that is not the top reads its own hold as someone else's.
+# This asks what a scoped join of the name by another run would find (rig_lease_holders.py holder, through
+# the join's own decision `judge`, the same holder named):
+#   rc 0  a LIVE holder other than <own_run_id> (matched by run id) covers an atom of the name: its summary
+#         line on stdout, rig_lease_holder_summary's format (`<repo>#<run_id> run_url=<url> job=<job>
+#         expected_release_at=<ts>`, or `unknown (no holder.json present)` for an acquire in progress,
+#         `unknown (corrupt holder.json)` for an unreadable record: both hold)
+#   rc 1  none: a free rig, holders on other atoms only, only <own_run_id>'s holder, dead holders (no line)
+#   rc 2  the name does not resolve: `RIG_LEASE_BAD_RESOURCES=<names>` (as the acquire; a blank name too)
+#   rc 3  the lease parent is unusable: `RIG_LEASE_DIR_UNUSABLE=<parent>` (as the acquire)
+#   rc 4  it could not look (a filesystem error, a helper missing or failing): `RIG_LEASE_IO_ERROR=<what>`
+# Never "free" when it could not look. A whole-rig holder (no resources) covers every atom, and so does
+# camera-box's own copy of this lib over the lockdir while its run lives (whatever it declares: nobody can
+# join it; the :8890 view shows its declared atoms); under it dead or the caller's own, the holders are judged.
+# A holder without its own `stale_secs` is judged by RIG_LEASE_STALE_SECS, else 5400 (a join's default).
+# Nothing in the lockdir is written (it reads under the holders flock beside it, as a join does).
+rig_lease_atom_holder() {
+  local name="${1:-}" own="${2:-}" resolved="" rc=0 helper py="" problem
+  if [ -z "${name//[[:space:],]/}" ]; then
+    echo "[rig-lease] rig_lease_atom_holder: no atom or group given" >&2
+    printf 'RIG_LEASE_BAD_RESOURCES=unresolvable\n'
+    return 2
+  fi
+  for helper in rig_lease_resources.py rig_lease_holders.py; do
+    py="$(_rig_lease_helper "$helper")" || {
+      _rig_lease_io_error "lease/${helper} is not beside this lib"
+      return 4
+    }
+  done
+  # the acquire's order: the name first (rc 2), then the lease parent (rc 3)
+  resolved="$(rig_lease_resources_resolve "$name")" || rc=$?
+  if [ "$rc" -eq 2 ] || { [ "$rc" -eq 0 ] && [ -z "$resolved" ]; }; then
+    name=${name//[$'\r\n']/ }
+    echo "[rig-lease] '${name}' does not resolve: the names are the atoms and groups of lease/rig-lease-resources.txt" >&2
+    printf 'RIG_LEASE_BAD_RESOURCES=%s\n' "${resolved:-unresolvable}"
+    return 2
+  fi
+  if [ "$rc" -ne 0 ]; then
+    _rig_lease_io_error "the resource table did not resolve (rc ${rc})"
+    return 4
+  fi
+  if problem="$(rig_lease_parent_problem)"; then
+    echo "[rig-lease] cannot read the lease -- ${problem}." >&2
+    printf 'RIG_LEASE_DIR_UNUSABLE=%s\n' "$(dirname "$(rig_lease_dir)")"
+    return 3
+  fi
+  rc=0
+  python3 -B "$py" holder "$(rig_lease_dir)" "$resolved" "$own" || rc=$?
+  case "$rc" in
+    0 | 4) return "$rc" ;;  # 4 printed its own lines
+    3) return 1 ;;
+  esac
+  _rig_lease_io_error "lease/rig_lease_holders.py holder exited ${rc}"
+  return 4
 }
 
 # rig_lease_acquire <repo> <run_id> <run_url> <job> <expected_release_at> [<stale_secs>] -> the
@@ -493,14 +622,19 @@ rig_lease_resources_resolve() {
 #                                                          (a genuinely LIVE foreign holder)
 #   RIG_LEASE_BAD_RESOURCES=<names>                        (issue 1450: RIG_LEASE_RESOURCES names a
 #                                                           resource the table does not know)
-# Returns 0 for the first two (the lease is now OURS), 1 for the third and 2 for the fourth, which
-# runs BEFORE anything else: nothing is swept, created or reclaimed.
+#   RIG_LEASE_DIR_UNUSABLE=<parent>                        (issue 1603: the lockdir's parent is missing,
+#                                                           not a directory or not writable)
+#   RIG_LEASE_IO_ERROR=<what>                              (dcontroller#293: a filesystem error in the
+#                                                           holders' join, or its helper missing)
+# Returns 0 for the first two (the lease is now OURS), 1 for the third, 2 for the fourth, 3 for the
+# fifth and 4 for the sixth; the fourth and fifth run BEFORE anything else: nothing is swept, created or
+# reclaimed.
 #
 # issue 1450: RIG_LEASE_RESOURCES (env, a CSV of atoms / groups) declares the boxes this holder
 # touches; the resolved atoms land in holder.json `resources`. Empty/unset = the whole rig, written
 # as today's holder (no `resources` key). dcontroller#259: a declared holder, and any acquire of a
 # lockdir that has holders/, joins through rig_lease_holders.py: two holders on disjoint resources both
-# hold the lease (rc 4 = a filesystem error there).
+# hold the lease (rc 4 = a filesystem error there, with its RIG_LEASE_IO_ERROR= line).
 rig_lease_acquire() {
   local repo="$1" run_id="$2" run_url="$3" job="$4" expected_release_at="$5"
   local stale_secs="${6:-5400}"
@@ -516,13 +650,30 @@ rig_lease_acquire() {
     fi
   fi
 
+  # issue 1603: the lockdir's parent is the shared /var/lib/rig-lease airuleset makes with the ACL of
+  # the lease accounts. Without this check a missing or unwritable parent failed the `mkdir`, read as a
+  # stale lease (no holder.json, no lockdir mtime) and the acquire "reclaimed" it with nothing written
+  # (rc 0). Never a `mkdir` of the parent (it would lack the shared ACL), never a fallback to /var/tmp
+  # (the lease in two places).
+  local parent_problem
+  if parent_problem="$(rig_lease_parent_problem)"; then
+    echo "[rig-lease] refused -- ${parent_problem}. Nothing was written." >&2
+    printf 'RIG_LEASE_DIR_UNUSABLE=%s\n' "$(dirname "$(rig_lease_dir)")"
+    return 3
+  fi
+
   # GC any lockdir aside-copies leaked by a release that crashed between its atomic rename and the
   # rm of the renamed copy (#857) -- acquire is the guaranteed GC point (every gate acquires).
   rig_lease_sweep_releasing
 
   # dcontroller#259: a scoped holder, or any holder of a lockdir that already has holders/, joins.
   if [ -n "$resolved" ] || [ -d "$(rig_lease_dir)/holders" ]; then
-    python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_holders.py" join "$(rig_lease_dir)" \
+    local py
+    py="$(_rig_lease_helper rig_lease_holders.py)" || {
+      _rig_lease_io_error "lease/rig_lease_holders.py is not beside this lib"
+      return 4
+    }
+    python3 -B "$py" join "$(rig_lease_dir)" \
       "$repo" "$run_id" "$run_url" "$job" "$expected_release_at" "$stale_secs" "$resolved"
     return $?
   fi
@@ -577,7 +728,8 @@ rig_lease_sweep_releasing() {
 # that lost the acquire race, or one whose lease was already reclaimed as stale by someone else).
 # With LEASE_ID (issue 1432, the HTTP holder), the holder's lease_id must match too. Idempotent /
 # safe to call even when the lease dir does not exist. dcontroller#259: in a lockdir with holders/ only
-# this run's holder goes and the top record is rewritten from the rest; the last one removes the lockdir.
+# this run's holder goes and the top record is rewritten from the rest; the last one removes the lockdir;
+# rc 4 = a filesystem error there (its stderr line and `RIG_LEASE_IO_ERROR=<what>` on stdout, #293).
 rig_lease_release() {
   local run_id="$1" lease_id="${2:-}"
   local d; d="$(rig_lease_dir)"
@@ -586,9 +738,12 @@ rig_lease_release() {
   # dcontroller#259: a lockdir with holders/ releases only this run's holder; the last one removes it.
   # rc 5 = no holders/ (any more): the single-holder release below.
   if [ -d "$d/holders" ]; then
-    local rc=0
-    python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_holders.py" release "$d" "$run_id" "$lease_id" \
-      || rc=$?
+    local rc=0 py
+    py="$(_rig_lease_helper rig_lease_holders.py)" || {
+      _rig_lease_io_error "lease/rig_lease_holders.py is not beside this lib"
+      return 4
+    }
+    python3 -B "$py" release "$d" "$run_id" "$lease_id" || rc=$?
     [ "$rc" -eq 5 ] || return "$rc"
     [ -d "$d" ] || return 0
   fi

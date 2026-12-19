@@ -29,6 +29,8 @@ def _never_the_live_rig_test(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("RIG_ARTIFACTS_DIR", str(base / "artifacts"))
     monkeypatch.setenv("RIG_AIRULESET", str(base / "no-airuleset.py"))
     monkeypatch.setenv("RIG_SECRETS_DIR", str(base / "no-secrets"))
+    # #293: rig/install.sh's default root is the shared /opt/rig-live, which this account can write
+    monkeypatch.setenv("RIG_LIVE_ROOT", str(base / "rig-live"))
 
 
 @pytest.fixture(autouse=True)
