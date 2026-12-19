@@ -107,6 +107,19 @@
 #                              so the :8890 view tells a reader which boxes are held. Empty/unset =
 #                              the whole rig (no `resources` key, today's holder); an unknown name
 #                              refuses the acquire (rc 2) -- a typo never means "no protection".
+#
+# ITS OWN RELEASE (dcontroller#293): camera-box's scripts/lib/rig-lease.sh is a shim that sources this
+# file from the shared release root (/opt/rig-live/current/lib/rig-lease.sh), and the peers' CI source it
+# from their own accounts. So the helpers it runs (lease/*.py) are found beside THIS file, resolved ONCE
+# when it is sourced: the file's realpath (a symlinked file or the `current` link lead to the release they
+# name), then `pwd -P`. Never through the caller's path or working directory (a relative source path and a
+# later `cd` would lose it), and never through `current` at call time (a shell that sourced one release
+# never runs the next one's helpers after an install moves the link).
+
+_RIG_LEASE_RELEASE="$(CDPATH='' cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/.." && pwd -P)" || {
+  echo "[rig-lease] cannot resolve the directory of ${BASH_SOURCE[0]}: its helpers (lease/*.py) are beside it" >&2
+  return 1
+}
 
 rig_lease_dir() {
   printf '%s\n' "${RIG_LEASE_DIR:-/var/lib/rig-lease/lock}"
@@ -419,7 +432,7 @@ rig_lease_refresh_if_mine() {
   case "$max_hold" in
     "" | *[!0-9]*) max_hold=6900 ;;
   esac
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_refresh.py" \
+  python3 "$_RIG_LEASE_RELEASE/lease/rig_lease_refresh.py" \
     "$(rig_lease_dir)" "$repo" "$run_id" "$lookahead" "$max_hold"
 }
 
@@ -483,7 +496,7 @@ rig_lease_try_acquire() {
 # (a blank declaration prints nothing: undeclared = the whole rig); rc 2 = unknown name(s), printed
 # as CSV; rc 3 = the table is unreadable (reason on stderr).
 rig_lease_resources_resolve() {
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_resources.py" resolve "${1:-}"
+  python3 "$_RIG_LEASE_RELEASE/lease/rig_lease_resources.py" resolve "${1:-}"
 }
 
 # rig_lease_parent_problem -> issue 1603: print why the lockdir's parent cannot hold the lease and
@@ -555,7 +568,7 @@ rig_lease_acquire() {
 
   # dcontroller#259: a scoped holder, or any holder of a lockdir that already has holders/, joins.
   if [ -n "$resolved" ] || [ -d "$(rig_lease_dir)/holders" ]; then
-    python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_holders.py" join "$(rig_lease_dir)" \
+    python3 "$_RIG_LEASE_RELEASE/lease/rig_lease_holders.py" join "$(rig_lease_dir)" \
       "$repo" "$run_id" "$run_url" "$job" "$expected_release_at" "$stale_secs" "$resolved"
     return $?
   fi
@@ -620,7 +633,7 @@ rig_lease_release() {
   # rc 5 = no holders/ (any more): the single-holder release below.
   if [ -d "$d/holders" ]; then
     local rc=0
-    python3 "$(dirname "${BASH_SOURCE[0]}")/../lease/rig_lease_holders.py" release "$d" "$run_id" "$lease_id" \
+    python3 "$_RIG_LEASE_RELEASE/lease/rig_lease_holders.py" release "$d" "$run_id" "$lease_id" \
       || rc=$?
     [ "$rc" -eq 5 ] || return "$rc"
     [ -d "$d" ] || return 0
