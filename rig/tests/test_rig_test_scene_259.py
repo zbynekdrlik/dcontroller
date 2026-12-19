@@ -52,16 +52,20 @@ def _conn(host, password="", port=None):
 
 def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
     """`program` is what OBS names, `air` what it puts out. A cut in Studio Mode names its scene at once and runs a
-    transition of `transition_ms` (the cursor shows it) or `override_ms` (a scene's own, the cursor does not); at its
+    transition of `transition_ms` (the cursor shows it) or `own_ms` {scene: ms} (a scene's own, the cursor does not); at its
     end the scene is on air and the old program goes into the preview. A cut while one runs changes only the name
     (OBS 30-32, TransitionToScene). Somebody else's hands: `operator_cut` / `operator_preview` on the first scene
-    read after our cut's transition, `at_read` [n, {changes}] on the n-th scene read. `ignores_cuts`: OBS takes a cut
-    and does nothing."""
+    read after our cut's transition, `at_read` [n, {changes}] on the n-th scene read. `stream_at`: somebody starts
+    the stream then. `tbar`: the T-bar was moved and returned, the cursor stands at 0.0. `ignores_cuts`: OBS takes a
+    cut and does nothing."""
     s = _load()
     out = {}
     if s.get("pending") and time.time() >= s["pending"]["until"]:
         done = s.pop("pending")
         s["air"], s["preview"] = done["to"], done["old"]
+    if s.get("stream_at") and time.time() >= s["stream_at"]:
+        s["streaming"] = True
+    own = s.get("own_ms", {})
     if rtype in ("SetCurrentProgramScene", "SetCurrentPreviewScene"):
         name = rdata["sceneName"]
         s["sets"].append([rtype, name])
@@ -73,7 +77,7 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
             if s["preview"] is None:
                 s["air"] = name
             elif not s.get("pending"):
-                ms = s.get("override_ms", s.get("transition_ms", 0))
+                ms = own.get(name, s.get("transition_ms", 0))
                 s["pending"] = {"until": time.time() + ms / 1000, "old": s["program"], "to": name}
             s["program"] = name
     elif rtype == "GetSceneList":
@@ -88,10 +92,11 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
         out = {"currentProgramSceneName": s["program"], "currentPreviewSceneName": s["preview"],
                "scenes": [{"sceneName": n} for n in s["scenes"]]}
     elif rtype == "GetCurrentSceneTransitionCursor":
-        out = {"transitionCursor": 0.5 if s.get("pending") and "override_ms" not in s else 1.0}
+        shown = s.get("pending") and s["pending"]["to"] not in own
+        out = {"transitionCursor": 0.5 if shown else 0.0 if s.get("tbar") else 1.0}
     elif rtype == "GetSceneSceneTransitionOverride":
-        out = {"transitionName": "Fade", "transitionDuration": s["override_ms"]} if "override_ms" in s else {
-            "transitionName": None, "transitionDuration": None}
+        ms = own.get(rdata["sceneName"])
+        out = {"transitionName": "Fade" if ms else None, "transitionDuration": ms}
     elif rtype == "GetStreamStatus":
         out = {"outputActive": s["streaming"]}
     elif rtype == "GetRecordStatus":
@@ -257,7 +262,7 @@ def test_a_preview_chosen_while_the_scene_goes_back_stays(box, chosen):
 
 def test_a_scenes_own_transition_is_waited_out(box):
     """Studio Mode swaps when the transition ends; the cursor does not show a scene's own (override) transition."""
-    b = box(preview="PRE", override_ms=3000)
+    b = box(preview="PRE", own_ms={"POST": 3000, "Development": 3000})
     assert b.run("take").returncode == 0 and b.on() == ("Development", "POST")
     r = b.run("restore")
     assert r.returncode == 0 and "pending" not in b.read(), "the report came before OBS's swap"
@@ -294,6 +299,41 @@ def test_a_take_while_an_operators_cut_still_fades_waits_for_it(box):
     assert r.returncode == 0, r.stdout + r.stderr
     assert b.read()["air"] == "Development" and r.stdout.startswith("the scene 'PRE' (preview 'POST') changed")
     assert b.run("restore").returncode == 0 and b.read()["air"] == "PRE" and b.on() == ("PRE", "POST")
+
+
+def test_a_take_waits_out_the_own_transition_of_the_scene_somebody_cut_to(box):
+    b = box(program="PRE", preview="POST", air="POST", own_ms={"PRE": 2500}, pending=_running("POST", "PRE", 2500))
+    r = b.run("take")
+    assert r.returncode == 0 and b.read()["air"] == "Development", r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("do", ["take", "restore"])
+def test_a_stream_somebody_starts_while_we_wait_is_never_cut(box, do):
+    """The outputs were judged before the wait for a running transition (third review, 19.12.2026)."""
+    b = box()
+    if do == "restore":
+        assert b.run("take").returncode == 0
+    old, to = ("Development", "POST") if do == "take" else ("POST", "Development")  # its end changes no name
+    b.change(sets=[], stream_at=time.time() + 1.2, pending=_running(old, to, 2000))
+    r = b.run(do)
+    assert b.read()["sets"] == [] and r.returncode == (2 if do == "take" else 1), r.stdout + r.stderr
+    assert "the stream is on" in r.stdout + r.stderr
+
+
+def test_a_t_bar_left_at_its_start_is_no_running_transition(box):
+    """OBS's own check is 0 < t < 1: at 0.0 it cuts."""
+    b = box(tbar=True)
+    assert b.run("take", "--deadline", "15").returncode == 0 and b.on()[0] == "Development"
+
+
+def test_a_quick_transition_just_started_is_waited_out(box):
+    """A quick transition is not the selected one, so the cursor does not show it: the scenes must have stood for a
+    moment before our cut."""
+    b = box(program="PRE", preview="POST", air="POST", pending=_running("POST", "PRE", 700))
+    hidden = b.scripts / "obs_phase2.py"
+    hidden.write_text(hidden.read_text().replace('shown = s.get("pending") and', 'shown = False and'))
+    r = b.run("take")
+    assert r.returncode == 0 and b.read()["air"] == "Development", r.stdout + r.stderr
 
 
 def test_a_cut_back_by_somebody_after_a_landed_take_is_as_before(box):

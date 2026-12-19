@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -297,10 +298,38 @@ def test_an_event_live_on_the_stream_pc_stops_the_test_before_anything_streams(t
     assert ("load-start" in ports.kinds()) == (step == "grade")
 
 
+def test_an_event_that_goes_live_while_the_scene_is_taken_starts_no_stream(tmp_path):
+    ports = FakePorts(tmp_path, event=(NO_EVENT, NO_EVENT, {"event_live": True}))
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and "grade" not in ports.kinds() and ports.kinds()[-2:] == ["scene-restore", "load-stop"]
+    assert report["steps"][4]["lines"] == [
+        "restreamer on the stream PC has an event live: the test's stream would go out: the grade did not start"]
+
+
+def test_the_grades_watch_asks_at_its_pace_and_only_a_yes_stops(monkeypatch):
+    clock, asks = [100.0], []
+    answers = [(None, "OSError: down"), (False, ""), (None, "no event_live"), (True, "")]
+
+    def ask():
+        asks.append(clock[0])
+        return answers[len(asks) - 1]
+    monkeypatch.setattr(rt.time, "monotonic", lambda: clock[0])
+    lost = threading.Event()
+    watch = rt.GradeWatch(lost, ask, 10)
+    stopped = []
+    for _ in range(50):
+        stopped.append(watch.is_set())
+        clock[0] += 1
+    assert asks == [110, 120, 130, 140] and stopped.index(True) == 40 and all(stopped[40:])
+    watch = rt.GradeWatch(lost, ask, 10)
+    lost.set()
+    assert watch.is_set() and not watch.live and len(asks) == 4, "a lost lease stops it without an ask"
+
+
 def test_an_event_that_goes_live_during_the_grade_stops_the_tests_stream(tmp_path):
     """Its viewers would get the test's stream, and the grade's own stop at its end would take the event off air."""
     live = {"event_live": True}
-    ports = FakePorts(tmp_path, event=(NO_EVENT, NO_EVENT, NO_EVENT, OSError("one missed ask"), live))
+    ports = FakePorts(tmp_path, event=(NO_EVENT, NO_EVENT, NO_EVENT, NO_EVENT, OSError("one missed ask"), live))
     mark, ports.during_grade = _slow_grade(tmp_path)
     venues = rt.store.load_venues()
     report = rt.RigTest(ports, "pp-test-1", "pp", 10, venues["pp"], str(tmp_path / "r.json"), event_every=0.1).run()
@@ -359,8 +388,8 @@ def test_the_clean_up_stops_what_the_grade_left_on_and_says_so(tmp_path, monkeyp
     ports.during_grade = leave_the_stream_on
     rc, report = _run(tmp_path, ports)
     assert rc == 1 and report["verdict"] == "fail", report
-    assert ports.kinds() == ["read", "read", "obs", "event", "load-start", "obs", "event", "scene-take", "grade", "obs",
-                             "scene-restore", "load-stop"]
+    assert ports.kinds() == ["read", "read", "obs", "event", "load-start", "obs", "event", "scene-take", "event", "grade",
+                             "obs", "scene-restore", "load-stop"]
     *pre, post = [c for c in ports.calls if c[0] == "obs"]
     assert [c[1] for c in pre] == [[sys.executable, str(OBS_OUTPUTS), "--venue", "pp"]] * 2
     assert post[1] == WITH_STOP

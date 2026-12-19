@@ -251,9 +251,9 @@ def test_a_ready_rig_under_load_passes_with_every_step_in_order(tmp_path, capsys
     assert report["started"].endswith("Z") and report["ended"].endswith("Z") and report["ended"] >= report["started"]
     for s in report["steps"]:
         assert set(s) == {"step", "ok", "lines"} and all(isinstance(x, str) for x in s["lines"])
-    assert ports.kinds() == ["read", "read", "obs", "event", "load-start", "obs", "event", "scene-take", "grade", "obs",
-                             "scene-restore", "load-stop"]
-    assert ports.calls[9][1][-1] == "--until-off", "a grade that ended by itself: OBS is only read after it"
+    assert ports.kinds() == ["read", "read", "obs", "event", "load-start", "obs", "event", "scene-take", "event", "grade",
+                             "obs", "scene-restore", "load-stop"]
+    assert ports.calls[10][1][-1] == "--until-off", "a grade that ended by itself: OBS is only read after it"
     assert "note: cam4: 1 captured frames lost" in report["steps"][4]["lines"]
     assert "the lease of pp released" in report["steps"][5]["lines"]
     assert f"{OBS}: stream and record off" in report["steps"][5]["lines"]
