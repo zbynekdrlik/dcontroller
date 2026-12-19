@@ -147,3 +147,15 @@ camera-box's `scripts/lib/rig-lease.sh` becomes a shim that sources this lib fro
 | `rig/units/rig-lease-server.service` | dcontroller's own: `ExecStart` runs `/opt/rig-live/current/lease/rig-lease-server.py` (was `%h/rig-live/current/...`) and its comment says so: the releases moved to the shared root `/opt/rig-live` (airuleset, #293 comment 7858521095), world-readable so newlevel and the peers' CI source the client from it |
 | `rig/tests/test_rig_lease_dir_unusable_1603.py` | camera-box `tests/python/test_rig_lease_dir_unusable_1603.py` at `3b11549` (blob `7c5c0fc8788a`, from `ec9e694d0f`), byte for byte in `e088b7d`; then path constants, and `test_the_gate_stops_at_46_on_an_unusable_lease_parent_never_reaching_obs` with its `_FAKE_OBS` not imported (it runs `rig-busy-gate.sh`, which stays in camera-box; the docstring still names the gate) |
 | `rig/tests/test_rig_lease_dropin_293.py` | new (dcontroller's own): every function camera-box's lib defines (read from the copy) is defined here; the copy is camera-box dev's blob; both libs print the same lines and codes on the single-holder paths and on an unusable parent; a scoped refusal's `RIG_LEASE_HELD_BY=` line reads like the top's summary; a scoped acquire refuses an unusable parent with rc 3; the lib runs its own helpers when sourced through a symlinked file by a relative path (then a `cd /`) and after the `current` link it was sourced through moved to another release; loaded by `eval` or with `realpath` failing it runs no helper planted in the working directory; the helpers write no bytecode into the release |
+
+## The legacy acquire removed (#259, 19.12.2026)
+
+camera-box let an acquire without `max_hold_s` and `reason` in (`expected_secs` alone, clamped to the repo's ceiling) until restreamer and songplayer declared their holds. Both do on `main`, and 0 of the server's 112 acquires from 15.12. to 19.12.2026 were of that kind.
+
+| File | Changed |
+|---|---|
+| `rig/lease/rig_lease_write.py` | `_expected_secs`, `_declared` and the reply's `legacy` are gone: an acquire without a valid `max_hold_s` or `reason` is a 400 naming the field. A holder written before keeps beating, extending and releasing |
+| `rig/lease/rig_lease_booking.py` | `LEGACY_REASON` is gone |
+| `rig/lease/rig_lease_refresh.py` | a comment |
+| `rig/tests/test_rig_lease_booking_1580.py` | the legacy acquire's tests are one that it is refused; the two on a heartbeat ceiling longer than the declared hold write such a holder by hand |
+| `rig/tests/test_rig_lease_write_1432.py`, `test_rig_lease_queue_1580.py`, `test_rig_lease_view_1450.py` | their acquires declare `max_hold_s` and `reason` |

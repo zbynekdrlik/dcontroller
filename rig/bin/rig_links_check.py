@@ -194,11 +194,16 @@ def _get(url):
         return {}
 
 
+# a unit in one of these does not run; `unknown` (the box could not ask systemd in time), `activating` and `reloading`
+# say nothing against it, its version decides
+STOPPED = ("inactive", "failed", "deactivating")
+
+
 def _services(host):
     """The box's own status: {"versions": {service: version}, "stopped": {service: its unit's state}}."""
     services = _get(f"http://{host}:8893/api/status").get("services", [])
     return {"versions": {s.get("id"): s.get("version") for s in services},
-            "stopped": {s.get("id"): s["active"] for s in services if s.get("active") not in (None, "active")}}
+            "stopped": {s.get("id"): s["active"] for s in services if s.get("active") in STOPPED}}
 
 
 def snapshot(v, load):

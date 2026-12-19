@@ -437,6 +437,7 @@ _FPS = re.compile(r"(?:=|rate:)\s*([0-9]+(?:\.[0-9]+)?)\s*fps")
 _BYTES = re.compile(r"^phones: viewer (\d+) connections=(\d+) bytes=(\d+)")
 _SHADING = re.compile(r"^shading: previews=(\d+) preview_errors=(\d+) steps=(\d+) step_errors=(\d+)")
 _NO_STEP = re.compile(r"^shading: no step on (\S+): (.+)")
+_FAILED_ON = re.compile(r"^shading: (\d+) failed on (\S+)")
 
 
 def load_totals(text: str, monitors: list, phones: int) -> Step:
@@ -466,8 +467,9 @@ def load_totals(text: str, monitors: list, phones: int) -> Step:
         steps, failed = int(m.group(3)), int(m.group(4))
         unshaded = [x for x in map(_NO_STEP.match, lines) if x]
         if failed:
-            fails.append(f"the active shading: {failed} of {steps + failed} steps failed")
-        elif not steps:
+            where = ", ".join(f"{x.group(2)} {x.group(1)}" for x in map(_FAILED_ON.match, lines) if x)
+            fails.append(f"the active shading: {failed} of {steps + failed} steps failed" + (f" ({where})" if where else ""))
+        if not steps:
             why = ", ".join(f"{x.group(1)}: {x.group(2)}" for x in unshaded) or "no reason in the totals"
             fails.append(f"the active shading made no step: {why}")
         notes.append(f"shading: {m.group(1)} previews, {m.group(2)} errors, {steps} steps, {failed} failed")
