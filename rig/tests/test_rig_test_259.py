@@ -1026,8 +1026,14 @@ def test_a_shading_load_without_one_step_fails_with_each_cameras_reason():
     one = rt.load_totals(text.replace("steps=0 step", "steps=4 step"), [], 0)
     assert one.ok and one.lines == ["shading: 1782 previews, 0 errors, 4 steps, 0 failed",
                                     "shading: no step on cam3: no-camera-link", "shading: no step on cam5: on program"]
-    failed = rt.load_totals(text.replace("steps=0 step_errors=0", "steps=4 step_errors=2"), [], 0)
-    assert not failed.ok and failed.lines[0] == "the active shading: 2 of 6 steps failed"
+    failed = rt.load_totals(text.replace("steps=0 step_errors=0", "steps=4 step_errors=3")
+                            + "shading: 2 failed on cam7\nshading: 1 failed on cam6\n", [], 0)
+    assert not failed.ok and failed.lines[0] == "the active shading: 3 of 7 steps failed (cam7 2, cam6 1)"
+    assert "shading: no step on cam3: no-camera-link" in failed.lines
+    none = rt.load_totals("shading: previews=9 preview_errors=0 steps=0 step_errors=4 skipped=0\n"
+                          "shading: no step on cam7: the panel refused its kelvin\nshading: 4 failed on cam7\n", [], 0)
+    assert none.lines[:2] == ["the active shading: 4 of 4 steps failed (cam7 4)",
+                              "the active shading made no step: cam7: the panel refused its kelvin"]
 
 
 def test_the_planned_load_comes_from_the_start_line():

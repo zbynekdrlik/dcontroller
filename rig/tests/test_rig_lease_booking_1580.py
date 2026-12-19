@@ -370,6 +370,42 @@ def test_a_holder_that_declares_nothing_reads_a_null_declared_hold(tmp_path):
 
 # --- review round 1 -------------------------------------------------------------------------------
 
+def _longer_ceiling(lease):
+    """A holder whose heartbeat ceiling (5400) is longer than its declared hold (4500): camera-box's own lib may write
+    one, and the acquire before dcontroller v0.1.198 did."""
+    acq = rlw.acquire(str(lease), _body(max_hold_s=4500), 5400).payload
+    h = _holder(lease)
+    h["max_hold_s"] = 5400
+    (lease / "holder.json").write_text(json.dumps(h))
+    return acq
+
+
+def test_a_hold_past_its_declared_release_beats_until_its_own_ceiling_and_reads_overdue(tmp_path):
+    lease = tmp_path / "rig-lease"
+    acq = _longer_ceiling(lease)
+    h = _holder(lease)
+    h["acquired_at"] = rls.format_ts(_now() - timedelta(seconds=4600))
+    h["expected_release_at"] = rls.format_ts(_now() - timedelta(seconds=100))
+    (lease / "holder.json").write_text(json.dumps(h))
+    assert rlw.heartbeat(str(lease), {"lease_id": acq["lease_id"]}).status == 200
+    _status, v = _get(lease)
+    assert v["overdue"] is True and v["stale"] is False and v["declared_hold_s"] == 4500
+
+
+def test_an_extend_is_judged_against_the_declared_hold_and_never_lowers_the_ceiling(tmp_path):
+    lease = tmp_path / "rig-lease"
+    acq = _longer_ceiling(lease)
+    body = {"lease_id": acq["lease_id"], "max_hold_s": 5000, "reason": "the VOD wait ran long"}
+    assert rlw.extend(str(lease), body).status == 403, "past the 4500 s ceiling it needs a booking"
+    rlb.grant(str(lease), repo=RESTREAMER, run_id="47863950221", max_hold_s=5000, reason="ok",
+              valid_for_s=3600, now=_now())
+    reply = rlw.extend(str(lease), body)
+    assert reply.status == 200 and reply.payload["extended"] is True, reply.payload
+    h = _holder(lease)
+    assert h["declared_hold_s"] == 5000 and 4998 <= _span_s(h) <= 5001
+    assert h["max_hold_s"] == 5400, "an extend never lowers the heartbeat ceiling"
+
+
 def test_a_bookings_file_anyone_may_write_is_never_consent(tmp_path):
     lease = str(tmp_path / "rig-lease")
     rlb.grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="PR 451", valid_for_s=3600, now=_now())
