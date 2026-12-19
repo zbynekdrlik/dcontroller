@@ -765,7 +765,37 @@ fn a_fine_row_says_the_entrys_word_and_a_row_in_its_own_trouble_keeps_fault_and_
             .collect::<Vec<_>>()
     };
     assert_eq!(under(hub)[0], format!("stage display: {TV}"));
-    assert_eq!(under(vd)[0], "screen: no answer · NDI source not found");
+    // Its own problem on a line of its own, so neither cuts the other.
+    assert_eq!(under(vd), ["screen: no answer", "NDI source not found"]);
+    // An entry whose why is the service's own problem says it once.
+    let g = machine_rig_with(|g| {
+        let vd = map::service_node_of(g, "10.0.7.21:9000").unwrap();
+        g.nodes[vd].health = Some(State::Warn);
+        g.nodes[vd].lines[1] = "NDI source not found".into();
+        put(
+            g,
+            &[item(
+                "screen",
+                ReadyState::Idle,
+                "health bad: NDI source not found",
+                ReadKind::Service,
+                "10.0.7.21:9000",
+            )],
+        );
+    });
+    let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
+    let m = map::machine_node_of(&g, "strih").unwrap();
+    let e = rows::entries(&g, m)
+        .into_iter()
+        .find(|e| e.node == vd)
+        .unwrap();
+    assert_eq!(
+        e.under,
+        [rows::Under {
+            state: State::Bad,
+            text: "screen: health bad: NDI source not found".into()
+        }]
+    );
 }
 
 #[test]

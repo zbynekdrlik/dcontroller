@@ -213,31 +213,40 @@ fn own_legs(g: &Graph, s: usize) -> Vec<usize> {
 }
 
 /// Why row `i` is in trouble, in its own words, when that says more than
-/// its state's word: a service's first problem, a box's own trouble; what
-/// the event set finds wrong with it first (#294), even while it does
-/// not answer (its word says only that), then a service's own problem
-/// when it has one.
-fn reason(g: &Graph, i: usize) -> Option<Under> {
+/// its state's word: a service's first problem, a box's own trouble. What
+/// the event set finds wrong with it first (#294), even while it does not
+/// answer (its word says only that), then a service's own problem on a
+/// line of its own in its own colour, so neither cuts the other.
+fn reason(g: &Graph, i: usize) -> Vec<Under> {
     let n = &g.nodes[i];
     let (state, words) = row_state(g, i);
     if state < State::Warn || (n.unreachable && n.ready.is_empty()) {
-        return None;
+        return Vec::new();
     }
-    let text = match n.kind {
-        NodeKind::Service if n.ready.is_empty() => n.lines[1].clone(),
+    let said = |state: State, text: String| {
+        let bare = text.is_empty() || text == state.class() || text == "warn" || text == "bad";
+        (!bare).then_some(Under { state, text })
+    };
+    match n.kind {
+        NodeKind::Service if n.ready.is_empty() => {
+            said(state, n.lines[1].clone()).into_iter().collect()
+        }
         NodeKind::Service => {
             let own = n.health.unwrap_or(State::Unknown);
-            let problem = &n.lines[1];
-            if own >= State::Warn && !problem.is_empty() && problem != own.class() {
-                format!("{words} · {problem}")
-            } else {
-                words
-            }
+            let again = words.contains(n.lines[1].as_str());
+            said(state, words)
+                .into_iter()
+                .chain(
+                    // Unless the entry says it already (its why is the
+                    // service's own first problem).
+                    (own >= State::Warn && !again)
+                        .then(|| said(own, n.lines[1].clone()))
+                        .flatten(),
+                )
+                .collect()
         }
-        _ => words,
-    };
-    let bare = text.is_empty() || text == state.class() || text == "warn" || text == "bad";
-    (!bare).then_some(Under { state, text })
+        _ => said(state, words).into_iter().collect(),
+    }
 }
 
 /// A row's state and words in its frame: [`node_state`], but a Dante
@@ -840,7 +849,7 @@ mod tests {
         let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
         assert_eq!(row_word(&g, hub), ("not answering".to_owned(), State::Bad));
         // Not answering is no reason line: the word says it.
-        assert!(reason(&g, hub).is_none());
+        assert!(reason(&g, hub).is_empty());
         for r in rows_of(&g, m) {
             g.nodes[r].unreachable = false;
             g.nodes[r].off = true;

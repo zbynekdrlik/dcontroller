@@ -134,7 +134,7 @@ test("the event tile names what is off and why, red; a service switched off join
     await expect(tile).toHaveClass(/\bbad\b/);
     // Where it stands (#294): its row in its PC's frame (v2 names the
     // machine) says "off" in red, its dot still hollow (it is off), the
-    // entry's words under it and in its hover; the frame is red.
+    // entry's words first under it and in its hover; the frame is red.
     const frame = map.locator(`.node.machine[data-machine="${SERVICE.machine}"]`);
     const row = map.locator(`.node.row[data-node="${SERVICE.at}"]`);
     await expect(frame).toHaveClass(/\bbad\b/, { timeout: 30_000 });
@@ -143,7 +143,10 @@ test("the event tile names what is off and why, red; a service switched off join
     await expect(row.getByTestId("map-row-words")).toHaveText("off");
     await expect(row.getByTestId("map-row-words")).toHaveClass(/\bbad\b/);
     expect(await row.locator("circle.dot").evaluate((c) => getComputedStyle(c).fill)).toBe("none");
-    await expect(row.getByTestId("map-row-why")).toHaveText(`${EVENT.display}: switched off`);
+    // The entry first; the double's own problem (its health warns) on a
+    // line of its own after it.
+    await expect(row.getByTestId("map-row-why").first()).toHaveText(`${EVENT.display}: switched off`);
+    await expect(row.getByTestId("map-row-why").first()).toHaveClass(/\bbad\b/);
     await expect(row.locator(":scope > title")).toContainText(`${EVENT.display}: switched off`);
   } finally {
     // Later specs expect the older service, on (e2e.md, contract v2).
