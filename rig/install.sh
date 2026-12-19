@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # rig/install.sh -- install the rig/ tree of a git TAG as a release (dcontroller#259, intake design
-# point 2): ~/rig-live/<tag>, then the `current` link, then the user units.
+# point 2): /opt/rig-live/<tag>, then the `current` link, then the user units.
+#
+# The root is shared (dcontroller#293): /opt/rig-live (airuleset made it, dcontroller:dcontroller 0755)
+# so camera-box's account and the peers' CI source the lease client from
+# /opt/rig-live/current/lib/rig-lease.sh. So a release is world-readable and read-only whatever the
+# installing account's umask: directories and executables 0555, files 0444 (nothing in rig/ is secret:
+# no literal password, token or key, .claude/rules/rig.md). ~/rig-live is retired.
 #
 # The rig runs only from an installed release, never from a checkout: a branch switch in a dev
 # checkout must never change what runs. So this script installs `git archive <tag> rig/` of a tag on
 # main and never reads the working tree. It verifies every installed file against the tag's own tree
-# (blob hash and exec bit, nothing missing, nothing extra), makes the release read-only, moves the
+# (blob hash and exec bit, nothing missing, nothing extra), sets the release's fixed modes, moves the
 # `current` link atomically (one rename), copies the units of the INSTALLED release into
 # ~/.config/systemd/user/ and runs `systemctl --user daemon-reload`. It never enables, starts,
 # restarts or stops a unit: a batch's own step does that. Fetch first (`git fetch origin --tags`):
@@ -20,9 +26,10 @@ Usage: rig/install.sh [--dry-run] [--repo DIR] [--main-ref REF] [--prefix DIR] [
   --dry-run        check the tag and an existing release, print every step; change nothing
   --repo DIR       the git repository holding the tag (default: the one this script is in)
   --main-ref REF   the tag's commit must be on this ref (default: refs/remotes/origin/main)
-  --prefix DIR     where releases live (default: $HOME/rig-live)
+  --prefix DIR     where releases live (default: $RIG_LIVE_ROOT, else /opt/rig-live)
   --units-dir DIR  where user units go (default: ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user)
-Env: RIG_INSTALL_SYSTEMCTL  the systemctl to call (default: systemctl)
+Env: RIG_LIVE_ROOT          the release root when --prefix is not given (default: /opt/rig-live)
+     RIG_INSTALL_SYSTEMCTL  the systemctl to call (default: systemctl)
 EOF
   exit 2
 }
@@ -36,7 +43,7 @@ die() {
 DRY_RUN=0
 REPO=""
 MAIN_REF="refs/remotes/origin/main"
-PREFIX="${HOME:?HOME is not set}/rig-live"
+PREFIX="${RIG_LIVE_ROOT:-/opt/rig-live}"
 UNITS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 SYSTEMCTL="${RIG_INSTALL_SYSTEMCTL:-systemctl}"
 TAG=""
@@ -109,7 +116,8 @@ if [ -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
 fi
 
 # verify_tree DIR [release]: DIR holds exactly the tag's files, each with the tag's blob hash and
-# exec bit, and no empty directory; an installed release ("release") also has no write bit anywhere.
+# exec bit, and no empty directory; an installed release ("release") also has no write bit anywhere
+# and the fixed modes (directories and executables 0555, files 0444): every lease user can read it.
 verify_tree() {
   local dir="$1" kind="${2:-}" got extra
   got="$(cd "$dir" && find . -mindepth 1 ! -type d -printf '%P\n' | LC_ALL=C sort | while IFS= read -r f; do
@@ -124,6 +132,8 @@ verify_tree() {
   extra="$(cd "$dir" && find . -mindepth 1 -type d -empty -printf 'empty directory %P\n')"
   if [ "$kind" = release ]; then
     extra+="$(cd "$dir" && find . -perm /222 -printf '\nwritable %P')"
+    extra+="$(cd "$dir" && find . \( \( -type d ! -perm 0555 \) -o \( -type f -perm /111 ! -perm 0555 \) \
+      -o \( -type f ! -perm /111 ! -perm 0444 \) \) -printf '\nmode %m %p')"
   fi
   if [ "$got" != "$WANT" ] || [ -n "$extra" ]; then
     log "verify $dir against tag $TAG: MISMATCH (< tag, > on disk)"
@@ -139,7 +149,7 @@ if [ "$DRY_RUN" = 1 ]; then
     verify_tree "$DEST" release || die "dry run: $DEST exists and differs from tag $TAG: the install would refuse"
     log "dry run: $DEST matches the tag: would reuse it"
   else
-    log "dry run: would extract rig/ of $TAG into $DEST, verify it and make it read-only"
+    log "dry run: would extract rig/ of $TAG into $DEST, verify it and set its modes (dirs and executables 0555, files 0444)"
   fi
   log "dry run: would point $CURRENT at $TAG (now: $(readlink "$CURRENT" 2>/dev/null || echo none))"
   while IFS= read -r u; do
@@ -166,7 +176,8 @@ on_exit() {
 }
 trap on_exit EXIT
 
-mkdir -p "$PREFIX"
+# A root this install makes is world-readable (0755), like airuleset's /opt/rig-live.
+[ -d "$PREFIX" ] || install -d -m 0755 "$PREFIX"
 exec 9>"$PREFIX/.install.lock"
 flock -w 60 9 || die "another install holds $PREFIX/.install.lock"
 STARTED=1
@@ -183,10 +194,13 @@ else
   git_ archive --format=tar "$COMMIT" rig/ | tar -x -C "$STAGE" --strip-components=1
   log "extracted rig/ of $TAG into $STAGE"
   verify_tree "$STAGE" || die "the extracted tree does not match tag $TAG"
-  chmod -R a-w "$STAGE"
+  # The fixed modes, never the umask's (dcontroller#293): files first, the directories last.
+  find "$STAGE" -type f -perm /111 -exec chmod 0555 {} +
+  find "$STAGE" -type f ! -perm /111 -exec chmod 0444 {} +
+  find "$STAGE" -type d -exec chmod 0555 {} +
   mv -T "$STAGE" "$DEST"
   STAGE=""
-  log "installed $DEST (read-only)"
+  log "installed $DEST (read-only: dirs and executables 0555, files 0444)"
 fi
 
 # 3. The current link: a new link beside it, renamed over the old one (atomic for every reader).

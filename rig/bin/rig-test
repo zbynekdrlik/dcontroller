@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dcontroller#259 step 3: the on-demand rig test of a venue. The code and its doc: rig_test.py beside this file
-(found through realpath, so a run started through ~/rig-live/current keeps its own release)."""
+(found through realpath, so a run started through /opt/rig-live/current keeps its own release)."""
 import os
 import sys
 
