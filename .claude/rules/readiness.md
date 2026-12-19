@@ -6,6 +6,7 @@ paths:
   - "crates/server/tests/http_readiness.rs"
   - "crates/api/src/readiness.rs"
   - "crates/web/src/readiness.rs"
+  - "crates/web/src/readiness/**"
   - "e2e/tests/readiness.spec.ts"
 ---
 
@@ -17,3 +18,4 @@ paths:
 - A thing's verdict is its project's (ROZHODNUTÉ on #294): a new "is it doing its job" read is a field of that project's contract v2 status named by `pointer`, or a health it judges itself, never dcontroller reading the project's private endpoints.
 - The reads are the readers' live state, never the history DB: `readiness::video_now` builds what `judge` reads of the video network from `video::live` (the same extraction `video::report` starts with), so a DB that fails turns no entry off and the Map's 10 s read costs no queries. `ReadyState`'s serde default is `off`: an item that names no state is never ready.
 - `GET /api/readiness` (`readiness::route`; an empty set reads nothing) logs an entry not ok at the first answer and every change of state after it, once, when the set is read (`Event::judged` holds its memory across the judge, the compare and the log lines, so two reads at once never log an older answer after a newer one). The Map's strip tile is `web/src/readiness.rs` (`web.md`).
+- Each entry not ok also stands where it is on the Map (owner 18.12.2026: with the rig on, the Map says each missing machine where it stands): `web/src/readiness.rs` `with_readiness` puts it on its own box or line by `read.kind`/`read.target`, never by its name, where the tile's link for it goes (`sel` + `map::chosen_box`): a service's box by its id, a Dante device's box (an absent one too) else a video node's of that name for a `device` or a `video` read, a video line (`Sel::Video`, exact id). A target the Map draws no box or line for gets nothing: the strip still says it. The words are the entry's `<name>: <why>` (`box_words`), the judge's own; the page never re-judges.

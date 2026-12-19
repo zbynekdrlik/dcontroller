@@ -6,7 +6,7 @@
 //! Dante firewall that is off). Pure: the layout sizes the frame from
 //! [`entries`] and [`notes`], the drawing writes them.
 
-use super::super::views::{is_intercom, machine_of, node_state, rows_of, state_of};
+use super::super::views::{is_intercom, machine_of, node_state, own_state, rows_of, state_of};
 use super::super::{Graph, NodeKind, State};
 
 /// A row's name line, a part's (under its service) and a line of words
@@ -213,19 +213,40 @@ fn own_legs(g: &Graph, s: usize) -> Vec<usize> {
 }
 
 /// Why row `i` is in trouble, in its own words, when that says more than
-/// its state's word: a service's first problem, a box's own trouble.
-fn reason(g: &Graph, i: usize) -> Option<Under> {
+/// its state's word: a service's first problem, a box's own trouble. What
+/// the event set finds wrong with it first (#294), even while it does not
+/// answer (its word says only that), then a service's own problem on a
+/// line of its own in its own colour, so neither cuts the other.
+fn reason(g: &Graph, i: usize) -> Vec<Under> {
     let n = &g.nodes[i];
     let (state, words) = row_state(g, i);
-    if state < State::Warn || n.unreachable {
-        return None;
+    if state < State::Warn || (n.unreachable && n.ready.is_empty()) {
+        return Vec::new();
     }
-    let text = match n.kind {
-        NodeKind::Service => n.lines[1].clone(),
-        _ => words,
+    let said = |state: State, text: String| {
+        let bare = text.is_empty() || text == state.class() || text == "warn" || text == "bad";
+        (!bare).then_some(Under { state, text })
     };
-    let bare = text.is_empty() || text == state.class() || text == "warn" || text == "bad";
-    (!bare).then_some(Under { state, text })
+    match n.kind {
+        NodeKind::Service if n.ready.is_empty() => {
+            said(state, n.lines[1].clone()).into_iter().collect()
+        }
+        NodeKind::Service => {
+            let own = n.health.unwrap_or(State::Unknown);
+            let again = words.contains(n.lines[1].as_str());
+            said(state, words)
+                .into_iter()
+                .chain(
+                    // Unless the entry says it already (its why is the
+                    // service's own first problem).
+                    (own >= State::Warn && !again)
+                        .then(|| said(own, n.lines[1].clone()))
+                        .flatten(),
+                )
+                .collect()
+        }
+        _ => said(state, words).into_iter().collect(),
+    }
 }
 
 /// A row's state and words in its frame: [`node_state`], but a Dante
@@ -413,7 +434,9 @@ pub fn summary(g: &Graph, m: usize) -> (String, &'static str) {
         return ("not answering".to_owned(), "bad");
     }
     if !rows.is_empty() && rows.iter().all(|&r| g.nodes[r].off) {
-        return ("off".to_owned(), "off");
+        // Red while the event needs one of them (#294).
+        let needed = rows.iter().any(|&r| !g.nodes[r].ready.is_empty());
+        return ("off".to_owned(), if needed { "bad" } else { "off" });
     }
     // A row with its parts under it is one problem when any is in
     // trouble.
@@ -442,7 +465,9 @@ pub fn summary(g: &Graph, m: usize) -> (String, &'static str) {
 
 /// A row's word at its right and its state: a service's `ok`, `warning`,
 /// `fault`, `N parts down`, `off`, `not answering`; a video node's the
-/// same; a device's `offline` when it is off the network.
+/// same; a device's `offline` when it is off the network. A service off
+/// or a device offline that the event set needs (#294) keeps its word,
+/// bad.
 pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     let n = &g.nodes[i];
     if n.unreachable {
@@ -462,11 +487,17 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
         return (words, state);
     }
     let (state, words) = row_state(g, i);
-    if n.kind == NodeKind::Service && n.off && state < State::Warn {
-        return ("off".to_owned(), State::Unknown);
+    // The event needs it (#294): its own word, in the event's colour.
+    let needed = if n.ready.is_empty() {
+        State::Unknown
+    } else {
+        State::Bad
+    };
+    if n.kind == NodeKind::Service && n.off && (state < State::Warn || !n.ready.is_empty()) {
+        return ("off".to_owned(), needed);
     }
     if n.kind == NodeKind::Missing {
-        return ("offline".to_owned(), State::Unknown);
+        return ("offline".to_owned(), needed);
     }
     if n.kind == NodeKind::Service {
         let down: Vec<State> = own_legs(g, i)
@@ -490,6 +521,25 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
         }
         _ => state,
     };
+    // The event needs it and nothing of its own is wrong (#294): the
+    // entry's word (`off`, `not working`), red, never "fault" (a presenter
+    // whose stage TV is off is no fault of the presenter's).
+    // With trouble of its own, its own word ("warning", "fault"), red.
+    if let Some((word, _)) = n.ready.first() {
+        let own = own_state(g, i, machine_of(g, i).is_none()).0;
+        let own = match n.kind {
+            NodeKind::Device | NodeKind::Missing => {
+                n.leg_lines.iter().map(|l| l.0).fold(own, State::max)
+            }
+            _ => own,
+        };
+        let word = match own {
+            State::Warn => "warning",
+            State::Bad => "fault",
+            State::Ok | State::Unknown => word,
+        };
+        return (word.to_owned(), State::Bad);
+    }
     if !matches!(
         n.kind,
         NodeKind::Service | NodeKind::Video | NodeKind::Device
@@ -803,7 +853,7 @@ mod tests {
         let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
         assert_eq!(row_word(&g, hub), ("not answering".to_owned(), State::Bad));
         // Not answering is no reason line: the word says it.
-        assert!(reason(&g, hub).is_none());
+        assert!(reason(&g, hub).is_empty());
         for r in rows_of(&g, m) {
             g.nodes[r].unreachable = false;
             g.nodes[r].off = true;

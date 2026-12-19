@@ -407,6 +407,9 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         k => format!("{right} +{k} off"),
     };
     let tone = match (dot, state) {
+        // Off, offline or not answering while the event needs it (#294):
+        // its word in red, its dot still hollow.
+        _ if !n.ready.is_empty() => " bad",
         ("off", _) => " off",
         (_, State::Warn | State::Bad) => {
             if state == State::Warn {
