@@ -122,3 +122,17 @@ def test_a_resend_switched_off_is_named():
     b["stream"]["connections"][0]["resend_hold_ms"] = 0
     assert any("resend is off" in f for f in _grade(a, b)["fails"])
 
+
+def test_a_service_that_is_stopped_is_said_so_not_as_an_unread_version(monkeypatch):
+    """dcontroller#259, the first run from dcontroller (SNV, 19.12.2026): "cam2 intercom-cambox: version not read" for a
+    service camera-box stops in TEST mode. The box's own status says it is inactive."""
+    services = [{"id": "vcapture", "version": "1.9.15+g7af4f6b3c8", "active": "active"},
+                {"id": "intercom-cambox", "version": None, "active": "inactive"}, {"id": "dsync", "version": None}]
+    monkeypatch.setattr(rlc, "_get", lambda url: {"services": services} if url.endswith(":8893/api/status") else {
+        "connections": [{"kind": "jxs", "counters_since": "x"}], "capture_frames": 1, "capture_lost": 0,
+        "capture_dropped": 0, "capture_corrupted": 0})
+    v = {"strih": "s", "stream": "t", "cameras": ["cam2"], "camera_net": "10.0.0"}
+    snap = rlc.snapshot(v, {"streaming": True, "recording": True})
+    fails = rlc.grade(snap, snap, 1, PINS, ["cam2"])["fails"]
+    assert "cam2 intercom-cambox: not running (inactive)" in fails
+    assert "cam2 dsync: version not read" in fails and not any("cam2 vcapture" in f for f in fails), fails
