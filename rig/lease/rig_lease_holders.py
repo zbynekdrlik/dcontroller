@@ -720,14 +720,14 @@ def holder_of(lease_dir: str, atoms: list, own_run_id: str = "", default_stale: 
 
     "Do I hold it?" questions read the top holder.json, which with several holders is one holder's record
     with the union of the atoms: a scoped holder that is not the top was taken for someone else. This read
-    goes by the holders and the rules of a join instead:
+    answers what a scoped join of ATOMS by another run would answer (_join_old_format, _join_holders):
       - no lockdir: nobody;
       - a lockdir without `holders/` (a whole-rig holder of this lib, or camera-box's copy), or one whose top
-        names no holder (camera-box's copy took the dir over): its top holds the WHOLE lockdir, whatever
-        atoms it declares (nobody can join while it lives), judged like the join judges it (old_top_dead:
-        the top heartbeat by its threshold, the run status, the no-holder grace of an acquire in progress);
-        the holders under such a top have lost the lease and are never named;
-      - else each holder by member_dead, earliest first; no `resources` = the whole rig.
+        names no holder (camera-box's copy took the dir over): while that top lives (old_top_dead: the top
+        heartbeat by its threshold, the run status, the no-holder grace of an acquire in progress) and is
+        not OWN_RUN_ID's, it holds the WHOLE lockdir, whatever atoms it declares (a join is refused);
+      - else, and under a dead or own such top, each holder by member_dead, earliest first; no `resources`
+        = the whole rig.
     Read-only: under the holders flock (a consistent view against a join or a release), nothing is written,
     dropped or beaten."""
     default_stale = default_stale or default_stale_secs()
@@ -749,11 +749,11 @@ def holder_of(lease_dir: str, atoms: list, own_run_id: str = "", default_stale: 
                 finally:
                     os.close(hfd)
             if members is None or not top_is_member(top_exists, top, {m.lease_id for m in members}):
-                if old_top_dead(dfd, top_exists, top, default_stale, now, status):
+                own_top = bool(own_run_id) and owner(top)[1] == own_run_id
+                if not own_top and not old_top_dead(dfd, top_exists, top, default_stale, now, status):
+                    return summary(top, top_exists)
+                if members is None:
                     return None
-                if own_run_id and owner(top)[1] == own_run_id:
-                    return None
-                return summary(top, top_exists)
             for m in members:
                 if own_run_id and owner(m.data)[1] == own_run_id:
                     continue

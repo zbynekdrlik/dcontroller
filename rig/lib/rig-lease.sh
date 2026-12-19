@@ -556,9 +556,11 @@ rig_lease_parent_problem() {
 #   rc 2  the name does not resolve: `RIG_LEASE_BAD_RESOURCES=<names>` (as the acquire; a blank name too)
 #   rc 4  a filesystem error: `RIG_LEASE_IO_ERROR=<what>`
 # A whole-rig holder (no resources) covers every atom, and so does camera-box's own copy of this lib while it
-# holds the lockdir (whatever it declares: nobody can join it); holders under such a top lost the lease and
-# are never named. A holder.json not yet written (an acquire in progress) holds the whole rig until the
-# no-holder grace. Read-only: it changes nothing in the lease.
+# holds the lockdir (whatever it declares: nobody can join it) while its run lives and it is not
+# <own_run_id>'s; under it dead or the caller's own, the holders are judged as a join judges them. A
+# holder.json not yet written (an acquire in progress) holds the whole rig until the no-holder grace. The
+# answer is always the one a scoped join of the name by another run would give (the same holder named).
+# Read-only: it changes nothing in the lease.
 rig_lease_atom_holder() {
   local name="${1:-}" own="${2:-}" resolved="" rc=0 py
   if [ -n "${name//[[:space:],]/}" ]; then
