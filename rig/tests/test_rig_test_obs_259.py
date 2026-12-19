@@ -410,7 +410,8 @@ def test_the_read_after_a_grade_fails_what_is_on_or_not_read(tmp_path, obs, line
     assert rc == 1 and report["verdict"] == "fail", report
     clean = report["steps"][5]
     assert clean["step"] == "clean-up" and not clean["ok"], clean
-    assert [ln for ln in clean["lines"] if OBS in ln] == lines, clean
+    said = [ln for ln in clean["lines"] if OBS in ln]
+    assert said == [*lines, f"{OBS}: the scene is back on 'POST'"], "the outputs first, then the scene"
     assert _post_obs(ports)[1] == READ_ONLY
 
 

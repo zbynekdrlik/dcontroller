@@ -902,7 +902,8 @@ def test_a_grade_fail_names_every_problem(tmp_path):
     ports = FakePorts(tmp_path, grade=(1, {"pass": False, "fails": ["JXS PGM src: 3 damaged pictures"], "notes": []}))
     rc, report = _run(tmp_path, ports)
     assert rc == 1 and report["verdict"] == "fail"
-    assert report["steps"][4]["lines"] == ["RIG CHECK pp: FAIL", "FAIL: JXS PGM src: 3 damaged pictures"]
+    assert report["steps"][4]["lines"] == ["RIG CHECK pp: FAIL", "FAIL: JXS PGM src: 3 damaged pictures",
+                                           f"{OBS}: the scene 'POST' changed to 'Development' for the test"]
     assert _steps(report)[-2:] == [("clean-up", True), ("load totals", True)]
 
 
