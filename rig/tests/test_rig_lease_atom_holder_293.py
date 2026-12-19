@@ -17,6 +17,7 @@ Every lease dir is a temp dir (conftest), never dev1's live lease.
 from __future__ import annotations
 
 import os
+import shutil
 import pathlib
 import subprocess
 import time
@@ -218,3 +219,101 @@ def test_the_read_changes_nothing_in_the_lease(tmp_path):
     for name, own in (("snv", "run-x"), ("strih-snv", "2"), ("resolume-snv", "1")):
         _holder(lease, name, own)
     assert _tree(lease) == before
+
+
+def _status_cmd(tmp_path, name, dead_repo):
+    p = tmp_path / name
+    p.write_text(f'#!/usr/bin/env bash\n[ "$1" = {dead_repo} ] && echo not_in_progress || echo in_progress\n')
+    p.chmod(0o755)
+    return {"RIG_LEASE_RUN_STATUS_CMD": str(p)}
+
+
+def _camera_box_over_live_holders(tmp_path):
+    """restreamer (the top) and songplayer hold; camera-box's copy reclaims because restreamer's run ended
+    (its run checker), so songplayer is a live holder under camera-box's top."""
+    lease = tmp_path / "lock"
+    _acquire(lease, RS, "1", "strih-snv,stream-snv")
+    _acquire(lease, SP, "2", "resolume-snv")
+    r = _bash(lease, 'rig_lease_acquire "$@"; echo "rc=$?"', CB, "47904353395", "https://x/47904353395", "job",
+              SOON, env=_status_cmd(tmp_path, "rs-ended.sh", RS), lib=CAMERA_BOX_LIB)
+    assert r.stdout.splitlines() == ["RIG_LEASE_RECLAIMED", "rc=0"], r.stdout + r.stderr
+    return lease
+
+
+def test_under_a_dead_camera_box_top_the_live_holders_still_hold_as_a_join_judges(tmp_path):
+    """A join over a top naming no holder that is dead judges the holders under it: a live one refuses an
+    overlapping join. The read answers the same, never "free" because the top died."""
+    lease = _camera_box_over_live_holders(tmp_path)
+    cb_ended = _status_cmd(tmp_path, "cb-ended.sh", CB)
+    assert _holder(lease, "resolume-snv", "run-x", env=cb_ended)[:2] == (0, [_summary(SP, "2")])
+    assert _holder(lease, "strih-snv", "run-x", env=cb_ended)[:2] == (0, [_summary(RS, "1")])
+    assert _holder(lease, "pp-cams", "run-x", env=cb_ended)[:2] == (1, [])
+    # while camera-box's run lives, its top holds the whole lockdir; for its own run, the holders under it
+    assert _holder(lease, "pp-cams", "run-x")[:2] == (0, [_summary(CB, "47904353395")])
+    assert _holder(lease, "resolume-snv", "47904353395")[:2] == (0, [_summary(SP, "2")])
+
+
+def _scenarios(tmp_path):
+    """(name, lease dir, extra env) of lease states the read and a join must judge alike."""
+    out = []
+
+    def fresh(name):
+        d = tmp_path / name
+        d.mkdir()
+        return d / "lock"
+
+    out.append(("free", fresh("free"), {}))
+    lease = fresh("whole")
+    _acquire(lease, RS, "1")
+    out.append(("whole-rig", lease, {}))
+    lease = fresh("whole-dead")
+    _acquire(lease, RS, "1")
+    _age(lease / "heartbeat", 7200)
+    out.append(("whole-rig dead", lease, {}))
+    lease = fresh("scoped")
+    _acquire(lease, RS, "1", "strih-snv,stream-snv")
+    _acquire(lease, SP, "2", "resolume-pp", stale=180)
+    out.append(("scoped", lease, {}))
+    lease = fresh("scoped-stale")
+    _acquire(lease, RS, "1", "strih-snv,stream-snv")
+    _acquire(lease, SP, "2", "resolume-pp", stale=180)
+    _age(_member_beat(lease, "2"), 600)
+    out.append(("scoped, one stale", lease, {}))
+    lease = fresh("copy")
+    r = _bash(lease, 'rig_lease_resources_resolve() { printf "snv-cams\\n"; }; '
+                     'RIG_LEASE_RESOURCES=snv-cams rig_lease_acquire "$@"', CB, "9", "https://x/9", "job", SOON,
+              lib=CAMERA_BOX_LIB)
+    assert r.returncode == 0, r.stderr
+    out.append(("camera-box's copy", lease, {}))
+    base = tmp_path / "over"
+    base.mkdir()
+    lease = _camera_box_over_live_holders(base)
+    out.append(("camera-box over live holders", lease, {}))
+    out.append(("camera-box over live holders, its run ended", lease, _status_cmd(base, "cb.sh", CB)))
+    lease = fresh("in-progress")
+    lease.mkdir()
+    out.append(("an acquire in progress", lease, {}))
+    return out
+
+
+def test_the_read_answers_what_a_join_would(tmp_path):
+    """One place of truth: for every state, `rig_lease_atom_holder NAME` names a holder exactly when a scoped
+    join of NAME by another run is refused, and names the holder that join names (the join runs on a copy)."""
+    n = 0
+    for title, lease, env in _scenarios(tmp_path):
+        for name in ("pp-cams", "resolume-pp", "snv", "strih-snv", "resolume-snv"):
+            rc, out, err = _holder(lease, name, "probe-run", env=env)
+            n += 1
+            probe = tmp_path / "probe" / str(n) / "lock"
+            probe.parent.mkdir(parents=True)
+            if lease.exists():
+                shutil.copytree(lease, probe, symlinks=True)
+            env_join = dict(env, RIG_LEASE_RESOURCES=name)
+            j = _bash(probe, 'rig_lease_acquire "$@"; echo "rc=$?"', "acme/probe", "probe-run", "u", "job", SOON,
+                      env=env_join)
+            jl = j.stdout.splitlines()
+            refused = jl[-1] == "rc=1"
+            assert jl[-1] in ("rc=0", "rc=1"), (title, name, j.stdout, j.stderr)
+            assert (rc == 0) == refused, (title, name, rc, out, jl, err)
+            if refused:
+                assert ["RIG_LEASE_HELD_BY=" + out[0]] == jl[:-1], (title, name, out, jl)
