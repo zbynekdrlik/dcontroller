@@ -58,7 +58,8 @@ CLI (rig/lib/rig-lease.sh):
       single-holder release).
   rig_lease_holders.py holder <lockdir> <atoms csv> [<own_run_id>]
       read-only (dcontroller#293, rig_lease_atom_holder): the summary line of the earliest LIVE holder other
-      than OWN_RUN_ID whose atoms overlap the given ones (rc 0), nothing (rc 1). See holder_of.
+      than OWN_RUN_ID whose atoms overlap the given ones (rc 0), nothing (rc 3, never 1: an uncaught crash
+      of Python exits 1). See holder_of.
   Every rc 4 also prints `RIG_LEASE_IO_ERROR=<what>` on stdout (dcontroller#293): a caller that reads only
   stdout never takes it for a held rig.
 """
@@ -74,7 +75,7 @@ import stat
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
@@ -96,7 +97,7 @@ TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 RC_OK = 0
 RC_HELD = 1
-RC_NONE = 1        # holder: no other live holder covers the atoms
+RC_NONE = 3        # holder: no other live holder covers the atoms (never 1: a Python crash exits 1)
 RC_IO = 4
 RC_NOT_MULTI = 5
 
@@ -176,7 +177,7 @@ def run_status(repo: str, run_id: str) -> str:
     if not cmd:
         return "in_progress"
     try:
-        r = subprocess.run([cmd, repo, run_id], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([cmd, repo, run_id], capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return "in_progress"
     return r.stdout.rstrip("\n") if r.returncode == 0 else "in_progress"
@@ -549,18 +550,66 @@ def _drop(hfd: int, m: Member) -> None:
     _unlink_at(hfd, m.lease_id + ".heartbeat")
 
 
+@dataclass
+class Verdict:
+    """What a join of some atoms finds in the lockdir: the summary line of the holder in its way (None:
+    nothing in the way); how a top of the single-holder format or naming no holder gave way ("" when there
+    is none, "same-run", "dead"); the holders that live and the ones that give way ((Member, "same-run" |
+    "stale"))."""
+    in_the_way: Optional[str]
+    top_gave_way: str = ""
+    live: list = field(default_factory=list)
+    dead: list = field(default_factory=list)
+
+
+def _same_run(repo: str, run_id: str) -> Callable[[tuple], bool]:
+    """A join's own earlier attempt (issue 1548): the same repo AND run id, both given."""
+    return lambda who: bool(repo and run_id) and who == (repo, run_id)
+
+
+def judge(dfd: int, top_exists: bool, top, members: Optional[list], atoms: Optional[list],
+          mine: Callable[[tuple], bool], default_stale: int, now: float, status) -> Verdict:
+    """THE decision of a join, and of holder_of (which asks what a join would answer; dcontroller#293):
+    MEMBERS None = the single-holder format. A top of that format, or one naming no holder (camera-box's copy
+    over the dir), holds the whole lockdir unless it is MINE (an earlier attempt) or dead (old_top_dead);
+    then each holder: MINE and dead ones give way (member_dead), a live one whose atoms overlap ATOMS is in
+    the way (the earliest first). Reads only."""
+    gave = ""
+    if members is None or not top_is_member(top_exists, top, {m.lease_id for m in members}):
+        if mine(owner(top)):
+            gave = "same-run"
+        elif old_top_dead(dfd, top_exists, top, default_stale, now, status):
+            gave = "dead"
+        else:
+            return Verdict(summary(top, top_exists))
+    live, dead = [], []
+    for m in members or []:
+        if mine(owner(m.data)):
+            dead.append((m, "same-run"))
+        elif member_dead(m, default_stale, status):
+            dead.append((m, "stale"))
+        else:
+            live.append(m)
+    for m in live:
+        if overlap(atoms_of(m.data), atoms):
+            return Verdict(summary(m.data), gave, live, dead)
+    return Verdict(None, gave, live, dead)
+
+
 def _join_old_format(dfd: int, top_exists: bool, top, record: dict, default_stale: int, now: float,
                      status) -> tuple:
     """A lockdir without `holders/` (camera-box's copy, or a whole-rig holder of this lib): the old rules.
     Its holder is this run's earlier attempt (issue 1548) or dead (#830) -> the dir becomes the new
     format with this holder; else refused."""
     repo, run_id = owner(record)
-    if repo and run_id and owner(top) == (repo, run_id):
+    verdict = judge(dfd, top_exists, top, None, atoms_of(record), _same_run(repo, run_id), default_stale, now,
+                    status)
+    if verdict.in_the_way is not None:
+        return "RIG_LEASE_HELD_BY=" + verdict.in_the_way, RC_HELD
+    if verdict.top_gave_way == "same-run":
         _warn_same_run(repo, run_id)
-    elif old_top_dead(dfd, top_exists, top, default_stale, now, status):
-        _warn_dead("", top)
     else:
-        return "RIG_LEASE_HELD_BY=" + summary(top, top_exists), RC_HELD
+        _warn_dead("", top)
     hfd = _make_holders(dfd)
     try:
         _add(dfd, hfd, record, [], default_stale=default_stale)
@@ -575,30 +624,17 @@ def _join_holders(dfd: int, hfd: int, top_exists: bool, top, record: dict, defau
     this run's earlier holder and dead holders give way; refused on a live overlap, else added. The dead
     are dropped AFTER the add, so the top always names a written holder. A refusal writes nothing."""
     repo, run_id = owner(record)
-    members = read_members(hfd, now)
-    reclaimed = False
-    if not top_is_member(top_exists, top, {m.lease_id for m in members}):
-        if repo and run_id and owner(top) == (repo, run_id):
-            _warn_same_run(repo, run_id)
-        elif old_top_dead(dfd, top_exists, top, default_stale, now, status):
-            _warn_dead("over the holders", top)
-        else:
-            return "RIG_LEASE_HELD_BY=" + summary(top), RC_HELD
-        reclaimed = True
-    live, dead = [], []
-    for m in members:
-        if repo and run_id and owner(m.data) == (repo, run_id):
-            dead.append((m, "same-run"))
-        elif member_dead(m, default_stale, status):
-            dead.append((m, "stale"))
-        else:
-            live.append(m)
-    atoms = atoms_of(record)
-    for m in live:
-        if overlap(atoms_of(m.data), atoms):
-            return "RIG_LEASE_HELD_BY=" + summary(m.data), RC_HELD
-    _add(dfd, hfd, record, live, top.get("lease_id") if isinstance(top, dict) else None, default_stale)
-    for m, why in dead:
+    verdict = judge(dfd, top_exists, top, read_members(hfd, now), atoms_of(record), _same_run(repo, run_id),
+                    default_stale, now, status)
+    if verdict.in_the_way is not None:
+        return "RIG_LEASE_HELD_BY=" + verdict.in_the_way, RC_HELD
+    reclaimed = bool(verdict.top_gave_way)
+    if verdict.top_gave_way == "same-run":
+        _warn_same_run(repo, run_id)
+    elif verdict.top_gave_way == "dead":
+        _warn_dead("over the holders", top)
+    _add(dfd, hfd, record, verdict.live, top.get("lease_id") if isinstance(top, dict) else None, default_stale)
+    for m, why in verdict.dead:
         if why == "same-run":
             _warn_same_run(repo, run_id)
         else:
@@ -720,24 +756,23 @@ def holder_of(lease_dir: str, atoms: list, own_run_id: str = "", default_stale: 
 
     "Do I hold it?" questions read the top holder.json, which with several holders is one holder's record
     with the union of the atoms: a scoped holder that is not the top was taken for someone else. This read
-    answers what a scoped join of ATOMS by another run would answer (_join_old_format, _join_holders):
-      - no lockdir: nobody;
-      - a lockdir without `holders/` (a whole-rig holder of this lib, or camera-box's copy), or one whose top
-        names no holder (camera-box's copy took the dir over): while that top lives (old_top_dead: the top
-        heartbeat by its threshold, the run status, the no-holder grace of an acquire in progress) and is
-        not OWN_RUN_ID's, it holds the WHOLE lockdir, whatever atoms it declares (a join is refused);
-      - else, and under a dead or own such top, each holder by member_dead, earliest first; no `resources`
-        = the whole rig.
-    Read-only: under the holders flock (a consistent view against a join or a release), nothing is written,
-    dropped or beaten."""
+    answers what a scoped join of ATOMS by another run would answer, through the join's own `judge` (OWN_RUN_ID
+    in the place of the join's same run, matched by run id), with the threshold of a join that passes none
+    (RIG_LEASE_STALE_SECS, else 5400). Only a missing lockdir is "nobody": a lockdir or parent it cannot open
+    raises (rc 4), never reads as free. Nothing in the lockdir is written: it reads under the holders flock
+    (made beside the lockdir when absent, as by a join) for a view consistent with a join or a release."""
     default_stale = default_stale or default_stale_secs()
-    if not os.path.isdir(lease_dir):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    try:
+        os.close(os.open(lease_dir, flags))
+    except FileNotFoundError:
+        os.stat(os.path.dirname(lease_dir.rstrip("/")) or ".")  # a missing or unsearchable parent raises
         return None
     with rsc.locked(rsc.beside(lease_dir, LOCK_SUFFIX)):
         try:
-            dfd = os.open(lease_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        except (FileNotFoundError, NotADirectoryError):
-            return None
+            dfd = os.open(lease_dir, flags)
+        except FileNotFoundError:
+            return None  # released meanwhile
         try:
             now = time.time()
             top_exists, top = read_json_at(dfd, TOP)
@@ -748,20 +783,8 @@ def holder_of(lease_dir: str, atoms: list, own_run_id: str = "", default_stale: 
                     members = read_members(hfd, now)
                 finally:
                     os.close(hfd)
-            if members is None or not top_is_member(top_exists, top, {m.lease_id for m in members}):
-                own_top = bool(own_run_id) and owner(top)[1] == own_run_id
-                if not own_top and not old_top_dead(dfd, top_exists, top, default_stale, now, status):
-                    return summary(top, top_exists)
-                if members is None:
-                    return None
-            for m in members:
-                if own_run_id and owner(m.data)[1] == own_run_id:
-                    continue
-                if member_dead(m, default_stale, status):
-                    continue
-                if overlap(atoms_of(m.data), atoms):
-                    return summary(m.data)
-            return None
+            mine = (lambda who: who[1] == own_run_id) if own_run_id else (lambda _who: False)
+            return judge(dfd, top_exists, top, members, atoms, mine, default_stale, now, status).in_the_way
         finally:
             os.close(dfd)
 
@@ -810,8 +833,8 @@ def main(argv) -> int:
                 return RC_NONE
             print(line)
             return RC_OK
-    except OSError as exc:
-        return _io_error(str(exc))
+    except Exception as exc:  # every failure is rc 4 with its line, never "free" or "held"
+        return _io_error(f"{type(exc).__name__}: {exc}" if not isinstance(exc, OSError) else str(exc))
     print(__doc__.split("CLI (rig/lib/rig-lease.sh):", 1)[1].rstrip(), file=sys.stderr)
     return 2
 

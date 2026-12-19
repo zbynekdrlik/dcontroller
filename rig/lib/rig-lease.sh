@@ -549,34 +549,62 @@ rig_lease_parent_problem() {
 # A "may this run touch that box?" check must not read the top holder.json (rig_lease_held_by,
 # rig_lease_read_holder_field, rig_lease_holder_covers): with several holders the top is one holder's record
 # with the union of the atoms, so a scoped run that is not the top reads its own hold as someone else's.
-# This asks the holders (rig_lease_holders.py holder, the liveness rules of a join):
-#   rc 0  a LIVE holder other than <own_run_id> covers an atom of the name: its summary line on stdout
-#         (rig_lease_holder_summary's format, `<repo>#<run_id> run_url=<url> job=<job> expected_release_at=<ts>`)
+# This asks what a scoped join of the name by another run would find (rig_lease_holders.py holder, through
+# the join's own decision `judge`, the same holder named):
+#   rc 0  a LIVE holder other than <own_run_id> (matched by run id) covers an atom of the name: its summary
+#         line on stdout, rig_lease_holder_summary's format (`<repo>#<run_id> run_url=<url> job=<job>
+#         expected_release_at=<ts>`, or `unknown (no holder.json present)` for an acquire in progress,
+#         `unknown (corrupt holder.json)` for an unreadable record: both hold)
 #   rc 1  none: a free rig, holders on other atoms only, only <own_run_id>'s holder, dead holders (no line)
 #   rc 2  the name does not resolve: `RIG_LEASE_BAD_RESOURCES=<names>` (as the acquire; a blank name too)
-#   rc 4  a filesystem error: `RIG_LEASE_IO_ERROR=<what>`
-# A whole-rig holder (no resources) covers every atom, and so does camera-box's own copy of this lib while it
-# holds the lockdir (whatever it declares: nobody can join it) while its run lives and it is not
-# <own_run_id>'s; under it dead or the caller's own, the holders are judged as a join judges them. A
-# holder.json not yet written (an acquire in progress) holds the whole rig until the no-holder grace. The
-# answer is always the one a scoped join of the name by another run would give (the same holder named).
-# Read-only: it changes nothing in the lease.
+#   rc 3  the lease parent is unusable: `RIG_LEASE_DIR_UNUSABLE=<parent>` (as the acquire)
+#   rc 4  it could not look (a filesystem error, a helper missing or failing): `RIG_LEASE_IO_ERROR=<what>`
+# Never "free" when it could not look. A whole-rig holder (no resources) covers every atom, and so does
+# camera-box's own copy of this lib over the lockdir while its run lives (whatever it declares: nobody can
+# join it; the :8890 view shows its declared atoms); under it dead or the caller's own, the holders are judged.
+# A holder without its own `stale_secs` is judged by RIG_LEASE_STALE_SECS, else 5400 (a join's default).
+# Nothing in the lockdir is written (it reads under the holders flock beside it, as a join does).
 rig_lease_atom_holder() {
-  local name="${1:-}" own="${2:-}" resolved="" rc=0 py
-  if [ -n "${name//[[:space:],]/}" ]; then
-    resolved="$(rig_lease_resources_resolve "$name")" || rc=$?
+  local name="${1:-}" own="${2:-}" resolved="" rc=0 helper py problem
+  if [ -z "${name//[[:space:],]/}" ]; then
+    echo "[rig-lease] rig_lease_atom_holder: no atom or group given" >&2
+    printf 'RIG_LEASE_BAD_RESOURCES=unresolvable\n'
+    return 2
   fi
-  if [ "$rc" -ne 0 ] || [ -z "$resolved" ]; then
+  for helper in rig_lease_resources.py rig_lease_holders.py; do
+    _rig_lease_helper "$helper" >/dev/null || {
+      printf 'RIG_LEASE_IO_ERROR=lease/%s is not beside this lib\n' "$helper"
+      return 4
+    }
+  done
+  if problem="$(rig_lease_parent_problem)"; then
+    echo "[rig-lease] cannot read the lease -- ${problem}." >&2
+    printf 'RIG_LEASE_DIR_UNUSABLE=%s\n' "$(dirname "$(rig_lease_dir)")"
+    return 3
+  fi
+  resolved="$(rig_lease_resources_resolve "$name")" || rc=$?
+  if [ "$rc" -eq 2 ] || { [ "$rc" -eq 0 ] && [ -z "$resolved" ]; }; then
     name=${name//[$'\r\n']/ }
-    echo "[rig-lease] '${name}' does not resolve (rc ${rc}): the names are the atoms and groups of lease/rig-lease-resources.txt" >&2
+    echo "[rig-lease] '${name}' does not resolve: the names are the atoms and groups of lease/rig-lease-resources.txt" >&2
     printf 'RIG_LEASE_BAD_RESOURCES=%s\n' "${resolved:-unresolvable}"
     return 2
+  fi
+  if [ "$rc" -ne 0 ]; then
+    printf 'RIG_LEASE_IO_ERROR=the resource table did not resolve (rc %s)\n' "$rc"
+    return 4
   fi
   py="$(_rig_lease_helper rig_lease_holders.py)" || {
     printf 'RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib\n'
     return 4
   }
-  python3 -B "$py" holder "$(rig_lease_dir)" "$resolved" "$own"
+  rc=0
+  python3 -B "$py" holder "$(rig_lease_dir)" "$resolved" "$own" || rc=$?
+  case "$rc" in
+    0 | 4) return "$rc" ;;  # 4 printed its RIG_LEASE_IO_ERROR line
+    3) return 1 ;;
+  esac
+  printf 'RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py holder exited %s\n' "$rc"
+  return 4
 }
 
 # rig_lease_acquire <repo> <run_id> <run_url> <job> <expected_release_at> [<stale_secs>] -> the
