@@ -341,6 +341,19 @@ def test_the_venues_are_the_facts_file():
     assert venues["pp"]["lease"] == "pp" and venues["pp"]["readiness_url"].endswith("/api/readiness")
 
 
+def test_the_readiness_address_is_optional_and_only_for_an_https_url(tmp_path):
+    f = tmp_path / "venues.toml"
+    rest = 'lease = "pp"\ncam_login = "c"\nstream_login = "s"\n'
+    f.write_text(f'[pp]\n{rest}readiness_url = "http://x/api/readiness"\n')
+    assert store.load_venues(f)["pp"]["readiness_address"] is None
+    f.write_text(f'[pp]\n{rest}readiness_url = "https://x/api/readiness"\nreadiness_address = "10.0.0.9"\n')
+    assert store.load_venues(f)["pp"]["readiness_address"] == "10.0.0.9"
+    for address, url in (('"10.0.0.9"', "http://x/r"), ('""', "https://x/r"), ("9", "https://x/r")):
+        f.write_text(f'[pp]\n{rest}readiness_url = "{url}"\nreadiness_address = {address}\n')
+        with pytest.raises(store.StoreError, match=r"\[pp\] readiness_address"):
+            store.load_venues(f)
+
+
 def test_a_venue_without_its_facts_is_refused(tmp_path):
     bad = tmp_path / "venues.toml"
     bad.write_text('[pp]\nlease = "pp"\n')

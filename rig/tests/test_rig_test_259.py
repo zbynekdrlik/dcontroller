@@ -8,10 +8,12 @@ fake sshpass (test_e2e_production_load_1569.py's), so the venue's camera address
 from __future__ import annotations
 
 import http.client
+import http.server
 import json
 import os
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import threading
@@ -118,8 +120,8 @@ class FakePorts(rt.Ports):
     def artifact(self, name):
         return {"mediabox-helpers": self.tmp / "mediabox-helpers", "probe-tools": self.tmp / "probe-tools"}[name]
 
-    def http_json(self, url, timeout):
-        self.calls.append(("read", url))
+    def http_json(self, url, timeout, address=None):
+        self.calls.append(("read", url, address))
         r = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
         if isinstance(r, BaseException):
             raise r
@@ -342,11 +344,80 @@ def test_an_unreachable_venue_box_and_an_empty_event_set_fail_by_name(tmp_path):
 def test_the_readiness_url_can_be_given(tmp_path):
     ports = FakePorts(tmp_path)
     _run(tmp_path, ports, "--readiness-url", "http://elsewhere:1/api/readiness")
-    assert ("read", "http://elsewhere:1/api/readiness") in ports.calls
-    ports2 = FakePorts(tmp_path / "b")
-    (tmp_path / "b").mkdir(exist_ok=True)
-    _run(tmp_path / "b", ports2)
-    assert ("read", "http://companion-pp:18797/api/readiness") in ports2.calls
+    # a URL given by hand is dialled as it is: the venue's address belongs to the venue's own URL
+    assert ("read", "http://elsewhere:1/api/readiness", None) in ports.calls
+
+
+def test_the_venues_readiness_is_read_from_the_box_itself_at_its_address(tmp_path):
+    """19.12.2026: the facts named a forwarder somebody starts by hand (companion-pp:18797), so a run failed
+    whenever it was not up. The box serves its page itself over TLS on the venue's LAN (dcontroller#247)."""
+    ports = FakePorts(tmp_path)
+    _run(tmp_path, ports)
+    facts = rt.store.load_venues()["pp"]
+    assert facts["readiness_url"].startswith("https://") and facts["readiness_address"]
+    reads = {c[1:] for c in ports.calls if c[0] == "read"}
+    assert reads == {(facts["readiness_url"], facts["readiness_address"])}
+
+
+def test_a_venue_box_that_does_not_answer_is_named_with_its_address(tmp_path):
+    ports = FakePorts(tmp_path)
+    ports.reads = [OSError("timed out")]
+    step = rt.readiness(ports, "https://dc.example/api/readiness", address="10.0.0.9")
+    assert not step.ok and step.lines == ["the venue's dcontroller (https://dc.example/api/readiness at 10.0.0.9) "
+                                          "does not answer: OSError: timed out"]
+
+
+def test_a_certificate_that_does_not_check_is_no_answer_not_bad_json(tmp_path):
+    ports = FakePorts(tmp_path)  # ssl.SSLCertVerificationError is an OSError AND a ValueError
+    ports.reads = [ssl.SSLCertVerificationError("certificate verify failed")]
+    assert "does not answer: SSLCertVerificationError" in rt.readiness(ports, "https://x/api/readiness").lines[0]
+
+
+class _Box(http.server.BaseHTTPRequestHandler):
+    """A venue box's TLS side: its readiness, and the Host it was asked for."""
+    hosts: list = []
+
+    def do_GET(self):
+        self.hosts.append(self.headers["Host"])
+        code = 200 if self.path == "/api/readiness" else 404
+        body = json.dumps(READY).encode() if code == 200 else b'{"error": "no such page"}'
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def tls_box(tmp_path, monkeypatch):
+    """An HTTPS server on 127.0.0.1 with a certificate for dc.example, which this process trusts."""
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-keyout", str(key), "-out", str(cert), "-days", "2", "-subj", "/CN=dc.example",
+                    "-addext", "subjectAltName=DNS:dc.example"], check=True, capture_output=True)
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    _Box.hosts = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Box)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_read_dials_the_address_and_checks_the_certificate_for_the_urls_name(tls_box):
+    ports = rt.Ports()
+    url = f"https://dc.example:{tls_box}/api/readiness"
+    assert ports.http_json(url, 5, "127.0.0.1") == READY
+    assert _Box.hosts == [f"dc.example:{tls_box}"]
+    with pytest.raises(ssl.SSLCertVerificationError):  # another box behind that address is refused
+        ports.http_json(f"https://other.example:{tls_box}/api/readiness", 5, "127.0.0.1")
+    with pytest.raises(OSError, match="HTTP 404"):
+        ports.http_json(f"https://dc.example:{tls_box}/nothing", 5, "127.0.0.1")
 
 
 # --- the lease -------------------------------------------------------------------------------------------
