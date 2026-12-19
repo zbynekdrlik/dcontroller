@@ -6,8 +6,19 @@
 [pp]
 # the venue's group of rig/lease/rig-lease-resources.txt: pp-cams, strih-pp, stream-pp, resolume-pp
 lease = "pp"
-# GET /api/readiness of PP's dcontroller (#294), as dev1 reaches it (companion-pp: its MagicDNS name on the tailnet)
-readiness_url = "http://companion-pp:18797/api/readiness"
+# GET /api/readiness of PP's dcontroller (#294): the box's own TLS on PP's LAN (#247). Every venue's box has the same
+# name, which dev1 resolves to SNV's box, so the runner dials the address below and checks the certificate for the name
+readiness_url = "https://dcontroller.newlevel.media/api/readiness"
+# PP's box as dev1 reaches it: PP's 10.77.8.x LAN is 10.76.8.x here (companion-pp's subnet route)
+readiness_address = "10.76.8.205"
 # airuleset.py secret exec --file ~/.secrets/<name>: the cameras' root login and the stream box's login
+cam_login = "rig-cam-login"
+stream_login = "rig-cam-login"
+
+[snv]
+# snv-cams, strih-snv, stream-snv, imag, resolume-snv
+lease = "snv"
+# SNV's box: its name resolves to it on dev1
+readiness_url = "https://dcontroller.newlevel.media/api/readiness"
 cam_login = "rig-cam-login"
 stream_login = "rig-cam-login"

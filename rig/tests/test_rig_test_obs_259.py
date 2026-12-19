@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -23,7 +24,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_rig_test_259 import (  # noqa: E402  (the runner's stand-ins)
-    OBS, OBS_OFF, OBS_OUTPUTS, OFF, STREAM_ON, FakePorts, _bash_lease, _bundle, _lease_dir, _off, _run, _slow_grade,
+    NO_EVENT, OBS, OBS_OFF, OBS_OUTPUTS, OFF, STREAM_ON, FakePorts, _bash_lease, _bundle, _lease_dir, _off, _run, _slow_grade,
     _steps, _when, obs_answer, rt)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lease"))
@@ -258,26 +259,105 @@ def test_the_runner_reads_the_obs_answer_through_the_scripts_own_contract():
 
 @pytest.mark.parametrize("pre, line", [
     ((1, obs_answer(STREAM_ON, STREAM_ON), ""),
-     f"{OBS}: the stream is already on: the grade did not start and nothing is stopped (an event may be live)"),
-    ((1, obs_answer(ON, ON), ""), f"{OBS}: the stream and the recording are already on: the grade did not start "
+     f"{OBS}: the stream is already on: the STEP did not start and nothing is stopped (an event may be live)"),
+    ((1, obs_answer(ON, ON), ""), f"{OBS}: the stream and the recording are already on: the STEP did not start "
                                   "and nothing is stopped (an event may be live)"),
     ((2, None, "obs-outputs: OBS of venue pp could not be read: ConnectionRefusedError: [Errno 111] refused\n"),
-     f"{OBS} could not be read before the grade (rc 2): the grade did not start"),
+     f"{OBS} could not be read before the STEP (rc 2): the STEP did not start"),
     (subprocess.TimeoutExpired("obs_outputs.py", 100),
-     f"{OBS} did not answer before the grade in 100 s: the grade did not start"),
+     f"{OBS} did not answer before the STEP in 100 s: the STEP did not start"),
 ], ids=["stream-on", "both-on", "not-read", "no-answer"])
-def test_the_grade_starts_only_when_obs_reads_both_outputs_off(tmp_path, pre, line):
+@pytest.mark.parametrize("step", ["load", "grade"])
+def test_the_load_and_the_grade_start_only_when_obs_reads_both_outputs_off(tmp_path, pre, line, step):
     """The drive's own refusal comes after rig_links_check's first reads: a grade that dies or is stopped before it
-    was never refused, so only the runner's own read lets the clean-up stop anything."""
-    ports = FakePorts(tmp_path, obs_pre=pre)
+    was never refused, so only the runner's own read lets the clean-up stop anything. And an event already live must
+    not get the load either (found by the review of 19.12.2026: the load started before OBS was read)."""
+    ports = FakePorts(tmp_path, obs_pre=pre if step == "load" else [(0, OBS_OFF, ""), pre])
     rc, report = _run(tmp_path, ports)
     assert rc == 2 and report["verdict"] == "error", report
+    failed = report["steps"][3 if step == "load" else 4]
+    assert failed["step"] == step and not failed["ok"] and line.replace("STEP", step) in failed["lines"], failed
+    assert ports.kinds() == {"load": ["read", "read", "obs"],
+                             "grade": ["read", "read", "obs", "event", "load-start", "obs", "load-stop"]}[step]
+    assert not any("--stop" in c[1] for c in ports.calls if c[0] == "obs")
+    clean = next(s for s in report["steps"] if s["step"] == "clean-up")
+    assert clean["ok"] and not any("OBS" in ln for ln in clean["lines"]), "no grade, no clean-up OBS check"
+
+
+@pytest.mark.parametrize("step, event", [("load", ({"event_live": True},)), ("grade", (NO_EVENT, {"event_live": True}))])
+def test_an_event_live_on_the_stream_pc_stops_the_test_before_anything_streams(tmp_path, step, event):
+    """Restreamer sends what OBS streams to the event's viewers as soon as it comes, so a test stream started while an
+    event is live, its own stream not yet on, would be on air."""
+    ports = FakePorts(tmp_path, event=event)
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and report["verdict"] == "error"
+    failed = report["steps"][3 if step == "load" else 4]
+    assert failed["step"] == step and failed["lines"] == [
+        f"restreamer on the stream PC has an event live: the test's stream would go out: the {step} did not start"]
+    assert "grade" not in ports.kinds() and "scene-take" not in ports.kinds()
+    assert ("load-start" in ports.kinds()) == (step == "grade")
+
+
+def test_an_event_that_goes_live_while_the_scene_is_taken_starts_no_stream(tmp_path):
+    ports = FakePorts(tmp_path, event=(NO_EVENT, NO_EVENT, {"event_live": True}))
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and "grade" not in ports.kinds() and ports.kinds()[-2:] == ["scene-restore", "load-stop"]
+    assert report["steps"][4]["lines"] == [
+        "restreamer on the stream PC has an event live: the test's stream would go out: the grade did not start"]
+
+
+def test_the_grades_watch_asks_at_its_pace_and_only_a_yes_stops(monkeypatch):
+    clock, asks = [100.0], []
+    answers = [(None, "OSError: down"), (False, ""), (None, "no event_live"), (True, "")]
+
+    def ask():
+        asks.append(clock[0])
+        return answers[len(asks) - 1]
+    monkeypatch.setattr(rt.time, "monotonic", lambda: clock[0])
+    lost = threading.Event()
+    watch = rt.GradeWatch(lost, ask, 10)
+    stopped = []
+    for _ in range(50):
+        stopped.append(watch.is_set())
+        clock[0] += 1
+    assert asks == [110, 120, 130, 140] and stopped.index(True) == 40 and all(stopped[40:])
+    watch = rt.GradeWatch(lost, ask, 10)
+    lost.set()
+    assert watch.is_set() and not watch.live and len(asks) == 4, "a lost lease stops it without an ask"
+
+
+def test_an_event_that_goes_live_during_the_grade_stops_the_tests_stream(tmp_path):
+    """Its viewers would get the test's stream, and the grade's own stop at its end would take the event off air."""
+    live = {"event_live": True}
+    ports = FakePorts(tmp_path, event=(NO_EVENT, NO_EVENT, NO_EVENT, NO_EVENT, OSError("one missed ask"), live))
+    mark, ports.during_grade = _slow_grade(tmp_path)
+    venues = rt.store.load_venues()
+    report = rt.RigTest(ports, "pp-test-1", "pp", 10, venues["pp"], str(tmp_path / "r.json"), event_every=0.1).run()
+    assert report["verdict"] == "error", report
     grade = report["steps"][4]
-    assert grade["step"] == "grade" and not grade["ok"] and line in grade["lines"], grade
-    assert ports.kinds() == ["read", "read", "load-start", "obs", "load-stop"], "no grade, no clean-up OBS check"
-    assert "--stop" not in ports.calls[3][1]
-    assert _steps(report)[-2:] == [("clean-up", True), ("load totals", True)]
-    assert not any("OBS" in ln for ln in report["steps"][5]["lines"]), report["steps"][5]
+    assert grade["step"] == "grade" and grade["lines"] == [
+        "restreamer on the stream PC: an event went live during the grade: the grade was stopped"], grade
+    assert mark.read_text() == "SIGINT", "the grade got its SIGINT: it stops its stream itself"
+    assert _post_obs(ports)[1] == WITH_STOP and ports.kinds()[-3:] == ["obs", "scene-restore", "load-stop"]
+    assert not _lease_dir().exists()
+
+
+@pytest.mark.parametrize("answer", [OSError("timed out"), ValueError("Expecting value"), {"app": "x"}, []])
+def test_an_unread_restreamer_stops_only_a_test_scene_with_the_programs_sound(tmp_path, answer):
+    """stream-pp's restreamer still serves its page there (19.12.2026); its test scene is a generated clip. SNV's nests
+    the program with its sound: it may only be streamed when restreamer says that nobody gets it."""
+    ports = FakePorts(tmp_path / "clip", event=(answer,))
+    rc, report = _run(tmp_path / "clip", ports)
+    assert rc == 0, report
+    note = [ln for ln in report["steps"][4]["lines"] if ln.startswith("note: restreamer on the stream PC does not say")]
+    assert len(note) == 1 and "no sound of the program" in note[0]
+    ports = FakePorts(tmp_path / "nested", event=(answer,))
+    facts = ports.tmp / "mediabox-helpers" / "scripts" / "strih-boxes" / "stream-pp.env"
+    facts.write_text(facts.read_text().replace("DEV_SCENE=clip", "DEV_SCENE=nested-pro"))
+    rc, report = _run(tmp_path / "nested", ports)
+    assert rc == 2 and "load-start" not in ports.kinds()
+    assert any("the test scene carries the program's sound: the load did not start" in ln
+               for ln in report["steps"][3]["lines"]), report["steps"][3]
 
 
 # --- the clean-up ----------------------------------------------------------------------------------------
@@ -308,9 +388,10 @@ def test_the_clean_up_stops_what_the_grade_left_on_and_says_so(tmp_path, monkeyp
     ports.during_grade = leave_the_stream_on
     rc, report = _run(tmp_path, ports)
     assert rc == 1 and report["verdict"] == "fail", report
-    assert ports.kinds() == ["read", "read", "load-start", "obs", "grade", "obs", "load-stop"]
-    pre, post = [c for c in ports.calls if c[0] == "obs"]
-    assert pre[1] == [sys.executable, str(OBS_OUTPUTS), "--venue", "pp"]
+    assert ports.kinds() == ["read", "read", "obs", "event", "load-start", "obs", "event", "scene-take", "event", "grade",
+                             "obs", "scene-restore", "load-stop"]
+    *pre, post = [c for c in ports.calls if c[0] == "obs"]
+    assert [c[1] for c in pre] == [[sys.executable, str(OBS_OUTPUTS), "--venue", "pp"]] * 2
     assert post[1] == WITH_STOP
     assert post[2]["RIG_MEDIABOX_SCRIPTS"] == str(tmp_path / "mediabox-helpers" / "scripts")
     assert post[3], "OBS is checked while the run still holds the lease"
@@ -409,7 +490,8 @@ def test_the_read_after_a_grade_fails_what_is_on_or_not_read(tmp_path, obs, line
     assert rc == 1 and report["verdict"] == "fail", report
     clean = report["steps"][5]
     assert clean["step"] == "clean-up" and not clean["ok"], clean
-    assert [ln for ln in clean["lines"] if OBS in ln] == lines, clean
+    said = [ln for ln in clean["lines"] if OBS in ln]
+    assert said == [*lines, f"{OBS}: the scene is back on 'POST'"], "the outputs first, then the scene"
     assert _post_obs(ports)[1] == READ_ONLY
 
 
@@ -453,7 +535,7 @@ def test_the_clean_up_leaves_obs_alone_when_the_grade_refused_or_never_ran(tmp_p
     ports = FakePorts(tmp_path / "refused", grade=(2, None),
                       grade_err="rig-links-check: refused, the stream PC is already streaming or recording\n")
     rc, report = _run(tmp_path / "refused", ports)
-    assert rc == 2 and ports.kinds().count("obs") == 1 and ports.kinds().index("obs") < ports.kinds().index("grade")
+    assert rc == 2 and ports.kinds().count("obs") == 2 and "obs" not in ports.kinds()[ports.kinds().index("grade"):]
     clean = report["steps"][5]
     assert clean["step"] == "clean-up" and clean["ok"], clean
     assert f"{OBS}: not touched: the grade refused (exit 2), so it started nothing" in clean["lines"]
@@ -462,7 +544,7 @@ def test_the_clean_up_leaves_obs_alone_when_the_grade_refused_or_never_ran(tmp_p
                      ("no-load", {"start": (1, "", "ERROR: the event load is NOT running\n")})):
         ports = FakePorts(tmp_path / name, **kw)
         _, report = _run(tmp_path / name, ports)
-        assert "grade" not in ports.kinds() and "obs" not in ports.kinds(), name
+        assert "grade" not in ports.kinds() and ports.kinds().count("obs") == (name == "no-load"), name
         assert not any("OBS" in ln for s in report["steps"] for ln in s["lines"]), report
 
 
@@ -491,7 +573,7 @@ def test_a_grade_killed_mid_run_still_gets_the_obs_check(tmp_path, monkeypatch):
     assert mark.read_text() == "started", "the child never ran a finally: it was killed"
     assert rc == 2 and [s for s, _ in _steps(report)] == ["prepare", "lease", "readiness", "load", "stopped",
                                                          "clean-up", "load totals"]
-    assert ports.kinds()[-2:] == ["obs", "load-stop"] and _post_obs(ports)[1] == WITH_STOP
+    assert ports.kinds()[-3:] == ["obs", "scene-restore", "load-stop"] and _post_obs(ports)[1] == WITH_STOP
     clean = report["steps"][5]
     assert clean["ok"] and f"{OBS}: the stream was still on: stopped (off after 0.4 s)" in clean["lines"], clean
     assert not _lease_dir().exists()
@@ -506,7 +588,7 @@ def test_a_lost_lease_reads_obs_but_never_stops_it(tmp_path):
     report = rt.RigTest(ports, "pp-test-1", "pp", 10, venues["pp"], str(tmp_path / "r.json"), beat_every=0.1).run()
     releaser.join(timeout=30)
     assert report["verdict"] == "error"
-    post = [c for c in ports.calls if c[0] == "obs"][1:]
+    post = [c for c in ports.calls if c[0] == "obs"][2:]
     assert len(post) == 1 and post[0][1] == READ_ONLY, post
     clean = report["steps"][5]
     assert f"FAIL: {OBS}: the stream is on, not stopped: the lease is no longer this run's" in clean["lines"], clean

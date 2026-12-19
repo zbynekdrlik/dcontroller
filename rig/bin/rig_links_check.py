@@ -177,7 +177,7 @@ def venue(name):
             v["camera_net"] = facts["STRIH_CAMERA_DEV1_NET"]
     if not {"strih", "stream", "cameras"} <= set(v):
         raise SystemExit(f"rig-links-check: the box facts declare no whole venue '{name}'")
-    if v["camera_net"] in ("", "none"):
+    if v["camera_net"] in ("", "none", "direct"):  # direct: camera_resolve's own address (dcontroller#259)
         v["camera_net"] = "10.77.9"
     return v
 

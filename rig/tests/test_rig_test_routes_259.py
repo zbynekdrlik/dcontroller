@@ -170,7 +170,7 @@ def test_a_runner_that_died_after_its_lease_names_the_clean_up_that_did_not_run(
         assert run["steps"][-1] == {"step": "runner", "ok": False, "lines": [
             f"the runner ended without finishing its report (no lock, unit rig-test-{dead} not running)",
             "its clean-up did not run or did not finish: the event load may still run, the stream PC's OBS may "
-            "still stream and record, and the lease stays held until its beat is stale"]}
+            "still stream and record and show the test scene, and the lease stays held until its beat is stale"]}
 
 
 def test_a_runner_that_ends_between_the_read_and_the_check_keeps_its_verdict(tmp_path):
@@ -236,8 +236,8 @@ def test_a_token_file_others_can_read_refuses_every_start(tmp_path):
 
 
 @pytest.mark.parametrize("body, error", [
-    ({"venue": "snv", "minutes": 10}, "venue must be one of: pp"),
-    ({"minutes": 10}, "venue must be one of: pp"),
+    ({"venue": "xyz", "minutes": 10}, "venue must be one of: pp, snv"),
+    ({"minutes": 10}, "venue must be one of: pp, snv"),
     ({"venue": "pp", "minutes": 0}, "minutes must be a whole number from 1 to 30"),
     ({"venue": "pp", "minutes": 31}, "minutes must be a whole number from 1 to 30"),
     ({"venue": "pp", "minutes": "10"}, "minutes must be a whole number from 1 to 30"),
@@ -337,8 +337,25 @@ def test_a_report_file_that_names_another_id_is_not_read(tmp_path):
 
 def test_the_venues_are_the_facts_file():
     venues = store.load_venues()
-    assert set(venues) == {"pp"}
-    assert venues["pp"]["lease"] == "pp" and venues["pp"]["readiness_url"].endswith("/api/readiness")
+    assert set(venues) == {"pp", "snv"}
+    for name, venue in venues.items():
+        assert venue["lease"] == name and venue["readiness_url"].startswith("https://")
+        assert venue["readiness_url"].endswith("/api/readiness")
+    # the one name every venue's box has is SNV's on dev1; PP's box is dialled at its own address
+    assert venues["pp"]["readiness_address"] and venues["snv"]["readiness_address"] is None
+
+
+def test_the_readiness_address_is_optional_and_only_for_an_https_url(tmp_path):
+    f = tmp_path / "venues.toml"
+    rest = 'lease = "pp"\ncam_login = "c"\nstream_login = "s"\n'
+    f.write_text(f'[pp]\n{rest}readiness_url = "http://x/api/readiness"\n')
+    assert store.load_venues(f)["pp"]["readiness_address"] is None
+    f.write_text(f'[pp]\n{rest}readiness_url = "https://x/api/readiness"\nreadiness_address = "10.0.0.9"\n')
+    assert store.load_venues(f)["pp"]["readiness_address"] == "10.0.0.9"
+    for address, url in (('"10.0.0.9"', "http://x/r"), ('""', "https://x/r"), ("9", "https://x/r")):
+        f.write_text(f'[pp]\n{rest}readiness_url = "{url}"\nreadiness_address = {address}\n')
+        with pytest.raises(store.StoreError, match=r"\[pp\] readiness_address"):
+            store.load_venues(f)
 
 
 def test_a_venue_without_its_facts_is_refused(tmp_path):

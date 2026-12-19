@@ -8,10 +8,12 @@ fake sshpass (test_e2e_production_load_1569.py's), so the venue's camera address
 from __future__ import annotations
 
 import http.client
+import http.server
 import json
 import os
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import threading
@@ -30,6 +32,7 @@ import test_e2e_production_load_1569 as load_base  # noqa: E402  (its fake sshpa
 
 CAMSET = ROOT / "rig" / "tests" / "camera_box_copy" / "camera-set.sh"
 OBS_OUTPUTS = BIN / "obs_outputs.py"
+OBS_SCENE = BIN / "obs_scene.py"
 STRIH_PP = """STRIH_ROLE=strih
 STRIH_VENUE=pp
 STRIH_IP=10.77.8.202
@@ -43,6 +46,7 @@ STRIH_IP=10.77.8.204
 STRIH_NDI_PREFIX=STREAM-PP
 STRIH_CAMERAS=none
 STRIH_CAMERA_DEV1_NET=none
+STRIH_STREAM_DEV_SCENE=clip
 """
 STARTED = ("[5/8 load] issue 1569: the event load for 900s -- cambox monitors on cam1 cam4 ('STRIH-PP (interkom)'), "
            "2 phone(s) on the hub MJPEG (phones on http://10.77.8.202:8790/interkom.mjpeg), the shading panel + "
@@ -67,6 +71,8 @@ def obs_answer(before, after, stopped=(), stop_failed=None, off_after=None, erro
 
 
 OBS_OFF = obs_answer(OFF, OFF)
+# restreamer's contract v2 status on the stream PC, as read on stream-snv 19.12.2026
+NO_EVENT = {"app": "restreamer", "contract": 2, "ingest_listening": True, "event_live": False}
 
 
 def _bundle(tmp: Path) -> Path:
@@ -77,6 +83,7 @@ def _bundle(tmp: Path) -> Path:
     (scripts / "strih-boxes" / "stream-pp.env").write_text(STREAM_PP)
     shutil.copy(CAMSET, scripts / "camera-set.sh")
     (scripts / "obs_phase2.py").write_text("raise SystemExit('obs_phase2 stand-in: never run in a test')\n")
+    (scripts / "stream_dev_scene.py").write_text('STREAM_DEV_SCENE = "Development"\n')
     (scripts / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
     (scripts / "capture-release.pin").write_text("CAPTURE_RELEASE_TAG=v1.9.1\n")
     (scripts / "cambox-intercom-release.pin").write_text("INTERCOM_CAMBOX_RELEASE_TAG=v1.9.60\n")
@@ -94,14 +101,20 @@ class FakePorts(rt.Ports):
 
     def __init__(self, tmp: Path, reads=None, start=(0, STARTED, ""), stop=(0, "[load] stopped\n", ""), totals=TOTALS,
                  grade=None, tools_missing=(), websocket=True, grade_err=None, obs_pre=(0, OBS_OFF, ""),
-                 obs=(0, OBS_OFF, "")):
-        self.tmp = _bundle(tmp)
+                 obs=(0, OBS_OFF, ""), scene=(0, "the scene 'POST' changed to 'Development' for the test\n", ""),
+                 scene_back=(0, "the scene is back on 'POST'\n", ""), event=(NO_EVENT,)):
+        self.tmp = tmp if (tmp / "mediabox-helpers").exists() else _bundle(tmp)
+        # obs_scene.py's take (SCENE) and restore (SCENE_BACK): (rc, stdout, stderr) or an exception; SCENE "real"
+        # runs both. A take that changed something leaves its file, as the script does
+        self.scene, self.scene_back = scene, scene_back
         self.reads = list(reads if reads is not None else [READY, READY])
         self.start, self.stop, self.totals = start, stop, totals
         self.grade = grade if grade is not None else (0, {"pass": True, "fails": [], "notes": ["cam4: 1 captured frames lost"]})
         self.grade_err = grade_err
-        # obs_outputs.py before the grade (OBS_PRE) and after it (OBS): (rc, its JSON or raw stdout, stderr), an
-        # exception, or "real" (the script runs, against the bundle's obs_phase2.py)
+        # obs_outputs.py before the load and before the grade (OBS_PRE, a list = one for each) and after the grade
+        # (OBS): (rc, its JSON or raw stdout, stderr), an exception, or "real" (the script runs, against the
+        # bundle's obs_phase2.py); EVENT: restreamer's answers (the last one stays)
+        self.event = list(event)
         self.obs_pre, self.obs = obs_pre, obs
         self.tools_missing, self.websocket = set(tools_missing), websocket
         self.clock = 1000.0
@@ -118,8 +131,14 @@ class FakePorts(rt.Ports):
     def artifact(self, name):
         return {"mediabox-helpers": self.tmp / "mediabox-helpers", "probe-tools": self.tmp / "probe-tools"}[name]
 
-    def http_json(self, url, timeout):
-        self.calls.append(("read", url))
+    def http_json(self, url, timeout, address=None):
+        if url == "http://stream-pp.remote.lan:8910/api/status":
+            self.calls.append(("event", url))
+            got = self.event.pop(0) if len(self.event) > 1 else self.event[0]
+            if isinstance(got, BaseException):
+                raise got
+            return got
+        self.calls.append(("read", url, address))
         r = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
         if isinstance(r, BaseException):
             raise r
@@ -158,6 +177,8 @@ class FakePorts(rt.Ports):
             return rt.Result(rc, f"{last}\n", err)
         if str(OBS_OUTPUTS) in cmd:
             got = self.obs_pre if "grade" not in self.kinds() else self.obs
+            if isinstance(got, list):
+                got = got[self.kinds().count("obs")]
             self.calls.append(("obs", cmd, env, _lease_dir().exists()))
             if got == "real":
                 return super().run(cmd, env, timeout, abort)
@@ -165,6 +186,17 @@ class FakePorts(rt.Ports):
                 raise got
             rc, answer, err = got
             return rt.Result(rc, answer if isinstance(answer, str) else json.dumps(answer) if answer else "", err)
+        if str(OBS_SCENE) in cmd:
+            do = cmd[cmd.index(str(OBS_SCENE)) + 1]
+            self.calls.append((f"scene-{do}", cmd, env, _lease_dir().exists(), abort))
+            if self.scene == "real":
+                return super().run(cmd, env, timeout, abort)
+            got = self.scene if do == "take" else self.scene_back
+            if do == "take" and (isinstance(got, BaseException) or got[0] != 2):
+                Path(cmd[cmd.index("--state") + 1]).write_text('{"program": "POST", "preview": null}')
+            if isinstance(got, BaseException):
+                raise got
+            return rt.Result(*got)
         raise AssertionError(f"unexpected command {cmd}")
 
     def which(self, tool):
@@ -219,8 +251,9 @@ def test_a_ready_rig_under_load_passes_with_every_step_in_order(tmp_path, capsys
     assert report["started"].endswith("Z") and report["ended"].endswith("Z") and report["ended"] >= report["started"]
     for s in report["steps"]:
         assert set(s) == {"step", "ok", "lines"} and all(isinstance(x, str) for x in s["lines"])
-    assert ports.kinds() == ["read", "read", "load-start", "obs", "grade", "obs", "load-stop"]
-    assert ports.calls[5][1][-1] == "--until-off", "a grade that ended by itself: OBS is only read after it"
+    assert ports.kinds() == ["read", "read", "obs", "event", "load-start", "obs", "event", "scene-take", "event", "grade",
+                             "obs", "scene-restore", "load-stop"]
+    assert ports.calls[10][1][-1] == "--until-off", "a grade that ended by itself: OBS is only read after it"
     assert "note: cam4: 1 captured frames lost" in report["steps"][4]["lines"]
     assert "the lease of pp released" in report["steps"][5]["lines"]
     assert f"{OBS}: stream and record off" in report["steps"][5]["lines"]
@@ -342,11 +375,80 @@ def test_an_unreachable_venue_box_and_an_empty_event_set_fail_by_name(tmp_path):
 def test_the_readiness_url_can_be_given(tmp_path):
     ports = FakePorts(tmp_path)
     _run(tmp_path, ports, "--readiness-url", "http://elsewhere:1/api/readiness")
-    assert ("read", "http://elsewhere:1/api/readiness") in ports.calls
-    ports2 = FakePorts(tmp_path / "b")
-    (tmp_path / "b").mkdir(exist_ok=True)
-    _run(tmp_path / "b", ports2)
-    assert ("read", "http://companion-pp:18797/api/readiness") in ports2.calls
+    # a URL given by hand is dialled as it is: the venue's address belongs to the venue's own URL
+    assert ("read", "http://elsewhere:1/api/readiness", None) in ports.calls
+
+
+def test_the_venues_readiness_is_read_from_the_box_itself_at_its_address(tmp_path):
+    """19.12.2026: the facts named a forwarder somebody starts by hand (companion-pp:18797), so a run failed
+    whenever it was not up. The box serves its page itself over TLS on the venue's LAN (dcontroller#247)."""
+    ports = FakePorts(tmp_path)
+    _run(tmp_path, ports)
+    facts = rt.store.load_venues()["pp"]
+    assert facts["readiness_url"].startswith("https://") and facts["readiness_address"]
+    reads = {c[1:] for c in ports.calls if c[0] == "read"}
+    assert reads == {(facts["readiness_url"], facts["readiness_address"])}
+
+
+def test_a_venue_box_that_does_not_answer_is_named_with_its_address(tmp_path):
+    ports = FakePorts(tmp_path)
+    ports.reads = [OSError("timed out")]
+    step = rt.readiness(ports, "https://dc.example/api/readiness", address="10.0.0.9")
+    assert not step.ok and step.lines == ["the venue's dcontroller (https://dc.example/api/readiness at 10.0.0.9) "
+                                          "does not answer: OSError: timed out"]
+
+
+def test_a_certificate_that_does_not_check_is_no_answer_not_bad_json(tmp_path):
+    ports = FakePorts(tmp_path)  # ssl.SSLCertVerificationError is an OSError AND a ValueError
+    ports.reads = [ssl.SSLCertVerificationError("certificate verify failed")]
+    assert "does not answer: SSLCertVerificationError" in rt.readiness(ports, "https://x/api/readiness").lines[0]
+
+
+class _Box(http.server.BaseHTTPRequestHandler):
+    """A venue box's TLS side: its readiness, and the Host it was asked for."""
+    hosts: list = []
+
+    def do_GET(self):
+        self.hosts.append(self.headers["Host"])
+        code = 200 if self.path == "/api/readiness" else 404
+        body = json.dumps(READY).encode() if code == 200 else b'{"error": "no such page"}'
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def tls_box(tmp_path, monkeypatch):
+    """An HTTPS server on 127.0.0.1 with a certificate for dc.example, which this process trusts."""
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-keyout", str(key), "-out", str(cert), "-days", "2", "-subj", "/CN=dc.example",
+                    "-addext", "subjectAltName=DNS:dc.example"], check=True, capture_output=True)
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    _Box.hosts = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Box)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_read_dials_the_address_and_checks_the_certificate_for_the_urls_name(tls_box):
+    ports = rt.Ports()
+    url = f"https://dc.example:{tls_box}/api/readiness"
+    assert ports.http_json(url, 5, "127.0.0.1") == READY
+    assert _Box.hosts == [f"dc.example:{tls_box}"]
+    with pytest.raises(ssl.SSLCertVerificationError):  # another box behind that address is refused
+        ports.http_json(f"https://other.example:{tls_box}/api/readiness", 5, "127.0.0.1")
+    with pytest.raises(OSError, match="HTTP 404"):
+        ports.http_json(f"https://dc.example:{tls_box}/nothing", 5, "127.0.0.1")
 
 
 # --- the lease -------------------------------------------------------------------------------------------
@@ -765,6 +867,21 @@ def test_the_box_facts_follow_rig_links_check_and_its_pins_come_from_the_bundle(
         rt.box_facts(scripts, "snv")
 
 
+def test_cameras_on_this_machines_own_lan_are_dialled_there(tmp_path):
+    """SNV's box facts say `STRIH_CAMERA_DEV1_NET=direct` (camera_resolve's own address); the check dialled
+    `direct.62`, so every SNV camera read "not read" (19.12.2026, read-only run)."""
+    scripts = _bundle(tmp_path) / "mediabox-helpers" / "scripts"
+    boxes = scripts / "strih-boxes"
+    (boxes / "strih-snv.env").write_text(
+        STRIH_PP.replace("=pp", "=snv").replace("10.77.8.202", "10.77.9.22").replace("STRIH-PP", "STRIH-SNV")
+        .replace("CAMERAS=1 4 6 7", "CAMERAS=2 3 5").replace("NET=10.76.9", "NET=direct"))
+    (boxes / "stream-snv.env").write_text(
+        STREAM_PP.replace("=pp", "=snv").replace("10.77.8.204", "10.77.9.204").replace("STREAM-PP", "STREAM-SNV"))
+    v = rt.box_facts(scripts, "snv")
+    assert v["cameras"] == ["cam2", "cam3", "cam5"] and v["camera_net"] == "10.77.9"
+    assert (v["strih"], v["stream"], v["strih_lan"]) == ("10.77.9.22", "10.77.9.204", "10.77.9.22")
+
+
 # --- the load and the grade ------------------------------------------------------------------------------
 
 def test_a_load_that_does_not_start_fails_and_is_still_stopped(tmp_path):
@@ -813,7 +930,8 @@ def test_a_grade_fail_names_every_problem(tmp_path):
     ports = FakePorts(tmp_path, grade=(1, {"pass": False, "fails": ["JXS PGM src: 3 damaged pictures"], "notes": []}))
     rc, report = _run(tmp_path, ports)
     assert rc == 1 and report["verdict"] == "fail"
-    assert report["steps"][4]["lines"] == ["RIG CHECK pp: FAIL", "FAIL: JXS PGM src: 3 damaged pictures"]
+    assert report["steps"][4]["lines"] == ["RIG CHECK pp: FAIL", "FAIL: JXS PGM src: 3 damaged pictures",
+                                           f"{OBS}: the scene 'POST' changed to 'Development' for the test"]
     assert _steps(report)[-2:] == [("clean-up", True), ("load totals", True)]
 
 
@@ -932,7 +1050,7 @@ def test_the_wrapper_refuses_without_its_inputs(tmp_path):
 # --- the command line ------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("argv, words", [
-    (["--venue", "xx"], "unknown venue 'xx' (known: pp)"),
+    (["--venue", "xx"], "unknown venue 'xx' (known: pp, snv)"),
     (["--venue", "pp", "--minutes", "0"], "--minutes must be 1..30"),
     (["--venue", "pp", "--minutes", "31"], "--minutes must be 1..30"),
     (["--venue", "pp", "--id", "Bad Id"], "bad id 'Bad Id'"),

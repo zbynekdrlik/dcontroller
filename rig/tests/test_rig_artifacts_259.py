@@ -126,9 +126,9 @@ def test_the_tests_camera_set_copy_is_the_pinned_bundles():
     """rig/tests/camera_box_copy/camera-set.sh stands in for the bundle's in the load tests (rig/bin/PROVENANCE.md):
     when pins.toml moves to another bundle, refresh the copy from it and its hash here."""
     pins = ra.load_pins()
-    assert "/download/v1.8.40/" in pins["mediabox-helpers"].url
+    assert "/download/v1.8.41/" in pins["mediabox-helpers"].url
     copy = ROOT / "rig" / "tests" / "camera_box_copy" / "camera-set.sh"
-    assert _sha(copy.read_bytes()) == "9ae96d12817459b3358102b3da5808d864444d75a8be11c37e0edb7c79f78bc4"
+    assert _sha(copy.read_bytes()) == "00ca6201289377b72d17a9a3f6251f85fb99771819c45f3c5bfd521ab82b12e2"
 
 
 def test_the_cli_names_an_unknown_input(capsys):

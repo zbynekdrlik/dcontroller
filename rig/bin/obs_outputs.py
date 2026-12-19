@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """dcontroller#259 step 3 -- the stream PC's OBS outputs around the rig test's grade: is the stream on, is the
 recording on; with --stop each one on is stopped and both are read again until off; with --until-off nothing is
-stopped, both are only read again until off (rig_test.py runs it before the grade with neither, and in its clean-up).
+stopped, both are only read again until off (rig_test.py runs it before the load and before the grade with neither,
+and in its clean-up).
 
     obs_outputs.py --venue pp [--stop | --until-off] [--wait 60] [--deadline 80]
 
@@ -30,6 +31,7 @@ names why, no JSON) or usage.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -130,7 +132,25 @@ def outputs(host: str, stop: bool, found: dict, wait: float = WAIT_S, until_off:
     return found
 
 
-def _seconds(text: str) -> float:
+@contextlib.contextmanager
+def limited(secs: float):
+    """OutOfTime raised where the section is once SECS have passed (SIGALRM: the main thread only)."""
+    armed = [True]
+
+    def out_of_time(signum, frame):
+        if armed[0]:
+            raise OutOfTime(f"no answer within {secs:g} s")
+
+    signal.signal(signal.SIGALRM, out_of_time)
+    signal.setitimer(signal.ITIMER_REAL, secs)
+    try:
+        yield
+    finally:
+        armed[0] = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def seconds(text: str) -> float:
     value = float(text)
     if not value > 0:  # 0 would disarm the alarm
         raise argparse.ArgumentTypeError(f"{text} is not a positive number of seconds")
@@ -144,22 +164,12 @@ def main(argv=None) -> int:
     how.add_argument("--stop", action="store_true", help="stop each output that is on, then read both again")
     how.add_argument("--until-off", action="store_true", help="stop nothing, read both again until they are off")
     p.add_argument("--wait", type=float, default=WAIT_S, help="seconds an output may take to read off")
-    p.add_argument("--deadline", type=_seconds, default=DEADLINE_S, help="seconds for the whole check")
+    p.add_argument("--deadline", type=seconds, default=DEADLINE_S, help="seconds for the whole check")
     a = p.parse_args(argv)
-    found, armed = {}, [True]
-
-    def out_of_time(signum, frame):
-        if armed[0]:
-            raise OutOfTime(f"no answer within {a.deadline:g} s")
-
-    signal.signal(signal.SIGALRM, out_of_time)
-    signal.setitimer(signal.ITIMER_REAL, a.deadline)
+    found = {}
     try:
-        try:
+        with limited(a.deadline):
             outputs(rig_links_check.venue(a.venue)["stream"], a.stop, found, a.wait, a.until_off)
-        finally:
-            armed[0] = False
-            signal.setitimer(signal.ITIMER_REAL, 0)
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - venue() and obs_phase2 (no websocket-client) exit
         if "before" not in found:
             _log(f"OBS of venue {a.venue} could not be read: {type(exc).__name__}: {exc}")
