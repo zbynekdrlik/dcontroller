@@ -46,6 +46,7 @@ STRIH_IP=10.77.8.204
 STRIH_NDI_PREFIX=STREAM-PP
 STRIH_CAMERAS=none
 STRIH_CAMERA_DEV1_NET=none
+STRIH_STREAM_DEV_SCENE=clip
 """
 STARTED = ("[5/8 load] issue 1569: the event load for 900s -- cambox monitors on cam1 cam4 ('STRIH-PP (interkom)'), "
            "2 phone(s) on the hub MJPEG (phones on http://10.77.8.202:8790/interkom.mjpeg), the shading panel + "
@@ -70,6 +71,8 @@ def obs_answer(before, after, stopped=(), stop_failed=None, off_after=None, erro
 
 
 OBS_OFF = obs_answer(OFF, OFF)
+# restreamer's contract v2 status on the stream PC, as read on stream-snv 19.12.2026
+NO_EVENT = {"app": "restreamer", "contract": 2, "ingest_listening": True, "event_live": False}
 
 
 def _bundle(tmp: Path) -> Path:
@@ -99,7 +102,7 @@ class FakePorts(rt.Ports):
     def __init__(self, tmp: Path, reads=None, start=(0, STARTED, ""), stop=(0, "[load] stopped\n", ""), totals=TOTALS,
                  grade=None, tools_missing=(), websocket=True, grade_err=None, obs_pre=(0, OBS_OFF, ""),
                  obs=(0, OBS_OFF, ""), scene=(0, "the scene 'POST' changed to 'Development' for the test\n", ""),
-                 scene_back=(0, "the scene is back on 'POST'\n", "")):
+                 scene_back=(0, "the scene is back on 'POST'\n", ""), event=(NO_EVENT,)):
         self.tmp = tmp if (tmp / "mediabox-helpers").exists() else _bundle(tmp)
         # obs_scene.py's take (SCENE) and restore (SCENE_BACK): (rc, stdout, stderr) or an exception; SCENE "real"
         # runs both. A take that changed something leaves its file, as the script does
@@ -108,8 +111,10 @@ class FakePorts(rt.Ports):
         self.start, self.stop, self.totals = start, stop, totals
         self.grade = grade if grade is not None else (0, {"pass": True, "fails": [], "notes": ["cam4: 1 captured frames lost"]})
         self.grade_err = grade_err
-        # obs_outputs.py before the grade (OBS_PRE) and after it (OBS): (rc, its JSON or raw stdout, stderr), an
-        # exception, or "real" (the script runs, against the bundle's obs_phase2.py)
+        # obs_outputs.py before the load and before the grade (OBS_PRE, a list = one for each) and after the grade
+        # (OBS): (rc, its JSON or raw stdout, stderr), an exception, or "real" (the script runs, against the
+        # bundle's obs_phase2.py); EVENT: restreamer's answers (the last one stays)
+        self.event = list(event)
         self.obs_pre, self.obs = obs_pre, obs
         self.tools_missing, self.websocket = set(tools_missing), websocket
         self.clock = 1000.0
@@ -127,6 +132,12 @@ class FakePorts(rt.Ports):
         return {"mediabox-helpers": self.tmp / "mediabox-helpers", "probe-tools": self.tmp / "probe-tools"}[name]
 
     def http_json(self, url, timeout, address=None):
+        if url == "http://stream-pp.remote.lan:8910/api/status":
+            self.calls.append(("event", url))
+            got = self.event.pop(0) if len(self.event) > 1 else self.event[0]
+            if isinstance(got, BaseException):
+                raise got
+            return got
         self.calls.append(("read", url, address))
         r = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
         if isinstance(r, BaseException):
@@ -166,6 +177,8 @@ class FakePorts(rt.Ports):
             return rt.Result(rc, f"{last}\n", err)
         if str(OBS_OUTPUTS) in cmd:
             got = self.obs_pre if "grade" not in self.kinds() else self.obs
+            if isinstance(got, list):
+                got = got[self.kinds().count("obs")]
             self.calls.append(("obs", cmd, env, _lease_dir().exists()))
             if got == "real":
                 return super().run(cmd, env, timeout, abort)
@@ -175,7 +188,7 @@ class FakePorts(rt.Ports):
             return rt.Result(rc, answer if isinstance(answer, str) else json.dumps(answer) if answer else "", err)
         if str(OBS_SCENE) in cmd:
             do = cmd[cmd.index(str(OBS_SCENE)) + 1]
-            self.calls.append((f"scene-{do}", cmd, env, _lease_dir().exists()))
+            self.calls.append((f"scene-{do}", cmd, env, _lease_dir().exists(), abort))
             if self.scene == "real":
                 return super().run(cmd, env, timeout, abort)
             got = self.scene if do == "take" else self.scene_back
@@ -238,9 +251,9 @@ def test_a_ready_rig_under_load_passes_with_every_step_in_order(tmp_path, capsys
     assert report["started"].endswith("Z") and report["ended"].endswith("Z") and report["ended"] >= report["started"]
     for s in report["steps"]:
         assert set(s) == {"step", "ok", "lines"} and all(isinstance(x, str) for x in s["lines"])
-    assert ports.kinds() == ["read", "read", "load-start", "obs", "scene-take", "grade", "obs", "scene-restore",
-                             "load-stop"]
-    assert ports.calls[6][1][-1] == "--until-off", "a grade that ended by itself: OBS is only read after it"
+    assert ports.kinds() == ["read", "read", "obs", "event", "load-start", "obs", "event", "scene-take", "grade", "obs",
+                             "scene-restore", "load-stop"]
+    assert ports.calls[9][1][-1] == "--until-off", "a grade that ended by itself: OBS is only read after it"
     assert "note: cam4: 1 captured frames lost" in report["steps"][4]["lines"]
     assert "the lease of pp released" in report["steps"][5]["lines"]
     assert f"{OBS}: stream and record off" in report["steps"][5]["lines"]

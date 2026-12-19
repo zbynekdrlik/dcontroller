@@ -51,8 +51,10 @@ def _conn(host, password="", port=None):
 
 def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
     """A cut puts its scene on program at once; in Studio Mode the old program goes into the preview when the
-    transition ends, `transition_reads` scene reads later. `operator_cut`: somebody cuts there on the next read
-    after our cut."""
+    transition ends: `transition_reads` scene reads later (the cursor says it runs), or `override_ms` later (a
+    scene's own transition, which the cursor does not show). Somebody else's hands: `operator_cut` / `operator_preview`
+    on the first read after our cut's swap, `cut_at_read` [n, scene] on the n-th scene read. `late_cuts`: a cut is
+    only queued until $FAKE_OBS_STATE's `land` is set."""
     s = _load()
     out = {}
     if rtype in ("SetCurrentProgramScene", "SetCurrentPreviewScene"):
@@ -64,14 +66,23 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
             _save(s)
             raise RuntimeError(rtype + " failed: code 500")
         if rtype == "SetCurrentProgramScene" and not s.get("ignores_cuts"):
-            if s["preview"] is not None:
+            if s["preview"] is not None and "override_ms" in s:
+                s["late_swap"] = [time.time() + s["override_ms"] / 1000, s["program"]]
+            elif s["preview"] is not None:
                 s["swap"] = [s.get("transition_reads", 0), s["program"]]
             s["program"] = name
         elif rtype == "SetCurrentPreviewScene":
             s["preview"] = name
     elif rtype == "GetSceneList":
+        s["reads"] = s.get("reads", 0) + 1
+        if s.get("cut_at_read") and s["reads"] == s["cut_at_read"][0]:
+            s["program"] = s.pop("cut_at_read")[1]
         if s.get("operator_cut") and s["sets"]:
             s["program"] = s.pop("operator_cut")
+        if s.get("operator_preview") and s["sets"] and not s.get("swap"):
+            s["preview"] = s.pop("operator_preview")
+        if s.get("late_swap") and time.time() >= s["late_swap"][0]:
+            s["preview"] = s.pop("late_swap")[1]
         if s.get("swap"):
             if s["swap"][0] <= 0:
                 s["preview"] = s.pop("swap")[1]
@@ -81,6 +92,9 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
                "scenes": [{"sceneName": n} for n in s["scenes"]]}
     elif rtype == "GetCurrentSceneTransitionCursor":
         out = {"transitionCursor": 0.5 if s.get("swap") else 1.0}
+    elif rtype == "GetSceneSceneTransitionOverride":
+        out = {"transitionName": "Fade", "transitionDuration": s["override_ms"]} if "override_ms" in s else {
+            "transitionName": None, "transitionDuration": None}
     elif rtype == "GetStreamStatus":
         out = {"outputActive": s["streaming"]}
     elif rtype == "GetRecordStatus":
@@ -149,12 +163,16 @@ def test_the_test_scene_goes_on_and_what_was_there_comes_back(box, program, prev
     assert r.stdout.strip() == f"the scene is back on '{program}'" + (f" (preview '{preview}')" if preview else "")
 
 
-def test_the_test_scene_already_on_program_is_left_there(box):
-    b = box(program="Development", preview="POST")
-    assert b.run("take").returncode == 0
+@pytest.mark.parametrize("preview", ["POST", "PRO"])
+def test_the_test_scene_already_on_program_is_left_there_and_said(box, preview):
+    """A run killed during its grade leaves it on: the next report must not read as if it had put it there."""
+    b = box(program="Development", preview=preview)
+    r = b.run("take")
+    assert r.returncode == 0 and r.stdout.startswith(
+        f"the test scene 'Development' (preview '{preview}') was already on program: nothing is changed"), r.stdout
     r = b.run("restore")
-    assert r.returncode == 0 and "as before the test" in r.stdout
-    assert b.read()["sets"] == [] and b.on() == ("Development", "POST")
+    assert r.returncode == 0 and r.stdout.strip() == "the scene was not changed"
+    assert b.read()["sets"] == [] and b.on() == ("Development", preview)
 
 
 @pytest.mark.parametrize("state, words", [
@@ -172,13 +190,17 @@ def test_a_take_that_could_not_be_undone_changes_nothing(box, state, words):
     assert b.read()["sets"] == [] and not b.found.exists()
 
 
-def test_a_cut_obs_does_not_do_is_not_done_and_can_still_be_restored(box):
+def test_a_cut_obs_never_confirmed_may_still_land_so_the_restore_never_says_ok(box):
+    """OBS stuck, the cut still queued: one read of the old scene proves nothing (review of 19.12.2026)."""
     b = box(ignores_cuts=True)
     r = b.run("take", "--deadline", "3")
     assert r.returncode == 1 and r.stdout.startswith("the scene could not be changed: "), r.stdout + r.stderr
     assert [s[1] for s in b.read()["sets"]] == ["Development"], "one cut, never a second one over an operator's"
     r = b.run("restore")
-    assert r.returncode == 0 and r.stdout.strip() == "the scene is on 'POST' (preview 'Development') as before the test"
+    assert r.returncode == 1 and b.read()["sets"] == [["SetCurrentProgramScene", "Development"]]
+    assert r.stdout.startswith("OBS never confirmed the cut to 'Development': it may still land; now 'POST' ")
+    b.change(program="Development", preview="POST", ignores_cuts=False)  # it landed: now it can be put back
+    assert b.run("restore").returncode == 0 and b.on() == ("POST", "Development")
 
 
 def test_an_operators_cut_after_ours_is_left(box):
@@ -209,6 +231,39 @@ def test_a_preview_chosen_during_the_test_stays(box):
     assert b.run("take").returncode == 0
     b.change(preview="PRE")
     assert b.run("restore").returncode == 0 and b.on() == ("POST", "PRE")
+
+
+@pytest.mark.parametrize("do", ["take", "restore"])
+def test_a_cut_between_the_read_and_ours_is_judged_again(box, do):
+    """Somebody puts PRO on air between the read that was judged and our cut: PRO is never cut away."""
+    b = box()
+    if do == "restore":
+        assert b.run("take").returncode == 0
+    b.change(sets=[], reads=0, cut_at_read=[2, "PRO"])
+    r = b.run(do)
+    assert b.on()[0] == "PRO" and b.read()["sets"] == [], r.stdout + r.stderr
+    assert r.returncode == (2 if do == "take" else 0)
+    assert ("'PRO' is on program" in r.stderr) if do == "take" else ("somebody cut to 'PRO' meanwhile" in r.stdout)
+    assert b.found.exists() == (do == "restore"), "a take that sent nothing leaves nothing to put back"
+
+
+@pytest.mark.parametrize("chosen", ["PRO", "PRE"])
+def test_a_preview_chosen_while_the_scene_goes_back_stays(box, chosen):
+    b = box()
+    assert b.run("take").returncode == 0
+    b.change(sets=[], operator_preview=chosen)
+    r = b.run("restore")
+    assert r.returncode == 0 and b.on() == ("POST", chosen), r.stdout + r.stderr
+    assert r.stdout.strip() == f"the scene is back on 'POST' (preview '{chosen}')"
+
+
+def test_a_scenes_own_transition_is_waited_out(box):
+    """Studio Mode swaps when the transition ends; the cursor does not show a scene's own (override) transition."""
+    b = box(preview="PRE", override_ms=3000)
+    assert b.run("take").returncode == 0 and b.on() == ("Development", "POST")
+    r = b.run("restore")
+    assert r.returncode == 0 and "late_swap" not in b.read(), "the report came before OBS's swap"
+    assert b.on() == ("POST", "PRE")
 
 
 def test_a_restore_without_a_take_touches_nothing(box):
@@ -255,6 +310,16 @@ def test_a_scene_taken_halfway_is_restored(tmp_path):
     rc, report = _run(tmp_path, ports)
     assert rc == 2 and "grade" not in ports.kinds()
     assert ports.kinds()[-2:] == ["scene-restore", "load-stop"]
+
+
+def test_a_lease_lost_while_the_scene_goes_back_stops_it(tmp_path):
+    ports = FakePorts(tmp_path, scene_back=rt.LeaseLost())
+    rc, report = _run(tmp_path, ports)
+    [call] = [c for c in ports.calls if c[0] == "scene-restore"]
+    assert call[4] is not None, "the restore watches the lease's beat"
+    clean = report["steps"][5]
+    assert not clean["ok"] and (f"FAIL: {OBS}: the lease was lost while the scene was put back: check it; 'POST' was on "
+                                "program before the test") in clean["lines"], clean
 
 
 def test_a_take_that_does_not_end_is_an_error_and_restored(tmp_path):
