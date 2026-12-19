@@ -61,8 +61,12 @@ def test_no_camera_is_refused():
 class _Panel(http.server.BaseHTTPRequestHandler):
     puts = []
     cameras = [
-        {"id": "cam1", "control": "ok", "tally": None, "params": {"kelvin": 5600}},
-        {"id": "cam3", "control": "ok", "tally": "pgm", "params": {"kelvin": 4300}},
+        # the shape of bkshading 0.2.38's GET /api/cameras, read at PP 19.12.2026: the camera's values are the
+        # relay's, under `state.params`; there is no `params` beside `control`
+        {"id": "cam1", "control": "ok", "tally": None, "state": {"online": True, "params": {"kelvin": 5600}}},
+        {"id": "cam3", "control": "ok", "tally": "pgm", "state": {"online": True, "params": {"kelvin": 4300}}},
+        {"id": "cam4", "control": "relay-unreachable", "tally": None, "state": None},
+        {"id": "cam5", "control": "ok", "tally": None, "state": {"online": True, "params": {"kelvin": None}}},
     ]
 
     def log_message(self, *a):
@@ -133,6 +137,17 @@ def test_stefan_rewrites_the_current_kelvin_and_skips_a_camera_on_program(panel)
     rep = dict(kv.split("=") for kv in r.stdout.split("shading: ")[1].split())
     assert int(rep["previews"]) > 0 and rep["preview_errors"] == "0"
     assert int(rep["steps"]) >= 1 and int(rep["skipped"]) >= 1 and rep["step_errors"] == "0"
+
+
+def test_a_camera_without_a_step_is_named_with_its_reason(panel):
+    """19.12.2026, the first run from dcontroller: steps=0 skipped=169 and not a word why."""
+    r = subprocess.run(["bash", str(SHADING), "11", panel, "cam3", "cam4", "cam5", "cam9"], capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode == 0 and _Panel.puts == []
+    lines = r.stdout.splitlines()
+    assert " steps=0 " in lines[0] and lines[1:] == [
+        "shading: no step on cam3: on program", "shading: no step on cam4: relay-unreachable",
+        "shading: no step on cam5: its kelvin is not read", "shading: no step on cam9: the panel does not list it"]
 
 
 def test_a_stop_before_the_end_still_reports(panel, tmp_path):

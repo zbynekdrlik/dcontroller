@@ -53,7 +53,9 @@ STARTED = ("[5/8 load] issue 1569: the event load for 900s -- cambox monitors on
            "active shading over: cam1 cam4 cam6 cam7 (panel http://10.77.8.202:8770)\n"
            "    cam1 monitor: ok display\n    cam4 monitor: ok display\n"
            "    stream box: ok phones;ok shading;\n    ok: the event load runs (issue 1569)\n")
-TOTALS = ("cam1 monitor: 5s window: 150 frames = 30.00 fps\ncam4 monitor: 5s window: 149 frames = 29.80 fps\n"
+# ndi-recv-probe's last line: `rate: …` when it is stopped inside its run (as the load's stop does), `TOTAL: …` at its end
+TOTALS = ("cam1 monitor: rate: 30.0 fps (150 frames / 5.01s)\n"
+          "cam4 monitor: TOTAL: 8940 frames in 300.00s active = 29.80 fps\n"
           "stream box stream-pp.remote.lan:\nphones: viewer 1 connections=120 bytes=2500000\n"
           "phones: viewer 2 connections=120 bytes=2400000\n"
           "shading: previews=1800 preview_errors=0 steps=300 step_errors=0 skipped=40\n")
@@ -950,8 +952,8 @@ def test_a_grade_without_a_verdict_is_an_error_and_the_rig_is_still_cleaned(tmp_
 
 
 def test_a_load_that_did_not_reach_its_targets_fails_even_when_the_grade_passed(tmp_path):
-    totals = TOTALS.replace("bytes=2400000", "bytes=0").replace("cam4 monitor: 5s window: 149 frames = 29.80 fps",
-                                                                 "cam4 monitor: (no answer)")
+    totals = TOTALS.replace("bytes=2400000", "bytes=0").replace(
+        "cam4 monitor: TOTAL: 8940 frames in 300.00s active = 29.80 fps", "cam4 monitor: (no answer)")
     ports = FakePorts(tmp_path, totals=totals)
     rc, report = _run(tmp_path, ports)
     assert rc == 1 and report["verdict"] == "fail"
@@ -1000,14 +1002,32 @@ def test_the_partial_report_is_written_after_every_step(tmp_path):
 
 def test_load_totals_read_the_libs_own_report():
     step = rt.load_totals(TOTALS, ["cam1", "cam4"], 2)
-    assert step.ok and step.lines == ["cam1 monitor: 30.00 fps", "cam4 monitor: 29.80 fps", "2 phone(s): 4900000 bytes",
-                                      "shading: 1800 previews, 0 errors"]
+    assert step.ok and step.lines == ["cam1 monitor: 30.0 fps", "cam4 monitor: 29.80 fps", "2 phone(s): 4900000 bytes",
+                                      "shading: 1800 previews, 0 errors, 300 steps, 0 failed"]
     assert rt.load_totals("", ["cam1"], 1).lines == ["cam1 monitor received no frames: no line in the totals",
                                                      "phone 1 got no picture: no line in the totals",
                                                      "the shading panel got no preview: no line in the totals",
                                                      "1 phone(s): 0 bytes"]
     bad = rt.load_totals(TOTALS.replace("previews=1800", "previews=0"), [], 0)
     assert not bad.ok and bad.lines[0].startswith("the shading panel got no preview: shading: previews=0")
+    still = rt.load_totals("cam1 monitor: rate: 0.0 fps (0 frames / 5.01s)\n", ["cam1"], 0)
+    assert still.lines[0] == "cam1 monitor received no frames: cam1 monitor: rate: 0.0 fps (0 frames / 5.01s)"
+
+
+def test_a_shading_load_without_one_step_fails_with_each_cameras_reason():
+    """SNV, 19.12.2026 15:02: 1782 previews, steps=0 skipped=169, and the totals said nothing: the event's active
+    shading had not run."""
+    text = ("shading: previews=1782 preview_errors=0 steps=0 step_errors=0 skipped=169\n"
+            "shading: no step on cam3: no-camera-link\nshading: no step on cam5: on program\n")
+    step = rt.load_totals(text, [], 0)
+    assert not step.ok and step.lines == [
+        "the active shading made no step: cam3: no-camera-link, cam5: on program",
+        "shading: 1782 previews, 0 errors, 0 steps, 0 failed"]
+    one = rt.load_totals(text.replace("steps=0 step", "steps=4 step"), [], 0)
+    assert one.ok and one.lines == ["shading: 1782 previews, 0 errors, 4 steps, 0 failed",
+                                    "shading: no step on cam3: no-camera-link", "shading: no step on cam5: on program"]
+    failed = rt.load_totals(text.replace("steps=0 step_errors=0", "steps=4 step_errors=2"), [], 0)
+    assert not failed.ok and failed.lines[0] == "the active shading: 2 of 6 steps failed"
 
 
 def test_the_planned_load_comes_from_the_start_line():
