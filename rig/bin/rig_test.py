@@ -24,7 +24,8 @@ The steps, in order, each one entry of the report (rig_test_store.py holds its f
                the grade does not start and nothing of OBS is stopped. The test scene goes on program
                (rig/bin/obs_scene.py take; not possible = an error). Then rig/bin/rig_links_check.py
                --venue V --minutes N --drive: stream + record on for the window and off after it, every link graded
-               over the window; a stop it could not do (only a line on its stderr) fails it
+               over the window; a stop it could not do (only a line on its stderr) fails it. Restreamer is asked on
+               every 10 s: an event that goes live stops the grade (= an error)
   clean-up     always, each part even when another fails: after a grade that ran (OBS read off before it) and did
                not refuse, OBS checked first, right after it and under the lease: an output on is stopped only when
                the grade may have left it on (interrupted, timed out, killed, a failed stop on its stderr), else OBS
@@ -111,6 +112,7 @@ STOP_S = KILL_S + CLEANUP_S  # a stop: the running child's interruption, then th
 # the lease's declared hold past the window: every step's own limit after the acquire, plus a margin
 HOLD_EXTRA_S = (READ_BUDGET_S + READ_INTERVAL_S + 2 * (OBS_TIMEOUT_S + READ_TIMEOUT_S) + LOAD_TIMEOUT_S
                 + SCENE_TIMEOUT_S + GRADE_EXTRA_S + 5 * KILL_S + CLEANUP_S + 60)
+EVENT_EVERY_S = 10        # how often restreamer is asked during the grade whether an event is live
 POLL_S = 1.0              # how often a running command looks whether the lease was lost
 TAIL = 15
 EXIT = {"pass": 0, "fail": 1, "error": 2}
@@ -122,6 +124,22 @@ class Stopped(Exception):
 
 class LeaseLost(Exception):
     """The lease's beat said it is not this run's any more: the step running stops, the clean-up still runs."""
+
+
+class GradeWatch:
+    """What stops a running grade: the lease LOST, or an event live on the stream PC (ASK, every EVERY seconds: the
+    event's viewers would get the test's stream, and the grade's own stop at its end would take the event off air).
+    Ports.run asks `is_set()` every POLL_S. An ask without an answer changes nothing: the next one comes."""
+
+    def __init__(self, lost: threading.Event, ask, every: float):
+        self.lost, self.ask, self.every, self.live = lost, ask, every, False
+        self.asked = time.monotonic()  # the runner asked right before the grade
+
+    def is_set(self) -> bool:
+        if not self.lost.is_set() and not self.live and time.monotonic() - self.asked >= self.every:
+            self.live = self.ask()[0] is True
+            self.asked = time.monotonic()
+        return self.live or self.lost.is_set()
 
 
 class Failed(Exception):
@@ -212,9 +230,10 @@ class Ports:
                 raise OSError(f"HTTP {r.status}")
             return json.loads(r.read(MAX_ANSWER))
 
-    def run(self, cmd: list, env: dict, timeout: float, abort: threading.Event | None = None) -> Result:
-        """One command in a session of its own. On a timeout, a stop or ABORT set (the lease lost) its group gets
-        SIGINT, then SIGKILL, and subprocess.TimeoutExpired / Stopped / LeaseLost goes on."""
+    def run(self, cmd: list, env: dict, timeout: float, abort: threading.Event | GradeWatch | None = None) -> Result:
+        """One command in a session of its own. On a timeout, a stop or ABORT set (the lease lost; the grade's: or an
+        event live) its group gets SIGINT, then SIGKILL, and subprocess.TimeoutExpired / Stopped / LeaseLost goes
+        on."""
         if abort is not None and abort.is_set():
             raise LeaseLost()
         deadline = time.monotonic() + timeout
@@ -586,12 +605,12 @@ class RigTest:
     """One run: the steps, the clean-up, the report."""
 
     def __init__(self, ports: Ports, run_id: str, venue: str, minutes: int, facts: dict, out: str,
-                 readiness_url: str | None = None, beat_every: float = BEAT_S):
+                 readiness_url: str | None = None, beat_every: float = BEAT_S, event_every: float = EVENT_EVERY_S):
         self.ports, self.id, self.venue, self.minutes, self.facts, self.out = ports, run_id, venue, minutes, facts, out
         # the facts' address is the facts' URL's own: a URL given by hand is dialled as it is
         self.url = readiness_url or facts["readiness_url"]
         self.address = None if readiness_url else facts["readiness_address"]
-        self.beat_every = beat_every
+        self.beat_every, self.event_every = beat_every, event_every
         self.report = {"id": run_id, "venue": venue, "minutes": minutes, "started": store.utc(ports.now()),
                        "ended": None, "verdict": None, "steps": []}
         self.boxes, self.scripts, self.probe, self.work = None, None, None, None
@@ -604,6 +623,7 @@ class RigTest:
         # every stop done, then an output on is somebody else's and the clean-up only reads
         self.obs_was_off, self.grade_refused, self.grade_left_on = False, False, True
         self.scene_state = ""  # obs_scene.py's file, named before its take runs: what was on program before the test
+        self.scene_left = []   # what the take said when it changed nothing (no file): the clean-up says it
 
     # -- the report ----------------------------------------------------------------------------------------
     def save(self) -> None:
@@ -697,6 +717,15 @@ class RigTest:
         cmd = [sys.executable, str(OBS_OUTPUTS), "--venue", self.venue] + ([flag] if flag else [])
         return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), OBS_TIMEOUT_S, abort=abort)
 
+    def _event_live(self) -> tuple:
+        """Restreamer on the stream PC: -> (is an event live: True, False or None = it does not say, why None)."""
+        try:
+            answer = self.ports.http_json(f"http://{self.boxes['stream']}:{RESTREAMER_PORT}/api/status", READ_TIMEOUT_S)
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+        live = answer.get("event_live") if isinstance(answer, dict) else None
+        return (live, "") if isinstance(live, bool) else (None, "its status has no event_live")
+
     def _stream_pc_free(self, step: str) -> tuple:
         """Before the load and again before the grade (STEP): -> (None, notes) when nobody uses the stream PC, else
         (STEP's Step, an error, []). Its OBS reads both outputs off: the drive's own refusal comes only after its
@@ -717,12 +746,7 @@ class RigTest:
         if on:
             return Step(step, False, [f"{OBS_NAME}: {' and '.join(on)} {'is' if len(on) == 1 else 'are'} already on: "
                                       f"{no} and nothing is stopped (an event may be live)"]), []
-        live, why = None, "its status has no event_live"
-        try:
-            answer = self.ports.http_json(f"http://{self.boxes['stream']}:{RESTREAMER_PORT}/api/status", READ_TIMEOUT_S)
-            live = answer.get("event_live") if isinstance(answer, dict) else None
-        except (OSError, http.client.HTTPException, ValueError) as exc:
-            why = f"{type(exc).__name__}: {exc}"
+        live, why = self._event_live()
         if live is True:
             return Step(step, False, [f"{RESTREAMER} has an event live: the test's stream would go out: {no}"]), []
         if live is False:
@@ -739,7 +763,7 @@ class RigTest:
 
     def _take_scene(self) -> tuple:
         """-> (lines for the grade, None), or ([], the grade's Step, an error): the test's stream never carries the
-        scene that was on program (the venue mixer's sound is in it)."""
+        scene an operator left on program."""
         self.scene_state = os.path.join(self.work, "obs-scene.json")
         try:
             r = self._scene_run("take", abort=self.abort)
@@ -749,7 +773,11 @@ class RigTest:
         if r.rc != 0:
             return [], Step("grade", False, [f"{OBS_NAME}: the test scene is not on program (rc {r.rc}): the grade did "
                                              "not start"] + _tail(r.out + r.err))
-        return [f"{OBS_NAME}: {ln}" for ln in _tail(r.out)], None
+        said = [f"{OBS_NAME}: {ln}" for ln in _tail(r.out)]
+        if not os.path.exists(self.scene_state):  # the test scene was on already
+            self.scene_left = said
+            return [], None
+        return said, None
 
     def _restore_scene(self) -> tuple:
         """The program and the preview found before the test go back, after OBS's outputs were checked and while the
@@ -757,7 +785,7 @@ class RigTest:
         holder's (camera-box's E2E uses the same test scene): only named."""
         was = obs_scene.load_state(self.scene_state)
         if was is None:  # the take refused, found the test scene on already or never ran: nothing was changed
-            return True, []
+            return True, self.scene_left
         before = f"'{was['program']}' was on program before the test"
         if self.abort.is_set():
             return False, [f"FAIL: {OBS_NAME}: the scene is not put back: the lease is no longer this run's; {before}"]
@@ -787,8 +815,13 @@ class RigTest:
         cmd = [sys.executable, str(LINKS_CHECK), "--venue", self.venue, "--minutes", str(self.minutes), "--drive",
                "--out", result]
         limit = self.minutes * 60 + GRADE_EXTRA_S
+        watch = GradeWatch(self.abort, self._event_live, self.event_every)
         try:
-            r = self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), limit, abort=self.abort)
+            r = self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), limit, abort=watch)
+        except LeaseLost:
+            if not watch.live:
+                raise
+            return Step("grade", False, [f"{RESTREAMER}: an event went live during the grade: the grade was stopped"]), True
         except subprocess.TimeoutExpired:
             return Step("grade", False, [f"the grade did not end in {limit} s"]), True
         try:

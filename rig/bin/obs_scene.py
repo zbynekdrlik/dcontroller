@@ -25,7 +25,8 @@ still shows the old scene (the cut may land later). Else the program and, in Stu
 
 Somebody else may work in the same OBS. A cut is sent only from the very scenes that were judged (else they are judged
 again), the preview is replaced only while it holds the scene our own cut moved there, and a program that changes
-after our cut is somebody's: the command ends and names it. Each cut is read back: no transition running (a scene's
+after our cut is somebody's: the command ends and names it. No cut is sent while a transition runs (OBS would change
+only the program's name and drop it). Each cut is read back: no transition running (a scene's
 own one is waited out, the cursor does not show it), then STABLE_READS unchanged reads, because Studio Mode moves the
 old program into the preview only when the transition ends.
 
@@ -103,11 +104,21 @@ class Scenes:
         ms = r.get("transitionDuration")
         return ms / 1000 if isinstance(ms, (int, float)) else OWN_TRANSITION_S
 
+    def _wait_out(self, program: str) -> None:
+        """Until no transition runs: the one the cursor shows, and the one PROGRAM itself may have come on with."""
+        until = time.monotonic() + self._own_transition_s(program)
+        while self._moving() or time.monotonic() < until:
+            time.sleep(READ_EVERY_S)
+
     def cut(self, judged: dict, program: str, preview: str | None, note=lambda landed: None) -> dict:
         """From the scenes JUDGED (a read()) to PROGRAM, read back until it stays; then PREVIEW (None = whatever OBS
         leaves) goes into the preview, but only over the scene our own cut put there. NOTE(False) right before the
-        cut is sent, NOTE(True) once it landed. Moved = not JUDGED any more, nothing was sent."""
+        cut is sent, NOTE(True) once it landed. Moved = not JUDGED any more, nothing was sent.
+
+        Nothing is sent while a transition runs: OBS (30-32, TransitionToScene) would only change the program's name
+        and drop the cut, and every read would say it landed with the other scene still on air."""
         own = self._own_transition_s(program)
+        self._wait_out(judged["program"])
         now = self.read()
         if (now["program"], now["preview"]) != (judged["program"], judged["preview"]):
             raise Moved()
@@ -162,14 +173,20 @@ def take(scenes: Scenes, state: Path) -> list:
                               "it; put another scene there first")
 
         def note(landed: bool) -> None:
-            state.write_text(json.dumps({"program": now["program"], "preview": now["preview"], "landed": landed}),
-                             encoding="utf-8")
+            save_state(state, {"program": now["program"], "preview": now["preview"], "landed": landed})
 
         try:
             after = scenes.cut(now, scenes.test, None, note)
         except Moved:
             continue
         return [f"the scene {_said(now)} changed to {_said(after)} for the test"]
+
+
+def save_state(path: Path, found: dict) -> None:
+    """Replaced whole: a stop between two writes must not leave an empty file and lose the scene's name."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(json.dumps(found), encoding="utf-8")
+    os.replace(new, path)
 
 
 def load_state(path: str | Path) -> dict | None:

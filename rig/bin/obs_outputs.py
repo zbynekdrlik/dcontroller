@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """dcontroller#259 step 3 -- the stream PC's OBS outputs around the rig test's grade: is the stream on, is the
 recording on; with --stop each one on is stopped and both are read again until off; with --until-off nothing is
-stopped, both are only read again until off (rig_test.py runs it before the grade with neither, and in its clean-up).
+stopped, both are only read again until off (rig_test.py runs it before the load and before the grade with neither,
+and in its clean-up).
 
     obs_outputs.py --venue pp [--stop | --until-off] [--wait 60] [--deadline 80]
 
