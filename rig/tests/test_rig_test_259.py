@@ -854,6 +854,21 @@ def test_the_box_facts_follow_rig_links_check_and_its_pins_come_from_the_bundle(
         rt.box_facts(scripts, "snv")
 
 
+def test_cameras_on_this_machines_own_lan_are_dialled_there(tmp_path):
+    """SNV's box facts say `STRIH_CAMERA_DEV1_NET=direct` (camera_resolve's own address); the check dialled
+    `direct.62`, so every SNV camera read "not read" (19.12.2026, read-only run)."""
+    scripts = _bundle(tmp_path) / "mediabox-helpers" / "scripts"
+    boxes = scripts / "strih-boxes"
+    (boxes / "strih-snv.env").write_text(
+        STRIH_PP.replace("=pp", "=snv").replace("10.77.8.202", "10.77.9.22").replace("STRIH-PP", "STRIH-SNV")
+        .replace("CAMERAS=1 4 6 7", "CAMERAS=2 3 5").replace("NET=10.76.9", "NET=direct"))
+    (boxes / "stream-snv.env").write_text(
+        STREAM_PP.replace("=pp", "=snv").replace("10.77.8.204", "10.77.9.204").replace("STREAM-PP", "STREAM-SNV"))
+    v = rt.box_facts(scripts, "snv")
+    assert v["cameras"] == ["cam2", "cam3", "cam5"] and v["camera_net"] == "10.77.9"
+    assert (v["strih"], v["stream"], v["strih_lan"]) == ("10.77.9.22", "10.77.9.204", "10.77.9.22")
+
+
 # --- the load and the grade ------------------------------------------------------------------------------
 
 def test_a_load_that_does_not_start_fails_and_is_still_stopped(tmp_path):

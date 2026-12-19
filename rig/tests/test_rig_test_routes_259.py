@@ -337,8 +337,12 @@ def test_a_report_file_that_names_another_id_is_not_read(tmp_path):
 
 def test_the_venues_are_the_facts_file():
     venues = store.load_venues()
-    assert set(venues) == {"pp"}
-    assert venues["pp"]["lease"] == "pp" and venues["pp"]["readiness_url"].endswith("/api/readiness")
+    assert set(venues) == {"pp", "snv"}
+    for name, venue in venues.items():
+        assert venue["lease"] == name and venue["readiness_url"].startswith("https://")
+        assert venue["readiness_url"].endswith("/api/readiness")
+    # the one name every venue's box has is SNV's on dev1; PP's box is dialled at its own address
+    assert venues["pp"]["readiness_address"] and venues["snv"]["readiness_address"] is None
 
 
 def test_the_readiness_address_is_optional_and_only_for_an_https_url(tmp_path):
