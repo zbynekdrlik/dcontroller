@@ -6,7 +6,7 @@
 //! Dante firewall that is off). Pure: the layout sizes the frame from
 //! [`entries`] and [`notes`], the drawing writes them.
 
-use super::super::views::{is_intercom, machine_of, node_state, rows_of, state_of};
+use super::super::views::{is_intercom, machine_of, node_state, own_state, rows_of, state_of};
 use super::super::{Graph, NodeKind, State};
 
 /// A row's name line, a part's (under its service) and a line of words
@@ -215,7 +215,8 @@ fn own_legs(g: &Graph, s: usize) -> Vec<usize> {
 /// Why row `i` is in trouble, in its own words, when that says more than
 /// its state's word: a service's first problem, a box's own trouble; what
 /// the event set finds wrong with it first (#294), even while it does
-/// not answer (its word says only that).
+/// not answer (its word says only that), then a service's own problem
+/// when it has one.
 fn reason(g: &Graph, i: usize) -> Option<Under> {
     let n = &g.nodes[i];
     let (state, words) = row_state(g, i);
@@ -224,6 +225,15 @@ fn reason(g: &Graph, i: usize) -> Option<Under> {
     }
     let text = match n.kind {
         NodeKind::Service if n.ready.is_empty() => n.lines[1].clone(),
+        NodeKind::Service => {
+            let own = n.health.unwrap_or(State::Unknown);
+            let problem = &n.lines[1];
+            if own >= State::Warn && !problem.is_empty() && problem != own.class() {
+                format!("{words} · {problem}")
+            } else {
+                words
+            }
+        }
         _ => words,
     };
     let bare = text.is_empty() || text == state.class() || text == "warn" || text == "bad";
@@ -502,6 +512,21 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
         }
         _ => state,
     };
+    // The event needs it and nothing of its own is wrong (#294): the
+    // entry's word (`off`, `not working`), red, never "fault" (a presenter
+    // whose stage TV is off is no fault of the presenter's).
+    if let Some((word, _)) = n.ready.first() {
+        let own = own_state(g, i, machine_of(g, i).is_none()).0;
+        let legs = match n.kind {
+            NodeKind::Device | NodeKind::Missing => {
+                n.leg_lines.iter().map(|l| l.0).fold(own, State::max)
+            }
+            _ => own,
+        };
+        if legs < State::Warn {
+            return ((*word).to_owned(), State::Bad);
+        }
+    }
     if !matches!(
         n.kind,
         NodeKind::Service | NodeKind::Video | NodeKind::Device

@@ -220,20 +220,25 @@ pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
 /// it), the entries' words first, then its own trouble's words when it
 /// has one of its own (a bare state word, its words while it is fine or
 /// only off the network, say nothing more).
-fn with_ready(ready: &[String], own: (State, String)) -> (State, String) {
+fn with_ready(ready: &[(&str, String)], own: (State, String)) -> (State, String) {
     if ready.is_empty() {
         return own;
     }
     let (state, words) = own;
-    let mut said = ready.join(" · ");
-    if state >= State::Warn && !words.is_empty() && words != state.class() {
+    let mut said = ready
+        .iter()
+        .map(|r| r.1.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    // A service that does not answer: its entry says so already.
+    if state >= State::Warn && !words.is_empty() && words != state.class() && words != UNREACHABLE {
         said = format!("{said} · {words}");
     }
     (state.max(State::Bad), said)
 }
 
-/// A box's own state, the event set aside.
-fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) {
+/// A box's own state, the event set aside (a PC row's word asks it, #294).
+pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) {
     let n = &g.nodes[i];
     // A rig service that does not answer is said so (#260): its row stays.
     if n.unreachable {

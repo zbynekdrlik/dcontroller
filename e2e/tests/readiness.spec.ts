@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { EVENT, SERVICE } from "../env";
+import { EVENT, SERVICE, VIDEO } from "../env";
 
 // The venue's event set (#294, owner 18.12.2026: the stage display, the
 // shading notebook and resolume-pp were off during a rig test and nothing
@@ -10,13 +10,18 @@ import { EVENT, SERVICE } from "../env";
 // double switched off (contract v2, its own API with the box's token, as
 // another client would) is named beside it, and its row in its PC's frame
 // is red with its words where it stands; back on, it leaves the tile.
-// Each entry not ok is its own box's trouble too: the test device's box,
-// its entry made "not working" in the real answer passed on, is red with
-// its words. The server's judge is unit-tested per kind and state
+// Each entry not ok is its own box's or line's trouble too: the real
+// answer passed on with three entries not ok in the judge's own words, the
+// test device's box, the OBS node's box and the camera line are red with
+// them. The server's judge is unit-tested per kind and state
 // (`crates/server/src/readiness/tests.rs`), the boxes, rows and lines per
 // kind in `crates/web/src/readiness.rs` and `map/onemodel.rs`.
 
 type Item = { name: string; state: string; why: string; read: { kind: string; target: string } };
+
+// A video line's choice on the Map, as `map::Sel::hash` writes it.
+const videoEdge = (conn: string) =>
+  `#map/video/${encodeURIComponent(conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}`;
 
 test("the event tile names what is off and why, red; a service switched off joins it and leaves when back on", async ({ page }) => {
   test.setTimeout(240_000);
@@ -58,32 +63,53 @@ test("the event tile names what is off and why, red; a service switched off join
   await tile.dispatchEvent("click");
   await expect(page).toHaveURL(new RegExp(`#map/device/${EVENT.missingDevice}$`));
 
-  // Each entry not ok on its own box (#294): the test device's entry made
-  // "not working" in the real answer passed on (the namespace's device is
-  // always listed). Its box (a lone Dante device on the Audio view) is
-  // red, its third line the entry's words, its hover the same; the strip
-  // names it beside the missing one.
+  // Each entry not ok on its own box or line (#294), in the judge's own
+  // words: the real answer passed on with the test device off (the
+  // namespace's device is always listed), the OBS node not read and its
+  // camera line receiving nothing, as the server says them. The device's
+  // box (a lone Dante device on the Audio view) is red, its third line the
+  // entry's words cut to the box, its hover and its panel's state whole;
+  // on the Video view the OBS box likewise and the camera line red with
+  // the entry in its hover; the strip names all three.
   const map = page.getByTestId("map");
-  const deviceBox = map.locator(`.node:not(.row):not(.machine)[data-node="${SERVICE.device}"]`);
-  const notWorking = "e2e: no frames";
+  const lone = (name: string) => map.locator(`.node:not(.row):not(.machine)[data-node="${name}"]`);
+  const deviceBox = lone(SERVICE.device);
+  const obsBox = lone(VIDEO.obs);
+  const forged: Record<string, [string, string]> = {
+    [EVENT.device]: ["off", "not on the Dante network"],
+    [EVENT.obs]: ["off", "not read: timed out"],
+    [EVENT.line]: ["idle", "no frames received in the newest read"],
+  };
+  const words = (name: string) => `${name}: ${forged[name][1]}`;
+  // The box's third line holds 32 characters, the rest in its hover.
+  const cut = (s: string) => (s.length <= 32 ? s : `${s.slice(0, 31)}…`);
   await page.route("**/api/readiness", async (route) => {
     const response = await route.fetch();
     const json = (await response.json()) as { items: Item[] };
     for (const i of json.items) {
-      if (i.name === EVENT.device) Object.assign(i, { state: "idle", why: notWorking });
+      if (forged[i.name]) Object.assign(i, { state: forged[i.name][0], why: forged[i.name][1] });
     }
     await route.fulfill({ response, json });
   });
   await page.goto("/#map");
-  await expect(tile.locator(".tile-value")).toHaveText("1 off · 1 not working", { timeout: 30_000 });
+  await expect(tile.locator(".tile-value")).toHaveText("3 off · 1 not working", { timeout: 30_000 });
+  for (const name of [EVENT.device, EVENT.obs, EVENT.line]) await expect(sub).toContainText(name);
   await expect(deviceBox).toHaveClass(/\bbad\b/, { timeout: 30_000 });
-  await expect(deviceBox.getByTestId("map-node-ready")).toHaveText(`${EVENT.device}: ${notWorking}`);
-  await expect(deviceBox.locator(":scope > title")).toContainText(`${EVENT.device}: ${notWorking}`);
-  // Its panel's state says it too, red.
+  await expect(deviceBox.getByTestId("map-node-ready")).toHaveText(cut(words(EVENT.device)));
+  await expect(deviceBox.locator(":scope > title")).toContainText(words(EVENT.device));
+  await page.getByTestId("map-layer-video").click();
+  await expect(obsBox).toHaveClass(/\bbad\b/, { timeout: 30_000 });
+  await expect(obsBox.getByTestId("map-node-ready")).toHaveText(cut(words(EVENT.obs)));
+  const line = map.locator(`[data-testid="map-edge"][data-edge="${videoEdge(VIDEO.conn)}"]`);
+  await expect(line).toHaveAttribute("data-state", "bad");
+  await expect(line.locator("title")).toContainText(words(EVENT.line));
+  // Its panel's state says it whole, red.
   await page.goto(`/#map/device/${SERVICE.device}`);
-  await expect(page.getByTestId("map-state")).toContainText(`${EVENT.device}: ${notWorking}`, { timeout: 30_000 });
+  const state = page.getByTestId("map-state");
+  await expect(state).toContainText(words(EVENT.device), { timeout: 30_000 });
+  await expect(state).toHaveClass(/\bbad\b/);
   await page.unroute("**/api/readiness");
-  // The real answer again: the box keeps no entry.
+  // The real answer again: no box keeps an entry.
   await page.goto("/#map");
   await expect(tile.locator(".tile-value")).toHaveText("1 off", { timeout: 30_000 });
   await expect(deviceBox).toBeVisible();

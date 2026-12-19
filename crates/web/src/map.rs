@@ -339,9 +339,10 @@ pub struct Node {
     pub leg_lines: Vec<(State, String)>,
     pub leg: Option<(Sel, State)>,
     /// The event set's entries not ok that this box is (#294,
-    /// `readiness::with_readiness`), each `<name>: <why>`: a bad of its own
-    /// state, said on its box and its row. Empty for every other box.
-    pub ready: Vec<String>,
+    /// `readiness::with_readiness`), each its state's word (`off`, `not
+    /// working`) and its words (`<name>: <why>`): a bad of its own state,
+    /// said on its box and its row. Empty for every other box.
+    pub ready: Vec<(&'static str, String)>,
 }
 
 impl Node {

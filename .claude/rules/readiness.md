@@ -6,6 +6,7 @@ paths:
   - "crates/server/tests/http_readiness.rs"
   - "crates/api/src/readiness.rs"
   - "crates/web/src/readiness.rs"
+  - "crates/web/src/readiness/**"
   - "e2e/tests/readiness.spec.ts"
 ---
 

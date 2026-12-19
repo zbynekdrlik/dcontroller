@@ -1,0 +1,830 @@
+//! `readiness.rs`'s tests: the strip's tile, and each entry on its own
+//! box, row or line (#294).
+
+use super::*;
+use dcontroller_api::ReadyRead;
+
+fn item(name: &str, state: ReadyState, why: &str, kind: ReadKind, target: &str) -> ReadyItem {
+    ReadyItem {
+        name: name.into(),
+        state,
+        why: why.into(),
+        read: ReadyRead {
+            kind,
+            target: target.into(),
+            pointer: None,
+        },
+    }
+}
+
+fn set(items: Vec<ReadyItem>) -> Readiness {
+    Readiness { items }
+}
+
+#[test]
+fn no_event_set_no_tile_and_all_ready_is_ok_so_the_strip_hides_it() {
+    assert!(tile(&Readiness::default()).is_none());
+    let t = tile(&set(vec![
+        item("cam4", ReadyState::Ok, "answers", ReadKind::Video, "cam4"),
+        item(
+            "desk",
+            ReadyState::Ok,
+            "on the Dante network",
+            ReadKind::Device,
+            "desk",
+        ),
+    ]))
+    .unwrap();
+    assert_eq!((t.id, t.class), ("tile-event", "ok"));
+    assert_eq!(t.value, "2 ready");
+    assert!(!crate::mapstrip::shows(t.id, t.class));
+}
+
+#[test]
+fn the_tile_counts_what_is_off_and_names_each_with_why_red_linking_the_first() {
+    let r = set(vec![
+        item(
+            "resolume-pp",
+            ReadyState::Ok,
+            "on the Dante network",
+            ReadKind::Device,
+            "songplayer-pp",
+        ),
+        item(
+            "stage display",
+            ReadyState::Off,
+            "no answer: connection refused",
+            ReadKind::Service,
+            "10.77.8.50:8792",
+        ),
+        item(
+            "shading notebook",
+            ReadyState::Idle,
+            "/panels/grading-pp/live is false, wanted true",
+            ReadKind::Service,
+            "strih-pp:8770",
+        ),
+        item(
+            "resolume-pp graphics",
+            ReadyState::Idle,
+            "no frames received in the newest read",
+            ReadKind::VideoLine,
+            "ndi:strih-pp:CG-obs",
+        ),
+    ]);
+    let t = tile(&r).unwrap();
+    assert_eq!(
+        (t.id, t.class, t.title.as_str()),
+        ("tile-event", "bad", "Event")
+    );
+    assert!(crate::mapstrip::shows(t.id, t.class));
+    assert_eq!(t.value, "1 off · 2 not working");
+    assert_eq!(
+        t.sub,
+        "stage display off: no answer: connection refused · \
+         shading notebook not working: /panels/grading-pp/live is false, wanted true · \
+         resolume-pp graphics not working: no frames received in the newest read"
+    );
+    assert_eq!(t.href, "#map/service/10.77.8.50%3A8792");
+    // One kind of trouble alone: its count alone.
+    let off = set(vec![item(
+        "stage display",
+        ReadyState::Off,
+        "not on the Dante network",
+        ReadKind::Device,
+        "stage-pp",
+    )]);
+    assert_eq!(tile(&off).unwrap().value, "1 off");
+    let idle = set(r.items[2..].to_vec());
+    let t = tile(&idle).unwrap();
+    assert_eq!(t.value, "2 not working");
+    assert_eq!(t.href, "#map/service/strih-pp%3A8770");
+}
+
+#[test]
+fn reads_that_keep_failing_are_an_amber_tile_never_a_ready_event() {
+    let off = item(
+        "stage display",
+        ReadyState::Off,
+        "not on the Dante network",
+        ReadKind::Device,
+        "stage-pp",
+    );
+    let failed = || Err::<Readiness, String>("server answered 500".into());
+    // A good answer, then one failed read (a server restart): the
+    // good answer's tile stays.
+    let now = Now::default().after(Ok(set(vec![off.clone()])));
+    let one = now.after(failed());
+    assert_eq!(one.tile().unwrap().value, "1 off");
+    // Two in a row: amber, the error in its sub.
+    let two = one.after(failed());
+    let t = two.tile().unwrap();
+    assert_eq!(
+        (t.id, t.class, t.value.as_str(), t.sub.as_str()),
+        ("tile-event", "warn", "not read", "server answered 500")
+    );
+    assert!(crate::mapstrip::shows(t.id, t.class));
+    // Read again: its words again, the misses gone.
+    let back = two.after(Ok(set(vec![off])));
+    assert_eq!(
+        (back.misses, back.tile().unwrap().value.as_str()),
+        (0, "1 off")
+    );
+    // Never read at all: amber after the same two.
+    assert!(Now::default().after(failed()).tile().is_none());
+    assert_eq!(
+        Now::default()
+            .after(failed())
+            .after(failed())
+            .tile()
+            .unwrap()
+            .class,
+        "warn"
+    );
+    // A box with no event set never shows the tile, failing or not.
+    let none = Now::default().after(Ok(Readiness::default()));
+    assert!(none.tile().is_none());
+    assert!(
+        none.after(failed())
+            .after(failed())
+            .after(failed())
+            .tile()
+            .is_none()
+    );
+}
+
+#[test]
+fn the_tile_links_the_first_one_as_its_box_on_the_map() {
+    let first = |kind: ReadKind, target: &str| {
+        tile(&set(vec![item("x", ReadyState::Off, "off", kind, target)]))
+            .unwrap()
+            .href
+    };
+    assert_eq!(first(ReadKind::Device, "stage-pp"), "#map/device/stage-pp");
+    assert_eq!(first(ReadKind::Video, "cam4"), "#map/device/cam4");
+    assert_eq!(
+        first(ReadKind::VideoLine, "ndi:strih-pp:CG-obs"),
+        "#map/video/ndi%3Astrih-pp%3ACG-obs"
+    );
+    // Each hash is one the Map reads back as that box or line.
+    assert_eq!(
+        Sel::from_hash(&first(ReadKind::VideoLine, "ndi:strih-pp:CG-obs")),
+        Some(Sel::Video {
+            id: "ndi:strih-pp:CG-obs".into()
+        })
+    );
+    assert_eq!(
+        Sel::from_hash(&first(ReadKind::Service, "10.77.8.50:8792")),
+        Some(Sel::Service {
+            id: "10.77.8.50:8792".into()
+        })
+    );
+}
+
+// ---- Each entry on its own box or line (#294, owner 18.12.2026: with
+// the rig on, the Map says each missing machine where it stands). The
+// rig fixture: Dante devices desk, player, bridge and the absent
+// `gone`; video nodes cam1, cam2, strih with lines v1 (cam1) and v2
+// (cam2); services vdisplay 10.0.7.21:9000 (under desk) and the
+// intercom hub 10.9.9.9:8790. ----
+
+use crate::map::machines::rows;
+use crate::map::testkit::{machine_rig_with, rig};
+use crate::map::{Layer, NodeKind};
+
+/// The event set's entries on `g`, as the page puts its answer.
+fn put(g: &mut Graph, items: &[ReadyItem]) {
+    with_readiness(g, &set(items.to_vec()));
+}
+
+fn rig_with(items: &[ReadyItem]) -> Graph {
+    let mut g = rig();
+    put(&mut g, items);
+    g
+}
+
+const TV: &str = r#"/stage_displays/tv1/health is "bad", wanted "ok""#;
+
+#[test]
+fn each_kind_of_read_lands_on_its_own_box_bad_with_its_words() {
+    let g = rig_with(&[
+        // The stage display: presenter answers, its own health ok, the
+        // TV's field not as the event needs it.
+        item(
+            "stage display",
+            ReadyState::Idle,
+            TV,
+            ReadKind::Service,
+            "10.9.9.9:8790",
+        ),
+        item(
+            "mixer",
+            ReadyState::Off,
+            "not on the Dante network",
+            ReadKind::Device,
+            "DESK",
+        ),
+        item(
+            "stage",
+            ReadyState::Off,
+            "not on the Dante network",
+            ReadKind::Device,
+            "gone",
+        ),
+        item(
+            "cam1",
+            ReadyState::Off,
+            "not read: timed out",
+            ReadKind::Video,
+            "cam1",
+        ),
+    ]);
+    let hub = map::service_node_of(&g, "10.9.9.9:8790").unwrap();
+    let desk = map::node_of(&g, "desk").unwrap();
+    let gone = map::node_of(&g, "gone").unwrap();
+    let cam1 = map::video_node_of(&g, "cam1").unwrap();
+    assert_eq!(g.nodes[hub].health, Some(State::Ok), "its own health stays");
+    assert_eq!(
+        map::node_state(&g, hub),
+        (State::Bad, format!("stage display: {TV}"))
+    );
+    assert_eq!(
+        map::node_state(&g, desk),
+        (State::Bad, "mixer: not on the Dante network".to_owned())
+    );
+    // An absent device is its box too (no colour of its own before).
+    assert_eq!(g.nodes[gone].kind, NodeKind::Missing);
+    assert_eq!(
+        map::node_state(&g, gone),
+        (State::Bad, "stage: not on the Dante network".to_owned())
+    );
+    assert_eq!(
+        map::node_state(&g, cam1),
+        (State::Bad, "cam1: not read: timed out".to_owned())
+    );
+    for (i, n) in g.nodes.iter().enumerate() {
+        assert_eq!(
+            n.ready.is_empty(),
+            ![hub, desk, gone, cam1].contains(&i),
+            "{}",
+            n.name
+        );
+        assert!(map::in_trouble(&g, i) || n.ready.is_empty(), "{}", n.name);
+    }
+    // Idle (answers, not doing its job) is as bad as off: the event
+    // needs it. A judge with no why says the state's word.
+    let g = rig_with(&[item("cam2", ReadyState::Idle, "", ReadKind::Video, "cam2")]);
+    let cam2 = map::video_node_of(&g, "cam2").unwrap();
+    assert_eq!(
+        map::node_state(&g, cam2),
+        (State::Bad, "cam2: not working".to_owned())
+    );
+}
+
+#[test]
+fn a_box_already_in_trouble_takes_the_worse_and_says_both() {
+    let mut g = rig();
+    let cam1 = map::video_node_of(&g, "cam1").unwrap();
+    let desk = map::node_of(&g, "desk").unwrap();
+    let hub = map::service_node_of(&g, "10.9.9.9:8790").unwrap();
+    g.nodes[cam1].capture = Some(("capture 2 lost".into(), State::Warn));
+    g.nodes[desk].badge = Some(("clock unlocked".into(), false));
+    g.nodes[hub].health = Some(State::Warn);
+    put(
+        &mut g,
+        &[
+            item(
+                "cam1",
+                ReadyState::Idle,
+                "health bad: black",
+                ReadKind::Video,
+                "cam1",
+            ),
+            item("mixer", ReadyState::Off, "off", ReadKind::Device, "desk"),
+            // Two TVs of one presenter: both on its box, in order.
+            item(
+                "stage",
+                ReadyState::Idle,
+                TV,
+                ReadKind::Service,
+                "10.9.9.9:8790",
+            ),
+            item(
+                "lobby",
+                ReadyState::Off,
+                "no answer",
+                ReadKind::Service,
+                "10.9.9.9:8790",
+            ),
+        ],
+    );
+    assert_eq!(
+        map::node_state(&g, cam1),
+        (
+            State::Bad,
+            "cam1: health bad: black · capture 2 lost".to_owned()
+        )
+    );
+    assert_eq!(
+        map::node_state(&g, desk),
+        (State::Bad, "mixer: off · clock unlocked".to_owned())
+    );
+    // A bare state word ("warn") says nothing more.
+    assert_eq!(
+        map::node_state(&g, hub),
+        (State::Bad, format!("stage: {TV} · lobby: no answer"))
+    );
+    // A service that does not answer: its entry says it, the word
+    // "unreachable" is not said again (its row's word says it).
+    let mut g = rig();
+    let hub = map::service_node_of(&g, "10.9.9.9:8790").unwrap();
+    g.nodes[hub].unreachable = true;
+    put(
+        &mut g,
+        &[item(
+            "intercom",
+            ReadyState::Off,
+            "no answer",
+            ReadKind::Service,
+            "10.9.9.9:8790",
+        )],
+    );
+    assert_eq!(
+        map::node_state(&g, hub),
+        (State::Bad, "intercom: no answer".to_owned())
+    );
+}
+
+#[test]
+fn a_video_line_is_bad_with_its_why_and_a_line_already_bad_keeps_its_own_words() {
+    let why = "no frames received in the newest read";
+    let mut g = rig();
+    let at = |g: &Graph, id: &str| {
+        g.edges
+            .iter()
+            .position(|e| e.sel == Sel::Video { id: id.into() })
+            .unwrap()
+    };
+    let (v1, v2) = (at(&g, "v1"), at(&g, "v2"));
+    g.edges[v1].state = State::Bad;
+    g.edges[v1].words = Some("25 fps".into());
+    g.edges[v1].trouble = Some("25 fps".into());
+    let title = g.edges[v2].title.clone();
+    assert!(g.edges[v2].state < State::Bad);
+    put(
+        &mut g,
+        &[
+            item("graphics", ReadyState::Idle, why, ReadKind::VideoLine, "v2"),
+            item(
+                "cam1 line",
+                ReadyState::Off,
+                "not reported for 45 s",
+                ReadKind::VideoLine,
+                "v1",
+            ),
+        ],
+    );
+    let e = &g.edges[v2];
+    assert_eq!(
+        (e.state, e.words.as_deref(), e.wrong()),
+        (State::Bad, Some(why), Some(why))
+    );
+    assert_eq!(e.title, format!("{title} · graphics: {why}"));
+    let e = &g.edges[v1];
+    assert_eq!((e.state, e.words.as_deref()), (State::Bad, Some("25 fps")));
+    assert!(e.title.ends_with(" · cam1 line: not reported for 45 s"));
+    // No box takes a line's entry; the connections tile counts it as a
+    // video line in trouble with its words.
+    assert!(g.nodes.iter().all(|n| n.ready.is_empty()));
+    assert!(map::health(&g).quality.contains(&(
+        "cam2 → strih".to_owned(),
+        why.to_owned(),
+        State::Bad
+    )));
+    // Drawn on the Video view: red, its why on its label.
+    let v = map::only(&g, Layer::Video);
+    let svg = map::svg(&v, &map::layout(&v), None);
+    assert!(
+        svg.contains(&format!(r#"<tspan class="trouble bad">{why}</tspan>"#)),
+        "{svg}"
+    );
+}
+
+#[test]
+fn an_entry_ok_or_one_the_map_draws_nothing_for_changes_nothing() {
+    let before = rig();
+    let mut g = before.clone();
+    put(
+        &mut g,
+        &[
+            item(
+                "hub",
+                ReadyState::Ok,
+                "answers, health ok",
+                ReadKind::Service,
+                "10.9.9.9:8790",
+            ),
+            item(
+                "mixer",
+                ReadyState::Ok,
+                "on the Dante network",
+                ReadKind::Device,
+                "desk",
+            ),
+            item("cam1", ReadyState::Ok, "answers", ReadKind::Video, "cam1"),
+            item(
+                "line",
+                ReadyState::Ok,
+                "30 frames received",
+                ReadKind::VideoLine,
+                "v1",
+            ),
+            // Not on the Map: no box, no line of that kind and name.
+            item(
+                "tv",
+                ReadyState::Off,
+                "no answer",
+                ReadKind::Service,
+                "10.1.1.1:80",
+            ),
+            item(
+                "pc",
+                ReadyState::Off,
+                "not on the Dante network",
+                ReadKind::Device,
+                "nobody",
+            ),
+            item(
+                "cam9",
+                ReadyState::Off,
+                "not in the video node list",
+                ReadKind::Video,
+                "cam9",
+            ),
+            item(
+                "graphics",
+                ReadyState::Off,
+                "no video node reports it",
+                ReadKind::VideoLine,
+                "v9",
+            ),
+            // Each kind finds only its own kind of box: a video node
+            // is no Dante device, a Dante device no video node, a leg's
+            // box (screen-1) neither.
+            item("x", ReadyState::Off, "off", ReadKind::Device, "cam1"),
+            item("y", ReadyState::Off, "off", ReadKind::Video, "desk"),
+            item("z", ReadyState::Off, "off", ReadKind::Device, "screen-1"),
+        ],
+    );
+    assert_eq!(g, before);
+}
+
+#[test]
+fn a_lone_box_says_it_on_its_third_line_cut_and_whole_in_its_hover() {
+    let words = "stage display: not on the Dante network";
+    let g = rig_with(&[item(
+        "stage display",
+        ReadyState::Off,
+        "not on the Dante network",
+        ReadKind::Device,
+        "gone",
+    )]);
+    let a = map::only(&g, Layer::Audio);
+    let svg = map::svg(&a, &map::layout(&a), None);
+    assert!(
+        svg.contains(r#"<g class="node missing bad" data-testid="map-node" data-node="gone""#),
+        "{svg}"
+    );
+    assert!(
+        svg.contains(r#"data-testid="map-node-ready""#)
+            && svg.contains(">stage display: not on the Dante…</text>"),
+        "{svg}"
+    );
+    assert!(
+        svg.contains(&format!(
+            r##"data-sel="#map/device/gone"><title>{}</title>"##,
+            map::esc(&format!("gone\n{words}"))
+        )),
+        "{svg}"
+    );
+    assert_eq!(svg.matches(r#"data-testid="map-node-ready""#).count(), 1);
+    // A box with none says nothing of it.
+    let svg = map::svg(
+        &map::only(&rig(), Layer::Audio),
+        &map::layout(&map::only(&rig(), Layer::Audio)),
+        None,
+    );
+    assert!(!svg.contains("map-node-ready"), "{svg}");
+}
+
+#[test]
+fn a_pc_row_says_it_in_red_under_its_row_and_its_frame_is_bad() {
+    // The vdisplay under the desk is a row of `strih`, switched off,
+    // and the event needs it (its row read before the machines, as the
+    // page does).
+    let g = machine_rig_with(|g| {
+        let vd = map::service_node_of(g, "10.0.7.21:9000").unwrap();
+        g.nodes[vd].off = true;
+        put(
+            g,
+            &[item(
+                "screen",
+                ReadyState::Off,
+                "switched off",
+                ReadKind::Service,
+                "10.0.7.21:9000",
+            )],
+        );
+    });
+    let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
+    let m = map::machine_node_of(&g, "strih").unwrap();
+    assert_eq!(map::machine_of(&g, vd), Some(m));
+    assert_eq!(rows::row_word(&g, vd), ("off".to_owned(), State::Bad));
+    assert_eq!(rows::shown_state(&g, vd), State::Bad);
+    let under: Vec<rows::Under> = rows::entries(&g, m)
+        .into_iter()
+        .find(|e| e.node == vd)
+        .unwrap()
+        .under;
+    assert_eq!(
+        under,
+        [rows::Under {
+            state: State::Bad,
+            text: "screen: switched off".into()
+        }]
+    );
+    let (state, words) = map::node_state(&g, m);
+    assert_eq!(state, State::Bad);
+    assert!(
+        words.contains("vdisplay 1.0: screen: switched off"),
+        "{words}"
+    );
+    assert!(map::in_trouble(&g, m));
+    // Drawn: the row red (its word, the line under it), its dot still
+    // hollow (it is off), the frame red, the words whole in its hover.
+    let a = map::only(&g, Layer::Audio);
+    let svg = map::svg(&a, &map::layout(&a), None);
+    let row = svg
+        .split("<g ")
+        .find(|t| t.contains(r#"data-node="10.0.7.21:9000""#) && t.contains(" row"))
+        .unwrap();
+    let classes: Vec<&str> = row.split('"').nth(1).unwrap().split(' ').collect();
+    assert_eq!(classes, ["node", "service", "row", "bad", "off"], "{row}");
+    assert!(row.contains(r#"<circle class="dot off""#), "{row}");
+    assert!(
+        row.contains(r#"<text class="badge bad" data-testid="map-row-words""#)
+            && row.contains(">off</text>"),
+        "{row}"
+    );
+    assert!(
+        row.contains(r#"<text class="why bad" data-testid="map-row-why""#)
+            && row.contains(">screen: switched off</text>"),
+        "{row}"
+    );
+    assert!(row.contains("screen: switched off</title>"), "{row}");
+    assert!(svg.contains(r#"<g class="node machine bad""#), "{svg}");
+}
+
+#[test]
+fn a_row_off_or_offline_is_grey_until_the_event_needs_it() {
+    let mut g = rig();
+    let gone = map::node_of(&g, "gone").unwrap();
+    let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
+    for name in ["van", "rack"] {
+        g.nodes.push(map::Node::new(
+            name,
+            NodeKind::Machine,
+            [String::new(), String::new()],
+        ));
+    }
+    let (van, rack) = (g.nodes.len() - 2, g.nodes.len() - 1);
+    g.nodes[vd].of = Some(van);
+    g.nodes[vd].off = true;
+    g.nodes[gone].of = Some(rack);
+    assert_eq!(rows::row_word(&g, vd), ("off".to_owned(), State::Unknown));
+    assert_eq!(
+        rows::row_word(&g, gone),
+        ("offline".to_owned(), State::Unknown)
+    );
+    assert_eq!(rows::summary(&g, van), ("off".to_owned(), "off"));
+    assert!(!map::in_trouble(&g, rack));
+    g.nodes[vd].ready = vec![("off", "screen: switched off".into())];
+    g.nodes[gone].ready = vec![("off", "stage: not on the Dante network".into())];
+    assert_eq!(rows::row_word(&g, vd), ("off".to_owned(), State::Bad));
+    assert_eq!(rows::row_word(&g, gone), ("offline".to_owned(), State::Bad));
+    // Every row off: the head says "off", red.
+    assert_eq!(rows::summary(&g, van), ("off".to_owned(), "bad"));
+    assert!(map::in_trouble(&g, rack));
+    assert_eq!(
+        rows::entries(&g, rack)[0].under,
+        [rows::Under {
+            state: State::Bad,
+            text: "stage: not on the Dante network".into()
+        }]
+    );
+}
+
+#[test]
+fn the_boxes_follow_the_answer_the_tile_shows() {
+    let r = set(vec![item(
+        "tv",
+        ReadyState::Off,
+        "off",
+        ReadKind::Device,
+        "tv",
+    )]);
+    let failed = || Err::<Readiness, String>("server answered 500".into());
+    let now = Now::default().after(Ok(r.clone()));
+    assert_eq!(now.shown(), Some(&r));
+    // One failed read (a server restart) keeps it, as the tile does.
+    let one = now.after(failed());
+    assert_eq!(one.shown(), Some(&r));
+    // Two: the tile says "not read", and no box keeps an old entry.
+    let two = one.after(failed());
+    assert_eq!(two.shown(), None);
+    assert_eq!(two.tile().unwrap().value, "not read");
+    assert_eq!(two.after(Ok(r.clone())).shown(), Some(&r));
+    assert_eq!(Now::default().shown(), None);
+}
+
+/// The opening tag of box `name` in a drawing (`row`: a machine's row of
+/// that name, else a box that is no row and no machine head).
+fn tag<'a>(svg: &'a str, name: &str, row: bool) -> &'a str {
+    svg.match_indices(r#"<g class="node"#)
+        .map(|(i, _)| &svg[i..i + svg[i..].find('>').unwrap()])
+        .find(|t| {
+            let classes: Vec<&str> = t.split('"').nth(1).unwrap().split(' ').collect();
+            t.contains(&format!(r#"data-node="{name}""#))
+                && classes.contains(&"row") == row
+                && !classes.contains(&"machine")
+        })
+        .unwrap_or_else(|| panic!("no box {name}"))
+}
+
+fn classes(tag: &str) -> Vec<&str> {
+    tag.split('"').nth(1).unwrap().split(' ').collect()
+}
+
+#[test]
+fn every_kind_of_box_and_row_the_event_needs_is_bad_in_every_view_that_has_it() {
+    // One look (#213): an entry is a box's own trouble through
+    // `node_state`, the same for every kind; no class or look of its own.
+    for (name, layer) in [
+        ("desk", Layer::Audio),
+        ("gone", Layer::Audio),
+        ("cam1", Layer::Video),
+        ("10.9.9.9:8790", Layer::Intercom),
+        ("10.0.7.21:9000", Layer::Video),
+    ] {
+        let mut g = rig();
+        let i = g.nodes.iter().position(|n| n.name == name).unwrap();
+        g.nodes[i].ready = vec![("off", format!("{name}: off"))];
+        let v = map::only(&g, layer);
+        let svg = map::svg(&v, &map::layout(&v), None);
+        let t = tag(&svg, name, false);
+        assert!(classes(t).contains(&"bad"), "{name}: {t}");
+        assert_eq!(
+            classes(t).iter().filter(|c| **c == "bad").count(),
+            1,
+            "{name}: {t}"
+        );
+    }
+    // Every kind of row (a Dante device, a video node, a service, a
+    // service under a device): the row and its frame, in every view.
+    for name in ["desk", "strih", "10.9.9.9:8790", "10.0.7.21:9000"] {
+        let g = machine_rig_with(|g| {
+            let i = g.nodes.iter().position(|n| n.name == name).unwrap();
+            g.nodes[i].ready = vec![("off", format!("{name}: off"))];
+        });
+        for layer in Layer::ALL {
+            let v = map::only(&g, layer);
+            let svg = map::svg(&v, &map::layout(&v), None);
+            assert!(
+                classes(tag(&svg, name, true)).contains(&"bad"),
+                "{name} {layer:?}"
+            );
+            assert!(
+                svg.contains(
+                    r#"<g class="node machine bad" data-testid="map-node" data-node="strih""#
+                ),
+                "{name} {layer:?}"
+            );
+            assert!(
+                svg.contains(&format!(">{name}: off</text>")),
+                "{name} {layer:?}: its words under its row"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fine_row_says_the_entrys_word_and_a_row_in_its_own_trouble_keeps_fault_and_its_problem() {
+    // The intercom hub answers, health ok, its entry not working (a
+    // presenter whose stage TV is off is no fault of its own); the
+    // vdisplay is bad of its own with its problem, and its entry is off.
+    let g = machine_rig_with(|g| {
+        let vd = map::service_node_of(g, "10.0.7.21:9000").unwrap();
+        g.nodes[vd].health = Some(State::Bad);
+        g.nodes[vd].lines[1] = "NDI source not found".into();
+        put(
+            g,
+            &[
+                item(
+                    "stage display",
+                    ReadyState::Idle,
+                    TV,
+                    ReadKind::Service,
+                    "10.9.9.9:8790",
+                ),
+                item(
+                    "screen",
+                    ReadyState::Off,
+                    "no answer",
+                    ReadKind::Service,
+                    "10.0.7.21:9000",
+                ),
+            ],
+        );
+    });
+    let hub = map::service_node_of(&g, "10.9.9.9:8790").unwrap();
+    let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
+    let m = map::machine_node_of(&g, "strih").unwrap();
+    assert_eq!(
+        rows::row_word(&g, hub),
+        ("not working".to_owned(), State::Bad)
+    );
+    assert_eq!(rows::row_word(&g, vd), ("fault".to_owned(), State::Bad));
+    let under = |i: usize| {
+        rows::entries(&g, m)
+            .into_iter()
+            .find(|e| e.node == i)
+            .unwrap()
+            .under
+            .into_iter()
+            .map(|u| u.text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(under(hub)[0], format!("stage display: {TV}"));
+    assert_eq!(under(vd)[0], "screen: no answer · NDI source not found");
+}
+
+#[test]
+fn a_lone_box_keeps_in_its_hover_what_its_third_line_said_before() {
+    let mut g = rig();
+    let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
+    let desk = map::node_of(&g, "desk").unwrap();
+    g.nodes[vd].health = Some(State::Warn);
+    g.nodes[vd].lines[1] = "NDI source not found".into();
+    g.nodes[desk].hidden_sources = vec![("gone".into(), "not on the network".into())];
+    put(
+        &mut g,
+        &[
+            item(
+                "screen",
+                ReadyState::Idle,
+                "health warn",
+                ReadKind::Service,
+                "10.0.7.21:9000",
+            ),
+            item("mixer", ReadyState::Off, "off", ReadKind::Device, "desk"),
+        ],
+    );
+    // The service's problem: was its third line, now in its hover.
+    let v = map::only(&g, Layer::Video);
+    let svg = map::svg(&v, &map::layout(&v), None);
+    assert!(
+        svg.contains(&format!(
+            "<title>{}</title>",
+            map::esc("10.0.7.21:9000\nscreen: health warn\nNDI source not found")
+        )),
+        "{svg}"
+    );
+    assert!(!svg.contains(">NDI source not found</text>"), "{svg}");
+    // The receiver's sources left out: their mark gives way, its words and
+    // sources stay in the hover.
+    let a = map::only(&g, Layer::Audio);
+    let svg = map::svg(&a, &map::layout(&a), None);
+    assert!(!svg.contains(r#"data-testid="map-node-hidden""#), "{svg}");
+    assert!(
+        svg.contains(&format!(
+            "<title>{}</title>",
+            map::esc("desk\nmixer: off\n1 source offline: gone: not on the network · not drawn")
+        )),
+        "{svg}"
+    );
+    // A box with nothing more to say adds nothing.
+    let mut g = rig();
+    put(
+        &mut g,
+        &[item(
+            "cam1",
+            ReadyState::Off,
+            "off",
+            ReadKind::Video,
+            "cam1",
+        )],
+    );
+    let v = map::only(&g, Layer::Video);
+    let svg = map::svg(&v, &map::layout(&v), None);
+    assert!(svg.contains("<title>cam1\ncam1: off</title>"), "{svg}");
+}

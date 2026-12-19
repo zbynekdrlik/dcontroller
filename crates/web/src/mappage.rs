@@ -386,7 +386,7 @@ pub fn MapPage() -> impl IntoView {
             // a PC's row says it too.
             m.ready.with(|r| {
                 if let Some(r) = r.shown() {
-                    crate::readiness::with_readiness(&mut g, &r.items);
+                    crate::readiness::with_readiness(&mut g, r);
                 }
             });
             // The places the owner gave the devices (#122).
