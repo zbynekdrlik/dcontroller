@@ -290,9 +290,29 @@ def _scenarios(tmp_path):
     lease = _camera_box_over_live_holders(base)
     out.append(("camera-box over live holders", lease, {}))
     out.append(("camera-box over live holders, its run ended", lease, _status_cmd(base, "cb.sh", CB)))
+    # the no-holder grace set long for both: the read and the join run seconds apart, never across it
+    long_grace = {"RIG_LEASE_NOHOLDER_GRACE_SECS": "600"}
     lease = fresh("in-progress")
     lease.mkdir()
-    out.append(("an acquire in progress", lease, {}))
+    out.append(("an acquire in progress", lease, long_grace))
+    lease = fresh("in-progress-dead")
+    lease.mkdir()
+    _age(lease, 7200)
+    out.append(("an acquire that died in progress", lease, {}))
+    lease = fresh("no-beat-yet")
+    _acquire(lease, CB, "9", lib=CAMERA_BOX_LIB)
+    (lease / "heartbeat").unlink()  # camera-box's acquire between its holder.json and its first beat
+    out.append(("a top with no heartbeat yet", lease, long_grace))
+    lease = fresh("corrupt-member")
+    _acquire(lease, RS, "1", "strih-snv")
+    _acquire(lease, SP, "2", "resolume-pp")
+    _member_beat(lease, "2").with_suffix(".json").write_text("{not json")
+    out.append(("an unreadable holder record", lease, {}))
+    lease = fresh("empty-holders")
+    lease.mkdir()
+    (lease / "holders").mkdir()
+    _age(lease, 7200)
+    out.append(("an empty holders/", lease, {}))
     return out
 
 
@@ -314,6 +334,79 @@ def test_the_read_answers_what_a_join_would(tmp_path):
             jl = j.stdout.splitlines()
             refused = jl[-1] == "rc=1"
             assert jl[-1] in ("rc=0", "rc=1"), (title, name, j.stdout, j.stderr)
+            assert rc in (0, 1) and (rc == 0 or out == []), (title, name, rc, out, err)
             assert (rc == 0) == refused, (title, name, rc, out, jl, err)
             if refused:
                 assert ["RIG_LEASE_HELD_BY=" + out[0]] == jl[:-1], (title, name, out, jl)
+
+
+def _release_copy(tmp_path):
+    rel = tmp_path / "rel"
+    for part in ("lib", "lease"):
+        shutil.copytree(ROOT / "rig" / part, rel / part, ignore=shutil.ignore_patterns("__pycache__"))
+    return rel
+
+
+def _holder_of_lib(lib, lease, script, env=None):
+    r = subprocess.run(["bash", "-c", 'set -uo pipefail; . "$0"; ' + script + '; echo "rc=$?"', str(lib)],
+                       capture_output=True, text=True, env=_env(lease, env), timeout=60)
+    lines = r.stdout.splitlines()
+    return int(lines[-1].removeprefix("rc=")), lines[:-1], r.stderr
+
+
+def test_a_crash_of_the_read_is_an_io_error_never_free(tmp_path):
+    """A helper that dies (a broken module, any exception) exits like rc 1 = "none" in Python: the read
+    must never turn that into "nobody holds it"."""
+    rel = _release_copy(tmp_path)
+    lease = tmp_path / "lock"
+    _acquire(lease, RS, "1", "pp-video")
+    rc, out, err = _holder_of_lib(rel / "lib" / "rig-lease.sh", lease,
+                                  f"printf 'raise RuntimeError(\"broken\")\\n' > {rel}/lease/rig_lease_sidecar.py; "
+                                  "rig_lease_atom_holder pp-cams run-x")
+    assert rc == 4 and len(out) == 1 and out[0].startswith("RIG_LEASE_IO_ERROR="), (rc, out, err)
+
+
+def test_an_undecodable_run_status_reads_as_in_progress(tmp_path):
+    lease = tmp_path / "lock"
+    _acquire(lease, RS, "1", "pp-video")
+    checker = tmp_path / "status.sh"
+    checker.write_text("#!/usr/bin/env bash\nprintf '\\xff\\xfe\\n'\n")
+    checker.chmod(0o755)
+    assert _holder(lease, "pp-cams", "run-x", env={"RIG_LEASE_RUN_STATUS_CMD": str(checker)})[:2] == (
+        0, [_summary(RS, "1")]), "an unreadable answer is no proof the run ended"
+
+
+def test_a_lease_the_read_cannot_look_into_is_never_free(tmp_path):
+    lease = tmp_path / "parent" / "lock"
+    lease.parent.mkdir()
+    _acquire(lease, RS, "1", "pp-video")
+    lease.parent.chmod(0o600)  # no search: the holder inside cannot be read
+    try:
+        assert _holder(lease, "pp-cams", "run-x")[:2] == (3, [f"RIG_LEASE_DIR_UNUSABLE={lease.parent}"])
+    finally:
+        lease.parent.chmod(0o755)
+    missing = tmp_path / "missing" / "lock"
+    assert _holder(missing, "pp-cams", "run-x")[:2] == (3, [f"RIG_LEASE_DIR_UNUSABLE={missing.parent}"])
+    a_file = tmp_path / "file-parent" / "lock"
+    a_file.parent.mkdir()
+    a_file.write_text("")
+    rc, out, _ = _holder(a_file, "pp-cams", "run-x")
+    assert rc == 4 and len(out) == 1 and out[0].startswith("RIG_LEASE_IO_ERROR="), (rc, out)
+
+
+def test_a_release_that_lost_its_helpers_says_io_error_never_a_bad_name(tmp_path):
+    lease = tmp_path / "lock"
+    _acquire(lease, RS, "1", "pp-video")
+    for gone in ("rig_lease_resources.py", "rig_lease_holders.py"):
+        rel = _release_copy(tmp_path / gone)
+        rc, out, err = _holder_of_lib(rel / "lib" / "rig-lease.sh", lease,
+                                      f"rm -- {rel}/lease/{gone}; rig_lease_atom_holder pp-cams run-x")
+        assert rc == 4 and out == [f"RIG_LEASE_IO_ERROR=lease/{gone} is not beside this lib"], (gone, rc, out, err)
+    rel = _release_copy(tmp_path / "join")
+    lib = rel / "lib" / "rig-lease.sh"
+    rc, out, _ = _holder_of_lib(lib, tmp_path / "other" / "lock", f"mkdir -p {tmp_path}/other; "
+                                f"rm -- {rel}/lease/rig_lease_holders.py; "
+                                f"RIG_LEASE_RESOURCES=pp rig_lease_acquire acme/a run-9 u job {SOON}")
+    assert (rc, out) == (4, ["RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib"])
+    rc, out, _ = _holder_of_lib(lib, lease, "rig_lease_release 1")
+    assert (rc, out) == (4, ["RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib"])
