@@ -99,10 +99,13 @@ def _sound(side, a, b, fails):
             fails.append(f"{side} sound: {d} {what}")
 
 
-def _versions(label, got, pins, want, fails):
+def _versions(label, side, pins, want, fails):
+    got, stopped = side.get("versions"), side.get("stopped") or {}
     for app in want:
         v, pin = (got or {}).get(app), pins.get(app)
-        if not v:
+        if app in stopped:
+            fails.append(f"{label} {app}: not running ({stopped[app]})")
+        elif not v:
             fails.append(f"{label} {app}: version not read")
         elif pin and v.lstrip("v").split("+")[0] != pin.lstrip("v"):
             fails.append(f"{label} {app} {v}, pinned {pin}")
@@ -136,13 +139,13 @@ def grade(a, b, minutes, pin, cameras):
                 fails.append(f"{cam}: capture_lost not published")
             elif lost:
                 (fails if lost > CAPTURE_LOST_PER_MIN * minutes else notes).append(f"{cam}: {lost} captured frames lost")
-        _versions(cam, y.get("versions"), pin, ("vcapture", "intercom-cambox", "dsync"), fails)
+        _versions(cam, y, pin, ("vcapture", "intercom-cambox", "dsync"), fails)
     _link("JXS PGM src", ta.get("JXS PGM src"), tb.get("JXS PGM src"), minutes, True, fails, notes)
     _sound("strih", sa.get("dante-input"), sb.get("dante-input"), fails)
     _sound("stream", ta.get("dante-input"), tb.get("dante-input"), fails)
     for side in ("strih", "stream"):
         want = ("obs", "dsync") + (("intercom-hub",) if side == "strih" and "intercom-hub" in pin else ())
-        _versions(side, (b.get(side) or {}).get("versions"), pin, want, fails)
+        _versions(side, b.get(side) or {}, pin, want, fails)
     return {"pass": not fails, "fails": fails, "notes": notes}
 
 
@@ -191,22 +194,30 @@ def _get(url):
         return {}
 
 
+# a unit in one of these does not run; `unknown` (the box could not ask systemd in time), `activating` and `reloading`
+# say nothing against it, its version decides
+STOPPED = ("inactive", "failed", "deactivating")
+
+
 def _services(host):
-    return {s.get("id"): s.get("version") for s in _get(f"http://{host}:8893/api/status").get("services", [])}
+    """The box's own status: {"versions": {service: version}, "stopped": {service: its unit's state}}."""
+    services = _get(f"http://{host}:8893/api/status").get("services", [])
+    return {"versions": {s.get("id"): s.get("version") for s in services},
+            "stopped": {s.get("id"): s["active"] for s in services if s.get("active") in STOPPED}}
 
 
 def snapshot(v, load):
     s = {"load": load, "cams": {}}
     for side in ("strih", "stream"):
         s[side] = {"connections": _get(f"http://{v[side]}:8899/video-connections.json").get("connections", []),
-                   "versions": _services(v[side])}
+                   **_services(v[side])}
     for cam in v["cameras"]:
         host = f"{v['camera_net']}.{60 + int(cam[3:])}"
         d = _get(f"http://{host}:8896/video.json")
         if d:
             since = next((c.get("counters_since") for c in d.get("connections", []) if c.get("kind") == "jxs"), None)
             s["cams"][cam] = dict({k: d.get(k) for k in ("capture_frames", "capture_lost", "capture_dropped", "capture_corrupted")},
-                                  counters_since=since, versions=_services(host))
+                                  counters_since=since, **_services(host))
     return s
 
 

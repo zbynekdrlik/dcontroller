@@ -432,14 +432,18 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
     return Step("readiness", False, lines + bad + ([f"ready: {', '.join(ok_names)}"] if ok_names else []))
 
 
-_FPS = re.compile(r"=\s*([0-9]+(?:\.[0-9]+)?)\s*fps")
+# ndi-recv-probe's `rate: 30.0 fps (150 frames / 5.01s)` (its last line when the stop ends it) or `TOTAL: … = 29.80 fps`
+_FPS = re.compile(r"(?:=|rate:)\s*([0-9]+(?:\.[0-9]+)?)\s*fps")
 _BYTES = re.compile(r"^phones: viewer (\d+) connections=(\d+) bytes=(\d+)")
-_SHADING = re.compile(r"^shading: previews=(\d+) preview_errors=(\d+)")
+_SHADING = re.compile(r"^shading: previews=(\d+) preview_errors=(\d+) steps=(\d+) step_errors=(\d+)")
+_NO_STEP = re.compile(r"^shading: no step on (\S+): (.+)")
+_FAILED_ON = re.compile(r"^shading: (\d+) failed on (\S+)")
 
 
 def load_totals(text: str, monitors: list, phones: int) -> Step:
     """The load's totals at its stop (the lib's e2e-load.txt): every monitor a frame rate above 0, every phone
-    viewer bytes above 0, the shading panel previews above 0. A generator missing from the totals fails."""
+    viewer bytes above 0, the shading panel previews above 0, its active shading at least one step and none failed.
+    A generator missing from the totals fails; each camera that got no step is named with its reason."""
     fails, notes = [], []
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     for cam in monitors:
@@ -460,7 +464,17 @@ def load_totals(text: str, monitors: list, phones: int) -> Step:
     if m is None or int(m.group(1)) == 0:
         fails.append(f"the shading panel got no preview: {m.group(0) if m else 'no line in the totals'}")
     else:
-        notes.append(f"shading: {m.group(1)} previews, {m.group(2)} errors")
+        steps, failed = int(m.group(3)), int(m.group(4))
+        unshaded = [x for x in map(_NO_STEP.match, lines) if x]
+        if failed:
+            where = ", ".join(f"{x.group(2)} {x.group(1)}" for x in map(_FAILED_ON.match, lines) if x)
+            fails.append(f"the active shading: {failed} of {steps + failed} steps failed" + (f" ({where})" if where else ""))
+        if not steps:
+            why = ", ".join(f"{x.group(1)}: {x.group(2)}" for x in unshaded) or "no reason in the totals"
+            fails.append(f"the active shading made no step: {why}")
+        notes.append(f"shading: {m.group(1)} previews, {m.group(2)} errors, {steps} steps, {failed} failed")
+        if steps:
+            notes += [x.group(0) for x in unshaded]
     return Step("load totals", not fails, fails + notes)
 
 

@@ -18,6 +18,8 @@ import sys
 import threading
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "rig" / "lease"
 if str(SCRIPTS) not in sys.path:
@@ -43,12 +45,6 @@ def _body(**over):
             "reason": "e2e-obs-youtube-test of PR 451 (security release 0.29.68)"}
     body.update(over)
     return {k: v for k, v in body.items() if v is not None}
-
-
-def _legacy(**over):
-    body = _body(max_hold_s=None, reason=None, expected_secs=5400)
-    body.update(over)
-    return body
 
 
 def _holder(lease):
@@ -146,7 +142,7 @@ def test_an_acquire_declares_its_hold_and_reason_and_the_release_is_that_hold(tm
     reply = rlw.acquire(str(lease), _body(), 5400)
     assert reply.status == 200, reply.payload
     p = reply.payload
-    assert p["acquired"] is True and p["max_hold_s"] == 3900 and p["legacy"] is False
+    assert p["acquired"] is True and p["max_hold_s"] == 3900 and "legacy" not in p
     assert p["reason"].startswith("e2e-obs-youtube-test of PR 451")
     h = _holder(lease)
     assert h["declared_hold_s"] == 3900 and h["max_hold_s"] == 3900 and h["reason"] == p["reason"]
@@ -191,28 +187,20 @@ def test_a_granted_booking_lets_the_long_hold_in_and_binds_to_that_run(tmp_path)
     assert rlb.view(str(lease), _now())["asks"] == [], "the grant answered nothing pending here"
 
 
-def test_a_legacy_acquire_is_clamped_to_the_ceiling_and_labelled(tmp_path):
+@pytest.mark.parametrize("over, field", [
+    ({"max_hold_s": None, "reason": None, "expected_secs": 2700}, "max_hold_s"),  # the acquire before issue 1580
+    ({"max_hold_s": None}, "max_hold_s"),
+    ({"reason": None}, "reason"),
+])
+def test_an_acquire_that_does_not_declare_its_hold_and_reason_is_refused(tmp_path, over, field):
+    """The old acquire (`expected_secs` alone) was let in clamped until both peers declared: 0 of the 112 acquires
+    from 15.12. to 19.12.2026 were of that kind (dcontroller#259)."""
     lease = tmp_path / "rig-lease"
-    reply = rlw.acquire(str(lease), _legacy(), 5400)
-    assert reply.status == 200, reply.payload
-    assert reply.payload["legacy"] is True and reply.payload["max_hold_s"] == 4500
-    h = _holder(lease)
-    assert h["declared_hold_s"] == 4500 and h["reason"] == rlb.LEGACY_REASON
-    assert 4498 <= _span_s(h) <= 4501
+    reply = rlw.acquire(str(lease), _body(**over), 5400)
+    assert reply.status == 400 and reply.payload == {"error": "bad_field", "field": field}
+    assert not lease.exists() and rlq.queue(str(lease), _now()) == []
 
 
-def test_songplayer_s_legacy_5400_is_clamped_to_its_own_ceiling(tmp_path):
-    lease = tmp_path / "rig-lease"
-    reply = rlw.acquire(str(lease), _legacy(repo=SONGPLAYER, job="deploy-resolume", resources="resolume-snv"), 5400)
-    assert reply.status == 200 and reply.payload["max_hold_s"] == 1800
-
-
-def test_a_legacy_acquire_keeps_its_old_bounds(tmp_path):
-    lease = tmp_path / "rig-lease"
-    for bad in (59, 5401, "5400", True):
-        assert rlw.acquire(str(lease), _legacy(expected_secs=bad), 5400).status == 400
-    assert rlw.acquire(str(lease), _legacy(expected_secs=None), 5400).status == 400
-    assert not lease.exists()
 
 
 # --- heartbeat: never slides ----------------------------------------------------------------------
@@ -382,14 +370,20 @@ def test_a_holder_that_declares_nothing_reads_a_null_declared_hold(tmp_path):
 
 # --- review round 1 -------------------------------------------------------------------------------
 
-def test_a_legacy_hold_keeps_the_heartbeat_ceiling_it_sent_and_reads_overdue_past_the_ceiling(tmp_path):
-    """The clamp sets the DECLARED release only: restreamer's in-lease worst case runs past 75 min
-    (its ci.yml budgets ~79 min), and a heartbeat refused at 4500 s would turn its lease stale mid-stream
-    and let anyone reclaim it. Past the ceiling it reads overdue instead, still beaten."""
-    lease = tmp_path / "rig-lease"
-    acq = rlw.acquire(str(lease), _legacy(), 5400).payload
+def _longer_ceiling(lease):
+    """A holder whose heartbeat ceiling (5400) is longer than its declared hold (4500): camera-box's own lib may write
+    one, and the acquire before dcontroller v0.1.198 did."""
+    acq = rlw.acquire(str(lease), _body(max_hold_s=4500), 5400).payload
     h = _holder(lease)
-    assert h["max_hold_s"] == 5400 and h["declared_hold_s"] == 4500
+    h["max_hold_s"] = 5400
+    (lease / "holder.json").write_text(json.dumps(h))
+    return acq
+
+
+def test_a_hold_past_its_declared_release_beats_until_its_own_ceiling_and_reads_overdue(tmp_path):
+    lease = tmp_path / "rig-lease"
+    acq = _longer_ceiling(lease)
+    h = _holder(lease)
     h["acquired_at"] = rls.format_ts(_now() - timedelta(seconds=4600))
     h["expected_release_at"] = rls.format_ts(_now() - timedelta(seconds=100))
     (lease / "holder.json").write_text(json.dumps(h))
@@ -398,9 +392,9 @@ def test_a_legacy_hold_keeps_the_heartbeat_ceiling_it_sent_and_reads_overdue_pas
     assert v["overdue"] is True and v["stale"] is False and v["declared_hold_s"] == 4500
 
 
-def test_an_extend_of_a_legacy_holder_is_judged_against_its_declared_hold(tmp_path):
+def test_an_extend_is_judged_against_the_declared_hold_and_never_lowers_the_ceiling(tmp_path):
     lease = tmp_path / "rig-lease"
-    acq = rlw.acquire(str(lease), _legacy(), 5400).payload
+    acq = _longer_ceiling(lease)
     body = {"lease_id": acq["lease_id"], "max_hold_s": 5000, "reason": "the VOD wait ran long"}
     assert rlw.extend(str(lease), body).status == 403, "past the 4500 s ceiling it needs a booking"
     rlb.grant(str(lease), repo=RESTREAMER, run_id="47863950221", max_hold_s=5000, reason="ok",
@@ -454,7 +448,6 @@ def test_a_refused_booking_leaves_the_line(tmp_path):
     assert rlq.queue(str(lease), _now()) == [], "a peer stops on a 403; its ticket must not block the line"
 
 
-def test_the_post_log_names_the_requester_and_a_legacy_acquire(tmp_path):
-    reply = rlw.acquire(str(tmp_path / "rig-lease"), _legacy(run_id="1x"), 5400)
-    assert reply.status == 200
-    assert "zbynekdrlik/restreamer#1x" in reply.note and "legacy" in reply.note
+def test_the_post_log_names_the_requester_and_its_hold(tmp_path):
+    reply = rlw.acquire(str(tmp_path / "rig-lease"), _body(run_id="1x"), 5400)
+    assert reply.status == 200 and reply.note == "by zbynekdrlik/restreamer#1x hold=3900s"

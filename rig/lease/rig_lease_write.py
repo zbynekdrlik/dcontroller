@@ -8,9 +8,8 @@ anonymous `outputActive=true` and died after its 30-min busy budget. This module
 three POST routes on scripts/rig-lease-server.py:
 
   POST /rig-lease/acquire    {repo, run_id, run_url, job, max_hold_s, reason[, resources]}
-                             (legacy, issue 1580 below: expected_secs 60..5400 instead of the two)
        200 {acquired: true, lease_id, holder, expected_release_at, reclaimed, resources,
-            max_hold_s, reason, legacy}
+            max_hold_s, reason}
        resources (issue 1450): the rig resources the holder touches, a list or a CSV string of the
        atoms / groups of scripts/rig-lease-resources.txt (a CSV string avoids PowerShell 5.1 turning
        a one-element array into a scalar). Absent / null = the whole rig (no `resources` in
@@ -37,10 +36,8 @@ known duration and a reason; problem fixes have priority):
     repo's ceiling (scripts/rig_lease_booking.py: restreamer 4500, songplayer 1800, else 900) that is
     camera-box's standing consent; past it the acquire needs a camera-box booking, else 403
     {acquired: false, error: "booking_required", ceiling_s, window, max_hold_s}, recorded as an ask.
-  - LEGACY acquire (no `max_hold_s`; restreamer and songplayer until they send it): `expected_secs`
-    60..5400 as before, CLAMPED to the ceiling, reason "(legacy acquire: no reason declared)", and the
-    reply carries `legacy: true`. Refusing it would fail every peer rig job from the server's restart
-    on (both peers treat anything but 200 / 409 as a hard job failure).
+  - An acquire without either is a 400 (the old `expected_secs` alone was let in clamped until both peers
+    declared their holds; removed with v0.1.198, dcontroller#259).
   - The declared release = now + the hold, written as `declared_hold_s` + `reason` + `max_hold_s` in
     holder.json; a heartbeat never moves it (scripts/rig_lease_refresh.py), past it the heartbeat is
     over_hold. A longer hold is an extend: inside the ceiling or with a booking, else 403 + an ask.
@@ -101,8 +98,7 @@ LIB = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "ri
 MAX_BODY = 4096
 REMOTE_STALE_SECS = 180
 LOOKAHEAD_S = 900
-MIN_EXPECTED_S = 60
-MAX_EXPECTED_S = 5400
+HOLD_CEILING_S = 5400     # the heartbeat's, for a holder whose record carries none
 BASH_TIMEOUT_S = 30
 
 WRITE_PATHS = ("/rig-lease/acquire", "/rig-lease/heartbeat", "/rig-lease/release", "/rig-lease/extend")
@@ -170,13 +166,6 @@ def _field(body: dict, name: str, pattern: re.Pattern) -> str:
     return value
 
 
-def _expected_secs(body: dict) -> int:
-    value = body.get("expected_secs")
-    if isinstance(value, bool) or not isinstance(value, int) or not MIN_EXPECTED_S <= value <= MAX_EXPECTED_S:
-        raise Reply(400, {"error": "bad_field", "field": "expected_secs"})
-    return value
-
-
 def _reason(body: dict) -> str:
     value = body.get("reason")
     if not rlb.valid_reason(value):
@@ -189,20 +178,6 @@ def _hold(body: dict) -> int:
     if not rlb.valid_hold(value):
         raise Reply(400, {"error": "bad_field", "field": "max_hold_s"})
     return value
-
-
-def _declared(body: dict, repo: str):
-    """issue 1580: -> (declared hold, heartbeat ceiling, reason, legacy). A body with `max_hold_s` must
-    carry a reason, and its hold is both. One without it is a LEGACY acquire: its declared release is
-    clamped to the repo's ceiling, but the heartbeat ceiling stays the `expected_secs` it sent, so a run
-    that outlives the ceiling reads overdue instead of losing its lease mid-stream (restreamer's own
-    ci.yml budgets ~79 min in the lease for its worst case)."""
-    if body.get("max_hold_s") is not None:
-        hold = _hold(body)
-        return hold, hold, _reason(body), False
-    expected = _expected_secs(body)
-    reason = _reason(body) if body.get("reason") is not None else rlb.LEGACY_REASON
-    return min(expected, rlb.ceiling_s(repo)), expected, reason, True
 
 
 def _resources(body: dict):
@@ -330,10 +305,10 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     run_id = _field(body, "run_id", _RUN_ID)
     run_url = _field(body, "run_url", _RUN_URL)
     job = _field(body, "job", _JOB)
-    hold, ceiling_hold, reason, legacy = _declared(body, repo)
+    hold, reason = _hold(body), _reason(body)
     resources, atoms = _resources(body)
     now = now or datetime.now(timezone.utc)
-    note = f"by {repo}#{run_id} hold={hold}s{' legacy' if legacy else ''}"
+    note = f"by {repo}#{run_id} hold={hold}s"
     admission = rlb.admit(lease_dir, repo, run_id, hold, now)
     if not admission.ok:
         _ask(lease_dir, repo=repo, run_id=run_id, job=job, kind="acquire", max_hold_s=hold, reason=reason, now=now)
@@ -357,7 +332,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
         {
             "RIG_LEASE_HOLDER_LEASE_ID": lease_id,
             "RIG_LEASE_HOLDER_STALE_SECS": str(REMOTE_STALE_SECS),
-            "RIG_LEASE_HOLDER_MAX_HOLD_SECS": str(ceiling_hold),
+            "RIG_LEASE_HOLDER_MAX_HOLD_SECS": str(hold),
             "RIG_LEASE_HOLDER_DECLARED_HOLD_SECS": str(hold),
             "RIG_LEASE_HOLDER_REASON": reason,
             # always set: the server's own env must never declare for a remote holder
@@ -378,7 +353,6 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
             "resources": holder.get("resources"),
             "max_hold_s": hold,
             "reason": reason,
-            "legacy": legacy,
         }, note)
     if r.returncode == 1 and "RIG_LEASE_HELD_BY=" in r.stdout:
         reply = _refused(lease_dir, stale_secs, line, repo, run_id, resources)
@@ -404,7 +378,7 @@ def heartbeat(lease_dir: str, body: dict) -> Reply:
         return Reply(404, {"error": "not_holder"})
     max_hold = holder.get("max_hold_s")
     if isinstance(max_hold, bool) or not isinstance(max_hold, int) or max_hold <= 0:
-        max_hold = MAX_EXPECTED_S
+        max_hold = HOLD_CEILING_S
     r = _bash(
         lease_dir, 'rig_lease_refresh_if_mine "$@"',
         [str(holder.get("repo", "")), str(holder.get("run_id", "")), str(LOOKAHEAD_S)],
@@ -438,7 +412,7 @@ def _extend(lease_dir: str, body: dict, now: datetime | None) -> Reply:
         return Reply(404, {"error": "not_holder"})
     repo, run_id = str(holder.get("repo", "")), str(holder.get("run_id", ""))
     note = f"by {repo}#{run_id} hold={hold}s"
-    # judged against the DECLARED hold (the release), never the heartbeat ceiling a legacy holder sent
+    # judged against the DECLARED hold; a holder of camera-box's own lib may carry only the heartbeat ceiling
     current = holder.get("declared_hold_s")
     if not (isinstance(current, int) and not isinstance(current, bool) and current > 0):
         current = holder.get("max_hold_s")

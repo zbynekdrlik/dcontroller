@@ -60,9 +60,14 @@ def test_no_camera_is_refused():
 
 class _Panel(http.server.BaseHTTPRequestHandler):
     puts = []
+    refuse = False  # a camera that does not take the write: the panel answers 502
     cameras = [
-        {"id": "cam1", "control": "ok", "tally": None, "params": {"kelvin": 5600}},
-        {"id": "cam3", "control": "ok", "tally": "pgm", "params": {"kelvin": 4300}},
+        # the shape of bkshading 0.2.38's GET /api/cameras, read at PP 19.12.2026: the camera's values are the
+        # relay's, under `state.params`; there is no `params` beside `control`
+        {"id": "cam1", "control": "ok", "tally": None, "state": {"online": True, "params": {"kelvin": 5600}}},
+        {"id": "cam3", "control": "ok", "tally": "pgm", "state": {"online": True, "params": {"kelvin": 4300}}},
+        {"id": "cam4", "control": "relay-unreachable", "tally": None, "state": None},
+        {"id": "cam5", "control": "ok", "tally": None, "state": {"online": True, "params": {"kelvin": None}}},
     ]
 
     def log_message(self, *a):
@@ -100,12 +105,15 @@ class _Panel(http.server.BaseHTTPRequestHandler):
     def do_PUT(self):
         n = int(self.headers.get("Content-Length", 0))
         type(self).puts.append((self.path, json.loads(self.rfile.read(n))))
-        self._send(b"{}")
+        if self.refuse:
+            self.send_error(502)
+        else:
+            self._send(b"{}")
 
 
 @pytest.fixture()
 def panel():
-    _Panel.puts = []
+    _Panel.puts, _Panel.refuse = [], False
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Panel)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -133,6 +141,41 @@ def test_stefan_rewrites_the_current_kelvin_and_skips_a_camera_on_program(panel)
     rep = dict(kv.split("=") for kv in r.stdout.split("shading: ")[1].split())
     assert int(rep["previews"]) > 0 and rep["preview_errors"] == "0"
     assert int(rep["steps"]) >= 1 and int(rep["skipped"]) >= 1 and rep["step_errors"] == "0"
+
+
+def test_a_camera_without_a_step_is_named_with_its_reason(panel):
+    """19.12.2026, the first run from dcontroller: steps=0 skipped=169 and not a word why."""
+    r = subprocess.run(["bash", str(SHADING), "11", panel, "cam3", "cam4", "cam5", "cam9"], capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode == 0 and _Panel.puts == []
+    lines = r.stdout.splitlines()
+    assert " steps=0 " in lines[0] and lines[1:] == [
+        "shading: no step on cam3: on program", "shading: no step on cam4: relay-unreachable",
+        "shading: no step on cam5: its kelvin is not read", "shading: no step on cam9: the panel does not list it"]
+
+
+def test_failed_steps_are_counted_per_camera_and_a_camera_never_tried_is_said_so(panel):
+    _Panel.refuse = True
+    r = subprocess.run(["bash", str(SHADING), "1", panel, "cam1", "cam3"], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and r.stdout.splitlines()[1:] == [
+        "shading: no step on cam1: the panel refused its kelvin", "shading: 1 failed on cam1",
+        "shading: no step on cam3: not tried yet"], r.stdout
+
+
+def test_a_stop_that_signals_twice_prints_one_report(panel):
+    """`timeout` passes the stop's TERM on to the group once more: a second one inside the trap reported again."""
+    procs = [subprocess.Popen(["bash", str(SHADING), "60", panel, "cam1", "cam3"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, start_new_session=True) for _ in range(12)]
+    time.sleep(2)
+    for p in procs:
+        for _ in range(3):
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                break
+            time.sleep(0.002)
+    outs = [p.communicate(timeout=15)[0] for p in procs]
+    assert [o.count("shading: previews=") for o in outs] == [1] * 12, outs
 
 
 def test_a_stop_before_the_end_still_reports(panel, tmp_path):

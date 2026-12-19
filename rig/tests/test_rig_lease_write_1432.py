@@ -97,7 +97,8 @@ def _acquire_body(**over):
         "run_id": "38632386935",
         "run_url": "https://github.com/zbynekdrlik/restreamer/actions/runs/38632386935",
         "job": "e2e-obs-youtube-test",
-        "expected_secs": 2700,
+        "max_hold_s": 2700,
+        "reason": "e2e",
     }
     body.update(over)
     return body
@@ -167,7 +168,7 @@ def test_acquire_takes_the_lease_and_records_the_remote_holder(tmp_path):
     assert h["stale_secs"] == 180
     assert h["max_hold_s"] == 2700
     assert h["run_id"] == "38632386935"
-    # issue 1580 (owner 7.12.2026): the declared release is the declared hold (expected_secs here,
+    # issue 1580 (owner 7.12.2026): the declared release is the declared hold (max_hold_s,
     # under restreamer's ceiling), never the issue-1432 rolling look-ahead of <= 900 s
     rel = rls.parse_ts(h["expected_release_at"])
     acq = rls.parse_ts(h["acquired_at"])
@@ -178,7 +179,7 @@ def test_acquire_takes_the_lease_and_records_the_remote_holder(tmp_path):
 def test_a_short_run_declares_its_own_release(tmp_path):
     lease = tmp_path / "rig-lease"
     with _Server(lease, _token_file(tmp_path)) as s:
-        _, payload = s.post("/rig-lease/acquire", _acquire_body(expected_secs=120))
+        _, payload = s.post("/rig-lease/acquire", _acquire_body(max_hold_s=120))
     h = _holder(lease)
     rel = rls.parse_ts(h["expected_release_at"])
     acq = rls.parse_ts(h["acquired_at"])
@@ -213,10 +214,10 @@ def test_acquire_is_409_while_camera_box_holds_the_rig(tmp_path):
 def test_bad_input_is_400_and_writes_nothing(tmp_path):
     lease = tmp_path / "rig-lease"
     bad = [
-        _acquire_body(expected_secs=59),
-        _acquire_body(expected_secs=5401),
-        _acquire_body(expected_secs="2700"),
-        _acquire_body(expected_secs=True),
+        _acquire_body(max_hold_s=59),
+        _acquire_body(max_hold_s=14401),
+        _acquire_body(max_hold_s="2700"),
+        _acquire_body(max_hold_s=True),
         _acquire_body(repo="bad repo; rm -rf /"),
         _acquire_body(run_id=""),
         _acquire_body(run_id="1$(touch x)"),
@@ -251,7 +252,7 @@ def test_heartbeat_bumps_the_heartbeat_and_never_moves_the_release(tmp_path):
     # needs longer asks for it (POST /rig-lease/extend)
     lease = tmp_path / "rig-lease"
     with _Server(lease, _token_file(tmp_path)) as s:
-        _, acq = s.post("/rig-lease/acquire", _acquire_body(expected_secs=120))
+        _, acq = s.post("/rig-lease/acquire", _acquire_body(max_hold_s=120))
         old = os.stat(lease / "heartbeat").st_mtime
         os.utime(lease / "heartbeat", (old - 100, old - 100))
         status, payload = s.post("/rig-lease/heartbeat", {"lease_id": acq["lease_id"]})
@@ -283,7 +284,7 @@ def test_heartbeat_with_no_lease_is_404(tmp_path):
 def test_heartbeat_past_the_hold_ceiling_is_refused(tmp_path):
     lease = tmp_path / "rig-lease"
     with _Server(lease, _token_file(tmp_path)) as s:
-        _, acq = s.post("/rig-lease/acquire", _acquire_body(expected_secs=60))
+        _, acq = s.post("/rig-lease/acquire", _acquire_body(max_hold_s=60))
         h = _holder(lease)
         h["acquired_at"] = "2020-01-01T00:00:00Z"
         (lease / "holder.json").write_text(json.dumps(h))
