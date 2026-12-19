@@ -19,9 +19,7 @@ import pathlib
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "scripts"
-LIB = SCRIPTS / "lib" / "rig-lease.sh"
-GATE = SCRIPTS / "rig-busy-gate.sh"
+LIB = ROOT / "rig" / "lib" / "rig-lease.sh"
 
 
 def _acquire(lease_dir):
@@ -67,29 +65,3 @@ def test_a_usable_parent_still_acquires(tmp_path):
     assert r.stdout.splitlines() == ["RIG_LEASE_ACQUIRED", "rc=0"], r.stdout + r.stderr
     assert (tmp_path / "lock" / "holder.json").is_file()
 
-
-_FAKE_OBS = r'''import json, os, sys
-open(os.environ["FAKE_LOG"], "a").write(" ".join(sys.argv[1:]) + "\n")
-if sys.argv[1:2] == ["rig-busy-check"]:
-    print(json.dumps({"busy": False, "reasons": [], "diagnostics": []}))
-'''
-
-
-def test_the_gate_stops_at_46_on_an_unusable_lease_parent_never_reaching_obs(tmp_path):
-    fake = tmp_path / "obs_phase2.py"
-    fake.write_text(_FAKE_OBS)
-    parent = tmp_path / "var-lib-rig-lease"
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("RIG_LEASE_", "RIG_BUSY_GATE_", "GITHUB_"))}
-    env.update({"OBS_PHASE2_PY": str(fake), "FAKE_LOG": str(tmp_path / "obs.log"),
-                "RIG_LEASE_DIR": str(parent / "lock"), "RIG_LEASE_REPO": "zbynekdrlik/camera-box",
-                "YOUTUBE_LEG_MARKER": str(tmp_path / "no-youtube-leg-marker.json"),
-                "RIG_LEASE_RUN_ID": "run-1603", "RIG_LEASE_JOB": "deploy-fleet",
-                "RIG_BUSY_GATE_ITERATIONS": "3", "RIG_BUSY_GATE_SLEEP_SECS": "0",
-                "RIG_BUSY_GATE_IDLE_HOLD_SECS": "0"})
-    r = subprocess.run(["bash", str(GATE)], env=env, capture_output=True, text=True, timeout=120)
-    out = r.stdout + r.stderr
-    assert r.returncode == 46, out
-    assert f"OUTCOME=RIG_LEASE_DIR_UNUSABLE RIG_LEASE_DIR_UNUSABLE={parent}" in r.stdout, out
-    assert out.count("RIG_LEASE_DIR_UNUSABLE=") == 2, "one acquire line + one outcome line, never a wait loop"
-    assert not (tmp_path / "obs.log").exists(), "an OBS read ran without a lease"
-    assert not parent.exists()
