@@ -83,6 +83,7 @@ OBS_OUTPUTS = HERE / "obs_outputs.py"
 OBS_SCENE = HERE / "obs_scene.py"
 OBS_NAME = "the stream PC's OBS"
 RESTREAMER = "restreamer on the stream PC"
+EVENT_IS_LIVE = f"{RESTREAMER} has an event live: the test's stream would go out: "
 RESTREAMER_PORT = 8910    # its rig-service status (contract v2), on every stream PC
 REPO = "zbynekdrlik/dcontroller"
 TOOLS = ("bash", "sshpass", "ssh", "scp", "curl", "timeout", "setsid")
@@ -110,7 +111,7 @@ KILL_S = INTERRUPT_GRACE_S + KILL_WAIT_S  # a child past its limit or stopped: i
 CLEANUP_S = STOP_TIMEOUT_S + OBS_TIMEOUT_S + SCENE_TIMEOUT_S + LEASE_TIMEOUT_S + 4 * KILL_S + LEASE_TIMEOUT_S + 5
 STOP_S = KILL_S + CLEANUP_S  # a stop: the running child's interruption, then the clean-up (the unit's stop timeout)
 # the lease's declared hold past the window: every step's own limit after the acquire, plus a margin
-HOLD_EXTRA_S = (READ_BUDGET_S + READ_INTERVAL_S + 2 * (OBS_TIMEOUT_S + READ_TIMEOUT_S) + LOAD_TIMEOUT_S
+HOLD_EXTRA_S = (READ_BUDGET_S + READ_INTERVAL_S + 2 * OBS_TIMEOUT_S + 3 * READ_TIMEOUT_S + LOAD_TIMEOUT_S
                 + SCENE_TIMEOUT_S + GRADE_EXTRA_S + 5 * KILL_S + CLEANUP_S + 60)
 EVENT_EVERY_S = 10        # how often restreamer is asked during the grade whether an event is live
 POLL_S = 1.0              # how often a running command looks whether the lease was lost
@@ -133,7 +134,7 @@ class GradeWatch:
 
     def __init__(self, lost: threading.Event, ask, every: float):
         self.lost, self.ask, self.every, self.live = lost, ask, every, False
-        self.asked = time.monotonic()  # the runner asked right before the grade
+        self.asked = time.monotonic()  # the runner asked right before this
 
     def is_set(self) -> bool:
         if not self.lost.is_set() and not self.live and time.monotonic() - self.asked >= self.every:
@@ -748,7 +749,7 @@ class RigTest:
                                       f"{no} and nothing is stopped (an event may be live)"]), []
         live, why = self._event_live()
         if live is True:
-            return Step(step, False, [f"{RESTREAMER} has an event live: the test's stream would go out: {no}"]), []
+            return Step(step, False, [EVENT_IS_LIVE + no]), []
         if live is False:
             return None, []
         unsaid = f"{RESTREAMER} does not say whether an event is live ({why})"
@@ -810,6 +811,8 @@ class RigTest:
         scene, step = self._take_scene()
         if step is not None:
             return step, True
+        if self._event_live()[0] is True:  # the take may wait for a transition: asked once more before the stream
+            return Step("grade", False, [EVENT_IS_LIVE + "the grade did not start"]), True
         self.obs_was_off = True  # from here on the clean-up checks OBS; grade_left_on until the grade ends by itself
         result = os.path.join(self.work, "links-check.json")
         cmd = [sys.executable, str(LINKS_CHECK), "--venue", self.venue, "--minutes", str(self.minutes), "--drive",

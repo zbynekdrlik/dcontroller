@@ -26,7 +26,7 @@ still shows the old scene (the cut may land later). Else the program and, in Stu
 Somebody else may work in the same OBS. A cut is sent only from the very scenes that were judged (else they are judged
 again), the preview is replaced only while it holds the scene our own cut moved there, and a program that changes
 after our cut is somebody's: the command ends and names it. No cut is sent while a transition runs (OBS would change
-only the program's name and drop it). Each cut is read back: no transition running (a scene's
+only the program's name and drop it): the running one is waited out, then the outputs and the scenes are read again. Each cut is read back: no transition running (a scene's
 own one is waited out, the cursor does not show it), then STABLE_READS unchanged reads, because Studio Mode moves the
 old program into the preview only when the transition ends.
 
@@ -51,6 +51,7 @@ READ_EVERY_S = 0.5
 STABLE_READS = 4        # unchanged reads after the transition's end: 1.5 s between the first and the last, mediabox's
                         # own margin for Studio Mode's swap (PREVIEW_SWAP_MARGIN_S)
 OWN_TRANSITION_S = 10.0  # a scene's own transition that names no duration (a stinger)
+STOOD_S = 1.0           # how long the scenes must have stood before a cut: a quick transition (300 ms by default) is over
 DEADLINE_S = 45.0       # the whole command (obs_phase2's own bound is 60 s a request)
 
 
@@ -63,7 +64,7 @@ class Unfinished(Exception):
 
 
 class Moved(Exception):
-    """Somebody changed the scenes since they were judged: nothing was sent, judge again."""
+    """Somebody changed the scenes or the outputs since they were judged: nothing was sent, judge again."""
 
 
 def _log(msg: str) -> None:
@@ -94,7 +95,7 @@ class Scenes:
 
     def _moving(self) -> bool:
         cursor = self._ask("GetCurrentSceneTransitionCursor", ignore_err=True).get("transitionCursor")
-        return isinstance(cursor, (int, float)) and cursor < 1.0
+        return isinstance(cursor, (int, float)) and 0.0 < cursor < 1.0  # OBS's own rule: 0.0 is a T-bar put back
 
     def _own_transition_s(self, program: str) -> float:
         """How long PROGRAM's own transition (a per-scene override) runs: the cursor does not show it."""
@@ -105,8 +106,9 @@ class Scenes:
         return ms / 1000 if isinstance(ms, (int, float)) else OWN_TRANSITION_S
 
     def _wait_out(self, program: str) -> None:
-        """Until no transition runs: the one the cursor shows, and the one PROGRAM itself may have come on with."""
-        until = time.monotonic() + self._own_transition_s(program)
+        """Until no transition runs: the one the cursor shows, the one PROGRAM itself may have come on with, and for
+        at least STOOD_S (the cursor does not show a quick transition an operator clicked either)."""
+        until = time.monotonic() + max(STOOD_S, self._own_transition_s(program))
         while self._moving() or time.monotonic() < until:
             time.sleep(READ_EVERY_S)
 
@@ -119,6 +121,8 @@ class Scenes:
         and drop the cut, and every read would say it landed with the other scene still on air."""
         own = self._own_transition_s(program)
         self._wait_out(judged["program"])
+        if self.outputs_on():  # judged off before the wait: somebody may have started the event's stream since
+            raise Moved()
         now = self.read()
         if (now["program"], now["preview"]) != (judged["program"], judged["preview"]):
             raise Moved()
@@ -248,6 +252,8 @@ def main(argv=None) -> int:
         return 1
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - venue() and obs_phase2 (no websocket-client) exit
         why = f"{type(exc).__name__}: {exc}"
+        if isinstance(exc, obs_outputs.OutOfTime) and scenes is not None:
+            why += " (or a transition that does not end)"
         if scenes is None or (a.do == "take" and not a.state.exists()):
             _log(f"OBS of venue {a.venue} could not be read: {why}")
             return 2
