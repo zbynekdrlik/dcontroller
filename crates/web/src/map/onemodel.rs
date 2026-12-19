@@ -466,6 +466,41 @@ fn a_box_shows_its_own_trouble_by_its_frame_and_an_absent_one_is_dimmed() {
     );
 }
 
+#[test]
+fn a_box_the_event_needs_is_bad_by_its_frame_whatever_its_kind() {
+    // #294: an entry of the event set not ok on its box is that box's own
+    // trouble, through `node_state` like every other: a Dante device, an
+    // absent one, a video node, a rig service, each in a view that has it.
+    for (name, layer, kind) in [
+        ("desk", Layer::Audio, ""),
+        ("gone", Layer::Audio, " missing"),
+        ("cam1", Layer::Video, " video"),
+        ("10.9.9.9:8790", Layer::Intercom, " service"),
+        ("10.0.7.21:9000", Layer::Video, " service"),
+    ] {
+        let mut g = rig();
+        let i = g.nodes.iter().position(|n| n.name == name).unwrap();
+        g.nodes[i].ready = vec![format!("{name}: off")];
+        let v = only(&g, layer);
+        let s = svg(&v, &layout(&v), None);
+        let tags = node_tags(&s);
+        let tag = tags
+            .iter()
+            .find(|t| t.contains(&format!(r#"data-node="{name}""#)))
+            .unwrap();
+        assert!(
+            tag.starts_with(&format!(r#"<g class="node{kind} bad""#)),
+            "{name}: {tag}"
+        );
+        assert!(in_trouble(&v, node_of_any(&v, name)), "{name}");
+    }
+}
+
+/// A box by its name, of any kind.
+fn node_of_any(g: &Graph, name: &str) -> usize {
+    g.nodes.iter().position(|n| n.name == name).unwrap()
+}
+
 // ---- A machine and its rows (#260): the same rules, for the frame and for
 // every kind of part in it. ----
 
@@ -782,6 +817,42 @@ fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
     let a = only(&g, Layer::Audio);
     assert!(in_trouble(&a, machine_node_of(&a, "daw").unwrap()));
     assert!(!in_trouble(&a, machine_node_of(&a, "strih").unwrap()));
+}
+
+#[test]
+fn a_row_the_event_needs_is_bad_and_so_is_its_frame_in_every_view() {
+    // #294: every kind of row (a Dante device, a video node, a service, a
+    // service under a device), its entry put on the box before the
+    // machines are grouped, as the page does.
+    for name in ["desk", "strih", "10.9.9.9:8790", "10.0.7.21:9000"] {
+        let g = super::testkit::machine_rig_with(|g| {
+            let i = g.nodes.iter().position(|n| n.name == name).unwrap();
+            g.nodes[i].ready = vec![format!("{name}: off")];
+        });
+        for layer in Layer::ALL {
+            let v = only(&g, layer);
+            let s = svg(&v, &layout(&v), None);
+            let tags = node_tags(&s);
+            let row = tag_of(&tags, name, "row");
+            assert!(
+                row.split('"')
+                    .nth(1)
+                    .unwrap()
+                    .split(' ')
+                    .any(|w| w == "bad"),
+                "{name} {layer:?}: {row}"
+            );
+            let head = tag_of(&tags, "strih", "machine");
+            assert!(
+                head.starts_with(r#"<g class="node machine bad""#),
+                "{name} {layer:?}: {head}"
+            );
+            assert!(
+                s.contains(&format!(">{name}: off</text>")),
+                "{name} {layer:?}: its words under its row"
+            );
+        }
+    }
 }
 
 #[test]

@@ -202,7 +202,9 @@ pub fn drag_owner(g: &Graph, i: usize) -> &str {
 /// not on its cambox's USB, #265: warn); an absent device is not on
 /// the network (dimmed, no colour). Its lines carry their own states. A
 /// machine's (#260) is its worst part's, with each part in trouble named
-/// (a service by its app, never by its address).
+/// (a service by its app, never by its address). A box the event set
+/// needs and finds off or not doing its job (#294, `Node.ready`) is bad
+/// whatever else it is, those words first.
 pub fn node_state(g: &Graph, i: usize) -> (State, String) {
     state_of(g, i, true)
 }
@@ -210,6 +212,28 @@ pub fn node_state(g: &Graph, i: usize) -> (State, String) {
 /// [`node_state`], with or without the box's Dante firewall (a PC box
 /// says it as its own note, #280).
 pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
+    with_ready(&g.nodes[i].ready, own_state(g, i, firewall))
+}
+
+/// A box's state with the event set's entries it is (#294): none, its own
+/// as it is; else bad (off and not doing its job alike: the event needs
+/// it), the entries' words first, then its own trouble's words when it
+/// has one of its own (a bare state word, its words while it is fine or
+/// only off the network, say nothing more).
+fn with_ready(ready: &[String], own: (State, String)) -> (State, String) {
+    if ready.is_empty() {
+        return own;
+    }
+    let (state, words) = own;
+    let mut said = ready.join(" · ");
+    if state >= State::Warn && !words.is_empty() && words != state.class() {
+        said = format!("{said} · {words}");
+    }
+    (state.max(State::Bad), said)
+}
+
+/// A box's own state, the event set aside.
+fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) {
     let n = &g.nodes[i];
     // A rig service that does not answer is said so (#260): its row stays.
     if n.unreachable {

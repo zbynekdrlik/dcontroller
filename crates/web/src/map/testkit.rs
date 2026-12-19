@@ -157,7 +157,15 @@ pub fn rig_facts() -> (
 /// with it); `daw` by joins alone (the bridge and the player; the bridge's
 /// ASIO side hangs from its row). `cam1`, `cam2` and `gone` stay boxes.
 pub fn machine_rig() -> super::Graph {
-    let (g, d, mut v, services) = rig_facts();
+    machine_rig_with(|_| {})
+}
+
+/// [`machine_rig`] with `before` done to the rig's graph before the
+/// machines are grouped (as the page puts what it reads on the boxes
+/// before `with_machines`: the lamps, the event set, #294).
+pub fn machine_rig_with(before: impl FnOnce(&mut super::Graph)) -> super::Graph {
+    let (mut g, d, mut v, services) = rig_facts();
+    before(&mut g);
     for n in v.nodes.iter_mut().filter(|n| n.name == "strih") {
         n.host = Some("10.9.9.9".into());
     }

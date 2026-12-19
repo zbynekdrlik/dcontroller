@@ -215,12 +215,20 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
             esc(text)
         )
     });
-    // Two devices with its name (#169): said where its second line is.
-    // Else its sources the drawing leaves out while off (#255), named in
-    // its hover, instead of their lines across the Map. Else a camera's
-    // tally light not on its cambox's USB (#265), its action in the box's
-    // hover (the pointer never lands on a box's text).
+    // What the event set finds wrong with it (#294), first: the event
+    // needs it. Two devices with its name (#169): said where its second
+    // line is. Else its sources the drawing leaves out while off (#255),
+    // named in its hover, instead of their lines across the Map. Else a
+    // camera's tally light not on its cambox's USB (#265), its action in
+    // the box's hover (the pointer never lands on a box's text).
     let third = match (n.same_name, n.lamp) {
+        // Cut to the box; its hover says them whole.
+        _ if !n.ready.is_empty() => format!(
+            r#"<text class="sub bad" data-testid="map-node-ready" x="{:.1}" y="{:.1}">{}</text>"#,
+            r.x + 12.0,
+            r.y + 52.0,
+            esc(&short(&n.ready.join(" · "), 32))
+        ),
         (Some(count), _) => format!(
             r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
             r.x + 12.0,
@@ -275,14 +283,17 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         if m.hit(n) { " hit" } else { "" },
         esc(&n.name),
         esc(place),
-        esc(&crate::lamps::with_hover(
+        esc(&crate::readiness::with_hover(
             n,
-            crate::leg::with_hover(
-                match n.same_name {
-                    Some(count) => format!("{} (same name: {count} devices)", n.name),
-                    None => n.name.clone(),
-                },
-                n.leg_open
+            crate::lamps::with_hover(
+                n,
+                crate::leg::with_hover(
+                    match n.same_name {
+                        Some(count) => format!("{} (same name: {count} devices)", n.name),
+                        None => n.name.clone(),
+                    },
+                    n.leg_open
+                )
             )
         )),
         r.x,

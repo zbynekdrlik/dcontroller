@@ -381,6 +381,14 @@ pub fn MapPage() -> impl IntoView {
                     }
                 });
             });
+            // Each thing the event needs that is off or not doing its job
+            // (#294), on its own box or line, before the machines so that
+            // a PC's row says it too.
+            m.ready.with(|r| {
+                if let Some(r) = r.shown() {
+                    crate::readiness::with_readiness(&mut g, &r.items);
+                }
+            });
             // The places the owner gave the devices (#122).
             m.places.with(|p| {
                 if let Some(p) = p {

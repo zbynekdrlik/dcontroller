@@ -21,7 +21,7 @@ pub mod show;
 mod subcols;
 use subcols::Slot;
 #[cfg(test)]
-mod testkit;
+pub(crate) mod testkit;
 mod views;
 
 pub use views::{
@@ -338,6 +338,10 @@ pub struct Node {
     pub lead: Option<String>,
     pub leg_lines: Vec<(State, String)>,
     pub leg: Option<(Sel, State)>,
+    /// The event set's entries not ok that this box is (#294,
+    /// `readiness::with_readiness`), each `<name>: <why>`: a bad of its own
+    /// state, said on its box and its row. Empty for every other box.
+    pub ready: Vec<String>,
 }
 
 impl Node {
@@ -369,6 +373,7 @@ impl Node {
             lead: None,
             leg_lines: Vec::new(),
             leg: None,
+            ready: Vec::new(),
         }
     }
 }

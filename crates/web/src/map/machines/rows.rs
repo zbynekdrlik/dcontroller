@@ -213,15 +213,17 @@ fn own_legs(g: &Graph, s: usize) -> Vec<usize> {
 }
 
 /// Why row `i` is in trouble, in its own words, when that says more than
-/// its state's word: a service's first problem, a box's own trouble.
+/// its state's word: a service's first problem, a box's own trouble; what
+/// the event set finds wrong with it first (#294), even while it does
+/// not answer (its word says only that).
 fn reason(g: &Graph, i: usize) -> Option<Under> {
     let n = &g.nodes[i];
     let (state, words) = row_state(g, i);
-    if state < State::Warn || n.unreachable {
+    if state < State::Warn || (n.unreachable && n.ready.is_empty()) {
         return None;
     }
     let text = match n.kind {
-        NodeKind::Service => n.lines[1].clone(),
+        NodeKind::Service if n.ready.is_empty() => n.lines[1].clone(),
         _ => words,
     };
     let bare = text.is_empty() || text == state.class() || text == "warn" || text == "bad";
@@ -413,7 +415,9 @@ pub fn summary(g: &Graph, m: usize) -> (String, &'static str) {
         return ("not answering".to_owned(), "bad");
     }
     if !rows.is_empty() && rows.iter().all(|&r| g.nodes[r].off) {
-        return ("off".to_owned(), "off");
+        // Red while the event needs one of them (#294).
+        let needed = rows.iter().any(|&r| !g.nodes[r].ready.is_empty());
+        return ("off".to_owned(), if needed { "bad" } else { "off" });
     }
     // A row with its parts under it is one problem when any is in
     // trouble.
@@ -442,7 +446,9 @@ pub fn summary(g: &Graph, m: usize) -> (String, &'static str) {
 
 /// A row's word at its right and its state: a service's `ok`, `warning`,
 /// `fault`, `N parts down`, `off`, `not answering`; a video node's the
-/// same; a device's `offline` when it is off the network.
+/// same; a device's `offline` when it is off the network. A service off
+/// or a device offline that the event set needs (#294) keeps its word,
+/// bad.
 pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     let n = &g.nodes[i];
     if n.unreachable {
@@ -462,11 +468,17 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
         return (words, state);
     }
     let (state, words) = row_state(g, i);
-    if n.kind == NodeKind::Service && n.off && state < State::Warn {
-        return ("off".to_owned(), State::Unknown);
+    // The event needs it (#294): its own word, in the event's colour.
+    let needed = if n.ready.is_empty() {
+        State::Unknown
+    } else {
+        State::Bad
+    };
+    if n.kind == NodeKind::Service && n.off && (state < State::Warn || !n.ready.is_empty()) {
+        return ("off".to_owned(), needed);
     }
     if n.kind == NodeKind::Missing {
-        return ("offline".to_owned(), State::Unknown);
+        return ("offline".to_owned(), needed);
     }
     if n.kind == NodeKind::Service {
         let down: Vec<State> = own_legs(g, i)
