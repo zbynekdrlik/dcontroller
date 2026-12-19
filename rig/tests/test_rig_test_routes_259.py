@@ -236,8 +236,8 @@ def test_a_token_file_others_can_read_refuses_every_start(tmp_path):
 
 
 @pytest.mark.parametrize("body, error", [
-    ({"venue": "snv", "minutes": 10}, "venue must be one of: pp"),
-    ({"minutes": 10}, "venue must be one of: pp"),
+    ({"venue": "xyz", "minutes": 10}, "venue must be one of: pp, snv"),
+    ({"minutes": 10}, "venue must be one of: pp, snv"),
     ({"venue": "pp", "minutes": 0}, "minutes must be a whole number from 1 to 30"),
     ({"venue": "pp", "minutes": 31}, "minutes must be a whole number from 1 to 30"),
     ({"venue": "pp", "minutes": "10"}, "minutes must be a whole number from 1 to 30"),
