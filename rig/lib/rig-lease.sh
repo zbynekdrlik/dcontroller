@@ -144,6 +144,15 @@ _rig_lease_helper() {
   printf '%s\n' "$_RIG_LEASE_RELEASE/lease/$1"
 }
 
+# _rig_lease_io_error <what> -> the rc 4 lines (dcontroller#293), as rig_lease_holders.py prints them: one
+# stderr line and `RIG_LEASE_IO_ERROR=<what>` on stdout, so a caller reading stdout never takes rc 4 for a
+# held rig. The caller returns 4.
+_rig_lease_io_error() {
+  local what="${1//[$'\r\n']/ }"
+  echo "[rig-lease] lease I/O error: ${what}" >&2
+  printf 'RIG_LEASE_IO_ERROR=%s\n' "$what"
+}
+
 rig_lease_dir() {
   printf '%s\n' "${RIG_LEASE_DIR:-/var/lib/rig-lease/lock}"
 }
@@ -565,23 +574,19 @@ rig_lease_parent_problem() {
 # A holder without its own `stale_secs` is judged by RIG_LEASE_STALE_SECS, else 5400 (a join's default).
 # Nothing in the lockdir is written (it reads under the holders flock beside it, as a join does).
 rig_lease_atom_holder() {
-  local name="${1:-}" own="${2:-}" resolved="" rc=0 helper py problem
+  local name="${1:-}" own="${2:-}" resolved="" rc=0 helper py="" problem
   if [ -z "${name//[[:space:],]/}" ]; then
     echo "[rig-lease] rig_lease_atom_holder: no atom or group given" >&2
     printf 'RIG_LEASE_BAD_RESOURCES=unresolvable\n'
     return 2
   fi
   for helper in rig_lease_resources.py rig_lease_holders.py; do
-    _rig_lease_helper "$helper" >/dev/null || {
-      printf 'RIG_LEASE_IO_ERROR=lease/%s is not beside this lib\n' "$helper"
+    py="$(_rig_lease_helper "$helper")" || {
+      _rig_lease_io_error "lease/${helper} is not beside this lib"
       return 4
     }
   done
-  if problem="$(rig_lease_parent_problem)"; then
-    echo "[rig-lease] cannot read the lease -- ${problem}." >&2
-    printf 'RIG_LEASE_DIR_UNUSABLE=%s\n' "$(dirname "$(rig_lease_dir)")"
-    return 3
-  fi
+  # the acquire's order: the name first (rc 2), then the lease parent (rc 3)
   resolved="$(rig_lease_resources_resolve "$name")" || rc=$?
   if [ "$rc" -eq 2 ] || { [ "$rc" -eq 0 ] && [ -z "$resolved" ]; }; then
     name=${name//[$'\r\n']/ }
@@ -590,20 +595,21 @@ rig_lease_atom_holder() {
     return 2
   fi
   if [ "$rc" -ne 0 ]; then
-    printf 'RIG_LEASE_IO_ERROR=the resource table did not resolve (rc %s)\n' "$rc"
+    _rig_lease_io_error "the resource table did not resolve (rc ${rc})"
     return 4
   fi
-  py="$(_rig_lease_helper rig_lease_holders.py)" || {
-    printf 'RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib\n'
-    return 4
-  }
+  if problem="$(rig_lease_parent_problem)"; then
+    echo "[rig-lease] cannot read the lease -- ${problem}." >&2
+    printf 'RIG_LEASE_DIR_UNUSABLE=%s\n' "$(dirname "$(rig_lease_dir)")"
+    return 3
+  fi
   rc=0
   python3 -B "$py" holder "$(rig_lease_dir)" "$resolved" "$own" || rc=$?
   case "$rc" in
-    0 | 4) return "$rc" ;;  # 4 printed its RIG_LEASE_IO_ERROR line
+    0 | 4) return "$rc" ;;  # 4 printed its own lines
     3) return 1 ;;
   esac
-  printf 'RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py holder exited %s\n' "$rc"
+  _rig_lease_io_error "lease/rig_lease_holders.py holder exited ${rc}"
   return 4
 }
 
@@ -664,7 +670,7 @@ rig_lease_acquire() {
   if [ -n "$resolved" ] || [ -d "$(rig_lease_dir)/holders" ]; then
     local py
     py="$(_rig_lease_helper rig_lease_holders.py)" || {
-      printf 'RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib\n'
+      _rig_lease_io_error "lease/rig_lease_holders.py is not beside this lib"
       return 4
     }
     python3 -B "$py" join "$(rig_lease_dir)" \
@@ -734,7 +740,7 @@ rig_lease_release() {
   if [ -d "$d/holders" ]; then
     local rc=0 py
     py="$(_rig_lease_helper rig_lease_holders.py)" || {
-      printf 'RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib\n'
+      _rig_lease_io_error "lease/rig_lease_holders.py is not beside this lib"
       return 4
     }
     python3 -B "$py" release "$d" "$run_id" "$lease_id" || rc=$?

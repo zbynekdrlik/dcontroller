@@ -75,6 +75,7 @@ import stat
 import subprocess
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -198,10 +199,17 @@ def default_stale_secs() -> int:
 # --- files through a directory fd ------------------------------------------------------------------
 
 
-def _age_at(dfd: int, name: str, now: float) -> int:
+def _age_at(dfd: int, name: str, now: float, strict: bool = True) -> int:
+    """The age of NAME's mtime; a missing file is the sentinel (never fresh). Any other error raises
+    (dcontroller#293: a beat that cannot be read is never a dead holder) unless STRICT is False (top_fresh,
+    where an unreadable top beat only means "not known fresh")."""
     try:
         return int(now - os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime)
+    except FileNotFoundError:
+        return HEARTBEAT_MISSING_SENTINEL
     except OSError:
+        if strict:
+            raise
         return HEARTBEAT_MISSING_SENTINEL
 
 
@@ -449,7 +457,8 @@ def top_fresh(dfd: int, default_stale: int, now: Optional[float] = None) -> bool
     """True while the top heartbeat is younger than the top's own threshold (camera-box's copy then
     never reclaims)."""
     _, top = read_json_at(dfd, TOP)
-    return is_fresh(_age_at(dfd, TOP_BEAT, time.time() if now is None else now), own_stale_secs(top, default_stale))
+    return is_fresh(_age_at(dfd, TOP_BEAT, time.time() if now is None else now, strict=False),
+                    own_stale_secs(top, default_stale))
 
 
 def old_top_dead(dfd: int, top_exists: bool, top, default_stale: int, now: float,
@@ -766,6 +775,8 @@ def holder_of(lease_dir: str, atoms: list, own_run_id: str = "", default_stale: 
     try:
         os.close(os.open(lease_dir, flags))
     except FileNotFoundError:
+        if os.path.lexists(lease_dir):
+            raise  # a dangling link in its place: never "nobody"
         os.stat(os.path.dirname(lease_dir.rstrip("/")) or ".")  # a missing or unsearchable parent raises
         return None
     with rsc.locked(rsc.beside(lease_dir, LOCK_SUFFIX)):
@@ -833,8 +844,11 @@ def main(argv) -> int:
                 return RC_NONE
             print(line)
             return RC_OK
-    except Exception as exc:  # every failure is rc 4 with its line, never "free" or "held"
-        return _io_error(f"{type(exc).__name__}: {exc}" if not isinstance(exc, OSError) else str(exc))
+    except OSError as exc:
+        return _io_error(str(exc))
+    except Exception as exc:  # any other failure: rc 4 with its line (never "free" or "held") and its traceback
+        traceback.print_exc(file=sys.stderr)
+        return _io_error(f"{type(exc).__name__}: {exc}")
     print(__doc__.split("CLI (rig/lib/rig-lease.sh):", 1)[1].rstrip(), file=sys.stderr)
     return 2
 
