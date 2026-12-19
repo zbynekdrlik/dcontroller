@@ -218,7 +218,8 @@ def test_sourced_through_a_symlink_by_a_relative_path_the_lib_runs_its_own_helpe
     """], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert r.stdout.splitlines() == [
         "pp-cams,strih-pp,stream-pp,resolume-pp", "rc=0", "RIG_LEASE_ACQUIRED", "rc=0",
-        "RIG_LEASE_REFRESH=refreshed", "rc=0", "[rig-lease] released.", "rc=0"], r.stdout + r.stderr
+        f"RIG_LEASE_REFRESH=refreshed expected_release_at={SOON}", "rc=0", "[rig-lease] released.", "rc=0",
+    ], r.stdout + r.stderr
     assert "can't open file" not in r.stderr, r.stderr
 
 
