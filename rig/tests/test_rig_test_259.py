@@ -32,6 +32,7 @@ import test_e2e_production_load_1569 as load_base  # noqa: E402  (its fake sshpa
 
 CAMSET = ROOT / "rig" / "tests" / "camera_box_copy" / "camera-set.sh"
 OBS_OUTPUTS = BIN / "obs_outputs.py"
+OBS_SCENE = BIN / "obs_scene.py"
 STRIH_PP = """STRIH_ROLE=strih
 STRIH_VENUE=pp
 STRIH_IP=10.77.8.202
@@ -79,6 +80,7 @@ def _bundle(tmp: Path) -> Path:
     (scripts / "strih-boxes" / "stream-pp.env").write_text(STREAM_PP)
     shutil.copy(CAMSET, scripts / "camera-set.sh")
     (scripts / "obs_phase2.py").write_text("raise SystemExit('obs_phase2 stand-in: never run in a test')\n")
+    (scripts / "stream_dev_scene.py").write_text('STREAM_DEV_SCENE = "Development"\n')
     (scripts / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
     (scripts / "capture-release.pin").write_text("CAPTURE_RELEASE_TAG=v1.9.1\n")
     (scripts / "cambox-intercom-release.pin").write_text("INTERCOM_CAMBOX_RELEASE_TAG=v1.9.60\n")
@@ -96,8 +98,12 @@ class FakePorts(rt.Ports):
 
     def __init__(self, tmp: Path, reads=None, start=(0, STARTED, ""), stop=(0, "[load] stopped\n", ""), totals=TOTALS,
                  grade=None, tools_missing=(), websocket=True, grade_err=None, obs_pre=(0, OBS_OFF, ""),
-                 obs=(0, OBS_OFF, "")):
-        self.tmp = _bundle(tmp)
+                 obs=(0, OBS_OFF, ""), scene=(0, "the scene 'POST' changed to 'Development' for the test\n", ""),
+                 scene_back=(0, "the scene is back on 'POST'\n", "")):
+        self.tmp = tmp if (tmp / "mediabox-helpers").exists() else _bundle(tmp)
+        # obs_scene.py's take (SCENE) and restore (SCENE_BACK): (rc, stdout, stderr) or an exception; SCENE "real"
+        # runs both. A take that changed something leaves its file, as the script does
+        self.scene, self.scene_back = scene, scene_back
         self.reads = list(reads if reads is not None else [READY, READY])
         self.start, self.stop, self.totals = start, stop, totals
         self.grade = grade if grade is not None else (0, {"pass": True, "fails": [], "notes": ["cam4: 1 captured frames lost"]})
@@ -167,6 +173,17 @@ class FakePorts(rt.Ports):
                 raise got
             rc, answer, err = got
             return rt.Result(rc, answer if isinstance(answer, str) else json.dumps(answer) if answer else "", err)
+        if str(OBS_SCENE) in cmd:
+            do = cmd[cmd.index(str(OBS_SCENE)) + 1]
+            self.calls.append((f"scene-{do}", cmd, env, _lease_dir().exists()))
+            if self.scene == "real":
+                return super().run(cmd, env, timeout, abort)
+            got = self.scene if do == "take" else self.scene_back
+            if do == "take" and (isinstance(got, BaseException) or got[0] != 2):
+                Path(cmd[cmd.index("--state") + 1]).write_text('{"program": "POST", "preview": null}')
+            if isinstance(got, BaseException):
+                raise got
+            return rt.Result(*got)
         raise AssertionError(f"unexpected command {cmd}")
 
     def which(self, tool):
@@ -221,8 +238,9 @@ def test_a_ready_rig_under_load_passes_with_every_step_in_order(tmp_path, capsys
     assert report["started"].endswith("Z") and report["ended"].endswith("Z") and report["ended"] >= report["started"]
     for s in report["steps"]:
         assert set(s) == {"step", "ok", "lines"} and all(isinstance(x, str) for x in s["lines"])
-    assert ports.kinds() == ["read", "read", "load-start", "obs", "grade", "obs", "load-stop"]
-    assert ports.calls[5][1][-1] == "--until-off", "a grade that ended by itself: OBS is only read after it"
+    assert ports.kinds() == ["read", "read", "load-start", "obs", "scene-take", "grade", "obs", "scene-restore",
+                             "load-stop"]
+    assert ports.calls[6][1][-1] == "--until-off", "a grade that ended by itself: OBS is only read after it"
     assert "note: cam4: 1 captured frames lost" in report["steps"][4]["lines"]
     assert "the lease of pp released" in report["steps"][5]["lines"]
     assert f"{OBS}: stream and record off" in report["steps"][5]["lines"]

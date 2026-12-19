@@ -308,7 +308,8 @@ def test_the_clean_up_stops_what_the_grade_left_on_and_says_so(tmp_path, monkeyp
     ports.during_grade = leave_the_stream_on
     rc, report = _run(tmp_path, ports)
     assert rc == 1 and report["verdict"] == "fail", report
-    assert ports.kinds() == ["read", "read", "load-start", "obs", "grade", "obs", "load-stop"]
+    assert ports.kinds() == ["read", "read", "load-start", "obs", "scene-take", "grade", "obs", "scene-restore",
+                             "load-stop"]
     pre, post = [c for c in ports.calls if c[0] == "obs"]
     assert pre[1] == [sys.executable, str(OBS_OUTPUTS), "--venue", "pp"]
     assert post[1] == WITH_STOP
@@ -491,7 +492,7 @@ def test_a_grade_killed_mid_run_still_gets_the_obs_check(tmp_path, monkeypatch):
     assert mark.read_text() == "started", "the child never ran a finally: it was killed"
     assert rc == 2 and [s for s, _ in _steps(report)] == ["prepare", "lease", "readiness", "load", "stopped",
                                                          "clean-up", "load totals"]
-    assert ports.kinds()[-2:] == ["obs", "load-stop"] and _post_obs(ports)[1] == WITH_STOP
+    assert ports.kinds()[-3:] == ["obs", "scene-restore", "load-stop"] and _post_obs(ports)[1] == WITH_STOP
     clean = report["steps"][5]
     assert clean["ok"] and f"{OBS}: the stream was still on: stopped (off after 0.4 s)" in clean["lines"], clean
     assert not _lease_dir().exists()
