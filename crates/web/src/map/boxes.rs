@@ -328,10 +328,20 @@ fn third_line(n: &Node, r: super::Rect) -> String {
 
 /// What a box's third line would say that nothing else on it says, while
 /// the event set's entry takes that line (#294): its sources left out
-/// with their words, else its second words (a service's problem, a video
-/// node's lost audio). Its same name, firewall and tally light stay in its
-/// state's words and its hover.
+/// with their words, else its second words (a service's problem while its
+/// health is in trouble, never its "ok" or "off"; a video node's lost
+/// audio) unless an entry says them already (the judge's why is often a
+/// service's own first problem). Its same name, firewall and tally light
+/// stay in its state's words and its hover.
 fn displaced(n: &Node) -> Option<String> {
+    let second = &n.lines[1];
+    let said = n.ready.iter().any(|e| e.1.contains(second.as_str()));
+    let trouble = match n.kind {
+        NodeKind::Service => n
+            .health
+            .is_some_and(|h| h >= State::Warn && second != h.class()),
+        _ => true,
+    };
     if n.same_name.is_some() || n.leg_open {
         None
     } else if !n.hidden_sources.is_empty() {
@@ -340,10 +350,10 @@ fn displaced(n: &Node) -> Option<String> {
             show::hidden_words(n.hidden_sources.len()),
             show::hidden_hover(&n.hidden_sources)
         ))
-    } else if n.lamp.is_some() || n.lines[1].is_empty() {
+    } else if n.lamp.is_some() || second.is_empty() || said || !trouble {
         None
     } else {
-        Some(n.lines[1].clone())
+        Some(second.clone())
     }
 }
 

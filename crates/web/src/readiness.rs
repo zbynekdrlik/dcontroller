@@ -22,19 +22,23 @@ fn word(state: ReadyState) -> &'static str {
     }
 }
 
-/// Where a click on the tile goes: the first entry not ok, as its box on
-/// the Map (a service, a Dante device or video node, a video line).
-fn href(item: Option<&ReadyItem>) -> String {
-    let Some(i) = item else {
-        return "#map".to_owned();
-    };
+/// What an entry is on the Map: its service's box, a Dante device's or a
+/// video node's box (one choice for both, as a click on either box makes:
+/// a video node named like a Dante device is that device's box), or its
+/// video line.
+fn sel(i: &ReadyItem) -> Sel {
     let target = i.read.target.clone();
     match i.read.kind {
         ReadKind::Service => Sel::Service { id: target },
         ReadKind::Device | ReadKind::Video => Sel::Device { name: target },
         ReadKind::VideoLine => Sel::Video { id: target },
     }
-    .hash()
+}
+
+/// Where a click on the tile goes: the first entry not ok, as its box or
+/// line on the Map.
+fn href(item: Option<&ReadyItem>) -> String {
+    item.map_or_else(|| "#map".to_owned(), |i| sel(i).hash())
 }
 
 /// The strip's event tile: `None` while the box names no event set; `ok`
@@ -58,7 +62,7 @@ pub fn tile(r: &Readiness) -> Option<Tile> {
     } else {
         not_ok
             .iter()
-            .map(|i| format!("{} {}: {}", i.name, word(i.state), i.why))
+            .map(|i| format!("{} {}: {}", i.name, word(i.state), why(i)))
             .collect::<Vec<_>>()
             .join(" · ")
     };
@@ -87,12 +91,14 @@ pub fn box_words(i: &ReadyItem) -> String {
     format!("{}: {}", i.name, why(i))
 }
 
-/// Each entry not ok on what its read names on the Map (#294): a service
-/// on its box (by its id), a Dante device on its box, absent too (by its
-/// name, `map::node_of`), a video node on its box, as `Node.ready`, which
+/// Each entry not ok on what its read names on the Map (#294), the box
+/// its tile's link chooses (`map::chosen_box`, by its read's kind and
+/// target, never its name): a service's box by its id; a Dante device's
+/// box, absent too, else a video node's of that name, for a `device` or a
+/// `video` read alike. On the box as `Node.ready`, which
 /// `views::node_state` makes bad (off or not doing its job alike: the
-/// event needs it), so a PC's row says it too (run before the machines);
-/// a video line on its line (`Sel::Video`), at least bad, the item's why
+/// event needs it), so a PC's row says it too (run before the machines).
+/// A video line on its line (`Sel::Video`), at least bad, the item's why
 /// its words while that makes its state (as `services::merge` does for a
 /// sender), its name and why in its hover. An entry the Map draws no box
 /// or line for changes nothing (the strip still says it); an entry ok
@@ -100,17 +106,11 @@ pub fn box_words(i: &ReadyItem) -> String {
 /// working`): a PC row says it while nothing of its own is wrong.
 pub fn with_readiness(g: &mut Graph, r: &Readiness) {
     for item in r.not_ok() {
-        let target = item.read.target.as_str();
-        let at = match item.read.kind {
-            ReadKind::Service => map::service_node_of(g, target),
-            ReadKind::Device => map::node_of(g, target),
-            ReadKind::Video => map::video_node_of(g, target),
-            ReadKind::VideoLine => {
-                on_line(g, item);
-                continue;
-            }
-        };
-        if let Some(b) = at {
+        if item.read.kind == ReadKind::VideoLine {
+            on_line(g, item);
+            continue;
+        }
+        if let Some(b) = map::chosen_box(g, Some(&sel(item))) {
             g.nodes[b].ready.push((word(item.state), box_words(item)));
         }
     }

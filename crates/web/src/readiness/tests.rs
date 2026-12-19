@@ -468,15 +468,55 @@ fn an_entry_ok_or_one_the_map_draws_nothing_for_changes_nothing() {
                 ReadKind::VideoLine,
                 "v9",
             ),
-            // Each kind finds only its own kind of box: a video node
-            // is no Dante device, a Dante device no video node, a leg's
-            // box (screen-1) neither.
-            item("x", ReadyState::Off, "off", ReadKind::Device, "cam1"),
-            item("y", ReadyState::Off, "off", ReadKind::Video, "desk"),
-            item("z", ReadyState::Off, "off", ReadKind::Device, "screen-1"),
+            // A leg's own box (screen-1) or an ASIO side is no device and
+            // no video node.
+            item(
+                "screen",
+                ReadyState::Off,
+                "not on the Dante network",
+                ReadKind::Device,
+                "screen-1",
+            ),
+            item(
+                "soundgrid",
+                ReadyState::Off,
+                "not in the video node list",
+                ReadKind::Video,
+                "SoundGrid",
+            ),
         ],
     );
     assert_eq!(g, before);
+}
+
+#[test]
+fn an_entry_lands_on_the_box_its_tiles_link_chooses() {
+    // A device or a video node is one choice on the Map (`Sel::Device`, a
+    // video node named like a Dante device is that device's box): the
+    // entry goes where a click on the strip's tile goes.
+    let r = |kind, target: &str| set(vec![item("x", ReadyState::Off, "off", kind, target)]);
+    for (kind, target, at) in [
+        (ReadKind::Device, "cam1", "cam1"),
+        (ReadKind::Video, "desk", "desk"),
+        (ReadKind::Device, "GONE", "gone"),
+        (ReadKind::Service, "10.0.7.21:9000", "10.0.7.21:9000"),
+    ] {
+        let mut g = rig();
+        with_readiness(&mut g, &r(kind, target));
+        let marked: Vec<&str> = g
+            .nodes
+            .iter()
+            .filter(|n| !n.ready.is_empty())
+            .map(|n| n.name.as_str())
+            .collect();
+        assert_eq!(marked, [at], "{kind:?} {target}");
+        let hash = tile(&r(kind, target)).unwrap().href;
+        assert_eq!(
+            map::chosen_box(&g, Sel::from_hash(&hash).as_ref()).map(|b| g.nodes[b].name.as_str()),
+            Some(at),
+            "{kind:?} {target}"
+        );
+    }
 }
 
 #[test]
@@ -718,129 +758,175 @@ fn every_kind_of_box_and_row_the_event_needs_is_bad_in_every_view_that_has_it() 
 }
 
 #[test]
-fn a_fine_row_says_the_entrys_word_and_a_row_in_its_own_trouble_keeps_fault_and_its_problem() {
-    // The intercom hub answers, health ok, its entry not working (a
-    // presenter whose stage TV is off is no fault of its own); the
-    // vdisplay is bad of its own with its problem, and its entry is off.
-    let g = machine_rig_with(|g| {
-        let vd = map::service_node_of(g, "10.0.7.21:9000").unwrap();
-        g.nodes[vd].health = Some(State::Bad);
-        g.nodes[vd].lines[1] = "NDI source not found".into();
-        put(
-            g,
-            &[
-                item(
-                    "stage display",
-                    ReadyState::Idle,
-                    TV,
-                    ReadKind::Service,
-                    "10.9.9.9:8790",
-                ),
-                item(
+fn a_rows_word_is_the_entrys_while_it_is_fine_else_its_own_and_its_problem_is_said_once() {
+    // As the server says them (`crates/server/src/readiness.rs`): a
+    // pointer's field not as wanted (idle) on a service that answers, its
+    // health bad with no pointer (idle, its first problem), no answer
+    // (off, the service unreachable).
+    const HDMI: &str = "/screens/HDMI-A-1/connected is false, wanted true";
+    let rows_of = |own: State, problem: &str, unreachable: bool, why: &str| {
+        let g = machine_rig_with(|g| {
+            let vd = map::service_node_of(g, "10.0.7.21:9000").unwrap();
+            g.nodes[vd].health = Some(own);
+            g.nodes[vd].lines[1] = problem.into();
+            g.nodes[vd].unreachable = unreachable;
+            let state = if unreachable {
+                ReadyState::Off
+            } else {
+                ReadyState::Idle
+            };
+            put(
+                g,
+                &[item(
                     "screen",
-                    ReadyState::Off,
-                    "no answer",
+                    state,
+                    why,
                     ReadKind::Service,
                     "10.0.7.21:9000",
-                ),
-            ],
-        );
-    });
-    let hub = map::service_node_of(&g, "10.9.9.9:8790").unwrap();
-    let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
-    let m = map::machine_node_of(&g, "strih").unwrap();
-    assert_eq!(
-        rows::row_word(&g, hub),
-        ("not working".to_owned(), State::Bad)
-    );
-    assert_eq!(rows::row_word(&g, vd), ("fault".to_owned(), State::Bad));
-    let under = |i: usize| {
-        rows::entries(&g, m)
+                )],
+            );
+        });
+        let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
+        let m = map::machine_node_of(&g, "strih").unwrap();
+        let under: Vec<(State, String)> = rows::entries(&g, m)
             .into_iter()
-            .find(|e| e.node == i)
+            .find(|e| e.node == vd)
             .unwrap()
             .under
             .into_iter()
-            .map(|u| u.text)
-            .collect::<Vec<_>>()
+            .map(|u| (u.state, u.text))
+            .collect();
+        (rows::row_word(&g, vd), under)
     };
-    assert_eq!(under(hub)[0], format!("stage display: {TV}"));
-    // Its own problem on a line of its own, so neither cuts the other.
-    assert_eq!(under(vd), ["screen: no answer", "NDI source not found"]);
-    // An entry whose why is the service's own problem says it once.
-    let g = machine_rig_with(|g| {
-        let vd = map::service_node_of(g, "10.0.7.21:9000").unwrap();
-        g.nodes[vd].health = Some(State::Warn);
-        g.nodes[vd].lines[1] = "NDI source not found".into();
-        put(
-            g,
-            &[item(
-                "screen",
-                ReadyState::Idle,
-                "health bad: NDI source not found",
-                ReadKind::Service,
-                "10.0.7.21:9000",
-            )],
-        );
-    });
-    let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
-    let m = map::machine_node_of(&g, "strih").unwrap();
-    let e = rows::entries(&g, m)
-        .into_iter()
-        .find(|e| e.node == vd)
-        .unwrap();
+    let s = |t: &str| t.to_owned();
+    // Fine of its own (a presenter whose stage TV is off is no fault of
+    // the presenter's): the entry's word.
     assert_eq!(
-        e.under,
-        [rows::Under {
-            state: State::Bad,
-            text: "screen: health bad: NDI source not found".into()
-        }]
+        rows_of(State::Ok, "ok", false, HDMI),
+        (
+            (s("not working"), State::Bad),
+            vec![(State::Bad, format!("screen: {HDMI}"))]
+        )
+    );
+    // A warning or a fault of its own: its own word, its problem on a line
+    // of its own in its own colour, so neither cuts the other.
+    assert_eq!(
+        rows_of(State::Warn, "1 receiver late", false, HDMI),
+        (
+            (s("warning"), State::Bad),
+            vec![
+                (State::Bad, format!("screen: {HDMI}")),
+                (State::Warn, s("1 receiver late"))
+            ]
+        )
+    );
+    assert_eq!(
+        rows_of(State::Bad, "NDI source not found", false, HDMI).0,
+        (s("fault"), State::Bad)
+    );
+    // The entry's why is its own first problem: said once.
+    assert_eq!(
+        rows_of(
+            State::Bad,
+            "NDI source not found",
+            false,
+            "health bad: NDI source not found"
+        ),
+        (
+            (s("fault"), State::Bad),
+            vec![(State::Bad, s("screen: health bad: NDI source not found"))]
+        )
+    );
+    // Not answering: its word says so, the entry under it once, without
+    // "unreachable" again.
+    assert_eq!(
+        rows_of(
+            State::Bad,
+            "no answer: connection refused",
+            true,
+            "no answer: connection refused"
+        ),
+        (
+            (s("not answering"), State::Bad),
+            vec![(State::Bad, s("screen: no answer: connection refused"))]
+        )
     );
 }
 
 #[test]
-fn a_lone_box_keeps_in_its_hover_what_its_third_line_said_before() {
+fn a_lone_box_keeps_in_its_hover_what_its_third_line_said_before_and_nothing_twice() {
+    const HDMI: &str = "/screens/HDMI-A-1/connected is false, wanted true";
+    let hover = |g: &Graph, layer: Layer, name: &str| {
+        let v = map::only(g, layer);
+        let svg = map::svg(&v, &map::layout(&v), None);
+        let at = svg.find(&format!(r#"data-node="{name}""#)).unwrap();
+        let from = at + svg[at..].find("<title>").unwrap() + "<title>".len();
+        let to = from + svg[from..].find("</title>").unwrap();
+        svg[from..to].to_owned()
+    };
+    let vdisplay = |own: State, problem: &str, why: &str| {
+        let mut g = rig();
+        let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
+        g.nodes[vd].health = Some(own);
+        g.nodes[vd].lines[1] = problem.into();
+        put(
+            &mut g,
+            &[item(
+                "screen",
+                ReadyState::Idle,
+                why,
+                ReadKind::Service,
+                "10.0.7.21:9000",
+            )],
+        );
+        hover(&g, Layer::Video, "10.0.7.21:9000")
+    };
+    // A service's problem was its third line: now in its hover, after the
+    // entry; once when the entry says it; never its "ok".
+    assert_eq!(
+        vdisplay(State::Warn, "NDI source not found", HDMI),
+        map::esc(&format!(
+            "10.0.7.21:9000\nscreen: {HDMI}\nNDI source not found"
+        ))
+    );
+    assert_eq!(
+        vdisplay(
+            State::Bad,
+            "NDI source not found",
+            "health bad: NDI source not found"
+        ),
+        map::esc("10.0.7.21:9000\nscreen: health bad: NDI source not found")
+    );
+    assert_eq!(
+        vdisplay(State::Ok, "ok", HDMI),
+        map::esc(&format!("10.0.7.21:9000\nscreen: {HDMI}"))
+    );
+    // An absent receiver (its box kept with its subscriptions): its
+    // sources left out give their mark's place, their words stay in its
+    // hover.
     let mut g = rig();
-    let vd = map::service_node_of(&g, "10.0.7.21:9000").unwrap();
     let desk = map::node_of(&g, "desk").unwrap();
-    g.nodes[vd].health = Some(State::Warn);
-    g.nodes[vd].lines[1] = "NDI source not found".into();
+    g.nodes[desk].kind = NodeKind::Missing;
+    g.nodes[desk].lines = ["not on the network".into(), "last seen 2 min ago".into()];
     g.nodes[desk].hidden_sources = vec![("gone".into(), "not on the network".into())];
     put(
         &mut g,
-        &[
-            item(
-                "screen",
-                ReadyState::Idle,
-                "health warn",
-                ReadKind::Service,
-                "10.0.7.21:9000",
-            ),
-            item("mixer", ReadyState::Off, "off", ReadKind::Device, "desk"),
-        ],
+        &[item(
+            "mixer",
+            ReadyState::Off,
+            "not on the Dante network",
+            ReadKind::Device,
+            "desk",
+        )],
     );
-    // The service's problem: was its third line, now in its hover.
-    let v = map::only(&g, Layer::Video);
-    let svg = map::svg(&v, &map::layout(&v), None);
-    assert!(
-        svg.contains(&format!(
-            "<title>{}</title>",
-            map::esc("10.0.7.21:9000\nscreen: health warn\nNDI source not found")
-        )),
-        "{svg}"
-    );
-    assert!(!svg.contains(">NDI source not found</text>"), "{svg}");
-    // The receiver's sources left out: their mark gives way, its words and
-    // sources stay in the hover.
     let a = map::only(&g, Layer::Audio);
     let svg = map::svg(&a, &map::layout(&a), None);
     assert!(!svg.contains(r#"data-testid="map-node-hidden""#), "{svg}");
-    assert!(
-        svg.contains(&format!(
-            "<title>{}</title>",
-            map::esc("desk\nmixer: off\n1 source offline: gone: not on the network · not drawn")
-        )),
-        "{svg}"
+    assert_eq!(
+        hover(&g, Layer::Audio, "desk"),
+        map::esc(
+            "desk\nmixer: not on the Dante network\n1 source offline: gone: not on the network · not drawn"
+        )
     );
     // A box with nothing more to say adds nothing.
     let mut g = rig();
@@ -849,12 +935,13 @@ fn a_lone_box_keeps_in_its_hover_what_its_third_line_said_before() {
         &[item(
             "cam1",
             ReadyState::Off,
-            "off",
+            "not read: timed out",
             ReadKind::Video,
             "cam1",
         )],
     );
-    let v = map::only(&g, Layer::Video);
-    let svg = map::svg(&v, &map::layout(&v), None);
-    assert!(svg.contains("<title>cam1\ncam1: off</title>"), "{svg}");
+    assert_eq!(
+        hover(&g, Layer::Video, "cam1"),
+        "cam1\ncam1: not read: timed out"
+    );
 }

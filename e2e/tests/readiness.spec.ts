@@ -15,7 +15,7 @@ import { EVENT, SERVICE, VIDEO } from "../env";
 // test device's box, the OBS node's box and the camera line are red with
 // them. The server's judge is unit-tested per kind and state
 // (`crates/server/src/readiness/tests.rs`), the boxes, rows and lines per
-// kind in `crates/web/src/readiness.rs` and `map/onemodel.rs`.
+// kind in `crates/web/src/readiness/tests.rs`.
 
 type Item = { name: string; state: string; why: string; read: { kind: string; target: string } };
 

@@ -524,17 +524,21 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     // The event needs it and nothing of its own is wrong (#294): the
     // entry's word (`off`, `not working`), red, never "fault" (a presenter
     // whose stage TV is off is no fault of the presenter's).
+    // With trouble of its own, its own word ("warning", "fault"), red.
     if let Some((word, _)) = n.ready.first() {
         let own = own_state(g, i, machine_of(g, i).is_none()).0;
-        let legs = match n.kind {
+        let own = match n.kind {
             NodeKind::Device | NodeKind::Missing => {
                 n.leg_lines.iter().map(|l| l.0).fold(own, State::max)
             }
             _ => own,
         };
-        if legs < State::Warn {
-            return ((*word).to_owned(), State::Bad);
-        }
+        let word = match own {
+            State::Warn => "warning",
+            State::Bad => "fault",
+            State::Ok | State::Unknown => word,
+        };
+        return (word.to_owned(), State::Bad);
     }
     if !matches!(
         n.kind,
