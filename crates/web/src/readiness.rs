@@ -1,14 +1,16 @@
-//! The venue's event set on the Map's strip (#294, owner 18.12.2026: the
-//! stage display, the shading notebook and resolume-pp were off during a
-//! rig test and nothing said so): `tile-event` shows while anything the
-//! event needs is off or not doing its job (`mapstrip::shows`), red, its
+//! The venue's event set on the Map (#294, owner 18.12.2026: the stage
+//! display, the shading notebook and resolume-pp were off during a rig
+//! test and nothing said so): `tile-event` shows while anything the event
+//! needs is off or not doing its job (`mapstrip::shows`), red, its
 //! headline the counts, its sub each one by name with why, its link the
-//! first one's box on the Map. Pure: the words come from `/api/readiness`,
-//! which the server judges.
+//! first one's box on the Map; and each one's own box (its service, its
+//! Dante device, absent too, its video node) or video line is red with
+//! its words where it stands ([`with_readiness`]). Pure: the words come
+//! from `/api/readiness`, which the server judges.
 
 use dcontroller_api::{ReadKind, Readiness, ReadyItem, ReadyState};
 
-use crate::map::Sel;
+use crate::map::{self, Graph, Sel, State};
 use crate::pages::Tile;
 
 /// The tile's words for a state that is not ok.
@@ -20,19 +22,23 @@ fn word(state: ReadyState) -> &'static str {
     }
 }
 
-/// Where a click on the tile goes: the first entry not ok, as its box on
-/// the Map (a service, a Dante device or video node, a video line).
-fn href(item: Option<&ReadyItem>) -> String {
-    let Some(i) = item else {
-        return "#map".to_owned();
-    };
+/// What an entry is on the Map: its service's box, a Dante device's or a
+/// video node's box (one choice for both, as a click on either box makes:
+/// a video node named like a Dante device is that device's box), or its
+/// video line.
+fn sel(i: &ReadyItem) -> Sel {
     let target = i.read.target.clone();
     match i.read.kind {
         ReadKind::Service => Sel::Service { id: target },
         ReadKind::Device | ReadKind::Video => Sel::Device { name: target },
         ReadKind::VideoLine => Sel::Video { id: target },
     }
-    .hash()
+}
+
+/// Where a click on the tile goes: the first entry not ok, as its box or
+/// line on the Map.
+fn href(item: Option<&ReadyItem>) -> String {
+    item.map_or_else(|| "#map".to_owned(), |i| sel(i).hash())
 }
 
 /// The strip's event tile: `None` while the box names no event set; `ok`
@@ -56,7 +62,7 @@ pub fn tile(r: &Readiness) -> Option<Tile> {
     } else {
         not_ok
             .iter()
-            .map(|i| format!("{} {}: {}", i.name, word(i.state), i.why))
+            .map(|i| format!("{} {}: {}", i.name, word(i.state), why(i)))
             .collect::<Vec<_>>()
             .join(" · ")
     };
@@ -68,6 +74,71 @@ pub fn tile(r: &Readiness) -> Option<Tile> {
         class: if not_ok.is_empty() { "ok" } else { "bad" },
         href: href(not_ok.first().copied()),
     })
+}
+
+/// Why an entry is not ok: the judge's words, else its state's word.
+fn why(i: &ReadyItem) -> &str {
+    if i.why.is_empty() {
+        word(i.state)
+    } else {
+        &i.why
+    }
+}
+
+/// An entry's words on its box, its row and its line's hover: `<name>:
+/// <why>`.
+pub fn box_words(i: &ReadyItem) -> String {
+    format!("{}: {}", i.name, why(i))
+}
+
+/// Each entry not ok on what its read names on the Map (#294), the box
+/// its tile's link chooses (`map::chosen_box`, by its read's kind and
+/// target, never its name): a service's box by its id; a Dante device's
+/// box, absent too, else a video node's of that name, for a `device` or a
+/// `video` read alike. On the box as `Node.ready`, which
+/// `views::node_state` makes bad (off or not doing its job alike: the
+/// event needs it), so a PC's row says it too (run before the machines).
+/// A video line on its line (`Sel::Video`), at least bad, the item's why
+/// its words while that makes its state (as `services::merge` does for a
+/// sender), its name and why in its hover. An entry the Map draws no box
+/// or line for changes nothing (the strip still says it); an entry ok
+/// changes nothing. A box keeps each entry's state word (`off`, `not
+/// working`): a PC row says it while nothing of its own is wrong.
+pub fn with_readiness(g: &mut Graph, r: &Readiness) {
+    for item in r.not_ok() {
+        if item.read.kind == ReadKind::VideoLine {
+            on_line(g, item);
+            continue;
+        }
+        if let Some(b) = map::chosen_box(g, Some(&sel(item))) {
+            g.nodes[b].ready.push((word(item.state), box_words(item)));
+        }
+    }
+}
+
+/// A video line's entry on its line, when the Map draws it.
+fn on_line(g: &mut Graph, item: &ReadyItem) {
+    let Some(e) = g
+        .edges
+        .iter_mut()
+        .find(|e| matches!(&e.sel, Sel::Video { id } if *id == item.read.target))
+    else {
+        return;
+    };
+    if e.state < State::Bad {
+        e.state = State::Bad;
+        e.words = Some(why(item).to_owned());
+        e.trouble = Some(why(item).to_owned());
+    }
+    e.title.push_str(&format!(" · {}", box_words(item)));
+}
+
+/// A box's hover (`title`): its own, then each entry not ok it is on a
+/// line of its own (#294: the whole words; the box cuts them).
+pub fn with_hover(n: &map::Node, hover: String) -> String {
+    n.ready
+        .iter()
+        .fold(hover, |all, (_, words)| format!("{all}\n{words}"))
 }
 
 /// Failed reads of `/api/readiness` in a row after which the tile says
@@ -102,6 +173,13 @@ impl Now {
         }
     }
 
+    /// The answer the page shows: the newest good one until [`MISSES`]
+    /// reads in a row failed, then none (the tile says "not read", and no
+    /// box keeps an entry no read says any more).
+    pub fn shown(&self) -> Option<&Readiness> {
+        self.last.as_ref().filter(|_| self.misses < MISSES)
+    }
+
     /// The strip's tile: the newest good answer's ([`tile`]); amber "not
     /// read" ([`unread`]) once [`MISSES`] reads in a row failed, unless the
     /// newest good answer named no event set (a box without one never
@@ -129,184 +207,4 @@ pub fn unread(error: &str) -> Tile {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dcontroller_api::ReadyRead;
-
-    fn item(name: &str, state: ReadyState, why: &str, kind: ReadKind, target: &str) -> ReadyItem {
-        ReadyItem {
-            name: name.into(),
-            state,
-            why: why.into(),
-            read: ReadyRead {
-                kind,
-                target: target.into(),
-                pointer: None,
-            },
-        }
-    }
-
-    fn set(items: Vec<ReadyItem>) -> Readiness {
-        Readiness { items }
-    }
-
-    #[test]
-    fn no_event_set_no_tile_and_all_ready_is_ok_so_the_strip_hides_it() {
-        assert!(tile(&Readiness::default()).is_none());
-        let t = tile(&set(vec![
-            item("cam4", ReadyState::Ok, "answers", ReadKind::Video, "cam4"),
-            item(
-                "desk",
-                ReadyState::Ok,
-                "on the Dante network",
-                ReadKind::Device,
-                "desk",
-            ),
-        ]))
-        .unwrap();
-        assert_eq!((t.id, t.class), ("tile-event", "ok"));
-        assert_eq!(t.value, "2 ready");
-        assert!(!crate::mapstrip::shows(t.id, t.class));
-    }
-
-    #[test]
-    fn the_tile_counts_what_is_off_and_names_each_with_why_red_linking_the_first() {
-        let r = set(vec![
-            item(
-                "resolume-pp",
-                ReadyState::Ok,
-                "on the Dante network",
-                ReadKind::Device,
-                "songplayer-pp",
-            ),
-            item(
-                "stage display",
-                ReadyState::Off,
-                "no answer: connection refused",
-                ReadKind::Service,
-                "10.77.8.50:8792",
-            ),
-            item(
-                "shading notebook",
-                ReadyState::Idle,
-                "/panels/grading-pp/live is false, wanted true",
-                ReadKind::Service,
-                "strih-pp:8770",
-            ),
-            item(
-                "resolume-pp graphics",
-                ReadyState::Idle,
-                "no frames received in the newest read",
-                ReadKind::VideoLine,
-                "ndi:strih-pp:CG-obs",
-            ),
-        ]);
-        let t = tile(&r).unwrap();
-        assert_eq!(
-            (t.id, t.class, t.title.as_str()),
-            ("tile-event", "bad", "Event")
-        );
-        assert!(crate::mapstrip::shows(t.id, t.class));
-        assert_eq!(t.value, "1 off · 2 not working");
-        assert_eq!(
-            t.sub,
-            "stage display off: no answer: connection refused · \
-             shading notebook not working: /panels/grading-pp/live is false, wanted true · \
-             resolume-pp graphics not working: no frames received in the newest read"
-        );
-        assert_eq!(t.href, "#map/service/10.77.8.50%3A8792");
-        // One kind of trouble alone: its count alone.
-        let off = set(vec![item(
-            "stage display",
-            ReadyState::Off,
-            "not on the Dante network",
-            ReadKind::Device,
-            "stage-pp",
-        )]);
-        assert_eq!(tile(&off).unwrap().value, "1 off");
-        let idle = set(r.items[2..].to_vec());
-        let t = tile(&idle).unwrap();
-        assert_eq!(t.value, "2 not working");
-        assert_eq!(t.href, "#map/service/strih-pp%3A8770");
-    }
-
-    #[test]
-    fn reads_that_keep_failing_are_an_amber_tile_never_a_ready_event() {
-        let off = item(
-            "stage display",
-            ReadyState::Off,
-            "not on the Dante network",
-            ReadKind::Device,
-            "stage-pp",
-        );
-        let failed = || Err::<Readiness, String>("server answered 500".into());
-        // A good answer, then one failed read (a server restart): the
-        // good answer's tile stays.
-        let now = Now::default().after(Ok(set(vec![off.clone()])));
-        let one = now.after(failed());
-        assert_eq!(one.tile().unwrap().value, "1 off");
-        // Two in a row: amber, the error in its sub.
-        let two = one.after(failed());
-        let t = two.tile().unwrap();
-        assert_eq!(
-            (t.id, t.class, t.value.as_str(), t.sub.as_str()),
-            ("tile-event", "warn", "not read", "server answered 500")
-        );
-        assert!(crate::mapstrip::shows(t.id, t.class));
-        // Read again: its words again, the misses gone.
-        let back = two.after(Ok(set(vec![off])));
-        assert_eq!(
-            (back.misses, back.tile().unwrap().value.as_str()),
-            (0, "1 off")
-        );
-        // Never read at all: amber after the same two.
-        assert!(Now::default().after(failed()).tile().is_none());
-        assert_eq!(
-            Now::default()
-                .after(failed())
-                .after(failed())
-                .tile()
-                .unwrap()
-                .class,
-            "warn"
-        );
-        // A box with no event set never shows the tile, failing or not.
-        let none = Now::default().after(Ok(Readiness::default()));
-        assert!(none.tile().is_none());
-        assert!(
-            none.after(failed())
-                .after(failed())
-                .after(failed())
-                .tile()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn the_tile_links_the_first_one_as_its_box_on_the_map() {
-        let first = |kind: ReadKind, target: &str| {
-            tile(&set(vec![item("x", ReadyState::Off, "off", kind, target)]))
-                .unwrap()
-                .href
-        };
-        assert_eq!(first(ReadKind::Device, "stage-pp"), "#map/device/stage-pp");
-        assert_eq!(first(ReadKind::Video, "cam4"), "#map/device/cam4");
-        assert_eq!(
-            first(ReadKind::VideoLine, "ndi:strih-pp:CG-obs"),
-            "#map/video/ndi%3Astrih-pp%3ACG-obs"
-        );
-        // Each hash is one the Map reads back as that box or line.
-        assert_eq!(
-            Sel::from_hash(&first(ReadKind::VideoLine, "ndi:strih-pp:CG-obs")),
-            Some(Sel::Video {
-                id: "ndi:strih-pp:CG-obs".into()
-            })
-        );
-        assert_eq!(
-            Sel::from_hash(&first(ReadKind::Service, "10.77.8.50:8792")),
-            Some(Sel::Service {
-                id: "10.77.8.50:8792".into()
-            })
-        );
-    }
-}
+mod tests;

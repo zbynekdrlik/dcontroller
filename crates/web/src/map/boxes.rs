@@ -215,12 +215,79 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
             esc(text)
         )
     });
-    // Two devices with its name (#169): said where its second line is.
-    // Else its sources the drawing leaves out while off (#255), named in
-    // its hover, instead of their lines across the Map. Else a camera's
-    // tally light not on its cambox's USB (#265), its action in the box's
-    // hover (the pointer never lands on a box's text).
-    let third = match (n.same_name, n.lamp) {
+    // What the event set finds wrong with it (#294) takes its third line:
+    // the event needs it. Cut to the box; its hover says it whole, and
+    // what the line says otherwise that nothing else on the box says.
+    let (third, displaced) = if n.ready.is_empty() {
+        (third_line(n, r), None)
+    } else {
+        let words: Vec<&str> = n.ready.iter().map(|e| e.1.as_str()).collect();
+        (
+            format!(
+                r#"<text class="sub bad" data-testid="map-node-ready" x="{:.1}" y="{:.1}">{}</text>"#,
+                r.x + 12.0,
+                r.y + 52.0,
+                esc(&short(&words.join(" · "), 32))
+            ),
+            displaced(n),
+        )
+    };
+    let room = if n.badge.is_some() || n.capture.is_some() || n.out.is_some() {
+        17
+    } else {
+        24
+    };
+    format!(
+        r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service_attr} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}{out}</g>"#,
+        if m.chosen == Some(i) {
+            " sel"
+        } else if m.ends.contains(&i) {
+            " rel"
+        } else {
+            ""
+        },
+        if m.calm(g, i) { " calm" } else { "" },
+        if m.hit(n) { " hit" } else { "" },
+        esc(&n.name),
+        esc(place),
+        esc(&with_displaced(
+            crate::readiness::with_hover(
+                n,
+                crate::lamps::with_hover(
+                    n,
+                    crate::leg::with_hover(
+                        match n.same_name {
+                            Some(count) => format!("{} (same name: {count} devices)", n.name),
+                            None => n.name.clone(),
+                        },
+                        n.leg_open
+                    )
+                )
+            ),
+            displaced
+        )),
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        r.x + 12.0,
+        r.y + 22.0,
+        esc(&short(name_line, room)),
+        r.x + 12.0,
+        r.y + 39.0,
+        esc(&short(sub_line, 32)),
+        third,
+    )
+}
+
+/// A box's third line (`r` its rect) while the event set has nothing on
+/// it: two devices with its name (#169), said where its second line is.
+/// Else its sources the drawing leaves out while off (#255), named in its
+/// hover, instead of their lines across the Map. Else a camera's tally
+/// light not on its cambox's USB (#265), its action in the box's hover
+/// (the pointer never lands on a box's text). Else its second words.
+fn third_line(n: &Node, r: super::Rect) -> String {
+    match (n.same_name, n.lamp) {
         (Some(count), _) => format!(
             r#"<text class="sub bad" data-testid="map-node-same-name" x="{:.1}" y="{:.1}">{}</text>"#,
             r.x + 12.0,
@@ -256,45 +323,44 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
             r.y + 52.0,
             esc(&short(&n.lines[1], 32))
         ),
+    }
+}
+
+/// What a box's third line would say that nothing else on it says, while
+/// the event set's entry takes that line (#294): its sources left out
+/// with their words, else its second words (a service's problem while its
+/// health is in trouble, never its "ok" or "off"; a video node's lost
+/// audio) unless an entry says them already (the judge's why is often a
+/// service's own first problem). Its same name, firewall and tally light
+/// stay in its state's words and its hover.
+fn displaced(n: &Node) -> Option<String> {
+    let second = &n.lines[1];
+    let said = n.ready.iter().any(|e| e.1.contains(second.as_str()));
+    let trouble = match n.kind {
+        NodeKind::Service => n
+            .health
+            .is_some_and(|h| h >= State::Warn && second != h.class()),
+        _ => true,
     };
-    let room = if n.badge.is_some() || n.capture.is_some() || n.out.is_some() {
-        17
+    if n.same_name.is_some() || n.leg_open {
+        None
+    } else if !n.hidden_sources.is_empty() {
+        Some(format!(
+            "{}: {}",
+            show::hidden_words(n.hidden_sources.len()),
+            show::hidden_hover(&n.hidden_sources)
+        ))
+    } else if n.lamp.is_some() || second.is_empty() || said || !trouble {
+        None
     } else {
-        24
-    };
-    format!(
-        r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{service_attr} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/><text class="name" x="{:.1}" y="{:.1}">{}</text><text class="sub" x="{:.1}" y="{:.1}">{}</text>{}{badge}{dsync}{capture}{out}</g>"#,
-        if m.chosen == Some(i) {
-            " sel"
-        } else if m.ends.contains(&i) {
-            " rel"
-        } else {
-            ""
-        },
-        if m.calm(g, i) { " calm" } else { "" },
-        if m.hit(n) { " hit" } else { "" },
-        esc(&n.name),
-        esc(place),
-        esc(&crate::lamps::with_hover(
-            n,
-            crate::leg::with_hover(
-                match n.same_name {
-                    Some(count) => format!("{} (same name: {count} devices)", n.name),
-                    None => n.name.clone(),
-                },
-                n.leg_open
-            )
-        )),
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        r.x + 12.0,
-        r.y + 22.0,
-        esc(&short(name_line, room)),
-        r.x + 12.0,
-        r.y + 39.0,
-        esc(&short(sub_line, 32)),
-        third,
-    )
+        Some(second.clone())
+    }
+}
+
+/// `hover` with the displaced line after it ([`displaced`]).
+fn with_displaced(hover: String, displaced: Option<String>) -> String {
+    match displaced {
+        Some(d) => format!("{hover}\n{d}"),
+        None => hover,
+    }
 }
