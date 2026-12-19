@@ -8,9 +8,13 @@ import { EVENT, SERVICE } from "../env";
 // OBS stand-in, its JPEG XS input from the camera, and a Dante device
 // nobody runs. The strip's event tile names the missing one, red; the
 // double switched off (contract v2, its own API with the box's token, as
-// another client would) is named beside it; back on, it leaves the tile.
-// The server's judge is unit-tested per kind and state
-// (`crates/server/src/readiness/tests.rs`).
+// another client would) is named beside it, and its row in its PC's frame
+// is red with its words where it stands; back on, it leaves the tile.
+// Each entry not ok is its own box's trouble too: the test device's box,
+// its entry made "not working" in the real answer passed on, is red with
+// its words. The server's judge is unit-tested per kind and state
+// (`crates/server/src/readiness/tests.rs`), the boxes, rows and lines per
+// kind in `crates/web/src/readiness.rs` and `map/onemodel.rs`.
 
 type Item = { name: string; state: string; why: string; read: { kind: string; target: string } };
 
@@ -54,6 +58,37 @@ test("the event tile names what is off and why, red; a service switched off join
   await tile.dispatchEvent("click");
   await expect(page).toHaveURL(new RegExp(`#map/device/${EVENT.missingDevice}$`));
 
+  // Each entry not ok on its own box (#294): the test device's entry made
+  // "not working" in the real answer passed on (the namespace's device is
+  // always listed). Its box (a lone Dante device on the Audio view) is
+  // red, its third line the entry's words, its hover the same; the strip
+  // names it beside the missing one.
+  const map = page.getByTestId("map");
+  const deviceBox = map.locator(`.node:not(.row):not(.machine)[data-node="${SERVICE.device}"]`);
+  const notWorking = "e2e: no frames";
+  await page.route("**/api/readiness", async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as { items: Item[] };
+    for (const i of json.items) {
+      if (i.name === EVENT.device) Object.assign(i, { state: "idle", why: notWorking });
+    }
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/#map");
+  await expect(tile.locator(".tile-value")).toHaveText("1 off · 1 not working", { timeout: 30_000 });
+  await expect(deviceBox).toHaveClass(/\bbad\b/, { timeout: 30_000 });
+  await expect(deviceBox.getByTestId("map-node-ready")).toHaveText(`${EVENT.device}: ${notWorking}`);
+  await expect(deviceBox.locator(":scope > title")).toContainText(`${EVENT.device}: ${notWorking}`);
+  // Its panel's state says it too, red.
+  await page.goto(`/#map/device/${SERVICE.device}`);
+  await expect(page.getByTestId("map-state")).toContainText(`${EVENT.device}: ${notWorking}`, { timeout: 30_000 });
+  await page.unroute("**/api/readiness");
+  // The real answer again: the box keeps no entry.
+  await page.goto("/#map");
+  await expect(tile.locator(".tile-value")).toHaveText("1 off", { timeout: 30_000 });
+  await expect(deviceBox).toBeVisible();
+  await expect(deviceBox.getByTestId("map-node-ready")).toHaveCount(0);
+
   try {
     // The display switched off, as another client would (contract v2 §3).
     expect((await fake("/_test/v2?on=1")).ok()).toBe(true);
@@ -71,6 +106,19 @@ test("the event tile names what is off and why, red; a service switched off join
     // service's box.
     await expect(tile).toHaveAttribute("href", `#map/service/${SERVICE.at.replace(":", "%3A")}`);
     await expect(tile).toHaveClass(/\bbad\b/);
+    // Where it stands (#294): its row in its PC's frame (v2 names the
+    // machine) says "off" in red, its dot still hollow (it is off), the
+    // entry's words under it and in its hover; the frame is red.
+    const frame = map.locator(`.node.machine[data-machine="${SERVICE.machine}"]`);
+    const row = map.locator(`.node.row[data-node="${SERVICE.at}"]`);
+    await expect(frame).toHaveClass(/\bbad\b/, { timeout: 30_000 });
+    await expect(row).toHaveClass(/\boff\b/);
+    await expect(row).toHaveClass(/\bbad\b/);
+    await expect(row.getByTestId("map-row-words")).toHaveText("off");
+    await expect(row.getByTestId("map-row-words")).toHaveClass(/\bbad\b/);
+    expect(await row.locator("circle.dot").evaluate((c) => getComputedStyle(c).fill)).toBe("none");
+    await expect(row.getByTestId("map-row-why")).toHaveText(`${EVENT.display}: switched off`);
+    await expect(row.locator(":scope > title")).toContainText(`${EVENT.display}: switched off`);
   } finally {
     // Later specs expect the older service, on (e2e.md, contract v2).
     expect((await fake("/_test/reset")).ok()).toBe(true);
