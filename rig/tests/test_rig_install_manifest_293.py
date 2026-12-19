@@ -12,6 +12,7 @@ test_rig_install_259); nothing here touches /opt/rig-live.
 from __future__ import annotations
 
 import hashlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -110,3 +111,61 @@ def test_a_dry_run_says_the_manifest_and_writes_none(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "v1.sha256" in r.stderr
     assert not (box.live / "v1.sha256").exists()
+
+
+def _stale_manifest_without_its_release(box):
+    """A manifest left beside a tag whose release is not installed (moved aside), its content not the tag's."""
+    assert box.run("v1").returncode == 0
+    manifest = box.live / "v1.sha256"
+    manifest.chmod(0o644)
+    manifest.write_text(manifest.read_text().replace(_sha(box.live / "v1" / "README.md"), "0" * 64))
+    rel = box.live / "v1"
+    for p in [rel, *rel.rglob("*")]:
+        if p.is_dir():
+            p.chmod(0o755)
+    shutil.rmtree(rel)
+    (box.live / "current").unlink()
+    return manifest
+
+
+def test_a_differing_manifest_refuses_before_anything_is_installed(tmp_path):
+    box = _box(tmp_path)
+    manifest = _stale_manifest_without_its_release(box)
+    r = box.run("v1")
+    assert r.returncode == 1, r.stderr
+    assert "v1.sha256" in r.stderr and "differs" in r.stderr
+    assert not (box.live / "v1").exists(), "the release is never installed beside a manifest that differs"
+    assert not (box.live / "current").exists()
+    assert "0" * 64 in manifest.read_text()
+
+
+def test_a_dry_run_refuses_a_differing_manifest_like_the_install(tmp_path):
+    box = _box(tmp_path)
+    _stale_manifest_without_its_release(box)
+    r = box.run("--dry-run", "v1")
+    assert r.returncode == 1, r.stderr
+    assert "v1.sha256" in r.stderr and "differs" in r.stderr
+    assert not (box.live / "v1").exists()
+
+
+def test_a_dry_run_over_a_matching_manifest_says_it_is_kept(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    r = box.run("--dry-run", "v1")
+    assert r.returncode == 0, r.stderr
+    assert "v1.sha256" in r.stderr and "matches" in r.stderr
+
+
+def test_a_symlink_in_the_manifests_place_refuses_the_install(tmp_path):
+    box = _box(tmp_path)
+    assert box.run("v1").returncode == 0
+    manifest = box.live / "v1.sha256"
+    good = tmp_path / "elsewhere.sha256"
+    good.write_bytes(manifest.read_bytes())
+    manifest.chmod(0o644)
+    manifest.unlink()
+    manifest.symlink_to(good)
+    r = box.run("v1")
+    assert r.returncode == 1, r.stderr
+    assert "v1.sha256" in r.stderr and "differs" in r.stderr
+    assert manifest.is_symlink(), "left as it is"
