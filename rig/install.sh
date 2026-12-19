@@ -110,6 +110,14 @@ log "tag $TAG = commit $COMMIT, rig/ has $FILES files, units: ${UNITS//$'\n'/ }"
 
 DEST="$PREFIX/$TAG"
 CURRENT="$PREFIX/current"
+# The release's manifest (dcontroller#293, the trust boundary decided 19.12.2026 by airuleset and
+# camera-box): `sha256sum` lines of every file, paths below the release root, sorted. A caller copies
+# its pins (tag + sha256 per file, in its own repo) from it; it is never read at run time as the
+# trusted list. Published beside the release before `current` moves and never changed in place.
+MANIFEST="$PREFIX/$TAG.sha256"
+manifest_of() {
+  (cd "$1" && find . -type f -printf '%P\n' | LC_ALL=C sort | while IFS= read -r f; do sha256sum -- "$f"; done)
+}
 [ ! -L "$DEST" ] || die "$DEST is a symlink: a release is a directory of its own"
 if [ -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
   die "$CURRENT exists and is not a link: move it aside first"
@@ -156,6 +164,11 @@ if [ "$DRY_RUN" = 1 ]; then
   else
     log "dry run: would extract rig/ of $TAG into $DEST, verify it and set its modes (dirs and executables 0555, files 0444)"
   fi
+  if [ -e "$MANIFEST" ] || [ -L "$MANIFEST" ]; then
+    log "dry run: would check the manifest $MANIFEST against the release (a differing one refuses the install)"
+  else
+    log "dry run: would publish the manifest $MANIFEST (sha256 of every file, 0444)"
+  fi
   log "dry run: would point $CURRENT at $TAG (now: $(readlink "$CURRENT" 2>/dev/null || echo none))"
   while IFS= read -r u; do
     [ -z "$u" ] || log "dry run: would copy units/$u into $UNITS_DIR/"
@@ -173,7 +186,7 @@ on_exit() {
     chmod -R u+w "$STAGE" 2>/dev/null || true
     rm -rf "$STAGE"
   fi
-  rm -f "$PREFIX/.current.$$"
+  rm -f "$PREFIX/.current.$$" "$PREFIX/.$TAG.sha256.$$"
   if [ "$STARTED" = 1 ] && [ "$rc" -ne 0 ]; then
     printf '%s tag=%s commit=%s failed rc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAG" "$COMMIT" "$rc" \
       >>"$PREFIX/install.log" || true
@@ -209,6 +222,23 @@ else
   mv -T "$STAGE" "$DEST"
   STAGE=""
   log "installed $DEST (read-only: dirs and executables 0555, files 0444)"
+fi
+
+# 2b. The manifest, from the verified release: kept when it matches, published when missing (a release
+# an older install.sh made has none), a differing one refuses the install and is left as it is.
+WANT_MANIFEST="$(manifest_of "$DEST")"
+[ -n "$WANT_MANIFEST" ] && [ "$(printf '%s\n' "$WANT_MANIFEST" | wc -l)" -eq "$FILES" ] ||
+  die "could not hash every one of the $FILES files of $DEST for its manifest"
+if [ -e "$MANIFEST" ] || [ -L "$MANIFEST" ]; then
+  if [ -L "$MANIFEST" ] || [ "$(cat "$MANIFEST")" != "$WANT_MANIFEST" ]; then
+    die "the manifest $MANIFEST differs from the release $DEST: a published manifest is never changed in place; move it aside first"
+  fi
+  log "manifest $MANIFEST matches the release: kept"
+else
+  printf '%s\n' "$WANT_MANIFEST" >"$PREFIX/.$TAG.sha256.$$"
+  chmod 00444 "$PREFIX/.$TAG.sha256.$$"
+  mv -T "$PREFIX/.$TAG.sha256.$$" "$MANIFEST"
+  log "published the manifest $MANIFEST (sha256 of all $FILES files, 0444)"
 fi
 
 # 3. The current link: a new link beside it, renamed over the old one (atomic for every reader).
