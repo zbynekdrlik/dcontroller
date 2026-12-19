@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -50,48 +51,44 @@ def _conn(host, password="", port=None):
 
 
 def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
-    """A cut puts its scene on program at once; in Studio Mode the old program goes into the preview when the
-    transition ends: `transition_reads` scene reads later (the cursor says it runs), or `override_ms` later (a
-    scene's own transition, which the cursor does not show). Somebody else's hands: `operator_cut` / `operator_preview`
-    on the first read after our cut's swap, `cut_at_read` [n, scene] on the n-th scene read. `late_cuts`: a cut is
-    only queued until $FAKE_OBS_STATE's `land` is set."""
+    """`program` is what OBS names, `air` what it puts out. A cut in Studio Mode names its scene at once and runs a
+    transition of `transition_ms` (the cursor shows it) or `override_ms` (a scene's own, the cursor does not); at its
+    end the scene is on air and the old program goes into the preview. A cut while one runs changes only the name
+    (OBS 30-32, TransitionToScene). Somebody else's hands: `operator_cut` / `operator_preview` on the first scene
+    read after our cut's transition, `at_read` [n, {changes}] on the n-th scene read. `ignores_cuts`: OBS takes a cut
+    and does nothing."""
     s = _load()
     out = {}
+    if s.get("pending") and time.time() >= s["pending"]["until"]:
+        done = s.pop("pending")
+        s["air"], s["preview"] = done["to"], done["old"]
     if rtype in ("SetCurrentProgramScene", "SetCurrentPreviewScene"):
         name = rdata["sceneName"]
         s["sets"].append([rtype, name])
         if name in NEVER_PROGRAM_SCENES:
             raise RuntimeError("refused: " + name)
-        if rtype in s.get("fails", []):
-            _save(s)
-            raise RuntimeError(rtype + " failed: code 500")
-        if rtype == "SetCurrentProgramScene" and not s.get("ignores_cuts"):
-            if s["preview"] is not None and "override_ms" in s:
-                s["late_swap"] = [time.time() + s["override_ms"] / 1000, s["program"]]
-            elif s["preview"] is not None:
-                s["swap"] = [s.get("transition_reads", 0), s["program"]]
-            s["program"] = name
-        elif rtype == "SetCurrentPreviewScene":
+        if rtype == "SetCurrentPreviewScene":
             s["preview"] = name
+        elif not s.get("ignores_cuts"):
+            if s["preview"] is None:
+                s["air"] = name
+            elif not s.get("pending"):
+                ms = s.get("override_ms", s.get("transition_ms", 0))
+                s["pending"] = {"until": time.time() + ms / 1000, "old": s["program"], "to": name}
+            s["program"] = name
     elif rtype == "GetSceneList":
         s["reads"] = s.get("reads", 0) + 1
-        if s.get("cut_at_read") and s["reads"] == s["cut_at_read"][0]:
-            s["program"] = s.pop("cut_at_read")[1]
+        if s.get("at_read") and s["reads"] == s["at_read"][0]:
+            s.update(s.pop("at_read")[1])
         if s.get("operator_cut") and s["sets"]:
-            s["program"] = s.pop("operator_cut")
-        if s.get("operator_preview") and s["sets"] and not s.get("swap"):
+            s["program"] = s["air"] = s.pop("operator_cut")
+            s.pop("pending", None)
+        if s.get("operator_preview") and s["sets"] and not s.get("pending"):
             s["preview"] = s.pop("operator_preview")
-        if s.get("late_swap") and time.time() >= s["late_swap"][0]:
-            s["preview"] = s.pop("late_swap")[1]
-        if s.get("swap"):
-            if s["swap"][0] <= 0:
-                s["preview"] = s.pop("swap")[1]
-            else:
-                s["swap"][0] -= 1
         out = {"currentProgramSceneName": s["program"], "currentPreviewSceneName": s["preview"],
                "scenes": [{"sceneName": n} for n in s["scenes"]]}
     elif rtype == "GetCurrentSceneTransitionCursor":
-        out = {"transitionCursor": 0.5 if s.get("swap") else 1.0}
+        out = {"transitionCursor": 0.5 if s.get("pending") and "override_ms" not in s else 1.0}
     elif rtype == "GetSceneSceneTransitionOverride":
         out = {"transitionName": "Fade", "transitionDuration": s["override_ms"]} if "override_ms" in s else {
             "transitionName": None, "transitionDuration": None}
@@ -116,8 +113,9 @@ class Box:
             else _bundle(tmp) / "mediabox-helpers" / "scripts"
         (self.scripts / "obs_phase2.py").write_text(FAKE_OBS)
         self.path, self.found = tmp / "obs-state.json", tmp / "obs-scene.json"
-        self.write(dict({"streaming": False, "recording": False, "program": "POST", "preview": "Development",
-                         "scenes": ["Development", "POST", "PRO", "PRE"], "hosts": [], "sets": []}, **state))
+        state = dict({"streaming": False, "recording": False, "program": "POST", "preview": "Development",
+                      "scenes": ["Development", "POST", "PRO", "PRE"], "hosts": [], "sets": []}, **state)
+        self.write(dict({"air": state["program"]}, **state))
         monkeypatch.setenv("FAKE_OBS_STATE", str(self.path))
 
     def read(self) -> dict:
@@ -151,7 +149,7 @@ def box(tmp_path, monkeypatch):
 @pytest.mark.parametrize("program, preview", [("POST", "Development"), ("POST", "PRE"), ("PRE", "PRE"),
                                               ("POST", None)])
 def test_the_test_scene_goes_on_and_what_was_there_comes_back(box, program, preview):
-    b = box(program=program, preview=preview, transition_reads=3)
+    b = box(program=program, preview=preview, transition_ms=800)
     r = b.run("take")
     assert r.returncode == 0, r.stdout + r.stderr
     assert b.on() == ("Development", program if preview else None), "Studio Mode's swap, waited out"
@@ -159,7 +157,7 @@ def test_the_test_scene_goes_on_and_what_was_there_comes_back(box, program, prev
     assert set(b.read()["hosts"]) == {"stream-pp.remote.lan"}
     r = b.run("restore")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert b.on() == (program, preview)
+    assert b.on() == (program, preview) and b.read()["air"] == program
     assert r.stdout.strip() == f"the scene is back on '{program}'" + (f" (preview '{preview}')" if preview else "")
 
 
@@ -239,7 +237,7 @@ def test_a_cut_between_the_read_and_ours_is_judged_again(box, do):
     b = box()
     if do == "restore":
         assert b.run("take").returncode == 0
-    b.change(sets=[], reads=0, cut_at_read=[2, "PRO"])
+    b.change(sets=[], reads=0, at_read=[2, {"program": "PRO", "air": "PRO"}])
     r = b.run(do)
     assert b.on()[0] == "PRO" and b.read()["sets"] == [], r.stdout + r.stderr
     assert r.returncode == (2 if do == "take" else 0)
@@ -262,8 +260,69 @@ def test_a_scenes_own_transition_is_waited_out(box):
     b = box(preview="PRE", override_ms=3000)
     assert b.run("take").returncode == 0 and b.on() == ("Development", "POST")
     r = b.run("restore")
-    assert r.returncode == 0 and "late_swap" not in b.read(), "the report came before OBS's swap"
-    assert b.on() == ("POST", "PRE")
+    assert r.returncode == 0 and "pending" not in b.read(), "the report came before OBS's swap"
+    assert b.on() == ("POST", "PRE") and b.read()["air"] == "POST"
+
+
+def test_a_scenes_own_transition_without_a_duration_is_waited_out_too(monkeypatch):
+    s = rt.obs_scene.Scenes.__new__(rt.obs_scene.Scenes)
+    for answer, secs in (({"transitionName": "Stinger", "transitionDuration": None}, rt.obs_scene.OWN_TRANSITION_S),
+                         ({"transitionName": "Fade", "transitionDuration": 700}, 0.7), ({"transitionName": None}, 0.0)):
+        monkeypatch.setattr(s, "_ask", lambda *a, answer=answer, **k: answer, raising=False)
+        assert s._own_transition_s("POST") == secs
+    assert rt.obs_scene.OWN_TRANSITION_S >= 5
+
+
+def _running(old, to, ms=1500):
+    return {"until": time.time() + ms / 1000, "old": old, "to": to}
+
+
+def test_a_restore_while_the_takes_own_transition_still_runs_waits_for_it(box):
+    """A stop during the take: OBS, cut again while a transition runs, changes only the name of the program and drops
+    the cut, so the read-back said "back on 'POST'" with the test scene on air (second review, 19.12.2026)."""
+    b = box()
+    b.found.write_text(json.dumps({"program": "POST", "preview": "Development", "landed": False}))
+    b.change(program="Development", pending=_running("POST", "Development"))
+    r = b.run("restore")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert b.read()["air"] == "POST" and b.on() == ("POST", "Development")
+
+
+def test_a_take_while_an_operators_cut_still_fades_waits_for_it(box):
+    b = box(program="PRE", preview="POST", air="POST", pending=_running("POST", "PRE"))
+    r = b.run("take")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert b.read()["air"] == "Development" and r.stdout.startswith("the scene 'PRE' (preview 'POST') changed")
+    assert b.run("restore").returncode == 0 and b.read()["air"] == "PRE" and b.on() == ("PRE", "POST")
+
+
+def test_a_cut_back_by_somebody_after_a_landed_take_is_as_before(box):
+    b = box()
+    assert b.run("take").returncode == 0
+    b.change(program="POST", air="POST", preview="Development", sets=[])
+    r = b.run("restore")
+    assert r.returncode == 0 and r.stdout.strip() == "the scene is on 'POST' (preview 'Development') as before the test"
+    assert b.read()["sets"] == []
+
+
+def test_pro_put_in_the_preview_between_the_read_and_the_cut_is_judged_again(box):
+    b = box(at_read=[2, {"preview": "PRO"}])
+    r = b.run("take")
+    assert r.returncode == 2 and "'PRO' is in the preview" in r.stderr and b.read()["sets"] == []
+
+
+def test_the_file_of_the_scene_found_is_replaced_whole(box, monkeypatch):
+    """It is written again once the cut landed: a stop between must never leave it empty (the old scene's name)."""
+    b = box()
+    assert b.run("take").returncode == 0
+    assert json.loads(b.found.read_text()) == {"program": "POST", "preview": "Development", "landed": True}
+    real = os.replace
+    seen = []
+    monkeypatch.setattr(os, "replace", lambda a, c: (seen.append((Path(a).read_text(), b.found.read_text())), real(a, c)))
+    rt.obs_scene.save_state(b.found, {"program": "PRE", "preview": None, "landed": False})
+    assert len(seen) == 1 and json.loads(seen[0][1])["program"] == "POST", "the old file stood until the new was whole"
+    assert json.loads(b.found.read_text())["program"] == "PRE" and [x.name for x in b.found.parent.glob("obs-scene*")] == [
+        "obs-scene.json"]
 
 
 def test_a_restore_without_a_take_touches_nothing(box):
@@ -303,6 +362,15 @@ def test_a_scene_that_cannot_be_taken_is_an_error_and_nothing_streams(tmp_path):
     assert grade["step"] == "grade" and any("'PRO' is on program" in x for x in grade["lines"]), grade
     assert "grade" not in ports.kinds() and "scene-restore" not in ports.kinds(), "nothing was changed"
     assert not _lease_dir().exists()
+
+
+def test_a_test_scene_already_on_is_in_the_report_however_the_grade_ends(tmp_path, monkeypatch):
+    b = Box(tmp_path, monkeypatch, program="Development", preview="POST")
+    ports = FakePorts(tmp_path, scene="real", grade=subprocess.TimeoutExpired("rig_links_check", 1200))
+    _, report = _run(tmp_path, ports)
+    clean = report["steps"][5]
+    assert clean["step"] == "clean-up" and any("was already on program" in ln for ln in clean["lines"]), clean
+    assert "scene-restore" not in ports.kinds() and b.read()["sets"] == []
 
 
 def test_a_scene_taken_halfway_is_restored(tmp_path):

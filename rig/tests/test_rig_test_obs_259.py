@@ -297,6 +297,22 @@ def test_an_event_live_on_the_stream_pc_stops_the_test_before_anything_streams(t
     assert ("load-start" in ports.kinds()) == (step == "grade")
 
 
+def test_an_event_that_goes_live_during_the_grade_stops_the_tests_stream(tmp_path):
+    """Its viewers would get the test's stream, and the grade's own stop at its end would take the event off air."""
+    live = {"event_live": True}
+    ports = FakePorts(tmp_path, event=(NO_EVENT, NO_EVENT, NO_EVENT, OSError("one missed ask"), live))
+    mark, ports.during_grade = _slow_grade(tmp_path)
+    venues = rt.store.load_venues()
+    report = rt.RigTest(ports, "pp-test-1", "pp", 10, venues["pp"], str(tmp_path / "r.json"), event_every=0.1).run()
+    assert report["verdict"] == "error", report
+    grade = report["steps"][4]
+    assert grade["step"] == "grade" and grade["lines"] == [
+        "restreamer on the stream PC: an event went live during the grade: the grade was stopped"], grade
+    assert mark.read_text() == "SIGINT", "the grade got its SIGINT: it stops its stream itself"
+    assert _post_obs(ports)[1] == WITH_STOP and ports.kinds()[-3:] == ["obs", "scene-restore", "load-stop"]
+    assert not _lease_dir().exists()
+
+
 @pytest.mark.parametrize("answer", [OSError("timed out"), ValueError("Expecting value"), {"app": "x"}, []])
 def test_an_unread_restreamer_stops_only_a_test_scene_with_the_programs_sound(tmp_path, answer):
     """stream-pp's restreamer still serves its page there (19.12.2026); its test scene is a generated clip. SNV's nests
