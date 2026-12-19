@@ -303,7 +303,7 @@ def _with_hold(data: dict, hold_s: int):
     data["expected_release_at"] = (acquired + timedelta(seconds=hold_s)).strftime(ISO)
     ceiling = data.get("max_hold_s")
     keep = isinstance(ceiling, int) and not isinstance(ceiling, bool) and ceiling > hold_s
-    data["max_hold_s"] = ceiling if keep else hold_s  # never lowered (a legacy holder sent a longer one)
+    data["max_hold_s"] = ceiling if keep else hold_s  # never lowered
     data["declared_hold_s"] = hold_s
     return data
 
