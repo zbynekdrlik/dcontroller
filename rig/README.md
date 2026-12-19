@@ -16,7 +16,17 @@ Everything dcontroller runs from dev1 against the whole rig: the rig test, TEST 
 
 ## Runs only from an installed release
 
-Nothing runs from a checkout. `rig/install.sh <tag>` installs the `rig/` tree of a git tag on main (`git archive`, never the working tree) into `~/rig-live/<tag>`, verifies every file against the tag, makes it read-only, moves `~/rig-live/current` to it in one rename, copies `units/` into `~/.config/systemd/user/` and runs `systemctl --user daemon-reload`. It never enables, starts or restarts a unit: the step that moves a service does that. `--dry-run` prints the plan and changes nothing. A unit runs `%h/rig-live/current/...`; the code resolves its own release directory once at start, so a running service never mixes in the next release.
+Nothing runs from a checkout. `rig/install.sh <tag>` installs the `rig/` tree of a git tag on main (`git archive`, never the working tree) into `/opt/rig-live/<tag>`, verifies every file against the tag, sets its modes (directories and executables `0555`, files `0444`, whatever the umask), moves `/opt/rig-live/current` to it in one rename, copies `units/` into `~/.config/systemd/user/` and runs `systemctl --user daemon-reload`. It never enables, starts or restarts a unit: the step that moves a service does that. `--dry-run` prints the plan and changes nothing. A unit runs `/opt/rig-live/current/...`; the code resolves its own release directory once at start, so a running service never mixes in the next release.
+
+The root is shared since #293: `/opt/rig-live` (airuleset made it on dev1, `dcontroller:dcontroller 0755`, #293 comment 7858521095), so camera-box's account and the peers' CI read the releases; nothing in `rig/` is secret. `RIG_LIVE_ROOT` or `--prefix` installs elsewhere (the tests use a temp root; the units name `/opt/rig-live`). A release with another mode fails its verification. `~/rig-live` is retired.
+
+## The lease client for every account (#293)
+
+Every lease user sources ONE client: `/opt/rig-live/current/lib/rig-lease.sh`. camera-box's `scripts/lib/rig-lease.sh` becomes a shim that sources it, so camera-box's scripts and every peer CI that sources camera-box's copy take the per-resource lease at once.
+
+- It is a drop-in for camera-box's own lib (`tests/camera_box_copy/rig-lease.sh`, camera-box `dev` byte for byte): every function, argument, stdout line and return code of the single-holder paths is the same (`tests/test_rig_lease_dropin_293.py` runs both libs side by side), including issue 1603's parent check (`RIG_LEASE_DIR_UNUSABLE=<parent>`, rc 3).
+- It runs its helpers (`lease/*.py`, with `python3`) from the release it was sourced from, resolved once when sourced (`realpath`, then `pwd -P`): never through the caller's path or working directory, and an install that moves `current` never changes the helpers of a shell that already sourced it.
+- What a caller sees differently, only when it declares `RIG_LEASE_RESOURCES` or the lockdir already has `holders/` (a scoped holder joins, see below): `rig_lease_acquire` may return rc 4 (a filesystem error, no stdout line); `rig_lease_release` drops only this run's holder (`[rig-lease] released; N other holder(s) keep their part.`) and may return rc 4; a scoped holder need not be the top `holder.json`, so `rig_lease_held_by`, `rig_lease_read_holder_field run_id` and `rig_lease_holder_summary` (they read the top) may name another holder while this run holds its part, and the top's `resources` is the union of the live holders. The list for camera-box's callers is on #293.
 
 ## Several holders at once (#259)
 
