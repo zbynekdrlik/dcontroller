@@ -408,5 +408,7 @@ def test_a_release_that_lost_its_helpers_says_io_error_never_a_bad_name(tmp_path
                                 f"rm -- {rel}/lease/rig_lease_holders.py; "
                                 f"RIG_LEASE_RESOURCES=pp rig_lease_acquire acme/a run-9 u job {SOON}")
     assert (rc, out) == (4, ["RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib"])
-    rc, out, _ = _holder_of_lib(lib, lease, "rig_lease_release 1")
+    rel = _release_copy(tmp_path / "release")  # the earlier copy lost its helper: a new shell cannot source it
+    rc, out, _ = _holder_of_lib(rel / "lib" / "rig-lease.sh", lease,
+                                f"rm -- {rel}/lease/rig_lease_holders.py; rig_lease_release 1")
     assert (rc, out) == (4, ["RIG_LEASE_IO_ERROR=lease/rig_lease_holders.py is not beside this lib"])
