@@ -125,7 +125,7 @@ def _same_on_both(tmp_path, script: str, lease_dir=None, prepare=None):
         if prepare:
             prepare(base)
         r = _bash(lib, script, _env(d))
-        out[name] = r.stdout
+        out[name] = r.stdout.replace(str(base), "<base>")  # each lib runs in its own temp dir
         assert "command not found" not in r.stderr, (name, r.stderr)
     assert out["dcontroller"] == out["camera-box"], out
     return out["camera-box"]
