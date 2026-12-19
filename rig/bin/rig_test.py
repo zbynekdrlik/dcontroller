@@ -66,6 +66,7 @@ HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import rig_artifacts  # noqa: E402
 import obs_outputs  # noqa: E402
+import obs_scene  # noqa: E402
 import rig_links_check  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
@@ -73,6 +74,7 @@ LEASE_LIB = HERE.parent / "lib" / "rig-lease.sh"
 LOAD_SH = HERE / "rig-test-load.sh"
 LINKS_CHECK = HERE / "rig_links_check.py"
 OBS_OUTPUTS = HERE / "obs_outputs.py"
+OBS_SCENE = HERE / "obs_scene.py"
 OBS_NAME = "the stream PC's OBS"
 REPO = "zbynekdrlik/dcontroller"
 TOOLS = ("bash", "sshpass", "ssh", "scp", "curl", "timeout", "setsid")
@@ -88,18 +90,20 @@ LEASE_TIMEOUT_S = 30
 LOAD_TIMEOUT_S = 600      # the lib's every ssh / scp has its own 60 s limit
 STOP_TIMEOUT_S = 300
 OBS_TIMEOUT_S = int(obs_outputs.DEADLINE_S) + 20  # obs_outputs.py ends by its own deadline, printing what it did
+SCENE_TIMEOUT_S = int(obs_scene.DEADLINE_S) + 20  # the same for obs_scene.py
 # rig_links_check past its window: the drive's 16 s, two snapshots of up to ~12 reads of 10 s each, OBS's calls
 GRADE_EXTRA_S = 600
 LOAD_EXTRA_S = GRADE_EXTRA_S  # the load outlasts the grade (it is stopped right after it)
 INTERRUPT_GRACE_S = 30    # after a SIGINT (rig_links_check stops the stream and the recording it started)
 KILL_WAIT_S = 10          # after the SIGKILL
 KILL_S = INTERRUPT_GRACE_S + KILL_WAIT_S  # a child past its limit or stopped: its SIGINT grace, then the SIGKILL
-# the clean-up at its longest: the load's stop, OBS's check and the release each past its limit, the beat's join
-CLEANUP_S = STOP_TIMEOUT_S + OBS_TIMEOUT_S + LEASE_TIMEOUT_S + 3 * KILL_S + LEASE_TIMEOUT_S + 5
+# the clean-up at its longest: the load's stop, OBS's check, the scene and the release each past its limit, the
+# beat's join
+CLEANUP_S = STOP_TIMEOUT_S + OBS_TIMEOUT_S + SCENE_TIMEOUT_S + LEASE_TIMEOUT_S + 4 * KILL_S + LEASE_TIMEOUT_S + 5
 STOP_S = KILL_S + CLEANUP_S  # a stop: the running child's interruption, then the clean-up (the unit's stop timeout)
 # the lease's declared hold past the window: every step's own limit after the acquire, plus a margin
-HOLD_EXTRA_S = (READ_BUDGET_S + READ_INTERVAL_S + LOAD_TIMEOUT_S + OBS_TIMEOUT_S + GRADE_EXTRA_S + 3 * KILL_S
-                + CLEANUP_S + 60)
+HOLD_EXTRA_S = (READ_BUDGET_S + READ_INTERVAL_S + LOAD_TIMEOUT_S + OBS_TIMEOUT_S + SCENE_TIMEOUT_S + GRADE_EXTRA_S
+                + 4 * KILL_S + CLEANUP_S + 60)
 POLL_S = 1.0              # how often a running command looks whether the lease was lost
 TAIL = 15
 EXIT = {"pass": 0, "fail": 1, "error": 2}
@@ -587,6 +591,7 @@ class RigTest:
         # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
         # every stop done, then an output on is somebody else's and the clean-up only reads
         self.obs_was_off, self.grade_refused, self.grade_left_on = False, False, True
+        self.scene_state = ""  # obs_scene.py's file, named before its take runs: what was on program before the test
 
     # -- the report ----------------------------------------------------------------------------------------
     def save(self) -> None:
@@ -625,6 +630,7 @@ class RigTest:
         for path, what in [(self.probe / "ndi-recv-probe", "ndi-recv-probe in the probe tools"),
                            (self.scripts / "camera-set.sh", "camera-set.sh in the helper bundle"),
                            (self.scripts / "obs_phase2.py", "obs_phase2.py in the helper bundle"),
+                           (self.scripts / "stream_dev_scene.py", "stream_dev_scene.py in the helper bundle"),
                            (Path(_airuleset()), "airuleset.py (the logins)")] + [
                 (Path(_secret_file(n)), f"the login {n} in this account's secret store") for n in sorted(logins)]:
             if not self.ports.is_file(str(path)):
@@ -694,9 +700,52 @@ class RigTest:
                                          "on: the grade did not start and nothing is stopped (an event may be live)"])
         return None
 
+    def _scene_run(self, do: str, abort: threading.Event | None = None) -> Result:
+        """obs_scene.py: DO `take` (the test scene on program, the one found kept in its file) or `restore`."""
+        cmd = [sys.executable, str(OBS_SCENE), do, "--venue", self.venue, "--state", self.scene_state]
+        return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), SCENE_TIMEOUT_S, abort=abort)
+
+    def _take_scene(self) -> tuple:
+        """-> (lines for the grade, None), or ([], the grade's Step, an error): the test's stream never carries the
+        scene that was on program (the venue mixer's sound is in it)."""
+        self.scene_state = os.path.join(self.work, "obs-scene.json")
+        try:
+            r = self._scene_run("take", abort=self.abort)
+        except subprocess.TimeoutExpired:
+            return [], Step("grade", False, [f"{OBS_NAME}: the test scene was not on program in {SCENE_TIMEOUT_S} s: the "
+                                             "grade did not start"])
+        if r.rc != 0:
+            return [], Step("grade", False, [f"{OBS_NAME}: the test scene is not on program (rc {r.rc}): the grade did "
+                                             "not start"] + _tail(r.out + r.err))
+        return [f"{OBS_NAME}: {ln}" for ln in _tail(r.out)], None
+
+    def _restore_scene(self) -> tuple:
+        """The program and the preview found before the test go back, after OBS's outputs were checked and while the
+        lease is held. obs_scene.py leaves what somebody else did meanwhile; with the lease lost OBS is the new
+        holder's (camera-box's E2E uses the same test scene): only named."""
+        was = obs_scene.load_state(self.scene_state)
+        if was is None:  # the take refused or never ran: nothing was changed
+            return True, []
+        before = f"'{was['program']}' was on program before the test"
+        if self.abort.is_set():
+            return False, [f"FAIL: {OBS_NAME}: the scene is not put back: the lease is no longer this run's; {before}"]
+        try:
+            r = self._scene_run("restore")
+        except subprocess.TimeoutExpired:
+            return False, [f"FAIL: {OBS_NAME}: the scene was not put back in {SCENE_TIMEOUT_S} s: {before}"]
+        if r.rc == 0:
+            return True, [f"{OBS_NAME}: {ln}" for ln in _tail(r.out)]
+        if r.rc == 1 and r.out.strip():
+            return False, [f"FAIL: {OBS_NAME}: {ln}" for ln in _tail(r.out)]
+        return False, [f"FAIL: {OBS_NAME}: the scene could not be put back (rc {r.rc}): {before}"] + _tail(r.out + r.err)
+
     def grade(self) -> tuple:
-        """-> (Step, error): error = OBS not off before it, the grade refused or gave no result."""
+        """-> (Step, error): error = OBS not off before it, the test scene not on program, the grade refused or gave
+        no result."""
         step = self._obs_before_grade()
+        if step is not None:
+            return step, True
+        scene, step = self._take_scene()
         if step is not None:
             return step, True
         self.obs_was_off = True  # from here on the clean-up checks OBS; grade_left_on until the grade ends by itself
@@ -727,7 +776,7 @@ class RigTest:
         if no_result:
             return Step("grade", False, [f"the grade ended without a result (rc {r.rc}):"] + stops + rest), True
         summary = [ln for ln in r.out.splitlines() if ln.startswith("RIG CHECK")]
-        lines = (summary + stops + [f"FAIL: {x}" for x in data["fails"]]
+        lines = (summary + stops + [f"FAIL: {x}" for x in data["fails"]] + scene
                  + [f"note: {x}" for x in data.get("notes") or []])
         return Step("grade", r.rc == 0 and not data["fails"] and not stops, lines), False
 
@@ -777,6 +826,8 @@ class RigTest:
         parts = []
         if self.obs_was_off:  # right after the grade, before the load's stop, while the lease is held and beaten
             parts.append((f"{OBS_NAME} check", self._obs))
+        if self.scene_state:
+            parts.append((f"{OBS_NAME} scene", self._restore_scene))
         if self.load_tried:
             parts.append(("the load's stop", self._stop_load))
         if self.beater is not None:

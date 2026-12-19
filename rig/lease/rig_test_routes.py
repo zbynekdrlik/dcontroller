@@ -48,7 +48,7 @@ SYSTEMCTL_TIMEOUT_S = 10
 RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
 # the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
 # OBS's check, the lease), each part past its own limit: rig_test.STOP_S (test_rig_test_obs_259 checks it)
-STOP_GRACE_S = 720
+STOP_GRACE_S = 840
 
 
 def default_token_file() -> str:

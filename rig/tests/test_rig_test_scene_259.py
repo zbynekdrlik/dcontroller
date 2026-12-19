@@ -153,7 +153,7 @@ def test_the_test_scene_already_on_program_is_left_there(box):
     b = box(program="Development", preview="POST")
     assert b.run("take").returncode == 0
     r = b.run("restore")
-    assert r.returncode == 0 and "was on before the test too" in r.stdout
+    assert r.returncode == 0 and "as before the test" in r.stdout
     assert b.read()["sets"] == [] and b.on() == ("Development", "POST")
 
 
