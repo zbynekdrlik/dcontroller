@@ -345,8 +345,8 @@ def test_the_clean_up_stops_what_the_grade_left_on_and_says_so(tmp_path, monkeyp
     assert rc == 1 and report["verdict"] == "fail", report
     assert ports.kinds() == ["read", "read", "obs", "event", "load-start", "obs", "event", "scene-take", "grade", "obs",
                              "scene-restore", "load-stop"]
-    pre, post = [c for c in ports.calls if c[0] == "obs"]
-    assert pre[1] == [sys.executable, str(OBS_OUTPUTS), "--venue", "pp"]
+    *pre, post = [c for c in ports.calls if c[0] == "obs"]
+    assert [c[1] for c in pre] == [[sys.executable, str(OBS_OUTPUTS), "--venue", "pp"]] * 2
     assert post[1] == WITH_STOP
     assert post[2]["RIG_MEDIABOX_SCRIPTS"] == str(tmp_path / "mediabox-helpers" / "scripts")
     assert post[3], "OBS is checked while the run still holds the lease"
