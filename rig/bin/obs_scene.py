@@ -5,27 +5,32 @@ before the test's stream starts, the scene found there back after it (rig_test.p
     obs_scene.py take    --venue pp --state FILE
     obs_scene.py restore --venue pp --state FILE
 
-The test scene (mediabox's `Development`, camera-box issue 1380) is a generated clip and the muted program picture:
-a stream of the real scene would send the venue mixer's sound out. Its name, the scenes no tool may ever select (`PRO`,
-owner's rule of 27.9.2026) and the OBS client with that guard come from mediabox's helper bundle
-(`stream_dev_scene.py`, `obs_phase2.py`, RIG_MEDIABOX_SCRIPTS), the venue's stream PC from rig_links_check's `venue()`.
+The test scene is mediabox's `Development` (camera-box issue 1380), what development streams instead of the real
+scene: on stream-pp a generated clip and the muted program picture, on stream-snv the real scene nested, its sound
+included (the box facts' `STRIH_STREAM_DEV_SCENE`, `clip` | `nested-pro`; rig_test.py streams the second kind only
+when restreamer says no event is live). Its name, the scenes no tool may ever select (`PRO`, the owner's rule of
+27.9.2026) and the OBS client with that guard come from mediabox's helper bundle (`stream_dev_scene.py`,
+`obs_phase2.py`, RIG_MEDIABOX_SCRIPTS), the venue's stream PC from rig_links_check's `venue()`.
 
-take: refuses (exit 2, nothing changed) when the stream or the recording is on, the test scene does not exist, or a
-scene no tool may select is on program or in the preview: it could not be put back, and Studio Mode moves the old
-program into the preview on a cut, so the operator's next cut would send another scene than the one prepared. Else it
-writes the program and preview found to FILE, then cuts.
+take: with the test scene already on program nothing is changed (a line says so, no FILE). Refuses (exit 2, nothing
+changed) when the stream or the recording is on, the test scene does not exist, or a scene no tool may select is on
+program or in the preview: it could not be put back, and Studio Mode moves the old program into the preview on a cut,
+so the operator's next cut would send another scene than the one prepared. Else it cuts; FILE keeps the program and
+preview found and whether the cut landed.
 
 restore: without FILE, with the scene found already on program, with another one there than the test's (somebody cut
-meanwhile), or with a never-selected scene in the preview (somebody prepares the event), nothing is touched and a line says so; with an output on nothing
-is touched either (exit 1). Else the program and, in Studio Mode, the preview found go back (a preview somebody chose
-since stays).
+meanwhile), or with a never-selected scene in the preview (somebody prepares the event), nothing is touched and a line
+says so. Nothing is touched either, and the exit is 1, with an output on, or when OBS never confirmed take's cut and
+still shows the old scene (the cut may land later). Else the program and, in Studio Mode, the preview found go back.
 
-Each cut is read back: the scenes wanted, no transition running, STABLE_READS reads in a row (Studio Mode moves the
-old program into the preview only when the transition ends). A program that changes after our cut is somebody's: the
-check ends and names it.
+Somebody else may work in the same OBS. A cut is sent only from the very scenes that were judged (else they are judged
+again), the preview is replaced only while it holds the scene our own cut moved there, and a program that changes
+after our cut is somebody's: the command ends and names it. Each cut is read back: no transition running (a scene's
+own one is waited out, the cursor does not show it), then STABLE_READS unchanged reads, because Studio Mode moves the
+old program into the preview only when the transition ends.
 
-stdout: the lines for the report. Exit: 0 done, or rightly left alone; 1 not done (named on stdout; after a failed
-take FILE exists, so restore still works); 2 refused, OBS not read, or usage (named on stderr).
+stdout: the lines for the report. Exit: 0 done, or rightly left alone; 1 not done (named on stdout; a take that sent
+its cut left FILE, so restore still works); 2 refused, OBS not read, or usage (named on stderr).
 """
 from __future__ import annotations
 
@@ -42,7 +47,9 @@ import obs_outputs  # noqa: E402
 import rig_links_check  # noqa: E402
 
 READ_EVERY_S = 0.5
-STABLE_READS = 4        # 1.5 s of unchanged reads: mediabox's own margin for Studio Mode's swap (PREVIEW_SWAP_MARGIN_S)
+STABLE_READS = 4        # unchanged reads after the transition's end: 1.5 s between the first and the last, mediabox's
+                        # own margin for Studio Mode's swap (PREVIEW_SWAP_MARGIN_S)
+OWN_TRANSITION_S = 10.0  # a scene's own transition that names no duration (a stinger)
 DEADLINE_S = 45.0       # the whole command (obs_phase2's own bound is 60 s a request)
 
 
@@ -51,7 +58,11 @@ class Refused(Exception):
 
 
 class Unfinished(Exception):
-    """OBS is not on the scenes wanted: the reason in plain words."""
+    """OBS is not on the scenes wanted, or may not stay there: the reason in plain words."""
+
+
+class Moved(Exception):
+    """Somebody changed the scenes since they were judged: nothing was sent, judge again."""
 
 
 def _log(msg: str) -> None:
@@ -84,52 +95,81 @@ class Scenes:
         cursor = self._ask("GetCurrentSceneTransitionCursor", ignore_err=True).get("transitionCursor")
         return isinstance(cursor, (int, float)) and cursor < 1.0
 
-    def bring(self, program: str, preview: str | None) -> dict:
-        """PROGRAM on program and, unless None, PREVIEW in the preview: cut, then read until it stays so."""
-        cut_from, arrived, stable = None, False, 0
-        while True:
+    def _own_transition_s(self, program: str) -> float:
+        """How long PROGRAM's own transition (a per-scene override) runs: the cursor does not show it."""
+        r = self._ask("GetSceneSceneTransitionOverride", {"sceneName": program}, ignore_err=True)
+        if not r.get("transitionName"):
+            return 0.0
+        ms = r.get("transitionDuration")
+        return ms / 1000 if isinstance(ms, (int, float)) else OWN_TRANSITION_S
+
+    def cut(self, judged: dict, program: str, preview: str | None, note=lambda landed: None) -> dict:
+        """From the scenes JUDGED (a read()) to PROGRAM, read back until it stays; then PREVIEW (None = whatever OBS
+        leaves) goes into the preview, but only over the scene our own cut put there. NOTE(False) right before the
+        cut is sent, NOTE(True) once it landed. Moved = not JUDGED any more, nothing was sent."""
+        own = self._own_transition_s(program)
+        now = self.read()
+        if (now["program"], now["preview"]) != (judged["program"], judged["preview"]):
+            raise Moved()
+        left = now["program"]
+        _log(f"program '{left}' -> '{program}'")
+        note(False)
+        self._ask("SetCurrentProgramScene", {"sceneName": program})
+        ends, landed, stable = time.monotonic() + own, False, 0
+        while stable < STABLE_READS:
+            time.sleep(READ_EVERY_S)
             now = self.read()
             if now["program"] != program:
-                if cut_from is None and not arrived:
-                    cut_from = now["program"]
-                    _log(f"program '{cut_from}' -> '{program}'")
-                    self._ask("SetCurrentProgramScene", {"sceneName": program})
-                elif arrived or now["program"] != cut_from:
+                if landed or now["program"] != left:
                     raise Unfinished(f"somebody cut to '{now['program']}' right after it: left as it is")
                 stable = 0
+                continue
+            if not landed:
+                landed = True
+                note(True)
+            if time.monotonic() < ends or self._moving():
+                stable = 0
+            elif preview and now["preview"] == left != preview:
+                _log(f"preview '{left}' -> '{preview}'")
+                self._ask("SetCurrentPreviewScene", {"sceneName": preview})
+                stable = 0
             else:
-                arrived = True
-                if self._moving():
-                    stable = 0
-                elif preview and now["preview"] not in (None, preview):
-                    _log(f"preview '{now['preview']}' -> '{preview}'")
-                    self._ask("SetCurrentPreviewScene", {"sceneName": preview})
-                    stable = 0
-                else:
-                    stable += 1
-                    if stable >= STABLE_READS:
-                        return now
-            time.sleep(READ_EVERY_S)
+                stable += 1
+        return now
 
 
 def _said(s: dict) -> str:
     return f"'{s['program']}'" + (f" (preview '{s['preview']}')" if s.get("preview") else "")
 
 
+def _are_on(on: list) -> str:
+    return f"{' and '.join(on)} {'is' if len(on) == 1 else 'are'} on"
+
+
 def take(scenes: Scenes, state: Path) -> list:
-    on = scenes.outputs_on()
-    if on:
-        raise Refused(f"{' and '.join(on)} {'is' if len(on) == 1 else 'are'} on: the scene is not touched")
-    now = scenes.read()
-    if scenes.test not in now["scenes"]:
-        raise Refused(f"OBS has no scene '{scenes.test}' (the test's own): nothing is changed")
-    for where, name in (("on program", now["program"]), ("in the preview", now["preview"])):
-        if name in scenes.never:
-            raise Refused(f"'{name}' is {where}: no tool may put it back, so the rig test does not cut away from it; "
-                          "put another scene there first")
-    state.write_text(json.dumps({"program": now["program"], "preview": now["preview"]}), encoding="utf-8")
-    after = scenes.bring(scenes.test, None)
-    return [f"the scene {_said(now)} changed to {_said(after)} for the test"]
+    while True:  # judged again when somebody changed the scenes since the read
+        on = scenes.outputs_on()
+        if on:
+            raise Refused(f"{_are_on(on)}: the scene is not touched")
+        now = scenes.read()
+        if now["program"] == scenes.test:
+            return [f"the test scene {_said(now)} was already on program: nothing is changed, nothing is put back"]
+        if scenes.test not in now["scenes"]:
+            raise Refused(f"OBS has no scene '{scenes.test}' (the test's own): nothing is changed")
+        for where, name in (("on program", now["program"]), ("in the preview", now["preview"])):
+            if name in scenes.never:
+                raise Refused(f"'{name}' is {where}: no tool may put it back, so the rig test does not cut away from "
+                              "it; put another scene there first")
+
+        def note(landed: bool) -> None:
+            state.write_text(json.dumps({"program": now["program"], "preview": now["preview"], "landed": landed}),
+                             encoding="utf-8")
+
+        try:
+            after = scenes.cut(now, scenes.test, None, note)
+        except Moved:
+            continue
+        return [f"the scene {_said(now)} changed to {_said(after)} for the test"]
 
 
 def load_state(path: str | Path) -> dict | None:
@@ -147,21 +187,28 @@ def restore(scenes: Scenes, state: Path) -> list:
     was = load_state(state)
     if was is None:
         return ["the scene was not changed"]
-    on = scenes.outputs_on()
-    if on:
-        raise Unfinished(f"{' and '.join(on)} {'is' if len(on) == 1 else 'are'} on: the scene is left on "
-                         f"'{scenes.read()['program']}', it was {_said(was)} before the test")
-    now = scenes.read()
-    if now["program"] == was["program"]:
-        return [f"the scene is on {_said(now)} as before the test"]
-    if now["program"] != scenes.test:
-        return [f"somebody cut to '{now['program']}' meanwhile: the scene is left as it is"]
-    if now["preview"] in scenes.never:
-        return [f"'{now['preview']}' is in the preview (somebody prepares the event): the scene is left on "
-                f"{_said(now)}, it was {_said(was)} before the test"]
-    # take's cut put the old program into the preview; anything else there now is somebody's choice
-    preview = was.get("preview") if now["preview"] == was["program"] else now["preview"]
-    return [f"the scene is back on {_said(scenes.bring(was['program'], preview))}"]
+    while True:
+        on = scenes.outputs_on()
+        now = scenes.read()
+        if on:
+            raise Unfinished(f"{_are_on(on)}: the scene is left on '{now['program']}', it was {_said(was)} before the "
+                             "test")
+        if now["program"] == was["program"]:
+            if not was.get("landed"):
+                raise Unfinished(f"OBS never confirmed the cut to '{scenes.test}': it may still land; now {_said(now)} "
+                                 "as before the test")
+            return [f"the scene is on {_said(now)} as before the test"]
+        if now["program"] != scenes.test:
+            return [f"somebody cut to '{now['program']}' meanwhile: the scene is left as it is"]
+        if now["preview"] in scenes.never:
+            return [f"'{now['preview']}' is in the preview (somebody prepares the event): the scene is left on "
+                    f"{_said(now)}, it was {_said(was)} before the test"]
+        # take's cut put the old program into the preview; anything else there now is somebody's choice
+        preview = was.get("preview") if now["preview"] == was["program"] else now["preview"]
+        try:
+            return [f"the scene is back on {_said(scenes.cut(now, was['program'], preview))}"]
+        except Moved:
+            continue
 
 
 def main(argv=None) -> int:

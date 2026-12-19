@@ -136,7 +136,8 @@ class Routes:
         names = {s.get("step"): s.get("ok") for s in steps if isinstance(s, dict)}
         if names.get("lease") is True and "clean-up" not in names:  # killed with the rig held (a reboot, a SIGKILL)
             lines.append("its clean-up did not run or did not finish: the event load may still run, the stream "
-                         "PC's OBS may still stream and record, and the lease stays held until its beat is stale")
+                         "PC's OBS may still stream and record and show the test scene, and the lease stays held "
+                         "until its beat is stale")
         dead = dict(report, ended=store.utc(self.now()), verdict="error",
                     steps=steps + [{"step": "runner", "ok": False, "lines": lines}])
         try:

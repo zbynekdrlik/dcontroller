@@ -66,7 +66,8 @@ def new_id(venue: str, now: datetime) -> str:
 def load_venues(path: Path = VENUES) -> dict[str, dict]:
     """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login}}; every key a non-empty string,
     `readiness_address` None when not named (the URL is then dialled by its own host) and only with an https URL
-    (the certificate says which box answers there)."""
+    (the certificate proves one of our boxes answers there; every venue's box has the same name, so WHICH venue
+    answers is this file's word alone)."""
     try:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
