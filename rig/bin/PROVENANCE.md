@@ -12,7 +12,7 @@ Imported on 18.12.2026 for dcontroller#259 step 3 (the on-demand rig test, owner
 | Here | camera-box path | Blob | Changed |
 |---|---|---|---|
 | `rig/bin/rig_links_check.py` | `scripts/rig_links_check.py` | `6725b10951c3` | `HERE`: `$RIG_MEDIABOX_SCRIPTS` when set, else its own directory (was: its own directory); `import os` for it. The pin files, the box facts (`strih-boxes/*.env`) and `obs_phase2.py` it reads from `HERE` are mediabox's: the rig test points `HERE` at the pinned helper bundle's `scripts/` (design point 5, `rig_artifacts.py`), never a copy here |
-| `rig/lib/e2e-production-load.sh` | `scripts/lib/e2e-production-load.sh` | `9329b4fad85e` | line 2: `# shellcheck disable=SC2016,SC1091` (camera-box checks its scripts at severity warning, `rig.yml` at style: the box-side text is single-quoted on purpose, `strih-box-facts.sh` is mediabox's) |
+| `rig/lib/e2e-production-load.sh` | `scripts/lib/e2e-production-load.sh` | `23436636aa5f` (v1.8.41: the stop waits, then kills) | line 2: `# shellcheck disable=SC2016,SC1091` (camera-box checks its scripts at severity warning, `rig.yml` at style: the box-side text is single-quoted on purpose, `strih-box-facts.sh` is mediabox's) |
 | `rig/e2e-load/phones.sh` | `scripts/e2e-load/phones.sh` | `c88f34c50bf3` | no (its own directory beside `lib/`, so the lib finds it as `$_E2E_LOAD_LIB/../e2e-load/` unchanged) |
 | `rig/e2e-load/shading.sh` | `scripts/e2e-load/shading.sh` | `a7f1d79a190b` | no |
 | `rig/tests/test_rig_links_check_1563.py` | `tests/python/test_rig_links_check_1563.py` | `cfb9a883f8de` (v1.8.41) | the module path `rig/bin/rig_links_check.py`; 2 tests not imported (below) and the two imports only they used (`copy`, `json`) |

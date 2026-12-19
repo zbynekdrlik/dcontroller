@@ -48,12 +48,15 @@ import os
 import re
 import shutil
 import signal
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -80,6 +83,7 @@ READ_INTERVAL_S = 10
 READ_SETTLE_S = 20
 READ_BUDGET_S = 90
 READ_TIMEOUT_S = 5
+MAX_ANSWER = 4 * 1024 * 1024
 LEASE_TIMEOUT_S = 30
 LOAD_TIMEOUT_S = 600      # the lib's every ssh / scp has its own 60 s limit
 STOP_TIMEOUT_S = 300
@@ -160,15 +164,42 @@ def _interrupt(p: subprocess.Popen) -> None:
             print(f"rig-test: pid {p.pid} still runs {wait} s after {sig.name}", file=sys.stderr)
 
 
+class _At(http.client.HTTPSConnection):
+    """HTTPS to ADDRESS for the URL's host: the SNI, the certificate's check and the Host header stay the name's
+    (dev1 resolves a venue box's name to the other venue's box, rig/facts/venues.toml)."""
+
+    def __init__(self, host: str, port: int | None, address: str, timeout: float):
+        self._tls = ssl.create_default_context()
+        super().__init__(host, port, timeout=timeout, context=self._tls)
+        self._address = address
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._address, self.port), self.timeout)
+        try:
+            self.sock = self._tls.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
 class Ports:
     """The outside world of one run. Tests replace what reaches a network, a box or the clock."""
 
     def artifact(self, name: str) -> Path:
         return rig_artifacts.ensure(rig_artifacts.load_pins()[name])
 
-    def http_json(self, url: str, timeout: float):
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            return json.loads(r.read(4 * 1024 * 1024))
+    def http_json(self, url: str, timeout: float, address: str | None = None):
+        """A GET's JSON; with ADDRESS (https only) dialled there, checked as the URL's host."""
+        if address is None:
+            with urllib.request.urlopen(url, timeout=timeout) as r:
+                return json.loads(r.read(MAX_ANSWER))
+        u = urllib.parse.urlsplit(url)
+        with contextlib.closing(_At(u.hostname, u.port, address, timeout)) as c:
+            c.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""))
+            r = c.getresponse()
+            if r.status != 200:
+                raise OSError(f"HTTP {r.status}")
+            return json.loads(r.read(MAX_ANSWER))
 
     def run(self, cmd: list, env: dict, timeout: float, abort: threading.Event | None = None) -> Result:
         """One command in a session of its own. On a timeout, a stop or ABORT set (the lease lost) its group gets
@@ -302,14 +333,14 @@ def box_facts(scripts: Path, venue: str) -> dict:
     return dict(v, strih_lan=strih["STRIH_IP"].strip(), ndi_prefix=strih["STRIH_NDI_PREFIX"].strip())
 
 
-def read_readiness(ports: Ports, url: str) -> tuple:
+def read_readiness(ports: Ports, url: str, address: str | None = None) -> tuple:
     """One read: ("items", [(name, state, why)]) | ("unreachable", reason) | ("bad", reason)."""
     try:
-        data = ports.http_json(url, READ_TIMEOUT_S)
+        data = ports.http_json(url, READ_TIMEOUT_S, address)
+    except (OSError, http.client.HTTPException) as exc:  # before ValueError: a certificate error is both
+        return ("unreachable", f"{type(exc).__name__}: {exc}")
     except ValueError as exc:
         return ("bad", f"the answer is no JSON ({exc})")
-    except (OSError, http.client.HTTPException) as exc:
-        return ("unreachable", f"{type(exc).__name__}: {exc}")
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
         return ("bad", "the answer has no items list")
@@ -332,11 +363,12 @@ def _all_ok(read: tuple) -> bool:
     return read[0] == "items" and bool(read[1]) and all(s == "ok" for _, s, _ in read[1])
 
 
-def readiness(ports: Ports, url: str, abort: threading.Event | None = None) -> Step:
+def readiness(ports: Ports, url: str, abort: threading.Event | None = None, address: str | None = None) -> Step:
     """Read until two reads agree (all ok at once, else after READ_SETTLE_S), at most READ_BUDGET_S."""
+    box = f"the venue's dcontroller ({url} at {address})" if address else f"the venue's dcontroller ({url})"
     t0, prev, reads, agreed = ports.monotonic(), None, 0, False
     while True:
-        cur = read_readiness(ports, url)
+        cur = read_readiness(ports, url, address)
         reads += 1
         elapsed = ports.monotonic() - t0
         agreed = prev is not None and _agree_key(prev) == _agree_key(cur)
@@ -351,9 +383,9 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None) -> S
     lines = [] if agreed else [f"the reads did not agree in {elapsed:.0f} s ({reads} reads); the last read:"]
     kind, body = cur
     if kind == "unreachable":
-        return Step("readiness", False, lines + [f"the venue's dcontroller ({url}) does not answer: {body}"])
+        return Step("readiness", False, lines + [f"{box} does not answer: {body}"])
     if kind == "bad":
-        return Step("readiness", False, lines + [f"the venue's dcontroller ({url}) answered no readiness: {body}"])
+        return Step("readiness", False, lines + [f"{box} answered no readiness: {body}"])
     if not body:
         return Step("readiness", False, lines + ["the venue's dcontroller names nothing the event needs "
                                                  "(no [[event]] in its config)"])
@@ -540,7 +572,9 @@ class RigTest:
     def __init__(self, ports: Ports, run_id: str, venue: str, minutes: int, facts: dict, out: str,
                  readiness_url: str | None = None, beat_every: float = BEAT_S):
         self.ports, self.id, self.venue, self.minutes, self.facts, self.out = ports, run_id, venue, minutes, facts, out
+        # the facts' address is the facts' URL's own: a URL given by hand is dialled as it is
         self.url = readiness_url or facts["readiness_url"]
+        self.address = None if readiness_url else facts["readiness_address"]
         self.beat_every = beat_every
         self.report = {"id": run_id, "venue": venue, "minutes": minutes, "started": store.utc(ports.now()),
                        "ended": None, "verdict": None, "steps": []}
@@ -776,7 +810,7 @@ class RigTest:
         self.need(step, error=True)
         self.beater = Beater(self.lease, self.abort, self.beat_every)
         self.beater.start()
-        self.need(readiness(self.ports, self.url, self.abort))
+        self.need(readiness(self.ports, self.url, self.abort, self.address))
         step, error = self.load()
         self.need(step, error=error)
         step, error = self.grade()

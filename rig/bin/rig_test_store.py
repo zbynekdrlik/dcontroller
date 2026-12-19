@@ -64,7 +64,9 @@ def new_id(venue: str, now: datetime) -> str:
 
 
 def load_venues(path: Path = VENUES) -> dict[str, dict]:
-    """{venue: {lease, readiness_url, cam_login, stream_login}}; every key a non-empty string."""
+    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login}}; every key a non-empty string,
+    `readiness_address` None when not named (the URL is then dialled by its own host) and only with an https URL
+    (the certificate says which box answers there)."""
     try:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
@@ -76,7 +78,12 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
         missing = [k for k in VENUE_KEYS if not isinstance(entry.get(k), str) or not entry[k].strip()]
         if missing:
             raise StoreError(f"{path}: [{name}] has no {', '.join(missing)}")
+        address = entry.get("readiness_address")
+        if address is not None and (not isinstance(address, str) or not address.strip()
+                                    or not entry["readiness_url"].strip().startswith("https://")):
+            raise StoreError(f"{path}: [{name}] readiness_address must be an address, with an https readiness_url")
         venues[name] = {k: entry[k].strip() for k in VENUE_KEYS}
+        venues[name]["readiness_address"] = address.strip() if address else None
     return venues
 
 
