@@ -152,20 +152,53 @@ def test_a_release_others_cannot_read_fails_its_verification(tmp_path):
     box = _box(tmp_path)
     assert box.run("v1").returncode == 0
     (box.live / "v1" / "lease" / "server.py").chmod(0o400)
+    (box.live / "v1" / "bin" / "run.sh").chmod(0o500)
     (box.live / "v1" / "bin").chmod(0o500)
+    (box.live / "v1").chmod(0o500)
     r = box.run("v1")
     assert r.returncode == 1, r.stderr
-    assert "mode 400 ./lease/server.py" in r.stderr and "mode 500 ./bin" in r.stderr, r.stderr
+    for line in ("mode 400 ./lease/server.py", "mode 500 ./bin/run.sh", "mode 500 ./bin", "mode 500 ."):
+        assert line + "\n" in r.stderr, (line, r.stderr)
     assert box.systemctl_calls() == ["--user daemon-reload"], "a refused install reloads nothing"
+
+
+def test_a_setgid_root_never_leaves_its_bit_on_the_release(tmp_path):
+    """GNU chmod keeps a directory's setgid bit on a plain numeric mode: under a setgid root a release made
+    2555 would pass the first install and fail every verification after it."""
+    box = _box(tmp_path)
+    box.live.mkdir(parents=True)
+    box.live.chmod(0o2755)
+    r = box.run("v1")
+    assert r.returncode == 0, r.stderr
+    rel = box.live / "v1"
+    for p in [rel, *rel.rglob("*")]:
+        assert stat.S_IMODE(p.stat().st_mode) in (0o555, 0o444), (p, oct(p.stat().st_mode))
+    r = box.run("v1")
+    assert r.returncode == 0 and "already installed and matches the tag: reused" in r.stderr, r.stderr
+
+
+def test_a_root_other_accounts_cannot_read_is_refused_before_anything_is_installed(tmp_path):
+    """The root is shared: a root without read and search for others hides every release from the lease
+    users. The install says so and installs nothing (airuleset makes /opt/rig-live 0755)."""
+    box = _box(tmp_path)
+    box.live.mkdir(parents=True)
+    box.live.chmod(0o750)
+    r = box.run("v1")
+    assert r.returncode == 1 and "not readable by other accounts" in r.stderr, r.stderr
+    assert not (box.live / "v1").exists() and box.systemctl_calls() == []
+    r = box.run("--dry-run", "v1")
+    assert r.returncode == 1 and "not readable by other accounts" in r.stderr, r.stderr
 
 
 def test_the_default_root_is_the_shared_opt_rig_live_and_rig_live_root_moves_it(tmp_path):
     """The default is the shared /opt/rig-live (#293), read here only by a dry run: no test installs there.
     RIG_LIVE_ROOT moves the root, --prefix wins over both; ~/rig-live is retired."""
     box = _box(tmp_path)
-    r = box.run("--dry-run", "v1", root=False)
+    _git(box.repo, "tag", "dry-run-only-293")  # a name no release on dev1 has: the dry run only reads
+    r = box.run("--dry-run", "dry-run-only-293", root=False)
     assert r.returncode == 0, r.stderr
-    assert "prefix=/opt/rig-live " in r.stderr and "would point /opt/rig-live/current at v1" in r.stderr, r.stderr
+    assert "prefix=/opt/rig-live " in r.stderr, r.stderr
+    assert "would point /opt/rig-live/current at dry-run-only-293" in r.stderr, r.stderr
     r = box.run("--dry-run", "v1")
     assert f"prefix={box.live} " in r.stderr, r.stderr
     other = tmp_path / "other-root"

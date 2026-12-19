@@ -25,6 +25,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LIB = ROOT / "rig" / "lib" / "rig-lease.sh"
@@ -54,8 +55,11 @@ def _blob(path: pathlib.Path) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def _camera_box_functions() -> list:
-    return re.findall(r"^([a-z_][a-z0-9_]*)\(\)\s*\{", CAMERA_BOX_LIB.read_text(), re.M)
+def _functions(lib, tmp_path) -> list:
+    """The functions LIB defines, as bash itself reads them (any definition syntax)."""
+    r = _bash(lib, "declare -F | awk '{print $3}'", _env(tmp_path / "lock"))
+    assert r.returncode == 0, r.stderr
+    return r.stdout.split()
 
 
 # --- the names -------------------------------------------------------------------------------------
@@ -66,11 +70,9 @@ def test_the_camera_box_copy_is_camera_box_devs_lib_byte_for_byte():
 
 
 def test_every_function_camera_boxs_lib_defines_is_defined_here(tmp_path):
-    names = _camera_box_functions()
+    names = _functions(CAMERA_BOX_LIB, tmp_path)
     assert set(ASKED) <= set(names), sorted(set(ASKED) - set(names))
-    r = _bash(LIB, "declare -F | awk '{print $3}'", _env(tmp_path / "lock"))
-    assert r.returncode == 0, r.stderr
-    missing = sorted(set(names) - set(r.stdout.split()))
+    missing = sorted(set(names) - set(_functions(LIB, tmp_path)))
     assert not missing, f"camera-box's callers would hit 'command not found': {missing}"
 
 
@@ -240,3 +242,47 @@ def test_a_shell_that_sourced_a_release_keeps_its_helpers_when_current_moves(tmp
     """], env=env, capture_output=True, text=True, timeout=60)
     assert os.readlink(live / "current") == "v2"
     assert r.stdout.splitlines() == ["pp-cams,strih-pp,stream-pp,resolume-pp", "rc=0"], r.stdout + r.stderr
+
+
+def test_a_lib_that_cannot_find_its_release_runs_no_helper_from_the_callers_directory(tmp_path):
+    """Loaded without a path of its own (an `eval` of its text) or with `realpath` failing, the lib never
+    guesses its release from the working directory, where anyone may plant a lease/*.py: the source
+    returns 1 with one stderr line, and a helper call runs nothing and fails."""
+    planted = tmp_path / "lease"
+    planted.mkdir()
+    marker = tmp_path / "planted-ran"
+    for name in ("rig_lease_resources.py", "rig_lease_holders.py", "rig_lease_refresh.py"):
+        (planted / name).write_text(f"open({str(marker)!r}, 'a').write('{name}\\n')\n")
+    (tmp_path / "cwd").mkdir()
+    env = _env(tmp_path / "lock")
+    evald = subprocess.run(["bash", "-c", f"""eval "$(cat {LIB})"
+        rig_lease_resources_resolve pp; echo "resolve=$?"
+        RIG_LEASE_RESOURCES=pp rig_lease_acquire acme/a run-1 https://a/1 job-a {SOON}; echo "acquire=$?"
+    """], env=env, cwd=tmp_path / "cwd", capture_output=True, text=True, timeout=60)
+    no_realpath = subprocess.run(["bash", "-c", f"""realpath() {{ return 1; }}
+        . {LIB}; echo "source=$?"
+        rig_lease_refresh_if_mine acme/a run-1; echo "refresh=$?"
+        rig_lease_resources_resolve pp; echo "resolve=$?"
+    """], env=env, cwd=tmp_path / "cwd", capture_output=True, text=True, timeout=60)
+    assert not marker.exists(), marker.read_text()
+    assert "resolve=3" in evald.stdout and "acquire=2" in evald.stdout, evald.stdout + evald.stderr
+    assert "not beside this lib" in evald.stderr, evald.stderr
+    assert no_realpath.stdout.splitlines()[0] == "source=1", no_realpath.stdout + no_realpath.stderr
+    assert "cannot find the release" in no_realpath.stderr, no_realpath.stderr
+
+
+def test_the_helpers_never_write_bytecode_into_the_release(tmp_path):
+    """A release is read-only for its owner, but root (or a writable copy) would get lease/__pycache__,
+    and an install of the same tag then refuses the changed release: the helpers run with python3 -B."""
+    rel = tmp_path / "rel"
+    for part in ("lib", "lease"):
+        shutil.copytree(ROOT / "rig" / part, rel / part, ignore=shutil.ignore_patterns("__pycache__"))
+    env = {k: v for k, v in _env(tmp_path / "lock").items() if k != "PYTHONDONTWRITEBYTECODE"}
+    r = _bash(rel / "lib" / "rig-lease.sh", f"""
+        RIG_LEASE_RESOURCES=pp rig_lease_acquire acme/a run-1 https://a/1 job-a {SOON}; echo "rc=$?"
+        rig_lease_refresh_if_mine acme/a run-1 >/dev/null; echo "rc=$?"
+        rig_lease_release run-1; echo "rc=$?"
+    """, env)
+    assert r.stdout.splitlines() == ["RIG_LEASE_ACQUIRED", "rc=0", "rc=0", "[rig-lease] released.", "rc=0"], (
+        r.stdout + r.stderr)
+    assert not list(rel.rglob("__pycache__")), sys.version
