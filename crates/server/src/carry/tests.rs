@@ -335,6 +335,8 @@ struct Net {
     repatch_too: Option<Repatch>,
     /// A receiver channel refuses its sends of these numbers (from 1).
     busy: Option<((&'static str, u16), std::ops::Range<usize>)>,
+    /// What a refused send leaves such a channel on, when not as it was.
+    breaks: Option<Option<api::Source>>,
     /// A receiver that does not answer these of its requests (reads and
     /// subscriptions, from 1): each costs a second.
     silent: Option<(&'static str, std::ops::Range<usize>)>,
@@ -374,6 +376,7 @@ impl Net {
             repatch: None,
             repatch_too: None,
             busy: None,
+            breaks: None,
             silent: None,
         }
     }
@@ -577,9 +580,15 @@ impl Dante for Net {
                 .refuse_subscribe
                 .contains(&(k.clone(), change.rx_channel))
         {
-            // Refused, and read back as it was.
-            let rx = &self.rx[&k];
-            let now = rx.iter().find(|c| c.channel == change.rx_channel).cloned();
+            // Refused, and read back: as it was, or on something else.
+            let rows = self.rx.get_mut(&k).unwrap();
+            let now = rows.iter_mut().find(|c| c.channel == change.rx_channel);
+            let now = now.map(|c| {
+                if let Some(to) = self.breaks.as_ref().filter(|_| busy) {
+                    c.source.clone_from(to);
+                }
+                c.clone()
+            });
             self.somebody();
             return api::ChangeResult {
                 ok: false,
@@ -1038,6 +1047,63 @@ fn what_the_last_look_sends_is_looked_at_once_more() {
         "{:?}",
         r.steps
     );
+}
+
+#[test]
+fn an_input_a_failed_send_left_on_something_else_is_put_back() {
+    // band 7's send fails and leaves it on nothing, or on something the run
+    // never asked for: nobody re-patched it, the run did.
+    for left_on in [None, src("Click", "player")] {
+        let mut net = Net::new();
+        let p = net.plan();
+        net.busy = Some((("band", 7), 1..2));
+        net.breaks = Some(left_on.clone());
+        let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+        assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+        assert_eq!(
+            net.sources("band")[1],
+            Some(("Hand mic".into(), "mics".into())),
+            "{left_on:?}"
+        );
+        assert!(!r.steps.iter().any(|s| s.what == "left"), "{:?}", r.steps);
+        // Failed in the restore: sent once more, with the label it heard.
+        let mut net = Net::new();
+        let p = net.plan();
+        net.repatch = Some(Repatch {
+            at: "wait",
+            nth: 1,
+            row: ("band", 7),
+            to: src("Vocal mic", "mics"),
+        });
+        net.busy = Some((("band", 7), 3..4));
+        net.breaks = Some(left_on.clone());
+        let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+        assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+        assert_eq!(
+            net.sources("band")[1],
+            Some(("Vocal mic".into(), "mics".into())),
+            "{left_on:?}"
+        );
+        // Exactly that is the run's own: somebody's patch to another source
+        // after it is theirs.
+        let mut net = Net::new();
+        let p = net.plan();
+        net.busy = Some((("band", 7), 1..2));
+        net.breaks = Some(left_on);
+        net.repatch = Some(Repatch {
+            at: "rename",
+            nth: 2,
+            row: ("band", 7),
+            to: src("Pads", "player"),
+        });
+        let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+        assert!(!r.ok && r.restored, "{r:?}");
+        assert_eq!(
+            net.sources("band")[1],
+            Some(("Pads".into(), "player".into()))
+        );
+        assert!(r.steps.iter().any(|s| s.what == "left"), "{:?}", r.steps);
+    }
 }
 
 #[test]
