@@ -76,8 +76,14 @@ A machine may run one more service, the machine service, for what belongs to no 
 - It follows §1-§3. Its `app` is `machine`.
 - Its status adds `services: [{id, app, status_url}]`: every rig service this machine can run, also those that are off or down. An entry may also say:
   - `active`: the state of the service's unit, in systemd's word (`active`, `inactive`, `failed` and so on; `unknown` when it cannot be read);
-  - `state`: the service's own `state` (§3) as the machine last read it, `null` when it read none.
-- dcontroller does not ask a listed service that does not run (`active` is `inactive`, `failed` or `deactivating`, and no `state` was read). So the machine service names in its `problems` each service that should run and does not.
+  - `state`: the service's own `state` (§3) as the machine last read it, `null` when it read none;
+  - `units: [{name, load, enabled, active}]`: the service's units in systemd's words (`enabled` is its `UnitFileState`, `unknown` when it cannot be read), the main one first.
+- The machine service names in its `problems`, as `<id>: <what is wrong>`, a service whose unit is not installed, cannot be read, or does not run although it starts at boot (`enabled`, `enabled-runtime`), and one that runs and whose status it cannot read. It names no other stopped unit: a `static` one that failed, or one whose `enabled` it cannot read (OBS's, a user unit).
+- dcontroller asks every listed service, and one that does not answer says so on the Map. It leaves out only a service that does not run (`active` is `inactive`, `failed` or `deactivating`, and no `state` was read) while one of these holds:
+  - the machine service's `problems` name it;
+  - it is switched off on purpose: `active` is `inactive` and its main unit is `disabled` or `masked`.
+- A row dcontroller has from a list goes only after three answers in a row that leave it out: one answer may land on a restart.
+- While the machine service does not answer, its last word counts for nothing: dcontroller asks every service it listed. One it last said is switched off on purpose gets its row once it answers.
 - `GET /api/machines` answers the venue's machines that this one knows: `[{name, status_url}]`. dcontroller's config can then hold one address per site.
 
 mediabox runs it on the boxes it sets up (camera-box#1602). On other PCs it stays open until it is agreed per PC.

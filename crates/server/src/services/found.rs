@@ -9,8 +9,10 @@
 //! log. A listed `status_url` is taken only in the reader's own shape
 //! (`http://host[:port]/api/status`), so a list can name no other request.
 //! One slot per app and machine (#259): a listed service whose app the
-//! config names on that machine is the config's, and one its machine says
-//! does not run is not asked ([`Services::settled`]).
+//! config names on that machine is the config's ([`Services::settled`]). One
+//! that does not run is not asked while its machine's problems say it, or
+//! when it is switched off on purpose ([`not_running`]); a machine service
+//! that stopped answering leaves none of its list out.
 
 use super::*;
 
@@ -95,24 +97,58 @@ pub fn services_listed(status: &Value) -> (Vec<Listed>, Vec<String>) {
     (listed, bad)
 }
 
-/// The ids of a status's `services` whose machine says they do not run
-/// (#259, contract v2 §4): `active` (the state of the service's unit, as
-/// systemd says it) is a word for stopped, and the machine read no `state`
-/// of the service. One that says its state answers (switched off, §3), so
-/// it is asked: its row is where it is switched on again. So is one whose
-/// entry says no `active`, or one the machine could not read (`unknown`).
-pub fn not_running(status: &Value) -> Vec<String> {
-    let word = |entry: &Value, k: &str| entry.get(k).and_then(Value::as_str).map(str::to_owned);
-    status
+/// Why a listed service that does not run needs no row of its own (#259).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// Its machine's `problems` name it now: the machine's row says it.
+    Named,
+    /// Switched off on purpose: nothing is wrong.
+    Off,
+}
+
+/// The services of `machine`'s list that do not run and need no row of
+/// their own, by the id they read at (#259, contract v2 §4): a service that
+/// died keeps its row unless somebody else says the same. `active` (the
+/// state of the service's unit, as systemd says it) is a word for stopped,
+/// the machine read no `state` of it, and either the machine's `problems`
+/// name it (`<id>: …`) or it is `inactive` with its unit `disabled` or
+/// `masked`. mediabox-status names only a unit that starts at boot (and one
+/// not installed or not read): a `static` unit that failed, or one whose
+/// `enabled` it cannot read (OBS's, the operator's user unit), is dead with
+/// no problem said, so it is asked and says so itself. One that says its
+/// state answers (switched off, §3): its row is where it is switched on.
+pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
+    let word = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let named = |id: &str| {
+        let says = |p: &String| p.strip_prefix(id).is_some_and(|rest| rest.starts_with(':'));
+        machine.problems.iter().any(says)
+    };
+    // The first of its units is its main one, whose state `active` is.
+    let disabled = |e: &Value| {
+        e.pointer("/units/0")
+            .and_then(|u| word(u, "enabled"))
+            .is_some_and(|w| matches!(w.as_str(), "disabled" | "masked"))
+    };
+    machine
+        .status
         .get("services")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|e| {
-            word(e, "state").is_none()
-                && word(e, "active").is_some_and(|a| STOPPED.contains(&a.as_str()))
+        .filter_map(|e| {
+            let active = word(e, "active")?;
+            if word(e, "state").is_some() || !STOPPED.contains(&active.as_str()) {
+                return None;
+            }
+            let why = if word(e, "id").is_some_and(|id| named(&id)) {
+                Stopped::Named
+            } else if active == "inactive" && disabled(e) {
+                Stopped::Off
+            } else {
+                return None;
+            };
+            Some((listed_id(&word(e, "status_url")?).ok()?, why))
         })
-        .filter_map(|e| listed_id(&word(e, "status_url")?).ok())
         .collect()
 }
 
@@ -155,6 +191,44 @@ fn at_machine(lister: &svc::Service, id: &str) -> bool {
             .is_some_and(|m| m.addresses.iter().any(|a| a.eq_ignore_ascii_case(host)))
 }
 
+impl Slot {
+    /// Whether `by`'s `services` list found it.
+    fn found_in_services_of(&self, by: &str) -> bool {
+        self.found
+            .as_ref()
+            .is_some_and(|f| f.list == List::Services && f.by.eq_ignore_ascii_case(by))
+    }
+}
+
+/// The found services that are asked and not shown (#259): one that does
+/// not answer, while the newest word on it is its machine's (newer than its
+/// own last answer) that it is switched off on purpose. Nothing is wrong
+/// with it, so it has no row in trouble: not in the reads before it goes,
+/// nor while its machine service, silent itself, leaves open whether it was
+/// started since. Once it answers, the word on it is its own again.
+pub(super) fn unshown(slots: &[Slot]) -> Vec<String> {
+    let mut out = Vec::new();
+    for lister in slots
+        .iter()
+        .filter(|s| s.at.is_some() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
+    {
+        let off = not_running(&lister.service)
+            .into_iter()
+            .filter(|(_, why)| *why == Stopped::Off);
+        for (id, _) in off {
+            if slots.iter().any(|s| {
+                s.service.id.eq_ignore_ascii_case(&id)
+                    && s.found_in_services_of(&lister.service.id)
+                    && s.service.error.is_some()
+                    && s.at < lister.at
+            }) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
 impl Services {
     /// The services to ask this round, in their order: every one, except
     /// a found one that stopped answering ([`MISSES`] in a row), asked only
@@ -177,38 +251,90 @@ impl Services {
 
     /// Takes in the `services` list of every machine service that answers.
     pub(super) fn find_listed(&self) {
-        let lists: Vec<(String, Value)> = self
+        let listers: Vec<(svc::Service, Option<Instant>)> = self
             .slots
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|s| s.at.is_some() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
-            .map(|s| (s.service.id.clone(), s.service.status.clone()))
+            .map(|s| (s.service.clone(), s.at))
             .collect();
-        for (by, status) in lists {
-            let (listed, bad) = services_listed(&status);
-            let listed = self.settled(&by, listed, &not_running(&status));
-            self.take_list(&by, List::Services, &listed, &bad);
+        for (lister, at) in listers {
+            let (listed, bad) = services_listed(&lister.status);
+            // One that stopped answering says nothing of now: all it
+            // listed is asked.
+            let silent = lister.error.is_some();
+            let stopped = if silent {
+                Vec::new()
+            } else {
+                not_running(&lister)
+            };
+            self.count_unasked(&lister.id, at.filter(|_| !silent), &listed, &stopped);
+            let listed = self.settled(&lister, listed, &stopped);
+            self.take_list(&lister.id, List::Services, &listed, &bad);
         }
     }
 
-    /// What `by`'s `services` list asks for (#259, one row per app and
-    /// machine). A service the config names is its own, as ever. One whose
-    /// app a service of the config says on `by`'s machine (its host, an
-    /// address `by` says, or the machine's name by its own word) is that
-    /// service listed at another address: the config's one stands for it
-    /// (every one of that app there: the config may name two on purpose).
-    /// An app is known once its service answered, and kept while it does
-    /// not. One of `stopped` is left out: its machine's problems say what
-    /// should run and does not.
-    fn settled(&self, by: &str, listed: Vec<Listed>, stopped: &[String]) -> Vec<Listed> {
+    /// Counts `by`'s answer of `at` as its word on each slot its `services`
+    /// list found: whether it still asks for it (#259). An answer counts
+    /// once, however often its list is taken in. `None`: it stopped
+    /// answering, and the count starts anew with its next answer.
+    fn count_unasked(
+        &self,
+        by: &str,
+        at: Option<Instant>,
+        listed: &[Listed],
+        stopped: &[(String, Stopped)],
+    ) {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
+        let Some(lister) = slots.iter_mut().find(|s| same(&s.service.id, by)) else {
+            return;
+        };
+        if lister.counted == at {
+            return;
+        }
+        lister.counted = at;
+        if at.is_none() {
+            for s in slots.iter_mut().filter(|s| s.found_in_services_of(by)) {
+                s.unasked = 0;
+            }
+            return;
+        }
+        for s in slots.iter_mut().filter(|s| s.found_in_services_of(by)) {
+            let id = &s.service.id;
+            let asked = listed.iter().any(|(x, _)| same(x, id))
+                && !stopped.iter().any(|(x, _)| same(x, id));
+            s.unasked = if asked { 0 } else { s.unasked + 1 };
+        }
+    }
+
+    /// What `lister`'s `services` list asks for (#259, one row per app and
+    /// machine):
+    ///
+    /// - A service the config names is its own, as ever.
+    /// - One on the lister's machine (its host, or an address it says)
+    ///   whose app a service of the config says there too (there by its
+    ///   address, or by the machine's name in its own word) is that service
+    ///   listed at another address: the config's one stands for it (every
+    ///   one of that app there: the config may name two on purpose). An app
+    ///   is known once its service answered, and kept while it does not.
+    /// - One of `stopped` is left out: its machine's problems say it, or
+    ///   nothing is wrong.
+    /// - A slot the list found goes only after [`MISSES`] answers in a row
+    ///   that ask for it no more: one may land on a restart, or on a list
+    ///   being written, and the slot's panel and what it remembers would go
+    ///   with it.
+    fn settled(
+        &self,
+        lister: &svc::Service,
+        listed: Vec<Listed>,
+        stopped: &[(String, Stopped)],
+    ) -> Vec<Listed> {
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let slots = self.slots.read().unwrap_or_else(|e| e.into_inner());
-        let Some(lister) = slots.iter().find(|s| same(&s.service.id, by)) else {
-            return listed;
-        };
-        let lister = &lister.service;
-        // The config's services on the lister's machine.
+        // The config's services on the lister's machine: only an entry that
+        // is there too can be one of them.
         let here: Vec<&svc::Service> = slots
             .iter()
             .filter(|s| s.found.is_none())
@@ -223,6 +349,19 @@ impl Services {
                 .iter()
                 .any(|s| s.found.is_none() && same(&s.service.id, id))
         };
+        // The slots this list found that stay: one goes only once MISSES
+        // answers in a row ask for it no more (`count_unasked`).
+        let kept: Vec<Listed> = slots
+            .iter()
+            .filter(|s| s.found_in_services_of(&lister.id) && s.unasked < MISSES)
+            .map(|s| (s.service.id.clone(), s.service.app.clone()))
+            .collect();
+        let has = |all: &[Listed], id: &str| all.iter().any(|(x, _)| same(x, id));
+        let unlisted: Vec<Listed> = kept
+            .iter()
+            .filter(|(id, _)| !has(&listed, id))
+            .cloned()
+            .collect();
         let mut out: Vec<Listed> = Vec::new();
         let mut left = Vec::new();
         for (id, app) in listed {
@@ -231,42 +370,55 @@ impl Services {
             } else {
                 let ours: Vec<String> = here
                     .iter()
+                    .filter(|_| at_machine(lister, &id))
                     .filter(|s| matches!((&s.app, &app), (Some(a), Some(b)) if same(a, b)))
                     .map(|s| s.id.clone())
                     .collect();
                 if let Some(first) = ours.first() {
                     left.push(format!("{id}: the config names it at {first}"));
                     ours
-                } else if stopped.iter().any(|s| same(s, &id)) {
-                    left.push(format!("{id}: its machine says it does not run"));
-                    Vec::new()
                 } else {
-                    vec![id]
+                    match stopped.iter().find(|(s, _)| same(s, &id)).map(|s| s.1) {
+                        _ if has(&kept, &id) => vec![id],
+                        Some(Stopped::Named) => {
+                            left.push(format!("{id}: its machine's problems say it does not run"));
+                            Vec::new()
+                        }
+                        Some(Stopped::Off) => {
+                            left.push(format!("{id}: switched off, its unit disabled"));
+                            Vec::new()
+                        }
+                        None => vec![id],
+                    }
                 }
             };
             for id in stands {
-                if !out.iter().any(|(x, _)| same(x, &id)) {
+                if !has(&out, &id) {
                     out.push((id, app.clone()));
                 }
             }
         }
+        out.extend(unlisted);
         drop(slots);
-        self.say_left(by, left);
+        for why in self.unsaid(&lister.id, "not asked", &left) {
+            info!(service = %lister.id, why = %why, "services: a listed service is not asked");
+        }
         out
     }
 
-    /// Says in the log which listed services `by`'s list names that are
-    /// not asked, with why, once per change.
-    fn say_left(&self, by: &str, left: Vec<String>) {
-        let key = format!("{} left", key(by, List::Services));
-        let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
-        if lists.get(&key).map_or(&[][..], Vec::as_slice) == left.as_slice() {
-            return;
-        }
-        for why in &left {
-            info!(service = %by, why = %why, "services: a listed service is not asked");
-        }
-        lists.insert(key, left);
+    /// Those of `lines` the log has not said of `by` yet, as `kind`; they
+    /// are said now. One that holds no more is said again when it comes
+    /// back.
+    fn unsaid(&self, by: &str, kind: &'static str, lines: &[String]) -> Vec<String> {
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        let before = said
+            .insert((by.to_lowercase(), kind), lines.to_vec())
+            .unwrap_or_default();
+        lines
+            .iter()
+            .filter(|l| !before.contains(l))
+            .cloned()
+            .collect()
     }
 
     /// Every [`MACHINES_EVERY`], asks each machine service the box's
@@ -340,7 +492,11 @@ impl Services {
             }
             lists.insert(key(by, list), seen);
         }
-        for why in bad {
+        let kind = match list {
+            List::Services => "service not read",
+            List::Machines => "machine not read",
+        };
+        for why in self.unsaid(by, kind, bad) {
             warn!(service = %by, list = ?list, why = %why, "services: a listed entry is not read");
         }
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -447,6 +603,10 @@ impl Services {
         // comes back.
         if dropped {
             self.lists.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.said
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|(of, _), _| !gone.iter().any(|g| same(g, of)));
         }
     }
 }
