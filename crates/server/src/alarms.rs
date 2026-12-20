@@ -137,6 +137,8 @@ pub struct Judge {
     /// no alarm of its own. Kept for the window a loss counts in.
     began: Option<At>,
     parts: HashMap<String, At>,
+    /// The video nodes left out of the Map (#182), as last read.
+    left_out: Vec<String>,
     /// Starts and ends the DB has not taken yet, oldest first.
     unstored: VecDeque<Step>,
     /// The DB's error as last said in the log, and whether this look met
@@ -154,6 +156,7 @@ impl Judge {
             production: None,
             began: None,
             parts: HashMap::new(),
+            left_out: Vec::new(),
             unstored: VecDeque::new(),
             failing: None,
             failed: false,
@@ -178,7 +181,11 @@ impl Judge {
             return;
         };
         let services = s.services.snapshot(now);
+        if let Some(names) = self.kept(s.history.left_out()) {
+            self.left_out = names;
+        }
         let mut video = readiness::video_now(&s.video);
+        video.left_out.clone_from(&self.left_out);
         let answer = self.cfg.production.answer(&services);
         let production = watch.look(answer, judge::rig_on(&video), up);
         if production != self.production {
@@ -199,10 +206,6 @@ impl Judge {
             Some(p) => {
                 let after = self.after(up);
                 let losses = self.kept(s.history.losses(unix, &after));
-                let left_out = self.kept(s.history.left_out());
-                // Without the list nobody knows which lines are the rig's.
-                let losses = losses.filter(|_| left_out.is_some());
-                video.left_out = left_out.unwrap_or_default();
                 let reads = judge::Reads {
                     ran: up,
                     services,

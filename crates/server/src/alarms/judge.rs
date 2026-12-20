@@ -203,7 +203,7 @@ pub fn rig_on(video: &api::VideoReport) -> bool {
         || video
             .nodes
             .iter()
-            .any(|n| same(&n.kind, "obs") && node_heard(n))
+            .any(|n| same(&n.kind, "obs") && node_heard(n) && !video.left_out(&n.name))
 }
 
 /// Everything judged at one look; `open` the open alarms' keys, so one

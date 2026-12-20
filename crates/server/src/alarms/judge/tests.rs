@@ -718,6 +718,11 @@ fn the_rig_is_on_while_an_obs_box_answers() {
     assert!(rig_on(&r.video));
     node_down(&mut r, "stream-snv");
     assert!(!rig_on(&r.video), "cameras stay on all week");
+    // One left out of the Map is no part of the rig.
+    r.video.nodes.push(node("other", "obs", "10.0.0.99", 8899));
+    assert!(rig_on(&r.video));
+    r.video.left_out = vec!["other".into()];
+    assert!(!rig_on(&r.video));
     // A box with no video network cannot tell.
     assert!(rig_on(&api::VideoReport::default()));
 }
