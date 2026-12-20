@@ -80,7 +80,6 @@ h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .page-head h1 { font-size: 1.5rem; }
 .page-head .grow { flex: 1 1 auto; }
 @media (max-width: 900px) { .main { padding: 0.7rem 0.8rem 2rem; } }
-}
 
 /* Panels and tiles. */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.1rem; margin-bottom: 1.2rem; min-width: 0; }
