@@ -519,6 +519,10 @@ pub struct Counters {
     pub nothing: Option<u64>,
     /// The frames received (#294); `None` while the node counts none.
     pub received: Option<u64>,
+    /// When it was read, and when its run began (the node's `run_start`,
+    /// else the first read dcontroller saw of the run), unix seconds.
+    pub at: i64,
+    pub run_since: i64,
 }
 
 impl Counters {
@@ -535,7 +539,15 @@ impl Counters {
             late: c.jxs_dropped_unread.as_u64(),
             nothing: c.jxs_frames_skipped.as_u64(),
             received: c.frames_received.as_u64(),
+            ..Counters::default()
         }
+    }
+
+    /// This read at `at` (unix), with when its run began: the run's start
+    /// the node says (`run_start`), else the first read of the run (the one
+    /// `before`, when it is of the same run).
+    pub fn in_run(self, _before: Option<&Counters>, _run_start: Option<i64>, _at: i64) -> Self {
+        self
     }
 
     /// Kept as the next read's base: a read without resend counts keeps
@@ -755,6 +767,12 @@ impl CaptureReads {
         self.last.insert(id.to_owned(), (now, at));
         (lost, covered)
     }
+}
+
+/// When the node's run began (`run_start`), unix seconds; `None` when it
+/// does not say it in a form read here.
+pub fn run_start(_n: &NodeRead) -> Option<i64> {
+    None
 }
 
 /// Each listed node's name, the host of its URL and its port (when the
@@ -2273,6 +2291,93 @@ mod tests {
             .connections
             .remove(0);
         assert_eq!((c.resend_hold_ms, c.resend), (None, None));
+    }
+
+    #[test]
+    fn a_reconnect_counts_what_grew_and_a_new_runs_first_minute_counts_nothing() {
+        // SNV 20.12.2026: strih-snv's Dante input read 473 114 lost at
+        // 17:55:57, and the same 473 114 again at 20:27:03 when its counters'
+        // start moved within the same run (the count did not).
+        let t = 1_797_000_000;
+        let read = |run: &str, since: &str, lost, at| Counters {
+            run_id: run.into(),
+            since: since.into(),
+            lost,
+            at,
+            run_since: t - 7200,
+            ..Counters::default()
+        };
+        let before = read("r1", "2026-12-20T16:55:57Z", 473_114, t);
+        let moved = read("r1", "2026-12-20T19:27:03Z", 473_114, t + 9060);
+        assert_eq!(delta(Some(&before), &moved), (0, 0, 0));
+        let grew = read("r1", "2026-12-20T19:27:03Z", 473_200, t + 9070);
+        assert_eq!(delta(Some(&moved), &grew), (86, 0, 0));
+        // Within the run a count that fell started again: all of it.
+        let fell = read("r1", "2026-12-20T19:30:00Z", 7, t + 9080);
+        assert_eq!(delta(Some(&grew), &fell), (7, 0, 0));
+        // OBS restarted: what its start-up loses in its first minute is no
+        // loss of the program (camera-box's own pager counts it so too).
+        let start = t + 10_000;
+        let new = |lost, at| Counters {
+            run_since: start,
+            ..read("r2", "x", lost, at)
+        };
+        assert_eq!(delta(Some(&fell), &new(900, start + 5)), (0, 0, 0));
+        assert_eq!(
+            delta(Some(&new(900, start + 5)), &new(950, start + 59)),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            delta(Some(&new(950, start + 59)), &new(953, start + 69)),
+            (3, 0, 0)
+        );
+        // A new run first read a minute and more after it began: what it
+        // counted since its start is its own.
+        assert_eq!(delta(Some(&fell), &new(4, start + 120)), (4, 0, 0));
+        // The same rule for a JPEG XS link's sums and its pictures.
+        let jxs = |run: &str, n: u64, at| Counters {
+            slices: n,
+            late: Some(n),
+            nothing: Some(n),
+            resend: Some(api::VideoResend {
+                recovered: n,
+                ..api::VideoResend::default()
+            }),
+            run_since: if run == "r1" { t - 7200 } else { start },
+            ..read(run, "s", 0, at)
+        };
+        let a = jxs("r1", 100, t);
+        assert_eq!(delta_jxs(Some(&a), &jxs("r2", 30, start + 5)).0, 0);
+        assert_eq!(
+            delta_pictures(Some(&a), &jxs("r2", 30, start + 5)),
+            (Some(0), Some(0))
+        );
+        assert_eq!(
+            delta_jxs(Some(&a), &jxs("r2", 30, start + 5)).1,
+            Some(api::VideoResend::default())
+        );
+        assert_eq!(delta_jxs(Some(&a), &jxs("r2", 30, start + 61)).0, 30);
+    }
+
+    #[test]
+    fn a_reads_run_began_when_its_node_says_else_at_its_first_read() {
+        let t = 1_797_000_000;
+        let c = |run: &str| Counters {
+            run_id: run.into(),
+            ..Counters::default()
+        };
+        let first = c("r1").in_run(None, None, t);
+        assert_eq!((first.at, first.run_since), (t, t));
+        let next = c("r1").in_run(Some(&first), None, t + 10);
+        assert_eq!((next.at, next.run_since), (t + 10, t));
+        // Its node says when it began.
+        assert_eq!(c("r1").in_run(None, Some(t - 600), t).run_since, t - 600);
+        // A new run begins anew.
+        assert_eq!(c("r2").in_run(Some(&next), None, t + 20).run_since, t + 20);
+        // The node's run start read from its read.
+        let n = parse_node(OBS).unwrap();
+        assert_eq!(run_start(&n), Some(1_795_774_636));
+        assert_eq!(run_start(&parse_node(QUALITY).unwrap()), None);
     }
 
     #[test]
