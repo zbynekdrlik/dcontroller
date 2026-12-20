@@ -310,17 +310,21 @@ impl Services {
     }
 
     /// What `lister`'s `services` list asks for (#259, one row per app and
-    /// machine). A service the config names is its own, as ever. One whose
-    /// app a service of the config says on that machine (the lister's host, an
-    /// address it says, or the machine's name by its own word) is that
-    /// service listed at another address: the config's one stands for it
-    /// (every one of that app there: the config may name two on purpose).
-    /// An app is known once its service answered, and kept while it does
-    /// not. One of `stopped` is left out: its machine's problems say it, or
-    /// nothing is wrong. A slot the list found goes only after [`MISSES`]
-    /// answers in a row that ask for it no more: one answer may land on a
-    /// restart, or on a list being written, and the slot's panel and what it
-    /// remembers would go with it.
+    /// machine):
+    ///
+    /// - A service the config names is its own, as ever.
+    /// - One on the lister's machine (its host, or an address it says)
+    ///   whose app a service of the config says there too (there by its
+    ///   address, or by the machine's name in its own word) is that service
+    ///   listed at another address: the config's one stands for it (every
+    ///   one of that app there: the config may name two on purpose). An app
+    ///   is known once its service answered, and kept while it does not.
+    /// - One of `stopped` is left out: its machine's problems say it, or
+    ///   nothing is wrong.
+    /// - A slot the list found goes only after [`MISSES`] answers in a row
+    ///   that ask for it no more: one may land on a restart, or on a list
+    ///   being written, and the slot's panel and what it remembers would go
+    ///   with it.
     fn settled(
         &self,
         lister: &svc::Service,
@@ -329,7 +333,8 @@ impl Services {
     ) -> Vec<Listed> {
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let slots = self.slots.read().unwrap_or_else(|e| e.into_inner());
-        // The config's services on the lister's machine.
+        // The config's services on the lister's machine: only an entry that
+        // is there too can be one of them.
         let here: Vec<&svc::Service> = slots
             .iter()
             .filter(|s| s.found.is_none())
@@ -365,6 +370,7 @@ impl Services {
             } else {
                 let ours: Vec<String> = here
                     .iter()
+                    .filter(|_| at_machine(lister, &id))
                     .filter(|s| matches!((&s.app, &app), (Some(a), Some(b)) if same(a, b)))
                     .map(|s| s.id.clone())
                     .collect();
@@ -394,22 +400,25 @@ impl Services {
         }
         out.extend(unlisted);
         drop(slots);
-        self.say_left(&lister.id, left);
+        for why in self.unsaid(&lister.id, "not asked", &left) {
+            info!(service = %lister.id, why = %why, "services: a listed service is not asked");
+        }
         out
     }
 
-    /// Says in the log which listed services `by`'s list names that are
-    /// not asked, with why, once per change.
-    fn say_left(&self, by: &str, left: Vec<String>) {
-        let key = format!("{} left", key(by, List::Services));
-        let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
-        if lists.get(&key).map_or(&[][..], Vec::as_slice) == left.as_slice() {
-            return;
-        }
-        for why in &left {
-            info!(service = %by, why = %why, "services: a listed service is not asked");
-        }
-        lists.insert(key, left);
+    /// Those of `lines` the log has not said of `by` yet, as `kind`; they
+    /// are said now. One that holds no more is said again when it comes
+    /// back.
+    fn unsaid(&self, by: &str, kind: &'static str, lines: &[String]) -> Vec<String> {
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        let before = said
+            .insert((by.to_lowercase(), kind), lines.to_vec())
+            .unwrap_or_default();
+        lines
+            .iter()
+            .filter(|l| !before.contains(l))
+            .cloned()
+            .collect()
     }
 
     /// Every [`MACHINES_EVERY`], asks each machine service the box's
@@ -483,7 +492,11 @@ impl Services {
             }
             lists.insert(key(by, list), seen);
         }
-        for why in bad {
+        let kind = match list {
+            List::Services => "service not read",
+            List::Machines => "machine not read",
+        };
+        for why in self.unsaid(by, kind, bad) {
             warn!(service = %by, list = ?list, why = %why, "services: a listed entry is not read");
         }
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -590,6 +603,10 @@ impl Services {
         // comes back.
         if dropped {
             self.lists.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.said
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|(of, _), _| !gone.iter().any(|g| same(g, of)));
         }
     }
 }

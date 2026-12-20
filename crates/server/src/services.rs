@@ -411,6 +411,10 @@ pub struct Services {
     /// `found::key`: a list taken again unchanged changes nothing and says
     /// nothing in the log.
     lists: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
+    /// What the log last said of each machine service's entries that are
+    /// not read (#259), by the machine service and the kind of line: apart
+    /// from `lists`, which a drop clears.
+    said: Mutex<std::collections::BTreeMap<(String, &'static str), Vec<String>>>,
     /// When the venue's machine services were last asked
     /// (`GET /api/machines`, #260).
     machines_at: Mutex<Option<Instant>>,
@@ -446,6 +450,7 @@ impl Services {
             drivers_file: None,
             writing_drivers: Mutex::new(()),
             lists: Mutex::new(std::collections::BTreeMap::new()),
+            said: Mutex::new(std::collections::BTreeMap::new()),
             machines_at: Mutex::new(None),
             switching: Mutex::new(()),
         }
