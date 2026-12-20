@@ -47,14 +47,15 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-/// How long a run waits for the receivers after re-subscribing them: Dante
-/// hardware resolves a renamed source in seconds, dstack's own device took
-/// up to ~8 s for a new flow (E2E, #168); a rename moves several at once,
-/// so it waits a little longer than a scene switch. The wait ends as soon
-/// as every row is there.
+/// How long a run waits for the receivers after re-subscribing them; the
+/// wait ends as soon as every row is there. Dante hardware resolves a
+/// renamed source in seconds; a dstack receiver asks for a name every 10 s
+/// and can miss a late answer (dstack #637): up to 46 s at SNV, 20.12.2026.
+/// Cloudflare gives a request 100 s; the run answers in 95 s.
 pub const WAITS: run::Waits = run::Waits {
-    forward: Duration::from_secs(20),
+    forward: Duration::from_secs(50),
     back: Duration::from_secs(20),
+    request: Duration::from_secs(95),
 };
 
 /// The plan of renaming `req.device` to `req.name`, from `devices` (every
@@ -488,6 +489,19 @@ fn run_live(
     result
 }
 
+/// Refuses a run whose turn came too late in its request (`since`:
+/// when that came in) for its waits: it would end after the page was told
+/// that the server does not answer.
+fn in_time(since: Instant) -> Result<(), String> {
+    match WAITS.too_late(since.elapsed()) {
+        Some(m) => {
+            warn!(message = %m, "carry: refused");
+            Err(m)
+        }
+        None => Ok(()),
+    }
+}
+
 /// Carried renames, one at a time.
 #[derive(Debug, Default)]
 pub struct Carry {
@@ -569,6 +583,7 @@ impl Carry {
             warn!(%user, device = %live.device, %why, "carry: refused, the plan moved");
             return Err(format!("{why}: look at it again; nothing changed"));
         }
+        in_time(since)?;
         let mut due: Vec<String> = live
             .subscriptions
             .iter()

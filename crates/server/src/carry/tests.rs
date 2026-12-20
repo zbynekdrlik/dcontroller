@@ -547,6 +547,7 @@ pub fn up_to(reads: u32) -> Waits {
     Waits {
         forward: limit,
         back: limit,
+        ..WAITS
     }
 }
 
@@ -721,6 +722,31 @@ fn a_receiver_that_never_connects_is_waited_for_50_s_and_after_the_restore_20_s(
     assert!(!r.ok && r.restored, "{r:?}");
     // The last read is at the limit, not past it.
     assert_eq!(waits(&net), (49, 19));
+}
+
+#[test]
+fn slow_steps_shorten_the_wait_on_the_new_name_and_leave_the_restore_its_20_s() {
+    // 20 s of steps (the rename and three receivers, 5 s each): as long
+    // again for the way back, so 35 s are left for the wait there.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(5);
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert_eq!(waits(&net), (34, 19));
+    assert_eq!(net.clock, Duration::from_secs(20 + 34 + 20 + 19));
+}
+
+#[test]
+fn a_run_whose_turn_comes_too_late_in_its_request_is_not_begun() {
+    let s = Duration::from_secs;
+    // Its waits still fit: 25 s in, 50 s there and 20 s back.
+    assert_eq!(WAITS.too_late(s(25)), None);
+    assert_eq!(
+        WAITS.too_late(s(26)).as_deref(),
+        Some("waited 26 s for another rename or a scene switch to end: nothing changed, ask again")
+    );
 }
 
 #[test]

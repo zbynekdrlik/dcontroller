@@ -31,7 +31,7 @@ use dstack::discover::Device;
 use rusqlite::params;
 use tracing::{info, warn};
 
-use super::{Carry, Live, Subject, live_receivers, run_live};
+use super::{Carry, Live, Subject, in_time, live_receivers, run_live};
 use crate::change::Changes;
 use crate::dante::Shared;
 use crate::history::{Store, unix_now};
@@ -462,6 +462,7 @@ impl Carry {
                 "carry: channel refused, the plan moved");
             return Err(format!("{why}: look at it again; nothing changed"));
         }
+        in_time(since)?;
         // A reset (#164): the reset itself, the default read back, then the
         // plan of carrying the old label's rows to it.
         let mut first = None;

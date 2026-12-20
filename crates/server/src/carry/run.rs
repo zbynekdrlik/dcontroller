@@ -154,6 +154,36 @@ pub struct Waits {
     pub forward: Duration,
     /// Once a restore sent them.
     pub back: Duration,
+    /// The whole request, a restore included: what its steps take goes off
+    /// the waits.
+    pub request: Duration,
+}
+
+impl Waits {
+    /// How long to wait on the new name, `now` into the request, when the
+    /// steps there took `steps`: what is left of the request once a restore
+    /// is taken off, its steps as long again and its own wait.
+    fn there(&self, now: Duration, steps: Duration) -> Duration {
+        self.request
+            .saturating_sub(now + steps + self.back)
+            .min(self.forward)
+    }
+
+    /// How long to wait after a restore, `now` into the request.
+    fn after_restore(&self, now: Duration) -> Duration {
+        self.request.saturating_sub(now).min(self.back)
+    }
+
+    /// Why a run whose turn comes `now` into its request is not begun: the
+    /// waits would not fit any more.
+    pub fn too_late(&self, now: Duration) -> Option<String> {
+        (now + self.forward + self.back > self.request).then(|| {
+            format!(
+                "waited {} s for another rename or a scene switch to end: nothing changed, ask again",
+                now.as_secs()
+            )
+        })
+    }
 }
 
 /// What a run did so far.
@@ -237,7 +267,7 @@ fn row_now(
 
 /// Reads the rows' receivers until every row has its source under `name`
 /// (and a row connected before is connected again), once at least and for
-/// `limit` at most.
+/// `limit` at most: a read that would end after it is not begun.
 fn settle(
     d: &mut impl Dante,
     plan: &impl Carrying,
@@ -258,6 +288,7 @@ fn settle(
     let mut attempt = 0;
     loop {
         attempt += 1;
+        let began = d.elapsed();
         let read: Vec<(&str, Result<Vec<api::RxChannel>, String>)> =
             receivers.iter().map(|r| (*r, d.read_rx(r))).collect();
         let out: Vec<api::ApplyRow> = rows
@@ -274,7 +305,9 @@ fn settle(
             info!(name = %plan.said(name), attempt, rows = rows.len(), "carry: read back settled");
             return out;
         }
-        if d.elapsed() + SETTLE_EVERY >= until {
+        let now = d.elapsed();
+        if now + SETTLE_EVERY + (now - began) >= until {
+            info!(name = %plan.said(name), attempt, waited = ?limit, "carry: read back, not settled");
             return out;
         }
         d.wait();
@@ -529,7 +562,8 @@ fn restore(
         })
         .cloned()
         .collect();
-    let rows = settle(d, plan, &touched, to, waits.back);
+    let limit = waits.after_restore(d.elapsed());
+    let rows = settle(d, plan, &touched, to, limit);
     let ok = rows.iter().all(|r| r.ok);
     // Said by the name it has again: the one it read when the run began
     // (the rows were checked against the name they named).
@@ -566,6 +600,7 @@ pub fn run(
     store: impl FnOnce() -> Result<String, String>,
 ) -> api::RenameResult {
     let mut ran = Ran::default();
+    let began = d.elapsed();
     info!(device = %plan.device(), old = %plan.said(plan.old_name()), reads = %plan.reads(),
         new = %plan.said(plan.new_name()), rows = plan.rows().len(), renamed = plan.renamed(),
         "carry: run");
@@ -633,7 +668,7 @@ pub fn run(
         );
     }
     let forward = if r.ok {
-        carry_and_read(d, plan, waits, &mut ran)
+        carry_and_read(d, plan, waits, began, &mut ran)
     } else {
         Err(r.message.clone())
     };
@@ -675,15 +710,18 @@ pub fn run(
 }
 
 /// The forward pass after the rename: every row carried, then read back
-/// until the connected ones are connected again.
+/// until the connected ones are connected again. `began`: when the run did.
 fn carry_and_read(
     d: &mut impl Dante,
     plan: &impl Carrying,
     waits: Waits,
+    began: Duration,
     ran: &mut Ran,
 ) -> Result<Vec<api::ApplyRow>, String> {
     carry_rows(d, plan, ran)?;
-    let rows = settle(d, plan, plan.rows(), plan.new_name(), waits.forward);
+    let now = d.elapsed();
+    let limit = waits.there(now, now - began);
+    let rows = settle(d, plan, plan.rows(), plan.new_name(), limit);
     if rows.iter().all(|r| r.ok) {
         ran.steps.push(step(
             "read back",
