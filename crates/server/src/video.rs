@@ -340,6 +340,25 @@ pub struct NodeRead {
     /// read by [`Stages::of`], so what does not fit never refuses the read.
     #[serde(default)]
     pub loss_stages: serde_json::Value,
+    /// The cameraman's screen (vstack#106); read by [`screen_of`], so what
+    /// does not fit never refuses the read.
+    #[serde(default)]
+    pub display: serde_json::Value,
+}
+
+/// A node's `display`, or `None` when it publishes none (an OBS box, a
+/// vcapture before 1.9.12) or one that does not say whether a monitor is
+/// connected.
+pub fn screen_of(display: &serde_json::Value) -> Option<api::VideoScreen> {
+    Some(api::VideoScreen {
+        connected: display.get("connected")?.as_bool()?,
+        drawing: display.get("drawing").and_then(serde_json::Value::as_bool) == Some(true),
+        source: display
+            .get("source")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned),
+    })
 }
 
 /// A node's `loss_stages`: its timed losses, the counters it could not
@@ -869,6 +888,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                             capture: None,
                                             host: None,
                                             port: None,
+                                            screen: None,
                                         },
                                         None,
                                     )
@@ -909,6 +929,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     // The camera's own loss, stored like a connection's;
                     // the node counts one only while its read carries it
                     // (the report fills in the windows).
+                    st.nodes[slot].0.screen = screen_of(&r.display);
                     let capture = capture_of(&r);
                     st.nodes[slot].0.capture =
                         capture.as_ref().map(|_| api::VideoCapture::default());

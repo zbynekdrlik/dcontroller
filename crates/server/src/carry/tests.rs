@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 
 use rusqlite::params;
 
-use super::run::{Dante, run};
+use super::run::{Dante, Waits, run};
 use super::store::{rename_in_scene, renamed_sources, renamed_target, scene_refs};
 use super::*;
+use crate::scenes::SETTLE_EVERY;
 
 fn src(c: &str, d: &str) -> Option<api::Source> {
     Some(api::Source {
@@ -279,6 +280,29 @@ fn a_confirmed_plan_runs_only_when_the_live_one_is_the_same() {
     );
 }
 
+/// Somebody else re-patches a receiver channel (device, RX) to `to` right
+/// after the `nth` call that starts with `at`.
+#[derive(Clone)]
+pub struct Repatch {
+    pub at: &'static str,
+    pub nth: usize,
+    pub row: (&'static str, u16),
+    pub to: Option<api::Source>,
+}
+
+impl Repatch {
+    /// Applies it to `rx` when `calls` has just come to its moment.
+    pub fn apply(&self, calls: &[String], rx: &mut BTreeMap<String, Vec<api::RxChannel>>) {
+        let now = calls.last().is_some_and(|c| c.starts_with(self.at))
+            && calls.iter().filter(|c| c.starts_with(self.at)).count() == self.nth;
+        if now {
+            let rows = rx.get_mut(self.row.0).unwrap();
+            let row = rows.iter_mut().find(|c| c.channel == self.row.1).unwrap();
+            row.source.clone_from(&self.to);
+        }
+    }
+}
+
 /// A stand-in Dante network: one renamed device (`tx`, with TX channels
 /// and, when it is a receiver too, its own RX in `rx` under its name) and
 /// receivers. A subscription is connected when its source names `tx`'s
@@ -293,6 +317,8 @@ struct Net {
     refuse_rename: bool,
     /// Refuses only the rename back to the first name.
     refuse_back: bool,
+    /// Keeps a name that only changes its case, and answers OK.
+    keeps_case: bool,
     /// The name a rename reads back instead of the real one.
     rename_reads: Option<Option<String>>,
     /// Its name does not read on its own either.
@@ -300,6 +326,25 @@ struct Net {
     refuse_subscribe: Vec<(String, u16)>,
     never_connects: Vec<(String, u16)>,
     calls: Vec<String>,
+    /// The time gone: the waits, and what each read and write takes.
+    clock: Duration,
+    read_takes: Duration,
+    write_takes: Duration,
+    repatch: Option<Repatch>,
+    /// A second one.
+    repatch_too: Option<Repatch>,
+    /// A receiver channel refuses its sends of these numbers (from 1).
+    busy: Option<((&'static str, u16), std::ops::Range<usize>)>,
+    /// What a refused send leaves such a channel on, when not as it was.
+    breaks: Option<Option<api::Source>>,
+    /// A receiver that does not answer these of its requests (reads and
+    /// subscriptions, from 1): each costs a second.
+    silent: Option<(&'static str, std::ops::Range<usize>)>,
+    /// A send whose reply is lost is read back all the same.
+    read_back: bool,
+    /// A receiver channel whose sends of these numbers (from 1) are not
+    /// answered, though its receiver's reads are.
+    mute: Option<((&'static str, u16), std::ops::Range<usize>)>,
 }
 
 impl Net {
@@ -324,11 +369,22 @@ impl Net {
             settle: 2,
             refuse_rename: false,
             refuse_back: false,
+            keeps_case: false,
             rename_reads: None,
             name_unread: false,
             refuse_subscribe: Vec::new(),
             never_connects: Vec::new(),
             calls: Vec::new(),
+            clock: Duration::ZERO,
+            read_takes: Duration::ZERO,
+            write_takes: Duration::ZERO,
+            repatch: None,
+            repatch_too: None,
+            busy: None,
+            breaks: None,
+            silent: None,
+            read_back: false,
+            mute: None,
         }
     }
 
@@ -387,6 +443,29 @@ impl Net {
             .collect()
     }
 
+    /// Whether `device` does not answer the request just noted; the second
+    /// it takes to find out is gone.
+    fn no_answer(&mut self, device: &str) -> bool {
+        let (read, sub) = (format!("read {device}"), format!("subscribe {device} "));
+        let of = |c: &&String| **c == read || c.starts_with(&sub);
+        let nth = self.calls.iter().filter(of).count();
+        let silent = self
+            .silent
+            .as_ref()
+            .is_some_and(|(d, n)| *d == device && n.contains(&nth));
+        if silent {
+            self.clock += Duration::from_secs(1);
+        }
+        silent
+    }
+
+    /// The re-patch, when its moment is now.
+    fn somebody(&mut self) {
+        for r in [&self.repatch, &self.repatch_too].into_iter().flatten() {
+            r.apply(&self.calls, &mut self.rx);
+        }
+    }
+
     fn sources(&self, device: &str) -> Vec<Option<(String, String)>> {
         self.rx[device]
             .iter()
@@ -406,6 +485,10 @@ fn rx_(ch: u16, label: &str, s: Option<api::Source>) -> api::RxChannel {
 impl Dante for Net {
     fn read_rx(&mut self, device: &str) -> Result<Vec<api::RxChannel>, String> {
         self.calls.push(format!("read {device}"));
+        self.clock += self.read_takes;
+        if self.no_answer(device) {
+            return Err("read: 0x1000: no reply within the wait".into());
+        }
         let out = self.read_now(device);
         let k = self.key(device);
         for ((d, _), n) in &mut self.pending {
@@ -416,9 +499,24 @@ impl Dante for Net {
         Ok(out)
     }
 
-    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+    fn rename(&mut self, from: &str, to: &str) -> Sent {
         self.calls.push(format!("rename {from} -> {to}"));
+        self.clock += self.write_takes;
         let ok = !self.refuse_rename && !(self.refuse_back && to == "mics");
+        let before = Some(self.tx.clone());
+        if ok && self.keeps_case && self.tx.eq_ignore_ascii_case(to) {
+            self.somebody();
+            return Sent {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: format!("the device answered OK but reports {:?} now", self.tx),
+                    channel: None,
+                },
+                back: before.clone(),
+                before,
+                answered: true,
+            };
+        }
         if ok {
             let old = std::mem::replace(&mut self.tx, to.to_owned());
             // Its own subscriptions move with it, as Dante devices do.
@@ -432,12 +530,13 @@ impl Dante for Net {
                 }
             }
         }
+        self.somebody();
         let back = self
             .rename_reads
             .clone()
             .unwrap_or_else(|| Some(self.tx.clone()));
-        (
-            api::ChangeResult {
+        Sent {
+            result: api::ChangeResult {
                 ok,
                 message: if ok {
                     format!("done, read back from the device: {to}")
@@ -446,8 +545,10 @@ impl Dante for Net {
                 },
                 channel: None,
             },
+            before,
             back,
-        )
+            answered: ok,
+        }
     }
 
     fn name(&mut self, device: &str) -> Option<String> {
@@ -455,21 +556,61 @@ impl Dante for Net {
         (!self.name_unread).then(|| self.tx.clone())
     }
 
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
+    fn labels(&mut self) -> Result<Vec<String>, String> {
+        unreachable!("a device's name has no temporary one")
+    }
+
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> Subscribed {
         let k = self.key(&change.rx_device);
         let s = change.source.as_ref().unwrap();
         self.calls.push(format!(
             "subscribe {k} {} <- {}@{}",
             change.rx_channel, s.channel, s.device
         ));
-        if self
-            .refuse_subscribe
-            .contains(&(k.clone(), change.rx_channel))
+        self.clock += self.write_takes;
+        let sends = format!("subscribe {k} {} ", change.rx_channel);
+        let nth = self.calls.iter().filter(|c| c.starts_with(&sends)).count();
+        let mute = self
+            .mute
+            .as_ref()
+            .is_some_and(|((d, ch), n)| *d == k && *ch == change.rx_channel && n.contains(&nth));
+        if self.no_answer(&k) || mute {
+            let rx = self.rx[&k].iter().find(|c| c.channel == change.rx_channel);
+            return Subscribed {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: "device refused: 0x3010: no reply within the wait".into(),
+                    channel: rx.filter(|_| self.read_back).cloned(),
+                },
+                answered: false,
+            };
+        }
+        let busy = self
+            .busy
+            .as_ref()
+            .is_some_and(|((d, ch), n)| *d == k && *ch == change.rx_channel && n.contains(&nth));
+        if busy
+            || self
+                .refuse_subscribe
+                .contains(&(k.clone(), change.rx_channel))
         {
-            return api::ChangeResult {
-                ok: false,
-                message: "device refused: busy".into(),
-                channel: None,
+            // Refused, and read back: as it was, or on something else.
+            let rows = self.rx.get_mut(&k).unwrap();
+            let now = rows.iter_mut().find(|c| c.channel == change.rx_channel);
+            let now = now.map(|c| {
+                if let Some(to) = self.breaks.as_ref().filter(|_| busy) {
+                    c.source.clone_from(to);
+                }
+                c.clone()
+            });
+            self.somebody();
+            return Subscribed {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: "device refused: busy".into(),
+                    channel: now,
+                },
+                answered: true,
             };
         }
         let ch = self
@@ -481,15 +622,25 @@ impl Dante for Net {
             .unwrap();
         ch.source.clone_from(&change.source);
         self.pending.insert((k, change.rx_channel), self.settle);
-        api::ChangeResult {
-            ok: true,
-            message: "done, read back from the device".into(),
-            channel: None,
+        self.somebody();
+        Subscribed {
+            result: api::ChangeResult {
+                ok: true,
+                message: "done, read back from the device".into(),
+                channel: None,
+            },
+            answered: true,
         }
     }
 
     fn wait(&mut self) {
         self.calls.push("wait".into());
+        self.clock += SETTLE_EVERY;
+        self.somebody();
+    }
+
+    fn elapsed(&mut self) -> Duration {
+        self.clock
     }
 }
 
@@ -503,6 +654,16 @@ fn stored(
     }
 }
 
+/// `reads` read-backs at most, both ways ([`Net`] answers at once).
+pub fn up_to(reads: u32) -> Waits {
+    let limit = SETTLE_EVERY * reads;
+    Waits {
+        forward: limit,
+        back: limit,
+        ..WAITS
+    }
+}
+
 fn whats(r: &api::RenameResult) -> Vec<(String, bool)> {
     r.steps.iter().map(|s| (s.what.clone(), s.ok)).collect()
 }
@@ -513,7 +674,7 @@ fn a_run_renames_resubscribes_reads_back_and_moves_the_stored_names() {
     let p = net.plan();
     assert_eq!(p.subscriptions.len(), 4);
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(20), stored(&n, Ok("moved".into())));
     assert!(r.ok, "{r:?}");
     assert!(!r.restored);
     assert_eq!(r.name, "wireless-mics");
@@ -564,7 +725,7 @@ fn a_refused_subscription_restores_the_name_and_every_row_sent() {
     net.refuse_subscribe = vec![("band".into(), 7)];
     let p = net.plan();
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(20), stored(&n, Ok("moved".into())));
     assert!(!r.ok);
     assert!(r.restored);
     assert_eq!(n.get(), 0, "nothing stored");
@@ -579,20 +740,15 @@ fn a_refused_subscription_restores_the_name_and_every_row_sent() {
             net.sources(d)
         );
     }
-    // band 6 went, band 7 was refused: both are sent back; foh 1 was never sent.
+    // band 6 went and is sent back. band 7 was refused and foh 1 never sent:
+    // both still hear the old name, which is there again.
     let restores: Vec<&String> = net
         .calls
         .iter()
         .skip_while(|c| !c.starts_with("rename wireless-mics -> mics"))
         .filter(|c| c.starts_with("subscribe"))
         .collect();
-    assert_eq!(
-        restores,
-        vec![
-            "subscribe band 6 <- Vocal mic@mics",
-            "subscribe band 7 <- Hand mic@mics"
-        ]
-    );
+    assert_eq!(restores, vec!["subscribe band 6 <- Vocal mic@mics"]);
     assert!(!net.calls.iter().any(|c| c.starts_with("subscribe foh")));
     let w = whats(&r);
     assert!(w.contains(&("subscription".to_string(), false)));
@@ -612,7 +768,7 @@ fn a_connected_input_that_does_not_connect_again_restores_everything() {
     assert_eq!(p.subscriptions[2].state.as_deref(), Some("connected"));
     net.never_connects = vec![("foh".into(), 1)];
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 5, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(5), stored(&n, Ok("moved".into())));
     assert!(!r.ok && r.restored);
     assert_eq!(n.get(), 0);
     assert_eq!(net.tx, "mics");
@@ -642,11 +798,737 @@ fn a_connected_input_that_does_not_connect_again_restores_everything() {
     assert!(!r.steps.last().unwrap().ok);
 }
 
+/// The waits of a run before and after its rename back.
+fn waits(net: &Net) -> (usize, usize) {
+    let back = net
+        .calls
+        .iter()
+        .position(|c| c.starts_with("rename wireless-mics"))
+        .unwrap_or(net.calls.len());
+    let n = |calls: &[String]| calls.iter().filter(|c| *c == "wait").count();
+    (n(&net.calls[..back]), n(&net.calls[back..]))
+}
+
+#[test]
+fn a_receiver_that_connects_after_46_s_is_waited_for_and_no_longer() {
+    // Measured at SNV, 20.12.2026 (dstack #637): a receiver that misses a
+    // late answer asks again every 10 s.
+    let mut net = Net::new();
+    net.settle = 46;
+    let p = net.plan();
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(waits(&net), (46, 0));
+}
+
+#[test]
+fn a_receiver_that_never_connects_is_waited_for_50_s_and_after_the_restore_20_s() {
+    let mut net = Net::new();
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    // The last read is at the limit, not past it.
+    assert_eq!(waits(&net), (49, 19));
+}
+
+#[test]
+fn an_input_somebody_re_patches_during_the_wait_is_left_and_no_longer_waited_for() {
+    {
+        let (to, now) = (src("Click", "player"), "Click at player");
+        let mut net = Net::new();
+        let p = net.plan();
+        // foh 1 would never connect: without the re-patch the run waits.
+        net.never_connects = vec![("foh".into(), 1)];
+        net.repatch = Some(Repatch {
+            at: "wait",
+            nth: 4,
+            row: ("foh", 1),
+            to: to.clone(),
+        });
+        let n = std::cell::Cell::new(0);
+        let r = run(&mut net, &p, WAITS, stored(&n, Ok("moved".into())));
+        assert!(r.ok && !r.restored, "{r:?}");
+        assert_eq!((r.name.as_str(), n.get()), ("wireless-mics", 1));
+        assert_eq!(waits(&net), (4, 0));
+        // Nothing more is sent to it, and it is said, not counted.
+        assert_eq!(net.rx["foh"][0].source, to);
+        let left: Vec<&api::RenameStep> = r.steps.iter().filter(|s| s.what == "left").collect();
+        assert_eq!(left.len(), 1, "{:?}", r.steps);
+        assert!(left[0].ok);
+        assert_eq!(
+            left[0].message,
+            format!("foh 1 · Hand 1: re-patched meanwhile (now {now}), left as it is")
+        );
+        assert_eq!(r.rows.len(), 3);
+        assert!(r.rows.iter().all(|x| x.ok && x.rx_device != "foh"));
+        let back = r.steps.iter().find(|s| s.what == "read back").unwrap();
+        assert_eq!(back.message, "3 subscription(s) at wireless-mics");
+        // The Changes entry says it too.
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let changes = Changes::new(file.to_path_buf());
+        let what = Subject::Device {
+            old: "mics".into(),
+            new: "wireless-mics".into(),
+        };
+        log(&changes, "op", &what, &p, &r);
+        let entry = &changes.list().unwrap()[0];
+        assert!(
+            entry
+                .message
+                .starts_with("renamed; 3 subscription(s) at wireless-mics read back; "),
+            "{entry:?}"
+        );
+        assert!(entry.message.ends_with(&left[0].message), "{entry:?}");
+    }
+}
+
+#[test]
+fn an_input_taken_off_after_the_run_sent_it_is_sent_again() {
+    // Nothing tells it from a failed send that cleared it, so it is the
+    // run's. One it has not sent yet is somebody's, and stays off.
+    for (nth, stays) in [(1, false), (3, true)] {
+        let mut net = Net::new();
+        let p = net.plan();
+        net.repatch = Some(Repatch {
+            at: if stays { "rename" } else { "wait" },
+            nth: if stays { 2 } else { nth },
+            row: ("foh", 1),
+            to: None,
+        });
+        if stays {
+            net.refuse_subscribe = vec![("band".into(), 6)];
+        }
+        let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+        assert_eq!(r.ok, !stays, "{r:?}");
+        assert!(says_all_is_well(&r), "{:?}", r.steps);
+        let on = (!stays).then(|| ("Hand mic".into(), "wireless-mics".into()));
+        assert_eq!(net.sources("foh")[0], on);
+        let left = r.steps.iter().find(|s| s.what == "left");
+        assert_eq!(
+            left.map(|s| s.message.as_str()),
+            stays.then_some(
+                "foh 1 · Hand 1: re-patched meanwhile (now no subscription), left as it is"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_restore_leaves_an_input_somebody_re_patched_meanwhile() {
+    // During the wait (said once), and just before the rows go back.
+    for (at, nth) in [("wait", 1), ("rename", 2)] {
+        // The rename back goes through, or the device keeps the new name.
+        for refuse_back in [false, true] {
+            let mut net = Net::new();
+            net.refuse_back = refuse_back;
+            let p = net.plan();
+            net.repatch = Some(Repatch {
+                at,
+                nth,
+                row: ("foh", 1),
+                to: src("Click", "player"),
+            });
+            let r = run(&mut net, &p, WAITS, || Err("disk full".into()));
+            assert!(!r.ok && r.restored && r.kept_new == refuse_back, "{r:?}");
+            assert_eq!(
+                net.sources("foh")[0],
+                Some(("Click".into(), "player".into())),
+                "{at}"
+            );
+            let n = r.steps.iter().filter(|s| s.what == "left").count();
+            assert_eq!(n, 1, "{:?}", r.steps);
+            // The others are all there, with nothing to wait for but them.
+            let last = r.steps.last().unwrap();
+            assert!(last.ok, "{last:?}");
+            assert_eq!(r.rows.len(), 3);
+            assert!(waits(&net).1 <= 3, "{:?}", waits(&net));
+        }
+    }
+}
+
+#[test]
+fn an_input_re_patched_to_another_channel_of_the_renamed_device_follows_its_name() {
+    // While the run waits on the new name somebody patches foh 1 to another
+    // channel of the device, under the name it had (an older page).
+    let mut net = Net::new();
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("foh", 1),
+        to: src("Vocal mic", "mics"),
+    });
+    let r = run(&mut net, &p, WAITS, || Ok("moved".into()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        net.sources("foh")[0],
+        Some(("Vocal mic".into(), "wireless-mics".into()))
+    );
+    assert!(!r.steps.iter().any(|s| s.what == "left"), "{:?}", r.steps);
+    assert!(
+        r.steps.iter().any(|s| s.what == "subscription"
+            && s.message == "foh 1 · Hand 1: Vocal mic at wireless-mics"),
+        "{:?}",
+        r.steps
+    );
+    let row = r.rows.iter().find(|x| x.rx_device == "foh").unwrap();
+    assert_eq!(row.asked, src("Vocal mic", "wireless-mics"));
+
+    // And the reverse: patched to it under the new name, the run restores.
+    for (at, nth) in [("wait", 1), ("rename", 2)] {
+        let mut net = Net::new();
+        let p = net.plan();
+        net.repatch = Some(Repatch {
+            at,
+            nth,
+            row: ("foh", 1),
+            to: src("Vocal mic", "wireless-mics"),
+        });
+        let r = run(&mut net, &p, WAITS, || Err("disk full".into()));
+        assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+        assert_eq!(
+            net.sources("foh")[0],
+            Some(("Vocal mic".into(), "mics".into())),
+            "{at}"
+        );
+        assert!(r.steps.last().unwrap().ok, "{:?}", r.steps);
+    }
+}
+
+#[test]
+fn an_input_the_run_never_reached_is_not_left_on_the_new_name() {
+    // band 6 is refused, so foh 1 is never sent; somebody patches it to the
+    // new name before the old one is back.
+    let mut net = Net::new();
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "rename",
+        nth: 2,
+        row: ("foh", 1),
+        to: src("Hand mic", "wireless-mics"),
+    });
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!(
+        net.sources("foh")[0],
+        Some(("Hand mic".into(), "mics".into()))
+    );
+}
+
+#[test]
+fn a_channel_somebody_chose_meanwhile_need_not_connect() {
+    // The device has no such channel: that is theirs, not the run's.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("foh", 1),
+        to: src("No such", "mics"),
+    });
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        net.sources("foh")[0],
+        Some(("No such".into(), "wireless-mics".into()))
+    );
+    assert!(waits(&net).0 < 5, "{:?}", waits(&net));
+}
+
+#[test]
+fn what_the_last_look_sends_is_looked_at_once_more() {
+    // One look is all the time there is: foh 1, never reached, was patched
+    // to the new name before the old one was back.
+    let dead = src("Hand mic", "wireless-mics");
+    let mut net = Net::new();
+    net.settle = 0;
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "rename",
+        nth: 2,
+        row: ("foh", 1),
+        to: dead.clone(),
+    });
+    let r = run(&mut net, &p, up_to(1), || Ok(String::new()));
+    assert!(says_all_is_well(&r) && !r.ok, "{:?}", r.steps);
+    let foh = r.rows.iter().find(|x| x.rx_device == "foh").unwrap();
+    assert_eq!((foh.ok, &foh.after), (true, &src("Hand mic", "mics")));
+
+    // And band 7 is patched so just before that look, which sends nothing
+    // more: it is said.
+    let mut net = Net::new();
+    net.settle = 0;
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan();
+    let (at, nth) = ("rename", 2);
+    net.repatch = Some(Repatch {
+        at,
+        nth,
+        row: ("foh", 1),
+        to: dead.clone(),
+    });
+    net.repatch_too = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("band", 7),
+        to: dead,
+    });
+    let r = run(&mut net, &p, up_to(1), || Ok(String::new()));
+    assert!(!says_all_is_well(&r), "{:?}", r.steps);
+    assert!(
+        r.steps.last().unwrap().message.contains("band 7"),
+        "{:?}",
+        r.steps
+    );
+}
+
+#[test]
+fn an_input_a_failed_send_cleared_is_put_back_and_one_on_another_source_is_somebodys() {
+    // band 7's send fails and leaves it on nothing: the run did that.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.busy = Some((("band", 7), 1..2));
+    net.breaks = Some(None);
+    let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+    assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+    assert_eq!(
+        net.sources("band")[1],
+        Some(("Hand mic".into(), "mics".into()))
+    );
+    assert!(!r.steps.iter().any(|s| s.what == "left"), "{:?}", r.steps);
+    // On a source the run never asked for it is somebody's, and said.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.busy = Some((("band", 7), 1..2));
+    net.breaks = Some(src("Click", "player"));
+    let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert_eq!(
+        net.sources("band")[1],
+        Some(("Click".into(), "player".into()))
+    );
+    assert!(
+        r.steps
+            .iter()
+            .any(|s| s.what == "left" && s.message.starts_with("band 7 · Hand mic: ")),
+        "{:?}",
+        r.steps
+    );
+}
+
+#[test]
+fn an_input_a_failed_send_cleared_goes_back_to_the_channel_somebody_chose_for_it() {
+    // During the wait band 7 is patched to another channel of the device,
+    // and carried with it. The first send back is refused and clears it.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("band", 7),
+        to: src("Vocal mic", "mics"),
+    });
+    net.busy = Some((("band", 7), 3..4));
+    net.breaks = Some(None);
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+    assert_eq!(
+        net.sources("band")[1],
+        Some(("Vocal mic".into(), "mics".into())),
+        "{:?}",
+        net.calls
+    );
+}
+
+#[test]
+fn a_receiver_that_refuses_a_row_once_is_sent_it_again_and_no_more_than_that() {
+    // The first send back to the old name is refused: it was busy.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.busy = Some((("band", 6), 2..3));
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+    assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
+    // It goes on refusing: twice is all, and the step says why.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.busy = Some((("band", 6), 2..usize::MAX));
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    let sends = net
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("subscribe band 6 "))
+        .count();
+    assert_eq!(sends, 1 + 2, "{:?}", net.calls);
+    let last = r.steps.last().unwrap();
+    assert_eq!(
+        (last.ok, last.message.as_str()),
+        (
+            false,
+            "not back at mics: band 6 · Vocal mic (device refused: busy)"
+        )
+    );
+}
+
+/// The planned inputs that hear a name of the device that it has no more.
+fn on_a_dead_name(net: &Net, p: &api::RenamePlan) -> Vec<String> {
+    p.subscriptions
+        .iter()
+        .filter_map(|r| {
+            let rows = &net.rx[&net.key(&r.rx_device)];
+            let now = rows.iter().find(|c| c.channel == r.rx_channel)?;
+            let s = now.source.as_ref()?;
+            let dead = [&p.device, &p.name].contains(&&s.device) && s.device != net.tx;
+            dead.then(|| format!("{} {} on {s:?}", r.rx_device, r.rx_channel))
+        })
+        .collect()
+}
+
+/// Whether a run says that all is well: done, or all of it put back.
+pub fn says_all_is_well(r: &api::RenameResult) -> bool {
+    let mut back = r.steps.iter().filter(|s| s.what.starts_with("restore"));
+    r.ok || r.restored && back.all(|s| s.ok)
+}
+
+/// A kind of run: its name, what the stand-in does, and whether the stored
+/// names move.
+type Mode = (&'static str, fn(&mut Net), bool);
+
+#[test]
+fn no_run_says_all_is_well_with_a_planned_input_on_a_name_it_made_dead() {
+    // Somebody re-patches each planned input, to each kind of source, at
+    // each moment of each kind of run.
+    let modes: [Mode; 6] = [
+        ("goes through", |_| {}, true),
+        ("store fails", |_| {}, false),
+        ("store fails, name kept", |n| n.refuse_back = true, false),
+        (
+            "an input refused",
+            |n| n.refuse_subscribe = vec![("band".into(), 7)],
+            true,
+        ),
+        (
+            "an input refused, name kept",
+            |n| {
+                n.refuse_subscribe = vec![("band".into(), 7)];
+                n.refuse_back = true;
+            },
+            true,
+        ),
+        (
+            "an input never connects",
+            |n| n.never_connects = vec![("foh".into(), 1)],
+            true,
+        ),
+    ];
+    let targets = [
+        src("Vocal mic", "mics"),
+        src("Hand mic", "mics"),
+        src("Vocal mic", "wireless-mics"),
+        src("Hand mic", "wireless-mics"),
+        src("Click", "player"),
+        None,
+    ];
+    for (mode, set, stores) in modes {
+        for (at, nth) in ["rename", "subscribe", "wait"]
+            .into_iter()
+            .flat_map(|at| (1..=4).map(move |n| (at, n)))
+        {
+            for row in [("band", 6), ("band", 7), ("foh", 1), ("mics", 1)] {
+                for to in &targets {
+                    let mut net = Net::new();
+                    let p = net.plan();
+                    set(&mut net);
+                    net.repatch = Some(Repatch {
+                        at,
+                        nth,
+                        row,
+                        to: to.clone(),
+                    });
+                    let r = run(&mut net, &p, up_to(6), || {
+                        if stores {
+                            Ok(String::new())
+                        } else {
+                            Err("disk full".into())
+                        }
+                    });
+                    let case = format!("{mode}: {row:?} to {to:?} at {at} {nth}: {r:#?}");
+                    let dead = on_a_dead_name(&net, &p);
+                    assert!(dead.is_empty() || !says_all_is_well(&r), "{dead:?} {case}");
+                    // Where every receiver takes what it is sent, none is.
+                    if !mode.contains("refused") {
+                        assert!(dead.is_empty(), "{dead:?} {case}");
+                    }
+                    // Another source somebody chose is never written over.
+                    let came = net.calls.iter().filter(|c| c.starts_with(at)).count() >= nth;
+                    if came && to.as_ref().is_some_and(|s| s.device == "player") {
+                        let rows = &net.rx[row.0];
+                        let now = rows.iter().find(|c| c.channel == row.1).unwrap();
+                        assert_eq!(now.source, *to, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_receiver_that_goes_off_costs_one_timeout_a_look_not_one_per_row() {
+    // band is read and sent for its two rows and read back once. Then its
+    // first read in the restore is lost, or the one just before its first
+    // row is sent, or that send (and its read-back, or not).
+    for (from, reads, sends) in [(6, 1, 0), (7, 2, 0), (8, 2, 1)] {
+        for read_back in [false, true] {
+            let mut net = Net::new();
+            net.settle = 0;
+            net.read_back = read_back;
+            let p = net.plan();
+            net.silent = Some(("band", from..usize::MAX));
+            let r = run(&mut net, &p, up_to(1), || Err("disk full".into()));
+            let look: Vec<&String> = net
+                .calls
+                .iter()
+                .skip_while(|c| !c.starts_with("rename wireless-mics"))
+                .take_while(|c| *c != "wait")
+                .collect();
+            let n = |what: &str| look.iter().filter(|c| c.starts_with(what)).count();
+            assert_eq!(
+                (n("read band"), n("subscribe band")),
+                (reads, sends),
+                "{from}: {look:?}"
+            );
+            // Both rows are named: they were not read in the last look.
+            let last = r.steps.last().unwrap();
+            assert!(!last.ok && r.restored, "{r:?}");
+            for row in ["band 6 · Vocal mic (", "band 7 · Hand mic ("] {
+                assert!(last.message.contains(row), "{last:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_input_whose_sends_are_never_answered_does_not_keep_the_next_from_its_turn() {
+    // band answers its reads, but no send to its RX 6 in the restore: that
+    // one is tried twice, and band 7 goes first the second time (there is
+    // no third).
+    for read_back in [false, true] {
+        let mut net = Net::new();
+        net.settle = 0;
+        net.mute = Some((("band", 6), 2..usize::MAX));
+        net.read_back = read_back;
+        let p = net.plan();
+        let r = run(&mut net, &p, up_to(2), || Err("disk full".into()));
+        assert_eq!(
+            net.sources("band"),
+            [
+                Some(("Vocal mic".into(), "wireless-mics".into())),
+                Some(("Hand mic".into(), "mics".into())),
+            ]
+        );
+        let sends = net
+            .calls
+            .iter()
+            .filter(|c| c.starts_with("subscribe band 6 "))
+            .count();
+        assert_eq!(sends, 1 + 2, "{:?}", net.calls);
+        let last = r.steps.last().unwrap();
+        assert!(!last.ok, "{last:?}");
+        assert!(last.message.contains("band 6 · Vocal mic ("), "{last:?}");
+        assert!(!last.message.contains("band 7"), "{last:?}");
+    }
+}
+
+#[test]
+fn one_lost_reply_on_the_way_does_not_keep_a_receiver_from_the_restore() {
+    // band took its first row and did not answer the read for its second;
+    // it answers again by then, and the first goes back.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.silent = Some(("band", 3..4));
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert!(
+        net.calls
+            .contains(&"subscribe band 6 <- Vocal mic@wireless-mics".to_string())
+    );
+    assert_eq!(
+        net.sources("band")[0],
+        Some(("Vocal mic".into(), "mics".into()))
+    );
+    let last = r.steps.last().unwrap();
+    assert!(last.ok, "{last:?}");
+}
+
+#[test]
+fn a_receiver_that_answers_again_is_sent_its_rows_once_more() {
+    // band: a read and a send for each of its two rows, one read-back, then
+    // the restore's first read is lost. Its rows go back all the same.
+    let mut net = Net::new();
+    net.settle = 0;
+    let p = net.plan();
+    net.silent = Some(("band", 6..7));
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
+    assert!(says_all_is_well(&r), "{:?}", r.steps);
+    assert_eq!(r.rows.len(), 4);
+
+    // The device keeps the new name: band's rows, never sent, follow it.
+    let mut net = Net::new();
+    net.settle = 0;
+    net.refuse_back = true;
+    let p = net.plan();
+    net.silent = Some(("band", 1..3));
+    let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+    assert!(!r.ok && r.restored && r.kept_new, "{r:?}");
+    assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
+    let failed: Vec<&str> = r
+        .steps
+        .iter()
+        .filter(|s| s.what.starts_with("restore") && !s.ok)
+        .map(|s| s.what.as_str())
+        .collect();
+    assert_eq!(failed, ["restore name"], "{:?}", r.steps);
+
+    // On the way there: an input patched back to the old name during the
+    // wait is sent again, and one of those requests is lost. When that was
+    // its second send, the run puts everything back instead.
+    for lost in 7..10 {
+        let mut net = Net::new();
+        net.settle = 1;
+        let p = net.plan();
+        net.repatch = Some(Repatch {
+            at: "wait",
+            nth: 1,
+            row: ("band", 6),
+            to: src("Hand mic", "mics"),
+        });
+        net.silent = Some(("band", lost..lost + 1));
+        let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+        assert_eq!(r.ok, lost != 8, "{lost}: {r:?}");
+        assert!(says_all_is_well(&r), "{lost}: {:?}", r.steps);
+        assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_restore_is_not_well_before_every_planned_input_was_read() {
+    // band 6 is refused, so foh 1 is never sent; somebody patches it to the
+    // new name before the old one is back, and foh does not answer then.
+    // It answers again: foh 1 goes back. It stays off: the step names it,
+    // though the run never sent it anything.
+    for (until, well) in [(3, true), (usize::MAX, false)] {
+        let mut net = Net::new();
+        net.refuse_subscribe = vec![("band".into(), 6)];
+        let p = net.plan();
+        net.repatch = Some(Repatch {
+            at: "rename",
+            nth: 2,
+            row: ("foh", 1),
+            to: src("Hand mic", "wireless-mics"),
+        });
+        net.silent = Some(("foh", 1..until));
+        let r = run(&mut net, &p, up_to(12), || Ok(String::new()));
+        assert!(!r.ok && r.restored, "{r:?}");
+        assert_eq!(says_all_is_well(&r), well, "{:?}", r.steps);
+        assert_eq!(on_a_dead_name(&net, &p).is_empty(), well);
+        let last = r.steps.last().unwrap();
+        assert_eq!(
+            last.message.contains("foh 1 · Hand 1 (not read back: "),
+            !well
+        );
+    }
+}
+
+#[test]
+fn a_receiver_that_stays_off_costs_one_timeout_each_time_it_is_looked_at() {
+    let mut net = Net::new();
+    net.settle = 0;
+    let p = net.plan();
+    net.silent = Some(("band", 6..usize::MAX));
+    let r = run(&mut net, &p, up_to(8), || Err("disk full".into()));
+    assert!(!r.ok && r.restored && !says_all_is_well(&r), "{r:?}");
+    let back: Vec<&String> = net
+        .calls
+        .iter()
+        .skip_while(|c| !c.starts_with("rename wireless-mics"))
+        .collect();
+    let n = |what: &str| back.iter().filter(|c| c.starts_with(what)).count();
+    // Once each look.
+    assert_eq!(n("read band"), 1 + n("wait"), "{back:?}");
+    assert_eq!(n("subscribe band"), 0);
+}
+
+#[test]
+fn however_long_the_steps_took_the_receivers_get_20_s_and_after_a_restore_10_s() {
+    // 60 s of steps (many rows): nothing is left of the request for a
+    // wait, yet a good rename must not be put back for that.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(15);
+    net.settle = 15;
+    let p = net.plan();
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(waits(&net), (15, 0));
+    // And a receiver that never connects is put back after them.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(15);
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert_eq!(waits(&net), (19, 9));
+}
+
+#[test]
+fn slow_steps_shorten_the_wait_on_the_new_name_and_leave_the_restore_its_20_s() {
+    // 20 s of steps (the rename and three receivers, 5 s each): as long
+    // again for the way back, so 35 s are left for the wait there.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(5);
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert_eq!(waits(&net), (34, 19));
+    assert_eq!(net.clock, Duration::from_secs(20 + 34 + 20 + 19));
+}
+
+#[test]
+fn a_run_with_slow_steps_still_ends_within_the_100_s_of_a_request() {
+    let s = Duration::from_secs;
+    // What each read and each write takes: a site that answers slowly, and
+    // receivers that answer only at the end of a read's one second.
+    for (read, write) in [(s(0), s(5)), (s(1), s(1)), (s(1), s(3)), (s(2), s(2))] {
+        let mut net = Net::new();
+        net.read_takes = read;
+        net.write_takes = write;
+        let p = net.plan();
+        net.never_connects = vec![("foh".into(), 1)];
+        let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+        assert!(!r.ok && r.restored, "{r:?}");
+        assert_eq!(net.tx, "mics");
+        // No look is begun that would end after the request's time.
+        let clock = net.clock;
+        assert!(clock <= WAITS.request, "{read:?}, {write:?}: {clock:?}");
+        // The wait is what gets shorter, on the way there.
+        let (there, back) = waits(&net);
+        assert!(
+            there > 0 && back > 0,
+            "{read:?}, {write:?}: {there}, {back}"
+        );
+    }
+}
+
 #[test]
 fn a_failed_store_restores_the_dante_side() {
     let mut net = Net::new();
     let p = net.plan();
-    let r = run(&mut net, &p, 20, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(20), || Err("disk full".into()));
     assert!(!r.ok && r.restored);
     assert_eq!(net.tx, "mics");
     assert_eq!(
@@ -669,7 +1551,7 @@ fn a_refused_rename_that_reads_back_the_old_name_changes_nothing_more() {
     net.refuse_rename = true;
     let p = net.plan();
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(20), stored(&n, Ok("moved".into())));
     assert!(!r.ok && !r.restored);
     assert_eq!(n.get(), 0);
     assert_eq!(net.calls, vec!["rename mics -> wireless-mics"]);
@@ -681,7 +1563,7 @@ fn a_rename_whose_name_was_not_read_back_is_put_back_anyway() {
     net.rename_reads = Some(None);
     net.refuse_rename = true;
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
     assert!(!r.ok && r.restored);
     assert_eq!(net.calls[0], "rename mics -> wireless-mics");
     assert!(
@@ -697,7 +1579,7 @@ fn a_row_changed_since_the_plan_is_not_sent_and_stops_the_run() {
     let p = net.plan();
     // Someone re-patched foh 1 between the plan and the run.
     net.rx.get_mut("foh").unwrap()[0].source = src("Click", "player");
-    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(5), || Ok(String::new()));
     assert!(!r.ok && r.restored);
     let failed = r.steps.iter().find(|s| !s.ok).unwrap();
     assert!(
@@ -729,7 +1611,7 @@ fn a_rename_back_that_fails_leaves_every_input_on_the_new_name() {
     net.refuse_back = true;
     let p = net.plan();
     // Everything on the Dante side went; the stored names did not.
-    let r = run(&mut net, &p, 5, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(5), || Err("disk full".into()));
     assert!(!r.ok && r.restored && r.kept_new);
     assert_eq!(net.tx, "wireless-mics");
     assert_eq!(r.name, "wireless-mics");
@@ -786,7 +1668,7 @@ fn a_rename_back_that_fails_part_way_moves_the_rest_on_to_the_new_name() {
     // foh 1 is refused once on the way: band 6 and 7 are at the new name.
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan();
-    let r = run(&mut net, &p, 5, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(5), || Ok(String::new()));
     assert!(!r.ok && r.restored);
     assert_eq!(net.tx, "wireless-mics");
     // band stays at the new name; foh, refused again, is said so.
@@ -795,14 +1677,8 @@ fn a_rename_back_that_fails_part_way_moves_the_rest_on_to_the_new_name() {
             .iter()
             .all(|s| s.as_ref().is_some_and(|(_, dev)| dev == "wireless-mics"))
     );
-    assert!(
-        r.steps
-            .iter()
-            .any(|s| s.what == "restore subscription" && !s.ok && s.message.contains("foh 1")),
-        "{:?}",
-        r.steps
-    );
-    assert!(!r.steps.last().unwrap().ok);
+    let last = r.steps.last().unwrap();
+    assert!(!last.ok && last.message.contains("foh 1"), "{last:?}");
 }
 
 #[test]
@@ -813,7 +1689,7 @@ fn a_rename_back_that_fails_early_carries_the_rows_not_reached_and_the_stored_na
     net.refuse_subscribe = vec![("band".into(), 6)];
     let p = net.plan();
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 5, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(5), stored(&n, Ok("moved".into())));
     assert!(!r.ok && r.restored && r.kept_new);
     assert_eq!(r.name, "wireless-mics");
     // The rows the run never reached go on to the new name.
@@ -838,11 +1714,6 @@ fn a_rename_back_that_fails_early_carries_the_rows_not_reached_and_the_stored_na
     let st = r.steps.iter().find(|s| s.what == "restore store").unwrap();
     assert!(st.ok, "{st:?}");
     // band 6, refused again, is said so and read back as not there.
-    assert!(
-        r.steps
-            .iter()
-            .any(|s| s.what == "restore subscription" && !s.ok && s.message.contains("band 6"))
-    );
     let last = r.steps.last().unwrap();
     assert!(!last.ok);
     assert!(
@@ -862,7 +1733,7 @@ fn a_case_only_rename_answered_with_an_error_but_taken_is_not_called_unchanged()
     let mut p = net.plan();
     p.name = "Mics".into();
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 3, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(3), stored(&n, Ok("moved".into())));
     assert!(!r.ok);
     assert!(r.restored && r.kept_new, "{r:?}");
     assert_eq!(r.name, "Mics");
@@ -871,8 +1742,22 @@ fn a_case_only_rename_answered_with_an_error_but_taken_is_not_called_unchanged()
     assert!(r.steps.iter().any(|s| s.what == "restore store" && s.ok));
     assert_eq!(
         r.steps.last().unwrap().message,
-        "1 subscription(s) at Mics, the name was not put back"
+        "4 subscription(s) at Mics, the name was not put back"
     );
+}
+
+#[test]
+fn a_device_name_the_device_keeps_in_its_case_gets_no_temporary_one() {
+    // A label goes through a temporary one (`channel/tests.rs`); a device
+    // under another name would lose every flow it sends.
+    let mut net = Net::new();
+    net.keeps_case = true;
+    let mut p = net.plan();
+    p.name = "Mics".into();
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
+    assert!(!r.ok && !r.restored, "{r:?}");
+    assert_eq!(r.name, "mics");
+    assert_eq!(net.calls, ["rename mics -> Mics"]);
 }
 
 #[test]
@@ -881,7 +1766,7 @@ fn a_store_that_fails_in_the_roll_forward_says_where_the_names_stay() {
     net.refuse_back = true;
     net.refuse_subscribe = vec![("band".into(), 6)];
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(3), || Err("disk full".into()));
     assert!(!r.ok && r.restored && r.kept_new);
     let st = r.steps.iter().find(|s| s.what == "restore store").unwrap();
     assert!(!st.ok);
@@ -902,7 +1787,7 @@ fn the_stored_names_do_not_move_while_the_name_is_unknown_or_another() {
         net.rename_reads = Some(reads.clone());
         net.name_unread = true;
         let n = std::cell::Cell::new(0);
-        let r = run(&mut net, &p, 3, stored(&n, Ok("moved".into())));
+        let r = run(&mut net, &p, up_to(3), stored(&n, Ok("moved".into())));
         assert!(!r.ok && r.restored && !r.kept_new, "{reads:?}: {r:?}");
         assert_eq!(n.get(), 0, "{reads:?}");
         assert!(
@@ -919,7 +1804,7 @@ fn a_name_that_does_not_read_back_leaves_the_subscriptions_as_they_are() {
     net.rename_reads = Some(None);
     net.name_unread = true;
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(3), || Err("disk full".into()));
     assert!(!r.ok && r.restored && !r.kept_new);
     // Its name is not known: nothing more is sent, the last name read stands.
     assert_eq!(r.name, "wireless-mics");
@@ -943,7 +1828,7 @@ fn a_rename_never_sent_reports_the_old_name() {
     net.rename_reads = Some(None);
     net.name_unread = true;
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
     assert!(!r.ok);
     assert_eq!(r.name, "mics");
     assert!(!net.calls.iter().any(|c| c.starts_with("subscribe")));
@@ -1285,7 +2170,7 @@ fn a_device_restore_whose_name_does_not_read_says_so_in_the_devices_words() {
     net.rename_reads = Some(None);
     net.name_unread = true;
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(3), || Err("disk full".into()));
     let said: api::RenameResult = serde_json::from_str(NAME_UNREAD).unwrap();
     assert_eq!(r, said);
 }
@@ -1298,7 +2183,7 @@ fn a_device_that_reads_back_as_another_name_is_said_in_the_devices_words() {
     let p = net.plan();
     net.rename_reads = Some(Some("other".into()));
     net.name_unread = true;
-    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
     assert_eq!(
         r.steps.last().unwrap().message,
         "the device reads back as other: the subscriptions are left as they are"

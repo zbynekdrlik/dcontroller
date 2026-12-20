@@ -88,8 +88,9 @@ pub struct RenamePlan {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenameStep {
-    /// `rename`, `subscription`, `read back`, `store`, `restore name`,
-    /// `restore subscription`, `restore read back`.
+    /// `rename`, `subscription`, `read back`, `left` (an input somebody
+    /// re-patched during the run), `store`, `restore name`,
+    /// `restore subscription`, `restore store`, `restore read back`.
     pub what: String,
     pub ok: bool,
     pub message: String,
@@ -130,6 +131,10 @@ pub struct ChannelRename {
     /// default is read back after the reset, then the receivers and scene
     /// rows move to it.
     pub reset: bool,
+    /// The channel was renamed from `was` to `name` while its device is on
+    /// another network: a device that is not on this one is planned only
+    /// with this (it may as well be just switched off, still with `was`).
+    pub elsewhere: bool,
 }
 
 /// `POST /api/rename/channel/plan`'s answer, and the body of `POST
@@ -154,6 +159,13 @@ pub struct ChannelPlan {
     /// The channel reads `name` already (renamed earlier): no rename is
     /// sent, none is put back.
     pub renamed: bool,
+    /// The device is not on this network (asked with `was` and
+    /// `elsewhere`): its channel was not read, `renamed` and `reads` are
+    /// the request's word. The receivers only have to be subscribed, not
+    /// connected.
+    pub absent: bool,
+    /// As asked ([`ChannelRename::elsewhere`]).
+    pub elsewhere: bool,
     /// Each receiver channel subscribed to `label` at the device (`channel`
     /// is the label as the receiver names it).
     pub subscriptions: Vec<Carried>,

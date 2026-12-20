@@ -16,7 +16,7 @@ Web Dante controller, so Dante control does not depend on a Windows PC with Dant
 - Web app → `.claude/rules/web.md` (auto-loads on `crates/web/**`)
 - Deploy → `.claude/rules/deploy.md` (auto-loads on `deploy/**`)
 - dstack pin → `.claude/rules/dstack-pin.md` (auto-loads on `crates/server/Cargo.toml`)
-- Known devices / rename follow / far host → `.claude/rules/known.md` (auto-loads on `crates/server/src/known/**`, `far/host.rs`)
+- Known devices / rename follow / far host / carried rename → `.claude/rules/known.md` (auto-loads on `crates/server/src/known/**`, `far/host.rs`, `carry/**`)
 - Scenes: read-back, arrival, switch lock → `.claude/rules/scenes.md` (auto-loads on `crates/server/src/scenes.rs`, `scenes/**`)
 - Event readiness (`[[event]]`, `/api/readiness`, the event tile) → `.claude/rules/readiness.md` (auto-loads on the `readiness` files, `video/received.rs`)
 - The rig test from the page (`[rig_test]`, `/api/rigtest`, the Rig test page) → `.claude/rules/rigtest.md` (auto-loads on the `rigtest` files)

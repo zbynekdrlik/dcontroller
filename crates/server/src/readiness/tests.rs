@@ -87,14 +87,14 @@ fn an_event_set_is_checked_at_load_each_entry_one_read_a_service_of_the_config()
     let refused = |e: Entry| check(&[e], &ids).unwrap_err();
     assert_eq!(
         refused(entry("nothing")),
-        r#"event "nothing": names exactly one read: service, device, video or video_line"#
+        r#"event "nothing": names exactly one read: service, device, video, video_line or screen"#
     );
     assert_eq!(
         refused(Entry {
             device: Some("a".into()),
             ..on_service(DISPLAY, "two")
         }),
-        r#"event "two": names exactly one read: service, device, video or video_line"#
+        r#"event "two": names exactly one read: service, device, video, video_line or screen"#
     );
     assert_eq!(
         refused(on_service("10.77.8.51:8792", "stage")),
@@ -450,6 +450,86 @@ fn a_video_node_is_ok_while_it_answers() {
         said(&item(&api::VideoReport::default())),
         (ReadyState::Off, "not in the video node list")
     );
+}
+
+#[test]
+fn a_cameramans_screen_is_ok_while_its_monitor_is_connected_and_drawing() {
+    // vstack#106's `display`, as SNV's cameras gave it on 20.12.2026: cam5
+    // with its monitor off after the event, cam2's display thread off.
+    let node = |name: &str, display: Value| api::VideoNode {
+        name: name.into(),
+        kind: "cambox".into(),
+        screen: crate::video::screen_of(&display),
+        ..api::VideoNode::default()
+    };
+    let showing = |source: Value| json!({"connected": true, "drawing": true, "source": source});
+    let v = api::VideoReport {
+        nodes: vec![
+            node("cam5", showing(json!("STRIH-SNV (interkom)"))),
+            node("cam4", showing(json!("local"))),
+            node("cam3", showing(Value::Null)),
+            node(
+                "cam6",
+                json!({"connected": true, "drawing": false, "source": null}),
+            ),
+            node(
+                "cam7",
+                json!({"connected": false, "connectors": [], "drawing": false,
+                "frames_presented": 22859, "source": null, "state": "no_monitor"}),
+            ),
+            node("cam1", Value::Null),
+            // A connected that is no word: nothing is known of a screen.
+            node("cam2", json!({"connected": null, "drawing": true})),
+            api::VideoNode {
+                error: Some("timed out".into()),
+                ..node("cam8", showing(json!("x")))
+            },
+        ],
+        ..api::VideoReport::default()
+    };
+    let at = |name: &str| {
+        let e = Entry {
+            screen: Some(name.into()),
+            ..entry("cameraman's screen")
+        };
+        let i = judge(&[e], &[], &listed(&[]), &v).pop().unwrap();
+        assert_eq!(
+            (i.read.kind, i.read.target.as_str()),
+            (ReadKind::Screen, name)
+        );
+        (i.state, i.why)
+    };
+    let want = |s: ReadyState, why: &str| (s, why.to_owned());
+    assert_eq!(
+        at("cam5"),
+        want(ReadyState::Ok, "shows STRIH-SNV (interkom)")
+    );
+    assert_eq!(at("CAM5").0, ReadyState::Ok, "a node's name, case aside");
+    assert_eq!(at("cam4"), want(ReadyState::Ok, "shows its own camera"));
+    assert_eq!(at("cam3"), want(ReadyState::Ok, "shows a picture"));
+    assert_eq!(
+        at("cam6"),
+        want(ReadyState::Idle, "a monitor is connected but shows nothing")
+    );
+    assert_eq!(at("cam7"), want(ReadyState::Off, "no monitor connected"));
+    for none in ["cam1", "cam2"] {
+        assert_eq!(
+            at(none),
+            want(ReadyState::Off, "the camera says nothing about a screen")
+        );
+    }
+    assert_eq!(at("cam8"), want(ReadyState::Off, "not read: timed out"));
+    assert_eq!(
+        at("cam9"),
+        want(ReadyState::Off, "not in the video node list")
+    );
+    // One read only, beside the other kinds.
+    let two = Entry {
+        screen: Some("cam5".into()),
+        video: Some("cam5".into()),
+        ..entry("cam5")
+    };
+    assert!(check(&[two], &[]).unwrap_err().contains("exactly one read"));
 }
 
 #[test]

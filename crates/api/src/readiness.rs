@@ -89,6 +89,8 @@ pub enum ReadKind {
     Video,
     /// A video connection receiving (`/api/video` connections).
     VideoLine,
+    /// A camera node's screen for the cameraman (`/api/video` nodes).
+    Screen,
 }
 
 #[cfg(test)]

@@ -24,6 +24,10 @@ const RESET_HOVER: &str = "Reads every receiver now and lists what the reset cha
 /// The receivers on a TX label's new name already.
 const JOINING_HOVER: &str = "Subscribed to the new label already: they hear this channel once it is renamed; nothing is sent to them";
 
+/// What a carried rename that runs is waiting for (the server's
+/// `carry::WAITS`).
+const RENAMING_HOVER: &str = "Reads the receivers back until the ones that were connected are connected again: up to a minute, and a little longer when it puts the old name back";
+
 /// A rename the user asked for, waiting in the rename dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenameAsk {
@@ -180,8 +184,15 @@ fn outcome_with(
         Ok(res) => res,
         Err(m) => return line(false, m),
     };
+    // The inputs somebody re-patched during the run, left as they are.
+    let left: String = res
+        .steps
+        .iter()
+        .filter(|s| s.what == "left")
+        .map(|s| format!("; {}", s.message))
+        .collect();
     if res.ok {
-        return line(true, done(&res));
+        return line(true, done(&res) + &left);
     }
     let failed = res.steps.iter().find(|s| !s.ok).map_or_else(
         || "stopped".to_owned(),
@@ -223,7 +234,7 @@ fn outcome_with(
             failed_restore().join("; ")
         )
     };
-    line(false, failed + &back)
+    line(false, failed + &back + &left)
 }
 
 async fn send_rename(req: &Rename) -> Result<ChangeResult, String> {
@@ -329,6 +340,7 @@ pub fn RenameDialog() -> impl IntoView {
                     name: new,
                     was: None,
                     reset,
+                    elsewhere: false,
                 };
                 match crate::scenes::post_json::<_, RenameReply<ChannelPlan>>(
                     "/api/rename/channel/plan",
@@ -613,6 +625,7 @@ fn carry_view(
                     <button data-testid="rename-back" disabled=busy
                         on:click=move |_| back()>"Back"</button>
                     <button class="primary" data-testid="rename-carry-confirm" disabled=busy
+                        title=busy.then_some(RENAMING_HOVER)
                         on:click=move |_| run()>{if busy { "Renaming…" } else { "Rename" }}</button>
                 </div>
             </div>

@@ -224,6 +224,21 @@ mod tests {
             ok,
             message: m.into(),
         };
+        // An input somebody re-patched meanwhile is said, also here.
+        let left = "foh 1 · Lead: re-patched meanwhile (now Click at player), left as it is";
+        let done = RenameResult {
+            name: "LEAD".into(),
+            ok: true,
+            steps: vec![step("rename", true, "done"), step("left", true, left)],
+            rows: vec![ApplyRow::default()],
+            ..RenameResult::default()
+        };
+        assert_eq!(
+            outcome(&plan(), reply(done)).message,
+            format!(
+                "rack 1 · Vocal mic is LEAD now: 1 subscription(s) read back, scene rows snv (2), mixed (1); {left}"
+            )
+        );
         let back = RenameResult {
             name: "Vocal mic".into(),
             restored: true,

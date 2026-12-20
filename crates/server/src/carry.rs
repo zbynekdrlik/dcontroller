@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -34,24 +35,33 @@ use dstack::device::valid_device_name;
 use dstack::discover::Device;
 use tracing::{info, warn};
 
-use crate::change::Changes;
+use crate::asked::{self, Asked};
+use crate::change::{Changes, Sent, Subscribed};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
 use crate::scenes::Scenes;
 
 pub mod channel;
+#[cfg(test)]
+mod fuzz;
+mod rows;
 pub mod run;
 pub mod rxlabel;
 pub mod store;
 #[cfg(test)]
 mod tests;
 
-/// How many times a run reads the receivers back after re-subscribing
-/// them, [`crate::scenes::SETTLE_EVERY`] apart: Dante hardware resolves a
-/// renamed source in seconds, dstack's own device took up to ~8 s for a
-/// new flow (E2E, #168); a rename moves several at once, so it reads a few
-/// more times than a scene switch. Reads stop as soon as every row is there.
-pub const SETTLE_READS: usize = 20;
+/// How long a run waits for the receivers after re-subscribing them; the
+/// wait ends as soon as every row is there. Dante hardware resolves a
+/// renamed source in seconds; a dstack receiver asks for a name every 10 s
+/// and can miss a late answer (dstack #637): up to 46 s at SNV, 20.12.2026.
+pub const WAITS: run::Waits = run::Waits {
+    forward: Duration::from_secs(50),
+    back: Duration::from_secs(20),
+    request: asked::REQUEST,
+    forward_least: Duration::from_secs(20),
+    back_least: Duration::from_secs(10),
+};
 
 /// The plan of renaming `req.device` to `req.name`, from `devices` (every
 /// listed receiver read just now, and the remembered ones in `absent`),
@@ -246,12 +256,23 @@ impl Subject {
 struct Live<'a> {
     dante: &'a Shared,
     changes: &'a Changes,
-    user: &'a str,
+    asked: Asked<'a>,
     targets: BTreeMap<String, (Ipv4Addr, Device)>,
     what: Subject,
 }
 
-impl Live<'_> {
+impl<'a> Live<'a> {
+    /// A run of `what`, as `asked`, over the devices listed now.
+    fn new(dante: &'a Shared, changes: &'a Changes, asked: Asked<'a>, what: Subject) -> Self {
+        Live {
+            dante,
+            changes,
+            asked,
+            targets: listed_targets(dante),
+            what,
+        }
+    }
+
     fn target(&self, name: &str) -> Option<(Ipv4Addr, Device)> {
         let key = match &self.what {
             Subject::Device { old, new } if name.eq_ignore_ascii_case(new) => old.as_str(),
@@ -294,7 +315,17 @@ impl run::Dante for Live<'_> {
         }
     }
 
-    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+    fn labels(&mut self) -> Result<Vec<String>, String> {
+        let Subject::Tx { device, .. } = self.what.clone() else {
+            return Err("a device has one name, no labels".into());
+        };
+        let (ip, d) = self
+            .target(&device)
+            .ok_or_else(|| format!("{device} was not listed when the run began"))?;
+        dante::read_labels_at(ip, &d).map(dante::all_labels)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Sent {
         let (device, target) = match &self.what {
             Subject::Device { .. } => (from.to_owned(), api::RenameTarget::Device),
             Subject::Tx { device, channel } => (device.clone(), api::RenameTarget::Tx(*channel)),
@@ -306,16 +337,22 @@ impl run::Dante for Live<'_> {
             name: Some(to.to_owned()),
         };
         let at = self.target(&req.device);
-        self.changes.rename_to(self.dante, self.user, &req, at)
+        self.changes
+            .rename_to(self.dante, self.asked.user, &req, at)
     }
 
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> Subscribed {
         let target = self.target(&change.rx_device);
-        self.changes.apply_to(self.dante, self.user, change, target)
+        self.changes
+            .apply_to(self.dante, self.asked.user, change, target)
     }
 
     fn wait(&mut self) {
         std::thread::sleep(crate::scenes::SETTLE_EVERY);
+    }
+
+    fn elapsed(&mut self) -> Duration {
+        self.asked.since.elapsed()
     }
 }
 
@@ -336,12 +373,14 @@ fn log(
     let message = match (&first_failed, r.ok) {
         (_, true) => format!(
             "{}; {} subscription(s) at {} read back{}",
-            if plan.renamed() {
+            if plan.absent() {
+                "no rename sent"
+            } else if plan.renamed() {
                 "renamed earlier"
             } else {
                 "renamed"
             },
-            plan.rows().len(),
+            r.rows.len(),
             plan.said(plan.new_name()),
             r.steps
                 .iter()
@@ -360,6 +399,15 @@ fn log(
     } else {
         format!("rows named {}; {message}", plan.old_name())
     };
+    let mut message = if plan.absent() {
+        format!("{} was not on the network; {message}", plan.device())
+    } else {
+        message
+    };
+    // The inputs somebody re-patched during the run.
+    for left in r.steps.iter().filter(|s| s.what == "left") {
+        message = format!("{message}; {}", left.message);
+    }
     let entry =
         |what: &str, before: &str, asked: &str, ok: bool, message: String| api::ChangeEntry {
             at: u64::try_from(unix_now()).unwrap_or(0),
@@ -433,30 +481,25 @@ fn listed_targets(dante: &Shared) -> BTreeMap<String, (Ipv4Addr, Device)> {
 }
 
 /// Runs a plan confirmed and planned again live ([`run::run`] over the
-/// live network), makes `due` read again, and logs the run.
+/// live network `d`), makes `due` read again, and logs the run.
 fn run_live(
-    dante: &Shared,
-    changes: &Changes,
-    user: &str,
-    what: Subject,
+    mut d: Live<'_>,
     plan: &impl run::Carrying,
     due: &[String],
     store: impl FnOnce() -> Result<String, String>,
 ) -> api::RenameResult {
-    let mut d = Live {
-        dante,
-        changes,
-        user,
-        targets: listed_targets(dante),
-        what: what.clone(),
-    };
-    let result = run::run(&mut d, plan, SETTLE_READS, store);
-    dante::mark_all_due(dante, due);
-    info!(%user, device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
+    let result = run::run(&mut d, plan, WAITS, store);
+    dante::mark_all_due(d.dante, due);
+    info!(user = %d.asked.user, device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
         ok = result.ok, restored = result.restored, kept_new = result.kept_new, now = %result.name,
         "carry: done");
-    log(changes, user, &what, plan, &result);
+    log(d.changes, d.asked.user, &d.what, plan, &result);
     result
+}
+
+/// Refuses a run whose turn came too late in its request for its waits.
+fn in_time(asked: &Asked<'_>) -> Result<(), String> {
+    asked.in_time(WAITS.forward + WAITS.back, "nothing changed, ask again")
 }
 
 /// Carried renames, one at a time.
@@ -506,9 +549,10 @@ impl Carry {
     }
 
     /// The scenes' switch lock for a run's whole length (it moves scene
-    /// rows: a switch, save, delete, scene rename or arrival asked
-    /// meanwhile starts after it; #168, #252), then one carried rename at a
-    /// time. The switch lock first: a rename waiting on a switch or an
+    /// rows: an arrival or a scene's delete asked meanwhile starts after it,
+    /// and so does a switch, save or scene rename unless its turn comes too
+    /// late in its request, [`Asked::in_time`]; #168, #252), then one
+    /// carried rename at a time. The switch lock first: a rename waiting on a switch or an
     /// arrival is not [`Carry::busy`] yet (#217's follow of the known
     /// devices runs meanwhile).
     fn one<'a>(&'a self, scenes: &'a Scenes) -> (MutexGuard<'a, ()>, MutexGuard<'a, ()>) {
@@ -524,9 +568,10 @@ impl Carry {
         scenes: &Scenes,
         changes: &Changes,
         dante: &Shared,
-        user: &str,
+        asked: Asked<'_>,
         confirmed: &api::RenamePlan,
     ) -> Result<api::RenameResult, String> {
+        let user = asked.user;
         let _one = self.one(scenes);
         info!(%user, device = %confirmed.device, name = %confirmed.name,
             rows = confirmed.subscriptions.len(), "carry: asked");
@@ -539,6 +584,7 @@ impl Carry {
             warn!(%user, device = %live.device, %why, "carry: refused, the plan moved");
             return Err(format!("{why}: look at it again; nothing changed"));
         }
+        in_time(&asked)?;
         let mut due: Vec<String> = live
             .subscriptions
             .iter()
@@ -550,7 +596,8 @@ impl Carry {
             old: live.device.clone(),
             new: live.name.clone(),
         };
-        Ok(run_live(dante, changes, user, what, &live, &due, || {
+        let d = Live::new(dante, changes, asked, what);
+        Ok(run_live(d, &live, &due, || {
             store.carry_name(&live.device, &live.name).map(|m| m.text())
         }))
     }
@@ -576,10 +623,11 @@ pub async fn run_route(
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<api::RenamePlan>,
 ) -> Result<axum::Json<api::RenameReply<api::RenameResult>>, StatusCode> {
-    let who = crate::user(&headers);
+    let (who, since) = (crate::user(&headers), Instant::now());
     tokio::task::spawn_blocking(move || {
+        let asked = Asked { user: &who, since };
         s.carry
-            .run(&s.history, &s.scenes, &s.changes, &s.dante, &who, &req)
+            .run(&s.history, &s.scenes, &s.changes, &s.dante, asked, &req)
     })
     .await
     .map(|r| axum::Json(api::RenameReply::from(r)))

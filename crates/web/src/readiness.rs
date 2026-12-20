@@ -24,13 +24,13 @@ fn word(state: ReadyState) -> &'static str {
 
 /// What an entry is on the Map: its service's box, a Dante device's or a
 /// video node's box (one choice for both, as a click on either box makes:
-/// a video node named like a Dante device is that device's box), or its
-/// video line.
+/// a video node named like a Dante device is that device's box; a
+/// cameraman's screen is its camera's), or its video line.
 fn sel(i: &ReadyItem) -> Sel {
     let target = i.read.target.clone();
     match i.read.kind {
         ReadKind::Service => Sel::Service { id: target },
-        ReadKind::Device | ReadKind::Video => Sel::Device { name: target },
+        ReadKind::Device | ReadKind::Video | ReadKind::Screen => Sel::Device { name: target },
         ReadKind::VideoLine => Sel::Video { id: target },
     }
 }

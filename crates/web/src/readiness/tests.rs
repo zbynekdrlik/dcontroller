@@ -239,6 +239,18 @@ fn each_kind_of_read_lands_on_its_own_box_bad_with_its_words() {
             "cam1",
         ),
     ]);
+    // A cameraman's screen stands on its camera's box.
+    let screen = rig_with(&[item(
+        "cam1 screen",
+        ReadyState::Off,
+        "no monitor connected",
+        ReadKind::Screen,
+        "cam1",
+    )]);
+    assert_eq!(
+        map::node_state(&screen, map::video_node_of(&screen, "cam1").unwrap()),
+        (State::Bad, "cam1 screen: no monitor connected".to_owned())
+    );
     let hub = map::service_node_of(&g, "10.9.9.9:8790").unwrap();
     let desk = map::node_of(&g, "desk").unwrap();
     let gone = map::node_of(&g, "gone").unwrap();

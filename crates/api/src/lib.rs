@@ -878,6 +878,23 @@ pub struct VideoNode {
     /// told apart by it (#289).
     #[serde(default)]
     pub port: Option<u16>,
+    /// The cameraman's screen on a camera node (vstack#106, vcapture
+    /// 1.9.12 on): `None` for a node that says nothing about one.
+    #[serde(default)]
+    pub screen: Option<VideoScreen>,
+}
+
+/// A camera node's HDMI screen for the cameraman, as the node's `display`
+/// says it (#294).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoScreen {
+    /// A monitor is connected.
+    pub connected: bool,
+    /// A picture was written to it in the last 2 s.
+    pub drawing: bool,
+    /// What it shows: the NDI source, or `local` (the camera's own picture).
+    pub source: Option<String>,
 }
 
 /// A camera node's pictures lost at its capture in the last 5 minutes,
