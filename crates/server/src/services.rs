@@ -344,6 +344,11 @@ struct Slot {
     /// The machine service whose `services` list names it now (a
     /// configured service too): its machine's word for it.
     listed_by: Option<String>,
+    /// How many answers in a row of the machine service whose `services`
+    /// list found it ask for it no more (#259): it goes at [`MISSES`].
+    unasked: u32,
+    /// A machine service's answer last counted so, by when it came.
+    counted: Option<Instant>,
     /// The bearer token's file its switch sends (#260): its config
     /// entry's, or the one of the entry it was found through.
     token: Option<std::path::PathBuf>,
@@ -365,6 +370,8 @@ impl Slot {
             drivers: std::collections::BTreeMap::new(),
             found: None,
             listed_by: None,
+            unasked: 0,
+            counted: None,
             token: None,
         }
     }

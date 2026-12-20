@@ -190,6 +190,15 @@ fn at_machine(lister: &svc::Service, id: &str) -> bool {
             .is_some_and(|m| m.addresses.iter().any(|a| a.eq_ignore_ascii_case(host)))
 }
 
+impl Slot {
+    /// Whether `by`'s `services` list found it.
+    fn found_in_services_of(&self, by: &str) -> bool {
+        self.found
+            .as_ref()
+            .is_some_and(|f| f.list == List::Services && f.by.eq_ignore_ascii_case(by))
+    }
+}
+
 impl Services {
     /// The services to ask this round, in their order: every one, except
     /// a found one that stopped answering ([`MISSES`] in a row), asked only
@@ -212,18 +221,47 @@ impl Services {
 
     /// Takes in the `services` list of every machine service that answers.
     pub(super) fn find_listed(&self) {
-        let listers: Vec<svc::Service> = self
+        let listers: Vec<(svc::Service, Option<Instant>)> = self
             .slots
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|s| s.at.is_some() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
-            .map(|s| s.service.clone())
+            .map(|s| (s.service.clone(), s.at))
             .collect();
-        for lister in listers {
+        for (lister, at) in listers {
             let (listed, bad) = services_listed(&lister.status);
-            let listed = self.settled(&lister, listed, &not_running(&lister));
+            let stopped = not_running(&lister);
+            self.count_unasked(&lister.id, at, &listed, &stopped);
+            let listed = self.settled(&lister, listed, &stopped);
             self.take_list(&lister.id, List::Services, &listed, &bad);
+        }
+    }
+
+    /// Counts `by`'s answer of `at` as its word on each slot its `services`
+    /// list found: whether it still asks for it (#259). An answer counts
+    /// once, however often its list is taken in.
+    fn count_unasked(
+        &self,
+        by: &str,
+        at: Option<Instant>,
+        listed: &[Listed],
+        stopped: &[(String, Stopped)],
+    ) {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
+        let Some(lister) = slots.iter_mut().find(|s| same(&s.service.id, by)) else {
+            return;
+        };
+        if lister.counted == at {
+            return;
+        }
+        lister.counted = at;
+        for s in slots.iter_mut().filter(|s| s.found_in_services_of(by)) {
+            let id = &s.service.id;
+            let asked = listed.iter().any(|(x, _)| same(x, id))
+                && !stopped.iter().any(|(x, _)| same(x, id));
+            s.unasked = if asked { 0 } else { s.unasked + 1 };
         }
     }
 
@@ -235,7 +273,10 @@ impl Services {
     /// (every one of that app there: the config may name two on purpose).
     /// An app is known once its service answered, and kept while it does
     /// not. One of `stopped` is left out: its machine's problems say it, or
-    /// nothing is wrong.
+    /// nothing is wrong. A slot the list found goes only after [`MISSES`]
+    /// answers in a row that ask for it no more: one answer may land on a
+    /// restart, or on a list being written, and the slot's panel and what it
+    /// remembers would go with it.
     fn settled(
         &self,
         lister: &svc::Service,
@@ -259,6 +300,19 @@ impl Services {
                 .iter()
                 .any(|s| s.found.is_none() && same(&s.service.id, id))
         };
+        // The slots this list found that stay: one goes only once MISSES
+        // answers in a row ask for it no more (`count_unasked`).
+        let kept: Vec<Listed> = slots
+            .iter()
+            .filter(|s| s.found_in_services_of(&lister.id) && s.unasked < MISSES)
+            .map(|s| (s.service.id.clone(), s.service.app.clone()))
+            .collect();
+        let has = |all: &[Listed], id: &str| all.iter().any(|(x, _)| same(x, id));
+        let unlisted: Vec<Listed> = kept
+            .iter()
+            .filter(|(id, _)| !has(&listed, id))
+            .cloned()
+            .collect();
         let mut out: Vec<Listed> = Vec::new();
         let mut left = Vec::new();
         for (id, app) in listed {
@@ -275,6 +329,7 @@ impl Services {
                     ours
                 } else {
                     match stopped.iter().find(|(s, _)| same(s, &id)).map(|s| s.1) {
+                        _ if has(&kept, &id) => vec![id],
                         Some(Stopped::Named) => {
                             left.push(format!("{id}: its machine's problems say it does not run"));
                             Vec::new()
@@ -288,11 +343,12 @@ impl Services {
                 }
             };
             for id in stands {
-                if !out.iter().any(|(x, _)| same(x, &id)) {
+                if !has(&out, &id) {
                     out.push((id, app.clone()));
                 }
             }
         }
+        out.extend(unlisted);
         drop(slots);
         self.say_left(&lister.id, left);
         out

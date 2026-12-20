@@ -82,6 +82,7 @@ A machine may run one more service, the machine service, for what belongs to no 
 - dcontroller asks every listed service, and one that does not answer says so on the Map. It leaves out only a service that does not run (`active` is `inactive`, `failed` or `deactivating`, and no `state` was read) while one of these holds:
   - the machine service's `problems` name it;
   - it is switched off on purpose: `active` is `inactive` and its main unit is `disabled` or `masked`.
+- A row dcontroller has from a list goes only after three answers in a row that leave it out: one answer may land on a restart.
 - `GET /api/machines` answers the venue's machines that this one knows: `[{name, status_url}]`. dcontroller's config can then hold one address per site.
 
 mediabox runs it on the boxes it sets up (camera-box#1602). On other PCs it stays open until it is agreed per PC.
