@@ -243,9 +243,9 @@ test("the Map opens on the last 5 minutes: a line that lost frames earlier in th
     const json = await response.json();
     const c = json.connections.find((x: any) => x.id === VIDEO.conn);
     c.lost_5m = 0;
-    // Nothing missing in the 5 minutes: none late, none that never came.
-    c.late[0] = 0;
-    c.nothing[0] = 0;
+    // Only the 7 lost: none late, none that never came (#259).
+    c.late = [0, 0, 0, 0];
+    c.nothing = [0, 0, 0, 0];
     c.duplicated_5m = duplicated;
     c.skipped_5m = 0;
     c.lost_1h = 7;
