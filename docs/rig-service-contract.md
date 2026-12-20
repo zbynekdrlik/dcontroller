@@ -84,7 +84,7 @@ A machine may run one more service, the machine service, for what belongs to no 
 - dcontroller asks every listed service, and one that does not answer says so on the Map. It leaves out only a service that does not run (`active` is `inactive`, `failed` or `deactivating`, and neither its `state` nor its `health` was read) while one of these holds:
   - it is switched off on purpose: `active` is `inactive` and its main unit is `disabled` or `masked` (whatever its other units do);
   - the machine service's `problems` name its main unit (`<id>: …` with the main unit's name in it). A problem of another of its units, or one that names no unit, does not say that the service does not run.
-- A row dcontroller has from a list goes only after three answers in a row that leave it out (one answer may land on a restart), and never while the service answers itself.
+- A row dcontroller has from a list goes only after three answers in a row that leave it out (one answer may land on a restart); one the list still names, never while the service answers itself.
 - While the machine service does not answer, or answers with no list, its last list counts for nothing: dcontroller asks every service it listed, and counts its answers anew from its next list. One it last said is switched off on purpose gets its row once it answers.
 - `GET /api/machines` answers the venue's machines that this one knows: `[{name, status_url}]`. dcontroller's config can then hold one address per site. A machine it names no more goes after three answers in a row.
 
