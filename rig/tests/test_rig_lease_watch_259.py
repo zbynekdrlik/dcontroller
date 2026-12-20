@@ -53,13 +53,15 @@ print({"live": f"delivered to 1 {to} session(s)", "offline": f"{to} has no live 
 sys.exit(0 if how == "live" else 1)
 """
 NOTIFY_STUB = r"""
-import json, pathlib, sys, time
+import json, os, pathlib, signal, sys, time
 here = pathlib.Path(__file__).parent
 with (here / "notify-calls").open("a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 word, code = (here / "word").read_text().split()
 if word == "hang":
     time.sleep(60)
+if word == "kill":
+    os.kill(os.getppid(), signal.SIGKILL)
 print("clear-owner-notice" if "--clear-owner-notice" in sys.argv and code == "0" else word)
 sys.exit(int(code))
 """
@@ -298,7 +300,7 @@ def test_a_holder_whose_project_has_no_link_is_dcontrollers(known):
     assert r.returncode == 0 and known.receivers() == ["late", "dcontroller"]
     assert ": taken by dcontroller (late: late is not linked with dcontroller (peer-links.json))" in r.stdout
     [(_, first), (_, second)] = known.told()
-    assert "Please release it now" in first and "no session of the holder took it" in second
+    assert "Please release it now" in first and "it reached no session of the holder" in second
 
 
 # --- the owner, 30 minutes later --------------------------------------------------------------------------
@@ -473,6 +475,36 @@ def test_a_check_killed_in_its_send_loses_nothing_and_repeats_within_the_pace(kn
     assert known.check().returncode == 0 and known.receivers()[-1] == "late"
 
 
+@pytest.mark.parametrize("how", ["released", "extended", "taken"])
+def test_a_check_killed_while_the_owners_line_goes_up_never_leaves_it_there(known, how):
+    """notify has recorded the line, and the check ends before it can note that."""
+    known.hold("o/late", "2", PAST)
+    known.check()
+    known.later(30)
+    known.answers("kill 0")
+    assert known.check().returncode == -9 and len(known.owner()) == 1
+    known.answers("suppressed 0")
+    known.later(10)
+    if how == "released":
+        known.free()
+    elif how == "extended":
+        known.extend(AHEAD)
+    else:
+        known.sessions("late")
+    assert known.check().returncode == 0 and known.owner()[1:] == [None]
+    assert known.check().returncode == 0 and len(known.owner()) == 2, "cleared once"
+
+
+def test_a_clock_set_back_neither_stops_the_tries_nor_puts_the_owner_off(known):
+    known.hold("o/late", "2", PAST)
+    for _ in range(3):
+        known.check()
+    known.later(-120)  # the state's times are two hours ahead now
+    assert known.check().returncode == 1 and known.receivers().count("late") == 4, "a try ahead of now does not count"
+    known.later(30)
+    assert known.check().returncode == 0 and len(known.owner()) == 1, "30 minutes from now, not from then"
+
+
 def test_missing_commands_are_said(known):
     known.hold("o/late", "2", PAST)
     for name in ("peer_channel.py", "airuleset.py"):
@@ -569,7 +601,7 @@ def test_the_text_is_the_ask_for_each_receiver():
     assert r.messages == (
         ("late", facts + " Please release it now, or extend it if that run still needs the rig: it keeps every other "
                          "job off these machines." + LOOK),
-        ("dcontroller", facts + " You get this because no session of the holder took it: please find out whether that "
+        ("dcontroller", facts + " You get this because it reached no session of the holder: please find out whether that "
                                 "run still works, and have the lease released or extended." + LOOK))
     assert r.owner == "late drží strih-pp od 20.12. 14:02, koniec mal byť 20.12. 15:17"
 
@@ -605,7 +637,7 @@ def test_an_extend_outside_a_repos_hours_names_both():
     assert r.messages == (
         ("camera-box", facts + " Please answer it: grant a booking (rig_lease_booking.py grant on dev1) or refuse "
                                "it." + look),
-        ("dcontroller", facts + " You get this because no session of camera-box took it, which grants the bookings: "
+        ("dcontroller", facts + " You get this because it reached no session of camera-box, which grants the bookings: "
                                 "please see that the ask gets an answer." + look))
     assert r.owner is None
 
@@ -647,5 +679,7 @@ def test_the_timer_runs_the_one_check_every_minute_and_only_it_is_enabled():
     assert timer["Timer"]["OnCalendar"] == "minutely" and timer["Install"]["WantedBy"] == "timers.target"
     assert "Unit" not in timer["Timer"], "a timer starts the service of its own name"
     assert service["Service"]["Type"] == "oneshot" and "Install" not in service
-    assert int(service["Service"]["TimeoutStartSec"]) > 0
+    # Every receiver there is today (the rig's three holders and dcontroller) hung, and notify as well.
+    worst = watch.READ_TIMEOUT_S + 4 * watch.PEER_TIMEOUT_S + watch.NOTIFY_TIMEOUT_S
+    assert int(service["Service"]["TimeoutStartSec"]) > worst
     assert service["Service"]["ExecStart"].endswith("/opt/rig-live/current/watch/rig_lease_watch.py")
