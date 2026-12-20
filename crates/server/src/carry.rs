@@ -301,8 +301,7 @@ impl run::Dante for Live<'_> {
         let (ip, d) = self
             .target(&device)
             .ok_or_else(|| format!("{device} was not listed when the run began"))?;
-        let l = dante::read_labels_at(ip, &d)?;
-        Ok(l.tx.into_values().chain(l.rx.into_values()).collect())
+        dante::read_labels_at(ip, &d).map(dante::all_labels)
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Sent {

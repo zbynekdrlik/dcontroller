@@ -24,6 +24,7 @@ use tracing::{info, warn};
 use crate::dante::{self, Shared};
 
 mod multicast;
+pub mod recase;
 
 /// How many entries of each kind (status, and everything else)
 /// `GET /api/changes` lists.
@@ -448,7 +449,24 @@ impl Changes {
             &dante.read().unwrap_or_else(|e| e.into_inner()),
             &req.device,
         );
-        let sent = self.rename_to(dante, user, req, target);
+        let one = |name: Option<&str>| {
+            let req = api::Rename {
+                name: name.map(str::to_owned),
+                ..req.clone()
+            };
+            self.rename_to(dante, user, &req, target.clone())
+        };
+        let sent = match req.name.as_deref() {
+            // An RX label here (above: no device, no new TX label).
+            Some(to) => {
+                let labels = || match &target {
+                    Some((ip, d)) => dante::read_labels_at(*ip, d).map(dante::all_labels),
+                    None => Err("not listed".into()),
+                };
+                recase::rename(&mut (), to, |(), n| one(Some(n)), |()| labels()).sent
+            }
+            None => one(None),
+        };
         (sent.result, sent.back)
     }
 

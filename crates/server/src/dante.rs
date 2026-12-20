@@ -1119,6 +1119,11 @@ pub fn read_labels_at(ip: Ipv4Addr, device: &Device) -> Result<control::Labels, 
     control::labels(&mut udp).map_err(|e| format!("read: {e}"))
 }
 
+/// Every label in `l`, TX and RX.
+pub fn all_labels(l: control::Labels) -> Vec<String> {
+    l.tx.into_values().chain(l.rx.into_values()).collect()
+}
+
 /// Makes the listed devices `names` due for their next periodic read.
 pub fn mark_all_due(dante: &Shared, names: &[String]) {
     let mut st = dante.write().unwrap_or_else(|e| e.into_inner());
