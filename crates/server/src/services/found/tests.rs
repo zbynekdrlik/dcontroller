@@ -1374,3 +1374,52 @@ fn a_service_that_answers_keeps_its_row_whatever_its_unit_says() {
     }
     assert!(!ids(&services).contains(&tally.to_owned()));
 }
+
+#[test]
+fn a_problem_that_names_none_of_its_units_names_the_service() {
+    // Another machine service's words: no unit named.
+    let (machine, tally) = ("10.77.9.22:8893", "10.77.9.22:9247");
+    let with = |enabled: &str| {
+        let body = with_entry(STRIH, "strih-tally", |e| {
+            died("inactive")(e);
+            e["units"][0]["enabled"] = enabled.into();
+        });
+        let mut v: Value = serde_json::from_str(&body).unwrap();
+        v["health"] = "warn".into();
+        v["problems"] = serde_json::json!(["strih-tally: its mDNS name is taken"]);
+        v.to_string()
+    };
+    let red = |s: &Services| {
+        s.snapshot(Instant::now())
+            .iter()
+            .any(|x| x.id == tally && x.state().0 == "bad")
+    };
+    // Its unit starts at boot: the problem says it, its row goes.
+    let services = Services::new(&[machine.to_owned()]);
+    says(&services, machine, STRIH);
+    services.find_listed();
+    says(&services, tally, LIGHTS);
+    for _ in 0..MISSES {
+        refuses(&services, tally);
+        says(&services, machine, &with("enabled"));
+        services.find_listed();
+    }
+    assert!(!ids(&services).contains(&tally.to_owned()));
+    // Switched off on purpose all the same: off, never red, not while its
+    // machine service is silent either.
+    let services = Services::new(&[machine.to_owned()]);
+    says(&services, machine, STRIH);
+    services.find_listed();
+    says(&services, tally, LIGHTS);
+    for _ in 0..MISSES {
+        refuses(&services, tally);
+        says(&services, machine, &with("disabled"));
+        services.find_listed();
+    }
+    for _ in 0..2 * MISSES {
+        refuses(&services, machine);
+        services.find_listed();
+        refuses(&services, tally);
+        assert!(!red(&services));
+    }
+}
