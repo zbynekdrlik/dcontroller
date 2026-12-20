@@ -164,7 +164,6 @@ test.describe("latency history", () => {
     await expect(src).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("map-flows").getByTestId("lat-source")).toHaveCount(1);
     await expect(src).toHaveAttribute("data-name", DEVICE);
-    await expect(src).toContainText("1 flow");
     // No channel lists: a device may carry hundreds.
     await expect(src).not.toContainText("Stage L");
     await expect(src.getByTestId("lat-source-latency")).toHaveText("10.00 ms");
@@ -173,10 +172,14 @@ test.describe("latency history", () => {
 
     // The page shows what the server recorded: late packets are the verdict.
     const h = await page.evaluate((d) => fetch(`/api/history/${d}`).then((x) => x.json()), DEVICE);
-    expect(h.flows.length).toBe(1);
-    expect(h.flows[0].latency_us).toBe(10000);
-    expect(h.flows[0].channels).toEqual(["Stage L"]);
-    expect(h.flows[0].max_us.some((v: number | null) => v !== null)).toBe(true);
+    // The range may still hold a flow an earlier spec made (flows.spec's
+    // Stage R, a few seconds of it): each is counted, the fixture's is there.
+    const flows: { latency_us: number; channels: string[]; max_us: (number | null)[] }[] = h.flows;
+    await expect(src).toContainText(flows.length === 1 ? "1 flow" : `${flows.length} flows`);
+    const own = flows.filter((f) => f.channels.join() === "Stage L");
+    expect(own.length).toBe(1);
+    expect(own[0].latency_us).toBe(10000);
+    expect(own[0].max_us.some((v) => v !== null)).toBe(true);
     await expect(src.getByTestId("lat-source-peak")).toHaveText(/^\d+\.\d\d ms$/);
     await expect(src.getByTestId("lat-source-late")).toHaveText(/^\d+$/);
     const late = Number(await src.getByTestId("lat-source-late").textContent());
