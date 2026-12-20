@@ -1,9 +1,10 @@
 //! Who asked for a change, and when the request came in. Some changes wait
 //! for their turn: the scenes' switch lock ([`crate::scenes::Scenes::hold`])
-//! is held by a carried rename for as long as [`REQUEST`]. One whose turn comes
-//! when it could not end within its own request any more is refused, with
-//! nothing sent: the page is told by then that the server does not answer,
-//! and what ran afterwards would be a change nobody expects.
+//! is held by a carried rename for up to [`REQUEST`], and longer with very
+//! many rows. One whose turn comes when it could not end within its own
+//! request any more is refused, with nothing sent: the page is told by then
+//! that the server does not answer, and what ran afterwards would be a
+//! change nobody expects.
 
 use std::time::{Duration, Instant};
 
