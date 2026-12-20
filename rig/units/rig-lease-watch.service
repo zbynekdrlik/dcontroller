@@ -1,5 +1,5 @@
 [Unit]
-Description=dcontroller rig lease watch: reports a hold past its time and a new ask, once each (dcontroller#259)
+Description=dcontroller rig lease watch: tells a hold past its time and a new ask to the session that can act (dcontroller#259)
 Documentation=https://github.com/zbynekdrlik/dcontroller
 
 [Service]
