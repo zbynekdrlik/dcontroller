@@ -1768,11 +1768,12 @@ mod tests {
             r.read("cam", c("b", &later, 2), at + s(4300), start + 150),
             (2, 50)
         );
-        // A start it cannot read: its loss since then over the time since
-        // the last read (review 10 of PR #291), never one read's 10 s.
+        // A start it cannot read: the time since the last read (review 10
+        // of PR #291), never one read's 10 s; its loss is the new run's
+        // first minute, which counts nothing (#259).
         assert_eq!(
             r.read("cam", c("x", "?", 1), at + s(4400), start + 250),
-            (1, 100)
+            (0, 100)
         );
         // Another camera is its own.
         assert_eq!(
@@ -2077,8 +2078,12 @@ mod tests {
                 ..api::VideoResend::default()
             })
         );
-        // A new run counts from zero; counts first published in a run too.
-        assert_eq!(delta_jxs(Some(&now), &Counters::of("r2", &c)).1, Some(all));
+        // A new run counts nothing in its first minute (#259); counts first
+        // published in a run count from zero.
+        assert_eq!(
+            delta_jxs(Some(&now), &Counters::of("r2", &c)).1,
+            Some(api::VideoResend::default())
+        );
         let none = Counters {
             resend: None,
             ..now.clone()
@@ -2397,8 +2402,9 @@ mod tests {
         assert_eq!(delta(Some(&a), &c("r1", "s1", 5, 4, 2, 3)), (3, 0, 1));
         // Damaged pictures are a loss too.
         assert_eq!(delta(Some(&a), &c("r1", "s1", 2, 4, 1, 7)), (4, 0, 0));
-        // A node restart, a reconnect, or a counter that fell: from zero.
-        assert_eq!(delta(Some(&a), &c("r2", "s1", 1, 0, 0, 0)), (1, 0, 0));
+        // A node restart in its first minute counts nothing (#259); a
+        // counter that fell, at a reconnect or not, from zero.
+        assert_eq!(delta(Some(&a), &c("r2", "s1", 1, 0, 0, 0)), (0, 0, 0));
         assert_eq!(delta(Some(&a), &c("r1", "s2", 0, 2, 0, 0)), (0, 2, 0));
         assert_eq!(delta(Some(&a), &c("r1", "s1", 1, 4, 1, 3)), (1, 0, 0));
     }
