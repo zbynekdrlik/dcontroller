@@ -901,7 +901,7 @@ impl Services {
 /// waits on silent services has them all asked within a fifth of a second.
 /// One id alone is asked on the calling thread. A thread that cannot be
 /// started is said in the log, and the calling thread asks itself.
-fn at_once<'a, T: Send>(ids: &'a [String], ask: impl Fn(&str) -> T + Sync) -> Vec<(&'a str, T)> {
+fn at_once<T: Send>(ids: &[String], ask: impl Fn(&str) -> T + Sync) -> Vec<(&str, T)> {
     use std::sync::atomic::AtomicUsize;
     if let [id] = ids {
         return vec![(id.as_str(), ask(id))];
@@ -931,7 +931,7 @@ fn at_once<'a, T: Send>(ids: &'a [String], ask: impl Fn(&str) -> T + Sync) -> Ve
             for _ in 0..more {
                 let started = std::thread::Builder::new()
                     .name("services-ask".into())
-                    .spawn_scoped(s, &work);
+                    .spawn_scoped(s, work);
                 match started {
                     Ok(_) => askers += 1,
                     Err(e) => {
