@@ -1,0 +1,173 @@
+//! The venue's open alarms in one line on every page (#259 step 5), where
+//! the clock alarm stands: what the box judged during a production
+//! (`GET /api/alarms`), each alarm by its newest words, a link to its
+//! place. Outside a production there is none and the clock alarm shows as
+//! before. Pure: the line from the answer.
+
+use dcontroller_api::{Alarm, Alarms};
+
+/// The most alarms the line names; the rest are a count.
+pub const SHOWN: usize = 5;
+/// The judge looks every 5 s: this long without a look, s, it stopped.
+pub const STOPPED_S: u64 = 60;
+
+/// One alarm in the line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub words: String,
+    /// Its place: its box or line on the Map, the Clock page for a clock.
+    pub href: String,
+    /// Who can act and since when, unix seconds, for the hover.
+    pub project: String,
+    pub since: i64,
+}
+
+/// The line every page shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Line {
+    /// The newest [`SHOWN`].
+    pub items: Vec<Item>,
+    /// How many more are open.
+    pub more: usize,
+    /// For how long the judge has not looked, minutes, once it stopped.
+    pub stopped_min: Option<u64>,
+    /// A clock's alarm is open: the clock alarm's own line would say it
+    /// twice.
+    pub clock: bool,
+}
+
+impl Line {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.stopped_min.is_none()
+    }
+}
+
+fn item(a: &Alarm) -> Item {
+    let href = match &a.read {
+        Some(read) => crate::readiness::sel(read).hash(),
+        None if a.of_clock() => "#clock".to_owned(),
+        None => "#map".to_owned(),
+    };
+    Item {
+        words: a.last.clone(),
+        href,
+        project: a.project.clone(),
+        since: a.start,
+    }
+}
+
+/// The line for the server's answer.
+pub fn line(a: &Alarms) -> Line {
+    Line {
+        items: a.open.iter().take(SHOWN).map(item).collect(),
+        more: a.open.len().saturating_sub(SHOWN),
+        stopped_min: a.judged_s.filter(|s| *s >= STOPPED_S).map(|s| s / 60),
+        clock: a.open.iter().any(Alarm::of_clock),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcontroller_api::{Production, ReadKind, ReadyRead};
+
+    fn alarm(key: &str, words: &str, read: Option<(ReadKind, &str)>) -> Alarm {
+        Alarm {
+            key: key.into(),
+            words: "as it started".into(),
+            last: words.into(),
+            project: "obs".into(),
+            start: 1_000,
+            end: None,
+            reason: None,
+            production: Production::On,
+            read: read.map(|(kind, target)| ReadyRead {
+                kind,
+                target: target.into(),
+                pointer: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn each_open_alarm_is_its_newest_words_and_its_place() {
+        let a = Alarms {
+            judged_s: Some(3),
+            open: vec![
+                alarm(
+                    "lost:jxs:b:in",
+                    "cam2 → b: 9 pictures damaged in 5 min",
+                    Some((ReadKind::VideoLine, "jxs:b:in")),
+                ),
+                alarm("silent:b", "b: no answer", Some((ReadKind::Video, "b"))),
+                alarm(
+                    "event:TV",
+                    "TV off: no answer",
+                    Some((ReadKind::Service, "10.0.0.5:80")),
+                ),
+                alarm("reader:video", "video network: not read", None),
+            ],
+            ..Alarms::default()
+        };
+        let l = line(&a);
+        let got: Vec<(&str, &str)> = l
+            .items
+            .iter()
+            .map(|i| (i.words.as_str(), i.href.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "cam2 → b: 9 pictures damaged in 5 min",
+                    "#map/video/jxs%3Ab%3Ain"
+                ),
+                ("b: no answer", "#map/device/b"),
+                ("TV off: no answer", "#map/service/10.0.0.5%3A80"),
+                ("video network: not read", "#map"),
+            ]
+        );
+        assert_eq!((l.more, l.clock, l.stopped_min), (0, false, None));
+        assert!(!l.is_empty());
+        assert!(line(&Alarms::default()).is_empty());
+    }
+
+    #[test]
+    fn a_clocks_alarm_links_the_clock_page_and_takes_the_clock_lines_place() {
+        let mut a = Alarms {
+            open: vec![alarm("clock:dsg", "dsg clock: follower not locked", None)],
+            ..Alarms::default()
+        };
+        let l = line(&a);
+        assert_eq!(l.items[0].href, "#clock");
+        assert!(l.clock);
+        a.open[0].key = "clocks".into();
+        assert!(line(&a).clock);
+        a.open[0].key = "event:clock tower".into();
+        assert!(!line(&a).clock);
+    }
+
+    #[test]
+    fn more_than_the_line_holds_is_a_count_the_clock_among_them_too() {
+        let mut open: Vec<Alarm> = (0..7).map(|i| alarm(&format!("k{i}"), "x", None)).collect();
+        open.push(alarm("clock:dsg", "dsg clock", None));
+        let l = line(&Alarms {
+            open,
+            ..Alarms::default()
+        });
+        assert_eq!((l.items.len(), l.more, l.clock), (SHOWN, 3, true));
+    }
+
+    #[test]
+    fn a_judge_that_stopped_is_said() {
+        let at = |s| {
+            line(&Alarms {
+                judged_s: Some(s),
+                ..Alarms::default()
+            })
+        };
+        assert!(at(59).is_empty());
+        assert_eq!(at(60).stopped_min, Some(1));
+        assert_eq!(at(3_700).stopped_min, Some(61));
+    }
+}
