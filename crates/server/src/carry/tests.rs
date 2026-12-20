@@ -303,8 +303,10 @@ struct Net {
     refuse_subscribe: Vec<(String, u16)>,
     never_connects: Vec<(String, u16)>,
     calls: Vec<String>,
-    /// The time gone: the waits (it answers at once).
+    /// The time gone: the waits, and what each read and write takes.
     clock: Duration,
+    read_takes: Duration,
+    write_takes: Duration,
 }
 
 impl Net {
@@ -336,6 +338,8 @@ impl Net {
             never_connects: Vec::new(),
             calls: Vec::new(),
             clock: Duration::ZERO,
+            read_takes: Duration::ZERO,
+            write_takes: Duration::ZERO,
         }
     }
 
@@ -413,6 +417,7 @@ fn rx_(ch: u16, label: &str, s: Option<api::Source>) -> api::RxChannel {
 impl Dante for Net {
     fn read_rx(&mut self, device: &str) -> Result<Vec<api::RxChannel>, String> {
         self.calls.push(format!("read {device}"));
+        self.clock += self.read_takes;
         let out = self.read_now(device);
         let k = self.key(device);
         for ((d, _), n) in &mut self.pending {
@@ -425,6 +430,7 @@ impl Dante for Net {
 
     fn rename(&mut self, from: &str, to: &str) -> Sent {
         self.calls.push(format!("rename {from} -> {to}"));
+        self.clock += self.write_takes;
         let ok = !self.refuse_rename && !(self.refuse_back && to == "mics");
         let before = Some(self.tx.clone());
         if ok && self.keeps_case && self.tx.eq_ignore_ascii_case(to) {
@@ -488,6 +494,7 @@ impl Dante for Net {
             "subscribe {k} {} <- {}@{}",
             change.rx_channel, s.channel, s.device
         ));
+        self.clock += self.write_takes;
         if self
             .refuse_subscribe
             .contains(&(k.clone(), change.rx_channel))
@@ -680,6 +687,64 @@ fn a_connected_input_that_does_not_connect_again_restores_everything() {
     // foh never connects (stand-in): the restore says so honestly.
     assert_eq!(r.steps.last().unwrap().what, "restore read back");
     assert!(!r.steps.last().unwrap().ok);
+}
+
+/// The waits of a run before and after its rename back.
+fn waits(net: &Net) -> (usize, usize) {
+    let back = net
+        .calls
+        .iter()
+        .position(|c| c.starts_with("rename wireless-mics"))
+        .unwrap_or(net.calls.len());
+    let n = |calls: &[String]| calls.iter().filter(|c| *c == "wait").count();
+    (n(&net.calls[..back]), n(&net.calls[back..]))
+}
+
+#[test]
+fn a_receiver_that_connects_after_46_s_is_waited_for_and_no_longer() {
+    // Measured at SNV, 20.12.2026 (dstack #637): a receiver that misses a
+    // late answer asks again every 10 s.
+    let mut net = Net::new();
+    net.settle = 46;
+    let p = net.plan();
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(waits(&net), (46, 0));
+}
+
+#[test]
+fn a_receiver_that_never_connects_is_waited_for_50_s_and_after_the_restore_20_s() {
+    let mut net = Net::new();
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    // The last read is at the limit, not past it.
+    assert_eq!(waits(&net), (49, 19));
+}
+
+#[test]
+fn a_run_with_slow_steps_still_ends_within_the_100_s_of_a_request() {
+    let s = Duration::from_secs;
+    // What each read and each write takes: a site that answers slowly, and
+    // receivers that answer only at the end of a read's one second.
+    for (read, write) in [(s(0), s(5)), (s(1), s(1)), (s(1), s(3))] {
+        let mut net = Net::new();
+        net.read_takes = read;
+        net.write_takes = write;
+        let p = net.plan();
+        net.never_connects = vec![("foh".into(), 1)];
+        let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+        assert!(!r.ok && r.restored, "{r:?}");
+        assert_eq!(net.tx, "mics");
+        assert!(net.clock < s(100), "{read:?}, {write:?}: {:?}", net.clock);
+        // The wait is what gets shorter, on the way there.
+        let (there, back) = waits(&net);
+        assert!(
+            there > 0 && back > 0,
+            "{read:?}, {write:?}: {there}, {back}"
+        );
+    }
 }
 
 #[test]
