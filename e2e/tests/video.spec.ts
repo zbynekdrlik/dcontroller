@@ -127,7 +127,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(lineLabel).toHaveAttribute("data-state", "bad");
   // Its bpp after its latency (#245); red, the worse of its frames lost and
   // its node's "warn"; its hover the node's own line and problem.
-  await expect(lineLabel.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ \d[\d ]* · [1-9][\d ]* damaged$/);
+  await expect(lineLabel.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ \d[\d ]* · ([1-9][\d ]* late · )?[1-9][\d ]* damaged$/);
   await expect(line.locator("title")).toContainText(` · ${QUALITY.detail} · ${QUALITY.problem}`);
   // A line is the receiver's view: the cambox's outputs draw no line and no
   // box of their own (none named after an address or after nothing).
@@ -243,6 +243,9 @@ test("the Map opens on the last 5 minutes: a line that lost frames earlier in th
     const json = await response.json();
     const c = json.connections.find((x: any) => x.id === VIDEO.conn);
     c.lost_5m = 0;
+    // Nothing missing in the 5 minutes: none late, none that never came.
+    c.late[0] = 0;
+    c.nothing[0] = 0;
     c.duplicated_5m = duplicated;
     c.skipped_5m = 0;
     c.lost_1h = 7;
@@ -315,6 +318,8 @@ test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its
     const response = await route.fetch();
     const json = await response.json();
     const c = json.connections.find((x: any) => x.id === VIDEO.conn);
+    c.late = [0, 0, 0, 0];
+    c.nothing = [0, 0, 0, 0];
     for (const w of ["5m", "1h", "3h", "6h"]) {
       c[`lost_${w}`] = 0;
       c[`duplicated_${w}`] = 0;
