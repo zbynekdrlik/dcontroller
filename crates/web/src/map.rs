@@ -297,6 +297,14 @@ pub struct Node {
     /// A rig service's app as it names itself (#198: the Intercom view
     /// keeps the [`views::INTERCOM`] ones). `None` for every other box.
     pub app: Option<String>,
+    /// On a video node's box, the rig service that is the same program
+    /// (#259, `service::programs`: an OBS box's): one box and one row for
+    /// both. `None` for every other box.
+    pub program: Option<Program>,
+    /// A machine service's problems after its first (#259): its row says
+    /// each, the machine's services that do not run among them (they have
+    /// no row of their own).
+    pub problems: Vec<String>,
     /// For an ASIO side: its bridge's node; for a rig service (#197): the
     /// box of its host; for a leg's own box (#198): its service. An
     /// attached box stands under that one. For a machine's part (#260):
@@ -306,7 +314,8 @@ pub struct Node {
     pub tx: usize,
     pub rx: usize,
     /// A rig service switched off (contract v2 §3, #260): its row has a
-    /// hollow dot and says "off", still in its machine (#280).
+    /// hollow dot and says "off", still in its machine (#280). Its video
+    /// node's row alike (#259), as the next.
     pub off: bool,
     /// A rig service that does not answer (its config entry or its machine
     /// service names it, #260): said so, still shown.
@@ -345,7 +354,38 @@ pub struct Node {
     pub ready: Vec<(&'static str, String)>,
 }
 
+/// The rig service a video node's box is too ([`Node::program`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// Its id (`host:port`).
+    pub id: String,
+    pub app: String,
+    pub version: Option<String>,
+    /// Its own health, and its first problem (else its state's word).
+    pub health: State,
+    pub words: String,
+}
+
+impl Program {
+    /// Its app and version, as a service's row names it.
+    pub fn label(&self) -> String {
+        match &self.version {
+            Some(v) => format!("{} {v}", self.app),
+            None => self.app.clone(),
+        }
+    }
+}
+
 impl Node {
+    /// The id of the rig service this box is: a service's own box, or a
+    /// video node's that is the same program (#259). `None` for any other.
+    pub fn service(&self) -> Option<&str> {
+        match self.kind {
+            NodeKind::Service => Some(&self.name),
+            _ => self.program.as_ref().map(|p| p.id.as_str()),
+        }
+    }
+
     /// A box with its name, its kind and its two lines; nothing else said
     /// of it yet (no clock, no state, hanging from nothing).
     pub fn new(name: impl Into<String>, kind: NodeKind, lines: [String; 2]) -> Node {
@@ -361,6 +401,8 @@ impl Node {
             hidden_sources: Vec::new(),
             health: None,
             app: None,
+            program: None,
+            problems: Vec::new(),
             of: None,
             tx: 0,
             rx: 0,
@@ -946,13 +988,17 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .iter()
             .any(|n| left_out(v, n))
     };
-    let node = |g: &mut Graph, name: &str| -> usize {
-        if let Some(i) = g
-            .nodes
+    let at = |g: &Graph, name: &str| {
+        g.nodes
             .iter()
             .position(|n| n.kind != NodeKind::Asio && n.name.eq_ignore_ascii_case(name))
-        {
-            return i;
+    };
+    // The boxes and the lines are the API's, which the machines' grouping
+    // reads its video boxes off too (#260, #259): a box it did not know
+    // would stand outside its machine.
+    for name in dcontroller_api::machines::video_boxes(v) {
+        if at(g, name).is_some() {
+            continue;
         }
         let what = v
             .nodes
@@ -961,13 +1007,11 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .map_or_else(|| "video".to_owned(), |n| format!("video · {}", n.kind));
         g.nodes
             .push(Node::new(name, NodeKind::Video, [what, String::new()]));
-        g.nodes.len() - 1
-    };
-    // The lines it draws are the API's `drawn` ones: the machines'
-    // grouping reads its video boxes off the same (#260).
+    }
     for c in v.drawn() {
-        let from = node(g, video_from(c));
-        let to = node(g, &c.sink);
+        let (Some(from), Some(to)) = (at(g, video_from(c)), at(g, &c.sink)) else {
+            continue;
+        };
         let (state, words) = video_line_state(c, span);
         let (lost, dup, skip) = video_window(c, span);
         // Its latency when its node gives one (#213); its bpp after it on
@@ -1047,8 +1091,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         .filter(kept)
     {
         let (lost, _, _) = video_window(c, span);
-        if lost > 0 {
-            let to = node(g, &c.sink);
+        if lost > 0
+            && let Some(to) = at(g, &c.sink)
+        {
             // `rx_holes`: samples OBS read before their packet came, so
             // silence reached it there (obs `dante-input status`, #279).
             g.nodes[to].lines[1] = format!("Dante audio: {} samples lost", num(lost));
@@ -1620,11 +1665,12 @@ pub fn video_node_of(g: &Graph, name: &str) -> Option<usize> {
         .position(|n| n.kind == NodeKind::Video && n.name.eq_ignore_ascii_case(name))
 }
 
-/// A rig service's box (#197), by its id.
+/// A rig service's box (#197), by its id: its own, or the video node's
+/// that is the same program (#259).
 pub fn service_node_of(g: &Graph, id: &str) -> Option<usize> {
     g.nodes
         .iter()
-        .position(|n| n.kind == NodeKind::Service && n.name.eq_ignore_ascii_case(id))
+        .position(|n| n.service().is_some_and(|s| s.eq_ignore_ascii_case(id)))
 }
 
 /// Whether the network has what `sel` names.

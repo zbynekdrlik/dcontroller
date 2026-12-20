@@ -145,7 +145,9 @@ export const FAR = {
 // /api/state` switches it with the bearer token in `tokenFile` (the box
 // config's `token_file`; a low-entropy test value, never a real one);
 // `POST /_test/busy?error=<words>` makes the next switch a 409 with them.
-// `/_test/reset` puts it back to an older service, on.
+// `POST /_test/status` gives it a whole status to say instead (#259: a
+// machine service with its list). `/_test/reset` puts it back to an older
+// service, on.
 export const SERVICE = {
   at: `${routed.ip}:18790`,
   device: "dc-e2e-device",

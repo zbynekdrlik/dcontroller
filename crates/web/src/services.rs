@@ -3,7 +3,7 @@
 //! the Map has one; a line per leg its status reports (#198), from its box
 //! to what the leg reaches. Pure, so it is tested on the host.
 
-use dcontroller_api::service::{Lamp, Link, Service};
+use dcontroller_api::service::{Lamp, Link, MACHINE_APP, Service, programs};
 use dcontroller_api::{Devices, VideoReport};
 
 use crate::map::{self, Edge, Graph, LegLine, Node, NodeKind, Sel, State};
@@ -354,17 +354,46 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
     g.nodes.len() - 1
 }
 
+/// Service `s` on the box of the video node that is the same program
+/// (#259): the node's words with the service's version, its health and
+/// problem beside the node's own, off or not answering as a service's box.
+fn on_node(n: &mut Node, s: &Service) {
+    let program = map::Program {
+        id: s.id.clone(),
+        app: s.name(),
+        version: s.version.clone(),
+        health: state_of(s),
+        words: s.state().1,
+    };
+    n.lines[0] = format!("video · {}", program.label());
+    n.off = s.off() && !s.unreachable();
+    n.unreachable = s.unreachable();
+    n.program = Some(program);
+}
+
 /// Every service into the graph: its box (its name is its id), under its
 /// host's box when there is one, its lines the app and version and its
 /// first problem (or why it says nothing); then every service's legs, once
-/// all the boxes a leg may reach are there.
+/// all the boxes a leg may reach are there. A service that is the program
+/// of a video node with a box of its own (#259, `service::programs`: an
+/// OBS's) gets none: what it says is on the node's box (`Node.program`),
+/// the same rule as the machines' parts (`dcontroller_api::machines`).
 pub fn with_services(
     g: &mut Graph,
     services: &[Service],
     d: &Devices,
     video: Option<&VideoReport>,
 ) {
+    let programs = programs(video, services);
     for s in services {
+        let node = programs
+            .iter()
+            .find(|(_, x)| x.id == s.id)
+            .and_then(|(n, _)| map::video_node_of(g, n));
+        if let Some(i) = node {
+            on_node(&mut g.nodes[i], s);
+            continue;
+        }
         let of = host_box(g, &s.host, d);
         let app = match (&s.app, &s.version) {
             (Some(a), Some(v)) => format!("{a} {v}"),
@@ -380,9 +409,16 @@ pub fn with_services(
         } else {
             words
         };
+        // Its machine's only voice for a service that does not run (#259),
+        // while it answers: what it said before is old news.
+        let problems = match s.app.as_deref() {
+            Some(MACHINE_APP) if !s.unreachable() => s.problems.iter().skip(1).cloned().collect(),
+            _ => Vec::new(),
+        };
         g.nodes.push(Node {
             health: Some(state_of(s)),
             app: s.app.clone(),
+            problems,
             of,
             off,
             unreachable: s.unreachable(),

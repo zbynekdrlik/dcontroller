@@ -40,7 +40,13 @@ pub(super) fn tables(d: Detail) -> AnyView {
         map::Sel::Device { .. } | map::Sel::Asio { .. } => {
             d.graph
                 .with(|g| match map::chosen_box(g, d.shown.get().as_ref()) {
-                    Some(n) => connections(d.m, g, n),
+                    // An OBS box's node (#259): its service's status too.
+                    Some(n) => {
+                        let status = g.nodes[n].program.as_ref().map(|p| {
+                            view! { <crate::svcpanel::Status id=p.id.clone() leg=None/> }
+                        });
+                        view! { {connections(d.m, g, n)} {status} }.into_any()
+                    }
                     None => {
                         view! { <p class="muted" data-testid="map-dev-none">"No connection."</p> }
                             .into_any()
@@ -63,7 +69,11 @@ fn machine(d: Detail, name: &str) -> AnyView {
                     let (state, words) = map::node_state(g, r);
                     let what = match n.kind {
                         map::NodeKind::Service => format!("rig service · {}", n.name),
-                        map::NodeKind::Video => n.lines[0].clone(),
+                        // An OBS box's node is its service too (#259).
+                        map::NodeKind::Video => n.program.as_ref().map_or_else(
+                            || n.lines[0].clone(),
+                            |p| format!("{} · rig service · {}", n.lines[0], p.id),
+                        ),
                         map::NodeKind::Missing => format!("Dante device · {}", n.lines[0]),
                         _ if n.lines[0].is_empty() => "Dante device".to_owned(),
                         _ => format!("Dante device · {}", n.lines[0]),

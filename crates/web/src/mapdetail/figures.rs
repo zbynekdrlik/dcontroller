@@ -15,7 +15,7 @@ pub(super) fn figures(d: Detail) -> AnyView {
         map::Sel::Device { name } => device(d, &name),
         map::Sel::Machine { name } => machine(d, &name),
         map::Sel::Asio { .. } => asio(d),
-        map::Sel::Service { id } => service(d, &id),
+        map::Sel::Service { id } => service(d, &id, true),
         map::Sel::Leg { service, id } => leg(d, &service, &id),
         map::Sel::Video { id } => video(d, &id),
         map::Sel::Link { from, to } => link(d, &from, &to),
@@ -74,7 +74,8 @@ fn machine(d: Detail, name: &str) -> AnyView {
     .into_any()
 }
 
-/// A device, absent device or video node: its own state, its lines.
+/// A device, absent device or video node: its own state, its lines; what
+/// the rig service says that is the same program (#259, an OBS box's).
 fn device(d: Detail, name: &str) -> AnyView {
     // The quality of the JPEG XS outputs it reports (#245: the strih's
     // program encoder), a figure each.
@@ -92,6 +93,7 @@ fn device(d: Detail, name: &str) -> AnyView {
             return ().into_any();
         };
         let node = &g.nodes[n];
+        let program = node.program.as_ref().map(|p| service(d, &p.id, false));
         let [ins, outs, inside] = map::edges_of(g, n);
         let bad = |l: &[&map::Edge]| l.iter().filter(|e| e.state == map::State::Bad).count();
         let count = |l: &[&map::Edge]| match (l.len(), bad(l)) {
@@ -100,6 +102,8 @@ fn device(d: Detail, name: &str) -> AnyView {
             (k, b) => format!("{k} · {b} in trouble"),
         };
         let (st, word) = map::node_state(g, n);
+        // Its service's trouble alone is its Health tile's.
+        let said = node.program.as_ref().is_some_and(|p| p.words == word);
         let word_of = |b: Option<&String>| b.map_or_else(|| "–".to_owned(), Clone::clone);
         let own = match node.kind {
             map::NodeKind::Missing => tile(
@@ -131,11 +135,12 @@ fn device(d: Detail, name: &str) -> AnyView {
         };
         view! {
             {own}
+            {program}
             {encoders}
             {tile("map-fig-in", "Receives".to_owned(), ins.len().to_string(), count(&ins), bad(&ins) > 0)}
             {tile("map-fig-out", "Sends".to_owned(), outs.len().to_string(), count(&outs), bad(&outs) > 0)}
             {(!inside.is_empty()).then(|| tile("map-fig-inside", "Inside".to_owned(), inside.len().to_string(), count(&inside), bad(&inside) > 0))}
-            {(st >= map::State::Warn).then(|| tile_in("map-fig-trouble", "Its own trouble".to_owned(), "yes".to_owned(), word.clone(), st, String::new()))}
+            {(st >= map::State::Warn && !said).then(|| tile_in("map-fig-trouble", "Its own trouble".to_owned(), "yes".to_owned(), word.clone(), st, String::new()))}
         }
         .into_any()
     })
@@ -165,8 +170,11 @@ fn asio(d: Detail) -> AnyView {
     }
 }
 
-/// A rig service: its health, problems, legs and version.
-fn service(d: Detail, id: &str) -> AnyView {
+/// A rig service: its health, problems, legs and version. In the panel of
+/// its video node (#259, not `whole`) its health with its first problem and
+/// its version: the node's tiles count its lines, the details list its
+/// problems.
+fn service(d: Detail, id: &str, whole: bool) -> AnyView {
     d.m.services.with(|s| {
         let Some(Ok(all)) = s else {
             return ().into_any();
@@ -182,8 +190,8 @@ fn service(d: Detail, id: &str) -> AnyView {
             .count();
         view! {
             {tile("map-fig-health", "Health".to_owned(), state.to_owned(), why, matches!(state, "bad" | "warn"))}
-            {tile("map-fig-problems", "Problems".to_owned(), x.problems.len().to_string(), String::new(), !x.problems.is_empty())}
-            {tile("map-fig-legs", "Legs".to_owned(), legs.len().to_string(), if bad_legs > 0 { format!("{bad_legs} in trouble") } else { String::new() }, bad_legs > 0)}
+            {whole.then(|| tile("map-fig-problems", "Problems".to_owned(), x.problems.len().to_string(), String::new(), !x.problems.is_empty()))}
+            {whole.then(|| tile("map-fig-legs", "Legs".to_owned(), legs.len().to_string(), if bad_legs > 0 { format!("{bad_legs} in trouble") } else { String::new() }, bad_legs > 0))}
             {tile("map-fig-version", "Version".to_owned(), x.version.clone().unwrap_or_else(|| "–".to_owned()), [x.app.clone(), x.run_id.as_ref().map(|r| format!("run {r}"))].into_iter().flatten().collect::<Vec<_>>().join(" · "), false)}
         }
         .into_any()

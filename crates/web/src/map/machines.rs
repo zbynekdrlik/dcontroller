@@ -305,7 +305,7 @@ pub fn row(g: &Graph, i: usize) -> Row {
         _ if hidden > 0 => show::hidden_words(hidden),
         NodeKind::Missing => "offline".to_owned(),
         // Switched off (contract v2, #260): said, dimmed, a hollow dot.
-        NodeKind::Service if n.off => "off".to_owned(),
+        _ if n.off && n.service().is_some() => "off".to_owned(),
         _ => n
             .out
             .as_ref()
@@ -351,11 +351,9 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         NodeKind::Leg => " leg",
         _ => "",
     };
-    let service = if n.kind == NodeKind::Service {
-        format!(r#" data-service="{}""#, esc(&n.name))
-    } else {
-        String::new()
-    };
+    let service = n
+        .service()
+        .map_or_else(String::new, |id| format!(r#" data-service="{}""#, esc(id)));
     // Grey only off or not answering, always with its word (#280).
     let dot = if n.unreachable || n.off || n.kind == NodeKind::Missing {
         "off"
@@ -521,7 +519,8 @@ const HEAD_CHAR_PX: f64 = 7.8;
 const SUM_CHAR_PX: f64 = 7.0;
 
 /// A row's name and its version (muted, after it): a service by its app
-/// and version, a video node by its kind (`obs`), a Dante device under its
+/// and version, a video node by its kind (`obs`), with the version of the
+/// service that is the same program (#259), a Dante device under its
 /// service as `Dante <name>`, every other part by its name.
 fn label(g: &Graph, i: usize, label: &str, sub: bool) -> (String, Option<String>) {
     let n = &g.nodes[i];
@@ -532,10 +531,14 @@ fn label(g: &Graph, i: usize, label: &str, sub: bool) -> (String, Option<String>
             }
             _ => (label.to_owned(), None),
         },
-        NodeKind::Video => match label.strip_prefix("video · ") {
-            Some(kind) => (kind.to_owned(), None),
-            None => (label.to_owned(), None),
-        },
+        NodeKind::Video => {
+            let kind = label.strip_prefix("video · ");
+            match (&n.program, kind) {
+                (Some(p), Some(_)) => (p.app.clone(), p.version.clone()),
+                (Some(p), None) => (label.to_owned(), p.version.clone()),
+                (None, kind) => (kind.unwrap_or(label).to_owned(), None),
+            }
+        }
         // Its dstack version muted after it (#277).
         NodeKind::Device | NodeKind::Missing if sub => {
             (format!("Dante {}", n.name), n.dstack.clone())
@@ -814,6 +817,8 @@ mod drawn;
 mod joins;
 #[cfg(test)]
 mod placed;
+#[cfg(test)]
+mod program;
 pub mod rows;
 #[cfg(test)]
 mod tests;
