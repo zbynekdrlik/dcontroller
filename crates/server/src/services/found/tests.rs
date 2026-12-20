@@ -1195,3 +1195,72 @@ fn a_machine_status_that_lists_nothing_says_nothing_of_its_services() {
             .contains(&intercom.to_owned())
     );
 }
+
+#[test]
+fn a_machine_the_venues_list_names_no_more_goes_only_after_three_answers() {
+    // cam7's machine service, in the config, knows cam3's.
+    let (other, _) = stand_in(&[("/api/status", 200, &machine_status("cam3", &[]))]);
+    let (machine, routes) = stand_in(&[]);
+    let venue = |names: &[(&str, &str)]| {
+        let all: Vec<Value> = names
+            .iter()
+            .map(|(name, at)| {
+                serde_json::json!({"name": name, "status_url": format!("http://{at}/api/status")})
+            })
+            .collect();
+        (200, Value::from(all).to_string())
+    };
+    {
+        let mut r = routes.lock().unwrap();
+        r.insert(
+            "/api/status".into(),
+            (200, machine_status("cam7", &[("machine", &machine)])),
+        );
+        r.insert(
+            "/api/machines".into(),
+            venue(&[("cam7", &machine), ("cam3", &other)]),
+        );
+    }
+    let services = Services::new(std::slice::from_ref(&machine));
+    // Each round asks the venue's machines (they are asked every
+    // MACHINES_EVERY).
+    let round = || {
+        *services.machines_at.lock().unwrap() = None;
+        services.read_all();
+    };
+    let has = |id: &str| ids(&services).contains(&id.to_owned());
+    round();
+    assert!(has(&other));
+    // Not named, not read, named again: the count starts anew each time.
+    let without = venue(&[("cam7", &machine)]);
+    for between in [
+        venue(&[("cam7", &machine), ("cam3", &other)]),
+        (503, "{}".into()),
+    ] {
+        for _ in 1..MISSES {
+            routes
+                .lock()
+                .unwrap()
+                .insert("/api/machines".into(), without.clone());
+            round();
+            assert!(has(&other));
+        }
+        routes
+            .lock()
+            .unwrap()
+            .insert("/api/machines".into(), between);
+        round();
+        assert!(has(&other));
+    }
+    // MISSES answers in a row that do not name it: it goes.
+    routes
+        .lock()
+        .unwrap()
+        .insert("/api/machines".into(), without);
+    for _ in 1..MISSES {
+        round();
+        assert!(has(&other));
+    }
+    round();
+    assert!(!has(&other));
+}
