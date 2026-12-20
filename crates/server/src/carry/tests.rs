@@ -1119,6 +1119,75 @@ fn one_lost_reply_on_the_way_does_not_keep_a_receiver_from_the_restore() {
 }
 
 #[test]
+fn a_receiver_that_answers_again_is_sent_its_rows_once_more() {
+    // band: a read and a send for each of its two rows, one read-back, then
+    // the restore's first read is lost. Its rows go back all the same.
+    let mut net = Net::new();
+    net.settle = 0;
+    let p = net.plan();
+    net.silent = Some(("band", 6..7));
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
+    assert!(says_all_is_well(&r), "{:?}", r.steps);
+    assert_eq!(r.rows.len(), 4);
+
+    // The device keeps the new name: band's rows, never sent, follow it.
+    let mut net = Net::new();
+    net.settle = 0;
+    net.refuse_back = true;
+    let p = net.plan();
+    net.silent = Some(("band", 1..3));
+    let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+    assert!(!r.ok && r.restored && r.kept_new, "{r:?}");
+    assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
+    let failed: Vec<&str> = r
+        .steps
+        .iter()
+        .filter(|s| s.what.starts_with("restore") && !s.ok)
+        .map(|s| s.what.as_str())
+        .collect();
+    assert_eq!(failed, ["restore name"], "{:?}", r.steps);
+
+    // On the way there: an input patched back to the old name during the
+    // wait is sent again, and one of those requests is lost.
+    for lost in 7..10 {
+        let mut net = Net::new();
+        net.settle = 1;
+        let p = net.plan();
+        net.repatch = Some(Repatch {
+            at: "wait",
+            nth: 1,
+            row: ("band", 6),
+            to: src("Hand mic", "mics"),
+        });
+        net.silent = Some(("band", lost..lost + 1));
+        let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+        assert!(r.ok, "{lost}: {r:?}");
+        assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_receiver_that_stays_off_costs_one_timeout_each_time_it_is_looked_at() {
+    let mut net = Net::new();
+    net.settle = 0;
+    let p = net.plan();
+    net.silent = Some(("band", 6..usize::MAX));
+    let r = run(&mut net, &p, up_to(8), || Err("disk full".into()));
+    assert!(!r.ok && r.restored && !says_all_is_well(&r), "{r:?}");
+    let back: Vec<&String> = net
+        .calls
+        .iter()
+        .skip_while(|c| !c.starts_with("rename wireless-mics"))
+        .collect();
+    let n = |what: &str| back.iter().filter(|c| c.starts_with(what)).count();
+    // Once when its rows were to be sent, then once each look.
+    assert_eq!(n("read band"), 1 + 1 + n("wait"), "{back:?}");
+    assert_eq!(n("subscribe band"), 0);
+}
+
+#[test]
 fn however_long_the_steps_took_the_receivers_get_20_s_and_after_a_restore_10_s() {
     // 60 s of steps (many rows): nothing is left of the request for a
     // wait, yet a good rename must not be put back for that.
