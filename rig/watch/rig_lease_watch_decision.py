@@ -142,7 +142,7 @@ def _hold(h: dict) -> Report:
     else:
         facts += f". It declared no end and no longer beats (last {_minutes(h.get('heartbeat_age_s'))} ago)."
         owner += "neudal a už sa neozýva"
-    asks = {MANAGER: "You get this because no session of the holder took it: please find out whether that run still "
+    asks = {MANAGER: "You get this because it reached no session of the holder: please find out whether that run still "
                      "works, and have the lease released or extended."}
     if project:
         asks = {project: "Please release it now, or extend it if that run still needs the rig: it keeps every other "
@@ -160,7 +160,7 @@ def _ask(a: dict) -> Report:
              f"{_minutes(hold_s)} (refused {_local(at)} local time; without a booking it may hold it for "
              f"{_minutes(a.get('ceiling_s'))}{hours}).")
     asks = {GRANTER: "Please answer it: grant a booking (rig_lease_booking.py grant on dev1) or refuse it.",
-            MANAGER: f"You get this because no session of {GRANTER} took it, which grants the bookings: please see that "
+            MANAGER: f"You get this because it reached no session of {GRANTER}, which grants the bookings: please see that "
                      "the ask gets an answer."}
     return Report(f"ask:{run}:{kind}:{hold_s}", f"ask {run} to {kind} {hold_s} s at {at}",
                   _messages(facts, a, asks, "asks"), None)

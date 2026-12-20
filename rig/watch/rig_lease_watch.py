@@ -46,7 +46,7 @@ READ_TIMEOUT_S = 10
 PEER_TIMEOUT_S = 30  # a hung session holds peer_channel.py for 12 s
 NOTIFY_TIMEOUT_S = 60
 OWNER_SLUG = "rig-lease-overdue"
-OWNER = "the owner"  # his line's tries are counted beside the receivers'
+OWNER = "the owner"  # the tries of the owner's line are counted beside the receivers'
 TOO_OFTEN = f"tried {decision.TRIES} times in the last {decision.TRIES_WINDOW_S // 60} minutes"
 
 
@@ -82,7 +82,8 @@ def load(path: str) -> State:
     if raw is not None:
         try:
             return State({str(i) for i in raw["taken"]}, {i: int(t) for i, t in raw["since"].items()},
-                         {to: [int(t) for t in ts] for to, ts in raw["tries"].items()}, str(raw["notice"]))
+                         {to: [int(t) for t in ts] for to, ts in raw["tries"].items()},
+                         None if raw["notice"] is None else str(raw["notice"]))
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             print(f"no lease watch state in {path} ({type(exc).__name__}: {exc}) -- read as empty", file=sys.stderr)
     return State(set(), {}, {}, None)
@@ -137,6 +138,7 @@ def to_the_owner(line: str, state: State, path: str, now: int) -> str:
         if not decision.may_try(state.tries.get(OWNER, []), now):
             return f"the owner's line was not put up: {TOO_OFTEN}"
         state.tries[OWNER] = [*state.tries.get(OWNER, []), now]
+        state.notice = None  # from here until notify has answered nobody knows whether it is up
         save(path, state)
     args = ["--body", line, "--owner-notice", OWNER_SLUG] if line else ["--clear-owner-notice", OWNER_SLUG]
     word, why = run([_path("RIG_AIRULESET", "devel", "airuleset", "airuleset.py"), "notify", *args,
