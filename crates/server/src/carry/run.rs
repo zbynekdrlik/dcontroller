@@ -16,9 +16,9 @@ use std::time::Duration;
 use dcontroller_api as api;
 use tracing::{info, warn};
 
+use super::rows::{Ran, There, Way, at, carry_row, not_ok, rx, said, settle, step};
 use crate::change::Sent;
 use crate::change::recase::{self, Recased};
-use crate::scenes::SETTLE_EVERY;
 
 /// What a run renames and the receiver channels it carries: a device
 /// (each row keeps its TX label, at the device's new name) or one TX
@@ -39,8 +39,14 @@ pub trait Carrying {
     fn device(&self) -> &str;
     /// The receiver channels carried.
     fn rows(&self) -> &[api::Carried];
-    /// The source `row` has while the renamed thing is called `name`.
+    /// The source `row` was planned with, while the renamed thing is called
+    /// `name`.
     fn source(&self, row: &api::Carried, name: &str) -> api::Source;
+    /// Whether `s` is the renamed thing called `name` (case aside): any
+    /// channel of the device, or the channel itself.
+    fn names(&self, s: &api::Source, name: &str) -> bool;
+    /// `s`, which names the renamed thing, once that is called `name`.
+    fn renamed_to(&self, s: &api::Source, name: &str) -> api::Source;
     /// The renamed thing called `name`, as the steps say it.
     fn said(&self, name: &str) -> String;
     /// What the stored move covers, as a failed roll forward says it.
@@ -84,6 +90,15 @@ impl Carrying for api::RenamePlan {
             device: name.to_owned(),
         }
     }
+    fn names(&self, s: &api::Source, name: &str) -> bool {
+        s.device.eq_ignore_ascii_case(name)
+    }
+    fn renamed_to(&self, s: &api::Source, name: &str) -> api::Source {
+        api::Source {
+            channel: s.channel.clone(),
+            device: name.to_owned(),
+        }
+    }
     fn said(&self, name: &str) -> String {
         name.to_owned()
     }
@@ -109,6 +124,15 @@ impl Carrying for api::ChannelPlan {
         &self.subscriptions
     }
     fn source(&self, _row: &api::Carried, name: &str) -> api::Source {
+        api::Source {
+            channel: name.to_owned(),
+            device: self.device.clone(),
+        }
+    }
+    fn names(&self, s: &api::Source, name: &str) -> bool {
+        s.device.eq_ignore_ascii_case(&self.device) && s.channel.eq_ignore_ascii_case(name)
+    }
+    fn renamed_to(&self, _s: &api::Source, name: &str) -> api::Source {
         api::Source {
             channel: name.to_owned(),
             device: self.device.clone(),
@@ -153,7 +177,7 @@ pub trait Dante {
     fn labels(&mut self) -> Result<Vec<String>, String>;
     /// One subscription change.
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult;
-    /// The pause between two read-backs ([`SETTLE_EVERY`]).
+    /// The pause between two read-backs ([`crate::scenes::SETTLE_EVERY`]).
     fn wait(&mut self);
     /// The time since the request came in.
     fn elapsed(&mut self) -> Duration;
@@ -198,57 +222,6 @@ impl Waits {
     }
 }
 
-/// What a run did so far.
-#[derive(Debug, Default)]
-struct Ran {
-    steps: Vec<api::RenameStep>,
-    /// Every row sent, also a failed one (its state is not known).
-    sent: Vec<api::Carried>,
-    /// The name last read.
-    last: String,
-    /// The temporary labels the channel had in between: every receiver lost
-    /// its label then and is sent again, also one that names it case aside
-    /// and one the run had not sent yet.
-    through: Vec<String>,
-    /// The rows somebody re-patched during the run: nothing more is sent to
-    /// them.
-    left: Vec<api::Carried>,
-    /// The receivers that did not answer, one timeout each, on the way
-    /// there or (asked afresh) in the restore: their other rows are not
-    /// sent.
-    silent: Vec<String>,
-}
-
-impl Ran {
-    /// The label was away for a moment.
-    fn away(&self) -> bool {
-        !self.through.is_empty()
-    }
-
-    /// Whether `now`, what `row` reads, is a source the run may move: under
-    /// the old name, the new one or a temporary label.
-    fn ours(&self, plan: &impl Carrying, row: &api::Carried, now: &Option<api::Source>) -> bool {
-        [plan.old_name(), plan.new_name()]
-            .into_iter()
-            .chain(self.through.iter().map(String::as_str))
-            .any(|n| crate::change::same(now, &source(plan, row, n)))
-    }
-
-    /// `row` was re-patched meanwhile: it stays on `now`, said once.
-    fn leave(&mut self, row: &api::Carried, now: &Option<api::Source>) {
-        self.steps.push(step(
-            "left",
-            true,
-            format!(
-                "{}: re-patched meanwhile (now {}), left as it is",
-                rx(row),
-                said(now)
-            ),
-        ));
-        self.left.push(row.clone());
-    }
-}
-
 /// Renames from `from` to `to`; a label also through a temporary one
 /// ([`recase::rename`]).
 fn rename(d: &mut impl Dante, plan: &impl Carrying, from: &str, to: &str) -> Recased {
@@ -273,138 +246,12 @@ fn rename(d: &mut impl Dante, plan: &impl Carrying, from: &str, to: &str) -> Rec
     )
 }
 
-fn step(what: &str, ok: bool, message: impl Into<String>) -> api::RenameStep {
-    let message = message.into();
-    if ok {
-        info!(%what, %message, "carry: step");
-    } else {
-        warn!(%what, %message, "carry: step failed");
-    }
-    api::RenameStep {
-        what: what.to_owned(),
-        ok,
-        message,
-    }
-}
-
-/// The source `row` has while the renamed thing is called `name`.
-fn source(plan: &impl Carrying, row: &api::Carried, name: &str) -> Option<api::Source> {
-    Some(plan.source(row, name))
-}
-
-/// A source as the steps say it: `Mic at mics`.
-fn at(s: &api::Source) -> String {
-    format!("{} at {}", s.channel, s.device)
-}
-
-/// What a channel hears, as the steps say it.
-fn said(s: &Option<api::Source>) -> String {
-    s.as_ref().map_or("no subscription".into(), at)
-}
-
-/// The row as it reads now against the source it should have under `name`:
-/// done when it has it and, when it was connected before, is connected
-/// again (never asked while the device is not on the network).
-fn row_now(
-    plan: &impl Carrying,
-    row: &api::Carried,
-    name: &str,
-    read: Option<&Result<Vec<api::RxChannel>, String>>,
-) -> api::ApplyRow {
-    let asked = api::SceneRow {
-        rx_device: row.rx_device.clone(),
-        rx_channel: row.rx_channel,
-        rx_label: row.rx_label.clone(),
-        source: source(plan, row, name),
-    };
-    let was = !plan.absent() && row.state.as_deref() == Some("connected");
-    crate::scenes::read_row(&asked, "changed", "", read, was)
-}
-
-/// Reads the rows' receivers until every row has its source under `name`
-/// (and a row connected before is connected again), once at least and for
-/// `limit` at most: a read that would end after it is not begun. A row
-/// somebody re-patched meanwhile is not waited for: it is left
-/// ([`Ran::leave`]) and not among the rows given back.
-fn settle(
-    d: &mut impl Dante,
-    plan: &impl Carrying,
-    rows: &[api::Carried],
-    name: &str,
-    limit: Duration,
-    ran: &mut Ran,
-) -> Vec<api::ApplyRow> {
-    let until = d.elapsed() + limit;
-    let mut receivers: Vec<&str> = Vec::new();
-    for r in rows {
-        if !receivers
-            .iter()
-            .any(|x| x.eq_ignore_ascii_case(&r.rx_device))
-        {
-            receivers.push(&r.rx_device);
-        }
-    }
-    let mut attempt = 0;
-    loop {
-        attempt += 1;
-        let began = d.elapsed();
-        let read: Vec<(&str, Result<Vec<api::RxChannel>, String>)> =
-            receivers.iter().map(|r| (*r, d.read_rx(r))).collect();
-        let mut out = Vec::new();
-        let mut left = Vec::new();
-        for row in rows {
-            let got = read
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(&row.rx_device))
-                .map(|(_, r)| r);
-            let channel = got
-                .and_then(|r| r.as_ref().ok())
-                .and_then(|rx| rx.iter().find(|c| c.channel == row.rx_channel));
-            match channel {
-                Some(c) if !ran.ours(plan, row, &c.source) => left.push((row, c.source.clone())),
-                _ => out.push(row_now(plan, row, name, got)),
-            }
-        }
-        let settled = out.iter().all(|r| r.ok);
-        let now = d.elapsed();
-        if settled || now + SETTLE_EVERY + (now - began) >= until {
-            info!(name = %plan.said(name), attempt, rows = out.len(), left = left.len(), settled,
-                waited_at_most = ?limit, "carry: read back");
-            for (row, now) in left {
-                ran.leave(row, &now);
-            }
-            return out;
-        }
-        d.wait();
-    }
-}
-
-fn not_ok(rows: &[api::ApplyRow]) -> String {
-    rows.iter()
-        .filter(|r| !r.ok)
-        .map(|r| {
-            format!(
-                "{} {} · {} ({})",
-                r.rx_device,
-                r.rx_channel,
-                r.rx_label,
-                r.status.clone().unwrap_or_else(|| if r.message.is_empty() {
-                    "no subscription".into()
-                } else {
-                    r.message.clone()
-                })
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// Re-subscribes each row (the device's own ones it moved itself are only
 /// checked). The first failure stops it.
 fn carry_rows(d: &mut impl Dante, plan: &impl Carrying, ran: &mut Ran) -> Result<(), String> {
     for row in plan.rows() {
-        let sent = match carry_row(d, plan, row, plan.new_name(), ran.away(), ran) {
-            Ok(There::Yes) => Ok(()),
+        let there = match carry_row(d, plan, row, plan.new_name(), ran.away(), ran) {
+            Ok(There::Sent(s) | There::Already(s)) => Ok(format!("{}: {}", rx(row), at(&s))),
             Ok(There::No(now)) => Err(format!(
                 "{}: changed since the plan (now {}), not sent",
                 rx(row),
@@ -412,87 +259,15 @@ fn carry_rows(d: &mut impl Dante, plan: &impl Carrying, ran: &mut Ran) -> Result
             )),
             Err(m) => Err(m),
         };
-        if let Err(m) = sent {
-            ran.steps.push(step("subscription", false, m.clone()));
-            return Err(m);
+        match there {
+            Ok(m) => ran.steps.push(step("subscription", true, m)),
+            Err(m) => {
+                ran.steps.push(step("subscription", false, m.clone()));
+                return Err(m);
+            }
         }
-        ran.steps.push(step(
-            "subscription",
-            true,
-            format!("{}: {}", rx(row), at(&plan.source(row, plan.new_name()))),
-        ));
     }
     Ok(())
-}
-
-/// A row's receiver channel as the steps say it: `band 6 · Vocal`.
-fn rx(row: &api::Carried) -> String {
-    format!("{} {} · {}", row.rx_device, row.rx_channel, row.rx_label)
-}
-
-/// Where [`carry_row`] left a row.
-enum There {
-    /// At the source it should have.
-    Yes,
-    /// At another one, none of the run's (`None`: no subscription): not
-    /// touched.
-    No(Option<api::Source>),
-}
-
-/// One row to its source under `to` (the new name, or the old one in a
-/// restore): read it, leave it alone when it names none of the run's names,
-/// or when it names `to` already (a renamed device moves its own) and need
-/// not be sent `again`, else send it (recorded as sent first: a refused
-/// send's state is unknown). Not tried at a receiver that did not answer
-/// before ([`Ran::silent`]).
-fn carry_row(
-    d: &mut impl Dante,
-    plan: &impl Carrying,
-    row: &api::Carried,
-    to: &str,
-    again: bool,
-    ran: &mut Ran,
-) -> Result<There, String> {
-    let at = rx(row);
-    let is = |d: &String| d.eq_ignore_ascii_case(&row.rx_device);
-    if ran.silent.iter().any(is) {
-        return Err(format!("{at}: not sent, {} does not answer", row.rx_device));
-    }
-    let read = match d.read_rx(&row.rx_device) {
-        Ok(read) => read,
-        Err(e) => {
-            ran.silent.push(row.rx_device.clone());
-            return Err(format!("{at}: not read before sending: {e}"));
-        }
-    };
-    let now = read
-        .iter()
-        .find(|c| c.channel == row.rx_channel)
-        .ok_or_else(|| format!("{at}: the channel is not there"))?;
-    if !ran.ours(plan, row, &now.source) {
-        return Ok(There::No(now.source.clone()));
-    }
-    if !again && crate::change::same(&now.source, &source(plan, row, to)) {
-        info!(%at, %to, "carry: there already (the device moved it)");
-        return Ok(There::Yes);
-    }
-    if !ran.sent.contains(row) {
-        ran.sent.push(row.clone());
-    }
-    let r = d.subscribe(&api::SubscriptionChange {
-        rx_device: row.rx_device.clone(),
-        rx_channel: row.rx_channel,
-        source: source(plan, row, to),
-    });
-    if r.ok {
-        return Ok(There::Yes);
-    }
-    // Refused, the receiver is read back with it (the channel); else it
-    // did not answer.
-    if r.channel.is_none() {
-        ran.silent.push(row.rx_device.clone());
-    }
-    Err(format!("{at}: {}", r.message))
 }
 
 /// Whether `n` is the name `want`: case aside, unless the rename changes
@@ -505,31 +280,34 @@ fn is_name(plan: &impl Carrying, n: &str, want: &str) -> bool {
     }
 }
 
+/// The rows a restore sends to the name the device or channel has then,
+/// `to`: each is read first, one somebody re-patched meanwhile is left
+/// ([`settle`] says it), one that fails stays owed.
+fn bring(
+    d: &mut impl Dante,
+    plan: &impl Carrying,
+    rows: &[api::Carried],
+    to: &str,
+    again: bool,
+    ran: &mut Ran,
+) {
+    for row in rows {
+        if let Ok(There::Sent(s)) = carry_row(d, plan, row, to, again, ran) {
+            let said = format!("{}: {}", rx(row), at(&s));
+            ran.steps.push(step("restore subscription", true, said));
+        }
+    }
+}
+
 /// The old name is back: every row sent goes back to it, and when the label
-/// was away meanwhile, the rows not sent yet are sent to it too. Each is
-/// read first: one somebody re-patched meanwhile is left.
+/// was away meanwhile, the rows not sent yet are sent to it too.
 fn put_back(d: &mut impl Dante, plan: &impl Carrying, ran: &mut Ran) {
     let mut rows = ran.sent.clone();
     if ran.away() {
         let unsent = plan.rows().iter().filter(|r| !ran.sent.contains(r));
         rows.extend(unsent.cloned());
     }
-    rows.retain(|r| !ran.left.contains(r));
-    for row in rows {
-        let step = match carry_row(d, plan, &row, plan.old_name(), true, ran) {
-            Ok(There::Yes) => step(
-                "restore subscription",
-                true,
-                format!("{}: {}", rx(&row), at(&plan.source(&row, plan.old_name()))),
-            ),
-            Ok(There::No(now)) => {
-                ran.leave(&row, &now);
-                continue;
-            }
-            Err(m) => step("restore subscription", false, m),
-        };
-        ran.steps.push(step);
-    }
+    bring(d, plan, &rows, plan.old_name(), true, ran);
 }
 
 /// The device or channel keeps the new name (the rename back failed, or
@@ -545,16 +323,7 @@ fn roll_forward(
 ) {
     warn!(device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
         "carry: the old name did not come back, the receivers follow the new one");
-    for row in plan.rows() {
-        if ran.left.contains(row) {
-            continue;
-        }
-        match carry_row(d, plan, row, plan.new_name(), ran.away(), ran) {
-            Ok(There::Yes) => {}
-            Ok(There::No(now)) => ran.leave(row, &now),
-            Err(m) => ran.steps.push(step("restore subscription", false, m)),
-        }
-    }
+    bring(d, plan, plan.rows(), plan.new_name(), ran.away(), ran);
     let stays = |why: &str| {
         format!(
             "{} stay under {}: {why}",
@@ -581,8 +350,8 @@ struct Restored {
 /// rename, or the label went back to it from a temporary one already);
 /// then the receivers follow the name the device or channel reads back (or
 /// reads on its own): the old one, [`put_back`]; the new one,
-/// [`roll_forward`]; none or another, nothing more is sent. Only the rows
-/// it sent and the device's own ones are read back.
+/// [`roll_forward`]; none or another, nothing more is sent. Then they are
+/// looked at until they are there ([`settle`]).
 fn restore(
     d: &mut impl Dante,
     plan: &impl Carrying,
@@ -590,8 +359,7 @@ fn restore(
     waits: Waits,
     ran: &mut Ran,
 ) -> Restored {
-    // One lost reply on the way must not leave a receiver on the new name.
-    ran.silent.clear();
+    ran.turn_back();
     let unchanged = |name: String| Restored {
         name,
         kept_new: false,
@@ -642,22 +410,19 @@ fn restore(
         ));
         return unchanged(name);
     }
-    let to = if back_home {
-        plan.old_name()
+    let (to, is) = if back_home {
+        (plan.old_name(), plan.reads())
     } else {
-        plan.new_name()
+        (plan.new_name(), plan.new_name())
     };
-    let touched: Vec<api::Carried> = plan
-        .rows()
-        .iter()
-        .filter(|r| {
-            (r.rx_device.eq_ignore_ascii_case(plan.device()) || ran.sent.contains(r))
-                && !ran.left.contains(r)
-        })
-        .cloned()
-        .collect();
+    let way = Way {
+        to,
+        is,
+        step: "restore subscription",
+        every: false,
+    };
     let limit = waits.after_restore(d.elapsed());
-    let rows = settle(d, plan, &touched, to, limit, ran);
+    let rows = settle(d, plan, way, limit, ran);
     let ok = rows.iter().all(|r| r.ok);
     // Said by the name it has again: the one it read when the run began
     // (the rows were checked against the name they named).
@@ -819,7 +584,13 @@ fn carry_and_read(
     carry_rows(d, plan, ran)?;
     let now = d.elapsed();
     let limit = waits.there(now, now - began);
-    let rows = settle(d, plan, plan.rows(), plan.new_name(), limit, ran);
+    let way = Way {
+        to: plan.new_name(),
+        is: plan.new_name(),
+        step: "subscription",
+        every: true,
+    };
+    let rows = settle(d, plan, way, limit, ran);
     if rows.iter().all(|r| r.ok) {
         ran.steps.push(step(
             "read back",

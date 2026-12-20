@@ -42,6 +42,7 @@ use crate::history::{Store, unix_now};
 use crate::scenes::Scenes;
 
 pub mod channel;
+mod rows;
 pub mod run;
 pub mod rxlabel;
 pub mod store;
