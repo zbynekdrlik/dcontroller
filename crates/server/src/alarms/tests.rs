@@ -332,10 +332,10 @@ fn a_db_that_takes_nothing_hides_no_alarm_and_gets_the_rows_later() {
         .execute_batch("ALTER TABLE alarm RENAME TO away")
         .unwrap();
     v.looks(25);
-    // The store that takes nothing is an alarm of its own (#259).
-    assert_eq!(v.open(), ["reader:history".to_owned(), key()]);
+    assert_eq!(v.open(), [key()]);
     v.locked = true;
     v.looks(65);
+    // The store that took nothing is an alarm of its own (#259).
     assert_eq!(v.open(), ["reader:history"]);
     db.conn()
         .execute_batch("ALTER TABLE away RENAME TO alarm")

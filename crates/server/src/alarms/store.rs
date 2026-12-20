@@ -315,7 +315,11 @@ mod tests {
         };
         assert_eq!(lost(&after(701, &[])), [Some(4), Some(6)]);
         assert_eq!(lost(&after(0, &[("line", 701)])), [Some(4), Some(6)]);
-        assert_eq!(lost(&after(0, &[("capture:cam2", 990)])), [Some(7), None]);
+        // Read, nothing of it counts: there, with nothing lost.
+        assert_eq!(
+            lost(&after(0, &[("capture:cam2", 990)])),
+            [Some(7), Some(0)]
+        );
         let plan: Vec<String> = st
             .conn()
             .prepare(&format!("EXPLAIN QUERY PLAN {LOSSES}"))
