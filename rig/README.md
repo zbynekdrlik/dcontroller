@@ -46,14 +46,22 @@ A lease the server cannot look at (the parent missing or closed to its account, 
 
 ## The lease watch (#259)
 
-`watch/rig_lease_watch.py`, run every minute by `rig-lease-watch.timer` on dev1, GETs the lease server's `/rig-lease.json` and reports two things, once each (`watch/rig_lease_watch_decision.py`, pure):
+`watch/rig_lease_watch.py`, run every minute by `rig-lease-watch.timer` on dev1, GETs the lease server's `/rig-lease.json` and tells two things, each to one session that can act (`watch/rig_lease_watch_decision.py`, pure; the way and the receivers are airuleset#1498's):
 
-- a hold past its declared time: every entry of `holders` (the whole rig's holder and each scoped one) with its own `overdue`; for a holder that declared no hold (its end rolls with every beat) that its beats stopped. A hold is its repo, run and `acquired_at`, so one extended after its report is not reported again;
-- a new ask (a refused acquire or extend waiting for a booking): its repo, run, kind and length. An ask answered by a booking or an hour old is forgotten, so the run's next one is new.
+| What | Asked in this order |
+|---|---|
+| a hold past its declared time: every entry of `holders` (the whole rig's holder and each scoped one) with its own `overdue`; for a holder that declared no hold (its end rolls with every beat) that its beats stopped. A hold is its repo, run and `acquired_at` | the holder's project (its repo's name), `dcontroller`, after 30 minutes the owner |
+| a new ask (a refused acquire or extend waiting for a booking): its repo, run, kind and length. An ask answered by a booking or an hour old is forgotten, so the run's next one is new | `camera-box` (it grants the bookings), `dcontroller`; never the owner |
 
-A report goes to `airuleset.py notify --body <text> --dedup-key <key>`, the text in plain Slovak: who holds what, since when, until when it said, why. Whether it reaches a phone is airuleset's policy: `sent` and `suppressed` count as handed over, anything else is logged and tried again a minute later under a key of its own (`<key>:2`, `:3`: airuleset keeps the claim of a key whose send failed and would answer `dedup` with nothing sent). What was reported and how often the rest was tried is kept in `~/.local/state/rig-lease-watch/reported.json`; a lost file may report once more, never swallow a report; one that cannot be written stops the messages (an ask that keeps being repeated would go out every minute). Every decision is one line in the journal (`journalctl --user -u rig-lease-watch`); a lease server that does not answer, or not with a lease, is an `ERROR` line and exit 1. `RIG_LEASE_WATCH_URL`, `RIG_LEASE_WATCH_STATE` and `RIG_AIRULESET` replace the defaults (the tests).
+- **A session**: `python3 -I ~/devel/airuleset/peer_channel.py send --project dcontroller --to <project>`, the text on stdin, at most 30 s. Exit 0 = a live session took it; anything else (no session, no link, a hung one) = the next receiver. The text is the ask, in English: who holds what, since when, how long over, why, what the receiver should do, where to look.
+- **Once**: a report a session took is never sent again, also when the hold is extended and late again. Until then every check tries it again.
+- **The pace**: a session takes 6 messages in 10 minutes from dcontroller, its session's own included, so the watch asks one receiver at most 3 times in 10 minutes, all reports together (a try counts also when it failed: a hung session may have the text), and in one check never again after it did not take one. Nobody there: tried at minute 0, 1, 2, 10, 11, 12 and so on.
+- **The owner**: a hold still late 30 minutes after its first try with no session taking it goes into dcontroller's footer `U` (`airuleset.py notify --owner-notice rig-lease-overdue`), one Slovak line for all such holds. It is cleared (`--clear-owner-notice`) as soon as none is left: released, in time again, or taken by a session (they are still tried). A hold that was in time again starts its 30 minutes anew.
+- **The state**, `~/.local/state/rig-lease-watch/reported.json`: `taken` (the reports a session has), `since` (when a hold nobody took was first tried), `tries` (per receiver, the last 10 minutes), `notice` (the owner's line that is up). It is written before each send: a killed check has counted its try, and a state that cannot be written stops the messages. A lost one tells once more and clears the owner's line, which may still be there.
+- **The journal** (`journalctl --user -u rig-lease-watch`): one line per decision, a delivery with its receiver (`...: taken by camera-box`). A report nobody has is one `ERROR` line and exit 1 in every check until somebody has it; so are a lease server that does not answer, or not with a lease, and an owner's line that could not be changed.
+- `RIG_LEASE_WATCH_URL`, `RIG_LEASE_WATCH_STATE`, `RIG_PEER_CHANNEL`, `RIG_AIRULESET` and `RIG_DCONTROLLER_CHECKOUT` replace the defaults (the tests).
 
-It starts with `systemctl --user enable --now rig-lease-watch.timer` after the install (only the timer is enabled; `rig/install.sh` never does it).
+It starts with `systemctl --user enable --now rig-lease-watch.timer` after the install (only the timer is enabled; `rig/install.sh` never does it). dcontroller's own session takes reports only when it was started after 20.12.2026 19:01 (airuleset's change); an older one refuses them.
 
 ## The rig test (#259 step 3)
 
