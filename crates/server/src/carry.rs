@@ -35,6 +35,7 @@ use dstack::device::valid_device_name;
 use dstack::discover::Device;
 use tracing::{info, warn};
 
+use crate::asked::{self, Asked};
 use crate::change::{Changes, Sent};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
@@ -51,11 +52,12 @@ mod tests;
 /// wait ends as soon as every row is there. Dante hardware resolves a
 /// renamed source in seconds; a dstack receiver asks for a name every 10 s
 /// and can miss a late answer (dstack #637): up to 46 s at SNV, 20.12.2026.
-/// Cloudflare gives a request 100 s; the run answers in 95 s.
 pub const WAITS: run::Waits = run::Waits {
     forward: Duration::from_secs(50),
     back: Duration::from_secs(20),
-    request: Duration::from_secs(95),
+    request: asked::REQUEST,
+    forward_least: Duration::from_secs(20),
+    back_least: Duration::from_secs(10),
 };
 
 /// The plan of renaming `req.device` to `req.name`, from `devices` (every
@@ -251,30 +253,20 @@ impl Subject {
 struct Live<'a> {
     dante: &'a Shared,
     changes: &'a Changes,
-    user: &'a str,
+    asked: Asked<'a>,
     targets: BTreeMap<String, (Ipv4Addr, Device)>,
     what: Subject,
-    /// When the request came in.
-    since: Instant,
 }
 
 impl<'a> Live<'a> {
-    /// A run of `what` for a request that came in at `since`, over the
-    /// devices listed now.
-    fn new(
-        dante: &'a Shared,
-        changes: &'a Changes,
-        user: &'a str,
-        what: Subject,
-        since: Instant,
-    ) -> Self {
+    /// A run of `what`, as `asked`, over the devices listed now.
+    fn new(dante: &'a Shared, changes: &'a Changes, asked: Asked<'a>, what: Subject) -> Self {
         Live {
             dante,
             changes,
-            user,
+            asked,
             targets: listed_targets(dante),
             what,
-            since,
         }
     }
 
@@ -342,12 +334,14 @@ impl run::Dante for Live<'_> {
             name: Some(to.to_owned()),
         };
         let at = self.target(&req.device);
-        self.changes.rename_to(self.dante, self.user, &req, at)
+        self.changes
+            .rename_to(self.dante, self.asked.user, &req, at)
     }
 
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
         let target = self.target(&change.rx_device);
-        self.changes.apply_to(self.dante, self.user, change, target)
+        self.changes
+            .apply_to(self.dante, self.asked.user, change, target)
     }
 
     fn wait(&mut self) {
@@ -355,7 +349,7 @@ impl run::Dante for Live<'_> {
     }
 
     fn elapsed(&mut self) -> Duration {
-        self.since.elapsed()
+        self.asked.since.elapsed()
     }
 }
 
@@ -383,7 +377,7 @@ fn log(
             } else {
                 "renamed"
             },
-            plan.rows().len(),
+            r.rows.len(),
             plan.said(plan.new_name()),
             r.steps
                 .iter()
@@ -402,11 +396,15 @@ fn log(
     } else {
         format!("rows named {}; {message}", plan.old_name())
     };
-    let message = if plan.absent() {
+    let mut message = if plan.absent() {
         format!("{} was not on the network; {message}", plan.device())
     } else {
         message
     };
+    // The inputs somebody re-patched during the run.
+    for left in r.steps.iter().filter(|s| s.what == "left") {
+        message = format!("{message}; {}", left.message);
+    }
     let entry =
         |what: &str, before: &str, asked: &str, ok: bool, message: String| api::ChangeEntry {
             at: u64::try_from(unix_now()).unwrap_or(0),
@@ -489,24 +487,16 @@ fn run_live(
 ) -> api::RenameResult {
     let result = run::run(&mut d, plan, WAITS, store);
     dante::mark_all_due(d.dante, due);
-    info!(user = %d.user, device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
+    info!(user = %d.asked.user, device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
         ok = result.ok, restored = result.restored, kept_new = result.kept_new, now = %result.name,
         "carry: done");
-    log(d.changes, d.user, &d.what, plan, &result);
+    log(d.changes, d.asked.user, &d.what, plan, &result);
     result
 }
 
-/// Refuses a run whose turn came too late in its request (`since`:
-/// when that came in) for its waits: it would end after the page was told
-/// that the server does not answer.
-fn in_time(since: Instant) -> Result<(), String> {
-    match WAITS.too_late(since.elapsed()) {
-        Some(m) => {
-            warn!(message = %m, "carry: refused");
-            Err(m)
-        }
-        None => Ok(()),
-    }
+/// Refuses a run whose turn came too late in its request for its waits.
+fn in_time(asked: &Asked<'_>) -> Result<(), String> {
+    asked.in_time(WAITS.forward + WAITS.back, "nothing changed, ask again")
 }
 
 /// Carried renames, one at a time.
@@ -574,10 +564,10 @@ impl Carry {
         scenes: &Scenes,
         changes: &Changes,
         dante: &Shared,
-        user: &str,
+        asked: Asked<'_>,
         confirmed: &api::RenamePlan,
     ) -> Result<api::RenameResult, String> {
-        let since = Instant::now();
+        let user = asked.user;
         let _one = self.one(scenes);
         info!(%user, device = %confirmed.device, name = %confirmed.name,
             rows = confirmed.subscriptions.len(), "carry: asked");
@@ -590,7 +580,7 @@ impl Carry {
             warn!(%user, device = %live.device, %why, "carry: refused, the plan moved");
             return Err(format!("{why}: look at it again; nothing changed"));
         }
-        in_time(since)?;
+        in_time(&asked)?;
         let mut due: Vec<String> = live
             .subscriptions
             .iter()
@@ -602,7 +592,7 @@ impl Carry {
             old: live.device.clone(),
             new: live.name.clone(),
         };
-        let d = Live::new(dante, changes, user, what, since);
+        let d = Live::new(dante, changes, asked, what);
         Ok(run_live(d, &live, &due, || {
             store.carry_name(&live.device, &live.name).map(|m| m.text())
         }))
@@ -629,10 +619,11 @@ pub async fn run_route(
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<api::RenamePlan>,
 ) -> Result<axum::Json<api::RenameReply<api::RenameResult>>, StatusCode> {
-    let who = crate::user(&headers);
+    let (who, since) = (crate::user(&headers), Instant::now());
     tokio::task::spawn_blocking(move || {
+        let asked = Asked { user: &who, since };
         s.carry
-            .run(&s.history, &s.scenes, &s.changes, &s.dante, &who, &req)
+            .run(&s.history, &s.scenes, &s.changes, &s.dante, asked, &req)
     })
     .await
     .map(|r| axum::Json(api::RenameReply::from(r)))

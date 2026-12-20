@@ -184,8 +184,15 @@ fn outcome_with(
         Ok(res) => res,
         Err(m) => return line(false, m),
     };
+    // The inputs somebody re-patched during the run, left as they are.
+    let left: String = res
+        .steps
+        .iter()
+        .filter(|s| s.what == "left")
+        .map(|s| format!("; {}", s.message))
+        .collect();
     if res.ok {
-        return line(true, done(&res));
+        return line(true, done(&res) + &left);
     }
     let failed = res.steps.iter().find(|s| !s.ok).map_or_else(
         || "stopped".to_owned(),
@@ -227,7 +234,7 @@ fn outcome_with(
             failed_restore().join("; ")
         )
     };
-    line(false, failed + &back)
+    line(false, failed + &back + &left)
 }
 
 async fn send_rename(req: &Rename) -> Result<ChangeResult, String> {
@@ -333,6 +340,7 @@ pub fn RenameDialog() -> impl IntoView {
                     name: new,
                     was: None,
                     reset,
+                    elsewhere: false,
                 };
                 match crate::scenes::post_json::<_, RenameReply<ChannelPlan>>(
                     "/api/rename/channel/plan",

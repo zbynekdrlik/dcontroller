@@ -49,16 +49,40 @@ fn kept(sent: &Sent, to: &str) -> Option<String> {
     .then(|| old.clone())
 }
 
+/// `sent` is done when its label reads as asked, whatever became of the
+/// answer (a lost reply).
+fn read_as(to: &str, mut sent: Sent) -> Sent {
+    if !sent.result.ok && sent.back.as_deref() == Some(to) {
+        sent.result.ok = true;
+        sent.result.message = format!("reads {to:?} ({})", sent.result.message);
+    }
+    sent
+}
+
+/// The new label is there, `sent` read it: from `old` by way of `by`.
+fn done(mut sent: Sent, old: String, by: String) -> Recased {
+    sent.before = Some(old);
+    sent.result.message = format!(
+        "{} (through the temporary label {by:?})",
+        sent.result.message
+    );
+    Recased {
+        sent,
+        through: Some(by),
+    }
+}
+
 /// Renames a channel to `to` by `send` (one rename, read back). A label the
 /// device keeps for a change of its case only goes through a temporary one,
 /// free among the device's `labels`; when the new one is not there after
-/// that, the old one is put back.
+/// that (asked twice when nothing was read back), the old one is put back.
 pub fn rename<D>(
     d: &mut D,
     to: &str,
     mut send: impl FnMut(&mut D, &str) -> Sent,
     labels: impl FnOnce(&mut D) -> Result<Vec<String>, String>,
 ) -> Recased {
+    let mut send = |d: &mut D, label: &str| read_as(label, send(d, label));
     let mut first = send(d, to);
     let Some(old) = kept(&first, to) else {
         return Recased {
@@ -93,24 +117,25 @@ pub fn rename<D>(
     }
     let failed = if between.result.ok {
         let mut last = send(d, to);
-        if last.back.as_deref() == Some(to) {
-            last.result.message = format!(
-                "{} (through the temporary label {by:?})",
-                last.result.message
-            );
-            return Recased {
-                sent: Sent {
-                    before: Some(old),
-                    ..last
-                },
-                through: Some(by),
-            };
+        if last.back.is_none() {
+            warn!(%to, message = %last.result.message, "rename: not read back, asked again");
+            last = send(d, to);
+        }
+        if last.result.ok {
+            return done(last, old, by);
         }
         last.result.message
     } else {
         between.result.message
     };
     let mut home = send(d, &old);
+    if home.back.as_deref() == Some(to) {
+        // The answers were lost, not the rename: the device has the new one
+        // and keeps it, as it kept the old one.
+        home.result.ok = true;
+        home.result.message = format!("reads {to:?} ({failed})");
+        return done(home, old, by);
+    }
     home.result.message = if home.result.ok {
         format!("{failed}; {old:?} put back from the temporary label {by:?}")
     } else {
@@ -136,11 +161,14 @@ mod tests {
     use dcontroller_api::ChangeResult;
 
     /// A case-blind channel: its label, what it was sent, and which of
-    /// those (from 1) it refuses.
+    /// those (from 1) it refuses, takes without its answer arriving, or
+    /// takes with neither the answer nor the read-back arriving.
     struct Channel {
         label: String,
         sent: Vec<String>,
         refuses: Vec<usize>,
+        unanswered: Vec<usize>,
+        unread: Vec<usize>,
     }
 
     impl Channel {
@@ -149,16 +177,39 @@ mod tests {
                 label: "Vox".into(),
                 sent: Vec::new(),
                 refuses: refuses.to_vec(),
+                unanswered: Vec::new(),
+                unread: Vec::new(),
             }
         }
 
         fn send(&mut self, to: &str) -> Sent {
             self.sent.push(to.to_owned());
             let before = self.label.clone();
-            let answered = !self.refuses.contains(&self.sent.len());
-            if answered && !self.label.eq_ignore_ascii_case(to) {
+            let nth = self.sent.len();
+            let takes = !self.refuses.contains(&nth);
+            if takes && !self.label.eq_ignore_ascii_case(to) {
                 to.clone_into(&mut self.label);
             }
+            let lost = ChangeResult {
+                ok: false,
+                message: "no reply".into(),
+                channel: None,
+            };
+            if self.unread.contains(&nth) {
+                return Sent {
+                    result: lost,
+                    ..Sent::default()
+                };
+            }
+            if self.unanswered.contains(&nth) {
+                return Sent {
+                    result: lost,
+                    before: Some(before),
+                    back: Some(self.label.clone()),
+                    answered: false,
+                };
+            }
+            let answered = takes;
             Sent {
                 result: ChangeResult {
                     ok: answered && self.label == to,
@@ -248,6 +299,44 @@ mod tests {
             r.sent.result.message,
             "refused; \"Vox\" not put back from the temporary label \"VOX X2\": refused"
         );
+    }
+
+    #[test]
+    fn a_label_that_reads_as_asked_is_renamed_also_after_a_lost_reply() {
+        // The last answer is lost, its label read back.
+        let mut c = Channel::new(&[]);
+        c.unanswered = vec![3];
+        let r = c.rename("VOX");
+        assert!(r.sent.result.ok, "{r:?}");
+        assert_eq!(c.sent, ["VOX", "VOX X2", "VOX"]);
+        assert_eq!(
+            r.sent.result.message,
+            "reads \"VOX\" (no reply) (through the temporary label \"VOX X2\")"
+        );
+        // Not read back either: asked once more, not put back.
+        let mut c = Channel::new(&[]);
+        c.unread = vec![3];
+        let r = c.rename("VOX");
+        assert!(r.sent.result.ok, "{r:?}");
+        assert_eq!(c.sent, ["VOX", "VOX X2", "VOX", "VOX"]);
+        assert_eq!(r.sent.back.as_deref(), Some("VOX"));
+        assert_eq!(r.through.as_deref(), Some("VOX X2"));
+        // Twice: the old label is sent, and what reads then is the new one.
+        let mut c = Channel::new(&[]);
+        c.unread = vec![3, 4];
+        let r = c.rename("VOX");
+        assert!(r.sent.result.ok, "{r:?}");
+        assert_eq!(c.sent.last().unwrap(), "Vox");
+        assert_eq!(
+            (r.sent.back.as_deref(), c.label.as_str()),
+            (Some("VOX"), "VOX")
+        );
+        // Another label, sent once.
+        let mut c = Channel::new(&[]);
+        c.unanswered = vec![1];
+        let r = c.rename("LEAD");
+        assert!(r.sent.result.ok && r.through.is_none(), "{r:?}");
+        assert_eq!(c.sent, ["LEAD"]);
     }
 
     #[test]

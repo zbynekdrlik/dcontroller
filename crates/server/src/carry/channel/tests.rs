@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::super::run::{Dante, run};
-use super::super::tests::up_to;
+use super::super::tests::{Repatch, up_to};
 use super::*;
 use crate::change::Sent;
 use crate::scenes::SETTLE_EVERY;
@@ -140,6 +140,15 @@ fn ask(n: u16, name: &str, was: Option<&str>) -> api::ChannelRename {
         name: name.into(),
         was: was.map(Into::into),
         reset: false,
+        elsewhere: false,
+    }
+}
+
+/// TX 1 renamed from `was` to `name` on another network.
+fn elsewhere(name: &str, was: &str) -> api::ChannelRename {
+    api::ChannelRename {
+        elsewhere: true,
+        ..ask(1, name, Some(was))
     }
 }
 
@@ -256,10 +265,7 @@ fn a_plan_is_refused_for_a_bad_or_taken_label_an_unknown_channel_or_an_unread_de
     let s = site();
     let mut nobody = ask(1, "X", None);
     nobody.device = "nobody".into();
-    assert_eq!(
-        no(&s, nobody),
-        "nobody is not listed (discovery off or device gone)"
-    );
+    assert_eq!(no(&s, nobody), not_here("nobody"));
     assert!(
         no(&s, ask(1, "Vocal.mic", None)).starts_with("not a Dante channel name: \"Vocal.mic\"")
     );
@@ -403,6 +409,7 @@ struct Net {
     calls: Vec<String>,
     /// The time gone: the waits (it answers at once).
     clock: Duration,
+    repatch: Option<Repatch>,
 }
 
 const FIRST: &str = "Vocal mic";
@@ -431,6 +438,7 @@ impl Net {
             refuse_subscribe: Vec::new(),
             calls: Vec::new(),
             clock: Duration::ZERO,
+            repatch: None,
         }
     }
 
@@ -456,7 +464,11 @@ impl Net {
     }
 
     fn plan(&self, name: &str, was: Option<&str>) -> api::ChannelPlan {
-        plan(&self.devices(), &scenes(), &ask(1, name, was)).unwrap()
+        let req = api::ChannelRename {
+            elsewhere: self.gone,
+            ..ask(1, name, was)
+        };
+        plan(&self.devices(), &scenes(), &req).unwrap()
     }
 
     fn read_now(&self, device: &str) -> Vec<api::RxChannel> {
@@ -557,6 +569,9 @@ impl Dante for Net {
         if ok {
             to.clone_into(&mut self.label);
         }
+        if let Some(r) = self.repatch.clone() {
+            r.apply(&self.calls, &mut self.rx);
+        }
         let back = self
             .rename_reads
             .clone()
@@ -597,7 +612,7 @@ impl Dante for Net {
             return api::ChangeResult {
                 ok: false,
                 message: "device refused: busy".into(),
-                channel: None,
+                channel: Some(api::RxChannel::default()),
             };
         }
         let ch = self
@@ -738,6 +753,27 @@ fn a_label_the_device_keeps_in_its_case_goes_through_a_temporary_one() {
     let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert_eq!(net.sent(), vec!["rename Vocal mic -> VOCAL MIC"]);
+}
+
+#[test]
+fn an_input_patched_to_the_temporary_label_is_carried_too() {
+    // Somebody patched it while the channel was called that.
+    let mut net = Net::new();
+    net.keeps_case = true;
+    net.repatch = Some(Repatch {
+        at: "rename",
+        nth: 2,
+        row: ("band", 6),
+        to: src("VOCAL MIC X1", DEV),
+    });
+    let p = net.plan("VOCAL MIC", None);
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        net.source("band", 6),
+        Some(("VOCAL MIC".into(), DEV.into()))
+    );
+    assert!(!r.steps.iter().any(|s| s.what == "left"));
 }
 
 #[test]
@@ -1013,6 +1049,15 @@ fn a_run_with_was_that_fails_puts_no_label_back_and_rolls_forward() {
     assert!(!whats(&r).iter().any(|(w, _)| *w == "restore name"));
 }
 
+/// The refusal of a device that is not on this network when the request
+/// does not say that its channel was renamed on another one.
+fn not_here(device: &str) -> String {
+    format!(
+        "{device} is not on this network now: turn it on first; if its channel was renamed \
+         on another network, ask with \"elsewhere\": true and \"was\""
+    )
+}
+
 /// The site while the stage rack is not on this network (it is at another
 /// one; its receivers and scene rows are here).
 fn without_the_rack() -> api::Devices {
@@ -1026,10 +1071,10 @@ fn a_was_plan_of_a_device_not_on_this_network_lists_what_names_the_old_label_her
     let p = plan(
         &without_the_rack(),
         &scenes(),
-        &ask(1, "LEAD", Some("vocal mic")),
+        &elsewhere("LEAD", "vocal mic"),
     )
     .unwrap();
-    assert!(p.absent && p.renamed);
+    assert!(p.absent && p.renamed && p.elsewhere);
     assert_eq!(
         (
             p.device.as_str(),
@@ -1052,10 +1097,10 @@ fn a_was_plan_of_a_device_not_on_this_network_lists_what_names_the_old_label_her
         device: dev("Stage-Rack", vec![], vec![]),
         ..api::Absent::default()
     });
-    let p = plan(&off, &scenes(), &ask(1, "LEAD", Some("Vocal mic"))).unwrap();
+    let p = plan(&off, &scenes(), &elsewhere("LEAD", "Vocal mic")).unwrap();
     assert_eq!(p.device, "Stage-Rack");
-    // On the network it is read, as before.
-    let p = plan(&site(), &scenes(), &ask(1, "LEAD", Some("Vocal mic"))).unwrap();
+    // On the network it is read, whatever the request says.
+    let p = plan(&site(), &scenes(), &elsewhere("LEAD", "Vocal mic")).unwrap();
     assert!(!p.absent && !p.renamed);
 }
 
@@ -1063,15 +1108,38 @@ fn a_was_plan_of_a_device_not_on_this_network_lists_what_names_the_old_label_her
 fn a_plan_of_a_device_not_on_this_network_is_refused_when_nothing_could_be_meant() {
     let s = without_the_rack();
     let no = |d: &api::Devices, a: api::ChannelRename| plan(d, &scenes(), &a).unwrap_err();
-    let was = |name: &str| ask(1, "LEAD", Some(name));
-    let not_listed = "stage-rack is not listed (discovery off or device gone)";
-    // A rename or a reset needs the device itself.
-    assert_eq!(no(&s, ask(1, "LEAD", None)), not_listed);
-    assert_eq!(no(&s, reset(1)), not_listed);
+    let was = |name: &str| elsewhere("LEAD", name);
+    // It may only be switched off, with its old label: the request must say
+    // that it was renamed elsewhere, whatever else it says.
+    for req in [
+        ask(1, "LEAD", Some("Vocal mic")),
+        ask(1, "LEAD", None),
+        reset(1),
+    ] {
+        assert_eq!(no(&s, req), not_here("stage-rack"));
+    }
+    // It says so, but not what the label was; or asks the device itself.
+    let mut bare = was("Vocal mic");
+    bare.was = None;
+    assert_eq!(
+        no(&s, bare),
+        "stage-rack is not on this network now: \"was\" must say which label its channel had here"
+    );
+    let gone = api::ChannelRename {
+        elsewhere: true,
+        ..reset(1)
+    };
+    assert_eq!(
+        no(&s, gone),
+        "stage-rack is not on this network now: a reset is sent to the device"
+    );
     // With discovery off no device is listed: that says nothing.
     let mut dark = s.clone();
     dark.enabled = false;
-    assert_eq!(no(&dark, was("Vocal mic")), not_listed);
+    assert_eq!(
+        no(&dark, was("Vocal mic")),
+        "stage-rack is not listed (discovery off or device gone)"
+    );
     // Nothing here names it (a mistyped device or label).
     assert_eq!(
         no(&s, was("Vocal mik")),
@@ -1092,7 +1160,7 @@ fn a_plan_of_a_device_not_on_this_network_is_refused_when_nothing_could_be_meant
 
 #[test]
 fn a_device_that_came_or_went_since_the_plan_is_looked_at_again() {
-    let req = ask(1, "LEAD", Some("Vocal mic"));
+    let req = elsewhere("LEAD", "Vocal mic");
     let away = plan(&without_the_rack(), &scenes(), &req).unwrap();
     let mut back = site();
     back.devices[0].channels.as_mut().unwrap().tx = tx(&["LEAD", "Hand mic"]);
@@ -1375,7 +1443,7 @@ fn a_confirmed_plan_of_every_shape_plans_again_the_same() {
     let shapes = shapes.into_iter().chain([(
         "was, the device not on this network",
         without_the_rack(),
-        ask(1, "LEAD", Some("vocal mic")),
+        elsewhere("LEAD", "vocal mic"),
     )]);
     for (shape, devices, req) in shapes {
         let confirmed = plan(&devices, &scenes(), &req).unwrap();

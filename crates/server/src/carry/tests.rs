@@ -280,6 +280,29 @@ fn a_confirmed_plan_runs_only_when_the_live_one_is_the_same() {
     );
 }
 
+/// Somebody else re-patches a receiver channel (device, RX) to `to` right
+/// after the `nth` call that starts with `at`.
+#[derive(Clone)]
+pub struct Repatch {
+    pub at: &'static str,
+    pub nth: usize,
+    pub row: (&'static str, u16),
+    pub to: Option<api::Source>,
+}
+
+impl Repatch {
+    /// Applies it to `rx` when `calls` has just come to its moment.
+    pub fn apply(&self, calls: &[String], rx: &mut BTreeMap<String, Vec<api::RxChannel>>) {
+        let now = calls.last().is_some_and(|c| c.starts_with(self.at))
+            && calls.iter().filter(|c| c.starts_with(self.at)).count() == self.nth;
+        if now {
+            let rows = rx.get_mut(self.row.0).unwrap();
+            let row = rows.iter_mut().find(|c| c.channel == self.row.1).unwrap();
+            row.source.clone_from(&self.to);
+        }
+    }
+}
+
 /// A stand-in Dante network: one renamed device (`tx`, with TX channels
 /// and, when it is a receiver too, its own RX in `rx` under its name) and
 /// receivers. A subscription is connected when its source names `tx`'s
@@ -307,6 +330,10 @@ struct Net {
     clock: Duration,
     read_takes: Duration,
     write_takes: Duration,
+    repatch: Option<Repatch>,
+    /// A receiver that does not answer these of its requests (reads and
+    /// subscriptions, from 1): each costs a second.
+    silent: Option<(&'static str, std::ops::Range<usize>)>,
 }
 
 impl Net {
@@ -340,6 +367,8 @@ impl Net {
             clock: Duration::ZERO,
             read_takes: Duration::ZERO,
             write_takes: Duration::ZERO,
+            repatch: None,
+            silent: None,
         }
     }
 
@@ -398,6 +427,29 @@ impl Net {
             .collect()
     }
 
+    /// Whether `device` does not answer the request just noted; the second
+    /// it takes to find out is gone.
+    fn no_answer(&mut self, device: &str) -> bool {
+        let (read, sub) = (format!("read {device}"), format!("subscribe {device} "));
+        let of = |c: &&String| **c == read || c.starts_with(&sub);
+        let nth = self.calls.iter().filter(of).count();
+        let silent = self
+            .silent
+            .as_ref()
+            .is_some_and(|(d, n)| *d == device && n.contains(&nth));
+        if silent {
+            self.clock += Duration::from_secs(1);
+        }
+        silent
+    }
+
+    /// The re-patch, when its moment is now.
+    fn somebody(&mut self) {
+        if let Some(r) = self.repatch.clone() {
+            r.apply(&self.calls, &mut self.rx);
+        }
+    }
+
     fn sources(&self, device: &str) -> Vec<Option<(String, String)>> {
         self.rx[device]
             .iter()
@@ -418,6 +470,9 @@ impl Dante for Net {
     fn read_rx(&mut self, device: &str) -> Result<Vec<api::RxChannel>, String> {
         self.calls.push(format!("read {device}"));
         self.clock += self.read_takes;
+        if self.no_answer(device) {
+            return Err("read: 0x1000: no reply within the wait".into());
+        }
         let out = self.read_now(device);
         let k = self.key(device);
         for ((d, _), n) in &mut self.pending {
@@ -458,6 +513,7 @@ impl Dante for Net {
                 }
             }
         }
+        self.somebody();
         let back = self
             .rename_reads
             .clone()
@@ -495,14 +551,23 @@ impl Dante for Net {
             change.rx_channel, s.channel, s.device
         ));
         self.clock += self.write_takes;
+        if self.no_answer(&k) {
+            // Not read back: no channel, as the change log answers it.
+            return api::ChangeResult {
+                ok: false,
+                message: "read before: 0x1000: no reply within the wait".into(),
+                channel: None,
+            };
+        }
         if self
             .refuse_subscribe
             .contains(&(k.clone(), change.rx_channel))
         {
+            // Refused, and read back.
             return api::ChangeResult {
                 ok: false,
                 message: "device refused: busy".into(),
-                channel: None,
+                channel: Some(api::RxChannel::default()),
             };
         }
         let ch = self
@@ -524,6 +589,7 @@ impl Dante for Net {
     fn wait(&mut self) {
         self.calls.push("wait".into());
         self.clock += SETTLE_EVERY;
+        self.somebody();
     }
 
     fn elapsed(&mut self) -> Duration {
@@ -725,6 +791,185 @@ fn a_receiver_that_never_connects_is_waited_for_50_s_and_after_the_restore_20_s(
 }
 
 #[test]
+fn an_input_somebody_re_patches_during_the_wait_is_left_and_no_longer_waited_for() {
+    // To another source, and off.
+    for (to, now) in [
+        (src("Click", "player"), "Click at player"),
+        (None, "no subscription"),
+    ] {
+        let mut net = Net::new();
+        let p = net.plan();
+        // foh 1 would never connect: without the re-patch the run waits.
+        net.never_connects = vec![("foh".into(), 1)];
+        net.repatch = Some(Repatch {
+            at: "wait",
+            nth: 4,
+            row: ("foh", 1),
+            to: to.clone(),
+        });
+        let n = std::cell::Cell::new(0);
+        let r = run(&mut net, &p, WAITS, stored(&n, Ok("moved".into())));
+        assert!(r.ok && !r.restored, "{r:?}");
+        assert_eq!((r.name.as_str(), n.get()), ("wireless-mics", 1));
+        assert_eq!(waits(&net), (4, 0));
+        // Nothing more is sent to it, and it is said, not counted.
+        assert_eq!(net.rx["foh"][0].source, to);
+        let left: Vec<&api::RenameStep> = r.steps.iter().filter(|s| s.what == "left").collect();
+        assert_eq!(left.len(), 1, "{:?}", r.steps);
+        assert!(left[0].ok);
+        assert_eq!(
+            left[0].message,
+            format!("foh 1 · Hand 1: re-patched meanwhile (now {now}), left as it is")
+        );
+        assert_eq!(r.rows.len(), 3);
+        assert!(r.rows.iter().all(|x| x.ok && x.rx_device != "foh"));
+        let back = r.steps.iter().find(|s| s.what == "read back").unwrap();
+        assert_eq!(back.message, "3 subscription(s) at wireless-mics");
+        // The Changes entry says it too.
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let changes = Changes::new(file.to_path_buf());
+        let what = Subject::Device {
+            old: "mics".into(),
+            new: "wireless-mics".into(),
+        };
+        log(&changes, "op", &what, &p, &r);
+        let entry = &changes.list().unwrap()[0];
+        assert!(
+            entry
+                .message
+                .starts_with("renamed; 3 subscription(s) at wireless-mics read back; "),
+            "{entry:?}"
+        );
+        assert!(entry.message.ends_with(&left[0].message), "{entry:?}");
+    }
+}
+
+#[test]
+fn a_restore_leaves_an_input_somebody_re_patched_meanwhile() {
+    // During the wait (said once), and just before the rows go back.
+    for (at, nth) in [("wait", 1), ("rename", 2)] {
+        // The rename back goes through, or the device keeps the new name.
+        for refuse_back in [false, true] {
+            let mut net = Net::new();
+            net.refuse_back = refuse_back;
+            let p = net.plan();
+            net.repatch = Some(Repatch {
+                at,
+                nth,
+                row: ("foh", 1),
+                to: src("Click", "player"),
+            });
+            let r = run(&mut net, &p, WAITS, || Err("disk full".into()));
+            assert!(!r.ok && r.restored && r.kept_new == refuse_back, "{r:?}");
+            assert_eq!(
+                net.sources("foh")[0],
+                Some(("Click".into(), "player".into())),
+                "{at}"
+            );
+            let n = r.steps.iter().filter(|s| s.what == "left").count();
+            assert_eq!(n, 1, "{:?}", r.steps);
+            assert!(
+                !r.steps
+                    .iter()
+                    .any(|s| s.what == "restore subscription" && !s.ok),
+                "{:?}",
+                r.steps
+            );
+            // The others are all there, with nothing to wait for but them.
+            let last = r.steps.last().unwrap();
+            assert!(last.ok, "{last:?}");
+            assert_eq!(r.rows.len(), 3);
+            assert!(waits(&net).1 <= 2, "{:?}", waits(&net));
+        }
+    }
+}
+
+#[test]
+fn a_receiver_that_goes_off_costs_a_restore_one_timeout_not_one_per_row() {
+    // band is read and sent for its two rows and read back once, then goes
+    // off: at its next read, or when its first row is sent.
+    for from in [6, 7] {
+        for refuse_back in [false, true] {
+            let mut net = Net::new();
+            net.settle = 0;
+            net.refuse_back = refuse_back;
+            let p = net.plan();
+            net.silent = Some(("band", from..usize::MAX));
+            let r = run(&mut net, &p, up_to(1), || Err("disk full".into()));
+            assert!(!r.ok && r.restored, "{r:?}");
+            let rest: Vec<&String> = net
+                .calls
+                .iter()
+                .skip_while(|c| !c.starts_with("rename wireless-mics"))
+                .take_while(|c| *c != "read foh")
+                .collect();
+            let n = |what: &str| rest.iter().filter(|c| c.starts_with(what)).count();
+            if refuse_back && from == 7 {
+                // Read once, there already: nothing to send; then silent.
+                assert_eq!((n("read band"), n("subscribe band")), (2, 0), "{rest:?}");
+                continue;
+            }
+            assert_eq!(n("read band"), 1, "{from}: {rest:?}");
+            assert_eq!(n("subscribe band"), from - 6, "{from}: {rest:?}");
+            let failed: Vec<&str> = r
+                .steps
+                .iter()
+                .filter(|s| s.what == "restore subscription" && !s.ok)
+                .map(|s| s.message.as_str())
+                .collect();
+            assert_eq!(failed.len(), 2, "{failed:?}");
+            assert!(failed[0].starts_with("band 6 · Vocal mic: "), "{failed:?}");
+            assert_eq!(
+                failed[1],
+                "band 7 · Hand mic: not sent, band does not answer"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_lost_reply_on_the_way_does_not_keep_a_receiver_from_the_restore() {
+    // band took its first row and did not answer the read for its second;
+    // it answers again by then, and the first goes back.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.silent = Some(("band", 3..4));
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert!(
+        net.calls
+            .contains(&"subscribe band 6 <- Vocal mic@wireless-mics".to_string())
+    );
+    assert_eq!(
+        net.sources("band")[0],
+        Some(("Vocal mic".into(), "mics".into()))
+    );
+    let last = r.steps.last().unwrap();
+    assert!(last.ok, "{last:?}");
+}
+
+#[test]
+fn however_long_the_steps_took_the_receivers_get_20_s_and_after_a_restore_10_s() {
+    // 60 s of steps (many rows): nothing is left of the request for a
+    // wait, yet a good rename must not be put back for that.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(15);
+    net.settle = 15;
+    let p = net.plan();
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(waits(&net), (15, 0));
+    // And a receiver that never connects is put back after them.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(15);
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert_eq!(waits(&net), (19, 9));
+}
+
+#[test]
 fn slow_steps_shorten_the_wait_on_the_new_name_and_leave_the_restore_its_20_s() {
     // 20 s of steps (the rename and three receivers, 5 s each): as long
     // again for the way back, so 35 s are left for the wait there.
@@ -736,17 +981,6 @@ fn slow_steps_shorten_the_wait_on_the_new_name_and_leave_the_restore_its_20_s() 
     assert!(!r.ok && r.restored, "{r:?}");
     assert_eq!(waits(&net), (34, 19));
     assert_eq!(net.clock, Duration::from_secs(20 + 34 + 20 + 19));
-}
-
-#[test]
-fn a_run_whose_turn_comes_too_late_in_its_request_is_not_begun() {
-    let s = Duration::from_secs;
-    // Its waits still fit: 25 s in, 50 s there and 20 s back.
-    assert_eq!(WAITS.too_late(s(25)), None);
-    assert_eq!(
-        WAITS.too_late(s(26)).as_deref(),
-        Some("waited 26 s for another rename or a scene switch to end: nothing changed, ask again")
-    );
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! dcontroller server: serves the built PWA and a small JSON API.
 
+pub mod asked;
 pub mod bridge;
 pub mod carriage;
 pub mod carry;
@@ -988,18 +989,9 @@ async fn rename(
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<dcontroller_api::Rename>,
 ) -> Result<axum::Json<dcontroller_api::ChangeResult>, StatusCode> {
-    let who = user(&headers);
+    let (who, since) = (user(&headers), std::time::Instant::now());
     tokio::task::spawn_blocking(move || {
-        // Only an RX label has scene rows to change: a scene switch reads
-        // them, so the label and its rows change between two switches.
-        let _switch =
-            matches!(req.target, dcontroller_api::RenameTarget::Rx(_)).then(|| s.scenes.hold());
-        let (mut r, after) = s.changes.rename_read(&s.dante, &who, &req);
-        if let (true, dcontroller_api::RenameTarget::Rx(c), Some(label)) = (r.ok, req.target, after)
-        {
-            carry::rxlabel::follow(&s.history, &s.changes, &who, &req.device, c, &label, &mut r);
-        }
-        r
+        carry::rxlabel::rename(&s, asked::Asked { user: &who, since }, &req)
     })
     .await
     .map(axum::Json)

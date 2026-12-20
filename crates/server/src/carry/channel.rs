@@ -18,10 +18,11 @@
 //!
 //! `was` (a label renamed earlier, e.g. by a reset to Dante's default):
 //! when the channel reads the new label already, no rename is sent; the
-//! live receivers and the scene rows naming `was` move to it. With `was`
-//! the device may also be away (renamed at another site, its receivers and
-//! scene rows here): nothing is sent to it or read from it, and its
-//! receivers are read back as subscribed, not as connected.
+//! live receivers and the scene rows naming `was` move to it. With
+//! `elsewhere` too, the device may be away (its channel renamed at another
+//! site, its receivers and scene rows here): nothing is sent to it or read
+//! from it, and its receivers are read back as subscribed, not as
+//! connected.
 
 use std::net::Ipv4Addr;
 use std::time::Instant;
@@ -35,6 +36,7 @@ use rusqlite::params;
 use tracing::{info, warn};
 
 use super::{Carry, Live, Subject, in_time, live_receivers, run_live};
+use crate::asked::Asked;
 use crate::change::Changes;
 use crate::dante::Shared;
 use crate::history::{Store, unix_now};
@@ -173,6 +175,31 @@ fn listed(
     })
 }
 
+/// Whether a request for `device`, which is not listed, can be planned: it
+/// says that the channel was renamed elsewhere, and from which label. A
+/// device that is only switched off comes back with the label it had.
+fn not_here(
+    devices: &api::Devices,
+    device: &str,
+    req: &api::ChannelRename,
+    was: Option<&str>,
+) -> Result<(), String> {
+    let why = if !devices.enabled {
+        return Err(format!(
+            "{device} is not listed (discovery off or device gone)"
+        ));
+    } else if !req.elsewhere {
+        "turn it on first; if its channel was renamed on another network, ask with \"elsewhere\": true and \"was\""
+    } else if req.reset {
+        "a reset is sent to the device"
+    } else if was.is_none() {
+        "\"was\" must say which label its channel had here"
+    } else {
+        return Ok(());
+    };
+    Err(format!("{device} is not on this network now: {why}"))
+}
+
 /// The channel of `device`, which is not on this network (renamed where it
 /// is, e.g. at another site): nothing of it is read, the request says both
 /// labels.
@@ -198,7 +225,8 @@ fn absent(devices: &api::Devices, device: &str, req: &api::ChannelRename, was: &
 /// is another TX channel's of the device, when the channel reads neither
 /// its label to rename nor (with `was`) the new one, or a listed device
 /// did not answer its read. A device that is not listed is planned only
-/// with `was`, while discovery runs, when something here names that label.
+/// with `elsewhere` and `was`, while discovery runs, when something here
+/// names that label.
 pub fn plan(
     devices: &api::Devices,
     scenes: &[api::Scene],
@@ -213,10 +241,8 @@ pub fn plan(
         .devices
         .iter()
         .find(|d| d.name.eq_ignore_ascii_case(device));
-    if dev.is_none() && (was.is_none() || !devices.enabled) {
-        return Err(format!(
-            "{device} is not listed (discovery off or device gone)"
-        ));
+    if dev.is_none() {
+        not_here(devices, device, req, was)?;
     }
     if let Some(twins) = devices
         .same_names
@@ -317,6 +343,7 @@ pub fn plan(
         name: name.to_owned(),
         renamed: r.renamed,
         absent: r.absent,
+        elsewhere: req.elsewhere,
         not_carried,
         joining,
         joining_scenes,
@@ -347,6 +374,7 @@ pub fn ask_again(confirmed: &api::ChannelPlan) -> api::ChannelRename {
         name: confirmed.name.clone(),
         was: was.then(|| confirmed.label.clone()),
         reset: confirmed.reset,
+        elsewhere: confirmed.elsewhere,
     }
 }
 
@@ -546,10 +574,10 @@ impl Carry {
         scenes: &Scenes,
         changes: &Changes,
         dante: &Shared,
-        user: &str,
+        asked: Asked<'_>,
         confirmed: &api::ChannelPlan,
     ) -> Result<api::RenameResult, String> {
-        let since = Instant::now();
+        let user = asked.user;
         let _one = self.one(scenes);
         info!(%user, device = %confirmed.device, channel = confirmed.channel,
             label = %confirmed.label, name = %confirmed.name, renamed = confirmed.renamed,
@@ -560,7 +588,7 @@ impl Carry {
                 "carry: channel refused, the plan moved");
             return Err(format!("{why}: look at it again; nothing changed"));
         }
-        in_time(since)?;
+        in_time(&asked)?;
         // A reset (#164): the reset itself, the default read back, then the
         // plan of carrying the old label's rows to it.
         let mut first = None;
@@ -596,7 +624,7 @@ impl Carry {
             device: live.device.clone(),
             channel: live.channel,
         };
-        let d = Live::new(dante, changes, user, what, since);
+        let d = Live::new(dante, changes, asked, what);
         let mut result = run_live(d, &live, &due, || {
             store
                 .carry_label(&live.device, &live.label, &live.name)
@@ -799,10 +827,11 @@ pub async fn run_route(
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<api::ChannelPlan>,
 ) -> Result<axum::Json<api::RenameReply<api::RenameResult>>, StatusCode> {
-    let who = crate::user(&headers);
+    let (who, since) = (crate::user(&headers), Instant::now());
     tokio::task::spawn_blocking(move || {
+        let asked = Asked { user: &who, since };
         s.carry
-            .run_channel(&s.history, &s.scenes, &s.changes, &s.dante, &who, &req)
+            .run_channel(&s.history, &s.scenes, &s.changes, &s.dante, asked, &req)
     })
     .await
     .map(|r| axum::Json(api::RenameReply::from(r)))
