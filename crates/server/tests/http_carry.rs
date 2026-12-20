@@ -1,8 +1,11 @@
 //! Renames over HTTP to devices that answer over ARC (#164): what is sent
 //! to each, in order, and what the answer and the Changes log say.
 
+use std::time::{Duration, Instant};
+
 use axum::http::StatusCode;
 use dcontroller::Shared;
+use dcontroller::asked::Asked;
 use dcontroller_api as api;
 use serde::de::DeserializeOwned;
 
@@ -95,6 +98,96 @@ async fn an_rx_label_in_another_case_reaches_a_card_that_compares_case_aside() {
     let r: api::ChangeResult = post(&shared, "/api/rename", &ask).await;
     assert!(r.ok, "{r:?}");
     assert_eq!(site.sent(1), ["rx 1 VOCAL"]);
+}
+
+#[tokio::test]
+async fn a_temporary_label_the_card_has_already_is_not_taken() {
+    // TX: another channel has it, in another case.
+    let mut cards = mics_and_band(true);
+    cards[0].tx[1] = "petka mic x1".into();
+    let (site, shared) = serve(cards);
+    let ask = api::ChannelRename {
+        device: "mics".into(),
+        channel: 1,
+        name: "PETKA MIC".into(),
+        ..api::ChannelRename::default()
+    };
+    let (_, run) = carry(&shared, &ask).await;
+    assert!(run.ok, "{run:?}");
+    assert_eq!(
+        site.sent(0),
+        ["tx 1 PETKA MIC", "tx 1 PETKA MIC X2", "tx 1 PETKA MIC"]
+    );
+    assert_eq!(site.cards()[0].tx, ["PETKA MIC", "petka mic x1"]);
+    // RX, the same.
+    let mut cards = mics_and_band(true);
+    cards[1].rx.push(("VOCAL X1".into(), None));
+    let (site, shared) = serve(cards);
+    let ask = api::Rename {
+        device: "band".into(),
+        target: api::RenameTarget::Rx(1),
+        name: Some("VOCAL".into()),
+    };
+    let r: api::ChangeResult = post(&shared, "/api/rename", &ask).await;
+    assert!(r.ok, "{r:?}");
+    assert_eq!(site.sent(1), ["rx 1 VOCAL", "rx 1 VOCAL X2", "rx 1 VOCAL"]);
+}
+
+/// A request that came in `s` seconds ago and waited for its turn since.
+fn waited(s: u64) -> Asked<'static> {
+    Asked {
+        user: "op@example.com",
+        since: Instant::now().checked_sub(Duration::from_secs(s)).unwrap(),
+    }
+}
+
+/// What a late turn's refusal begins with (a slow test may add a second).
+fn is_late(m: &str, s: u64, undone: &str) -> bool {
+    (s..s + 5)
+        .any(|s| m == format!("waited {s} s for another rename or a scene switch to end: {undone}"))
+}
+
+#[tokio::test]
+async fn a_carried_rename_whose_turn_comes_too_late_changes_nothing() {
+    const UNDONE: &str = "nothing changed, ask again";
+    let (site, shared) = serve(mics_and_band(false));
+    // A TX channel's label.
+    let ask = api::ChannelRename {
+        device: "mics".into(),
+        channel: 1,
+        name: "LEAD".into(),
+        ..api::ChannelRename::default()
+    };
+    let plan: api::RenameReply<api::ChannelPlan> =
+        post(&shared, "/api/rename/channel/plan", &ask).await;
+    let plan = plan.value.unwrap();
+    let (h, sc, ch, d) = (
+        &shared.history,
+        &shared.scenes,
+        &shared.changes,
+        &shared.dante,
+    );
+    let late = shared.carry.run_channel(h, sc, ch, d, waited(26), &plan);
+    let m = late.unwrap_err();
+    assert!(is_late(&m, 26, UNDONE), "{m}");
+    // A device's name.
+    let ask = api::DeviceRename {
+        device: "mics".into(),
+        name: "stage-mics".into(),
+    };
+    let device: api::RenameReply<api::RenamePlan> =
+        post(&shared, "/api/rename/device/plan", &ask).await;
+    let late = shared
+        .carry
+        .run(h, sc, ch, d, waited(60), &device.value.unwrap());
+    let m = late.unwrap_err();
+    assert!(is_late(&m, 60, UNDONE), "{m}");
+    assert!(site.sent(0).is_empty() && site.sent(1).is_empty());
+    assert_eq!(shared.changes.list().unwrap(), vec![]);
+    // In time (the waits still fit): it runs.
+    let r = shared.carry.run_channel(h, sc, ch, d, waited(15), &plan);
+    assert!(r.unwrap().ok);
+    assert_eq!(site.sent(0), ["tx 1 LEAD"]);
 }
 
 /// `band` hears a channel of `dsg`, which is not on this network.
