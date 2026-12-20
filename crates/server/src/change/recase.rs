@@ -49,16 +49,40 @@ fn kept(sent: &Sent, to: &str) -> Option<String> {
     .then(|| old.clone())
 }
 
+/// `sent` is done when its label reads as asked, whatever became of the
+/// answer (a lost reply).
+fn read_as(to: &str, mut sent: Sent) -> Sent {
+    if !sent.result.ok && sent.back.as_deref() == Some(to) {
+        sent.result.ok = true;
+        sent.result.message = format!("reads {to:?} ({})", sent.result.message);
+    }
+    sent
+}
+
+/// The new label is there, `sent` read it: from `old` by way of `by`.
+fn done(mut sent: Sent, old: String, by: String) -> Recased {
+    sent.before = Some(old);
+    sent.result.message = format!(
+        "{} (through the temporary label {by:?})",
+        sent.result.message
+    );
+    Recased {
+        sent,
+        through: Some(by),
+    }
+}
+
 /// Renames a channel to `to` by `send` (one rename, read back). A label the
 /// device keeps for a change of its case only goes through a temporary one,
 /// free among the device's `labels`; when the new one is not there after
-/// that, the old one is put back.
+/// that (asked twice when nothing was read back), the old one is put back.
 pub fn rename<D>(
     d: &mut D,
     to: &str,
     mut send: impl FnMut(&mut D, &str) -> Sent,
     labels: impl FnOnce(&mut D) -> Result<Vec<String>, String>,
 ) -> Recased {
+    let mut send = |d: &mut D, label: &str| read_as(label, send(d, label));
     let mut first = send(d, to);
     let Some(old) = kept(&first, to) else {
         return Recased {
@@ -93,24 +117,25 @@ pub fn rename<D>(
     }
     let failed = if between.result.ok {
         let mut last = send(d, to);
-        if last.back.as_deref() == Some(to) {
-            last.result.message = format!(
-                "{} (through the temporary label {by:?})",
-                last.result.message
-            );
-            return Recased {
-                sent: Sent {
-                    before: Some(old),
-                    ..last
-                },
-                through: Some(by),
-            };
+        if last.back.is_none() {
+            warn!(%to, message = %last.result.message, "rename: not read back, asked again");
+            last = send(d, to);
+        }
+        if last.result.ok {
+            return done(last, old, by);
         }
         last.result.message
     } else {
         between.result.message
     };
     let mut home = send(d, &old);
+    if home.back.as_deref() == Some(to) {
+        // The answers were lost, not the rename: the device has the new one
+        // and keeps it, as it kept the old one.
+        home.result.ok = true;
+        home.result.message = format!("reads {to:?} ({failed})");
+        return done(home, old, by);
+    }
     home.result.message = if home.result.ok {
         format!("{failed}; {old:?} put back from the temporary label {by:?}")
     } else {
