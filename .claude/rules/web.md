@@ -5,7 +5,7 @@ paths:
 
 # Web app
 
-- Styling lives in `crates/web/public/style.css`: tokens on `:root` (`--surface`, `--accent`, `--ok/--warn/--bad` …), components use only tokens. A new page reuses `.panel`, `.tile`, `.chip`, `table.grid`, `.seg-group`.
+- Styling lives in `crates/web/public/style.css`: tokens on `:root` (`--surface`, `--accent`, `--ok/--warn/--bad` …), components use only tokens. No build step reads it and a browser drops a rule it cannot parse without a word (a stray `}` took every panel's frame for a month, #259): `stylesheet.rs` fails on a brace that does not balance, `dashboard.spec.ts` checks a panel's frame. A new page reuses `.panel`, `.tile`, `.chip`, `table.grid`, `.seg-group`.
 - Pages that hold a chart (the Map) stay mounted across the 3 s device poll: the App renders them by a `Memo` of (view, loaded), and they read `ctl.devices` inside closures. A page rendered inside `move || devices.get()` is rebuilt every poll, so a uPlot chart there would lose its zoom.
 - Charts: `crates/web/public/charts.js` (uPlot, vendored in `public/vendor/uplot`) is called through `wasm_bindgen` (`pages.rs` `chart_latency`) with JSON from `hist::chart_json`. Zoom comes back as `dc-zoom`/`dc-unzoom` DOM events.
 - The hash is the address: a `hashchange` listener moves the view; links may use plain `href="#…"`.
