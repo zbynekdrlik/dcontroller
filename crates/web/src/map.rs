@@ -2877,6 +2877,18 @@ mod tests {
             // Never red: no picture is lost.
             assert_eq!(video_state(&c(100 * warn, 0), span), State::Warn);
         }
+        // The panel's tiles ask it with the chart's own range: any length,
+        // a range under a minute (or none yet) counted as one.
+        for (n, secs, state) in [
+            (1, 0, State::Ok),
+            (2, 0, State::Warn),
+            (1, 59, State::Ok),
+            (2, 119, State::Warn),
+            (2, 120, State::Ok),
+            (u64::MAX, 300, State::Warn),
+        ] {
+            assert_eq!(unlost_state(n, secs), state, "{n} in {secs} s");
+        }
         // A lost frame is red at once, and no latency stays not measured.
         let lost = dcontroller_api::VideoConn {
             lost_5m: 1,
