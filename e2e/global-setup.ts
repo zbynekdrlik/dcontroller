@@ -161,6 +161,12 @@ function startVideo(): Promise<Server[]> {
   const otherAt = at(41);
   const since = at(-600);
   let camReads = 0;
+  // The OBS box is a rig service too, on the node's own port (#259: strih-snv
+  // on 20.12.2026, its OBS's real answer, on the suite's machine). Only a
+  // machine service that lists it makes the server ask it; `GET
+  // /_test/obs?problem=<words>` gives it a problem, without words none.
+  const obs = JSON.parse(readFileSync(resolve(__dirname, "fixtures/rig-status-2026-12-20/strih-snv-obs.json"), "utf8"));
+  let problem: string | null = null;
   const list = listen(VIDEO.list, (url) =>
     url === "/video-nodes.json"
       ? {
@@ -174,6 +180,12 @@ function startVideo(): Promise<Server[]> {
       : null,
   );
   const nodes = listen(VIDEO.nodes, (url) => {
+    if (url === "/api/status")
+      return { ...obs, machine: { name: SERVICE.machine, addresses: [routed.ip] }, ...(problem ? { health: "warn", problems: [problem] } : {}) };
+    if (url.startsWith("/_test/obs")) {
+      problem = new URL(url, "http://x").searchParams.get("problem");
+      return { problem };
+    }
     const head = { schema: 1, read_at: new Date().toISOString(), run_start: "2026-11-20T00:00:00Z", run_id: "e2e:1" };
     // A cambox's read as camera-box 1.8.19 serves it: its outputs, the same
     // flows their receivers report, and an NDI output whose sink is null.
@@ -318,7 +330,11 @@ function startService(at: string): Promise<Server> {
   let v2 = false;
   let state = "on";
   let busy: string | null = null;
+  // A whole status a spec gives it to say instead of its own (#259: a
+  // machine service with its list), until the reset.
+  let says: object | null = null;
   const status = () => {
+    if (says) return says;
     const found = config.ndi.source === "CAM 2";
     return {
       app: "e2e-display",
@@ -375,12 +391,16 @@ function startService(at: string): Promise<Server> {
         } else if (req.method === "POST" && req.url?.startsWith("/_test/busy")) {
           busy = new URL(req.url, "http://x").searchParams.get("error");
           send(200, { busy });
+        } else if (at === "POST /_test/status") {
+          says = JSON.parse(raw) as object;
+          send(200, {});
         } else if (at === "POST /_test/touch") {
           rev += 1;
           send(200, { rev });
         } else if (at === "POST /_test/reset") {
           config = first();
           rev += 1;
+          says = null;
           v2 = false;
           state = "on";
           busy = null;

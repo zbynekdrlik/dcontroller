@@ -297,6 +297,14 @@ pub struct Node {
     /// A rig service's app as it names itself (#198: the Intercom view
     /// keeps the [`views::INTERCOM`] ones). `None` for every other box.
     pub app: Option<String>,
+    /// On a video node's box, the rig service that is the same program
+    /// (#259, `service::programs`: an OBS box's): one box and one row for
+    /// both. `None` for every other box.
+    pub program: Option<Program>,
+    /// A machine service's problems after its first (#259): its row says
+    /// each, the machine's services that do not run among them (they have
+    /// no row of their own).
+    pub problems: Vec<String>,
     /// For an ASIO side: its bridge's node; for a rig service (#197): the
     /// box of its host; for a leg's own box (#198): its service. An
     /// attached box stands under that one. For a machine's part (#260):
@@ -306,7 +314,8 @@ pub struct Node {
     pub tx: usize,
     pub rx: usize,
     /// A rig service switched off (contract v2 §3, #260): its row has a
-    /// hollow dot and says "off", still in its machine (#280).
+    /// hollow dot and says "off", still in its machine (#280). Its video
+    /// node's row alike (#259), as the next.
     pub off: bool,
     /// A rig service that does not answer (its config entry or its machine
     /// service names it, #260): said so, still shown.
@@ -345,7 +354,38 @@ pub struct Node {
     pub ready: Vec<(&'static str, String)>,
 }
 
+/// The rig service a video node's box is too ([`Node::program`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// Its id (`host:port`).
+    pub id: String,
+    pub app: String,
+    pub version: Option<String>,
+    /// Its own health, and its first problem (else its state's word).
+    pub health: State,
+    pub words: String,
+}
+
+impl Program {
+    /// Its app and version, as a service's row names it.
+    pub fn label(&self) -> String {
+        match &self.version {
+            Some(v) => format!("{} {v}", self.app),
+            None => self.app.clone(),
+        }
+    }
+}
+
 impl Node {
+    /// The id of the rig service this box is: a service's own box, or a
+    /// video node's that is the same program (#259). `None` for any other.
+    pub fn service(&self) -> Option<&str> {
+        match self.kind {
+            NodeKind::Service => Some(&self.name),
+            _ => self.program.as_ref().map(|p| p.id.as_str()),
+        }
+    }
+
     /// A box with its name, its kind and its two lines; nothing else said
     /// of it yet (no clock, no state, hanging from nothing).
     pub fn new(name: impl Into<String>, kind: NodeKind, lines: [String; 2]) -> Node {
@@ -361,6 +401,8 @@ impl Node {
             hidden_sources: Vec::new(),
             health: None,
             app: None,
+            program: None,
+            problems: Vec::new(),
             of: None,
             tx: 0,
             rx: 0,
@@ -1620,11 +1662,12 @@ pub fn video_node_of(g: &Graph, name: &str) -> Option<usize> {
         .position(|n| n.kind == NodeKind::Video && n.name.eq_ignore_ascii_case(name))
 }
 
-/// A rig service's box (#197), by its id.
+/// A rig service's box (#197), by its id: its own, or the video node's
+/// that is the same program (#259).
 pub fn service_node_of(g: &Graph, id: &str) -> Option<usize> {
     g.nodes
         .iter()
-        .position(|n| n.kind == NodeKind::Service && n.name.eq_ignore_ascii_case(id))
+        .position(|n| n.service().is_some_and(|s| s.eq_ignore_ascii_case(id)))
 }
 
 /// Whether the network has what `sel` names.

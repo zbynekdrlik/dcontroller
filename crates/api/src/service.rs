@@ -11,9 +11,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod lamp;
+mod program;
 mod v2;
 use lamp::leg_entries;
 pub use lamp::*;
+pub use program::programs;
 pub use v2::*;
 
 /// A leg's arrows (at the service's end, at the far end) as its way:

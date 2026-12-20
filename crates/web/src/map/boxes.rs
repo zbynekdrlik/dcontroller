@@ -133,11 +133,13 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         NodeKind::Device => "",
         NodeKind::Missing => " missing",
         NodeKind::Asio => " asio",
-        NodeKind::Video => " video",
         // Switched off (contract v2, #260) and standing alone (its status
         // names no machine): dimmed as its row would be.
         NodeKind::Service if n.off => " service off",
         NodeKind::Service => " service",
+        // An OBS box's node alike (#259).
+        NodeKind::Video if n.off => " video off",
+        NodeKind::Video => " video",
         NodeKind::Leg => " leg",
         NodeKind::Machine => " machine",
     };
@@ -149,11 +151,9 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
     };
     // A rig service's box (#197) carries its id; its name line is the
     // app it says it is.
-    let service_attr = if n.kind == NodeKind::Service {
-        format!(r#" data-service="{}""#, esc(&n.name))
-    } else {
-        String::new()
-    };
+    let service_attr = n
+        .service()
+        .map_or_else(String::new, |id| format!(r#" data-service="{}""#, esc(id)));
     let (name_line, sub_line) = if n.kind == NodeKind::Service {
         (&n.lines[0], &n.name)
     } else {
@@ -321,8 +321,18 @@ fn third_line(n: &Node, r: super::Rect) -> String {
             r#"<text class="sub" x="{:.1}" y="{:.1}">{}</text>"#,
             r.x + 12.0,
             r.y + 52.0,
-            esc(&short(&n.lines[1], 32))
+            esc(&short(second_words(n), 32))
         ),
+    }
+}
+
+/// A box's second words: its own, or on an OBS box's node (#259) its
+/// service's problem or that it is off, as a service's box says them.
+fn second_words(n: &Node) -> &str {
+    match &n.program {
+        Some(p) if p.health >= State::Warn => &p.words,
+        Some(_) if n.off => "off",
+        _ => &n.lines[1],
     }
 }
 
@@ -334,13 +344,13 @@ fn third_line(n: &Node, r: super::Rect) -> String {
 /// service's own first problem). Its same name, firewall and tally light
 /// stay in its state's words and its hover.
 fn displaced(n: &Node) -> Option<String> {
-    let second = &n.lines[1];
-    let said = n.ready.iter().any(|e| e.1.contains(second.as_str()));
+    let second = second_words(n);
+    let said = n.ready.iter().any(|e| e.1.contains(second));
     let trouble = match n.kind {
         NodeKind::Service => n
             .health
             .is_some_and(|h| h >= State::Warn && second != h.class()),
-        _ => true,
+        _ => !n.off,
     };
     if n.same_name.is_some() || n.leg_open {
         None
@@ -353,7 +363,7 @@ fn displaced(n: &Node) -> Option<String> {
     } else if n.lamp.is_some() || second.is_empty() || said || !trouble {
         None
     } else {
-        Some(second.clone())
+        Some(second.to_owned())
     }
 }
 

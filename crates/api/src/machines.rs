@@ -36,7 +36,7 @@
 //! the one Dante device dcontroller knows of a PC, joined to the PC's name,
 //! #260 "every PC reads as a PC"); a lone part with neither stays a box.
 
-use crate::service::Service;
+use crate::service::{Service, programs};
 use crate::{Device, Devices, MachineJoin, MachineSet, VideoReport};
 
 /// What a part is, in the order a machine lists its parts (its rows, and
@@ -71,7 +71,8 @@ pub struct Part {
     /// The machine a rig service says it runs on (contract v2 §2, its
     /// `machine.name`); for a service a machine service lists that says
     /// none itself (off and older, or down), the machine service's (§4).
-    /// `None` for every other part.
+    /// On a video node's part, what the service that is the same program
+    /// says (#259, an OBS box). `None` for every other part.
     pub said: Option<String>,
     /// The addresses a rig service says its machine has
     /// (`machine.addresses`): the Dante devices listed there now are of
@@ -497,10 +498,13 @@ fn addresses(parts: &[Part], members: &[usize]) -> String {
 /// neither (not on the network, no record), each end of a video line the
 /// Map draws ([`VideoReport::drawn`]) that is none of those, and each rig
 /// service. A Dante device that is a video node too is the node's part
-/// (#124: one name, one box), with both its sides. A service hangs from the
-/// box of its host ([`host_of`]). The page (`map::machines::facts`) and the
-/// server (`machine.rs`, what a join may do) read the parts here, so both
-/// group one rig the same way.
+/// (#124: one name, one box), with both its sides. A service that is the
+/// program a video node's own box is (#259, `service::programs`: an OBS's)
+/// is that box's part, which says the service's word, never a second one;
+/// its node a Dante device's box or drawn nowhere, it is a part of its own.
+/// A service hangs from the box of its host ([`host_of`]). The page
+/// (`map::machines::facts`) and the server (`machine.rs`, what a join may
+/// do) read the parts here, so both group one rig the same way.
 pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) -> Vec<Part> {
     let some = |t: &str| (!t.is_empty()).then(|| t.to_owned());
     // A video node's host: `Some(None)` for a node with none known.
@@ -562,6 +566,7 @@ pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) 
             }
         }
     }
+    let nodes_own = parts.len();
     for c in video.iter().flat_map(|v| v.drawn()) {
         for name in [c.from_name(), c.sink.as_str()] {
             if !has(&parts, name) {
@@ -593,7 +598,25 @@ pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) 
                 .map(|m| m.name.clone())
         })
     };
+    let addresses = |s: &Service| {
+        s.machine
+            .as_ref()
+            .map(|m| m.addresses.clone())
+            .unwrap_or_default()
+    };
+    let programs = programs(video, services);
     for s in services {
+        let node = programs.iter().find(|(_, x)| x.id == s.id).map(|p| p.0);
+        let own = node.and_then(|n| {
+            parts[nodes_own..boxes]
+                .iter_mut()
+                .find(|p| p.name.eq_ignore_ascii_case(n))
+        });
+        if let Some(p) = own {
+            p.said = said(s);
+            p.addresses = addresses(s);
+            continue;
+        }
         let under = host_of(d, &parts[..boxes], &s.host);
         parts.push(Part {
             name: s.id.clone(),
@@ -604,11 +627,7 @@ pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) 
             listed: true,
             macs: Vec::new(),
             said: said(s),
-            addresses: s
-                .machine
-                .as_ref()
-                .map(|m| m.addresses.clone())
-                .unwrap_or_default(),
+            addresses: addresses(s),
         });
     }
     parts

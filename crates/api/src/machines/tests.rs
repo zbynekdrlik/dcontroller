@@ -921,3 +921,120 @@ fn a_machine_of_one_part_by_its_own_join_holds_nothing_and_takes_any_change() {
         Some("strih")
     );
 }
+
+/// SNV on 20.12.2026 (#259): strih-snv and stream-snv each a video node and
+/// an OBS service, both served at :8899, with their machine services; cam2
+/// a camera.
+fn snv_obs() -> (Devices, VideoReport, Vec<Service>) {
+    let node = |name: &str, kind: &str, host: &str, port: u16| crate::VideoNode {
+        name: name.into(),
+        kind: kind.into(),
+        host: Some(host.into()),
+        port: Some(port),
+        ..crate::VideoNode::default()
+    };
+    let conn = |source: &str, sink: &str| crate::VideoConn {
+        source: source.into(),
+        sink: sink.into(),
+        node: sink.into(),
+        kind: "jxs".into(),
+        direction: "in".into(),
+        ..crate::VideoConn::default()
+    };
+    let d = Devices {
+        devices: vec![device("strih-snv-obs", "10.77.7.22")],
+        ..Devices::default()
+    };
+    let v = VideoReport {
+        nodes: vec![
+            node("cam2", "cambox", "10.77.9.62", 8896),
+            node("strih-snv", "obs", "10.77.9.22", 8899),
+            node("stream-snv", "obs", "10.77.9.204", 8899),
+        ],
+        connections: vec![conn("cam2", "strih-snv"), conn("strih-snv", "stream-snv")],
+        ..VideoReport::default()
+    };
+    let strih: (&str, &[&str]) = ("strih-snv", &["10.77.9.22", "10.77.7.22"]);
+    let stream: (&str, &[&str]) = ("stream-snv", &["10.77.9.204", "10.77.7.116"]);
+    let app = |id: &str, app: &str, machine, by| Service {
+        app: Some(app.into()),
+        ..service(id, machine, by)
+    };
+    let s = vec![
+        app("10.77.9.22:8893", "machine", Some(strih), None),
+        app(
+            "10.77.9.22:8899",
+            "obs",
+            Some(strih),
+            Some("10.77.9.22:8893"),
+        ),
+        app("10.77.9.204:8893", "machine", Some(stream), None),
+        app("10.77.9.204:8899", "obs", Some(stream), None),
+    ];
+    (d, v, s)
+}
+
+fn part_names(parts: &[Part]) -> Vec<&str> {
+    parts.iter().map(|p| p.name.as_str()).collect()
+}
+
+#[test]
+fn an_obs_service_and_the_video_node_of_its_box_are_one_part() {
+    let (d, v, s) = snv_obs();
+    let parts = parts_of(&d, Some(&v), &s);
+    assert_eq!(
+        part_names(&parts),
+        [
+            "strih-snv-obs",
+            "cam2",
+            "strih-snv",
+            "stream-snv",
+            "10.77.9.22:8893",
+            "10.77.9.204:8893",
+        ]
+    );
+    // The node's part carries what the service says: its machine's word.
+    let strih = &parts[2];
+    assert_eq!(strih.kind, Kind::Video);
+    assert_eq!(strih.said.as_deref(), Some("strih-snv"));
+    assert_eq!(strih.addresses, ["10.77.9.22", "10.77.7.22"]);
+    // So it alone makes the machine its services name, without its machine
+    // service too.
+    let obs: Vec<Service> = s
+        .iter()
+        .filter(|x| x.app.as_deref() == Some("obs"))
+        .cloned()
+        .collect();
+    let parts = parts_of(&d, Some(&v), &obs);
+    assert_eq!(
+        machines_of(&parts, &[]),
+        [
+            (
+                "strih-snv".to_owned(),
+                true,
+                vec!["strih-snv".to_owned(), "strih-snv-obs".to_owned()]
+            ),
+            ("stream-snv".to_owned(), true, vec!["stream-snv".to_owned()]),
+        ]
+    );
+    assert_eq!(
+        held(&parts, &[], "stream-snv").as_deref(),
+        Some("stream-snv")
+    );
+    // A node the Map draws no box for (left out, #182): the service is a
+    // part of its own.
+    let mut out = v.clone();
+    out.left_out = vec!["stream-snv".into()];
+    let parts = parts_of(&d, Some(&out), &s);
+    assert!(part_names(&parts).contains(&"10.77.9.204:8899"));
+    assert!(!part_names(&parts).contains(&"stream-snv"));
+    // So is every service while no video is read, and a camera's service
+    // beside its camera (another app than the node's kind).
+    assert_eq!(parts_of(&d, None, &s).len(), 1 + s.len());
+    let vcapture = Service {
+        app: Some("vcapture".into()),
+        ..service("10.77.9.62:8896", None, None)
+    };
+    let parts = parts_of(&d, Some(&v), &[vcapture]);
+    assert!(part_names(&parts).contains(&"10.77.9.62:8896"));
+}

@@ -13,7 +13,7 @@ use dcontroller_api::service::{Service, StateReply, StateSet};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::map::{self, Graph, NodeKind};
+use crate::map::{self, Graph};
 use crate::mappage::{self, MapCtl};
 
 const SWITCH_HOVER: &str = "Switches the service's function on or off on its machine (rig-service contract v2). Off: it uses no CPU beyond its API, holds no device and sends nothing to the rig; its API stays reachable.";
@@ -56,10 +56,10 @@ pub fn rows(g: &Graph, services: &[Service], machine: &str) -> Vec<SwitchRow> {
     };
     map::rows_of(g, m)
         .into_iter()
-        .filter(|&r| g.nodes[r].kind == NodeKind::Service)
         .filter_map(|r| {
             let n = &g.nodes[r];
-            let s = services.iter().find(|s| s.id == n.name)?;
+            let id = n.service()?;
+            let s = services.iter().find(|s| s.id == id)?;
             let (state, to) = if s.unreachable() {
                 ("unreachable", None)
             } else if s.off() {
@@ -69,7 +69,11 @@ pub fn rows(g: &Graph, services: &[Service], machine: &str) -> Vec<SwitchRow> {
             };
             Some(SwitchRow {
                 id: s.id.clone(),
-                name: map::machines::part_name(n).to_owned(),
+                // An OBS box's row (#259) goes by its node's name.
+                name: n.program.as_ref().map_or_else(
+                    || map::machines::part_name(n).to_owned(),
+                    map::Program::label,
+                ),
                 state,
                 to,
             })
