@@ -11,6 +11,9 @@ use tracing::warn;
 
 /// How long a request may take: Cloudflare ends one at 100 s.
 pub const REQUEST: Duration = Duration::from_secs(95);
+/// What a change needs at most that reads its devices and writes once: a
+/// scene's save or rename, an RX label's rename.
+pub const ONE_WRITE: Duration = Duration::from_secs(15);
 
 /// A change as it was asked for.
 #[derive(Debug, Clone, Copy)]

@@ -14,13 +14,13 @@
 //! latency, clock and multicast flows are never part of a scene.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use dcontroller_api as api;
 use tracing::{info, warn};
 
-use crate::asked::Asked;
+use crate::asked::{Asked, ONE_WRITE};
 use crate::change::{self, Changes};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
@@ -50,6 +50,9 @@ pub use follow::{FollowStep, follow_step, still_target};
 /// Reads stop as soon as nothing waits.
 pub const SETTLE_READS: usize = 15;
 pub const SETTLE_EVERY: Duration = Duration::from_secs(1);
+/// What a switch needs at most: its rows sent one by one, then the
+/// read-back above.
+const SWITCH: Duration = Duration::from_secs(45);
 /// The longest `at` label of a switch (the browser's local time).
 pub const AT_MAX: usize = 40;
 /// The most receivers one scene covers.
@@ -650,8 +653,23 @@ fn bad(m: String) -> SceneError {
 impl Scenes {
     /// The switch lock, held by a carried rename for its run (#164): it
     /// moves scene rows, so a switch, save, delete, rename or arrival waits.
-    pub fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub fn hold(&self) -> MutexGuard<'_, ()> {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [`Scenes::hold`] for a change of a scene `asked` by a user, refused
+    /// when its turn came too late ([`Asked::in_time`]).
+    fn turn(
+        &self,
+        asked: &Asked<'_>,
+        needs: Duration,
+        undone: &str,
+    ) -> Result<MutexGuard<'_, ()>, SceneError> {
+        let held = self.hold();
+        asked
+            .in_time(needs, undone)
+            .map_err(SceneError::Refused)
+            .map(|()| held)
     }
 
     /// The rows a save of `req.devices` would hold, read live. Refused
@@ -753,7 +771,7 @@ impl Scenes {
         req: &api::SceneSave,
     ) -> Result<api::Scene, SceneError> {
         let user = asked.user;
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.turn(&asked, ONE_WRITE, "nothing saved, ask again")?;
         info!(%user, name = %req.name, devices = ?req.devices, rows = req.rows.len(), "scene: save asked");
         let refuse = |e: SceneError| {
             warn!(%user, name = %req.name, error = %e, "scene: save refused");
@@ -822,7 +840,7 @@ impl Scenes {
         req: &api::SceneApply,
     ) -> Result<api::SceneResult, SceneError> {
         let user = asked.user;
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.turn(&asked, SWITCH, "nothing sent, preview again")?;
         info!(%user, name = %req.name, at = %req.at, rows = ?req.rows, "scene: switch asked");
         let scene = store
             .scene(&req.name)

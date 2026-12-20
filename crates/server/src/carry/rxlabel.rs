@@ -10,7 +10,7 @@ use rusqlite::params;
 use tracing::{info, warn};
 
 use super::channel::moved_text;
-use crate::asked::Asked;
+use crate::asked::{Asked, ONE_WRITE};
 use crate::change::Changes;
 use crate::history::{Store, unix_now};
 
@@ -36,7 +36,16 @@ pub fn relabel_in_scene(scene: &mut api::Scene, device: &str, channel: u16, labe
 pub fn rename(s: &crate::Shared, asked: Asked<'_>, req: &api::Rename) -> api::ChangeResult {
     // Only an RX label has scene rows to change: a scene switch reads them,
     // so the label and its rows change between two switches.
-    let _switch = matches!(req.target, api::RenameTarget::Rx(_)).then(|| s.scenes.hold());
+    let switch = matches!(req.target, api::RenameTarget::Rx(_)).then(|| s.scenes.hold());
+    if switch.is_some()
+        && let Err(message) = asked.in_time(ONE_WRITE, "nothing changed, ask again")
+    {
+        return api::ChangeResult {
+            ok: false,
+            message,
+            channel: None,
+        };
+    }
     let (mut r, after) = s.changes.rename_read(&s.dante, asked.user, req);
     if let (true, api::RenameTarget::Rx(c), Some(label)) = (r.ok, req.target, after) {
         follow(

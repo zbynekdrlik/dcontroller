@@ -30,7 +30,7 @@ use dcontroller_api as api;
 use tracing::{info, warn};
 
 use super::{SceneError, Scenes, listed, live, log_scene, preview_with};
-use crate::asked::Asked;
+use crate::asked::{Asked, ONE_WRITE};
 use crate::carry::store::rename_in_scene;
 use crate::change::Changes;
 use crate::dante::Shared;
@@ -552,7 +552,7 @@ impl Scenes {
         req: &api::SceneRenames,
     ) -> Result<api::ScenePreview, SceneError> {
         let user = asked.user;
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.turn(&asked, ONE_WRITE, "nothing stored, preview again")?;
         info!(%user, name = %req.name, renames = %renames_words(&req.renames), "scene: rename asked");
         let refuse = |m: String| {
             warn!(%user, name = %req.name, message = %m, "scene: rename refused");
