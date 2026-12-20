@@ -35,10 +35,13 @@ def _never_the_live_rig_test(tmp_path_factory, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _never_the_live_lease_watch(tmp_path_factory, monkeypatch):
-    """#259: no test's lease watch reads dev1's lease server or writes the account's state (`RIG_AIRULESET` above
-    keeps it from a real notification)."""
+    """#259: no test's lease watch reads dev1's lease server, writes the account's state or sends a message to a
+    project's live session (`RIG_AIRULESET` above keeps it from the owner's footer)."""
+    base = tmp_path_factory.mktemp("lease-watch")
     monkeypatch.setenv("RIG_LEASE_WATCH_URL", "http://127.0.0.1:9/rig-lease.json")
-    monkeypatch.setenv("RIG_LEASE_WATCH_STATE", str(tmp_path_factory.mktemp("lease-watch") / "reported.json"))
+    monkeypatch.setenv("RIG_LEASE_WATCH_STATE", str(base / "reported.json"))
+    monkeypatch.setenv("RIG_PEER_CHANNEL", str(base / "no-peer-channel.py"))
+    monkeypatch.setenv("RIG_DCONTROLLER_CHECKOUT", str(base / "no-checkout"))
 
 
 @pytest.fixture(autouse=True)
