@@ -844,11 +844,21 @@ fn on_a_dead_label(net: &Net, p: &api::ChannelPlan) -> Vec<String> {
         .collect()
 }
 
+/// A kind of run: its name, the new label, `was`, what the stand-in does,
+/// and whether the scene rows move.
+type Mode = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    fn(&mut Net),
+    bool,
+);
+
 #[test]
 fn no_channel_run_says_all_is_well_with_a_planned_input_on_a_label_it_made_dead() {
     // As the device's (`carry/tests.rs`): each planned input re-patched to
     // each kind of source at each moment of each kind of run.
-    let modes: [(&str, &str, Option<&str>, fn(&mut Net), bool); 8] = [
+    let modes: [Mode; 8] = [
         ("goes through", "LEAD", None, |_| {}, true),
         ("store fails", "LEAD", None, |_| {}, false),
         (
@@ -1048,6 +1058,26 @@ fn a_restore_of_the_old_case_goes_through_a_temporary_label_too() {
     // foh 1, refused again, is said.
     assert!(!r.steps.last().unwrap().ok);
     assert!(r.steps.last().unwrap().message.contains("foh 1 · Lead"));
+}
+
+#[test]
+fn an_input_patched_to_the_label_the_channel_has_again_is_not_sent_to_was() {
+    // TX 1 reads `lead`, the rows name `Vocal mic`: after the restore it
+    // reads `lead` again, and foh 1, patched to `LEAD` meanwhile, hears it.
+    let mut net = Net::new();
+    net.label = "lead".into();
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    net.repatch = Some(Repatch {
+        at: "rename",
+        nth: 2,
+        row: ("foh", 1),
+        to: src("LEAD", DEV),
+    });
+    let p = net.plan("LEAD", Some(FIRST));
+    let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!(net.label, "lead");
+    assert_eq!(net.source("foh", 1), Some(("LEAD".into(), DEV.into())));
 }
 
 #[test]

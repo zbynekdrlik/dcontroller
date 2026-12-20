@@ -1089,11 +1089,15 @@ pub fn says_all_is_well(r: &api::RenameResult) -> bool {
     r.ok || r.restored && back.all(|s| s.ok)
 }
 
+/// A kind of run: its name, what the stand-in does, and whether the stored
+/// names move.
+type Mode = (&'static str, fn(&mut Net), bool);
+
 #[test]
 fn no_run_says_all_is_well_with_a_planned_input_on_a_name_it_made_dead() {
     // Somebody re-patches each planned input, to each kind of source, at
     // each moment of each kind of run.
-    let modes: [(&str, fn(&mut Net), bool); 6] = [
+    let modes: [Mode; 6] = [
         ("goes through", |_| {}, true),
         ("store fails", |_| {}, false),
         ("store fails, name kept", |n| n.refuse_back = true, false),
@@ -1279,6 +1283,18 @@ fn a_receiver_that_answers_again_is_sent_its_rows_once_more() {
         assert!(r.ok, "{lost}: {r:?}");
         assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
     }
+}
+
+#[test]
+fn a_receiver_that_was_sent_nothing_is_no_failure_of_the_restore() {
+    // band is off before its first row: the run stops there and puts back
+    // the name; nothing of band has to go back.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.silent = Some(("band", 1..usize::MAX));
+    let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+    assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+    assert!(!r.rows.iter().any(|x| x.rx_device == "band"));
 }
 
 #[test]
