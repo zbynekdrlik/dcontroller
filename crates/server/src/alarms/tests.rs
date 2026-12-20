@@ -177,7 +177,7 @@ fn a_line_that_loses_pictures_is_named_by_its_ends_as_its_reader_read_them() {
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(
         open[0].words,
-        "cam2 → strih-snv: 4 pictures damaged in 5 min"
+        "cam2 → strih-snv: never arrived 0 · late 0 · damaged 4 in 5 min"
     );
     assert_eq!(
         open[0].read.as_ref().map(|r| r.target.as_str()),

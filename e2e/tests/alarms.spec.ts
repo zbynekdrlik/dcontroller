@@ -54,7 +54,7 @@ test("what goes wrong during a production is an alarm on every page until it end
     const all = [`capture:${VIDEO.cam}`, CLOCK, `event:${EVENT.missing}`, LOST, `lost:dante:${VIDEO.obs}:dante-input`].sort();
     await expect.poll(open, { timeout: 150_000, intervals: [2_000] }).toEqual(all);
     const a = (await alarms()).open.find((x) => x.key === LOST)!;
-    expect(a.words).toMatch(new RegExp(`^${VIDEO.cam} → ${VIDEO.obs}: \\d+ pictures damaged in 5 min$`));
+    expect(a.words).toMatch(new RegExp(`^${VIDEO.cam} → ${VIDEO.obs}: never arrived 0 · late \\d+ · damaged \\d+ in 5 min$`));
     expect([a.project, a.production, a.end, a.reason]).toEqual(["obs", "on", null, null]);
 
     // Its line on the page: each by its newest words, the clock's too, so

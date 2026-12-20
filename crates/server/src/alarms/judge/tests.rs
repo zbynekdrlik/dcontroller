@@ -335,12 +335,12 @@ fn a_line_is_wrong_by_the_maps_red_rule_for_lost_pictures() {
             ),
             (
                 "lost:jxs:strih-snv:JXS cam2 src",
-                "cam2 → strih-snv: 1 pictures damaged in 5 min",
+                "cam2 → strih-snv: never arrived 0 · late 0 · damaged 1 in 5 min",
                 "obs"
             ),
             (
                 "lost:ndi:strih-snv:CG-obs",
-                "CG-obs → strih-snv: 7 pictures lost in 5 min",
+                "CG-obs → strih-snv: never arrived 0 · late 0 · lost 7 in 5 min",
                 "obs"
             ),
         ]
