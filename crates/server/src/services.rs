@@ -349,6 +349,9 @@ struct Slot {
     unasked: u32,
     /// A machine service's answer last counted so, by when it came.
     counted: Option<Instant>,
+    /// A machine service's newest answer that lists services (#259): one
+    /// that lists none is no word, so this one still holds.
+    word: Option<found::Word>,
     /// The bearer token's file its switch sends (#260): its config
     /// entry's, or the one of the entry it was found through.
     token: Option<std::path::PathBuf>,
@@ -372,6 +375,7 @@ impl Slot {
             listed_by: None,
             unasked: 0,
             counted: None,
+            word: None,
             token: None,
         }
     }
@@ -561,6 +565,9 @@ impl Services {
                 Instant::now(),
             );
             let changed = answered && remember(&mut s.drivers, &s.service.status);
+            if answered && let Some(at) = s.at {
+                found::Word::take(&mut s.word, &s.service, at);
+            }
             s.service.tally_drivers = s.drivers.clone();
             s.service.listed_by.clone_from(&s.listed_by);
             let (now, why) = s.service.state();

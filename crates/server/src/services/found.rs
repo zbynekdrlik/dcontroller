@@ -24,6 +24,36 @@ pub const MAX_FOUND: usize = 64;
 /// How often a found service that stopped answering is asked again.
 pub const DOWN_EVERY: Duration = Duration::from_secs(15);
 
+/// A machine service's newest answer that lists services, and when it
+/// came (#259). A machine service always lists at least itself: an answer
+/// with an empty or no `services` says its list could not be read
+/// (mediabox-status with its list file unreadable), which is no word on
+/// any service. Until it lists again, its last list is asked as while it
+/// does not answer, and the count of its answers starts anew.
+#[derive(Debug, Clone)]
+pub struct Word {
+    pub service: svc::Service,
+    pub at: Instant,
+}
+
+impl Word {
+    /// Takes `s`, a machine service's answer of `at`, as its word when it
+    /// lists services.
+    pub(super) fn take(word: &mut Option<Word>, s: &svc::Service, at: Instant) {
+        let lists = s
+            .status
+            .get("services")
+            .and_then(Value::as_array)
+            .is_some_and(|l| !l.is_empty());
+        if lists && s.app.as_deref() == Some(svc::MACHINE_APP) {
+            *word = Some(Word {
+                service: s.clone(),
+                at,
+            });
+        }
+    }
+}
+
 /// Which list of which machine service named a slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -192,6 +222,16 @@ fn at_machine(lister: &svc::Service, id: &str) -> bool {
 }
 
 impl Slot {
+    /// A machine service's word on its services, and whether it is its
+    /// answer now: `None` when it never listed any.
+    fn word_now(&self) -> Option<(&Word, bool)> {
+        if self.service.app.as_deref() != Some(svc::MACHINE_APP) {
+            return None;
+        }
+        let w = self.word.as_ref()?;
+        Some((w, self.service.error.is_none() && self.at == Some(w.at)))
+    }
+
     /// Whether `by`'s `services` list found it.
     fn found_in_services_of(&self, by: &str) -> bool {
         self.found
@@ -208,11 +248,11 @@ impl Slot {
 /// started since. Once it answers, the word on it is its own again.
 pub(super) fn unshown(slots: &[Slot]) -> Vec<String> {
     let mut out = Vec::new();
-    for lister in slots
-        .iter()
-        .filter(|s| s.at.is_some() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
-    {
-        let off = not_running(&lister.service)
+    for lister in slots.iter() {
+        let Some((word, _)) = lister.word_now() else {
+            continue;
+        };
+        let off = not_running(&word.service)
             .into_iter()
             .filter(|(_, why)| *why == Stopped::Off);
         for (id, _) in off {
@@ -220,7 +260,7 @@ pub(super) fn unshown(slots: &[Slot]) -> Vec<String> {
                 s.service.id.eq_ignore_ascii_case(&id)
                     && s.found_in_services_of(&lister.service.id)
                     && s.service.error.is_some()
-                    && s.at < lister.at
+                    && s.at < Some(word.at)
             }) {
                 out.push(id);
             }
@@ -249,27 +289,29 @@ impl Services {
             .collect()
     }
 
-    /// Takes in the `services` list of every machine service that answers.
+    /// Takes in the `services` list of every machine service, as its word
+    /// says it ([`Word`]).
     pub(super) fn find_listed(&self) {
-        let listers: Vec<(svc::Service, Option<Instant>)> = self
+        let listers: Vec<(svc::Service, Instant, bool)> = self
             .slots
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|s| s.at.is_some() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
-            .map(|s| (s.service.clone(), s.at))
+            .filter_map(|s| {
+                let (w, now) = s.word_now()?;
+                Some((w.service.clone(), w.at, now))
+            })
             .collect();
-        for (lister, at) in listers {
+        for (lister, at, now) in listers {
             let (listed, bad) = services_listed(&lister.status);
-            // One that stopped answering says nothing of now: all it
-            // listed is asked.
-            let silent = lister.error.is_some();
-            let stopped = if silent {
-                Vec::new()
-            } else {
+            // One that stopped answering, or answers with no list, says
+            // nothing of now: all it listed last is asked.
+            let stopped = if now {
                 not_running(&lister)
+            } else {
+                Vec::new()
             };
-            self.count_unasked(&lister.id, at.filter(|_| !silent), &listed, &stopped);
+            self.count_unasked(&lister.id, now.then_some(at), &listed, &stopped);
             let listed = self.settled(&lister, listed, &stopped);
             self.take_list(&lister.id, List::Services, &listed, &bad);
         }
@@ -278,7 +320,8 @@ impl Services {
     /// Counts `by`'s answer of `at` as its word on each slot its `services`
     /// list found: whether it still asks for it (#259). An answer counts
     /// once, however often its list is taken in. `None`: it stopped
-    /// answering, and the count starts anew with its next answer.
+    /// answering or lists nothing, and the count starts anew with its next
+    /// answer that lists.
     fn count_unasked(
         &self,
         by: &str,
