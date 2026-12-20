@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::super::run::{Dante, run};
 use super::super::tests::{Repatch, says_all_is_well, up_to};
 use super::*;
-use crate::change::Sent;
+use crate::change::{Sent, Subscribed};
 use crate::scenes::SETTLE_EVERY;
 
 const DEV: &str = "stage-rack";
@@ -621,7 +621,7 @@ impl Dante for Net {
         Ok(vec![self.label.clone(), "Hand mic".into()])
     }
 
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> Subscribed {
         let s = change.source.as_ref().unwrap();
         let k = change.rx_device.clone();
         self.calls.push(format!(
@@ -629,10 +629,13 @@ impl Dante for Net {
             change.rx_channel, s.channel, s.device
         ));
         if self.no_answer(&k) {
-            return api::ChangeResult {
-                ok: false,
-                message: "read before: 0x1000: no reply within the wait".into(),
-                channel: None,
+            return Subscribed {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: "read before: 0x1000: no reply within the wait".into(),
+                    channel: None,
+                },
+                answered: false,
             };
         }
         if self
@@ -643,10 +646,13 @@ impl Dante for Net {
             let rx = &self.rx[&k];
             let now = rx.iter().find(|c| c.channel == change.rx_channel).cloned();
             self.somebody();
-            return api::ChangeResult {
-                ok: false,
-                message: "device refused: busy".into(),
-                channel: now,
+            return Subscribed {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: "device refused: busy".into(),
+                    channel: now,
+                },
+                answered: true,
             };
         }
         let ch = self
@@ -659,10 +665,13 @@ impl Dante for Net {
         ch.source.clone_from(&change.source);
         self.pending.insert((k, change.rx_channel), self.settle);
         self.somebody();
-        api::ChangeResult {
-            ok: true,
-            message: "done".into(),
-            channel: None,
+        Subscribed {
+            result: api::ChangeResult {
+                ok: true,
+                message: "done".into(),
+                channel: None,
+            },
+            answered: true,
         }
     }
 
@@ -942,7 +951,7 @@ fn no_channel_run_says_all_is_well_with_a_planned_input_on_a_label_it_made_dead(
                     let came = net.calls.iter().filter(|c| c.starts_with(at)).count() >= nth;
                     let other = to
                         .as_ref()
-                        .is_none_or(|s| s.device == "player" || s.channel == "Hand mic");
+                        .is_some_and(|s| s.device == "player" || s.channel == "Hand mic");
                     if came && other {
                         let now = net.source(row.0, row.1);
                         let to = to.clone().map(|s| (s.channel, s.device));
@@ -1063,21 +1072,26 @@ fn a_restore_of_the_old_case_goes_through_a_temporary_label_too() {
 #[test]
 fn an_input_patched_to_the_label_the_channel_has_again_is_not_sent_to_was() {
     // TX 1 reads `lead`, the rows name `Vocal mic`: after the restore it
-    // reads `lead` again, and foh 1, patched to `LEAD` meanwhile, hears it.
-    let mut net = Net::new();
-    net.label = "lead".into();
-    net.refuse_subscribe = vec![("band".into(), 6)];
-    net.repatch = Some(Repatch {
-        at: "rename",
-        nth: 2,
-        row: ("foh", 1),
-        to: src("LEAD", DEV),
-    });
-    let p = net.plan("LEAD", Some(FIRST));
-    let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
-    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
-    assert_eq!(net.label, "lead");
-    assert_eq!(net.source("foh", 1), Some(("LEAD".into(), DEV.into())));
+    // reads `lead` again, and foh 1, never sent and patched to `LEAD`
+    // meanwhile, hears it. Also when the labels went through a temporary
+    // one (the second rename back is the first that reads).
+    for (keeps_case, nth) in [(false, 2), (true, 6)] {
+        let mut net = Net::new();
+        net.label = "lead".into();
+        net.keeps_case = keeps_case;
+        net.refuse_subscribe = vec![("band".into(), 6)];
+        net.repatch = Some(Repatch {
+            at: "rename",
+            nth,
+            row: ("foh", 1),
+            to: src("LEAD", DEV),
+        });
+        let p = net.plan("LEAD", Some(FIRST));
+        let r = run(&mut net, &p, up_to(6), || Ok(String::new()));
+        assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+        assert_eq!(net.label, "lead");
+        assert_eq!(net.source("foh", 1), Some(("LEAD".into(), DEV.into())));
+    }
 }
 
 #[test]
@@ -1169,8 +1183,8 @@ fn a_refused_subscription_puts_the_old_label_back_and_the_rows_sent_follow_it() 
     assert_eq!(n.get(), 0, "no scene row moved");
     assert_eq!(r.name, FIRST);
     assert_eq!(net.label, FIRST);
-    // band 6 went, foh 1 was refused: both go back; the rack's own row was
-    // never sent.
+    // band 6 went and goes back. foh 1 was refused and the rack's own row
+    // never sent: both still name the old label, which is there again.
     let after: Vec<&str> = net
         .sent()
         .into_iter()
@@ -1181,7 +1195,6 @@ fn a_refused_subscription_puts_the_old_label_back_and_the_rows_sent_follow_it() 
         vec![
             "rename LEAD -> Vocal mic",
             "subscribe band 6 <- Vocal mic@stage-rack",
-            "subscribe foh 1 <- Vocal mic@stage-rack",
         ]
     );
     assert!(
@@ -1218,11 +1231,8 @@ fn a_label_rename_back_that_fails_moves_every_receiver_and_the_scene_rows_on_to_
     assert!(w.contains(&("restore name", false)));
     assert!(w.contains(&("restore store", true)));
     // foh 1 is refused again: said, left on the old label.
-    assert!(
-        r.steps
-            .iter()
-            .any(|s| s.what == "restore subscription" && !s.ok && s.message.contains("foh 1"))
-    );
+    let last = r.steps.last().unwrap();
+    assert!(!last.ok && last.message.contains("foh 1"), "{last:?}");
 }
 
 #[test]

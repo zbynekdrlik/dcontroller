@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dcontroller_api as api;
-use dstack::arc::client::{REPLY_TIMEOUT, Udp, read_directory};
+use dstack::arc::client::{REPLY_TIMEOUT, ReadError, Udp, read_directory};
 use dstack::arc::control::{self, WriteError};
 use dstack::ctl::Requests;
 use dstack::device::{valid_channel_name, valid_device_name};
@@ -159,7 +159,7 @@ impl Changes {
             &dante.read().unwrap_or_else(|e| e.into_inner()),
             &req.rx_device,
         );
-        self.apply_to(dante, user, req, target)
+        self.apply_to(dante, user, req, target).result
     }
 
     /// As [`Changes::apply`], sent only while the channel's source read
@@ -181,6 +181,7 @@ impl Changes {
             &req.rx_device,
         );
         self.apply_checked(dante, user, req, target, Some((expect, deadline)))
+            .result
     }
 
     /// As [`Changes::apply`], sent to the receiver's ARC at `target` (as
@@ -193,7 +194,7 @@ impl Changes {
         user: &str,
         req: &api::SubscriptionChange,
         target: Option<(Ipv4Addr, Device)>,
-    ) -> api::ChangeResult {
+    ) -> Subscribed {
         self.apply_checked(dante, user, req, target, None)
     }
 
@@ -207,17 +208,13 @@ impl Changes {
         req: &api::SubscriptionChange,
         target: Option<(Ipv4Addr, Device)>,
         expect: Option<(&api::Source, Option<Instant>)>,
-    ) -> api::ChangeResult {
+    ) -> Subscribed {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, rx_device = %req.rx_device, rx_channel = req.rx_channel,
             source = ?req.source, "change: asked");
         if let Err(message) = validate(req) {
             warn!(%user, %message, "change: refused before sending");
-            return api::ChangeResult {
-                ok: false,
-                message,
-                channel: None,
-            };
+            return Subscribed::failed(message, true);
         }
         let Some((ip, device)) = target else {
             let message = format!(
@@ -225,11 +222,7 @@ impl Changes {
                 req.rx_device
             );
             warn!(%user, %message, "change: refused before sending");
-            return api::ChangeResult {
-                ok: false,
-                message,
-                channel: None,
-            };
+            return Subscribed::failed(message, false);
         };
         // Our own change: a read begun before it must not log it back as foreign.
         dante
@@ -248,35 +241,35 @@ impl Changes {
             }),
             _ => None,
         };
-        let run =
-            || -> Result<(control::RxChannel, Vec<control::RxChannel>, Option<String>), String> {
-                let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
-                    .map_err(|e| format!("socket: {e}"))?;
-                let before =
-                    control::rx_channels(&mut udp).map_err(|e| format!("read before: {e}"))?;
-                let ch = find(&before).ok_or_else(|| {
-                    format!("{} has no RX channel {}", device.name, req.rx_channel)
-                })?;
-                if let Some((want, deadline)) = expect {
-                    may_send(
-                        req.rx_channel,
-                        source_of(&ch).as_ref(),
-                        want,
-                        deadline,
-                        Instant::now(),
-                    )?;
-                }
-                let sent = match &req.source {
-                    Some(s) => control::subscribe(&mut udp, req.rx_channel, &s.channel, &s.device),
-                    None => control::unsubscribe(&mut udp, req.rx_channel),
-                };
-                let send_error = sent.err().map(|e| format!("device refused: {e}"));
-                let after =
-                    control::rx_channels(&mut udp).map_err(|e| format!("read back: {e}"))?;
-                Ok((ch, after, send_error))
+        let run = || -> Result<ChannelRead, (String, bool)> {
+            let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
+                .map_err(|e| (format!("socket: {e}"), false))?;
+            let before =
+                control::rx_channels(&mut udp).map_err(|e| (format!("read before: {e}"), false))?;
+            let ch = find(&before).ok_or_else(|| {
+                let why = format!("{} has no RX channel {}", device.name, req.rx_channel);
+                (why, true)
+            })?;
+            if let Some((want, deadline)) = expect {
+                may_send(
+                    req.rx_channel,
+                    source_of(&ch).as_ref(),
+                    want,
+                    deadline,
+                    Instant::now(),
+                )
+                .map_err(|why| (why, true))?;
+            }
+            let sent = match &req.source {
+                Some(s) => control::subscribe(&mut udp, req.rx_channel, &s.channel, &s.device),
+                None => control::unsubscribe(&mut udp, req.rx_channel),
             };
-        let (entry, result) = match run() {
-            Err(message) => {
+            let after =
+                control::rx_channels(&mut udp).map_err(|e| (format!("read back: {e}"), false))?;
+            Ok((ch, after, sent.err()))
+        };
+        let (entry, sent) = match run() {
+            Err((message, answered)) => {
                 warn!(%user, device = %device.name, rx_channel = req.rx_channel, %message, "change: failed");
                 let entry = api::ChangeEntry {
                     at: now(),
@@ -292,21 +285,14 @@ impl Changes {
                     message: message.clone(),
                     ..api::ChangeEntry::default()
                 };
-                (
-                    entry,
-                    api::ChangeResult {
-                        ok: false,
-                        message,
-                        channel: None,
-                    },
-                )
+                (entry, Subscribed::failed(message, answered))
             }
             Ok((before, after, send_error)) => {
                 let now_ch = find(&after);
                 let after_src = now_ch.as_ref().and_then(source_of);
                 let ok = send_error.is_none() && now_ch.is_some() && same(&after_src, &req.source);
                 let message = match (&send_error, ok) {
-                    (Some(e), _) => e.clone(),
+                    (Some(e), _) => format!("device refused: {e}"),
                     (None, true) => "done, read back from the device".into(),
                     (None, false) => format!(
                         "the device answered OK but reports {} now",
@@ -341,14 +327,13 @@ impl Changes {
                     message: message.clone(),
                     ..api::ChangeEntry::default()
                 };
-                (
-                    entry,
-                    api::ChangeResult {
-                        ok,
-                        message,
-                        channel,
-                    },
-                )
+                let result = api::ChangeResult {
+                    ok,
+                    message,
+                    channel,
+                };
+                let answered = answered(send_error.as_ref());
+                (entry, Subscribed { result, answered })
             }
         };
         info!(%user, rx_device = %entry.rx_device, rx_channel = entry.rx_channel, rx_label = %entry.rx_label,
@@ -357,7 +342,48 @@ impl Changes {
         if let Err(e) = self.append(&entry) {
             warn!(error = %e, "changes log: entry not written (it is in the journal above)");
         }
-        result
+        sent
+    }
+}
+
+/// A subscription change's reads: the channel before, every channel after,
+/// and the change's error if any.
+type ChannelRead = (
+    control::RxChannel,
+    Vec<control::RxChannel>,
+    Option<ReadError>,
+);
+
+/// Whether the device answered a request that ended with `error`: a refusal
+/// is an answer, silence is none.
+fn answered(error: Option<&ReadError>) -> bool {
+    !matches!(
+        error,
+        Some(ReadError::Timeout { .. } | ReadError::Io { .. } | ReadError::Stopped)
+    )
+}
+
+/// One subscription change as it went.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Subscribed {
+    pub result: api::ChangeResult,
+    /// The receiver answered everything it was asked, also when it refused
+    /// the change. `false`: a reply was lost, or it is off; the change may
+    /// be there all the same.
+    pub answered: bool,
+}
+
+impl Subscribed {
+    /// Not done, and no channel read back.
+    fn failed(message: String, answered: bool) -> Self {
+        Subscribed {
+            result: api::ChangeResult {
+                ok: false,
+                message,
+                channel: None,
+            },
+            answered,
+        }
     }
 }
 
