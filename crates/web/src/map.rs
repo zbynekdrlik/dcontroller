@@ -2840,6 +2840,44 @@ mod tests {
     }
 
     #[test]
+    fn a_video_lines_duplicated_frames_are_coloured_by_their_rate_a_minute() {
+        // The same fault as a picture lost at the capture, seen at the
+        // receiver, so the owner's rule of 18.12.2026 (#292) holds here
+        // too: up to 1 a minute no colour. PP's event of 20.12.2026: cam4
+        // 3 duplicated in 5 minutes, nothing lost, its line was amber.
+        let c = |dup: u64, skip: u64| dcontroller_api::VideoConn {
+            latency_ms: Some(70.0),
+            duplicated_5m: dup,
+            duplicated_1h: dup,
+            duplicated_6h: dup,
+            skipped_5m: skip,
+            skipped_1h: skip,
+            skipped_6h: skip,
+            ..Default::default()
+        };
+        for (span, ok, warn) in [(Span::M5, 5, 6), (Span::H1, 60, 61), (Span::H6, 360, 361)] {
+            assert_eq!(video_state(&c(0, 0), span), State::Ok, "{span:?}");
+            assert_eq!(video_state(&c(ok, 0), span), State::Ok, "{span:?} {ok}");
+            assert_eq!(video_state(&c(warn, 0), span), State::Warn, "{span:?}");
+            // Duplicated and skipped count together.
+            assert_eq!(video_state(&c(ok, 1), span), State::Warn, "{span:?}");
+            // Never red: no picture is lost.
+            assert_eq!(video_state(&c(100 * warn, 0), span), State::Warn);
+        }
+        // A lost frame is red at once, and no latency stays not measured.
+        let lost = dcontroller_api::VideoConn {
+            lost_5m: 1,
+            ..c(3, 0)
+        };
+        assert_eq!(video_state(&lost, Span::M5), State::Bad);
+        let unmeasured = dcontroller_api::VideoConn {
+            latency_ms: None,
+            ..c(3, 0)
+        };
+        assert_eq!(video_state(&unmeasured, Span::M5), State::Unknown);
+    }
+
+    #[test]
     fn a_cameras_capture_loss_is_its_boxs_badge_and_a_line_in_the_strip() {
         use dcontroller_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
         let mut g = build(&net(), None, Span::H1);
@@ -2964,7 +3002,7 @@ mod tests {
                     ..conn("a", "cam3", "strih")
                 },
                 VideoConn {
-                    duplicated_1h: 1,
+                    duplicated_1h: 61,
                     ..conn("b", "cam3", &dante.to_lowercase())
                 },
                 VideoConn {
@@ -3131,7 +3169,7 @@ mod tests {
         };
         let lost = |c: VideoConn| VideoConn { lost_5m: 3, ..c };
         let dup = |c: VideoConn| VideoConn {
-            duplicated_5m: 1,
+            duplicated_5m: 6,
             ..c
         };
         let span = Span::M5;
