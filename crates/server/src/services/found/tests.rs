@@ -686,6 +686,15 @@ fn a_row_goes_only_after_three_reads_in_a_row_say_so() {
             says(&services, machine, STRIH);
             services.find_listed();
         }
+        // So does the machine's own silence.
+        for _ in 1..MISSES {
+            says(&services, machine, gone);
+            services.find_listed();
+        }
+        for _ in 0..MISSES {
+            refuses(&services, machine);
+            services.find_listed();
+        }
         assert_eq!(drivers().len(), 1);
         // MISSES in a row: it goes.
         for _ in 0..MISSES {
