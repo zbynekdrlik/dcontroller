@@ -1108,6 +1108,17 @@ pub fn read_name_at(ip: Ipv4Addr, device: &Device) -> Result<String, String> {
     control::device_name(&mut udp).map_err(|e| format!("read: {e}"))
 }
 
+/// Reads every label `device` has now, TX and RX, over ARC from our address
+/// `ip`.
+pub fn read_labels_at(ip: Ipv4Addr, device: &Device) -> Result<control::Labels, String> {
+    let seq = AtomicU16::new(1);
+    let requests = Requests::default();
+    let stop = AtomicBool::new(false);
+    let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
+        .map_err(|e| format!("socket: {e}"))?;
+    control::labels(&mut udp).map_err(|e| format!("read: {e}"))
+}
+
 /// Makes the listed devices `names` due for their next periodic read.
 pub fn mark_all_due(dante: &Shared, names: &[String]) {
     let mut st = dante.write().unwrap_or_else(|e| e.into_inner());

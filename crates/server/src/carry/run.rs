@@ -122,6 +122,9 @@ pub trait Dante {
     /// The name the renamed device or channel (`current`: either of its
     /// names) has now, read on its own (`None`: not read).
     fn name(&mut self, current: &str) -> Option<String>;
+    /// Every label the renamed channel's device has, read now: a temporary
+    /// label must be none of them.
+    fn labels(&mut self) -> Result<Vec<String>, String>;
     /// One subscription change.
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult;
     /// The pause between two read-backs.

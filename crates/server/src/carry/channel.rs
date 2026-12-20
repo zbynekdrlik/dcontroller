@@ -21,14 +21,10 @@
 //! live receivers and the scene rows naming `was` move to it.
 
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, AtomicU16};
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use dcontroller_api as api;
-use dstack::arc::client::{REPLY_TIMEOUT, Udp};
-use dstack::arc::control;
-use dstack::ctl::Requests;
 use dstack::device::valid_channel_name;
 use dstack::discover::Device;
 use rusqlite::params;
@@ -46,13 +42,7 @@ mod tests;
 /// Reads the TX channels (numbers and labels) of `device` over ARC from our
 /// address `ip` now.
 pub fn read_tx_at(ip: Ipv4Addr, device: &Device) -> Result<Vec<api::TxChannel>, String> {
-    let seq = AtomicU16::new(1);
-    let requests = Requests::default();
-    let stop = AtomicBool::new(false);
-    let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
-        .map_err(|e| format!("socket: {e}"))?;
-    let labels = control::labels(&mut udp).map_err(|e| format!("read: {e}"))?;
-    Ok(labels
+    Ok(crate::dante::read_labels_at(ip, device)?
         .tx
         .into_iter()
         .map(|(channel, label)| api::TxChannel { channel, label })

@@ -294,6 +294,17 @@ impl run::Dante for Live<'_> {
         }
     }
 
+    fn labels(&mut self) -> Result<Vec<String>, String> {
+        let Subject::Tx { device, .. } = self.what.clone() else {
+            return Err("a device has one name, no labels".into());
+        };
+        let (ip, d) = self
+            .target(&device)
+            .ok_or_else(|| format!("{device} was not listed when the run began"))?;
+        let l = dante::read_labels_at(ip, &d)?;
+        Ok(l.tx.into_values().chain(l.rx.into_values()).collect())
+    }
+
     fn rename(&mut self, from: &str, to: &str) -> Sent {
         let (device, target) = match &self.what {
             Subject::Device { .. } => (from.to_owned(), api::RenameTarget::Device),

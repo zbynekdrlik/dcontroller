@@ -293,6 +293,8 @@ struct Net {
     refuse_rename: bool,
     /// Refuses only the rename back to the first name.
     refuse_back: bool,
+    /// Keeps a name that only changes its case, and answers OK.
+    keeps_case: bool,
     /// The name a rename reads back instead of the real one.
     rename_reads: Option<Option<String>>,
     /// Its name does not read on its own either.
@@ -324,6 +326,7 @@ impl Net {
             settle: 2,
             refuse_rename: false,
             refuse_back: false,
+            keeps_case: false,
             rename_reads: None,
             name_unread: false,
             refuse_subscribe: Vec::new(),
@@ -420,6 +423,18 @@ impl Dante for Net {
         self.calls.push(format!("rename {from} -> {to}"));
         let ok = !self.refuse_rename && !(self.refuse_back && to == "mics");
         let before = Some(self.tx.clone());
+        if ok && self.keeps_case && self.tx.eq_ignore_ascii_case(to) {
+            return Sent {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: format!("the device answered OK but reports {:?} now", self.tx),
+                    channel: None,
+                },
+                back: before.clone(),
+                before,
+                answered: true,
+            };
+        }
         if ok {
             let old = std::mem::replace(&mut self.tx, to.to_owned());
             // Its own subscriptions move with it, as Dante devices do.
@@ -456,6 +471,10 @@ impl Dante for Net {
     fn name(&mut self, device: &str) -> Option<String> {
         self.calls.push(format!("name {device}"));
         (!self.name_unread).then(|| self.tx.clone())
+    }
+
+    fn labels(&mut self) -> Result<Vec<String>, String> {
+        unreachable!("a device's name has no temporary one")
     }
 
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
@@ -876,6 +895,20 @@ fn a_case_only_rename_answered_with_an_error_but_taken_is_not_called_unchanged()
         r.steps.last().unwrap().message,
         "1 subscription(s) at Mics, the name was not put back"
     );
+}
+
+#[test]
+fn a_device_name_the_device_keeps_in_its_case_gets_no_temporary_one() {
+    // A label goes through a temporary one (`channel/tests.rs`); a device
+    // under another name would lose every flow it sends.
+    let mut net = Net::new();
+    net.keeps_case = true;
+    let mut p = net.plan();
+    p.name = "Mics".into();
+    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    assert!(!r.ok && !r.restored, "{r:?}");
+    assert_eq!(r.name, "mics");
+    assert_eq!(net.calls, ["rename mics -> Mics"]);
 }
 
 #[test]
