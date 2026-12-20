@@ -71,6 +71,7 @@ fn line(id: &str, node: &str, source: &str) -> VideoConn {
         node: node.into(),
         source: source.into(),
         sink: node.into(),
+        sink_input: id.rsplit(':').next().unwrap().into(),
         kind: id.split(':').next().unwrap().into(),
         direction: "in".into(),
         age_s: Some(2),
@@ -339,7 +340,7 @@ fn a_line_is_wrong_by_the_maps_red_rule_for_lost_pictures() {
             ),
             (
                 "lost:ndi:strih-snv:CG-obs",
-                "ndi → strih-snv: 7 pictures lost in 5 min",
+                "CG-obs → strih-snv: 7 pictures lost in 5 min",
                 "obs"
             ),
         ]

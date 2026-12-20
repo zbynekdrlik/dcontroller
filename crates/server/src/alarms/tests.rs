@@ -147,6 +147,52 @@ fn during_a_production_a_fault_is_a_row_with_its_start_and_its_end() {
 }
 
 #[test]
+fn a_line_that_loses_pictures_is_named_by_its_ends_as_its_reader_read_them() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.production = Some(true);
+    let id = "jxs:strih-snv:JXS cam2 src";
+    let read: crate::video::ConnRead = serde_json::from_value(serde_json::json!({
+        "id": id, "source": "cam2", "sink": "strih-snv", "sink_input": "JXS cam2 src",
+        "kind": "jxs", "direction": "in", "frames_received": 900,
+    }))
+    .unwrap();
+    v.s.video.write().unwrap().conns.insert(
+        id.to_owned(),
+        crate::video::Seen {
+            node: "strih-snv".into(),
+            conn: read,
+            at: Instant::now(),
+            received: Some(300),
+        },
+    );
+    let lost = api::VideoPoint {
+        t: UNIX,
+        lost: 4,
+        ..api::VideoPoint::default()
+    };
+    db.add_video(id, &lost).unwrap();
+    v.looks(15);
+    let open = v.answer().open;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(
+        open[0].words,
+        "cam2 → strih-snv: 4 pictures damaged in 5 min"
+    );
+    assert_eq!(
+        open[0].read.as_ref().map(|r| r.target.as_str()),
+        Some(id),
+        "its line on the Map"
+    );
+    // Out of the window, and over for its clear time.
+    v.looks(340);
+    assert_eq!(v.open(), [format!("lost:{id}")]);
+    v.looks(5);
+    assert_eq!(v.open(), NONE);
+    assert_eq!(db.ended_alarms(0, 10).unwrap()[0].end, Some(UNIX + 300));
+}
+
+#[test]
 fn the_end_of_a_production_ends_its_open_alarms_with_that_reason() {
     let db = Arc::new(Store::memory().unwrap());
     let mut v = Venue::new(&db);

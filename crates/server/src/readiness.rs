@@ -455,10 +455,11 @@ impl Event {
 }
 
 /// The video network as its reader last saw it ([`crate::video::live`]),
-/// with what [`judge`] reads of a connection: its id, its node, its age,
-/// the frames its newest read received and whether its node counts them,
-/// its JPEG XS window's fps. No windows: never the history DB, so a DB
-/// that fails turns no entry off and costs the Map's reads nothing.
+/// with what [`judge`] and the alarms read of a connection: its id, its
+/// node, its ends, its age, the frames its newest read received and whether
+/// its node counts them, its JPEG XS window's fps. No windows: never the
+/// history DB, so a DB that fails turns no entry off and costs the Map's
+/// reads nothing.
 pub fn video_now(latest: &crate::video::Latest) -> api::VideoReport {
     let (discovery_error, nodes, seen) = crate::video::live(latest);
     let connections = seen
@@ -474,8 +475,13 @@ pub fn video_now(latest: &crate::video::Latest) -> api::VideoReport {
                 counts_received: s.conn.frames_received.as_u64().is_some(),
                 id: s.conn.id,
                 node: s.node,
+                // Its ends: the alarms (#259) name it by them.
+                source: s.conn.source,
+                sink: s.conn.sink,
+                sink_input: s.conn.sink_input,
                 kind: s.conn.kind,
                 direction: s.conn.direction,
+                latency_ms: s.conn.latency_ms,
                 ..api::VideoConn::default()
             }
         })
