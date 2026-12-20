@@ -6,11 +6,14 @@
 //! reads back: the old one, back to it; the new one (the rename back
 //! failed), on to it, the stored names too; none, left as they are.
 
+use std::time::Duration;
+
 use dcontroller_api as api;
 use tracing::{info, warn};
 
 use crate::change::Sent;
 use crate::change::recase::{self, Recased};
+use crate::scenes::SETTLE_EVERY;
 
 /// What a run renames and the receiver channels it carries: a device
 /// (each row keeps its TX label, at the device's new name) or one TX
@@ -137,8 +140,20 @@ pub trait Dante {
     fn labels(&mut self) -> Result<Vec<String>, String>;
     /// One subscription change.
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult;
-    /// The pause between two read-backs.
+    /// The pause between two read-backs ([`SETTLE_EVERY`]).
     fn wait(&mut self);
+    /// The time since the request came in.
+    fn elapsed(&mut self) -> Duration;
+}
+
+/// The longest a run waits for its receivers to be connected again: it
+/// reads them back until they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waits {
+    /// Once they are on the new name.
+    pub forward: Duration,
+    /// Once a restore sent them.
+    pub back: Duration,
 }
 
 /// What a run did so far.
@@ -221,14 +236,16 @@ fn row_now(
 }
 
 /// Reads the rows' receivers until every row has its source under `name`
-/// (and a row connected before is connected again), at most `reads` times.
+/// (and a row connected before is connected again), once at least and for
+/// `limit` at most.
 fn settle(
     d: &mut impl Dante,
     plan: &impl Carrying,
     rows: &[api::Carried],
     name: &str,
-    reads: usize,
+    limit: Duration,
 ) -> Vec<api::ApplyRow> {
+    let until = d.elapsed() + limit;
     let mut receivers: Vec<&str> = Vec::new();
     for r in rows {
         if !receivers
@@ -238,11 +255,12 @@ fn settle(
             receivers.push(&r.rx_device);
         }
     }
-    let mut out = Vec::new();
-    for attempt in 1..=reads.max(1) {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
         let read: Vec<(&str, Result<Vec<api::RxChannel>, String>)> =
             receivers.iter().map(|r| (*r, d.read_rx(r))).collect();
-        out = rows
+        let out: Vec<api::ApplyRow> = rows
             .iter()
             .map(|row| {
                 let got = read
@@ -254,13 +272,13 @@ fn settle(
             .collect();
         if out.iter().all(|r| r.ok) {
             info!(name = %plan.said(name), attempt, rows = rows.len(), "carry: read back settled");
-            break;
+            return out;
         }
-        if attempt < reads {
-            d.wait();
+        if d.elapsed() + SETTLE_EVERY >= until {
+            return out;
         }
+        d.wait();
     }
-    out
 }
 
 fn not_ok(rows: &[api::ApplyRow]) -> String {
@@ -447,7 +465,7 @@ fn restore(
     d: &mut impl Dante,
     plan: &impl Carrying,
     store: Option<impl FnOnce() -> Result<String, String>>,
-    reads: usize,
+    waits: Waits,
     ran: &mut Ran,
 ) -> Restored {
     let unchanged = |name: String| Restored {
@@ -511,7 +529,7 @@ fn restore(
         })
         .cloned()
         .collect();
-    let rows = settle(d, plan, &touched, to, reads);
+    let rows = settle(d, plan, &touched, to, waits.back);
     let ok = rows.iter().all(|r| r.ok);
     // Said by the name it has again: the one it read when the run began
     // (the rows were checked against the name they named).
@@ -537,14 +555,14 @@ fn restore(
 }
 
 /// Runs a confirmed plan: rename (none when it is renamed already),
-/// re-subscribe, read back (at most `reads` reads), then `store` (the
+/// re-subscribe, read back (for as long as `waits` says), then `store` (the
 /// stored names, all or nothing; run once: by the run, or by the restore
 /// when the device or channel keeps the new name). Any failure stops it
 /// and restores what changed.
 pub fn run(
     d: &mut impl Dante,
     plan: &impl Carrying,
-    reads: usize,
+    waits: Waits,
     store: impl FnOnce() -> Result<String, String>,
 ) -> api::RenameResult {
     let mut ran = Ran::default();
@@ -615,7 +633,7 @@ pub fn run(
         );
     }
     let forward = if r.ok {
-        carry_and_read(d, plan, reads, &mut ran)
+        carry_and_read(d, plan, waits, &mut ran)
     } else {
         Err(r.message.clone())
     };
@@ -650,7 +668,7 @@ pub fn run(
         Err(why) => {
             warn!(device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
                 %why, sent = ran.sent.len(), "carry: failed, restoring");
-            let r = restore(d, plan, store, reads, &mut ran);
+            let r = restore(d, plan, store, waits, &mut ran);
             result(r.name, false, true, r.kept_new, ran.steps, r.rows)
         }
     }
@@ -661,11 +679,11 @@ pub fn run(
 fn carry_and_read(
     d: &mut impl Dante,
     plan: &impl Carrying,
-    reads: usize,
+    waits: Waits,
     ran: &mut Ran,
 ) -> Result<Vec<api::ApplyRow>, String> {
     carry_rows(d, plan, ran)?;
-    let rows = settle(d, plan, plan.rows(), plan.new_name(), reads);
+    let rows = settle(d, plan, plan.rows(), plan.new_name(), waits.forward);
     if rows.iter().all(|r| r.ok) {
         ran.steps.push(step(
             "read back",

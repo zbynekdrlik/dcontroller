@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -46,12 +47,15 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-/// How many times a run reads the receivers back after re-subscribing
-/// them, [`crate::scenes::SETTLE_EVERY`] apart: Dante hardware resolves a
-/// renamed source in seconds, dstack's own device took up to ~8 s for a
-/// new flow (E2E, #168); a rename moves several at once, so it reads a few
-/// more times than a scene switch. Reads stop as soon as every row is there.
-pub const SETTLE_READS: usize = 20;
+/// How long a run waits for the receivers after re-subscribing them: Dante
+/// hardware resolves a renamed source in seconds, dstack's own device took
+/// up to ~8 s for a new flow (E2E, #168); a rename moves several at once,
+/// so it waits a little longer than a scene switch. The wait ends as soon
+/// as every row is there.
+pub const WAITS: run::Waits = run::Waits {
+    forward: Duration::from_secs(20),
+    back: Duration::from_secs(20),
+};
 
 /// The plan of renaming `req.device` to `req.name`, from `devices` (every
 /// listed receiver read just now, and the remembered ones in `absent`),
@@ -249,9 +253,30 @@ struct Live<'a> {
     user: &'a str,
     targets: BTreeMap<String, (Ipv4Addr, Device)>,
     what: Subject,
+    /// When the request came in.
+    since: Instant,
 }
 
-impl Live<'_> {
+impl<'a> Live<'a> {
+    /// A run of `what` for a request that came in at `since`, over the
+    /// devices listed now.
+    fn new(
+        dante: &'a Shared,
+        changes: &'a Changes,
+        user: &'a str,
+        what: Subject,
+        since: Instant,
+    ) -> Self {
+        Live {
+            dante,
+            changes,
+            user,
+            targets: listed_targets(dante),
+            what,
+            since,
+        }
+    }
+
     fn target(&self, name: &str) -> Option<(Ipv4Addr, Device)> {
         let key = match &self.what {
             Subject::Device { old, new } if name.eq_ignore_ascii_case(new) => old.as_str(),
@@ -326,6 +351,10 @@ impl run::Dante for Live<'_> {
 
     fn wait(&mut self) {
         std::thread::sleep(crate::scenes::SETTLE_EVERY);
+    }
+
+    fn elapsed(&mut self) -> Duration {
+        self.since.elapsed()
     }
 }
 
@@ -443,29 +472,19 @@ fn listed_targets(dante: &Shared) -> BTreeMap<String, (Ipv4Addr, Device)> {
 }
 
 /// Runs a plan confirmed and planned again live ([`run::run`] over the
-/// live network), makes `due` read again, and logs the run.
+/// live network `d`), makes `due` read again, and logs the run.
 fn run_live(
-    dante: &Shared,
-    changes: &Changes,
-    user: &str,
-    what: Subject,
+    mut d: Live<'_>,
     plan: &impl run::Carrying,
     due: &[String],
     store: impl FnOnce() -> Result<String, String>,
 ) -> api::RenameResult {
-    let mut d = Live {
-        dante,
-        changes,
-        user,
-        targets: listed_targets(dante),
-        what: what.clone(),
-    };
-    let result = run::run(&mut d, plan, SETTLE_READS, store);
-    dante::mark_all_due(dante, due);
-    info!(%user, device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
+    let result = run::run(&mut d, plan, WAITS, store);
+    dante::mark_all_due(d.dante, due);
+    info!(user = %d.user, device = %plan.device(), old = %plan.said(plan.old_name()), new = %plan.said(plan.new_name()),
         ok = result.ok, restored = result.restored, kept_new = result.kept_new, now = %result.name,
         "carry: done");
-    log(changes, user, &what, plan, &result);
+    log(d.changes, d.user, &d.what, plan, &result);
     result
 }
 
@@ -537,6 +556,7 @@ impl Carry {
         user: &str,
         confirmed: &api::RenamePlan,
     ) -> Result<api::RenameResult, String> {
+        let since = Instant::now();
         let _one = self.one(scenes);
         info!(%user, device = %confirmed.device, name = %confirmed.name,
             rows = confirmed.subscriptions.len(), "carry: asked");
@@ -560,7 +580,8 @@ impl Carry {
             old: live.device.clone(),
             new: live.name.clone(),
         };
-        Ok(run_live(dante, changes, user, what, &live, &due, || {
+        let d = Live::new(dante, changes, user, what, since);
+        Ok(run_live(d, &live, &due, || {
             store.carry_name(&live.device, &live.name).map(|m| m.text())
         }))
     }

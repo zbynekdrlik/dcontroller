@@ -4,10 +4,13 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use super::super::run::{Dante, run};
+use super::super::tests::up_to;
 use super::*;
 use crate::change::Sent;
+use crate::scenes::SETTLE_EVERY;
 
 const DEV: &str = "stage-rack";
 
@@ -396,6 +399,8 @@ struct Net {
     name_unread: bool,
     refuse_subscribe: Vec<(String, u16)>,
     calls: Vec<String>,
+    /// The time gone: the waits (it answers at once).
+    clock: Duration,
 }
 
 const FIRST: &str = "Vocal mic";
@@ -422,6 +427,7 @@ impl Net {
             name_unread: false,
             refuse_subscribe: Vec::new(),
             calls: Vec::new(),
+            clock: Duration::ZERO,
         }
     }
 
@@ -606,6 +612,11 @@ impl Dante for Net {
 
     fn wait(&mut self) {
         self.calls.push("wait".into());
+        self.clock += SETTLE_EVERY;
+    }
+
+    fn elapsed(&mut self) -> Duration {
+        self.clock
     }
 }
 
@@ -633,7 +644,7 @@ fn a_channel_run_renames_resubscribes_reads_back_and_moves_the_scene_rows() {
     let mut net = Net::new();
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert!(!r.restored && !r.kept_new);
     assert_eq!(r.name, "LEAD");
@@ -684,7 +695,7 @@ fn a_label_the_device_keeps_in_its_case_goes_through_a_temporary_one() {
     net.keeps_case = true;
     let p = net.plan("VOCAL MIC", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert_eq!(
         (r.name.as_str(), net.label.as_str()),
@@ -718,7 +729,7 @@ fn a_label_the_device_keeps_in_its_case_goes_through_a_temporary_one() {
     // sent (Dante matches labels case aside, no receiver lost it).
     let mut net = Net::new();
     let p = net.plan("VOCAL MIC", None);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert_eq!(net.sent(), vec!["rename Vocal mic -> VOCAL MIC"]);
 }
@@ -730,7 +741,7 @@ fn a_new_case_refused_after_the_temporary_label_puts_the_old_label_back() {
     net.refuse_nth = vec![3];
     let p = net.plan("VOCAL MIC", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
     assert_eq!((r.name.as_str(), net.label.as_str()), (FIRST, FIRST));
     assert_eq!(n.get(), 0, "no scene row moved");
@@ -761,7 +772,7 @@ fn a_temporary_label_refused_changes_nothing() {
     net.keeps_case = true;
     net.refuse_nth = vec![2];
     let p = net.plan("VOCAL MIC", None);
-    let r = run(&mut net, &p, 20, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
     assert!(!r.ok && !r.restored, "{r:?}");
     assert_eq!((r.name.as_str(), net.label.as_str()), (FIRST, FIRST));
     assert_eq!(net.sent().len(), 2, "{:?}", net.sent());
@@ -780,7 +791,7 @@ fn a_label_left_on_the_temporary_one_is_tried_back_once_more_and_said() {
         net.refuse_nth = refused;
         let p = net.plan("VOCAL MIC", None);
         let n = Cell::new(0);
-        let r = run(&mut net, &p, 20, stored(&n));
+        let r = run(&mut net, &p, up_to(20), stored(&n));
         assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
         assert_eq!((r.name.as_str(), net.label.as_str()), (name, name));
         assert_eq!(n.get(), 0);
@@ -804,7 +815,7 @@ fn a_restore_of_the_old_case_goes_through_a_temporary_label_too() {
     net.keeps_case = true;
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan("VOCAL MIC", None);
-    let r = run(&mut net, &p, 20, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
     assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
     assert_eq!((r.name.as_str(), net.label.as_str()), (FIRST, FIRST));
     assert_eq!(
@@ -839,7 +850,7 @@ fn a_new_case_that_stays_when_put_back_takes_every_receiver_with_it() {
     net.refuse_nth = vec![6];
     let p = net.plan("VOCAL MIC", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && r.kept_new, "{r:?}");
     assert_eq!(
         (r.name.as_str(), net.label.as_str()),
@@ -861,7 +872,7 @@ fn a_refused_label_rename_read_back_as_the_old_one_sends_nothing_else() {
     net.refuse_rename = true;
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && !r.restored);
     assert_eq!(r.name, FIRST);
     assert_eq!(n.get(), 0);
@@ -876,7 +887,7 @@ fn a_label_rename_not_read_back_is_put_back_and_nothing_is_subscribed() {
     net.rename_reads = Some(None);
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 3, stored(&n));
+    let r = run(&mut net, &p, up_to(3), stored(&n));
     assert!(!r.ok && r.restored);
     assert_eq!(n.get(), 0);
     assert_eq!(
@@ -892,7 +903,7 @@ fn a_refused_subscription_puts_the_old_label_back_and_the_rows_sent_follow_it() 
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && !r.kept_new);
     assert_eq!(n.get(), 0, "no scene row moved");
     assert_eq!(r.name, FIRST);
@@ -935,7 +946,7 @@ fn a_label_rename_back_that_fails_moves_every_receiver_and_the_scene_rows_on_to_
     net.refuse_back = true;
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && r.kept_new);
     assert_eq!(r.name, "LEAD");
     assert_eq!(net.label, "LEAD");
@@ -960,7 +971,7 @@ fn a_run_with_was_sends_no_rename_and_moves_the_receivers_and_scene_rows() {
     let p = net.plan("01", Some(FIRST));
     assert!(p.renamed);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert_eq!(r.name, "01");
     assert_eq!(n.get(), 1);
@@ -980,7 +991,7 @@ fn a_run_with_was_that_fails_puts_no_label_back_and_rolls_forward() {
     net.refuse_subscribe = vec![("band".into(), 6)];
     let p = net.plan("01", Some(FIRST));
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && r.kept_new);
     assert_eq!(r.name, "01");
     assert!(!net.calls.iter().any(|c| c.starts_with("rename")));
@@ -1097,7 +1108,7 @@ fn a_receiver_already_on_the_new_label_is_never_sent_nor_put_back() {
             net.refuse_subscribe = vec![("foh".into(), 1)];
         }
         let p = net.plan("LEAD", None);
-        let r = run(&mut net, &p, 20, || Ok(String::new()));
+        let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
         assert_eq!(r.ok, !refuse, "{r:?}");
         assert!(
             !net.calls.iter().any(|c| c.starts_with("subscribe zvukar")),
@@ -1114,7 +1125,7 @@ fn a_was_plan_whose_channel_reads_the_new_label_in_another_case_sends_the_rename
     net.label = "lead".into();
     let p = net.plan("LEAD", Some(FIRST));
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert_eq!(r.name, "LEAD");
     assert_eq!(net.label, "LEAD");
@@ -1127,7 +1138,7 @@ fn a_was_plan_whose_channel_reads_the_new_label_in_another_case_sends_the_rename
     net.label = "lead".into();
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan("LEAD", Some(FIRST));
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
     assert_eq!(r.name, "lead");
     assert_eq!(net.label, "lead");
@@ -1159,7 +1170,7 @@ fn a_label_restore_that_cannot_read_the_label_says_so_in_the_labels_words() {
         let p = net.plan("LEAD", None);
         net.rename_reads = Some(reads.map(Into::into));
         net.name_unread = true;
-        let r = run(&mut net, &p, 3, || Ok(String::new()));
+        let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
         assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
         assert_eq!(r.steps.last().unwrap().message, said, "{reads:?}");
     }
@@ -1225,7 +1236,7 @@ fn a_case_only_was_run_says_the_label_it_renamed_from_and_put_back() {
     net.label = "lead".into();
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan("LEAD", Some(FIRST));
-    let r = run(&mut net, &p, 20, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
     assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
     assert_eq!(
         r.steps.last().unwrap().message,
@@ -1264,7 +1275,7 @@ fn an_exact_was_runs_entry_names_the_label_the_rows_came_from() {
     let mut net = Net::new();
     net.label = "LEAD".into();
     let p = net.plan("LEAD", Some(FIRST));
-    let r = run(&mut net, &p, 20, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
     assert!(r.ok, "{r:?}");
     let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
     let changes = Changes::new(file.to_path_buf());

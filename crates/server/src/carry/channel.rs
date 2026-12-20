@@ -21,6 +21,7 @@
 //! live receivers and the scene rows naming `was` move to it.
 
 use std::net::Ipv4Addr;
+use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -30,7 +31,7 @@ use dstack::discover::Device;
 use rusqlite::params;
 use tracing::{info, warn};
 
-use super::{Carry, Subject, live_receivers, run_live};
+use super::{Carry, Live, Subject, live_receivers, run_live};
 use crate::change::Changes;
 use crate::dante::Shared;
 use crate::history::{Store, unix_now};
@@ -450,6 +451,7 @@ impl Carry {
         user: &str,
         confirmed: &api::ChannelPlan,
     ) -> Result<api::RenameResult, String> {
+        let since = Instant::now();
         let _one = self.one(scenes);
         info!(%user, device = %confirmed.device, channel = confirmed.channel,
             label = %confirmed.label, name = %confirmed.name, renamed = confirmed.renamed,
@@ -495,7 +497,8 @@ impl Carry {
             device: live.device.clone(),
             channel: live.channel,
         };
-        let mut result = run_live(dante, changes, user, what, &live, &due, || {
+        let d = Live::new(dante, changes, user, what, since);
+        let mut result = run_live(d, &live, &due, || {
             store
                 .carry_label(&live.device, &live.label, &live.name)
                 .map(|m| moved_text(&m))
