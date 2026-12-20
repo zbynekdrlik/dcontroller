@@ -162,6 +162,37 @@ fn well() -> Reads {
             ..api::Clocks::default()
         },
         clocks_silent: Some(Duration::from_secs(1)),
+        production_service: None,
+        production_silent: None,
+        history: None,
+        unix: 1_797_000_000,
+    }
+}
+
+/// Every line's and camera's read stored a moment ago, nothing lost.
+fn stored(r: &mut Reads) {
+    let ids: Vec<String> = r
+        .video
+        .connections
+        .iter()
+        .map(|c| c.id.clone())
+        .chain(
+            r.video
+                .nodes
+                .iter()
+                .map(|n| crate::video::capture_id(&n.name)),
+        )
+        .collect();
+    let newest = r.unix - 5;
+    let losses = r.losses.get_or_insert_with(Default::default);
+    for id in ids {
+        losses.insert(
+            id,
+            Lost {
+                newest,
+                ..Lost::default()
+            },
+        );
     }
 }
 
@@ -666,6 +697,229 @@ fn clocks_in_holdover_count_with_the_many_and_a_long_one_lost_its_lock() {
     }
     r.clocks.services[0].error = Some("timed out".into());
     assert_eq!(keys(&look(&r)), ["clocks"]);
+}
+
+#[test]
+fn the_production_service_in_trouble_or_silent_during_a_yes_is_its_own_alarm() {
+    // 20.12.2026: stream's OBS did not stream, restreamer said so in its
+    // health, its event entry reads another field: nothing said it.
+    let id = format!("{STREAM}:8910");
+    let mut r = well();
+    r.production_service = Some(id.clone());
+    let key = format!("production:{id}");
+    assert_eq!(look(&r).get(&key), Some(&Verdict::Over("")));
+    r.services[3].health = Some("bad".into());
+    r.services[3].problems = vec!["stream OBS is not streaming".into()];
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [(
+            key.as_str(),
+            "restreamer: stream OBS is not streaming",
+            "restreamer"
+        )]
+    );
+    // A warning with a problem too.
+    r.services[3].health = Some("warn".into());
+    assert_eq!(keys(&look(&r)), [key.as_str()]);
+    // Silent after its "yes": nothing until ten minutes, then its alarm.
+    let mut r = well();
+    r.production_service = Some(id.clone());
+    down(&mut r.services[3]);
+    r.production_silent = Some(Duration::from_secs(599));
+    let entries: Vec<Entry> = event_set()
+        .into_iter()
+        .filter(|e| e.name != "restreamer")
+        .collect();
+    assert!(!judge(&entries, &r, &[]).contains_key(&key));
+    r.production_silent = Some(Duration::from_secs(601));
+    assert_eq!(
+        wrongs(&judge(&entries, &r, &[])),
+        [(
+            key.as_str(),
+            "restreamer: production not read for 10 min",
+            "restreamer"
+        )]
+    );
+    // Its event entry says it already: a part of that.
+    assert_eq!(part(&look(&r), &key), Some("event:restreamer"));
+}
+
+#[test]
+fn most_of_what_answered_going_silent_at_once_is_one_network_alarm() {
+    // The box's own link down for 75 s made 14 alarms: everything it
+    // reads over the LAN fell silent within a minute.
+    let mut r = well();
+    for s in &mut r.services {
+        s.error = Some("timed out".into());
+        s.age_s = Some(75);
+    }
+    for n in &mut r.video.nodes {
+        n.error = Some("timed out".into());
+        n.age_s = Some(80);
+    }
+    for c in &mut r.video.connections {
+        c.age_s = Some(80);
+    }
+    r.clocks.services[0].error = Some("timed out".into());
+    r.clocks.services[0].age_s = Some(70);
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [(
+            "network",
+            "dcontroller hears nothing from 10 of 10",
+            "dcontroller"
+        )]
+    );
+    for key in [
+        "silent:strih-snv",
+        "silent:stream-snv",
+        "event:cam2",
+        "event:shading",
+        "event:TV 2",
+        &format!("still:{LINE2}"),
+    ] {
+        assert_eq!(part(&l, key), Some("network"), "{key}");
+    }
+    // An hour on, the same.
+    for s in &mut r.services {
+        s.age_s = Some(3675);
+    }
+    for n in &mut r.video.nodes {
+        n.age_s = Some(3680);
+    }
+    r.clocks.services[0].age_s = Some(3670);
+    assert_eq!(keys(&look(&r)), ["network"]);
+    // One box gone is no network: it is its own.
+    let mut r = well();
+    node_down(&mut r, "strih-snv");
+    host_down(&mut r, STRIH);
+    assert_eq!(keys(&look(&r)), ["silent:strih-snv"]);
+}
+
+#[test]
+fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
+    // 20.12.2026 20:26:03-20:29:54 strih's OBS was down while camera-box's
+    // log follower on its port answered: five alarms, none said OBS.
+    let obs = |r: &mut Reads| {
+        r.services.push(service(
+            &format!("{STRIH}:8899"),
+            json!({"app": "obs", "health": "ok",
+                "machine": {"name": "strih-snv", "addresses": [STRIH]}}),
+        ));
+        r.services.len() - 1
+    };
+    let mut r = well();
+    let i = obs(&mut r);
+    down(&mut r.services[i]);
+    for id in [LINE2, LINE3, GRAPHICS] {
+        conn(&mut r, id).received = Some(0);
+    }
+    r.dante
+        .devices
+        .devices
+        .retain(|d| d.name != "strih-snv-obs");
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [("silent:strih-snv", "OBS on strih-snv does not run", "obs")]
+    );
+    for key in [
+        &format!("still:{LINE2}"),
+        "event:graphics",
+        "event:strih PC",
+    ] {
+        assert_eq!(part(&l, key), Some("silent:strih-snv"), "{key}");
+    }
+    // What else runs on the box is judged as before.
+    assert_eq!(l.get("event:shading"), Some(&Verdict::Over("")));
+    // Its own problem says why.
+    let mut r = well();
+    let i = obs(&mut r);
+    r.services[i].health = Some("bad".into());
+    r.services[i].problems = vec!["the program froze".into()];
+    assert_eq!(
+        wrongs(&look(&r)),
+        [(
+            "silent:strih-snv",
+            "OBS on strih-snv: the program froze",
+            "obs"
+        )]
+    );
+    // Without its service: every input that counts frames stands still.
+    let mut r = well();
+    for id in [LINE2, LINE3, GRAPHICS] {
+        conn(&mut r, id).received = Some(0);
+    }
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [(
+            "silent:strih-snv",
+            "OBS on strih-snv: no input receives frames",
+            "obs"
+        )]
+    );
+    // One input of several standing still is that line's.
+    let mut r = well();
+    conn(&mut r, LINE2).received = Some(0);
+    assert_eq!(keys(&look(&r)), [format!("still:{LINE2}").as_str()]);
+}
+
+#[test]
+fn a_line_with_no_stored_read_cannot_be_told_and_the_store_that_failed_is_said() {
+    // A DB that took no writes: an open loss alarm ended "over" while the
+    // line lost 40 pictures every 10 s.
+    let mut r = well();
+    stored(&mut r);
+    r.losses.as_mut().unwrap().remove(LINE2);
+    let l = look(&r);
+    assert!(!l.contains_key(&format!("lost:{LINE2}")));
+    assert_eq!(
+        wrongs(&l),
+        [(
+            "reader:history",
+            "history DB: video reads not stored",
+            "dcontroller"
+        )]
+    );
+    // An old row is no read of now either.
+    let mut r = well();
+    stored(&mut r);
+    r.losses.as_mut().unwrap().get_mut(LINE3).unwrap().newest = r.unix - 120;
+    assert!(!look(&r).contains_key(&format!("lost:{LINE3}")));
+    // The DB answered with an error.
+    let mut r = well();
+    r.history = Some("disk I/O error".into());
+    assert_eq!(
+        wrongs(&look(&r)),
+        [(
+            "reader:history",
+            "history DB: disk I/O error",
+            "dcontroller"
+        )]
+    );
+}
+
+#[test]
+fn a_camera_left_out_of_the_map_is_not_judged_nor_what_names_it() {
+    // A camera switched off and left out (not today): its entry, its
+    // shading and its screen made three alarms.
+    let mut r = well();
+    node_down(&mut r, "cam3");
+    host_down(&mut r, CAM3);
+    r.services[2].status["cameras"]["cam3"]["control"] = json!("relay-unreachable");
+    r.video.left_out = vec!["cam3".into()];
+    let l = look(&r);
+    assert_eq!(wrongs(&l), []);
+    for key in ["event:cam3", "event:cam3 shading", "event:cam3 screen"] {
+        assert_eq!(
+            l.get(key),
+            Some(&Verdict::Over("left out of the Map")),
+            "{key}"
+        );
+    }
 }
 
 #[test]

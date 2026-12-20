@@ -268,6 +268,60 @@ fn a_production_that_ends_ends_its_open_alarms_and_forgets_the_rest() {
 }
 
 #[test]
+fn nothing_new_starts_while_the_production_ends_and_what_is_open_goes_on() {
+    // The crew switches the rig off after the event: what goes silent then
+    // is no alarm of the production.
+    let mut t = open();
+    t.set_starts(false);
+    for up in (25..=120).step_by(5) {
+        let steps = look(&mut t, up, &[("x", wrong("x")), ("y", wrong("y"))]);
+        assert_eq!(started(&steps), Vec::<&str>::new(), "{up}");
+    }
+    assert_eq!(t.open().len(), 1);
+    // What is open still ends.
+    let mut steps = Vec::new();
+    for up in (125..=160).step_by(5) {
+        steps.extend(look(&mut t, up, &[("x", Verdict::Over(""))]));
+    }
+    assert_eq!(ended(&steps), [("x", OVER, 125)]);
+    // Starts again once allowed, from nothing.
+    t.set_starts(true);
+    for up in (165..=180).step_by(5) {
+        assert_eq!(look(&mut t, up, &[("y", wrong("y"))]), []);
+    }
+    assert_eq!(started(&look(&mut t, 185, &[("y", wrong("y"))])), ["y"]);
+}
+
+#[test]
+fn a_row_open_across_a_long_stop_ends_when_it_was_last_judged() {
+    // The box was off a week: the alarm it left open is over, and its end
+    // is when the server before last looked at it, not a week later.
+    let a = api::Alarm {
+        key: "x".into(),
+        words: "x".into(),
+        last: "x".into(),
+        project: "obs".into(),
+        start: UNIX - 9000,
+        end: None,
+        reason: None,
+        production: On,
+        read: None,
+    };
+    let mut t = Tracker::restored(vec![a.clone()]).judged(Some(UNIX - 7 * 86_400 + 60));
+    let steps = look(&mut t, 0, &[("x", Verdict::Over(""))]);
+    assert_eq!(steps.len(), 1);
+    let Step::Ended(e) = &steps[0] else { panic!() };
+    assert_eq!(
+        (e.end, e.reason.as_deref()),
+        (Some(UNIX - 9000), Some(OVER_WHILE_DOWN)),
+        "never before its start"
+    );
+    let mut t = Tracker::restored(vec![a]).judged(Some(UNIX - 600));
+    let steps = look(&mut t, 0, &[("x", Verdict::Over(""))]);
+    assert_eq!(ended(&steps), [("x", OVER_WHILE_DOWN, -600)]);
+}
+
+#[test]
 fn the_open_ones_are_given_newest_first() {
     let mut t = open();
     for up in (30..=50).step_by(5) {

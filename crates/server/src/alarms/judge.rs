@@ -49,6 +49,14 @@ pub struct Reads {
     /// The age of the newest clock read of a Dante device, when two or
     /// more have been read (one alone may be off).
     pub clocks_silent: Option<Duration>,
+    /// The service whose read says a production runs (its id), and for how
+    /// long it has been silent since it said "yes".
+    pub production_service: Option<String>,
+    pub production_silent: Option<Duration>,
+    /// The history DB's error, when it failed now.
+    pub history: Option<String>,
+    /// The wall clock's unix seconds at this look.
+    pub unix: i64,
 }
 
 /// The project that can act on an app: its own name, but for those whose

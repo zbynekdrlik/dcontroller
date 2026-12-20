@@ -218,6 +218,7 @@ impl Judge {
                         ..clocks::snapshot(&s.clocks, now)
                     },
                     clocks_silent: clocks::silent(&s.clocks, now),
+                    ..judge::Reads::default()
                 };
                 let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
                 let look = judge::judge(&s.readiness.entries, &reads, &open);

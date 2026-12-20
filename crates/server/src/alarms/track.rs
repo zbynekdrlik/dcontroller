@@ -75,6 +75,11 @@ struct Held {
 #[derive(Debug, Default)]
 pub struct Tracker {
     held: BTreeMap<String, Held>,
+    /// When the server before this one last judged the alarms it left
+    /// open.
+    judged: Option<i64>,
+    /// Nothing new starts (a production ending).
+    held_back: bool,
 }
 
 impl Tracker {
@@ -96,7 +101,21 @@ impl Tracker {
                 (h.alarm.key.clone(), h)
             })
             .collect();
-        Self { held }
+        Self {
+            held,
+            ..Self::default()
+        }
+    }
+
+    /// When the server before last judged its open alarms (unix).
+    pub fn judged(self, at: Option<i64>) -> Self {
+        Self { judged: at, ..self }
+    }
+
+    /// Whether anything new may start; while not, what is on its way
+    /// waits and what is open goes on.
+    pub fn set_starts(&mut self, starts: bool) {
+        self.held_back = !starts;
     }
 
     pub fn is_open(&self, key: &str) -> bool {

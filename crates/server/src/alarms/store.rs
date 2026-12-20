@@ -36,6 +36,8 @@ pub struct Lost {
     pub duplicated: u64,
     pub skipped: u64,
     pub covered: u64,
+    /// The newest read stored in the window, whatever counts (unix).
+    pub newest: i64,
 }
 
 /// The reads of the window that count: those after `all`, and of a
@@ -72,6 +74,17 @@ fn alarm(r: &Row<'_>) -> rusqlite::Result<api::Alarm> {
 }
 
 impl Store {
+    /// The judge looked at `at` with these alarms open: what their end is
+    /// when the server stops and they are over by its next start.
+    pub fn judged(&self, _at: i64) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// When the judge last looked at the open alarms, as stored.
+    pub fn last_judged(&self) -> Result<Option<i64>, String> {
+        Ok(None)
+    }
+
     /// An alarm started. One open under its key already keeps its row.
     pub fn open_alarm(&self, a: &api::Alarm) -> Result<(), String> {
         self.conn()
@@ -150,6 +163,7 @@ impl Store {
                     covered: u(5)?,
                     late: u(6)?,
                     nothing: u(7)?,
+                    ..Lost::default()
                 };
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, l))
             })
@@ -222,6 +236,27 @@ mod tests {
         assert_eq!(st.ended_alarms(401, 10).unwrap().len(), 1);
         assert_eq!(st.ended_alarms(400, 10).unwrap().len(), 2);
         assert_eq!(st.ended_alarms(0, 1).unwrap(), [ended("x", 500, 600)]);
+    }
+
+    #[test]
+    fn when_the_judge_last_looked_at_the_open_alarms_is_kept_for_the_next_start() {
+        let st = Store::memory().unwrap();
+        assert_eq!(st.last_judged().unwrap(), None);
+        st.open_alarm(&a("x", 100)).unwrap();
+        st.open_alarm(&a("y", 200)).unwrap();
+        st.judged(500).unwrap();
+        assert_eq!(st.last_judged().unwrap(), Some(500));
+        st.end_alarm(&ended("x", 100, 600)).unwrap();
+        st.judged(700).unwrap();
+        assert_eq!(st.last_judged().unwrap(), Some(700));
+        // Over ones keep the time they had.
+        let judged: Option<i64> = st
+            .conn()
+            .query_row("SELECT judged FROM alarm WHERE key = 'x'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(judged, Some(500));
+        st.end_alarm(&ended("y", 200, 800)).unwrap();
+        assert_eq!(st.last_judged().unwrap(), None, "none open");
     }
 
     #[test]

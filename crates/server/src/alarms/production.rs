@@ -72,6 +72,18 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// How long its service has been silent since it last said "yes"
+    /// (since the start for one that ran before it); `None` while it
+    /// answers or last said "no".
+    pub fn silent(&self, _now: Duration) -> Option<Duration> {
+        None
+    }
+
+    /// A "no" came and the production has not ended yet.
+    pub fn ending(&self) -> bool {
+        false
+    }
+
     /// After a start; `ran` while alarms of before it are open.
     pub fn new(ran: bool) -> Self {
         Self {
@@ -230,6 +242,47 @@ mod tests {
         let mut w = Watch::new(true);
         assert_eq!(w.look(None, false, s(5)), None);
         assert_eq!(w.look(None, false, START), Some(Unknown));
+    }
+
+    #[test]
+    fn silence_keeps_the_last_answer_and_says_how_long_after_a_yes() {
+        // 20.12.2026: both OBS boxes answer every day; restreamer silent
+        // ten minutes on a weekday made a production of 9 alarms.
+        let mut w = Watch::default();
+        assert_eq!(w.look(says(false, 0), true, s(100)), Some(Off));
+        assert_eq!(w.look(says(false, 3600), true, s(3700)), Some(Off));
+        assert_eq!(w.silent(s(3700)), None);
+        let mut w = Watch::default();
+        assert_eq!(w.look(says(true, 0), true, s(100)), Some(On));
+        assert_eq!(w.silent(s(100)), None);
+        assert_eq!(w.look(says(true, 7200), false, s(7300)), Some(On));
+        assert_eq!(w.silent(s(7300)), Some(s(7200)));
+    }
+
+    #[test]
+    fn a_service_that_never_answered_is_no_production_unless_alarms_were_open() {
+        let mut w = Watch::new(false);
+        assert_eq!(w.look(None, true, START - s(1)), None);
+        assert_eq!(w.look(None, true, START), Some(Unknown));
+        assert_eq!(w.silent(START), None);
+        // Alarms open from before the start: it said "yes" then.
+        let mut w = Watch::new(true);
+        assert_eq!(w.look(None, false, s(5)), Some(On));
+        assert_eq!(w.silent(s(5)), Some(s(5)));
+    }
+
+    #[test]
+    fn a_no_is_ending_until_the_production_ended() {
+        let mut w = Watch::default();
+        w.look(says(true, 0), true, s(5));
+        assert!(!w.ending());
+        w.look(says(false, 0), true, s(10));
+        assert!(w.ending());
+        w.look(says(true, 0), true, s(15));
+        assert!(!w.ending());
+        w.look(says(false, 0), true, s(20));
+        assert_eq!(w.look(says(false, 0), true, s(80)), Some(Off));
+        assert!(!w.ending());
     }
 
     #[test]

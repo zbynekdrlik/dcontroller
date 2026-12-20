@@ -247,6 +247,18 @@ fn what_a_line_lost_before_the_production_or_with_another_fault_is_no_alarm() {
 }
 
 #[test]
+fn a_production_service_that_never_answers_is_no_production_said_so() {
+    // A weekday: both OBS boxes answer, restreamer does not (or a build
+    // that does not say `event_live`).
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.locked = false;
+    v.looks(900);
+    assert_eq!(v.answer().production, Some(api::Production::Unknown));
+    assert_eq!((v.open(), db.ended_alarms(0, 10).unwrap()), (vec![], vec![]));
+}
+
+#[test]
 fn the_end_of_a_production_ends_its_open_alarms_with_that_reason() {
     let db = Arc::new(Store::memory().unwrap());
     let mut v = Venue::new(&db);
