@@ -84,6 +84,17 @@ impl Venue {
                 },
                 Some(now),
             )];
+            // The video reader stores a row of each line it reads.
+            if self.unix % 10 == 0 {
+                let ids: Vec<String> = self.s.video.read().unwrap().conns.keys().cloned().collect();
+                for id in ids {
+                    let p = api::VideoPoint {
+                        t: self.unix - 1,
+                        ..api::VideoPoint::default()
+                    };
+                    self.s.history.add_video(&id, &p).unwrap();
+                }
+            }
             *self.s.dsync.write().unwrap() = vec![(
                 api::DsyncNode {
                     node: NODE.into(),
@@ -321,17 +332,23 @@ fn a_db_that_takes_nothing_hides_no_alarm_and_gets_the_rows_later() {
         .execute_batch("ALTER TABLE alarm RENAME TO away")
         .unwrap();
     v.looks(25);
-    assert_eq!(v.open(), [key()]);
+    // The store that takes nothing is an alarm of its own (#259).
+    assert_eq!(v.open(), ["reader:history".to_owned(), key()]);
     v.locked = true;
     v.looks(65);
-    assert_eq!(v.open(), NONE);
+    assert_eq!(v.open(), ["reader:history"]);
     db.conn()
         .execute_batch("ALTER TABLE away RENAME TO alarm")
         .unwrap();
     assert_eq!(db.ended_alarms(0, 10).unwrap(), []);
     v.looks(5);
+    let keys = |v: Vec<api::Alarm>| v.into_iter().map(|a| a.key).collect::<Vec<_>>();
+    assert_eq!(keys(db.open_alarms().unwrap()), ["reader:history"]);
+    assert_eq!(keys(db.ended_alarms(0, 10).unwrap()), [key()]);
+    // It takes writes again: over once that lasts.
+    v.looks(40);
     assert_eq!(db.open_alarms().unwrap(), []);
-    assert_eq!(db.ended_alarms(0, 10).unwrap().len(), 1);
+    assert_eq!(db.ended_alarms(0, 10).unwrap().len(), 2);
 }
 
 #[test]

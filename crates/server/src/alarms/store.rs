@@ -297,6 +297,7 @@ mod tests {
             duplicated: 4,
             skipped: 2,
             covered: 0,
+            newest: 1000,
             ..Lost::default()
         };
         assert_eq!(l["line"], line);
