@@ -988,13 +988,17 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .iter()
             .any(|n| left_out(v, n))
     };
-    let node = |g: &mut Graph, name: &str| -> usize {
-        if let Some(i) = g
-            .nodes
+    let at = |g: &Graph, name: &str| {
+        g.nodes
             .iter()
             .position(|n| n.kind != NodeKind::Asio && n.name.eq_ignore_ascii_case(name))
-        {
-            return i;
+    };
+    // The boxes and the lines are the API's, which the machines' grouping
+    // reads its video boxes off too (#260, #259): a box it did not know
+    // would stand outside its machine.
+    for name in dcontroller_api::machines::video_boxes(v) {
+        if at(g, name).is_some() {
+            continue;
         }
         let what = v
             .nodes
@@ -1003,13 +1007,11 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .map_or_else(|| "video".to_owned(), |n| format!("video · {}", n.kind));
         g.nodes
             .push(Node::new(name, NodeKind::Video, [what, String::new()]));
-        g.nodes.len() - 1
-    };
-    // The lines it draws are the API's `drawn` ones: the machines'
-    // grouping reads its video boxes off the same (#260).
+    }
     for c in v.drawn() {
-        let from = node(g, video_from(c));
-        let to = node(g, &c.sink);
+        let (Some(from), Some(to)) = (at(g, video_from(c)), at(g, &c.sink)) else {
+            continue;
+        };
         let (state, words) = video_line_state(c, span);
         let (lost, dup, skip) = video_window(c, span);
         // Its latency when its node gives one (#213); its bpp after it on
@@ -1089,8 +1091,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         .filter(kept)
     {
         let (lost, _, _) = video_window(c, span);
-        if lost > 0 {
-            let to = node(g, &c.sink);
+        if lost > 0
+            && let Some(to) = at(g, &c.sink)
+        {
             // `rx_holes`: samples OBS read before their packet came, so
             // silence reached it there (obs `dante-input status`, #279).
             g.nodes[to].lines[1] = format!("Dante audio: {} samples lost", num(lost));
