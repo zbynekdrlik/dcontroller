@@ -1,13 +1,289 @@
-//! The venue's alarms (#259 step 5): what is wrong during a production,
-//! with its start and its end.
+//! The venue's box judges by itself and keeps its alarms (#259 step 5,
+//! design comment 7892129919). A loop of its own takes the readers' live
+//! state every [`EVERY`] (no page open, no request to any machine); while
+//! a production runs ([`production`]) [`judge`] says what is wrong, and
+//! one tracker ([`track`]) makes of it alarms with a start and an end, a
+//! row each in the history DB ([`store`]). `GET /api/alarms` gives the
+//! open ones and those of the last days; every page shows the open ones.
+//! Nothing here tells anybody.
+//!
+//! Locks: each reader's state is copied out under its own lock and let go
+//! before the next is taken, the DB is asked with no reader's lock held
+//! (the video reader writes the DB under its own), and what the page reads
+//! is put there last.
 
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use dcontroller_api as api;
+use serde::Deserialize;
+use tracing::{debug, error, info, warn};
+
+use crate::history::{Store, unix_now};
+use crate::{Shared, clocks, dante, dsync, readiness};
 
 pub mod judge;
 pub mod production;
 pub mod store;
 pub mod track;
 
+use track::{At, Step, Tracker};
+
+/// How often the judge looks.
+pub const EVERY: Duration = Duration::from_secs(5);
 /// How long after the start a reader may take for its first answer: what
 /// no reader has said by then counts as it stands.
 pub const START: Duration = Duration::from_secs(120);
+/// Why the alarms of a production that is over end.
+pub const PRODUCTION_OVER: &str = "the production ended";
+/// The starts and ends kept for a DB that takes none now.
+const QUEUE_MOST: usize = 1000;
+
+/// `[alarms]` in the box's config. Without it nothing is judged.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub production: production::Read,
+}
+
+/// What the judge last said, for the page.
+#[derive(Debug, Default)]
+struct Said {
+    looked: Option<Instant>,
+    production: Option<api::Production>,
+    open: Vec<api::Alarm>,
+}
+
+/// The box's `[alarms]` and what the judge last said.
+#[derive(Debug, Default)]
+pub struct Alarms {
+    config: Option<Config>,
+    /// The host the video node list is read from: the box that serves it
+    /// off is one fault with what runs on it.
+    list_host: Option<String>,
+    said: RwLock<Said>,
+}
+
+impl Alarms {
+    pub fn new(config: Option<Config>, video_nodes_url: Option<&str>) -> Self {
+        Self {
+            config,
+            list_host: video_nodes_url
+                .and_then(crate::video::url_host)
+                .map(str::to_owned),
+            said: RwLock::default(),
+        }
+    }
+
+    /// The answer of `GET /api/alarms` at `now`, the ended ones apart.
+    fn answer(&self, now: Instant) -> api::Alarms {
+        let said = self.said.read().unwrap_or_else(|e| e.into_inner());
+        api::Alarms {
+            production: said.production,
+            judged_s: said
+                .looked
+                .map(|t| now.saturating_duration_since(t).as_secs()),
+            open: said.open.clone(),
+            ..api::Alarms::default()
+        }
+    }
+}
+
+/// Starts the judge; nothing runs without `[alarms]`.
+pub fn start(s: Shared, stop: Arc<AtomicBool>) {
+    let Some(cfg) = s.alarms.config.clone() else {
+        info!("alarms: none configured (`[alarms]`), nothing judged");
+        return;
+    };
+    info!(production = ?cfg.production, "alarms: judging");
+    std::thread::Builder::new()
+        .name("alarms".into())
+        .spawn(move || {
+            let mut judge = Judge::new(cfg, Instant::now());
+            while !stop.load(Ordering::Relaxed) {
+                judge.look(&s, Instant::now(), unix_now());
+                let until = Instant::now() + EVERY;
+                while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        })
+        .expect("spawn the alarms' judge");
+}
+
+/// The judge between two looks.
+pub struct Judge {
+    cfg: Config,
+    begun: Instant,
+    /// `None` until the open alarms of the server before were read.
+    track: Option<(production::Watch, Tracker)>,
+    production: Option<api::Production>,
+    /// Starts and ends the DB has not taken yet, oldest first.
+    unstored: VecDeque<Step>,
+    /// The DB's error as last said in the log, and whether this look met
+    /// one.
+    failing: Option<String>,
+    failed: bool,
+}
+
+impl Judge {
+    pub fn new(cfg: Config, begun: Instant) -> Self {
+        Self {
+            cfg,
+            begun,
+            track: None,
+            production: None,
+            unstored: VecDeque::new(),
+            failing: None,
+            failed: false,
+        }
+    }
+
+    /// One look at `now` (`unix` by the wall clock): the readers' state
+    /// judged, what started and ended said in the log, stored, and the
+    /// open alarms put where the page reads them.
+    pub fn look(&mut self, s: &Shared, now: Instant, unix: i64) {
+        let up = now.saturating_duration_since(self.begun);
+        if self.track.is_none() {
+            let open = s.history.open_alarms();
+            let Some(open) = self.kept(open) else { return };
+            if !open.is_empty() {
+                info!(open = open.len(), "alarms: open from before the start");
+            }
+            let watch = production::Watch::new(!open.is_empty());
+            self.track = Some((watch, Tracker::restored(open)));
+        }
+        let Some((mut watch, mut tracker)) = self.track.take() else {
+            return;
+        };
+        let services = s.services.snapshot(now);
+        let mut video = readiness::video_now(&s.video);
+        let answer = self.cfg.production.answer(&services);
+        let production = watch.look(answer, judge::rig_on(&video), up);
+        if production != self.production {
+            let was = self
+                .production
+                .map_or("not known yet", api::Production::word);
+            let is = production.map_or("not known yet", api::Production::word);
+            info!(production = is, was, "alarms: production");
+            self.production = production;
+        }
+        let steps = match production {
+            // Not known yet, right after the start: no look.
+            None => Vec::new(),
+            Some(api::Production::Off) => tracker.end_all(PRODUCTION_OVER, unix),
+            Some(p) => {
+                let losses = self.kept(s.history.losses(unix));
+                let left_out = self.kept(s.history.left_out());
+                // Without the list nobody knows which lines are the rig's.
+                let losses = losses.filter(|_| left_out.is_some());
+                video.left_out = left_out.unwrap_or_default();
+                let reads = judge::Reads {
+                    ran: up,
+                    services,
+                    dante: dante::listed(&s.dante, now),
+                    video,
+                    losses,
+                    list_host: s.alarms.list_host.clone(),
+                    clocks: api::Clocks {
+                        services: dsync::snapshot(&s.dsync, now),
+                        ..clocks::snapshot(&s.clocks, now)
+                    },
+                    clocks_silent: clocks::silent(&s.clocks, now),
+                };
+                let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
+                let look = judge::judge(&s.readiness.entries, &reads, &open);
+                tracker.look(&look, At { up, unix }, p)
+            }
+        };
+        for step in steps {
+            match &step {
+                Step::Started(a) => warn!(key = %a.key, project = %a.project, since = a.start,
+                    production = a.production.word(), "alarm started: {}", a.words),
+                Step::Ended(a) => info!(key = %a.key, project = %a.project, since = a.start,
+                    end = a.end, reason = a.reason.as_deref(), "alarm ended: {}", a.last),
+            }
+            self.unstored.push_back(step);
+        }
+        self.store(&s.history);
+        if !std::mem::take(&mut self.failed) && self.failing.take().is_some() {
+            info!("alarms: the history DB answers again");
+        }
+        let mut said = s.alarms.said.write().unwrap_or_else(|e| e.into_inner());
+        *said = Said {
+            looked: Some(now),
+            production,
+            open: tracker.open(),
+        };
+        drop(said);
+        self.track = Some((watch, tracker));
+        debug!(ms = now.elapsed().as_millis() as u64, "alarms: looked");
+    }
+
+    /// Writes what is not stored yet, in its order; what the DB does not
+    /// take is tried again at the next look.
+    fn store(&mut self, history: &Store) {
+        while let Some(step) = self.unstored.front() {
+            let done = match step {
+                Step::Started(a) => history.open_alarm(a),
+                Step::Ended(a) => history.end_alarm(a),
+            };
+            if self.kept(done).is_none() {
+                break;
+            }
+            self.unstored.pop_front();
+        }
+        while self.unstored.len() > QUEUE_MOST {
+            error!(step = ?self.unstored.pop_front(), "alarms: never stored, dropped");
+        }
+    }
+
+    /// A DB answer, its error said once while it stays the same.
+    fn kept<T>(&mut self, r: Result<T, String>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.failed = true;
+                if self.failing.as_ref() != Some(&e) {
+                    error!(error = %e, "alarms: the history DB failed");
+                    self.failing = Some(e);
+                }
+                None
+            }
+        }
+    }
+}
+
+/// `GET /api/alarms`: the open alarms as the judge last said them, and
+/// those that ended in the last [`api::ALARMS_DAYS`] days from the DB,
+/// whose error never hides the open ones.
+pub async fn route(State(s): State<Shared>) -> Result<axum::Json<api::Alarms>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let mut all = s.alarms.answer(Instant::now());
+        if s.alarms.config.is_none() {
+            return all;
+        }
+        let since = unix_now() - api::ALARMS_DAYS * 86_400;
+        match s.history.ended_alarms(since, api::ALARMS_MOST) {
+            Ok(ended) => all.ended = ended,
+            Err(e) => {
+                error!(error = %e, "alarms: the ended ones not read");
+                all.error = Some(e);
+            }
+        }
+        all
+    })
+    .await
+    .map(axum::Json)
+    .map_err(|e| {
+        error!(error = %e, "alarms: task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
+
+#[cfg(test)]
+mod tests;

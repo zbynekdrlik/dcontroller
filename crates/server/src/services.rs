@@ -592,6 +592,14 @@ impl Services {
         self.take_in(id, started, Ok(s));
     }
 
+    /// Puts a status as read at `at` into its slot: a test's times.
+    #[cfg(test)]
+    pub(crate) fn put(&self, s: svc::Service, at: Instant) {
+        let mut slots = self.slots.write().unwrap();
+        let slot = slots.iter_mut().find(|x| x.service.id == s.id).unwrap();
+        (slot.service, slot.at) = (s, Some(at));
+    }
+
     /// The driver last seen per letter of `id`'s tally lights (#246).
     fn drivers_of(&self, id: &str) -> std::collections::BTreeMap<String, String> {
         self.slots

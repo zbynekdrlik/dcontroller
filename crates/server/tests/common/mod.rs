@@ -38,6 +38,7 @@ pub fn off() -> dcontroller::Shared {
         tally_wifi: std::sync::Arc::default(),
         readiness: std::sync::Arc::default(),
         rigtest: std::sync::Arc::default(),
+        alarms: std::sync::Arc::default(),
     }
 }
 
