@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::super::run::{Dante, run};
-use super::super::tests::{Repatch, up_to};
+use super::super::tests::{Repatch, says_all_is_well, up_to};
 use super::*;
 use crate::change::Sent;
 use crate::scenes::SETTLE_EVERY;
@@ -508,6 +508,13 @@ impl Net {
             .map(|s| (s.channel, s.device))
     }
 
+    /// The re-patch, when its moment is now.
+    fn somebody(&mut self) {
+        if let Some(r) = self.repatch.clone() {
+            r.apply(&self.calls, &mut self.rx);
+        }
+    }
+
     fn renames(&self) -> Vec<&str> {
         self.calls
             .iter()
@@ -569,9 +576,7 @@ impl Dante for Net {
         if ok {
             to.clone_into(&mut self.label);
         }
-        if let Some(r) = self.repatch.clone() {
-            r.apply(&self.calls, &mut self.rx);
-        }
+        self.somebody();
         let back = self
             .rename_reads
             .clone()
@@ -609,10 +614,12 @@ impl Dante for Net {
             .refuse_subscribe
             .contains(&(k.clone(), change.rx_channel))
         {
+            // Refused, and read back as it was.
+            let rx = &self.rx[&k];
             return api::ChangeResult {
                 ok: false,
                 message: "device refused: busy".into(),
-                channel: Some(api::RxChannel::default()),
+                channel: rx.iter().find(|c| c.channel == change.rx_channel).cloned(),
             };
         }
         let ch = self
@@ -624,6 +631,7 @@ impl Dante for Net {
             .unwrap();
         ch.source.clone_from(&change.source);
         self.pending.insert((k, change.rx_channel), self.settle);
+        self.somebody();
         api::ChangeResult {
             ok: true,
             message: "done".into(),
@@ -634,6 +642,7 @@ impl Dante for Net {
     fn wait(&mut self) {
         self.calls.push("wait".into());
         self.clock += SETTLE_EVERY;
+        self.somebody();
     }
 
     fn elapsed(&mut self) -> Duration {
@@ -774,6 +783,138 @@ fn an_input_patched_to_the_temporary_label_is_carried_too() {
         Some(("VOCAL MIC".into(), DEV.into()))
     );
     assert!(!r.steps.iter().any(|s| s.what == "left"));
+}
+
+#[test]
+fn an_input_patched_back_to_the_old_label_during_the_wait_is_carried_again() {
+    let mut net = Net::new();
+    net.repatch = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("foh", 1),
+        to: src(FIRST, DEV),
+    });
+    let p = net.plan("LEAD", None);
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert!(at(&net, "LEAD"), "{:?}", net.source("foh", 1));
+}
+
+/// The planned inputs that hear a label the run took from the channel (or
+/// gave it in between), which nothing of the rack has now.
+fn on_a_dead_label(net: &Net, p: &api::ChannelPlan) -> Vec<String> {
+    let between = net.keeps_case.then(|| format!("{} X1", p.name));
+    let runs: Vec<&String> = [&p.label, &p.name].into_iter().chain(&between).collect();
+    p.subscriptions
+        .iter()
+        .filter_map(|r| {
+            let (label, device) = net.source(&r.rx_device, r.rx_channel)?;
+            let dead = device == DEV
+                && runs.iter().any(|n| n.eq_ignore_ascii_case(&label))
+                && !label.eq_ignore_ascii_case(&net.label);
+            dead.then(|| format!("{} {} on {label}", r.rx_device, r.rx_channel))
+        })
+        .collect()
+}
+
+#[test]
+fn no_channel_run_says_all_is_well_with_a_planned_input_on_a_label_it_made_dead() {
+    // As the device's (`carry/tests.rs`): each planned input re-patched to
+    // each kind of source at each moment of each kind of run.
+    let modes: [(&str, &str, Option<&str>, fn(&mut Net), bool); 8] = [
+        ("goes through", "LEAD", None, |_| {}, true),
+        ("store fails", "LEAD", None, |_| {}, false),
+        (
+            "store fails, label kept",
+            "LEAD",
+            None,
+            |n| n.refuse_back = true,
+            false,
+        ),
+        (
+            "an input refused",
+            "LEAD",
+            None,
+            |n| n.refuse_subscribe = vec![("foh".into(), 1)],
+            true,
+        ),
+        (
+            "only the case",
+            "VOCAL MIC",
+            None,
+            |n| n.keeps_case = true,
+            true,
+        ),
+        (
+            "only the case, store fails",
+            "VOCAL MIC",
+            None,
+            |n| n.keeps_case = true,
+            false,
+        ),
+        ("renamed earlier", "01", Some(FIRST), |_| {}, true),
+        (
+            "renamed earlier, store fails",
+            "01",
+            Some(FIRST),
+            |_| {},
+            false,
+        ),
+    ];
+    for (mode, name, was, set, stores) in modes {
+        let targets = [
+            src(FIRST, DEV),
+            src(name, DEV),
+            src(&format!("{name} X1"), DEV),
+            src("Hand mic", DEV),
+            src("Click", "player"),
+            None,
+        ];
+        for (at, nth) in ["rename", "subscribe", "wait"]
+            .into_iter()
+            .flat_map(|at| (1..=6).map(move |n| (at, n)))
+        {
+            for row in [("band", 6), ("foh", 1), (DEV, 1)] {
+                for to in &targets {
+                    let mut net = Net::new();
+                    if was.is_some() {
+                        net.label = name.into();
+                    }
+                    let p = net.plan(name, was);
+                    set(&mut net);
+                    net.repatch = Some(Repatch {
+                        at,
+                        nth,
+                        row,
+                        to: to.clone(),
+                    });
+                    let r = run(&mut net, &p, up_to(6), || {
+                        if stores {
+                            Ok(String::new())
+                        } else {
+                            Err("disk full".into())
+                        }
+                    });
+                    let case = format!("{mode}: {row:?} to {to:?} at {at} {nth}: {r:#?}");
+                    let dead = on_a_dead_label(&net, &p);
+                    assert!(dead.is_empty() || !says_all_is_well(&r), "{dead:?} {case}");
+                    if !mode.contains("refused") {
+                        assert!(dead.is_empty(), "{dead:?} {case}");
+                    }
+                    // Another source somebody chose is never written over.
+                    let came = net.calls.iter().filter(|c| c.starts_with(at)).count() >= nth;
+                    let other = to
+                        .as_ref()
+                        .is_none_or(|s| s.device == "player" || s.channel == "Hand mic");
+                    if came && other {
+                        let now = net.source(row.0, row.1);
+                        let to = to.clone().map(|s| (s.channel, s.device));
+                        assert_eq!(now, to, "{case}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

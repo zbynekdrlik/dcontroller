@@ -563,11 +563,12 @@ impl Dante for Net {
             .refuse_subscribe
             .contains(&(k.clone(), change.rx_channel))
         {
-            // Refused, and read back.
+            // Refused, and read back as it was.
+            let rx = &self.rx[&k];
             return api::ChangeResult {
                 ok: false,
                 message: "device refused: busy".into(),
-                channel: Some(api::RxChannel::default()),
+                channel: rx.iter().find(|c| c.channel == change.rx_channel).cloned(),
             };
         }
         let ch = self
@@ -579,6 +580,7 @@ impl Dante for Net {
             .unwrap();
         ch.source.clone_from(&change.source);
         self.pending.insert((k, change.rx_channel), self.settle);
+        self.somebody();
         api::ChangeResult {
             ok: true,
             message: "done, read back from the device".into(),
@@ -880,6 +882,174 @@ fn a_restore_leaves_an_input_somebody_re_patched_meanwhile() {
             assert!(last.ok, "{last:?}");
             assert_eq!(r.rows.len(), 3);
             assert!(waits(&net).1 <= 2, "{:?}", waits(&net));
+        }
+    }
+}
+
+#[test]
+fn an_input_re_patched_to_another_channel_of_the_renamed_device_follows_its_name() {
+    // While the run waits on the new name somebody patches foh 1 to another
+    // channel of the device, under the name it had (an older page).
+    let mut net = Net::new();
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("foh", 1),
+        to: src("Vocal mic", "mics"),
+    });
+    let r = run(&mut net, &p, WAITS, || Ok("moved".into()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        net.sources("foh")[0],
+        Some(("Vocal mic".into(), "wireless-mics".into()))
+    );
+    assert!(!r.steps.iter().any(|s| s.what == "left"), "{:?}", r.steps);
+    assert!(
+        r.steps.iter().any(|s| s.what == "subscription"
+            && s.message == "foh 1 · Hand 1: Vocal mic at wireless-mics"),
+        "{:?}",
+        r.steps
+    );
+    let row = r.rows.iter().find(|x| x.rx_device == "foh").unwrap();
+    assert_eq!(row.asked, src("Vocal mic", "wireless-mics"));
+
+    // And the reverse: patched to it under the new name, the run restores.
+    for (at, nth) in [("wait", 1), ("rename", 2)] {
+        let mut net = Net::new();
+        let p = net.plan();
+        net.repatch = Some(Repatch {
+            at,
+            nth,
+            row: ("foh", 1),
+            to: src("Vocal mic", "wireless-mics"),
+        });
+        let r = run(&mut net, &p, WAITS, || Err("disk full".into()));
+        assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+        assert_eq!(
+            net.sources("foh")[0],
+            Some(("Vocal mic".into(), "mics".into())),
+            "{at}"
+        );
+        assert!(r.steps.last().unwrap().ok, "{:?}", r.steps);
+    }
+}
+
+#[test]
+fn an_input_the_run_never_reached_is_not_left_on_the_new_name() {
+    // band 6 is refused, so foh 1 is never sent; somebody patches it to the
+    // new name before the old one is back.
+    let mut net = Net::new();
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "rename",
+        nth: 2,
+        row: ("foh", 1),
+        to: src("Hand mic", "wireless-mics"),
+    });
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!(
+        net.sources("foh")[0],
+        Some(("Hand mic".into(), "mics".into()))
+    );
+}
+
+/// The planned inputs that hear a name of the device that it has no more.
+fn on_a_dead_name(net: &Net, p: &api::RenamePlan) -> Vec<String> {
+    p.subscriptions
+        .iter()
+        .filter_map(|r| {
+            let rows = &net.rx[&net.key(&r.rx_device)];
+            let now = rows.iter().find(|c| c.channel == r.rx_channel)?;
+            let s = now.source.as_ref()?;
+            let dead = [&p.device, &p.name].contains(&&s.device) && s.device != net.tx;
+            dead.then(|| format!("{} {} on {s:?}", r.rx_device, r.rx_channel))
+        })
+        .collect()
+}
+
+/// Whether a run says that all is well: done, or all of it put back.
+pub fn says_all_is_well(r: &api::RenameResult) -> bool {
+    let mut back = r.steps.iter().filter(|s| s.what.starts_with("restore"));
+    r.ok || r.restored && back.all(|s| s.ok)
+}
+
+#[test]
+fn no_run_says_all_is_well_with_a_planned_input_on_a_name_it_made_dead() {
+    // Somebody re-patches each planned input, to each kind of source, at
+    // each moment of each kind of run.
+    let modes: [(&str, fn(&mut Net), bool); 6] = [
+        ("goes through", |_| {}, true),
+        ("store fails", |_| {}, false),
+        ("store fails, name kept", |n| n.refuse_back = true, false),
+        (
+            "an input refused",
+            |n| n.refuse_subscribe = vec![("band".into(), 7)],
+            true,
+        ),
+        (
+            "an input refused, name kept",
+            |n| {
+                n.refuse_subscribe = vec![("band".into(), 7)];
+                n.refuse_back = true;
+            },
+            true,
+        ),
+        (
+            "an input never connects",
+            |n| n.never_connects = vec![("foh".into(), 1)],
+            true,
+        ),
+    ];
+    let targets = [
+        src("Vocal mic", "mics"),
+        src("Hand mic", "mics"),
+        src("Vocal mic", "wireless-mics"),
+        src("Hand mic", "wireless-mics"),
+        src("Click", "player"),
+        None,
+    ];
+    for (mode, set, stores) in modes {
+        for (at, nth) in ["rename", "subscribe", "wait"]
+            .into_iter()
+            .flat_map(|at| (1..=4).map(move |n| (at, n)))
+        {
+            for row in [("band", 6), ("band", 7), ("foh", 1), ("mics", 1)] {
+                for to in &targets {
+                    let mut net = Net::new();
+                    let p = net.plan();
+                    set(&mut net);
+                    net.repatch = Some(Repatch {
+                        at,
+                        nth,
+                        row,
+                        to: to.clone(),
+                    });
+                    let r = run(&mut net, &p, up_to(6), || {
+                        if stores {
+                            Ok(String::new())
+                        } else {
+                            Err("disk full".into())
+                        }
+                    });
+                    let case = format!("{mode}: {row:?} to {to:?} at {at} {nth}: {r:#?}");
+                    let dead = on_a_dead_name(&net, &p);
+                    assert!(dead.is_empty() || !says_all_is_well(&r), "{dead:?} {case}");
+                    // Where every receiver takes what it is sent, none is.
+                    if !mode.contains("refused") {
+                        assert!(dead.is_empty(), "{dead:?} {case}");
+                    }
+                    // Another source somebody chose is never written over.
+                    let came = net.calls.iter().filter(|c| c.starts_with(at)).count() >= nth;
+                    if came && to.as_ref().is_none_or(|s| s.device == "player") {
+                        let rows = &net.rx[row.0];
+                        let now = rows.iter().find(|c| c.channel == row.1).unwrap();
+                        assert_eq!(now.source, *to, "{case}");
+                    }
+                }
+            }
         }
     }
 }
