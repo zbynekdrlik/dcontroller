@@ -56,7 +56,6 @@ MAX_VALID_S = 7 * 86400
 ASK_KEEP_S = 3600
 ASK_MAX = 20
 REASON_MAX = 200
-LEGACY_REASON = "(legacy acquire: no reason declared)"
 
 _REPO = re.compile(r"[A-Za-z0-9._-]{1,64}/[A-Za-z0-9._-]{1,100}", re.ASCII)
 _RUN_ID = re.compile(r"[A-Za-z0-9._-]{1,64}", re.ASCII)

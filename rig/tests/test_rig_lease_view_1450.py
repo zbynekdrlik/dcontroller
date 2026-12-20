@@ -292,7 +292,7 @@ def _token(tmp_path):
 def _acquire_body(**over):
     b = {"repo": "zbynekdrlik/restreamer", "run_id": "38632386935",
          "run_url": "https://github.com/zbynekdrlik/restreamer/actions/runs/38632386935",
-         "job": "e2e-obs-youtube-test", "expected_secs": 2700}
+         "job": "e2e-obs-youtube-test", "max_hold_s": 2700, "reason": "e2e"}
     b.update(over)
     return b
 

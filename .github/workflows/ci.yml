@@ -67,6 +67,15 @@ jobs:
         run: python3 -W error -m unittest discover -s relay -v
 
   e2e:
+    # Five shards at once: the suite is one worker (one server, one network
+    # namespace, real packets) and took 35 of the run's 37 minutes. Each shard
+    # has its own runner, so its own server and namespace; every spec file is
+    # in exactly one (Playwright's --shard). Every shard runs to its end, so a
+    # red run names all its failures.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,7 +145,7 @@ jobs:
           fi
       - name: E2E
         working-directory: e2e
-        run: ./isolated.sh npx playwright test
+        run: ./isolated.sh npx playwright test --shard=${{ matrix.shard }}/5
 
   package:
     # The rig boxes' release (Ubuntu 24.04: its glibc, its HAProxy 2.8 for

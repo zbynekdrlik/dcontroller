@@ -26,7 +26,7 @@ CB = dict(repo="zbynekdrlik/camera-box", run_id="47904353395",
 def _body(**over):
     body = {"repo": "zbynekdrlik/restreamer", "run_id": "47863950221",
             "run_url": "https://github.com/zbynekdrlik/restreamer/actions/runs/47863950221",
-            "job": "e2e-fb-push-stream-lan", "expected_secs": 2700}
+            "job": "e2e-fb-push-stream-lan", "max_hold_s": 2700, "reason": "e2e"}
     body.update(over)
     return body
 
