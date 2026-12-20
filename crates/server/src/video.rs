@@ -4,9 +4,9 @@
 //! `GET` every [`READ_EVERY`]. The contract is camera-box's (#1540,
 //! schema 1): every connection's counters are cumulative since its
 //! `counters_since` within the node's `run_id`; the reader stores what each
-//! read added, so a restart or a reconnect counts its new values from zero.
-//! A JPEG XS link's sums go on through a reconnect (only `counters_since`
-//! moves): they start over with a new run alone ([`summed`]).
+//! read added ([`summed`]): within a run only growth, a reconnect moving
+//! `counters_since` alone counts nothing again (#259), and a new run counts
+//! nothing in its first minute.
 //! A loss is lost frames, a JPEG XS link's damaged pictures
 //! (`slices_concealed`) and Dante receive holes; lost slices are parts of a
 //! picture and counted apart, as is what a link's resend did (#281).
@@ -317,6 +317,9 @@ pub struct NodeRead {
     pub schema: Option<u64>,
     #[serde(default, deserialize_with = "text")]
     pub run_id: String,
+    /// When its run began (RFC 3339), as the node says.
+    #[serde(default, deserialize_with = "text")]
+    pub run_start: String,
     /// A camera node's own counters (camera-box 1.8.19 on, cambox only),
     /// since `counters_since`: grid repeats (vcapture 1.9.x; lost frames
     /// before it), dropped and corrupted at its capture.
@@ -546,8 +549,15 @@ impl Counters {
     /// This read at `at` (unix), with when its run began: the run's start
     /// the node says (`run_start`), else the first read of the run (the one
     /// `before`, when it is of the same run).
-    pub fn in_run(self, _before: Option<&Counters>, _run_start: Option<i64>, _at: i64) -> Self {
-        self
+    pub fn in_run(self, before: Option<&Counters>, run_start: Option<i64>, at: i64) -> Self {
+        let same = before
+            .filter(|b| b.run_id == self.run_id && b.run_since > 0)
+            .map(|b| b.run_since);
+        Counters {
+            at,
+            run_since: same.or(run_start).unwrap_or(at),
+            ..self
+        }
     }
 
     /// Kept as the next read's base: a read without resend counts keeps
@@ -563,30 +573,41 @@ impl Counters {
     }
 }
 
+/// How long a new run counts nothing, s: what a program loses while it
+/// starts is no loss of the program (#259; camera-box's own pager counts it
+/// so too).
+pub const RUN_SETTLES_S: i64 = 60;
+
 /// What `now` added since `before`: frames lost (damaged pictures too),
-/// duplicated, skipped. A new run or a reconnect (`counters_since`), or a
-/// counter that fell, counts its new value from zero; the first read of a
-/// connection adds nothing (what it counted came before dcontroller looked).
-/// Damaged pictures are a JPEG XS sum: a reconnect does not restart them
-/// ([`summed`]).
+/// duplicated, skipped, each by [`summed`]; the first read of a connection
+/// adds nothing (what it counted came before dcontroller looked).
 pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
     let Some(b) = before else {
         return (0, 0, 0);
     };
-    let fresh = b.run_id != now.run_id || b.since != now.since;
-    let d = |a: u64, z: u64| if fresh || z < a { z } else { z - a };
+    let d = |a: u64, z: u64| summed(b, now, a, z);
     (
-        d(b.lost, now.lost) + summed(b, now, b.concealed, now.concealed),
+        d(b.lost, now.lost) + d(b.concealed, now.concealed),
         d(b.duplicated, now.duplicated),
         d(b.skipped, now.skipped),
     )
 }
 
-/// What a JPEG XS sum grew by from `a` to `z`: its node keeps it through a
-/// reconnect (only `counters_since` moves), so it starts over with a new
-/// run or when it fell.
+/// What a counter grew by from `a` to `z`. A node keeps its counts through
+/// a reconnect within its run (only `counters_since` moves: SNV's Dante
+/// input read the same 473 114 again then, #259), so within one run only
+/// growth counts, and a count that fell starts again from zero. A new run
+/// counts nothing while it is younger than [`RUN_SETTLES_S`] (a new run
+/// whose start is not known is that young at its first read); one first read
+/// later counts what it counted since its start.
 fn summed(before: &Counters, now: &Counters, a: u64, z: u64) -> u64 {
-    if before.run_id != now.run_id || z < a {
+    let known = now.run_since > 0;
+    let young = known && now.at.saturating_sub(now.run_since) < RUN_SETTLES_S;
+    if before.run_id != now.run_id {
+        if known && !young { z } else { 0 }
+    } else if young {
+        0
+    } else if z < a {
         z
     } else {
         z - a
@@ -748,6 +769,9 @@ impl CaptureReads {
     pub fn read(&mut self, id: &str, now: Counters, at: std::time::Instant, t: i64) -> (u64, u64) {
         let every = READ_EVERY.as_secs();
         let before = self.last.get(id);
+        // A camera's counters start with its run (#292).
+        let start = unix_of(&now.since);
+        let now = now.in_run(before.map(|b| &b.0), start, t);
         let (lost, _, _) = delta(before.map(|b| &b.0), &now);
         let covered = before.map_or(every, |(b, was)| {
             // Rounded, never cut: a 10.9 s round is 11 s, not 10.
@@ -771,8 +795,15 @@ impl CaptureReads {
 
 /// When the node's run began (`run_start`), unix seconds; `None` when it
 /// does not say it in a form read here.
-pub fn run_start(_n: &NodeRead) -> Option<i64> {
-    None
+pub fn run_start(n: &NodeRead) -> Option<i64> {
+    unix_of(&n.run_start)
+}
+
+/// An RFC 3339 time as unix seconds.
+fn unix_of(t: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(time::OffsetDateTime::unix_timestamp)
 }
 
 /// Each listed node's name, the host of its URL and its port (when the
@@ -1001,8 +1032,9 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     let ids: Vec<String> = r.connections.iter().map(|c| c.id.clone()).collect();
                     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
                     keep_reported(&mut st.conns, &l.name, &ids);
+                    let began = run_start(&r);
                     for c in r.connections {
-                        let now = Counters::of(&r.run_id, &c);
+                        let now = Counters::of(&r.run_id, &c).in_run(counters.get(&c.id), began, t);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
                         let received = delta_received(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
