@@ -547,9 +547,10 @@ impl Carry {
     }
 
     /// The scenes' switch lock for a run's whole length (it moves scene
-    /// rows: a switch, save, delete, scene rename or arrival asked
-    /// meanwhile starts after it; #168, #252), then one carried rename at a
-    /// time. The switch lock first: a rename waiting on a switch or an
+    /// rows: an arrival or a scene's delete asked meanwhile starts after it,
+    /// and so does a switch, save or scene rename unless its turn comes too
+    /// late in its request, [`Asked::in_time`]; #168, #252), then one
+    /// carried rename at a time. The switch lock first: a rename waiting on a switch or an
     /// arrival is not [`Carry::busy`] yet (#217's follow of the known
     /// devices runs meanwhile).
     fn one<'a>(&'a self, scenes: &'a Scenes) -> (MutexGuard<'a, ()>, MutexGuard<'a, ()>) {

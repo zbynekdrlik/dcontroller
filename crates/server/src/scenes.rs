@@ -652,7 +652,9 @@ fn bad(m: String) -> SceneError {
 
 impl Scenes {
     /// The switch lock, held by a carried rename for its run (#164): it
-    /// moves scene rows, so a switch, save, delete, rename or arrival waits.
+    /// moves scene rows, so a switch, save, delete, rename or arrival waits
+    /// for it. All but a delete and an arrival are then refused when their
+    /// turn came too late ([`Scenes::turn`]).
     pub fn hold(&self) -> MutexGuard<'_, ()> {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
