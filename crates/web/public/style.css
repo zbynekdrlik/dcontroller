@@ -641,6 +641,8 @@ table.sw-stints { min-width: 0; }
    reports; the newest report's verdict is the page's headline. */
 .rt-start { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
 .rt-running { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }
+.rt-running + .rt-running { margin-top: 0.4rem; }
+.rt-free { margin: 0; }
 .rt-report { border-top: 1px solid var(--border); padding: 0.9rem 0; }
 .rt-report:first-of-type { border-top: 0; padding-top: 0.2rem; }
 .rt-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 1rem; margin-bottom: 0.6rem; }

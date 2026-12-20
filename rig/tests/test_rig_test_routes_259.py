@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import secrets
+import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
@@ -51,16 +52,16 @@ class Systemd:
 
 class Server:
     def __init__(self, tmp, routes=True, token=TOKEN, mode=0o600, systemd=None, clock=None):
-        self.report_dir = str(tmp / "reports")
+        self.report_dir, self.lease_dir = str(tmp / "reports"), str(tmp / "lock")
         token_file = tmp / "rig-test-token"
         token_file.write_text(token + "\n")
         token_file.chmod(mode)
         self.systemd = systemd or Systemd()
         self.clock = clock or [datetime(2026, 12, 19, 18, 0, tzinfo=timezone.utc)]
-        self.routes = rtr.Routes(report_dir=self.report_dir, token_file=str(token_file), spawn=self.systemd.spawn,
-                                 unit_running=self.systemd.unit_running, now=self._now,
-                                 runner_env={"RIG_LEASE_DIR": "/the/server/lease"}) if routes else None
-        self.server = srv_mod.make_server("127.0.0.1", 0, str(tmp / "lock"), 5400, rig_test=self.routes)
+        self.routes = rtr.Routes(report_dir=self.report_dir, token_file=str(token_file), lease_dir=self.lease_dir,
+                                 spawn=self.systemd.spawn, unit_running=self.systemd.unit_running,
+                                 now=self._now) if routes else None
+        self.server = srv_mod.make_server("127.0.0.1", 0, self.lease_dir, 5400, rig_test=self.routes)
         self.host, self.port = self.server.server_address
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
@@ -117,7 +118,7 @@ def test_a_start_writes_the_first_report_and_runs_the_runner_of_this_release(tmp
     [line] = s.systemd.lines
     assert line[:6] == ["systemd-run", "--user", "--unit", f"rig-test-{run_id}", "--collect", "--quiet"]
     assert "--property=KillMode=mixed" in line and f"--property=TimeoutStopSec={rtr.STOP_GRACE_S}" in line
-    assert "--setenv=RIG_LEASE_DIR=/the/server/lease" in line and f"--setenv=RIG_TEST_DIR={s.report_dir}" in line
+    assert f"--setenv=RIG_LEASE_DIR={s.lease_dir}" in line and f"--setenv=RIG_TEST_DIR={s.report_dir}" in line
     runner = line[line.index("--") + 1:]
     assert runner == [sys.executable, str((ROOT / "rig" / "bin" / "rig-test").resolve()), "--venue", "pp",
                       "--minutes", "12", "--id", run_id, "--out", os.path.join(s.report_dir, f"{run_id}.json")]
@@ -301,7 +302,70 @@ def test_the_listing_names_the_running_test_and_the_last_20_reports_newest_first
 
 def test_the_listing_of_an_empty_or_missing_dir_is_empty(tmp_path):
     with Server(tmp_path) as s:
-        assert s.listing() == {"running": [], "runs": []}
+        assert s.listing() == {"running": [], "runs": [], "leases": FREE}
+
+
+# --- who holds a venue ------------------------------------------------------------------------------------
+
+FREE = {"pp": {"holders": []}, "snv": {"holders": []}}
+PP = ["pp-cams", "strih-pp", "stream-pp", "resolume-pp"]
+SNV = ["snv-cams", "strih-snv", "stream-snv", "imag", "resolume-snv"]
+
+
+def _hold(s, repo, run_id, until, resources="", reason="", declared=""):
+    """A real holder: the lease client's own acquire on the server's lockdir."""
+    env = dict(os.environ, RIG_LEASE_DIR=s.lease_dir, RIG_LEASE_RESOURCES=resources, RIG_LEASE_HOLDER_REASON=reason,
+               RIG_LEASE_HOLDER_DECLARED_HOLD_SECS=declared)
+    r = subprocess.run(["bash", "-c", '. "$0"; rig_lease_acquire "$@"', str(ROOT / "rig" / "lib" / "rig-lease.sh"),
+                        repo, run_id, "", "e2e", until], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_each_venue_names_its_holders_with_their_reason_and_end_and_the_part_they_hold(tmp_path):
+    """Two holders on disjoint resources: one over both venues and past its time (the clock of the test is
+    18:00), one on a single SNV machine still in time."""
+    with Server(tmp_path) as s:
+        _hold(s, "o/first", "11", "2026-12-19T17:30:00Z", "stream-pp,strih-snv", "two venues at once", "1800")
+        _hold(s, "o/second", "22", "2026-12-19T19:00:00Z", "resolume-snv")
+        leases = s.listing()["leases"]
+    [pp] = leases["pp"]["holders"]
+    assert pp.pop("acquired_at").endswith("Z")
+    assert pp == {"repo": "o/first", "run_id": "11", "job": "e2e", "reason": "two venues at once",
+                  "expected_release_at": "2026-12-19T17:30:00Z", "overdue": True, "resources": ["stream-pp"]}
+    assert [(h["repo"], h["reason"], h["overdue"], h["resources"]) for h in leases["snv"]["holders"]] == [
+        ("o/first", "two venues at once", True, ["strih-snv"]), ("o/second", None, False, ["resolume-snv"])]
+
+
+def test_a_holder_of_the_whole_rig_holds_every_venue_whole(tmp_path):
+    with Server(tmp_path) as s:
+        _hold(s, "o/whole", "33", "2026-12-19T19:00:00Z")
+        leases = s.listing()["leases"]
+    assert [(v, h["repo"], h["resources"]) for v, e in leases.items() for h in e["holders"]] == [
+        ("pp", "o/whole", PP), ("snv", "o/whole", SNV)]
+
+
+def test_a_lockdir_whose_holder_does_not_read_is_held_never_free(tmp_path):
+    with Server(tmp_path) as s:
+        os.makedirs(s.lease_dir)
+        pathlib.Path(s.lease_dir, "holder.json").write_text("{torn")
+        [pp] = s.listing()["leases"]["pp"]["holders"]
+    assert pp == {"repo": None, "run_id": None, "job": None, "reason": None, "acquired_at": None,
+                  "expected_release_at": None, "overdue": False, "resources": PP}
+
+
+@pytest.mark.parametrize("broken", ["table", "venues", "parent"])
+def test_a_lease_that_cannot_be_read_is_said_and_the_reports_still_come(tmp_path, monkeypatch, broken):
+    with Server(tmp_path) as s:
+        run_id = s.start()[1]["id"]
+        if broken == "table":
+            monkeypatch.setenv("RIG_LEASE_RESOURCES_TABLE", str(tmp_path / "no-table"))
+        elif broken == "venues":
+            s.routes.venues = lambda: store.load_venues(tmp_path / "no-venues.toml")
+        else:
+            s.routes.lease_dir = str(tmp_path / "gone" / "lock")
+        listing = s.listing()
+    assert [r["id"] for r in listing["runs"]] == [run_id]
+    assert "leases" not in listing and listing["leases_error"] == "the rig server could not read the lease"
 
 
 def test_without_the_routes_both_paths_are_404(tmp_path):

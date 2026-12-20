@@ -175,3 +175,90 @@ test("the rig test: started through its confirm, running, its report by verdict 
   }
   expect(msgs).toEqual([]);
 });
+
+// Who holds the venue (#259): whoever waits
+// for the rig sees the holder, why and until when; past that time it is
+// amber; a lease the rig server does not say is said, never free.
+test("the venue's lease: free, held with its reason and end, amber once overdue, unread never free", async ({ page }) => {
+  const msgs = watchConsole(page);
+  const at = `http://${RIG.at}`;
+  const say = async (body: object) => expect((await page.request.post(`${at}/_test/lease`, { data: body })).ok()).toBe(true);
+  const holders = (list: object[]) => say({ leases: { [RIG.venue]: { holders: list } } });
+  const soak = {
+    repo: "o/restream",
+    run_id: "4711",
+    job: "e2e",
+    reason: "a 60 min soak",
+    acquired_at: "2026-12-20T13:00:00Z",
+    expected_release_at: "2026-12-20T14:15:00Z",
+    overdue: false,
+    resources: ["strih-e2e", "stream-e2e"],
+  };
+  expect((await page.request.post(`${at}/_test/reset`)).ok()).toBe(true);
+  try {
+    // Nobody: plain "free", and another venue's holder never shows.
+    await page.goto("/#rig-test");
+    const lease = page.getByTestId("rigtest-lease");
+    await expect(lease).toHaveAttribute("data-state", "free", { timeout: 30_000 });
+    await expect(lease).toHaveText("Leasefree");
+    const row = lease.getByTestId("rigtest-lease-holder");
+    await expect(row).toHaveCount(0);
+    const plain = await lease.locator("p").evaluate((e) => getComputedStyle(e).color);
+
+    // Held: who, why, until when (local time) and the part it holds; the
+    // page reads it by itself.
+    await holders([soak]);
+    await expect(lease).toHaveAttribute("data-state", "held", { timeout: 20_000 });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("restream");
+    await expect(row).toContainText("a 60 min soak");
+    await expect(row).toContainText("strih-e2e · stream-e2e");
+    const until = row.getByTestId("rigtest-lease-until");
+    await expect(until).toHaveText(/^until 20\. 12\. 2026 15:15:00$/);
+    await expect(row).toHaveAttribute("title", /^o\/restream · e2e · 4711 · since 20\. 12\. 2026 14:00:00$/);
+    const color = () => until.evaluate((e) => getComputedStyle(e).color);
+    expect(await color()).toBe(plain);
+    await expect(lease).not.toContainText("overdue");
+
+    // Past its time: amber, the word said.
+    await holders([{ ...soak, overdue: true }]);
+    await expect(lease).toHaveAttribute("data-state", "overdue", { timeout: 20_000 });
+    await expect(row).toHaveAttribute("data-overdue", "true");
+    await expect(row.locator(".chip.warn")).toHaveText("overdue");
+    const warn = await page.evaluate(() => {
+      const e = document.body.appendChild(document.createElement("i"));
+      e.style.color = "var(--warn)";
+      const c = getComputedStyle(e).color;
+      e.remove();
+      return c;
+    });
+    expect(await color()).toBe(warn);
+    expect(warn).not.toBe(plain);
+
+    // Two holders of two parts, the second not readable: both said.
+    const torn = { repo: null, run_id: null, job: null, reason: null, acquired_at: null, expected_release_at: null, overdue: false, resources: ["resolume-e2e"] };
+    await holders([soak, torn]);
+    await page.reload();
+    await expect(row).toHaveCount(2, { timeout: 30_000 });
+    await expect(row.nth(1)).toHaveText("holder not knownno reason saidno end saidresolume-e2e");
+
+    // A rig server that does not say the leases (installed before them), or
+    // could not read them: said, never free, the page whole otherwise.
+    for (const [body, words] of [
+      [{}, "not read: the rig server does not say it"],
+      [{ leases_error: "the rig server could not read the lease" }, "not read: the rig server could not read the lease"],
+    ] as const) {
+      await say(body);
+      await page.reload();
+      await expect(lease).toHaveAttribute("data-state", "unread", { timeout: 30_000 });
+      await expect(lease).toHaveText(`Lease${words}`);
+      await expect(row).toHaveCount(0);
+      await expect(page.getByTestId("rigtest-start")).toBeEnabled();
+      await expect(page.getByTestId("rigtest-no-report")).toBeVisible();
+      await expect(page.getByTestId("rigtest-error")).toHaveCount(0);
+    }
+  } finally {
+    await page.request.post(`${at}/_test/reset`);
+  }
+  expect(msgs).toEqual([]);
+});

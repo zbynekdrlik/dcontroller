@@ -37,8 +37,34 @@ pub struct Tests {
     pub running: Vec<Running>,
     /// The finished runs' reports, newest first.
     pub runs: Vec<Report>,
+    /// Who holds the venue now, the earliest first; empty: it is free.
+    /// `None`: not read, never to be shown as free (`lease_error` says why
+    /// when the rig server answered, else `error`).
+    pub lease: Option<Vec<Holder>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// A holder of the venue's lease, or of a part of it. A text the rig server
+/// could not read is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Holder {
+    /// Who holds it: a project's `owner/name`.
+    pub repo: Option<String>,
+    pub run_id: Option<String>,
+    pub job: Option<String>,
+    pub reason: Option<String>,
+    /// Unix seconds; `None` when the time did not read.
+    pub since: Option<i64>,
+    /// Until when it said it holds.
+    pub until: Option<i64>,
+    /// Past that time, by the rig server's clock.
+    pub overdue: bool,
+    /// The venue's resources it holds.
+    pub resources: Vec<String>,
 }
 
 /// A test running now.
@@ -88,6 +114,7 @@ mod tests {
         assert_eq!((r.started, r.ended, r.steps.len()), (None, None, 0));
         let t: Tests = serde_json::from_str("{}").unwrap();
         assert_eq!(t, Tests::default());
+        assert_eq!(t.lease, None, "a lease not said is not a free one");
         let none = serde_json::to_value(Reply {
             message: "no rig test on this box".into(),
             ..Reply::default()

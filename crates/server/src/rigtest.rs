@@ -14,12 +14,14 @@
 //!   with who, the minutes asked, the run's id and the answer in words, a
 //!   refusal too.
 //! - `GET /api/rigtest` → the rig server's `GET /rig-test.json`, this
-//!   venue's runs only, its RFC 3339 times as unix seconds.
+//!   venue's runs and who holds its lease only, its RFC 3339 times as unix
+//!   seconds.
 //!
 //! Every answer to the page is a 200 (a refusal `ok: false`, an unread rig
 //! server `error`), so the browser logs none. Without `[rig_test]` both say
 //! [`NOT_HERE`].
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -47,6 +49,9 @@ pub const READ_WAIT: Duration = Duration::from_secs(3);
 pub const MAX_MINUTES: u32 = 120;
 /// The finished runs the page gets, newest first.
 pub const RUNS_SHOWN: usize = 10;
+/// Why the lease is not read from a rig server that answers without it (one
+/// installed before it said the venues' leases).
+pub const NO_LEASE: &str = "the rig server does not say it";
 /// The longest venue name (the page's confirm stays under 60 characters).
 const VENUE_LEN: usize = 16;
 
@@ -166,6 +171,29 @@ fn refused(message: impl Into<String>) -> rt::Reply {
 pub struct List {
     pub running: Vec<ListRunning>,
     pub runs: Vec<ListReport>,
+    /// Each venue's holders, by venue.
+    pub leases: HashMap<String, ListLease>,
+    /// In place of `leases` when the rig server could not read them.
+    pub leases_error: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ListLease {
+    pub holders: Option<Vec<ListHolder>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ListHolder {
+    pub repo: Option<String>,
+    pub run_id: Option<String>,
+    pub job: Option<String>,
+    pub reason: Option<String>,
+    pub acquired_at: Option<String>,
+    pub expected_release_at: Option<String>,
+    pub overdue: bool,
+    pub resources: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -205,6 +233,28 @@ pub fn list_of(answer: Result<Answer, String>) -> Result<List, String> {
         return Err(format!("the rig server answered {}", services::refusal(&a)));
     }
     serde_json::from_str(&a.body).map_err(|e| format!("the rig server's list did not read: {e}"))
+}
+
+/// Who holds `venue` in `list` (none: it is free), taken out of it; `Err`
+/// in words when the list does not say, which is never a free venue.
+pub fn lease_of(list: &mut List, venue: &str) -> Result<Vec<rt::Holder>, String> {
+    let holders = list.leases.remove(venue).and_then(|l| l.holders);
+    let Some(holders) = holders else {
+        return Err(list.leases_error.take().unwrap_or(NO_LEASE.to_owned()));
+    };
+    Ok(holders
+        .into_iter()
+        .map(|h| rt::Holder {
+            since: unix_of(h.acquired_at.as_deref()),
+            until: unix_of(h.expected_release_at.as_deref()),
+            repo: h.repo,
+            run_id: h.run_id,
+            job: h.job,
+            reason: h.reason,
+            overdue: h.overdue,
+            resources: h.resources,
+        })
+        .collect())
 }
 
 /// `venue`'s runs in `list`: those running, and the newest
@@ -337,8 +387,8 @@ impl RigTest {
         reply
     }
 
-    /// `GET /api/rigtest`: this venue's runs as the rig server lists them
-    /// now; its error in words when it did not answer.
+    /// `GET /api/rigtest`: this venue's runs and lease as the rig server
+    /// says them now; its error in words when it did not answer.
     pub fn now(&self) -> rt::Tests {
         let Some(cfg) = &self.cfg else {
             return rt::Tests {
@@ -356,12 +406,18 @@ impl RigTest {
         ));
         self.note_read(&cfg.venue, read.as_ref().err());
         match read {
-            Ok(list) => {
+            Ok(mut list) => {
+                let (lease, lease_error) = match lease_of(&mut list, &cfg.venue) {
+                    Ok(holders) => (Some(holders), None),
+                    Err(why) => (None, Some(why)),
+                };
                 let (running, runs) = of_venue(list, &cfg.venue);
                 rt::Tests {
                     venue: Some(cfg.venue.clone()),
                     running,
                     runs,
+                    lease,
+                    lease_error,
                     error: None,
                 }
             }

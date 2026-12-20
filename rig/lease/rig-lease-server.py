@@ -50,8 +50,8 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           /rig-lease/extend (a longer declared hold, granted by camera-box's ceiling or
                           booking). Any other POST path -> 404.
   POST /rig-test/start, GET /rig-test.json -> dcontroller#259 step 3: start a venue's rig test (bearer token of
-                          --rig-test-token-file) and read the running tests and the last reports; logic and
-                          contract in rig/lease/rig_test_routes.py, the runner rig/bin/rig-test.
+                          --rig-test-token-file) and read the running tests, the last reports and who holds each
+                          venue; logic and contract in rig/lease/rig_test_routes.py, the runner rig/bin/rig-test.
   any other METHOD (PUT/DELETE/OPTIONS/...) -> the stdlib default 501 Not Implemented.
 
 No authentication on the GET routes: the lease payload is a boolean + holder metadata (repo/run_id/job/timestamps) +
@@ -321,7 +321,7 @@ def main(argv=None) -> int:
         parser.error(inside)
 
     rig_test = rtr.Routes(report_dir=args.rig_test_dir, token_file=args.rig_test_token_file,
-                          runner_env={"RIG_LEASE_DIR": args.lease_dir})
+                          lease_dir=args.lease_dir, stale_secs=args.stale_secs)
     server = make_server(args.bind, args.port, args.lease_dir, args.stale_secs, serve_dir=args.serve_dir,
                          token_file=args.token_file, rig_test=rig_test)
     log(

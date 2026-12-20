@@ -160,6 +160,53 @@ fn a_running_tests_partial_report_neither_breaks_the_list_nor_shows_as_a_report(
 }
 
 #[test]
+fn the_lease_is_this_venues_holders_and_what_is_not_said_is_never_free() {
+    let body = r#"{"running": [], "runs": [], "leases": {
+        "snv": {"holders": [{"repo": "o/other", "overdue": true, "resources": ["strih-snv"]}]},
+        "pp": {"holders": [
+            {"repo": "o/restream", "run_id": "41", "job": "e2e", "reason": "a soak",
+             "acquired_at": "2026-12-18T17:00:00Z", "expected_release_at": "2026-12-18T17:11:00Z",
+             "overdue": true, "resources": ["strih-pp", "stream-pp"]},
+            {"repo": null, "run_id": null, "job": null, "reason": null, "acquired_at": null,
+             "expected_release_at": null, "overdue": false, "resources": ["resolume-pp"]}]},
+        "free": {"holders": []}, "later": {}}}"#;
+    let mut list = list_of(answer(200, body)).unwrap();
+    assert_eq!(
+        lease_of(&mut list, "pp").unwrap(),
+        [
+            rt::Holder {
+                repo: Some("o/restream".into()),
+                run_id: Some("41".into()),
+                job: Some("e2e".into()),
+                reason: Some("a soak".into()),
+                since: Some(1_797_613_200),
+                until: Some(1_797_613_860),
+                overdue: true,
+                resources: vec!["strih-pp".into(), "stream-pp".into()],
+            },
+            rt::Holder {
+                resources: vec!["resolume-pp".into()],
+                ..rt::Holder::default()
+            },
+        ]
+    );
+    assert_eq!(lease_of(&mut list, "free").unwrap(), []);
+    for not_said in ["later", "nowhere"] {
+        assert_eq!(lease_of(&mut list, not_said).unwrap_err(), NO_LEASE);
+    }
+    // The rig server installed before it said the leases, and one that could
+    // not read them.
+    let mut old = list_of(answer(200, r#"{"running": [], "runs": []}"#)).unwrap();
+    assert_eq!(lease_of(&mut old, "pp").unwrap_err(), NO_LEASE);
+    let said = r#"{"running": [], "runs": [], "leases_error": "could not read the lease"}"#;
+    let mut unread = list_of(answer(200, said)).unwrap();
+    assert_eq!(
+        lease_of(&mut unread, "pp").unwrap_err(),
+        "could not read the lease"
+    );
+}
+
+#[test]
 fn the_list_keeps_at_most_ten_reports_and_says_why_it_did_not_read() {
     let runs: Vec<serde_json::Value> = (0..14)
         .map(|i| {
