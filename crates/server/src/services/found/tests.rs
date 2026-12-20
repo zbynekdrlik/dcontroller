@@ -1088,3 +1088,101 @@ fn a_service_has_a_voice_through_its_whole_life_and_is_never_red_when_switched_o
         life.step("and on", runs, again, Want::Up);
     }
 }
+
+/// `body` as its machine service answers while its list cannot be read
+/// (mediabox-status with `/etc/mediabox/services.json` unreadable): its
+/// `services` as `list` (none: no field), the problem that says why.
+fn unlisted(body: &str, list: Option<Value>) -> String {
+    let mut v: Value = serde_json::from_str(body).unwrap();
+    v["health"] = "bad".into();
+    v["problems"] = serde_json::json!([
+        "/etc/mediabox/services.json: Permission denied (os error 13); this machine's services cannot be listed"
+    ]);
+    match list {
+        Some(l) => v["services"] = l,
+        None => {
+            v.as_object_mut().unwrap().remove("services");
+        }
+    }
+    v.to_string()
+}
+
+#[test]
+fn a_machine_status_that_lists_nothing_says_nothing_of_its_services() {
+    let (machine, tally) = ("10.77.9.22:8893", "10.77.9.22:9247");
+    let gone = {
+        let mut v: Value = serde_json::from_str(STRIH).unwrap();
+        v["services"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|e| e["id"] != "strih-tally");
+        v.to_string()
+    };
+    for list in [Some(serde_json::json!([])), None] {
+        let nothing = unlisted(STRIH, list.clone());
+        let services = Services::new(&[machine.to_owned()]);
+        says(&services, machine, STRIH);
+        services.find_listed();
+        says(&services, tally, LIGHTS);
+        let all = ids(&services);
+        assert_eq!(all.len(), 5, "{all:?}");
+        // However often it says nothing: every row stays, dead or living.
+        for _ in 0..3 * MISSES {
+            refuses(&services, "10.77.9.22:8790");
+            says(&services, machine, &nothing);
+            services.find_listed();
+            assert_eq!(ids(&services), all, "{list:?}");
+        }
+        // It is no answer in the count: one that leaves the tally out, then
+        // nothing, then two more: the count starts anew after the nothing.
+        says(&services, machine, &gone);
+        services.find_listed();
+        says(&services, machine, &nothing);
+        services.find_listed();
+        refuses(&services, tally);
+        for _ in 1..MISSES {
+            says(&services, machine, &gone);
+            services.find_listed();
+            refuses(&services, tally);
+        }
+        assert!(ids(&services).contains(&tally.to_owned()), "{list:?}");
+        says(&services, machine, &gone);
+        services.find_listed();
+        assert!(!ids(&services).contains(&tally.to_owned()), "{list:?}");
+    }
+
+    // cam2: its intercom does not run and its machine's problem says so, so
+    // it has no row. Its list unreadable, nobody says it any more: it is
+    // asked, and says itself that it does not answer.
+    let (cam2, intercom) = ("10.77.9.62:8893", "10.77.9.62:8793");
+    let services = Services::new(&[cam2.to_owned()]);
+    says(&services, cam2, CAM2);
+    services.find_listed();
+    assert!(!services.due(Instant::now()).contains(&intercom.to_owned()));
+    says(&services, cam2, &unlisted(CAM2, Some(serde_json::json!([]))));
+    services.find_listed();
+    assert!(services.due(Instant::now()).contains(&intercom.to_owned()));
+    refuses(&services, intercom);
+    assert!(by_id(&services.snapshot(Instant::now()), intercom).unreachable());
+
+    // Switched off on purpose, then its list unreadable: asked, never red.
+    let off = {
+        let body = with_entry(CAM2, "intercom-cambox", |e| {
+            e["units"][0]["enabled"] = "disabled".into();
+        });
+        let mut v: Value = serde_json::from_str(&body).unwrap();
+        v["problems"].as_array_mut().unwrap().remove(0);
+        v.to_string()
+    };
+    let services = Services::new(&[cam2.to_owned()]);
+    says(&services, cam2, &off);
+    services.find_listed();
+    for _ in 0..2 * MISSES {
+        says(&services, cam2, &unlisted(&off, None));
+        services.find_listed();
+        refuses(&services, intercom);
+        let s = services.snapshot(Instant::now());
+        assert!(!s.iter().any(|x| x.id == intercom && x.state().0 == "bad"));
+    }
+    assert!(services.due(Instant::now()).contains(&intercom.to_owned()));
+}
