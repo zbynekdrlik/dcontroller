@@ -269,13 +269,24 @@ pub(super) fn actions(d: Detail) -> AnyView {
         .into_any(),
         // A tally service's lights (#246) are its actions: each light's
         // number is set here, not under the closed details.
-        map::Sel::Service { id } => view! {
-            {place}
-            <crate::machine::JoinEdit part=id.clone() all=d.all/>
-            <crate::tally::Lights id=id.clone()/>
-            <crate::svcpanel::Settings id=id/>
+        map::Sel::Service { id } => {
+            // An OBS box's service is its video node's part (#259): the
+            // node is what stands in a machine. Read off the view's graph,
+            // as its place: one thing the form below is drawn again for.
+            let node = d.graph.with(|g| {
+                let n = &g.nodes[map::service_node_of(g, &id)?];
+                n.program.as_ref().map(|_| n.name.clone())
+            });
+            let part = node.clone().unwrap_or_else(|| id.clone());
+            view! {
+                {node.map(|n| view! { <a class="act" href=dev(&n) data-testid="map-act-device">{format!("Device {n}")}</a> })}
+                {place}
+                <crate::machine::JoinEdit part=part all=d.all/>
+                <crate::tally::Lights id=id.clone()/>
+                <crate::svcpanel::Settings id=id/>
+            }
+            .into_any()
         }
-        .into_any(),
         // A machine (#260): its place (the name a drag of it moves) and
         // its name.
         map::Sel::Machine { name } => view! {
@@ -316,6 +327,11 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         _ => None,
     });
     let video_box = d.all.with(|g| map::video_node_of(g, name).is_some());
+    // The rig service that is the same program (#259, an OBS box's).
+    let program = d.all.with(|g| {
+        let n = &g.nodes[map::video_node_of(g, name)?];
+        n.program.as_ref().map(|p| p.id.clone())
+    });
     // Renamed outside dcontroller, receivers left on the old name (#217):
     // on the card of either name.
     let renamed = d.ctl.devices.with(|x| match x {
@@ -400,6 +416,7 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {(!video_box).then(|| view! { <a class="act" href=changes data-testid="map-changes">{format!("Changes of {name}")}</a> })}
         {net}
         {orphans.into_iter().map(|from| view! { <crate::resend::Switch from=from to=name.clone() named=true/> }).collect_view()}
+        {program.map(|id| view! { <a class="act" href=map::Sel::Service { id }.hash() data-testid="map-act-service">"Its service and settings"</a> })}
         {place}
         // The machine it runs on (#260): a Dante device's, a video node's.
         <crate::machine::JoinEdit part=name.clone() all=d.all/>

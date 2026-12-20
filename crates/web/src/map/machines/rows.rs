@@ -6,7 +6,9 @@
 //! Dante firewall that is off). Pure: the layout sizes the frame from
 //! [`entries`] and [`notes`], the drawing writes them.
 
-use super::super::views::{is_intercom, machine_of, node_state, own_state, rows_of, state_of};
+use super::super::views::{
+    by_line, is_intercom, machine_of, node_state, own_state, rows_of, state_of,
+};
 use super::super::{Graph, NodeKind, State};
 
 /// A row's name line, a part's (under its service) and a line of words
@@ -98,7 +100,7 @@ fn lead_by_rule(g: &Graph, m: usize, d: usize) -> Option<usize> {
         e.leg.is_some()
             && e.to == d
             && rows.contains(&e.from)
-            && g.nodes[e.from].kind == NodeKind::Service
+            && g.nodes[e.from].service().is_some()
     }) {
         return Some(e.from);
     }
@@ -169,7 +171,7 @@ pub fn settle(g: &mut Graph) {
         }
     }
     for s in 0..g.nodes.len() {
-        if g.nodes[s].kind == NodeKind::Service {
+        if g.nodes[s].service().is_some() {
             let lines = legs_lines(g, s);
             g.nodes[s].leg_lines = lines;
         }
@@ -216,7 +218,10 @@ fn own_legs(g: &Graph, s: usize) -> Vec<usize> {
 /// its state's word: a service's first problem, a box's own trouble. What
 /// the event set finds wrong with it first (#294), even while it does not
 /// answer (its word says only that), then a service's own problem on a
-/// line of its own in its own colour, so neither cuts the other.
+/// line of its own in its own colour, so neither cuts the other. An OBS
+/// box's row alike (#259): its node's trouble, then its service's. A
+/// machine service's row says every problem: it speaks for the services of
+/// its machine that do not run, which have no row.
 fn reason(g: &Graph, i: usize) -> Vec<Under> {
     let n = &g.nodes[i];
     let (state, words) = row_state(g, i);
@@ -227,10 +232,16 @@ fn reason(g: &Graph, i: usize) -> Vec<Under> {
         let bare = text.is_empty() || text == state.class() || text == "warn" || text == "bad";
         (!bare).then_some(Under { state, text })
     };
+    let more = n.problems.iter().filter_map(|p| said(state, p.clone()));
     match n.kind {
-        NodeKind::Service if n.ready.is_empty() => {
-            said(state, n.lines[1].clone()).into_iter().collect()
-        }
+        _ if n.program.is_some() => by_line(n)
+            .into_iter()
+            .filter_map(|(state, text)| said(state, text))
+            .collect(),
+        NodeKind::Service if n.ready.is_empty() => said(state, n.lines[1].clone())
+            .into_iter()
+            .chain(more)
+            .collect(),
         NodeKind::Service => {
             let own = n.health.unwrap_or(State::Unknown);
             let again = words.contains(n.lines[1].as_str());
@@ -243,6 +254,7 @@ fn reason(g: &Graph, i: usize) -> Vec<Under> {
                         .then(|| said(own, n.lines[1].clone()))
                         .flatten(),
                 )
+                .chain(more)
                 .collect()
         }
         _ => said(state, words).into_iter().collect(),
@@ -308,7 +320,7 @@ fn legs_lines(g: &Graph, s: usize) -> Vec<(State, String)> {
         .edges
         .iter()
         .flat_map(|e| &e.senders)
-        .filter(|x| x.service == g.nodes[s].name)
+        .filter(|x| Some(x.service.as_str()) == g.nodes[s].service())
         .map(|x| (x.leg.clone(), x.state, x.words.clone()));
     let legs: Vec<(String, State, Option<String>)> = own.chain(merged).collect();
     let mut out: Vec<(State, String)> = legs
@@ -493,13 +505,13 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     } else {
         State::Bad
     };
-    if n.kind == NodeKind::Service && n.off && (state < State::Warn || !n.ready.is_empty()) {
+    if n.service().is_some() && n.off && (state < State::Warn || !n.ready.is_empty()) {
         return ("off".to_owned(), needed);
     }
     if n.kind == NodeKind::Missing {
         return ("offline".to_owned(), needed);
     }
-    if n.kind == NodeKind::Service {
+    if n.service().is_some() {
         let down: Vec<State> = own_legs(g, i)
             .into_iter()
             .filter_map(|l| g.nodes[l].health)

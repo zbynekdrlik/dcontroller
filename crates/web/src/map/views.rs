@@ -4,7 +4,9 @@
 //! names; a machine and its rows (#260) through the same rules. Pure, so
 //! it is tested on the host (`onemodel.rs`).
 
-use super::{Edge, Graph, NodeKind, Sel, State, node_of, root, service_node_of, video_node_of};
+use super::{
+    Edge, Graph, Node, NodeKind, Sel, State, node_of, root, service_node_of, video_node_of,
+};
 
 /// Which network the Map shows (#124): the Dante audio network, the video
 /// one, or the intercom (#198). All on one schema are too many lines to
@@ -230,8 +232,14 @@ fn with_ready(ready: &[(&str, String)], own: (State, String)) -> (State, String)
         .map(|r| r.1.as_str())
         .collect::<Vec<_>>()
         .join(" · ");
-    // A service that does not answer: its entry says so already.
-    if state >= State::Warn && !words.is_empty() && words != state.class() && words != UNREACHABLE {
+    // A service that does not answer: its entry says so already; nor what
+    // an entry's why says (often the service's own first problem).
+    if state >= State::Warn
+        && !words.is_empty()
+        && words != state.class()
+        && words != UNREACHABLE
+        && !said.contains(&words)
+    {
         said = format!("{said} · {words}");
     }
     (state.max(State::Bad), said)
@@ -311,48 +319,88 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
             }
         }
         _ => {
-            let mut trouble: Vec<(State, String)> = Vec::new();
-            if let Some(count) = n.same_name {
-                trouble.push((State::Bad, format!("same name: {count} devices")));
-            }
-            // Its PC's Dante-leg filter reads open (#272).
-            if n.leg_open && firewall {
-                trouble.push((State::Bad, crate::leg::OPEN.to_owned()));
-            }
-            if let Some((text, false)) = &n.badge {
-                trouble.push((State::Bad, text.clone()));
-            }
-            // Its capture loss by its rate (#292).
-            if let Some((text, st)) = n.capture.as_ref().filter(|c| c.1 >= State::Warn) {
-                trouble.push((*st, text.clone()));
-            }
-            if let Some((text, st)) = n.dsync.as_ref().filter(|d| d.1 >= State::Warn) {
-                trouble.push((*st, text.clone()));
-            }
-            if let Some((text, st)) = n.out.as_ref().filter(|o| o.1 >= State::Warn) {
-                trouble.push((*st, text.clone()));
-            }
-            // A camera's tally light not on its cambox's USB (#265).
-            if let Some(t) = n.lamp {
-                trouble.push((State::Warn, t.words().to_owned()));
-            }
-            // Off the dstack the rig's pin names (#277).
-            if let Some(w) = &n.dstack_off {
-                trouble.push((State::Warn, w.clone()));
-            }
-            match trouble.iter().map(|t| t.0).max() {
-                None => (State::Ok, "ok".to_owned()),
-                Some(worst) => (
-                    worst,
-                    trouble
-                        .into_iter()
-                        .map(|t| t.1)
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                ),
-            }
+            let (mut trouble, program) = with_program(n, firewall);
+            trouble.extend(program);
+            joined(trouble).unwrap_or_else(|| (State::Ok, "ok".to_owned()))
         }
     }
+}
+
+/// One thing wrong with a box: its state and its words.
+type Trouble = (State, String);
+
+/// What is wrong with a device's or a video node's box itself, each with
+/// its words.
+fn troubles(n: &Node, firewall: bool) -> Vec<Trouble> {
+    let mut trouble: Vec<Trouble> = Vec::new();
+    if let Some(count) = n.same_name {
+        trouble.push((State::Bad, format!("same name: {count} devices")));
+    }
+    // Its PC's Dante-leg filter reads open (#272).
+    if n.leg_open && firewall {
+        trouble.push((State::Bad, crate::leg::OPEN.to_owned()));
+    }
+    if let Some((text, false)) = &n.badge {
+        trouble.push((State::Bad, text.clone()));
+    }
+    // Its capture loss by its rate (#292).
+    if let Some((text, st)) = n.capture.as_ref().filter(|c| c.1 >= State::Warn) {
+        trouble.push((*st, text.clone()));
+    }
+    if let Some((text, st)) = n.dsync.as_ref().filter(|d| d.1 >= State::Warn) {
+        trouble.push((*st, text.clone()));
+    }
+    if let Some((text, st)) = n.out.as_ref().filter(|o| o.1 >= State::Warn) {
+        trouble.push((*st, text.clone()));
+    }
+    // A camera's tally light not on its cambox's USB (#265).
+    if let Some(t) = n.lamp {
+        trouble.push((State::Warn, t.words().to_owned()));
+    }
+    // Off the dstack the rig's pin names (#277).
+    if let Some(w) = &n.dstack_off {
+        trouble.push((State::Warn, w.clone()));
+    }
+    trouble
+}
+
+/// [`troubles`], and what the rig service that is the same program (#259)
+/// says is wrong, in its own words; words the node says already are one
+/// trouble, at the worse of the two states.
+fn with_program(n: &Node, firewall: bool) -> (Vec<Trouble>, Option<Trouble>) {
+    let mut own = troubles(n, firewall);
+    let Some(p) = n.program.as_ref().filter(|p| p.health >= State::Warn) else {
+        return (own, None);
+    };
+    if let Some(t) = own.iter_mut().find(|t| t.1 == p.words) {
+        t.0 = t.0.max(p.health);
+        return (own, None);
+    }
+    (own, Some((p.health, p.words.clone())))
+}
+
+/// Troubles as one state, the worst, and their words.
+fn joined(trouble: Vec<Trouble>) -> Option<Trouble> {
+    let worst = trouble.iter().map(|t| t.0).max()?;
+    let words: Vec<String> = trouble.into_iter().map(|t| t.1).collect();
+    Some((worst, words.join(" · ")))
+}
+
+/// A video node's row with its service (#259), each with a line of its own
+/// so that neither cuts the other: what the event set finds (#294), the
+/// node's own trouble, the service's problem.
+pub(super) fn by_line(n: &Node) -> Vec<Trouble> {
+    let ready: Vec<Trouble> = n.ready.iter().map(|r| (State::Bad, r.1.clone())).collect();
+    // What an entry says already (its why is often the service's own
+    // first problem).
+    let told = |words: &str| ready.iter().any(|r| r.1.contains(words));
+    let (own, program) = with_program(n, false);
+    let program = program.filter(|t| !told(&t.1));
+    joined(ready.clone())
+        .into_iter()
+        .chain(joined(own))
+        .chain(program)
+        .collect()
 }
 
 /// Whether box `i` of `g` is in trouble: its own state (above) or one of
