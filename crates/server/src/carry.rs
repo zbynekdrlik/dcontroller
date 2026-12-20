@@ -375,7 +375,7 @@ fn log(
             } else {
                 "renamed"
             },
-            plan.rows().len(),
+            r.rows.len(),
             plan.said(plan.new_name()),
             r.steps
                 .iter()
@@ -394,11 +394,15 @@ fn log(
     } else {
         format!("rows named {}; {message}", plan.old_name())
     };
-    let message = if plan.absent() {
+    let mut message = if plan.absent() {
         format!("{} was not on the network; {message}", plan.device())
     } else {
         message
     };
+    // The inputs somebody re-patched during the run.
+    for left in r.steps.iter().filter(|s| s.what == "left") {
+        message = format!("{message}; {}", left.message);
+    }
     let entry =
         |what: &str, before: &str, asked: &str, ok: bool, message: String| api::ChangeEntry {
             at: u64::try_from(unix_now()).unwrap_or(0),
