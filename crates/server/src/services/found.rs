@@ -147,8 +147,8 @@ pub enum Stopped {
 /// stopped, the machine read neither a `state` nor a `health` of it, and
 /// either it is switched off on purpose (`inactive`, its main unit
 /// `disabled` or `masked`: tested first, whatever its other units do) or
-/// the machine's `problems` name it (`<id>: …`, not a line that names only
-/// another of its units). mediabox-status names only a unit that starts
+/// the machine's `problems` name its main unit (`<id>: <unit> …`; a line of
+/// a side unit, or one that names no unit, does not say it does not run). mediabox-status names only a unit that starts
 /// at boot (and one not installed or not read): a `static` unit that
 /// failed, or one whose `enabled` it cannot read (OBS's, the operator's
 /// user unit), is dead with no problem said, so it is asked and says so
@@ -157,29 +157,20 @@ pub enum Stopped {
 /// seen and switched on.
 pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
     let word = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-    // A problem of `id` names it unless it names one of its other units
-    // and not its main one: a side unit that is down says nothing of the
-    // service itself.
+    // A problem of `id` names it only when it names its main unit: one of
+    // a side unit, or in words that name no unit, does not say that the
+    // service does not run. With no units listed, any problem of `id`.
     let named = |id: &str, e: &Value| {
-        let units: Vec<String> = e
-            .get("units")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|u| word(u, "name"))
-            .collect();
+        let main = e.pointer("/units/0").and_then(|u| word(u, "name"));
         let says = |p: &String| {
             let Some(rest) = p.strip_prefix(id).and_then(|r| r.strip_prefix(':')) else {
                 return false;
             };
-            let words: Vec<&str> = rest
-                .split_whitespace()
-                .map(|w| w.trim_matches(|c| matches!(c, ':' | ',' | ';' | '(' | ')' | '"')))
-                .collect();
-            let names = |u: &String| words.contains(&u.as_str());
-            units
-                .first()
-                .is_none_or(|main| names(main) || !units.iter().any(names))
+            main.as_deref().is_none_or(|main| {
+                rest.split_whitespace()
+                    .map(|w| w.trim_matches(|c| matches!(c, ':' | ',' | ';' | '(' | ')' | '"')))
+                    .any(|w| w == main)
+            })
         };
         machine.problems.iter().any(says)
     };
