@@ -280,6 +280,29 @@ fn a_confirmed_plan_runs_only_when_the_live_one_is_the_same() {
     );
 }
 
+/// Somebody else re-patches a receiver channel (device, RX) to `to` right
+/// after the `nth` call that starts with `at`.
+#[derive(Clone)]
+pub struct Repatch {
+    pub at: &'static str,
+    pub nth: usize,
+    pub row: (&'static str, u16),
+    pub to: Option<api::Source>,
+}
+
+impl Repatch {
+    /// Applies it to `rx` when `calls` has just come to its moment.
+    pub fn apply(&self, calls: &[String], rx: &mut BTreeMap<String, Vec<api::RxChannel>>) {
+        let now = calls.last().is_some_and(|c| c.starts_with(self.at))
+            && calls.iter().filter(|c| c.starts_with(self.at)).count() == self.nth;
+        if now {
+            let rows = rx.get_mut(self.row.0).unwrap();
+            let row = rows.iter_mut().find(|c| c.channel == self.row.1).unwrap();
+            row.source.clone_from(&self.to);
+        }
+    }
+}
+
 /// A stand-in Dante network: one renamed device (`tx`, with TX channels
 /// and, when it is a receiver too, its own RX in `rx` under its name) and
 /// receivers. A subscription is connected when its source names `tx`'s
@@ -307,6 +330,7 @@ struct Net {
     clock: Duration,
     read_takes: Duration,
     write_takes: Duration,
+    repatch: Option<Repatch>,
 }
 
 impl Net {
@@ -340,6 +364,7 @@ impl Net {
             clock: Duration::ZERO,
             read_takes: Duration::ZERO,
             write_takes: Duration::ZERO,
+            repatch: None,
         }
     }
 
@@ -396,6 +421,13 @@ impl Net {
                 c
             })
             .collect()
+    }
+
+    /// The re-patch, when its moment is now.
+    fn somebody(&mut self) {
+        if let Some(r) = self.repatch.clone() {
+            r.apply(&self.calls, &mut self.rx);
+        }
     }
 
     fn sources(&self, device: &str) -> Vec<Option<(String, String)>> {
@@ -458,6 +490,7 @@ impl Dante for Net {
                 }
             }
         }
+        self.somebody();
         let back = self
             .rename_reads
             .clone()
@@ -524,6 +557,7 @@ impl Dante for Net {
     fn wait(&mut self) {
         self.calls.push("wait".into());
         self.clock += SETTLE_EVERY;
+        self.somebody();
     }
 
     fn elapsed(&mut self) -> Duration {
@@ -722,6 +756,100 @@ fn a_receiver_that_never_connects_is_waited_for_50_s_and_after_the_restore_20_s(
     assert!(!r.ok && r.restored, "{r:?}");
     // The last read is at the limit, not past it.
     assert_eq!(waits(&net), (49, 19));
+}
+
+#[test]
+fn an_input_somebody_re_patches_during_the_wait_is_left_and_no_longer_waited_for() {
+    // To another source, and off.
+    for (to, now) in [
+        (src("Click", "player"), "Click at player"),
+        (None, "no subscription"),
+    ] {
+        let mut net = Net::new();
+        let p = net.plan();
+        // foh 1 would never connect: without the re-patch the run waits.
+        net.never_connects = vec![("foh".into(), 1)];
+        net.repatch = Some(Repatch {
+            at: "wait",
+            nth: 4,
+            row: ("foh", 1),
+            to: to.clone(),
+        });
+        let n = std::cell::Cell::new(0);
+        let r = run(&mut net, &p, WAITS, stored(&n, Ok("moved".into())));
+        assert!(r.ok && !r.restored, "{r:?}");
+        assert_eq!((r.name.as_str(), n.get()), ("wireless-mics", 1));
+        assert_eq!(waits(&net), (4, 0));
+        // Nothing more is sent to it, and it is said, not counted.
+        assert_eq!(net.rx["foh"][0].source, to);
+        let left: Vec<&api::RenameStep> = r.steps.iter().filter(|s| s.what == "left").collect();
+        assert_eq!(left.len(), 1, "{:?}", r.steps);
+        assert!(left[0].ok);
+        assert_eq!(
+            left[0].message,
+            format!("foh 1 · Hand 1: re-patched meanwhile (now {now}), left as it is")
+        );
+        assert_eq!(r.rows.len(), 3);
+        assert!(r.rows.iter().all(|x| x.ok && x.rx_device != "foh"));
+        let back = r.steps.iter().find(|s| s.what == "read back").unwrap();
+        assert_eq!(back.message, "3 subscription(s) at wireless-mics");
+        // The Changes entry says it too.
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let changes = Changes::new(file.to_path_buf());
+        let what = Subject::Device {
+            old: "mics".into(),
+            new: "wireless-mics".into(),
+        };
+        log(&changes, "op", &what, &p, &r);
+        let entry = &changes.list().unwrap()[0];
+        assert!(
+            entry
+                .message
+                .starts_with("renamed; 3 subscription(s) at wireless-mics read back; "),
+            "{entry:?}"
+        );
+        assert!(entry.message.ends_with(&left[0].message), "{entry:?}");
+    }
+}
+
+#[test]
+fn a_restore_leaves_an_input_somebody_re_patched_meanwhile() {
+    // During the wait (said once), and just before the rows go back.
+    for (at, nth) in [("wait", 1), ("rename", 2)] {
+        // The rename back goes through, or the device keeps the new name.
+        for refuse_back in [false, true] {
+            let mut net = Net::new();
+            net.refuse_back = refuse_back;
+            let p = net.plan();
+            net.repatch = Some(Repatch {
+                at,
+                nth,
+                row: ("foh", 1),
+                to: src("Click", "player"),
+            });
+            let r = run(&mut net, &p, WAITS, || Err("disk full".into()));
+            assert!(!r.ok && r.restored && r.kept_new == refuse_back, "{r:?}");
+            assert_eq!(
+                net.sources("foh")[0],
+                Some(("Click".into(), "player".into())),
+                "{at}"
+            );
+            let n = r.steps.iter().filter(|s| s.what == "left").count();
+            assert_eq!(n, 1, "{:?}", r.steps);
+            assert!(
+                !r.steps
+                    .iter()
+                    .any(|s| s.what == "restore subscription" && !s.ok),
+                "{:?}",
+                r.steps
+            );
+            // The others are all there, with nothing to wait for but them.
+            let last = r.steps.last().unwrap();
+            assert!(last.ok, "{last:?}");
+            assert_eq!(r.rows.len(), 3);
+            assert!(waits(&net).1 <= 2, "{:?}", waits(&net));
+        }
+    }
 }
 
 #[test]

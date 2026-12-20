@@ -88,8 +88,9 @@ pub struct RenamePlan {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenameStep {
-    /// `rename`, `subscription`, `read back`, `store`, `restore name`,
-    /// `restore subscription`, `restore read back`.
+    /// `rename`, `subscription`, `read back`, `left` (an input somebody
+    /// re-patched during the run), `store`, `restore name`,
+    /// `restore subscription`, `restore store`, `restore read back`.
     pub what: String,
     pub ok: bool,
     pub message: String,

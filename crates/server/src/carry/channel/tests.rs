@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::super::run::{Dante, run};
-use super::super::tests::up_to;
+use super::super::tests::{Repatch, up_to};
 use super::*;
 use crate::change::Sent;
 use crate::scenes::SETTLE_EVERY;
@@ -409,6 +409,7 @@ struct Net {
     calls: Vec<String>,
     /// The time gone: the waits (it answers at once).
     clock: Duration,
+    repatch: Option<Repatch>,
 }
 
 const FIRST: &str = "Vocal mic";
@@ -437,6 +438,7 @@ impl Net {
             refuse_subscribe: Vec::new(),
             calls: Vec::new(),
             clock: Duration::ZERO,
+            repatch: None,
         }
     }
 
@@ -566,6 +568,9 @@ impl Dante for Net {
         }
         if ok {
             to.clone_into(&mut self.label);
+        }
+        if let Some(r) = self.repatch.clone() {
+            r.apply(&self.calls, &mut self.rx);
         }
         let back = self
             .rename_reads
@@ -748,6 +753,27 @@ fn a_label_the_device_keeps_in_its_case_goes_through_a_temporary_one() {
     let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert_eq!(net.sent(), vec!["rename Vocal mic -> VOCAL MIC"]);
+}
+
+#[test]
+fn an_input_patched_to_the_temporary_label_is_carried_too() {
+    // Somebody patched it while the channel was called that.
+    let mut net = Net::new();
+    net.keeps_case = true;
+    net.repatch = Some(Repatch {
+        at: "rename",
+        nth: 2,
+        row: ("band", 6),
+        to: src("VOCAL MIC X1", DEV),
+    });
+    let p = net.plan("VOCAL MIC", None);
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        net.source("band", 6),
+        Some(("VOCAL MIC".into(), DEV.into()))
+    );
+    assert!(!r.steps.iter().any(|s| s.what == "left"));
 }
 
 #[test]
