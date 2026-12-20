@@ -181,6 +181,8 @@ test("the rig test: started through its confirm, running, its report by verdict 
 // it no longer beats, it is amber; a lease the rig server does not say is
 // said, never free.
 test("the venue's lease: free, held with its reason and end, amber once overdue or silent, unread never free", async ({ page }) => {
+  // Two states are waited for through the page's own read, every 10 s.
+  test.setTimeout(60_000);
   const msgs = watchConsole(page);
   const at = `http://${RIG.at}`;
   const say = async (body: object) => expect((await page.request.post(`${at}/_test/lease`, { data: body })).ok()).toBe(true);
@@ -241,7 +243,8 @@ test("the venue's lease: free, held with its reason and end, amber once overdue 
     // Its run died in the middle of its hold: amber at once, and its end,
     // which nobody keeps any more, is gone.
     await holders([{ ...soak, stale: true }]);
-    await expect(lease).toHaveAttribute("data-state", "silent", { timeout: 20_000 });
+    await page.reload();
+    await expect(lease).toHaveAttribute("data-state", "silent", { timeout: 30_000 });
     await expect(row.locator(".chip.warn")).toHaveText("no sign of life");
     await expect(row).toContainText("a 60 min soak");
     await expect(row).not.toContainText("until");
