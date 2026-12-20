@@ -949,6 +949,27 @@ fn one_lost_reply_on_the_way_does_not_keep_a_receiver_from_the_restore() {
 }
 
 #[test]
+fn however_long_the_steps_took_the_receivers_get_20_s_and_after_a_restore_10_s() {
+    // 60 s of steps (many rows): nothing is left of the request for a
+    // wait, yet a good rename must not be put back for that.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(15);
+    net.settle = 15;
+    let p = net.plan();
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(waits(&net), (15, 0));
+    // And a receiver that never connects is put back after them.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(15);
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert_eq!(waits(&net), (19, 9));
+}
+
+#[test]
 fn slow_steps_shorten_the_wait_on_the_new_name_and_leave_the_restore_its_20_s() {
     // 20 s of steps (the rename and three receivers, 5 s each): as long
     // again for the way back, so 35 s are left for the wait there.
