@@ -1159,7 +1159,11 @@ fn a_machine_status_that_lists_nothing_says_nothing_of_its_services() {
     says(&services, cam2, CAM2);
     services.find_listed();
     assert!(!services.due(Instant::now()).contains(&intercom.to_owned()));
-    says(&services, cam2, &unlisted(CAM2, Some(serde_json::json!([]))));
+    says(
+        &services,
+        cam2,
+        &unlisted(CAM2, Some(serde_json::json!([]))),
+    );
     services.find_listed();
     assert!(services.due(Instant::now()).contains(&intercom.to_owned()));
     refuses(&services, intercom);
