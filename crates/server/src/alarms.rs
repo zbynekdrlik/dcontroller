@@ -12,7 +12,7 @@
 //! (the video reader writes the DB under its own), and what the page reads
 //! is put there last.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -31,7 +31,8 @@ pub mod production;
 pub mod store;
 pub mod track;
 
-use track::{At, Step, Tracker};
+use store::{After, WINDOW_S};
+use track::{At, Look, Step, Tracker, Verdict};
 
 /// How often the judge looks.
 pub const EVERY: Duration = Duration::from_secs(5);
@@ -40,6 +41,9 @@ pub const EVERY: Duration = Duration::from_secs(5);
 pub const START: Duration = Duration::from_secs(120);
 /// Why the alarms of a production that is over end.
 pub const PRODUCTION_OVER: &str = "the production ended";
+/// How long after a line was part of another alarm its reads still carry
+/// what that one lost it: two reads.
+const AFTERMATH: Duration = Duration::from_secs(2 * crate::video::READ_EVERY.as_secs());
 /// The starts and ends kept for a DB that takes none now.
 const QUEUE_MOST: usize = 1000;
 
@@ -122,6 +126,11 @@ pub struct Judge {
     /// `None` until the open alarms of the server before were read.
     track: Option<(production::Watch, Tracker)>,
     production: Option<api::Production>,
+    /// When the production was seen to begin, and when each line and
+    /// camera was last part of another alarm: what it lost up to then is
+    /// no alarm of its own. Kept for the window a loss counts in.
+    began: Option<At>,
+    parts: HashMap<String, At>,
     /// Starts and ends the DB has not taken yet, oldest first.
     unstored: VecDeque<Step>,
     /// The DB's error as last said in the log, and whether this look met
@@ -137,6 +146,8 @@ impl Judge {
             begun,
             track: None,
             production: None,
+            began: None,
+            parts: HashMap::new(),
             unstored: VecDeque::new(),
             failing: None,
             failed: false,
@@ -170,6 +181,9 @@ impl Judge {
                 .map_or("not known yet", api::Production::word);
             let is = production.map_or("not known yet", api::Production::word);
             info!(production = is, was, "alarms: production");
+            if self.production == Some(api::Production::Off) {
+                self.began = Some(At { up, unix });
+            }
             self.production = production;
         }
         let steps = match production {
@@ -177,7 +191,8 @@ impl Judge {
             None => Vec::new(),
             Some(api::Production::Off) => tracker.end_all(PRODUCTION_OVER, unix),
             Some(p) => {
-                let losses = self.kept(s.history.losses(unix));
+                let after = self.after(up);
+                let losses = self.kept(s.history.losses(unix, &after));
                 let left_out = self.kept(s.history.left_out());
                 // Without the list nobody knows which lines are the rig's.
                 let losses = losses.filter(|_| left_out.is_some());
@@ -197,7 +212,10 @@ impl Judge {
                 };
                 let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
                 let look = judge::judge(&s.readiness.entries, &reads, &open);
-                tracker.look(&look, At { up, unix }, p)
+                let at = At { up, unix };
+                let steps = tracker.look(&look, at, p);
+                self.remember_parts(&look, &tracker, at);
+                steps
             }
         };
         for step in steps {
@@ -222,6 +240,42 @@ impl Judge {
         drop(said);
         self.track = Some((watch, tracker));
         debug!(ms = now.elapsed().as_millis() as u64, "alarms: looked");
+    }
+
+    /// The reads whose losses count at `up`: those of this production, and
+    /// of a line or a camera those after it was part of another alarm. A
+    /// time is kept for the window alone, by the monotonic clock, so a wall
+    /// clock set back hides nothing for longer.
+    fn after(&mut self, up: Duration) -> After {
+        let window = Duration::from_secs(WINDOW_S.unsigned_abs()) + AFTERMATH;
+        let counts = |at: &At| up.saturating_sub(at.up) <= window;
+        self.began = self.began.filter(counts);
+        self.parts.retain(|_, at| counts(at));
+        let aftermath = i64::try_from(AFTERMATH.as_secs()).unwrap_or(0);
+        After {
+            all: self.began.map_or(0, |at| at.unix),
+            of: self
+                .parts
+                .iter()
+                .map(|(conn, at)| (conn.clone(), at.unix + aftermath))
+                .collect(),
+        }
+    }
+
+    /// Keeps when each line's and camera's loss was part of another open
+    /// alarm, by the name its reads are stored under. Part of a fault too
+    /// short to be an alarm, the loss is still its own.
+    fn remember_parts(&mut self, look: &Look, tracker: &Tracker, at: At) {
+        for (key, v) in look {
+            let conn = match key.split_once(':') {
+                Some(("lost", id)) => id.to_owned(),
+                Some(("capture", node)) => crate::video::capture_id(node),
+                _ => continue,
+            };
+            if matches!(v, Verdict::Part(of) if tracker.is_open(of)) {
+                self.parts.insert(conn, at);
+            }
+        }
     }
 
     /// Writes what is not stored yet, in its order; what the DB does not

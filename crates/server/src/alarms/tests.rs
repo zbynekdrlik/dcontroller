@@ -193,6 +193,60 @@ fn a_line_that_loses_pictures_is_named_by_its_ends_as_its_reader_read_them() {
 }
 
 #[test]
+fn what_a_line_lost_before_the_production_or_with_another_fault_is_no_alarm() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    let id = "jxs:strih-snv:JXS cam2 src";
+    let conn = |received| crate::video::Seen {
+        node: "strih-snv".into(),
+        conn: serde_json::from_value(serde_json::json!({
+            "id": id, "source": "cam2", "sink": "strih-snv", "kind": "jxs",
+            "direction": "in", "frames_received": 900,
+        }))
+        .unwrap(),
+        at: Instant::now(),
+        received: Some(received),
+    };
+    let put = |v: &Venue, received| {
+        let mut st = v.s.video.write().unwrap();
+        st.conns.insert(id.to_owned(), conn(received));
+    };
+    let lose = |v: &Venue| {
+        let lost = api::VideoPoint {
+            t: v.unix,
+            lost: 4,
+            ..api::VideoPoint::default()
+        };
+        db.add_video(id, &lost).unwrap();
+    };
+    put(&v, 300);
+    v.production = Some(false);
+    v.looks(10);
+    lose(&v);
+    // The production begins a minute after the loss.
+    v.looks(60);
+    v.production = Some(true);
+    v.looks(60);
+    assert_eq!(v.open(), NONE);
+    // The line freezes, and its first read after it counts what it lost.
+    put(&v, 0);
+    v.looks(40);
+    assert_eq!(v.open(), [format!("still:{id}")]);
+    put(&v, 300);
+    v.looks(5);
+    lose(&v);
+    v.looks(120);
+    assert_eq!(v.open(), NONE, "its freeze was the one alarm");
+    // What it loses in a freeze too short to be an alarm is its own.
+    put(&v, 0);
+    v.looks(10);
+    put(&v, 300);
+    lose(&v);
+    v.looks(15);
+    assert_eq!(v.open(), [format!("lost:{id}")]);
+}
+
+#[test]
 fn the_end_of_a_production_ends_its_open_alarms_with_that_reason() {
     let db = Arc::new(Store::memory().unwrap());
     let mut v = Venue::new(&db);

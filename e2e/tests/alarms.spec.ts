@@ -88,7 +88,8 @@ test("what goes wrong during a production is an alarm on every page until it end
     await expect.poll(() => ended(CLOCK), { timeout: 90_000, intervals: [2_000] }).toEqual(["over"]);
     await expect(line).not.toContainText(DSYNC.up, { timeout: 15_000 });
     await expect.poll(() => ended(LINE), { timeout: 90_000, intervals: [2_000] }).toEqual(["over"]);
-    await expect.poll(open, { timeout: 60_000, intervals: [2_000] }).toContain(LOST);
+    // It still loses pictures: an alarm of its own again, for those after.
+    await expect.poll(open, { timeout: 90_000, intervals: [2_000] }).toContain(LOST);
   } finally {
     await tell(`${VIDEO.nodes}/_test/still?on=0`, "GET");
     await tell(`${DSYNC.up}/lock?locked=1`, "GET");

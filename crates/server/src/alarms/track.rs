@@ -99,6 +99,10 @@ impl Tracker {
         Self { held }
     }
 
+    pub fn is_open(&self, key: &str) -> bool {
+        self.held.get(key).is_some_and(|h| h.open)
+    }
+
     /// The open alarms, newest first.
     pub fn open(&self) -> Vec<api::Alarm> {
         let mut out: Vec<api::Alarm> = self
@@ -190,8 +194,11 @@ impl Tracker {
     /// A part of another wrong is no alarm of its own: one on its way is
     /// forgotten, an open one ends once the other is an alarm.
     fn part(&mut self, key: &str, of: &str) -> Option<(String, Option<i64>)> {
-        let cause = self.held.get(of).filter(|c| c.open);
-        let reason = cause.map(|c| format!("part of: {}", c.alarm.words));
+        let reason = self
+            .held
+            .get(of)
+            .filter(|c| c.open)
+            .map(|c| format!("part of: {}", c.alarm.words));
         if self.held.get(key).is_some_and(|h| !h.open) {
             self.held.remove(key);
         }

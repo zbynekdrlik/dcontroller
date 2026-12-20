@@ -35,11 +35,18 @@ pub struct Lost {
     pub covered: u64,
 }
 
-/// [`Store::losses`]' query: the index on the time is named, or SQLite
-/// reads the whole table (30 days) to group it by connection.
-const LOSSES: &str = "SELECT conn, SUM(lost), SUM(duplicated), SUM(skipped),
-         COALESCE(SUM(covered), 0)
-     FROM video INDEXED BY video_t WHERE t > ?1 AND t <= ?2 GROUP BY conn";
+/// The reads of the window that count: those after `all`, and of a
+/// connection in `of` after its own time there (unix seconds).
+#[derive(Debug, Default)]
+pub struct After {
+    pub all: i64,
+    pub of: HashMap<String, i64>,
+}
+
+/// [`Store::losses`]' query: a few hundred rows by the index on the time,
+/// named so that a site's 30 days are never read whole.
+const LOSSES: &str = "SELECT conn, t, lost, duplicated, skipped, COALESCE(covered, 0)
+     FROM video INDEXED BY video_t WHERE t > ?1 AND t <= ?2";
 
 const FIELDS: &str = "key, words, last, project, start, over, reason, production";
 
@@ -122,25 +129,37 @@ impl Store {
     }
 
     /// What every video connection and every camera's capture
-    /// (`video::capture_id`) lost in the Map's newest window before `now`:
-    /// the same stored reads `/api/video` sums, in one query.
-    pub fn losses(&self, now: i64) -> Result<HashMap<String, Lost>, String> {
+    /// (`video::capture_id`) lost in the Map's newest window before `now`,
+    /// from the stored reads `/api/video` sums, in one query; only the
+    /// reads that count ([`After`]).
+    pub fn losses(&self, now: i64, after: &After) -> Result<HashMap<String, Lost>, String> {
         let db = self.read_conn();
         let mut q = db.prepare_cached(LOSSES).map_err(|e| e.to_string())?;
-        q.query_map([now - WINDOW_S, now], |r| {
-            let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
-            Ok((
-                r.get(0)?,
-                Lost {
-                    lost: u(1)?,
-                    duplicated: u(2)?,
-                    skipped: u(3)?,
-                    covered: u(4)?,
-                },
-            ))
-        })
-        .and_then(|rows| rows.collect())
-        .map_err(|e| e.to_string())
+        let rows = q
+            .query_map([(now - WINDOW_S).max(after.all), now], |r| {
+                let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
+                let l = Lost {
+                    lost: u(2)?,
+                    duplicated: u(3)?,
+                    skipped: u(4)?,
+                    covered: u(5)?,
+                };
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, l))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out: HashMap<String, Lost> = HashMap::new();
+        for row in rows {
+            let (conn, t, l) = row.map_err(|e| e.to_string())?;
+            if after.of.get(&conn).is_some_and(|a| t <= *a) {
+                continue;
+            }
+            let sum = out.entry(conn).or_default();
+            sum.lost += l.lost;
+            sum.duplicated += l.duplicated;
+            sum.skipped += l.skipped;
+            sum.covered += l.covered;
+        }
+        Ok(out)
     }
 }
 
@@ -228,7 +247,7 @@ mod tests {
         st.add_video("line", &p(1000, 4, None)).unwrap();
         st.add_video("line", &p(1001, 80, None)).unwrap();
         st.add_video("capture:cam2", &p(990, 6, Some(10))).unwrap();
-        let l = st.losses(1000).unwrap();
+        let l = st.losses(1000, &After::default()).unwrap();
         let line = Lost {
             lost: 7,
             duplicated: 4,
@@ -239,6 +258,18 @@ mod tests {
         assert_eq!((l["capture:cam2"].lost, l["capture:cam2"].covered), (6, 10));
         // The figures `/api/video` gives the Map.
         assert_eq!(st.video_windows("line", 1000).unwrap()[0], (7, 4, 2));
+        // Only what came after a time given, of all or of one.
+        let after = |all, of: &[(&str, i64)]| After {
+            all,
+            of: of.iter().map(|(k, t)| ((*k).to_owned(), *t)).collect(),
+        };
+        let lost = |a: &After| {
+            let l = st.losses(1000, a).unwrap();
+            ["line", "capture:cam2"].map(|k| l.get(k).map(|l| l.lost))
+        };
+        assert_eq!(lost(&after(701, &[])), [Some(4), Some(6)]);
+        assert_eq!(lost(&after(0, &[("line", 701)])), [Some(4), Some(6)]);
+        assert_eq!(lost(&after(0, &[("capture:cam2", 990)])), [Some(7), None]);
         let plan: Vec<String> = st
             .conn()
             .prepare(&format!("EXPLAIN QUERY PLAN {LOSSES}"))
