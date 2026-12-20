@@ -689,3 +689,94 @@ fn an_answer_is_no_settings_for_a_4xx_or_a_2xx_that_is_no_json() {
     }
     assert_eq!(absent(&Err("connection refused".to_owned())), None);
 }
+
+/// How many asks are open at once: now, and the most.
+#[derive(Default)]
+struct Open {
+    now: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl Open {
+    fn ask(&self) {
+        let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+    }
+
+    fn done(&self) {
+        self.now.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn most(&self) -> usize {
+        self.most.load(Ordering::SeqCst)
+    }
+}
+
+/// A service that takes each ask and never answers it, as a PC switched
+/// off holds an ask until its wait is over; only its `GET /api/status`
+/// answers `status` when one is given. Its own asks open at once are
+/// counted in its `Open`, everybody's in `all`.
+fn holds(all: &Arc<Open>, status: Option<&'static str>) -> (String, Arc<Open>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let own = Arc::new(Open::default());
+    let (all, mine) = (Arc::clone(all), Arc::clone(&own));
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let (all, mine) = (Arc::clone(&all), Arc::clone(&mine));
+            std::thread::spawn(move || {
+                all.ask();
+                mine.ask();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = r.read_line(&mut line);
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                match status {
+                    Some(body) if path == "/api/status" => reply(&mut c, 200, None, body),
+                    // Held until the asker gives up and closes.
+                    _ => while r.read_line(&mut String::new()).unwrap_or(0) > 0 {},
+                }
+                mine.done();
+                all.done();
+            });
+        }
+    });
+    (addr, own)
+}
+
+#[test]
+fn a_round_takes_one_wait_however_many_do_not_answer() {
+    // A switched-off PC's 15 services, a service that answers, and a
+    // machine service of the config whose venue list holds its ask.
+    let all = Arc::new(Open::default());
+    let silent: Vec<(String, Arc<Open>)> = (0..15).map(|_| holds(&all, None)).collect();
+    let machine = r#"{"app": "machine", "health": "ok", "contract": 2,
+        "machine": {"name": "cam7", "addresses": []}}"#;
+    let (lister, _) = holds(&all, Some(machine));
+    let (addr, _) = serve();
+    let mut ids = vec![addr.clone(), lister.clone()];
+    ids.extend(silent.iter().map(|(id, _)| id.clone()));
+    let s = Services::new(&ids);
+    for round in 0..2 {
+        let started = Instant::now();
+        s.read_all();
+        let took = started.elapsed();
+        assert!(took < WAIT + WAIT / 2, "round {round}: {took:?}");
+    }
+    // In the config's order, each read.
+    let now = s.snapshot(Instant::now());
+    assert_eq!(now.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), ids);
+    assert_eq!(now[0].state().0, "warn");
+    assert_eq!(now[1].app.as_deref(), Some("machine"));
+    // Never two asks at once at one address.
+    for (id, open) in &silent {
+        assert_eq!(open.most(), 1, "{id}");
+    }
+}
