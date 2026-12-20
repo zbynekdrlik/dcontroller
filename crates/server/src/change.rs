@@ -24,6 +24,7 @@ use tracing::{info, warn};
 use crate::dante::{self, Shared};
 
 mod multicast;
+pub mod recase;
 
 /// How many entries of each kind (status, and everything else)
 /// `GET /api/changes` lists.
@@ -363,6 +364,19 @@ impl Changes {
 /// A rename's reads: the name before, after, and the device's refusal if any.
 type NamesRead = (Option<String>, Option<String>, Option<String>);
 
+/// One rename as it went.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sent {
+    pub result: api::ChangeResult,
+    /// The name or label read just before it (`None`: refused before
+    /// sending, or not read).
+    pub before: Option<String>,
+    /// The one read back after it (`None`: as above).
+    pub back: Option<String>,
+    /// The device answered it OK (it may still report another name).
+    pub answered: bool,
+}
+
 /// Checks a rename before anything is sent: channel from 1, a name Dante accepts.
 pub fn validate_rename(req: &api::Rename) -> Result<(), String> {
     match (req.target, &req.name) {
@@ -435,32 +449,49 @@ impl Changes {
             &dante.read().unwrap_or_else(|e| e.into_inner()),
             &req.device,
         );
-        self.rename_to(dante, user, req, target)
+        let one = |name: Option<&str>| {
+            let req = api::Rename {
+                name: name.map(str::to_owned),
+                ..req.clone()
+            };
+            self.rename_to(dante, user, &req, target.clone())
+        };
+        let sent = match req.name.as_deref() {
+            // An RX label here (above: no device, no new TX label).
+            Some(to) => {
+                let labels = || match &target {
+                    Some((ip, d)) => dante::read_labels_at(*ip, d).map(dante::all_labels),
+                    None => Err("not listed".into()),
+                };
+                recase::rename(&mut (), to, |(), n| one(Some(n)), |()| labels()).sent
+            }
+            None => one(None),
+        };
+        (sent.result, sent.back)
     }
 
     /// As [`Changes::rename`], sent to the device's ARC at `target` (as
     /// listed when the caller looked it up; `None`: not listed); also a
-    /// device rename, which only the carried rename asks for (#164). Gives
-    /// the result and the name read back after it.
+    /// device rename, which only the carried rename asks for (#164).
     pub(crate) fn rename_to(
         &self,
         dante: &Shared,
         user: &str,
         req: &api::Rename,
         target: Option<(Ipv4Addr, Device)>,
-    ) -> (api::ChangeResult, Option<String>) {
+    ) -> Sent {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, device = %req.device, target = ?req.target, name = ?req.name, "rename: asked");
         let refuse = |message: String| {
             warn!(%user, %message, "rename: refused before sending");
-            (
-                api::ChangeResult {
+            Sent {
+                result: api::ChangeResult {
                     ok: false,
                     message,
                     channel: None,
                 },
-                None,
-            )
+                ..Sent::default()
+            }
         };
         if let Err(m) = validate_rename(req) {
             return refuse(m);
@@ -529,15 +560,17 @@ impl Changes {
             name_asked: req.name.clone(),
             ..api::ChangeEntry::default()
         };
-        let mut read_back = None;
-        let result = match run() {
+        let mut sent = Sent::default();
+        sent.result = match run() {
             Err(message) => api::ChangeResult {
                 ok: false,
                 message,
                 channel: None,
             },
             Ok((before, after, send_error)) => {
-                read_back.clone_from(&after);
+                sent.before.clone_from(&before);
+                sent.back.clone_from(&after);
+                sent.answered = send_error.is_none();
                 entry.rx_label = before.clone().unwrap_or_default();
                 entry.name_before = before;
                 entry.name_after = after.clone();
@@ -573,8 +606,8 @@ impl Changes {
                 }
             }
         };
-        entry.ok = result.ok;
-        entry.message = result.message.clone();
+        entry.ok = sent.result.ok;
+        entry.message = sent.result.message.clone();
         // Show the new names at once: a fresh read of the device's channels.
         let fresh = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
             .map_err(|e| format!("socket: {e}"))
@@ -597,7 +630,7 @@ impl Changes {
         if let Err(e) = self.append(&entry) {
             warn!(error = %e, "changes log: entry not written (it is in the journal above)");
         }
-        (result, read_back)
+        sent
     }
 }
 

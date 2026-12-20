@@ -154,6 +154,10 @@ pub struct ChannelPlan {
     /// The channel reads `name` already (renamed earlier): no rename is
     /// sent, none is put back.
     pub renamed: bool,
+    /// The device is not on this network (asked with `was`): its channel
+    /// was not read, `renamed` and `reads` are the request's word. The
+    /// receivers only have to be subscribed, not connected.
+    pub absent: bool,
     /// Each receiver channel subscribed to `label` at the device (`channel`
     /// is the label as the receiver names it).
     pub subscriptions: Vec<Carried>,

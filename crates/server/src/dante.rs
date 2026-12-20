@@ -277,9 +277,14 @@ impl State {
 
     /// Discovery runs on `interface`, from our address `ip`.
     pub fn on(interface: String, ip: Ipv4Addr) -> Self {
+        Self::on_at(interface, ip, unix_now())
+    }
+
+    /// [`State::on`], started at unix second `unix`.
+    pub fn on_at(interface: String, ip: Ipv4Addr, unix: u64) -> Self {
         State {
             enabled: true,
-            started_at: unix_now(),
+            started_at: unix,
             netmask: None,
             ip: Some(ip),
             interface: Some(interface),
@@ -1106,6 +1111,22 @@ pub fn read_name_at(ip: Ipv4Addr, device: &Device) -> Result<String, String> {
     let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
         .map_err(|e| format!("socket: {e}"))?;
     control::device_name(&mut udp).map_err(|e| format!("read: {e}"))
+}
+
+/// Reads every label `device` has now, TX and RX, over ARC from our address
+/// `ip`.
+pub fn read_labels_at(ip: Ipv4Addr, device: &Device) -> Result<control::Labels, String> {
+    let seq = AtomicU16::new(1);
+    let requests = Requests::default();
+    let stop = AtomicBool::new(false);
+    let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
+        .map_err(|e| format!("socket: {e}"))?;
+    control::labels(&mut udp).map_err(|e| format!("read: {e}"))
+}
+
+/// Every label in `l`, TX and RX.
+pub fn all_labels(l: control::Labels) -> Vec<String> {
+    l.tx.into_values().chain(l.rx.into_values()).collect()
 }
 
 /// Makes the listed devices `names` due for their next periodic read.

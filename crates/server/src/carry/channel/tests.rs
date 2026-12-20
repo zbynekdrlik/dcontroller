@@ -4,9 +4,13 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use super::super::run::{Dante, run};
+use super::super::tests::up_to;
 use super::*;
+use crate::change::Sent;
+use crate::scenes::SETTLE_EVERY;
 
 const DEV: &str = "stage-rack";
 
@@ -383,15 +387,27 @@ struct Net {
     refuse_rename: bool,
     /// Refuses only the rename back to the first label.
     refuse_back: bool,
+    /// Compares labels case aside, as the hardware cards do: keeps one that
+    /// only changes its case and answers OK. A receiver whose label goes
+    /// away stays off until it is subscribed again.
+    keeps_case: bool,
+    /// The renames refused, by their number (from 1).
+    refuse_nth: Vec<usize>,
     /// The label a rename reads back instead of the real one.
     rename_reads: Option<Option<String>>,
     /// Its label does not read on its own either.
     name_unread: bool,
+    /// The rack is not on this network: nothing of it connects or reads.
+    gone: bool,
     refuse_subscribe: Vec<(String, u16)>,
     calls: Vec<String>,
+    /// The time gone: the waits (it answers at once).
+    clock: Duration,
 }
 
 const FIRST: &str = "Vocal mic";
+/// More reads than any run makes.
+const OFF: usize = 10_000;
 
 impl Net {
     fn new() -> Self {
@@ -407,10 +423,14 @@ impl Net {
             settle: 2,
             refuse_rename: false,
             refuse_back: false,
+            keeps_case: false,
+            refuse_nth: Vec::new(),
             rename_reads: None,
             name_unread: false,
+            gone: false,
             refuse_subscribe: Vec::new(),
             calls: Vec::new(),
+            clock: Duration::ZERO,
         }
     }
 
@@ -418,6 +438,7 @@ impl Net {
         let devices = self
             .rx
             .keys()
+            .filter(|n| !(self.gone && *n == DEV))
             .map(|n| {
                 let t = if n == DEV {
                     tx(&[&self.label, "Hand mic"])
@@ -428,6 +449,7 @@ impl Net {
             })
             .collect();
         api::Devices {
+            enabled: true,
             devices,
             ..api::Devices::default()
         }
@@ -445,7 +467,8 @@ impl Net {
                 let Some(s) = &c.source else {
                     return c;
                 };
-                let up = s.device.eq_ignore_ascii_case(DEV)
+                let up = !self.gone
+                    && s.device.eq_ignore_ascii_case(DEV)
                     && [self.label.as_str(), "Hand mic"]
                         .iter()
                         .any(|l| l.eq_ignore_ascii_case(&s.channel))
@@ -473,6 +496,14 @@ impl Net {
             .map(|s| (s.channel, s.device))
     }
 
+    fn renames(&self) -> Vec<&str> {
+        self.calls
+            .iter()
+            .filter(|c| c.starts_with("rename"))
+            .map(String::as_str)
+            .collect()
+    }
+
     fn sent(&self) -> Vec<&str> {
         self.calls
             .iter()
@@ -494,9 +525,35 @@ impl Dante for Net {
         Ok(out)
     }
 
-    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+    fn rename(&mut self, from: &str, to: &str) -> Sent {
         self.calls.push(format!("rename {from} -> {to}"));
-        let ok = !self.refuse_rename && !(self.refuse_back && to == FIRST);
+        let nth = self.renames().len();
+        let ok = !self.refuse_rename
+            && !(self.refuse_back && to == FIRST)
+            && !self.refuse_nth.contains(&nth);
+        let before = Some(self.label.clone());
+        if ok && self.keeps_case {
+            if self.label.eq_ignore_ascii_case(to) {
+                return Sent {
+                    result: api::ChangeResult {
+                        ok: false,
+                        message: format!("the device answered OK but reports {:?} now", self.label),
+                        channel: None,
+                    },
+                    back: before.clone(),
+                    before,
+                    answered: true,
+                };
+            }
+            for (d, rows) in &self.rx {
+                for c in rows {
+                    let on = |s: &api::Source| names(s, DEV, &self.label);
+                    if c.source.as_ref().is_some_and(on) {
+                        self.pending.insert((d.clone(), c.channel), OFF);
+                    }
+                }
+            }
+        }
         if ok {
             to.clone_into(&mut self.label);
         }
@@ -505,19 +562,25 @@ impl Dante for Net {
             .clone()
             .unwrap_or_else(|| Some(self.label.clone()));
         let message = if ok { "done" } else { "device refused: no" };
-        (
-            api::ChangeResult {
+        Sent {
+            result: api::ChangeResult {
                 ok,
                 message: message.into(),
                 channel: None,
             },
+            before,
             back,
-        )
+            answered: ok,
+        }
     }
 
     fn name(&mut self, _current: &str) -> Option<String> {
         self.calls.push("name".into());
-        (!self.name_unread).then(|| self.label.clone())
+        (!self.name_unread && !self.gone).then(|| self.label.clone())
+    }
+
+    fn labels(&mut self) -> Result<Vec<String>, String> {
+        Ok(vec![self.label.clone(), "Hand mic".into()])
     }
 
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
@@ -555,6 +618,11 @@ impl Dante for Net {
 
     fn wait(&mut self) {
         self.calls.push("wait".into());
+        self.clock += SETTLE_EVERY;
+    }
+
+    fn elapsed(&mut self) -> Duration {
+        self.clock
     }
 }
 
@@ -582,7 +650,7 @@ fn a_channel_run_renames_resubscribes_reads_back_and_moves_the_scene_rows() {
     let mut net = Net::new();
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert!(!r.restored && !r.kept_new);
     assert_eq!(r.name, "LEAD");
@@ -628,12 +696,189 @@ fn a_channel_run_renames_resubscribes_reads_back_and_moves_the_scene_rows() {
 }
 
 #[test]
+fn a_label_the_device_keeps_in_its_case_goes_through_a_temporary_one() {
+    let mut net = Net::new();
+    net.keeps_case = true;
+    let p = net.plan("VOCAL MIC", None);
+    let n = Cell::new(0);
+    let r = run(&mut net, &p, up_to(20), stored(&n));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        (r.name.as_str(), net.label.as_str()),
+        ("VOCAL MIC", "VOCAL MIC")
+    );
+    // Each receiver lost the label for a moment: sent once, after the last
+    // rename, and read back connected.
+    assert_eq!(
+        net.sent(),
+        vec![
+            "rename Vocal mic -> VOCAL MIC",
+            "rename Vocal mic -> VOCAL MIC X1",
+            "rename VOCAL MIC X1 -> VOCAL MIC",
+            "subscribe band 6 <- VOCAL MIC@stage-rack",
+            "subscribe foh 1 <- VOCAL MIC@stage-rack",
+            "subscribe stage-rack 1 <- VOCAL MIC@stage-rack",
+        ]
+    );
+    assert!(
+        r.rows
+            .iter()
+            .all(|x| x.state.as_deref() == Some("connected"))
+    );
+    assert_eq!(n.get(), 1);
+    assert!(
+        r.steps[0].ok && r.steps[0].message.contains("\"VOCAL MIC X1\""),
+        "{}",
+        r.steps[0].message
+    );
+    // A device that takes the new case at once: one rename, nothing else
+    // sent (Dante matches labels case aside, no receiver lost it).
+    let mut net = Net::new();
+    let p = net.plan("VOCAL MIC", None);
+    let r = run(&mut net, &p, up_to(20), stored(&n));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(net.sent(), vec!["rename Vocal mic -> VOCAL MIC"]);
+}
+
+#[test]
+fn a_new_case_refused_after_the_temporary_label_puts_the_old_label_back() {
+    let mut net = Net::new();
+    net.keeps_case = true;
+    net.refuse_nth = vec![3];
+    let p = net.plan("VOCAL MIC", None);
+    let n = Cell::new(0);
+    let r = run(&mut net, &p, up_to(20), stored(&n));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!((r.name.as_str(), net.label.as_str()), (FIRST, FIRST));
+    assert_eq!(n.get(), 0, "no scene row moved");
+    // Every receiver lost it meanwhile, though the run had sent none yet.
+    assert_eq!(
+        net.sent(),
+        vec![
+            "rename Vocal mic -> VOCAL MIC",
+            "rename Vocal mic -> VOCAL MIC X1",
+            "rename VOCAL MIC X1 -> VOCAL MIC",
+            "rename VOCAL MIC X1 -> Vocal mic",
+            "subscribe band 6 <- Vocal mic@stage-rack",
+            "subscribe foh 1 <- Vocal mic@stage-rack",
+            "subscribe stage-rack 1 <- Vocal mic@stage-rack",
+        ]
+    );
+    let last = r.steps.last().unwrap();
+    assert!(last.ok, "{last:?}");
+    assert_eq!(
+        last.message,
+        "3 subscription(s) back at stage-rack 1 · Vocal mic"
+    );
+}
+
+#[test]
+fn a_temporary_label_refused_changes_nothing() {
+    let mut net = Net::new();
+    net.keeps_case = true;
+    net.refuse_nth = vec![2];
+    let p = net.plan("VOCAL MIC", None);
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+    assert!(!r.ok && !r.restored, "{r:?}");
+    assert_eq!((r.name.as_str(), net.label.as_str()), (FIRST, FIRST));
+    assert_eq!(net.sent().len(), 2, "{:?}", net.sent());
+    assert!(
+        r.steps[0].message.contains("device refused: no"),
+        "{}",
+        r.steps[0].message
+    );
+}
+
+#[test]
+fn a_label_left_on_the_temporary_one_is_tried_back_once_more_and_said() {
+    for (refused, name) in [(vec![3, 4], FIRST), (vec![3, 4, 5], "VOCAL MIC X1")] {
+        let mut net = Net::new();
+        net.keeps_case = true;
+        net.refuse_nth = refused;
+        let p = net.plan("VOCAL MIC", None);
+        let n = Cell::new(0);
+        let r = run(&mut net, &p, up_to(20), stored(&n));
+        assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+        assert_eq!((r.name.as_str(), net.label.as_str()), (name, name));
+        assert_eq!(n.get(), 0);
+        let last = r.steps.last().unwrap();
+        if name == FIRST {
+            assert!(last.ok, "{last:?}");
+        } else {
+            // No receiver is sent to a label that is not there.
+            assert!(!net.calls.iter().any(|c| c.starts_with("subscribe")));
+            assert_eq!(
+                last.message,
+                "the label reads back as VOCAL MIC X1: the subscriptions are left as they are"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_restore_of_the_old_case_goes_through_a_temporary_label_too() {
+    let mut net = Net::new();
+    net.keeps_case = true;
+    net.refuse_subscribe = vec![("foh".into(), 1)];
+    let p = net.plan("VOCAL MIC", None);
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
+    assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
+    assert_eq!((r.name.as_str(), net.label.as_str()), (FIRST, FIRST));
+    assert_eq!(
+        net.renames()[3..],
+        [
+            "rename VOCAL MIC -> Vocal mic",
+            "rename VOCAL MIC -> Vocal mic X1",
+            "rename Vocal mic X1 -> Vocal mic",
+        ]
+    );
+    // The rack's own receiver was never sent on the way; it lost the label
+    // all the same and is sent with the others.
+    for d in ["band", "stage-rack"] {
+        let row = r.rows.iter().find(|x| x.rx_device == d).unwrap();
+        assert!(
+            row.ok && row.state.as_deref() == Some("connected"),
+            "{row:?}"
+        );
+    }
+    // foh 1, refused again, is said.
+    assert!(!r.steps.last().unwrap().ok);
+    assert!(r.steps.last().unwrap().message.contains("foh 1 · Lead"));
+}
+
+#[test]
+fn a_new_case_that_stays_when_put_back_takes_every_receiver_with_it() {
+    let mut net = Net::new();
+    net.keeps_case = true;
+    net.refuse_subscribe = vec![("foh".into(), 1)];
+    // The way back: kept, the temporary label, the old case refused, the
+    // new one put back.
+    net.refuse_nth = vec![6];
+    let p = net.plan("VOCAL MIC", None);
+    let n = Cell::new(0);
+    let r = run(&mut net, &p, up_to(20), stored(&n));
+    assert!(!r.ok && r.restored && r.kept_new, "{r:?}");
+    assert_eq!(
+        (r.name.as_str(), net.label.as_str()),
+        ("VOCAL MIC", "VOCAL MIC")
+    );
+    assert_eq!(n.get(), 1);
+    for d in ["band", "stage-rack"] {
+        let row = r.rows.iter().find(|x| x.rx_device == d).unwrap();
+        assert!(
+            row.ok && row.state.as_deref() == Some("connected"),
+            "{row:?}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_label_rename_read_back_as_the_old_one_sends_nothing_else() {
     let mut net = Net::new();
     net.refuse_rename = true;
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && !r.restored);
     assert_eq!(r.name, FIRST);
     assert_eq!(n.get(), 0);
@@ -648,7 +893,7 @@ fn a_label_rename_not_read_back_is_put_back_and_nothing_is_subscribed() {
     net.rename_reads = Some(None);
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 3, stored(&n));
+    let r = run(&mut net, &p, up_to(3), stored(&n));
     assert!(!r.ok && r.restored);
     assert_eq!(n.get(), 0);
     assert_eq!(
@@ -664,7 +909,7 @@ fn a_refused_subscription_puts_the_old_label_back_and_the_rows_sent_follow_it() 
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && !r.kept_new);
     assert_eq!(n.get(), 0, "no scene row moved");
     assert_eq!(r.name, FIRST);
@@ -707,7 +952,7 @@ fn a_label_rename_back_that_fails_moves_every_receiver_and_the_scene_rows_on_to_
     net.refuse_back = true;
     let p = net.plan("LEAD", None);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && r.kept_new);
     assert_eq!(r.name, "LEAD");
     assert_eq!(net.label, "LEAD");
@@ -732,7 +977,7 @@ fn a_run_with_was_sends_no_rename_and_moves_the_receivers_and_scene_rows() {
     let p = net.plan("01", Some(FIRST));
     assert!(p.renamed);
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert_eq!(r.name, "01");
     assert_eq!(n.get(), 1);
@@ -752,7 +997,7 @@ fn a_run_with_was_that_fails_puts_no_label_back_and_rolls_forward() {
     net.refuse_subscribe = vec![("band".into(), 6)];
     let p = net.plan("01", Some(FIRST));
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && r.kept_new);
     assert_eq!(r.name, "01");
     assert!(!net.calls.iter().any(|c| c.starts_with("rename")));
@@ -766,6 +1011,167 @@ fn a_run_with_was_that_fails_puts_no_label_back_and_rolls_forward() {
         "refused twice: left on the old label"
     );
     assert!(!whats(&r).iter().any(|(w, _)| *w == "restore name"));
+}
+
+/// The site while the stage rack is not on this network (it is at another
+/// one; its receivers and scene rows are here).
+fn without_the_rack() -> api::Devices {
+    let mut s = site();
+    s.devices.remove(0);
+    s
+}
+
+#[test]
+fn a_was_plan_of_a_device_not_on_this_network_lists_what_names_the_old_label_here() {
+    let p = plan(
+        &without_the_rack(),
+        &scenes(),
+        &ask(1, "LEAD", Some("vocal mic")),
+    )
+    .unwrap();
+    assert!(p.absent && p.renamed);
+    assert_eq!(
+        (
+            p.device.as_str(),
+            p.channel,
+            p.label.as_str(),
+            p.name.as_str()
+        ),
+        (DEV, 1, "vocal mic", "LEAD")
+    );
+    assert_eq!(
+        rows_of(&p),
+        vec![("band", 6, "Vocal mic"), ("foh", 1, "VOCAL MIC")]
+    );
+    assert_eq!(p.scenes[0].refs, 2);
+    assert_eq!(p.not_carried, vec!["spare 2 · Spare".to_string()]);
+    assert!(p.joining.is_empty() && p.joining_scenes.is_empty());
+    // A remembered one is named as it was seen last.
+    let mut off = without_the_rack();
+    off.absent.push(api::Absent {
+        device: dev("Stage-Rack", vec![], vec![]),
+        ..api::Absent::default()
+    });
+    let p = plan(&off, &scenes(), &ask(1, "LEAD", Some("Vocal mic"))).unwrap();
+    assert_eq!(p.device, "Stage-Rack");
+    // On the network it is read, as before.
+    let p = plan(&site(), &scenes(), &ask(1, "LEAD", Some("Vocal mic"))).unwrap();
+    assert!(!p.absent && !p.renamed);
+}
+
+#[test]
+fn a_plan_of_a_device_not_on_this_network_is_refused_when_nothing_could_be_meant() {
+    let s = without_the_rack();
+    let no = |d: &api::Devices, a: api::ChannelRename| plan(d, &scenes(), &a).unwrap_err();
+    let was = |name: &str| ask(1, "LEAD", Some(name));
+    let not_listed = "stage-rack is not listed (discovery off or device gone)";
+    // A rename or a reset needs the device itself.
+    assert_eq!(no(&s, ask(1, "LEAD", None)), not_listed);
+    assert_eq!(no(&s, reset(1)), not_listed);
+    // With discovery off no device is listed: that says nothing.
+    let mut dark = s.clone();
+    dark.enabled = false;
+    assert_eq!(no(&dark, was("Vocal mic")), not_listed);
+    // Nothing here names it (a mistyped device or label).
+    assert_eq!(
+        no(&s, was("Vocal mik")),
+        "nothing here names \"Vocal mik\" at stage-rack, which is not on the network"
+    );
+    assert!(
+        no(&s, was("Vo@x")).starts_with("not a Dante channel name: was \"Vo@x\""),
+        "{}",
+        no(&s, was("Vo@x"))
+    );
+    let mut zero = was("Vocal mic");
+    zero.channel = 0;
+    assert_eq!(no(&s, zero), "channel numbers start at 1");
+    let mut unread = s.clone();
+    unread.devices[1].channels = None;
+    assert!(no(&unread, was("Vocal mic")).starts_with("not read just now: foh"));
+}
+
+#[test]
+fn a_device_that_came_or_went_since_the_plan_is_looked_at_again() {
+    let req = ask(1, "LEAD", Some("Vocal mic"));
+    let away = plan(&without_the_rack(), &scenes(), &req).unwrap();
+    let mut back = site();
+    back.devices[0].channels.as_mut().unwrap().tx = tx(&["LEAD", "Hand mic"]);
+    let here = plan(&back, &scenes(), &req).unwrap();
+    assert_eq!(
+        changed_since(&away, &here).unwrap(),
+        "stage-rack is on the network now"
+    );
+    assert_eq!(
+        changed_since(&here, &away).unwrap(),
+        "stage-rack is not on the network now"
+    );
+}
+
+#[test]
+fn a_run_for_a_device_not_on_this_network_subscribes_and_asks_no_connection() {
+    let mut net = Net::new();
+    net.gone = true;
+    let mut p = net.plan("LEAD", Some(FIRST));
+    // A receiver may still say connected just after the rack went away.
+    for r in &mut p.subscriptions {
+        r.state = Some("connected".into());
+    }
+    let n = Cell::new(0);
+    let r = run(&mut net, &p, up_to(20), stored(&n));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.name, "LEAD");
+    assert_eq!(n.get(), 1);
+    assert_eq!(
+        net.sent(),
+        vec![
+            "subscribe band 6 <- LEAD@stage-rack",
+            "subscribe foh 1 <- LEAD@stage-rack",
+        ]
+    );
+    // Read back once, as subscribed: there is nothing to wait for.
+    assert!(!net.calls.contains(&"wait".to_string()));
+    assert!(
+        r.rows
+            .iter()
+            .all(|x| x.ok && x.state.as_deref() == Some("pending"))
+    );
+    assert_eq!(
+        r.steps[0].message,
+        "not sent: stage-rack is not on this network"
+    );
+}
+
+#[test]
+fn a_run_for_a_device_not_on_this_network_that_fails_still_moves_the_rest() {
+    let mut net = Net::new();
+    net.gone = true;
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan("LEAD", Some(FIRST));
+    let n = Cell::new(0);
+    let r = run(&mut net, &p, up_to(3), stored(&n));
+    assert!(!r.ok && r.restored && r.kept_new, "{r:?}");
+    assert_eq!(r.name, "LEAD");
+    // Its label is what the request says: never asked of the device, and
+    // the others follow it as for one renamed earlier.
+    assert!(!net.calls.contains(&"name".to_string()));
+    assert_eq!(net.source("foh", 1), Some(("LEAD".into(), DEV.into())));
+    assert_eq!(n.get(), 1);
+    let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let changes = Changes::new(file.to_path_buf());
+    let what = super::super::Subject::Tx {
+        device: DEV.into(),
+        channel: 1,
+    };
+    super::super::log(&changes, "op", &what, &p, &r);
+    let log = changes.list().unwrap();
+    let e = log.iter().find(|e| e.what == "carry tx").unwrap();
+    assert!(
+        !e.ok
+            && e.message.starts_with(
+                "stage-rack was not on the network; rows named Vocal mic; stopped at subscription"
+            ),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -869,7 +1275,7 @@ fn a_receiver_already_on_the_new_label_is_never_sent_nor_put_back() {
             net.refuse_subscribe = vec![("foh".into(), 1)];
         }
         let p = net.plan("LEAD", None);
-        let r = run(&mut net, &p, 20, || Ok(String::new()));
+        let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
         assert_eq!(r.ok, !refuse, "{r:?}");
         assert!(
             !net.calls.iter().any(|c| c.starts_with("subscribe zvukar")),
@@ -886,7 +1292,7 @@ fn a_was_plan_whose_channel_reads_the_new_label_in_another_case_sends_the_rename
     net.label = "lead".into();
     let p = net.plan("LEAD", Some(FIRST));
     let n = Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(r.ok, "{r:?}");
     assert_eq!(r.name, "LEAD");
     assert_eq!(net.label, "LEAD");
@@ -899,7 +1305,7 @@ fn a_was_plan_whose_channel_reads_the_new_label_in_another_case_sends_the_rename
     net.label = "lead".into();
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan("LEAD", Some(FIRST));
-    let r = run(&mut net, &p, 20, stored(&n));
+    let r = run(&mut net, &p, up_to(20), stored(&n));
     assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
     assert_eq!(r.name, "lead");
     assert_eq!(net.label, "lead");
@@ -931,7 +1337,7 @@ fn a_label_restore_that_cannot_read_the_label_says_so_in_the_labels_words() {
         let p = net.plan("LEAD", None);
         net.rename_reads = Some(reads.map(Into::into));
         net.name_unread = true;
-        let r = run(&mut net, &p, 3, || Ok(String::new()));
+        let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
         assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
         assert_eq!(r.steps.last().unwrap().message, said, "{reads:?}");
     }
@@ -966,6 +1372,11 @@ fn a_confirmed_plan_of_every_shape_plans_again_the_same() {
             ask(1, "LEAD", Some("Vocal mic")),
         ),
     ];
+    let shapes = shapes.into_iter().chain([(
+        "was, the device not on this network",
+        without_the_rack(),
+        ask(1, "LEAD", Some("vocal mic")),
+    )]);
     for (shape, devices, req) in shapes {
         let confirmed = plan(&devices, &scenes(), &req).unwrap();
         let live = plan(&devices, &scenes(), &ask_again(&confirmed))
@@ -997,7 +1408,7 @@ fn a_case_only_was_run_says_the_label_it_renamed_from_and_put_back() {
     net.label = "lead".into();
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan("LEAD", Some(FIRST));
-    let r = run(&mut net, &p, 20, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
     assert!(!r.ok && r.restored && !r.kept_new, "{r:?}");
     assert_eq!(
         r.steps.last().unwrap().message,
@@ -1036,7 +1447,7 @@ fn an_exact_was_runs_entry_names_the_label_the_rows_came_from() {
     let mut net = Net::new();
     net.label = "LEAD".into();
     let p = net.plan("LEAD", Some(FIRST));
-    let r = run(&mut net, &p, 20, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
     assert!(r.ok, "{r:?}");
     let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
     let changes = Changes::new(file.to_path_buf());

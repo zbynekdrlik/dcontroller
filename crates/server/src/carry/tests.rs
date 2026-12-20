@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 
 use rusqlite::params;
 
-use super::run::{Dante, run};
+use super::run::{Dante, Waits, run};
 use super::store::{rename_in_scene, renamed_sources, renamed_target, scene_refs};
 use super::*;
+use crate::scenes::SETTLE_EVERY;
 
 fn src(c: &str, d: &str) -> Option<api::Source> {
     Some(api::Source {
@@ -293,6 +294,8 @@ struct Net {
     refuse_rename: bool,
     /// Refuses only the rename back to the first name.
     refuse_back: bool,
+    /// Keeps a name that only changes its case, and answers OK.
+    keeps_case: bool,
     /// The name a rename reads back instead of the real one.
     rename_reads: Option<Option<String>>,
     /// Its name does not read on its own either.
@@ -300,6 +303,10 @@ struct Net {
     refuse_subscribe: Vec<(String, u16)>,
     never_connects: Vec<(String, u16)>,
     calls: Vec<String>,
+    /// The time gone: the waits, and what each read and write takes.
+    clock: Duration,
+    read_takes: Duration,
+    write_takes: Duration,
 }
 
 impl Net {
@@ -324,11 +331,15 @@ impl Net {
             settle: 2,
             refuse_rename: false,
             refuse_back: false,
+            keeps_case: false,
             rename_reads: None,
             name_unread: false,
             refuse_subscribe: Vec::new(),
             never_connects: Vec::new(),
             calls: Vec::new(),
+            clock: Duration::ZERO,
+            read_takes: Duration::ZERO,
+            write_takes: Duration::ZERO,
         }
     }
 
@@ -406,6 +417,7 @@ fn rx_(ch: u16, label: &str, s: Option<api::Source>) -> api::RxChannel {
 impl Dante for Net {
     fn read_rx(&mut self, device: &str) -> Result<Vec<api::RxChannel>, String> {
         self.calls.push(format!("read {device}"));
+        self.clock += self.read_takes;
         let out = self.read_now(device);
         let k = self.key(device);
         for ((d, _), n) in &mut self.pending {
@@ -416,9 +428,23 @@ impl Dante for Net {
         Ok(out)
     }
 
-    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+    fn rename(&mut self, from: &str, to: &str) -> Sent {
         self.calls.push(format!("rename {from} -> {to}"));
+        self.clock += self.write_takes;
         let ok = !self.refuse_rename && !(self.refuse_back && to == "mics");
+        let before = Some(self.tx.clone());
+        if ok && self.keeps_case && self.tx.eq_ignore_ascii_case(to) {
+            return Sent {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: format!("the device answered OK but reports {:?} now", self.tx),
+                    channel: None,
+                },
+                back: before.clone(),
+                before,
+                answered: true,
+            };
+        }
         if ok {
             let old = std::mem::replace(&mut self.tx, to.to_owned());
             // Its own subscriptions move with it, as Dante devices do.
@@ -436,8 +462,8 @@ impl Dante for Net {
             .rename_reads
             .clone()
             .unwrap_or_else(|| Some(self.tx.clone()));
-        (
-            api::ChangeResult {
+        Sent {
+            result: api::ChangeResult {
                 ok,
                 message: if ok {
                     format!("done, read back from the device: {to}")
@@ -446,13 +472,19 @@ impl Dante for Net {
                 },
                 channel: None,
             },
+            before,
             back,
-        )
+            answered: ok,
+        }
     }
 
     fn name(&mut self, device: &str) -> Option<String> {
         self.calls.push(format!("name {device}"));
         (!self.name_unread).then(|| self.tx.clone())
+    }
+
+    fn labels(&mut self) -> Result<Vec<String>, String> {
+        unreachable!("a device's name has no temporary one")
     }
 
     fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
@@ -462,6 +494,7 @@ impl Dante for Net {
             "subscribe {k} {} <- {}@{}",
             change.rx_channel, s.channel, s.device
         ));
+        self.clock += self.write_takes;
         if self
             .refuse_subscribe
             .contains(&(k.clone(), change.rx_channel))
@@ -490,6 +523,11 @@ impl Dante for Net {
 
     fn wait(&mut self) {
         self.calls.push("wait".into());
+        self.clock += SETTLE_EVERY;
+    }
+
+    fn elapsed(&mut self) -> Duration {
+        self.clock
     }
 }
 
@@ -503,6 +541,16 @@ fn stored(
     }
 }
 
+/// `reads` read-backs at most, both ways ([`Net`] answers at once).
+pub fn up_to(reads: u32) -> Waits {
+    let limit = SETTLE_EVERY * reads;
+    Waits {
+        forward: limit,
+        back: limit,
+        ..WAITS
+    }
+}
+
 fn whats(r: &api::RenameResult) -> Vec<(String, bool)> {
     r.steps.iter().map(|s| (s.what.clone(), s.ok)).collect()
 }
@@ -513,7 +561,7 @@ fn a_run_renames_resubscribes_reads_back_and_moves_the_stored_names() {
     let p = net.plan();
     assert_eq!(p.subscriptions.len(), 4);
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(20), stored(&n, Ok("moved".into())));
     assert!(r.ok, "{r:?}");
     assert!(!r.restored);
     assert_eq!(r.name, "wireless-mics");
@@ -564,7 +612,7 @@ fn a_refused_subscription_restores_the_name_and_every_row_sent() {
     net.refuse_subscribe = vec![("band".into(), 7)];
     let p = net.plan();
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(20), stored(&n, Ok("moved".into())));
     assert!(!r.ok);
     assert!(r.restored);
     assert_eq!(n.get(), 0, "nothing stored");
@@ -612,7 +660,7 @@ fn a_connected_input_that_does_not_connect_again_restores_everything() {
     assert_eq!(p.subscriptions[2].state.as_deref(), Some("connected"));
     net.never_connects = vec![("foh".into(), 1)];
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 5, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(5), stored(&n, Ok("moved".into())));
     assert!(!r.ok && r.restored);
     assert_eq!(n.get(), 0);
     assert_eq!(net.tx, "mics");
@@ -642,11 +690,94 @@ fn a_connected_input_that_does_not_connect_again_restores_everything() {
     assert!(!r.steps.last().unwrap().ok);
 }
 
+/// The waits of a run before and after its rename back.
+fn waits(net: &Net) -> (usize, usize) {
+    let back = net
+        .calls
+        .iter()
+        .position(|c| c.starts_with("rename wireless-mics"))
+        .unwrap_or(net.calls.len());
+    let n = |calls: &[String]| calls.iter().filter(|c| *c == "wait").count();
+    (n(&net.calls[..back]), n(&net.calls[back..]))
+}
+
+#[test]
+fn a_receiver_that_connects_after_46_s_is_waited_for_and_no_longer() {
+    // Measured at SNV, 20.12.2026 (dstack #637): a receiver that misses a
+    // late answer asks again every 10 s.
+    let mut net = Net::new();
+    net.settle = 46;
+    let p = net.plan();
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(waits(&net), (46, 0));
+}
+
+#[test]
+fn a_receiver_that_never_connects_is_waited_for_50_s_and_after_the_restore_20_s() {
+    let mut net = Net::new();
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    // The last read is at the limit, not past it.
+    assert_eq!(waits(&net), (49, 19));
+}
+
+#[test]
+fn slow_steps_shorten_the_wait_on_the_new_name_and_leave_the_restore_its_20_s() {
+    // 20 s of steps (the rename and three receivers, 5 s each): as long
+    // again for the way back, so 35 s are left for the wait there.
+    let mut net = Net::new();
+    net.write_takes = Duration::from_secs(5);
+    let p = net.plan();
+    net.never_connects = vec![("foh".into(), 1)];
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(!r.ok && r.restored, "{r:?}");
+    assert_eq!(waits(&net), (34, 19));
+    assert_eq!(net.clock, Duration::from_secs(20 + 34 + 20 + 19));
+}
+
+#[test]
+fn a_run_whose_turn_comes_too_late_in_its_request_is_not_begun() {
+    let s = Duration::from_secs;
+    // Its waits still fit: 25 s in, 50 s there and 20 s back.
+    assert_eq!(WAITS.too_late(s(25)), None);
+    assert_eq!(
+        WAITS.too_late(s(26)).as_deref(),
+        Some("waited 26 s for another rename or a scene switch to end: nothing changed, ask again")
+    );
+}
+
+#[test]
+fn a_run_with_slow_steps_still_ends_within_the_100_s_of_a_request() {
+    let s = Duration::from_secs;
+    // What each read and each write takes: a site that answers slowly, and
+    // receivers that answer only at the end of a read's one second.
+    for (read, write) in [(s(0), s(5)), (s(1), s(1)), (s(1), s(3))] {
+        let mut net = Net::new();
+        net.read_takes = read;
+        net.write_takes = write;
+        let p = net.plan();
+        net.never_connects = vec![("foh".into(), 1)];
+        let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+        assert!(!r.ok && r.restored, "{r:?}");
+        assert_eq!(net.tx, "mics");
+        assert!(net.clock < s(100), "{read:?}, {write:?}: {:?}", net.clock);
+        // The wait is what gets shorter, on the way there.
+        let (there, back) = waits(&net);
+        assert!(
+            there > 0 && back > 0,
+            "{read:?}, {write:?}: {there}, {back}"
+        );
+    }
+}
+
 #[test]
 fn a_failed_store_restores_the_dante_side() {
     let mut net = Net::new();
     let p = net.plan();
-    let r = run(&mut net, &p, 20, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(20), || Err("disk full".into()));
     assert!(!r.ok && r.restored);
     assert_eq!(net.tx, "mics");
     assert_eq!(
@@ -669,7 +800,7 @@ fn a_refused_rename_that_reads_back_the_old_name_changes_nothing_more() {
     net.refuse_rename = true;
     let p = net.plan();
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 20, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(20), stored(&n, Ok("moved".into())));
     assert!(!r.ok && !r.restored);
     assert_eq!(n.get(), 0);
     assert_eq!(net.calls, vec!["rename mics -> wireless-mics"]);
@@ -681,7 +812,7 @@ fn a_rename_whose_name_was_not_read_back_is_put_back_anyway() {
     net.rename_reads = Some(None);
     net.refuse_rename = true;
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
     assert!(!r.ok && r.restored);
     assert_eq!(net.calls[0], "rename mics -> wireless-mics");
     assert!(
@@ -697,7 +828,7 @@ fn a_row_changed_since_the_plan_is_not_sent_and_stops_the_run() {
     let p = net.plan();
     // Someone re-patched foh 1 between the plan and the run.
     net.rx.get_mut("foh").unwrap()[0].source = src("Click", "player");
-    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
     assert!(!r.ok && r.restored);
     let failed = r.steps.iter().find(|s| !s.ok).unwrap();
     assert!(
@@ -729,7 +860,7 @@ fn a_rename_back_that_fails_leaves_every_input_on_the_new_name() {
     net.refuse_back = true;
     let p = net.plan();
     // Everything on the Dante side went; the stored names did not.
-    let r = run(&mut net, &p, 5, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(5), || Err("disk full".into()));
     assert!(!r.ok && r.restored && r.kept_new);
     assert_eq!(net.tx, "wireless-mics");
     assert_eq!(r.name, "wireless-mics");
@@ -786,7 +917,7 @@ fn a_rename_back_that_fails_part_way_moves_the_rest_on_to_the_new_name() {
     // foh 1 is refused once on the way: band 6 and 7 are at the new name.
     net.refuse_subscribe = vec![("foh".into(), 1)];
     let p = net.plan();
-    let r = run(&mut net, &p, 5, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(5), || Ok(String::new()));
     assert!(!r.ok && r.restored);
     assert_eq!(net.tx, "wireless-mics");
     // band stays at the new name; foh, refused again, is said so.
@@ -813,7 +944,7 @@ fn a_rename_back_that_fails_early_carries_the_rows_not_reached_and_the_stored_na
     net.refuse_subscribe = vec![("band".into(), 6)];
     let p = net.plan();
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 5, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(5), stored(&n, Ok("moved".into())));
     assert!(!r.ok && r.restored && r.kept_new);
     assert_eq!(r.name, "wireless-mics");
     // The rows the run never reached go on to the new name.
@@ -862,7 +993,7 @@ fn a_case_only_rename_answered_with_an_error_but_taken_is_not_called_unchanged()
     let mut p = net.plan();
     p.name = "Mics".into();
     let n = std::cell::Cell::new(0);
-    let r = run(&mut net, &p, 3, stored(&n, Ok("moved".into())));
+    let r = run(&mut net, &p, up_to(3), stored(&n, Ok("moved".into())));
     assert!(!r.ok);
     assert!(r.restored && r.kept_new, "{r:?}");
     assert_eq!(r.name, "Mics");
@@ -876,12 +1007,26 @@ fn a_case_only_rename_answered_with_an_error_but_taken_is_not_called_unchanged()
 }
 
 #[test]
+fn a_device_name_the_device_keeps_in_its_case_gets_no_temporary_one() {
+    // A label goes through a temporary one (`channel/tests.rs`); a device
+    // under another name would lose every flow it sends.
+    let mut net = Net::new();
+    net.keeps_case = true;
+    let mut p = net.plan();
+    p.name = "Mics".into();
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
+    assert!(!r.ok && !r.restored, "{r:?}");
+    assert_eq!(r.name, "mics");
+    assert_eq!(net.calls, ["rename mics -> Mics"]);
+}
+
+#[test]
 fn a_store_that_fails_in_the_roll_forward_says_where_the_names_stay() {
     let mut net = Net::new();
     net.refuse_back = true;
     net.refuse_subscribe = vec![("band".into(), 6)];
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(3), || Err("disk full".into()));
     assert!(!r.ok && r.restored && r.kept_new);
     let st = r.steps.iter().find(|s| s.what == "restore store").unwrap();
     assert!(!st.ok);
@@ -902,7 +1047,7 @@ fn the_stored_names_do_not_move_while_the_name_is_unknown_or_another() {
         net.rename_reads = Some(reads.clone());
         net.name_unread = true;
         let n = std::cell::Cell::new(0);
-        let r = run(&mut net, &p, 3, stored(&n, Ok("moved".into())));
+        let r = run(&mut net, &p, up_to(3), stored(&n, Ok("moved".into())));
         assert!(!r.ok && r.restored && !r.kept_new, "{reads:?}: {r:?}");
         assert_eq!(n.get(), 0, "{reads:?}");
         assert!(
@@ -919,7 +1064,7 @@ fn a_name_that_does_not_read_back_leaves_the_subscriptions_as_they_are() {
     net.rename_reads = Some(None);
     net.name_unread = true;
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(3), || Err("disk full".into()));
     assert!(!r.ok && r.restored && !r.kept_new);
     // Its name is not known: nothing more is sent, the last name read stands.
     assert_eq!(r.name, "wireless-mics");
@@ -943,7 +1088,7 @@ fn a_rename_never_sent_reports_the_old_name() {
     net.rename_reads = Some(None);
     net.name_unread = true;
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
     assert!(!r.ok);
     assert_eq!(r.name, "mics");
     assert!(!net.calls.iter().any(|c| c.starts_with("subscribe")));
@@ -1285,7 +1430,7 @@ fn a_device_restore_whose_name_does_not_read_says_so_in_the_devices_words() {
     net.rename_reads = Some(None);
     net.name_unread = true;
     let p = net.plan();
-    let r = run(&mut net, &p, 3, || Err("disk full".into()));
+    let r = run(&mut net, &p, up_to(3), || Err("disk full".into()));
     let said: api::RenameResult = serde_json::from_str(NAME_UNREAD).unwrap();
     assert_eq!(r, said);
 }
@@ -1298,7 +1443,7 @@ fn a_device_that_reads_back_as_another_name_is_said_in_the_devices_words() {
     let p = net.plan();
     net.rename_reads = Some(Some("other".into()));
     net.name_unread = true;
-    let r = run(&mut net, &p, 3, || Ok(String::new()));
+    let r = run(&mut net, &p, up_to(3), || Ok(String::new()));
     assert_eq!(
         r.steps.last().unwrap().message,
         "the device reads back as other: the subscriptions are left as they are"
