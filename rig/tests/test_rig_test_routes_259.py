@@ -327,6 +327,8 @@ def test_each_venue_names_its_holders_with_their_reason_and_end_and_the_part_the
     with Server(tmp_path) as s:
         _hold(s, "o/first", "11", "2026-12-19T17:30:00Z", "stream-pp,strih-snv", "two venues at once", "1800")
         _hold(s, "o/second", "22", "2026-12-19T19:00:00Z", "resolume-snv")
+        for beat in pathlib.Path(s.lease_dir).rglob("*heartbeat"):
+            os.utime(beat, (s.clock[0].timestamp(),) * 2)  # they beat by the test's clock, not by today's
         leases = s.listing()["leases"]
     [pp] = leases["pp"]["holders"]
     assert pp.pop("acquired_at").endswith("Z")
