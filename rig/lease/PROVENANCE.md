@@ -159,3 +159,14 @@ camera-box let an acquire without `max_hold_s` and `reason` in (`expected_secs` 
 | `rig/lease/rig_lease_refresh.py` | a comment |
 | `rig/tests/test_rig_lease_booking_1580.py` | the legacy acquire's tests are one that it is refused; the two on a heartbeat ceiling longer than the declared hold write such a holder by hand |
 | `rig/tests/test_rig_lease_write_1432.py`, `test_rig_lease_queue_1580.py`, `test_rig_lease_view_1450.py` | their acquires declare `max_hold_s` and `reason` |
+
+## A lease nobody can look at is a 503 (#259, 20.12.2026)
+
+The view answered `held: false` whenever `os.path.isdir(<lockdir>)` was false, also for a lockdir whose parent was missing or closed to the server's account: every reader took a rig somebody held.
+
+| File | Changed |
+|---|---|
+| `rig/lease/rig_lease_state.py` | `LeaseUnread` and `_lockdir_there` in the place of `os.path.isdir` in `_dir_state`: absent only under a parent this account can look into, else raised; `lease_view` looks at the lockdir before it loads the resource table, so the table's fallback never answers for an unread one |
+| `rig/lease/rig-lease-server.py` | `GET /rig-lease.json` (scoped too) is 503 `{"error"}` on `LeaseUnread`; the marker route 503 when its dir is missing or its dir or file is closed (404 stays for an absent or untrusted file, a link, a directory in its place); both logged once per change |
+| `rig/lease/rig_serve_files.py` | `ReadLog`, the once-per-change log; `read_mirror` raises when the file's dir is missing |
+| `rig/tests/test_rig_lease_unread_259.py` | new |

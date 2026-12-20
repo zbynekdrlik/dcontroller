@@ -42,6 +42,8 @@ The lease server runs as the dcontroller account; camera-box's scripts take the 
 - Under the default ACL the umask is not applied: a file's create mode sets the ACL mask that caps the other account. Lease files are created `0666` / `0660`, dirs `0777` / `0770`; a `0600` file would lock the other account out.
 - A file the other account wrote is trusted by `lease/rig_lease_trust.py`: a regular, not world-writable file in a dir no outsider can write (no world bit, no plain group write, made by this account or root or inside a parent they share by a default ACL). A world-writable file or dir, a symlink in the serve dir and another account's file in sticky `/var/tmp` or `/home/<someone>` are refused.
 
+A lease the server cannot look at (the parent missing or closed to its account, a file or a dangling link in place of the lockdir) is neither held nor free: `GET /rig-lease.json` answers `503 {"error": "the rig lease cannot be read"}`, with `?resources=` too, and the marker file the same way when its dir or the file cannot be opened. The reason is in the server's journal, one line per change. Only a lockdir absent under a parent the server can look into reads as free.
+
 ## The lease watch (#259)
 
 `watch/rig_lease_watch.py`, run every minute by `rig-lease-watch.timer` on dev1, GETs the lease server's `/rig-lease.json` and reports two things, once each (`watch/rig_lease_watch_decision.py`, pure):

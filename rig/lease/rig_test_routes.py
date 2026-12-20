@@ -44,6 +44,7 @@ sys.path.insert(0, str(RELEASE / "bin"))
 import rig_lease_resources as rlr  # noqa: E402
 import rig_lease_state as rls  # noqa: E402
 import rig_lease_write as rlw  # noqa: E402
+import rig_serve_files as rsf  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
 START_PATH = "/rig-test/start"
@@ -132,6 +133,8 @@ class Routes:
     spawn: Callable[[list], None] = spawn
     unit_running: Callable[[str], bool] = unit_running
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+    read_log: rsf.ReadLog = field(default_factory=lambda: rsf.ReadLog(
+        lambda line: print(f"rig-test routes: {line}", file=sys.stderr)))
     # One start or one listing at a time: the window between a start's first report and its unit is never seen
     # as a dead runner (re-entrant: a start checks the running tests under it).
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -183,14 +186,15 @@ class Routes:
         """`leases`, or `leases_error` when the venues, the resource table or the lockdir cannot be read: the
         reports are answered all the same, and nothing unread looks free."""
         try:
-            os.scandir(os.path.dirname(self.lease_dir)).close()  # an unreadable parent reads as no lockdir: free
             table = rlr.load_table()
             holders = rls.lease_view(self.lease_dir, self.now(), self.stale_secs, table=table)["holders"]
-            return {"leases": {name: {"holders": _holders_of(rlr.resolve(rlr.split_names(v["lease"]), table), holders)}
-                               for name, v in self.venues().items()}}
+            leases = {name: {"holders": _holders_of(rlr.resolve(rlr.split_names(v["lease"]), table), holders)}
+                      for name, v in self.venues().items()}
         except Exception as exc:  # noqa: BLE001 - a broken lease file must not take the reports with it
-            print(f"rig-test routes: the venues' leases cannot be read: {exc!r}", file=sys.stderr)
+            self.read_log("the venues' leases", repr(exc))
             return {"leases_error": "the rig server could not read the lease"}
+        self.read_log("the venues' leases")
+        return {"leases": leases}
 
     # -- POST /rig-test/start -----------------------------------------------------------------------------
     def start(self, auth_header: str | None, raw: bytes | None) -> rlw.Reply:
