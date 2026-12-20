@@ -1064,9 +1064,43 @@ fn a_restore_of_the_old_case_goes_through_a_temporary_label_too() {
             "{row:?}"
         );
     }
-    // foh 1, refused again, is said.
-    assert!(!r.steps.last().unwrap().ok);
-    assert!(r.steps.last().unwrap().message.contains("foh 1 · Lead"));
+    // foh 1, refused twice again, is said with the reason.
+    let last = r.steps.last().unwrap();
+    assert!(
+        !last.ok && last.message.contains("foh 1 · Lead") && last.message.contains("busy"),
+        "{last:?}"
+    );
+    let foh = |c: &&str| c.starts_with("subscribe foh 1 <- Vocal mic@");
+    assert_eq!(net.sent().into_iter().filter(foh).count(), 2);
+}
+
+#[test]
+fn a_send_lost_after_the_temporary_label_is_sent_once_more() {
+    // Band 6 reads right case aside all the time, but hears nothing since
+    // its label went away. The request of it that gets no reply: its first
+    // send on the way there (1 reads it), or the first one back (3 are on
+    // the way there, 4 and 5 read it).
+    for (lost, stored, label) in [(2, true, "VOCAL MIC"), (6, false, FIRST)] {
+        let mut net = Net::new();
+        net.keeps_case = true;
+        net.settle = 0;
+        let p = net.plan("VOCAL MIC", None);
+        net.silent = Some(("band", lost..lost + 1));
+        let store = || stored.then(String::new).ok_or("disk full".to_owned());
+        let r = run(&mut net, &p, up_to(6), store);
+        assert_eq!(r.ok, stored, "{:?}", r.steps);
+        assert!(stored || says_all_is_well(&r), "{:?}", r.steps);
+        let to = format!("subscribe band 6 <- {label}@");
+        let sends = net.sent().into_iter().filter(|c| c.starts_with(&to));
+        assert_eq!(sends.count(), 2, "{:?}", net.calls);
+        assert!(
+            r.rows
+                .iter()
+                .all(|x| x.state.as_deref() == Some("connected")),
+            "{:?}",
+            r.rows
+        );
+    }
 }
 
 #[test]

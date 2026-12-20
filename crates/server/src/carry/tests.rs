@@ -1120,6 +1120,30 @@ fn an_input_a_failed_send_cleared_is_put_back_and_one_on_another_source_is_someb
 }
 
 #[test]
+fn an_input_a_failed_send_cleared_goes_back_to_the_channel_somebody_chose_for_it() {
+    // During the wait band 7 is patched to another channel of the device,
+    // and carried with it. The first send back is refused and clears it.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("band", 7),
+        to: src("Vocal mic", "mics"),
+    });
+    net.busy = Some((("band", 7), 3..4));
+    net.breaks = Some(None);
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+    assert_eq!(
+        net.sources("band")[1],
+        Some(("Vocal mic".into(), "mics".into())),
+        "{:?}",
+        net.calls
+    );
+}
+
+#[test]
 fn a_receiver_that_refuses_a_row_once_is_sent_it_again_and_no_more_than_that() {
     // The first send back to the old name is refused: it was busy.
     let mut net = Net::new();

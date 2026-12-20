@@ -81,6 +81,12 @@ struct Input {
     /// The run sent to it, and how often in this direction.
     sent: bool,
     sends: usize,
+    /// The last send was answered OK.
+    taken: bool,
+    /// Read in this look as off for a label that had gone away, with a send
+    /// left; and how many looks in a row ended so, its receiver answering.
+    owed: bool,
+    idle: usize,
     /// Somebody re-patched it after its receiver last answered a read: the
     /// run cannot know.
     late: bool,
@@ -181,6 +187,9 @@ impl Rig {
                 pending: if rng.below(8) == 0 { OFF } else { 0 },
                 sent: false,
                 sends: 0,
+                taken: false,
+                owed: false,
+                idle: 0,
                 late: false,
             });
         }
@@ -280,6 +289,11 @@ impl Rig {
         self.names(s).is_some_and(|n| !same(&n, self.live()))
     }
 
+    /// The label went through a temporary one.
+    fn went_away(&self) -> bool {
+        self.names.iter().any(|n| n.ends_with(" X1"))
+    }
+
     fn connected(&self, i: &Input) -> bool {
         i.pending == 0
             && i.source.as_ref().is_some_and(|s| {
@@ -356,7 +370,7 @@ impl Rig {
             self.back = true;
             self.timeouts.clear();
             for i in &mut self.inputs {
-                i.sends = 0;
+                (i.sends, i.taken, i.owed, i.idle) = (0, false, false, 0);
             }
         }
     }
@@ -434,8 +448,17 @@ impl Dante for Rig {
                 state: i.source.as_ref().map(|_| state.into()),
                 status: i.source.as_ref().map(|_| state.into()),
             });
+            // The label is back, its receiver is not: the run has to send it.
+            let owed = i.pending == OFF
+                && i.sends < 2
+                && self.went_away()
+                && (i.sent || self.names[0] != "01")
+                && i.source
+                    .as_ref()
+                    .is_some_and(|s| self.names(s).is_some() && !self.is_dead(s));
             let i = &mut self.inputs[n];
             i.late = false;
+            i.owed = owed;
             if i.pending < OFF {
                 i.pending = i.pending.saturating_sub(1);
             }
@@ -518,7 +541,8 @@ impl Dante for Rig {
                 self.wrong
                     .push(format!("{me}: sent off the live name, where it was right"));
             }
-            now if i.sends > 0 && *now == to => {
+            // After a label that went away it reads right and may be off.
+            now if i.sends > 0 && *now == to && (i.taken || !self.went_away()) => {
                 self.wrong
                     .push(format!("{me}: sent again, though it was there"));
             }
@@ -527,6 +551,7 @@ impl Dante for Rig {
         let i = &mut self.inputs[n];
         i.sent = true;
         i.sends += 1;
+        (i.owed, i.idle) = (false, 0);
         if i.sends == 3 {
             self.wrong.push(format!("{me}: sent three times one way"));
         }
@@ -543,6 +568,7 @@ impl Dante for Rig {
         let pending = self.rng.below(3);
         let clears = refused && self.rng.below(3) == 0;
         let i = &mut self.inputs[n];
+        i.taken = !lost && !refused;
         if applied {
             (i.source, i.pending) = (to, pending);
         } else if clears {
@@ -577,6 +603,16 @@ impl Dante for Rig {
 
     fn wait(&mut self) {
         self.clock += SETTLE_EVERY;
+        for i in &mut self.inputs {
+            let owed = i.owed && !self.timeouts.contains_key(i.receiver);
+            i.idle = if owed { i.idle + 1 } else { 0 };
+            if i.idle == 2 {
+                self.wrong.push(format!(
+                    "{} {}: off, and not sent again though it answers",
+                    i.receiver, i.channel
+                ));
+            }
+        }
         self.timeouts.clear();
         self.meanwhile();
     }
