@@ -203,6 +203,10 @@ struct Ran {
     /// The rows somebody re-patched during the run: nothing more is sent to
     /// them.
     left: Vec<api::Carried>,
+    /// The receivers that did not answer, one timeout each, on the way
+    /// there or (asked afresh) in the restore: their other rows are not
+    /// sent.
+    silent: Vec<String>,
 }
 
 impl Ran {
@@ -429,7 +433,8 @@ enum There {
 /// restore): read it, leave it alone when it names none of the run's names,
 /// or when it names `to` already (a renamed device moves its own) and need
 /// not be sent `again`, else send it (recorded as sent first: a refused
-/// send's state is unknown).
+/// send's state is unknown). Not tried at a receiver that did not answer
+/// before ([`Ran::silent`]).
 fn carry_row(
     d: &mut impl Dante,
     plan: &impl Carrying,
@@ -439,9 +444,17 @@ fn carry_row(
     ran: &mut Ran,
 ) -> Result<There, String> {
     let at = rx(row);
-    let read = d
-        .read_rx(&row.rx_device)
-        .map_err(|e| format!("{at}: not read before sending: {e}"))?;
+    let is = |d: &String| d.eq_ignore_ascii_case(&row.rx_device);
+    if ran.silent.iter().any(is) {
+        return Err(format!("{at}: not sent, {} does not answer", row.rx_device));
+    }
+    let read = match d.read_rx(&row.rx_device) {
+        Ok(read) => read,
+        Err(e) => {
+            ran.silent.push(row.rx_device.clone());
+            return Err(format!("{at}: not read before sending: {e}"));
+        }
+    };
     let now = read
         .iter()
         .find(|c| c.channel == row.rx_channel)
@@ -462,10 +475,14 @@ fn carry_row(
         source: source(plan, row, to),
     });
     if r.ok {
-        Ok(There::Yes)
-    } else {
-        Err(format!("{at}: {}", r.message))
+        return Ok(There::Yes);
     }
+    // Refused, the receiver is read back with it (the channel); else it
+    // did not answer.
+    if r.channel.is_none() {
+        ran.silent.push(row.rx_device.clone());
+    }
+    Err(format!("{at}: {}", r.message))
 }
 
 /// Whether `n` is the name `want`: case aside, unless the rename changes
@@ -563,6 +580,8 @@ fn restore(
     waits: Waits,
     ran: &mut Ran,
 ) -> Restored {
+    // One lost reply on the way must not leave a receiver on the new name.
+    ran.silent.clear();
     let unchanged = |name: String| Restored {
         name,
         kept_new: false,
