@@ -5,6 +5,11 @@
 //! the old name. The receivers follow the name the device or channel then
 //! reads back: the old one, back to it; the new one (the rename back
 //! failed), on to it, the stored names too; none, left as they are.
+//!
+//! A label whose device keeps it for a change of its case only goes
+//! through a temporary one ([`recase`]); every receiver lost it for that
+//! moment, so each is sent again, forward and in a restore. How long the
+//! run waits for the receivers: [`Waits`].
 
 use std::time::Duration;
 
@@ -45,6 +50,11 @@ pub trait Carrying {
     /// It is called the new name already (renamed earlier): no rename is
     /// sent, and none back.
     fn renamed(&self) -> bool {
+        false
+    }
+    /// The device is not on this network: nothing is sent to it, its name is
+    /// what the request says, and a receiver cannot be connected to it.
+    fn absent(&self) -> bool {
         false
     }
     /// A channel's label: one the device keeps for a change of its case
@@ -118,6 +128,9 @@ impl Carrying for api::ChannelPlan {
     }
     fn renamed(&self) -> bool {
         self.renamed
+    }
+    fn absent(&self) -> bool {
+        self.absent
     }
     fn is_label(&self) -> bool {
         true
@@ -248,20 +261,22 @@ fn at(s: &api::Source) -> String {
     format!("{} at {}", s.channel, s.device)
 }
 
-/// The row as it reads now against the source it should have: done when
-/// it has it and, when it was connected before, is connected again.
+/// The row as it reads now against the source it should have under `name`:
+/// done when it has it and, when it was connected before, is connected
+/// again (never asked while the device is not on the network).
 fn row_now(
+    plan: &impl Carrying,
     row: &api::Carried,
-    asked: Option<api::Source>,
+    name: &str,
     read: Option<&Result<Vec<api::RxChannel>, String>>,
 ) -> api::ApplyRow {
     let asked = api::SceneRow {
         rx_device: row.rx_device.clone(),
         rx_channel: row.rx_channel,
         rx_label: row.rx_label.clone(),
-        source: asked,
+        source: source(plan, row, name),
     };
-    let was = row.state.as_deref() == Some("connected");
+    let was = !plan.absent() && row.state.as_deref() == Some("connected");
     crate::scenes::read_row(&asked, "changed", "", read, was)
 }
 
@@ -298,7 +313,7 @@ fn settle(
                     .iter()
                     .find(|(n, _)| n.eq_ignore_ascii_case(&row.rx_device))
                     .map(|(_, r)| r);
-                row_now(row, source(plan, row, name), got)
+                row_now(plan, row, name, got)
             })
             .collect();
         if out.iter().all(|r| r.ok) {
@@ -517,7 +532,12 @@ fn restore(
             .push(step("restore name", sent.result.ok, sent.result.message));
         sent.back
     };
-    let Some(name) = back.or_else(|| d.name(plan.new_name())) else {
+    let name = match back {
+        None if plan.absent() => Some(plan.new_name().to_owned()),
+        None => d.name(plan.new_name()),
+        read => read,
+    };
+    let Some(name) = name else {
         ran.steps.push(step(
             "restore read back",
             false,
@@ -613,11 +633,15 @@ pub fn run(
         // Renamed earlier: only what still names the old one moves.
         let r = api::ChangeResult {
             ok: true,
-            message: format!(
-                "not sent: {} reads {} already",
-                plan.said(plan.new_name()),
-                plan.new_name()
-            ),
+            message: if plan.absent() {
+                format!("not sent: {} is not on this network", plan.device())
+            } else {
+                format!(
+                    "not sent: {} reads {} already",
+                    plan.said(plan.new_name()),
+                    plan.new_name()
+                )
+            },
             channel: None,
         };
         Recased {

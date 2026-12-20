@@ -376,7 +376,9 @@ fn log(
     let message = match (&first_failed, r.ok) {
         (_, true) => format!(
             "{}; {} subscription(s) at {} read back{}",
-            if plan.renamed() {
+            if plan.absent() {
+                "no rename sent"
+            } else if plan.renamed() {
                 "renamed earlier"
             } else {
                 "renamed"
@@ -399,6 +401,11 @@ fn log(
         message
     } else {
         format!("rows named {}; {message}", plan.old_name())
+    };
+    let message = if plan.absent() {
+        format!("{} was not on the network; {message}", plan.device())
+    } else {
+        message
     };
     let entry =
         |what: &str, before: &str, asked: &str, ok: bool, message: String| api::ChangeEntry {
