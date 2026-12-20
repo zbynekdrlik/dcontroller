@@ -168,23 +168,33 @@ pub struct Waits {
     /// Once a restore sent them.
     pub back: Duration,
     /// The whole request, a restore included: what its steps take goes off
-    /// the waits.
+    /// the waits, down to the two below.
     pub request: Duration,
+    /// The shortest of each, however long the steps took: a good rename is
+    /// not put back for want of time (the answer may then come too late for
+    /// the page; the Changes entry has it).
+    pub forward_least: Duration,
+    pub back_least: Duration,
 }
 
 impl Waits {
     /// How long to wait on the new name, `now` into the request, when the
     /// steps there took `steps`: what is left of the request once a restore
-    /// is taken off, its steps as long again and its own wait.
+    /// is taken off, its steps as long again and its own wait, and never
+    /// under its shortest.
     fn there(&self, now: Duration, steps: Duration) -> Duration {
         self.request
             .saturating_sub(now + steps + self.back)
+            .max(self.forward_least)
             .min(self.forward)
     }
 
     /// How long to wait after a restore, `now` into the request.
     fn after_restore(&self, now: Duration) -> Duration {
-        self.request.saturating_sub(now).min(self.back)
+        self.request
+            .saturating_sub(now)
+            .max(self.back_least)
+            .min(self.back)
     }
 }
 

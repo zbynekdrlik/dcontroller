@@ -56,6 +56,8 @@ pub const WAITS: run::Waits = run::Waits {
     forward: Duration::from_secs(50),
     back: Duration::from_secs(20),
     request: asked::REQUEST,
+    forward_least: Duration::from_secs(20),
+    back_least: Duration::from_secs(10),
 };
 
 /// The plan of renaming `req.device` to `req.name`, from `devices` (every
