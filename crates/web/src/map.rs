@@ -29,30 +29,9 @@ pub use views::{
     node_state, only, pointed, rows_of,
 };
 
-/// How a connection did in the chosen window ([`Span`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum State {
-    /// Nothing recorded for it.
-    Unknown,
-    Ok,
-    /// Trouble not yet lost: more than one frame a minute duplicated or skipped (video), or a
-    /// rig service's own warning. A Dante link has none (#206).
-    Warn,
-    /// Late packets (underruns for a bridge, frames lost for video) in
-    /// the window.
-    Bad,
-}
-
-impl State {
-    pub fn class(self) -> &'static str {
-        match self {
-            State::Unknown => "unknown",
-            State::Ok => "ok",
-            State::Warn => "warn",
-            State::Bad => "bad",
-        }
-    }
-}
+/// How a connection did in the chosen window ([`Span`]), and the rules for
+/// it the server's alarms take too (#259).
+pub use dcontroller_api::{State, unlost_state};
 
 /// One connection, as the hash names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -747,32 +726,16 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
     }
 }
 
-/// Frames duplicated or skipped in `secs`, as a colour: up to 1 a minute
-/// none, above it amber, never red: no picture is lost (the owner's rule
-/// for the same fault at the camera, [`capture_state`], #292).
-pub fn unlost_state(frames: u64, secs: u64) -> State {
-    if frames.saturating_mul(60) > secs.max(60) {
-        State::Warn
-    } else {
-        State::Ok
-    }
-}
-
-/// A video connection's state in a window, as a Dante line's (#124): red
-/// with frames lost in it, amber with more than one a minute duplicated or
-/// skipped ([`unlost_state`]), green otherwise; not measured while its node
-/// gave no latency.
+/// A video connection's state in a window, as a Dante line's (#124), by the
+/// one rule ([`dcontroller_api::video_state`]).
 pub fn video_state(c: &dcontroller_api::VideoConn, span: Span) -> State {
     let (lost, dup, skip) = video_window(c, span);
-    if lost > 0 {
-        State::Bad
-    } else if unlost_state(dup + skip, span.secs().unsigned_abs()) == State::Warn {
-        State::Warn
-    } else if c.latency_ms.is_none() {
-        State::Unknown
-    } else {
-        State::Ok
-    }
+    dcontroller_api::video_state(
+        lost,
+        dup + skip,
+        span.secs().unsigned_abs(),
+        c.latency_ms.is_some(),
+    )
 }
 
 /// A JPEG XS link's quality as its node judges its newest 5 s (#245,
@@ -1156,25 +1119,14 @@ pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
 }
 
 /// A camera's capture loss as a colour by its rate in the window, lost
-/// pictures a minute (owner 18.12.2026, #292: "do 1 za minutu by to
-/// nemalo svietit … 2 za minutu zlto a 3 a viac cerveno"): up to 1 a
-/// minute none, above 1 amber, 3 and more red: the range's reads' loss over
-/// the time those reads covered (`covered_s`; a camera back after days off
-/// is read only since), at least a minute; the whole range from a server
-/// that does not say it.
+/// pictures a minute (#292), by the one rule
+/// ([`dcontroller_api::capture_state`]).
 pub fn capture_state(c: &dcontroller_api::VideoCapture, span: Span) -> State {
-    let per_min = capture_lost(c, span).saturating_mul(60);
-    let secs = match c.covered_s[video_slot(span)] {
-        0 => span.secs().unsigned_abs(),
-        read => read.max(60),
-    };
-    if per_min <= secs {
-        State::Ok
-    } else if per_min < 3 * secs {
-        State::Warn
-    } else {
-        State::Bad
-    }
+    dcontroller_api::capture_state(
+        capture_lost(c, span),
+        c.covered_s[video_slot(span)],
+        span.secs().unsigned_abs(),
+    )
 }
 
 /// A camera's box badge: its capture clean, or the frames it lost there,

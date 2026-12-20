@@ -558,7 +558,7 @@ fn App() -> impl IntoView {
                 <p class="alarm" role="alert" data-testid="floor-alarm">{line}</p>
             })}
             {move || clk.0.with(|c| match c {
-                Some(Ok(c)) => clock::lock_alarm(c),
+                Some(Ok(c)) => dcontroller_api::lock_alarm(c),
                 _ => None,
             }).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="dsync-alarm"><a href="#clock" data-testid="dsync-alarm-open">{line}</a></p>

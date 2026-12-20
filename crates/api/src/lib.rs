@@ -16,6 +16,8 @@ mod scene;
 pub use scene::*;
 mod readiness;
 pub use readiness::*;
+mod rules;
+pub use rules::*;
 pub mod machines;
 pub mod rigtest;
 pub mod service;
