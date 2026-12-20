@@ -410,6 +410,9 @@ struct Net {
     /// The time gone: the waits (it answers at once).
     clock: Duration,
     repatch: Option<Repatch>,
+    /// A receiver that does not answer these of its requests (reads and
+    /// subscriptions, from 1).
+    silent: Option<(&'static str, std::ops::Range<usize>)>,
 }
 
 const FIRST: &str = "Vocal mic";
@@ -439,6 +442,7 @@ impl Net {
             calls: Vec::new(),
             clock: Duration::ZERO,
             repatch: None,
+            silent: None,
         }
     }
 
@@ -508,6 +512,16 @@ impl Net {
             .map(|s| (s.channel, s.device))
     }
 
+    /// Whether `device` does not answer the request just noted.
+    fn no_answer(&self, device: &str) -> bool {
+        let (read, sub) = (format!("read {device}"), format!("subscribe {device} "));
+        let of = |c: &&String| **c == read || c.starts_with(&sub);
+        let nth = self.calls.iter().filter(of).count();
+        self.silent
+            .as_ref()
+            .is_some_and(|(d, n)| *d == device && n.contains(&nth))
+    }
+
     /// The re-patch, when its moment is now.
     fn somebody(&mut self) {
         if let Some(r) = self.repatch.clone() {
@@ -535,6 +549,9 @@ impl Net {
 impl Dante for Net {
     fn read_rx(&mut self, device: &str) -> Result<Vec<api::RxChannel>, String> {
         self.calls.push(format!("read {device}"));
+        if self.no_answer(device) {
+            return Err("read: 0x1000: no reply within the wait".into());
+        }
         let out = self.read_now(device);
         for ((d, _), n) in &mut self.pending {
             if d == device {
@@ -611,6 +628,13 @@ impl Dante for Net {
             "subscribe {k} {} <- {}@{}",
             change.rx_channel, s.channel, s.device
         ));
+        if self.no_answer(&k) {
+            return api::ChangeResult {
+                ok: false,
+                message: "read before: 0x1000: no reply within the wait".into(),
+                channel: None,
+            };
+        }
         if self
             .refuse_subscribe
             .contains(&(k.clone(), change.rx_channel))
@@ -1024,6 +1048,27 @@ fn a_restore_of_the_old_case_goes_through_a_temporary_label_too() {
     // foh 1, refused again, is said.
     assert!(!r.steps.last().unwrap().ok);
     assert!(r.steps.last().unwrap().message.contains("foh 1 · Lead"));
+}
+
+#[test]
+fn a_receiver_that_lost_the_old_case_and_one_reply_is_sent_it_once_more() {
+    // The old case is back, and Dante matches labels case aside: band 6
+    // reads right all the time, but stays off until it is sent again.
+    let mut net = Net::new();
+    net.keeps_case = true;
+    net.settle = 0;
+    let p = net.plan("VOCAL MIC", None);
+    // A read, a send and a read-back on the way; then one read is lost.
+    net.silent = Some(("band", 4..5));
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+    assert!(
+        r.rows
+            .iter()
+            .all(|x| x.state.as_deref() == Some("connected")),
+        "{:?}",
+        r.rows
+    );
 }
 
 #[test]

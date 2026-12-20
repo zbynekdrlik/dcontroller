@@ -331,6 +331,10 @@ struct Net {
     read_takes: Duration,
     write_takes: Duration,
     repatch: Option<Repatch>,
+    /// A second one.
+    repatch_too: Option<Repatch>,
+    /// A receiver channel refuses its sends of these numbers (from 1).
+    busy: Option<((&'static str, u16), std::ops::Range<usize>)>,
     /// A receiver that does not answer these of its requests (reads and
     /// subscriptions, from 1): each costs a second.
     silent: Option<(&'static str, std::ops::Range<usize>)>,
@@ -368,6 +372,8 @@ impl Net {
             read_takes: Duration::ZERO,
             write_takes: Duration::ZERO,
             repatch: None,
+            repatch_too: None,
+            busy: None,
             silent: None,
         }
     }
@@ -445,7 +451,7 @@ impl Net {
 
     /// The re-patch, when its moment is now.
     fn somebody(&mut self) {
-        if let Some(r) = self.repatch.clone() {
+        for r in [&self.repatch, &self.repatch_too].into_iter().flatten() {
             r.apply(&self.calls, &mut self.rx);
         }
     }
@@ -560,9 +566,16 @@ impl Dante for Net {
                 channel: None,
             };
         }
-        if self
-            .refuse_subscribe
-            .contains(&(k.clone(), change.rx_channel))
+        let sends = format!("subscribe {k} {} ", change.rx_channel);
+        let nth = self.calls.iter().filter(|c| c.starts_with(&sends)).count();
+        let busy = self
+            .busy
+            .as_ref()
+            .is_some_and(|((d, ch), n)| *d == k && *ch == change.rx_channel && n.contains(&nth));
+        if busy
+            || self
+                .refuse_subscribe
+                .contains(&(k.clone(), change.rx_channel))
         {
             // Refused, and read back as it was.
             let rx = &self.rx[&k];
@@ -956,6 +969,103 @@ fn an_input_the_run_never_reached_is_not_left_on_the_new_name() {
     assert_eq!(
         net.sources("foh")[0],
         Some(("Hand mic".into(), "mics".into()))
+    );
+}
+
+#[test]
+fn a_channel_somebody_chose_meanwhile_need_not_connect() {
+    // The device has no such channel: that is theirs, not the run's.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("foh", 1),
+        to: src("No such", "mics"),
+    });
+    let r = run(&mut net, &p, WAITS, || Ok(String::new()));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        net.sources("foh")[0],
+        Some(("No such".into(), "wireless-mics".into()))
+    );
+    assert!(waits(&net).0 < 5, "{:?}", waits(&net));
+}
+
+#[test]
+fn what_the_last_look_sends_is_looked_at_once_more() {
+    // One look is all the time there is: foh 1, never reached, was patched
+    // to the new name before the old one was back.
+    let dead = src("Hand mic", "wireless-mics");
+    let mut net = Net::new();
+    net.settle = 0;
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan();
+    net.repatch = Some(Repatch {
+        at: "rename",
+        nth: 2,
+        row: ("foh", 1),
+        to: dead.clone(),
+    });
+    let r = run(&mut net, &p, up_to(1), || Ok(String::new()));
+    assert!(says_all_is_well(&r) && !r.ok, "{:?}", r.steps);
+    let foh = r.rows.iter().find(|x| x.rx_device == "foh").unwrap();
+    assert_eq!((foh.ok, &foh.after), (true, &src("Hand mic", "mics")));
+
+    // And band 7 is patched so just before that look, which sends nothing
+    // more: it is said.
+    let mut net = Net::new();
+    net.settle = 0;
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan();
+    let (at, nth) = ("rename", 2);
+    net.repatch = Some(Repatch {
+        at,
+        nth,
+        row: ("foh", 1),
+        to: dead.clone(),
+    });
+    net.repatch_too = Some(Repatch {
+        at: "wait",
+        nth: 1,
+        row: ("band", 7),
+        to: dead,
+    });
+    let r = run(&mut net, &p, up_to(1), || Ok(String::new()));
+    assert!(!says_all_is_well(&r), "{:?}", r.steps);
+    assert!(
+        r.steps.last().unwrap().message.contains("band 7"),
+        "{:?}",
+        r.steps
+    );
+}
+
+#[test]
+fn a_receiver_that_refuses_a_row_once_is_sent_it_again_and_no_more_than_that() {
+    // The first send back to the old name is refused: it was busy.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.busy = Some((("band", 6), 2..3));
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    assert!(!r.ok && says_all_is_well(&r), "{:?}", r.steps);
+    assert_eq!(on_a_dead_name(&net, &p), Vec::<String>::new());
+    // It goes on refusing: twice is all, and the step says why.
+    let mut net = Net::new();
+    let p = net.plan();
+    net.busy = Some((("band", 6), 2..usize::MAX));
+    let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+    let sends = net
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("subscribe band 6 "))
+        .count();
+    assert_eq!(sends, 1 + 2, "{:?}", net.calls);
+    assert!(
+        r.steps.iter().any(|s| s.what == "restore subscription"
+            && s.message == "band 6 · Vocal mic: device refused: busy"
+            && !s.ok),
+        "{:?}",
+        r.steps
     );
 }
 
