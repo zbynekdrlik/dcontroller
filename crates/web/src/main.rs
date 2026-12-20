@@ -51,6 +51,7 @@ mod samename;
 mod scenes;
 mod services;
 mod settings;
+mod stylesheet;
 mod svcform;
 mod svcpanel;
 mod svcswitch;

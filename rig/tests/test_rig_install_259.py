@@ -403,7 +403,7 @@ def test_a_running_release_resolves_its_own_files_never_through_current(tmp_path
     running must keep its own release's bash client and resource table, never mix in the next one:
     the lease's modules resolve their directory with realpath."""
     rel = tmp_path / "rig-live" / "v1"
-    for part in ("lease", "lib", "bin", "facts"):  # #259 step 3: the server imports bin/rig_test_store.py
+    for part in ("lease", "lib", "bin", "facts", "watch"):  # #259 step 3: the server imports bin/rig_test_store.py
         shutil.copytree(ROOT / "rig" / part, rel / part, ignore=shutil.ignore_patterns("__pycache__"))
     (tmp_path / "rig-live" / "current").symlink_to("v1")
     lease = tmp_path / "rig-live" / "current" / "lease"
@@ -423,9 +423,14 @@ def test_a_running_release_resolves_its_own_files_never_through_current(tmp_path
                     f"sys.path.insert(0, {str(lease)!r})\n"
                     "import rig_lease_write, rig_lease_resources\n"
                     "print(rig_lease_write.LIB); print(rig_lease_resources.DEFAULT_TABLE)\n")
+    # the lease watch, started through `current`, takes its decision and the lease's modules from its own release
+    watch = probe("import sys\n"
+                  f"sys.path.insert(0, {str(lease.parent / 'watch')!r})\n"
+                  "import rig_lease_watch as w\n"
+                  "print(sys.path[0]); print(sys.path[1]); print(w.rsc.__file__)\n")
     real = str(rel.resolve())
-    assert len(server) == 1 and len(modules) == 2, (server, modules)
-    for p in server + modules:
+    assert len(server) == 1 and len(modules) == 2 and len(watch) == 3, (server, modules, watch)
+    for p in server + modules + watch:
         assert p.startswith(real + os.sep) and f"{os.sep}current{os.sep}" not in p, (p, real)
     assert pathlib.Path(modules[0]).resolve() == (rel / "lib" / "rig-lease.sh").resolve()
 

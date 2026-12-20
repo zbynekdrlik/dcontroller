@@ -21,6 +21,9 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           issue 1580: + the holder's `reason`, `declared_hold_s` and `overdue` after
                           `lease_model`, and at the end the line: `queue` (scripts/rig_lease_queue.py),
                           camera-box's `bookings` and the recent `asks` (scripts/rig_lease_booking.py).
+                          dcontroller#259: 503 {"error"} when the lockdir cannot be looked at (its parent
+                          missing or closed to this account): an unread lease never reads as free. A scoped
+                          read the same; logged once per change.
                           dcontroller#259: several holders on disjoint resources hold the lease at once
                           (scripts/rig_lease_holders.py); each atom is held by its own holder, and
                           `holders` (after `groups`) lists every holder.
@@ -33,7 +36,8 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
   GET /rig-qpsk-markers.csv -> issue 1404: cam2's QPSK marker log as mirrored into the SERVE dir by
                           the rig-marker-mirror service (complete rows, text/csv), with
                           `X-Mirror-Age-S` = whole seconds since the mirror last received new rows;
-                          404 while absent, unreadable or not trusted (rig_lease_trust). HEAD -> the
+                          404 while absent, not trusted (rig_lease_trust) or no regular file; 503 {"error"}
+                          when it cannot be looked at (its dir missing, no access). HEAD -> the
                           same status + headers, no body. Read from `--serve-dir` (default
                           $RIG_LEASE_SERVE_DIR or /run/rig-lease/serve,
                           scripts/rig_serve_files.py) -- NEVER the lease dir, whose mere existence
@@ -50,8 +54,8 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           /rig-lease/extend (a longer declared hold, granted by camera-box's ceiling or
                           booking). Any other POST path -> 404.
   POST /rig-test/start, GET /rig-test.json -> dcontroller#259 step 3: start a venue's rig test (bearer token of
-                          --rig-test-token-file) and read the running tests and the last reports; logic and
-                          contract in rig/lease/rig_test_routes.py, the runner rig/bin/rig-test.
+                          --rig-test-token-file) and read the running tests, the last reports and who holds each
+                          venue; logic and contract in rig/lease/rig_test_routes.py, the runner rig/bin/rig-test.
   any other METHOD (PUT/DELETE/OPTIONS/...) -> the stdlib default 501 Not Implemented.
 
 No authentication on the GET routes: the lease payload is a boolean + holder metadata (repo/run_id/job/timestamps) +
@@ -163,6 +167,8 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
     token_file = None
     # dcontroller#259 step 3: the rig test's routes (rig_test_routes.Routes); None = both are a 404.
     rig_test = None
+    # dcontroller#259: what cannot be read, said once per change (rig_serve_files.ReadLog, one per server).
+    read_log: rsf.ReadLog
     # One write at a time through this server (the real guards are the bash lib's mkdir lock and, for
     # several holders, the flock of scripts/rig_lease_holders.py).
     _write_lock = threading.Lock()
@@ -171,6 +177,12 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
 
     def log_message(self, fmt, *args):
         log(f"{self.address_string()} {fmt % args}")
+
+    def _send_unread(self, what: str, exc: OSError) -> None:
+        """The 503 of a read that could not look: for a reader the same as a server that is down."""
+        self.read_log(what, str(exc))
+        self._send(503, "application/json", json.dumps({"error": f"{what} cannot be read"}).encode("utf-8"),
+                   no_store=True)
 
     def _handle(self):
         path = self._request_path()
@@ -182,6 +194,9 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
             now = datetime.now(timezone.utc)
             try:
                 state = rls.lease_view(self.lease_dir, now, self.stale_secs, scope=scope)
+            except rls.LeaseUnread as exc:
+                self._send_unread("the rig lease", exc)
+                return
             except Exception as exc:  # an unreadable resource table (scripts/rig-lease-resources.txt)
                 log(f"lease_view() raised {exc!r} -- serving the v1 state, a scope fail-closed")
                 try:
@@ -189,6 +204,7 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
                 except Exception as exc2:  # pragma: no cover -- lease_state() is designed never to raise
                     log(f"degraded_view() raised {exc2!r} -- serving fail-closed held=true")
                     state = rls.fail_closed_state(now)
+            self.read_log("the rig lease")
             state.update(line_view(self.lease_dir, now))
             self._send(200, "application/json", json.dumps(state).encode("utf-8"), no_store=True)
             return
@@ -211,9 +227,13 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
         if path == "/rig-qpsk-markers.csv" and self.serve_dir:
             try:
                 mirror = rsf.read_mirror(os.path.join(self.serve_dir, rsf.MARKERS_NAME), time.time())
-            except OSError as exc:
+            except (FileNotFoundError, NotADirectoryError, PermissionError) as exc:
+                self._send_unread("the marker file", exc)
+                return
+            except OSError as exc:  # a link or no regular file in its place: there is no marker file
                 log(f"{rsf.MARKERS_NAME} unreadable: {exc!r} -- serving 404")
                 mirror = None
+            self.read_log("the marker file")
             if mirror is not None:
                 data, age_s = mirror
                 self._send(200, "text/csv", data, no_store=True,
@@ -275,7 +295,7 @@ def make_server(bind: str, port: int, lease_dir: str, stale_secs: int,
         (RigLeaseHandler,),
         {"lease_dir": lease_dir, "stale_secs": stale_secs, "serve_dir": serve_dir,
          "token_file": token_file if token_file is not None else rlw.default_token_file(),
-         "rig_test": rig_test},
+         "rig_test": rig_test, "read_log": rsf.ReadLog(lambda line: log(line))},
     )
     return ThreadingHTTPServer((bind, port), bound_handler)
 
@@ -321,7 +341,7 @@ def main(argv=None) -> int:
         parser.error(inside)
 
     rig_test = rtr.Routes(report_dir=args.rig_test_dir, token_file=args.rig_test_token_file,
-                          runner_env={"RIG_LEASE_DIR": args.lease_dir})
+                          lease_dir=args.lease_dir, stale_secs=args.stale_secs)
     server = make_server(args.bind, args.port, args.lease_dir, args.stale_secs, serve_dir=args.serve_dir,
                          token_file=args.token_file, rig_test=rig_test)
     log(

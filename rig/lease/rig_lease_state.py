@@ -31,8 +31,10 @@ whole-rig answer is held while any holder lives. The per-resource view below rea
 
 Fail-closed by construction (the issue's own contract): a missing/absent/corrupt holder.json NEVER
 resolves to "held=False" -- the lockdir's mere EXISTENCE is "held=true, holder=null" at worst, never
-"nothing is held". Only a genuinely ABSENT lockdir (`os.path.isdir(lease_dir)` False) is held=False,
-in which case every OTHER field is also None (a consumer only ever needs `stale` when `held` is true).
+"nothing is held". Only a genuinely ABSENT lockdir is held=False, in which case every OTHER field is
+also None (a consumer only ever needs `stale` when `held` is true). A lockdir nobody can look at (its
+parent missing or closed to this account, no dir in its place) is neither: LeaseUnread, the server's 503
+(dcontroller#259).
 """
 from __future__ import annotations
 
@@ -79,6 +81,30 @@ DEFAULT_STALE_SECS = 5400
 # scripts/lib/rig-lease.sh (pinned equal by test_rig_lease_write_1432.py); one value with
 # scripts/rig_lease_holders.py (dcontroller#259).
 NO_HOLDER_GRACE_SECS = rlho.NO_HOLDER_GRACE_SECS
+
+
+class LeaseUnread(OSError):
+    """The lockdir cannot be looked at, so nobody can say whether the rig is held: never an answer that
+    reads as free. Its text names the path and why, for the log."""
+
+
+def _lockdir_there(lease_dir: str) -> bool:
+    """Whether the lockdir exists: False only when it is absent under a parent this account can look into
+    (`os.path.isdir` answers False for every other failure too). Raises LeaseUnread when it cannot tell."""
+    try:
+        os.stat(os.path.join(lease_dir, "."))  # fails on a dir it may not enter and on a file in its place
+        return True
+    except FileNotFoundError:
+        parent = os.path.dirname(os.path.abspath(lease_dir))
+        if os.path.islink(lease_dir):
+            why = "a dangling link"
+        elif os.path.isdir(parent):
+            return False
+        else:
+            why = f"no directory {parent}"
+    except OSError as exc:
+        why = exc.strerror
+    raise LeaseUnread(f"{lease_dir}: {why}")
 
 
 def format_ts(dt: datetime) -> str:
@@ -187,8 +213,9 @@ def fail_closed_state(now: datetime) -> dict:
 
 def lease_state(lease_dir: str, now: datetime, stale_secs: int = DEFAULT_STALE_SECS) -> dict:
     """The single pure decision this module exists for -- see the module doc for the full mirror
-    contract. Never raises on a missing/corrupt lease dir; every failure degrades to the documented
-    fail-closed shape (held=true, holder=null) rather than a crash or a false "not held"."""
+    contract. Never raises on a missing/corrupt lease dir; every failure inside it degrades to the documented
+    fail-closed shape (held=true, holder=null) rather than a crash or a false "not held". A lease dir that
+    cannot be looked at raises LeaseUnread."""
     return _dir_state(lease_dir, now, stale_secs)[0]
 
 
@@ -207,7 +234,7 @@ def _dir_state(lease_dir: str, now: datetime, stale_secs: int):
         "ttl_s": None,
     }
 
-    if not os.path.isdir(lease_dir):
+    if not _lockdir_there(lease_dir):
         return result, None, False
 
     result["held"] = True
@@ -405,10 +432,11 @@ def lease_view(lease_dir: str, now: datetime, stale_secs: int = DEFAULT_STALE_SE
     `?resources=` CSV of atoms / groups) answers the v1 keys for those atoms only: held iff a holder
     covers any of them (the v1 keys are then that holder's: a live one first, then the earliest), else
     the not-held shape. An unknown or empty scope answers the WHOLE rig + `scope_error` (fail-closed: a
-    400 would make a consumer fail open). Raises only when the resource table itself is unreadable; the
-    server then serves fail_closed_view()."""
-    table = table if table is not None else rlr.load_table()
+    400 would make a consumer fail open). Raises LeaseUnread when the lockdir cannot be looked at (first, so
+    no fallback ever answers for one), and rlr.TableError when the resource table is unreadable: the server
+    then serves degraded_view()."""
     v1, holder_data, top_exists = _dir_state(lease_dir, now, stale_secs)
+    table = table if table is not None else rlr.load_table()
     holders = _holders(lease_dir, now, stale_secs, v1, holder_data, top_exists, table)
     atoms, scope_error = (list(table.atoms), None) if scope is None else _scope_atoms(scope, table)
     if atoms is None:

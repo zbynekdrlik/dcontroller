@@ -45,6 +45,7 @@ import json
 import os
 import stat
 import tempfile
+import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 
@@ -156,17 +157,33 @@ def write_bytes_atomic(path: str, data: bytes, mode: int = 0o644) -> None:
         raise
 
 
+class ReadLog:
+    """One log line when something a route reads cannot be read, when the reason changes and when it reads
+    again (dcontroller#259): the routes are polled, a line per request would bury the change."""
+
+    def __init__(self, log):
+        self._log, self._said, self._lock = log, {}, threading.Lock()
+
+    def __call__(self, what: str, why: str | None = None) -> None:
+        with self._lock:
+            if self._said.get(what) == why:
+                return
+            self._said[what] = why
+        self._log(f"{what} cannot be read: {why}" if why else f"{what} is read again")
+
+
 def read_mirror(path: str, now_epoch: float) -> tuple[bytes, int] | None:
     """The mirrored file's bytes + its age in whole seconds (now - mtime = since the mirror last
     received new rows), or None while it is absent or not trusted (`rig_lease_trust`: world-writable,
     or another account's in a dir an outsider could write). Bytes, owner and mtime come from the SAME
     open file (fstat), so a concurrent rename cannot mix two files. It is opened O_NOFOLLOW (a symlink
     is an ELOOP OSError, never its target) and O_NONBLOCK (a planted FIFO never blocks). Any other
-    OSError (a symlink, a directory or another non-regular file in its place, a permission error)
-    propagates to the caller."""
+    OSError (a symlink, a directory or another non-regular file in its place, a permission error, a
+    missing directory: that says nothing about the file) propagates to the caller."""
     try:
         fd = os.open(path, _READ_FLAGS)
     except FileNotFoundError:
+        os.stat(os.path.dirname(path) or ".")
         return None  # absent: the server answers 404 (the documented contract)
     try:
         # every check on the raw fd: os.fdopen of a directory raises without closing the fd it got,

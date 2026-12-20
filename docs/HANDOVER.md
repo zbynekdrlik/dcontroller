@@ -91,6 +91,7 @@ The whole-rig tooling camera-box hands over (#259, owner 14.12.2026; intake desi
 
 - It runs only from an installed release: `rig/install.sh [--dry-run] <tag>` installs the `rig/` of a tag on main (fetch first) into the shared `/opt/rig-live/<tag>` (world-readable, read-only; `~/rig-live` is retired, #293), moves `/opt/rig-live/current`, copies `rig/units/` into `~/.config/systemd/user/` and reloads, never enabling, starting or restarting a unit. `crates/` never reads `rig/`.
 - Step 1 (this tree, the install, the hosted CI lane `.github/workflows/rig.yml`) carries the lease from camera-box 50571bddc2 (`rig/lease/`, client `rig/lib/rig-lease.sh`, unit `rig/units/rig-lease-server.service`) as the proof of the lane; it is installed and started on dev1 only in step 2. `rig/lease/PROVENANCE.md` lists what came, what changed and which tests stayed in camera-box.
+- The lease watch (`rig/watch/`, `rig-lease-watch.timer` on dev1, every minute) reports a hold past its declared time and a new ask for a booking, once each, through airuleset's `notify`; the Rig test page shows who holds its venue's lease, why and until when. The timer is enabled by hand after the first install that carries it; the running lease server says the venues' leases (`/rig-test.json` `leases`) only once it is restarted on that release, until then the page says the lease is not read.
 - Tests: `python3 -m pytest rig/tests`, `ruff check --config rig/ruff.toml rig`, shellcheck on `rig/**/*.sh` (versions pinned in `rig.yml`).
 
 ## Site facts

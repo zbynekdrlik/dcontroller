@@ -25,6 +25,18 @@ type Heard = Arc<Mutex<Vec<(String, Option<String>, String)>>>;
 /// 202 `{id}`, a second one of that venue 409, without the token 401; the
 /// list holds both venues' runs.
 fn rig_server() -> (String, Heard) {
+    rig_server_with(
+        r#", "leases": {
+            "snv": {"holders": [{"repo": "o/other", "overdue": false, "resources": ["strih-snv"]}]},
+            "pp": {"holders": [{"repo": "o/restream", "run_id": "41", "job": "e2e", "reason": "a soak",
+                "acquired_at": "2026-12-18T16:00:00Z", "expected_release_at": "2026-12-18T16:10:30Z",
+                "declared_hold_s": 630, "overdue": true, "stale": true, "resources": ["strih-pp"]}]}}"#,
+    )
+}
+
+/// The same, its list's end after the runs as `leases` says it (nothing: a
+/// rig server installed before it said them).
+fn rig_server_with(leases: &'static str) -> (String, Heard) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let heard: Heard = Arc::default();
@@ -75,7 +87,7 @@ fn rig_server() -> (String, Heard) {
                 }
                 "GET /rig-test.json" => (
                     200,
-                    r#"{"running": [
+                    [r#"{"running": [
                         {"id": "pp-1", "venue": "pp", "minutes": 10, "started": "2026-12-18T18:30:00Z"},
                         {"id": "snv-4", "venue": "snv", "minutes": 10, "started": "2026-12-18T18:31:00Z"}],
                        "runs": [
@@ -83,8 +95,8 @@ fn rig_server() -> (String, Heard) {
                          "ended": "2026-12-18T17:10:30Z", "verdict": "pass", "steps": []},
                         {"id": "pp-0", "venue": "pp", "minutes": 10, "started": "2026-12-18T16:00:00Z",
                          "ended": "2026-12-18T16:10:30Z", "verdict": "fail",
-                         "steps": [{"step": "readiness", "ok": false, "lines": ["resolume-pp off: not answering"]}]}]}"#
-                        .to_owned(),
+                         "steps": [{"step": "readiness", "ok": false, "lines": ["resolume-pp off: not answering"]}]}]"#,
+                     leases, "}"].concat(),
                 ),
                 _ => (404, r#"{"error": "not found"}"#.to_owned()),
             };
@@ -302,6 +314,42 @@ async fn a_start_goes_to_the_rig_server_with_the_venue_and_the_token_and_is_logg
         ["resolume-pp off: not answering"]
     );
     assert_eq!(now.runs[0].ended, Some(1_797_610_230));
+    // And who holds this venue, never another's holder.
+    assert_eq!(
+        (now.lease, now.lease_error),
+        (
+            Some(vec![rt::Holder {
+                repo: Some("o/restream".into()),
+                run_id: Some("41".into()),
+                job: Some("e2e".into()),
+                reason: Some("a soak".into()),
+                since: Some(1_797_609_600),
+                until: Some(1_797_610_230),
+                declared_hold_s: Some(630),
+                overdue: true,
+                stale: true,
+                resources: vec!["strih-pp".into()],
+            }]),
+            None
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_rig_server_that_does_not_say_the_lease_keeps_the_runs_and_is_never_free() {
+    let dir = tempfile::tempdir().unwrap();
+    for (leases, why) in [
+        ("", "the rig server does not say it"),
+        (
+            r#", "leases_error": "the rig server could not read the lease""#,
+            "the rig server could not read the lease",
+        ),
+    ] {
+        let (url, _) = rig_server_with(leases);
+        let now = tests_now(shared_for(&url, &token_file(&dir))).await;
+        assert_eq!((now.error, now.runs.len()), (None, 1));
+        assert_eq!((now.lease, now.lease_error.as_deref()), (None, Some(why)));
+    }
 }
 
 #[tokio::test]
@@ -311,6 +359,7 @@ async fn a_rig_server_that_does_not_answer_is_said_in_a_200() {
     let now = tests_now(shared.clone()).await;
     assert_eq!(now.venue.as_deref(), Some("pp"));
     assert!(now.running.is_empty() && now.runs.is_empty());
+    assert_eq!(now.lease, None, "not read, never free");
     let e = now.error.unwrap();
     assert!(e.starts_with("the rig server did not answer: "), "{e}");
     let r = start(shared, 10).await;
