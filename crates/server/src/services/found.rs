@@ -10,9 +10,11 @@
 //! (`http://host[:port]/api/status`), so a list can name no other request.
 //! One slot per app and machine (#259): a listed service whose app the
 //! config names on that machine is the config's ([`Services::settled`]). One
-//! that does not run is not asked while its machine's problems say it, or
-//! when it is switched off on purpose ([`not_running`]); a machine service
-//! that stopped answering leaves none of its list out.
+//! that does not run is not asked when it is switched off on purpose, or
+//! while its machine's problems name its main unit ([`not_running`]); a
+//! machine service that stopped answering, or answers with no list
+//! ([`Word`]), leaves none of its list out. The services are asked a few
+//! at a time (`services::at_once`).
 
 use super::*;
 
@@ -23,6 +25,36 @@ pub const MACHINES_EVERY: Duration = Duration::from_secs(30);
 pub const MAX_FOUND: usize = 64;
 /// How often a found service that stopped answering is asked again.
 pub const DOWN_EVERY: Duration = Duration::from_secs(15);
+
+/// A machine service's newest answer that lists services, and when it
+/// came (#259). A machine service always lists at least itself: an answer
+/// with an empty or no `services` says its list could not be read
+/// (mediabox-status with its list file unreadable), which is no word on
+/// any service. Until it lists again, its last list is asked as while it
+/// does not answer, and the count of its answers starts anew.
+#[derive(Debug, Clone)]
+pub struct Word {
+    pub service: svc::Service,
+    pub at: Instant,
+}
+
+impl Word {
+    /// Takes `s`, a machine service's answer of `at`, as its word when it
+    /// lists services.
+    pub(super) fn take(word: &mut Option<Word>, s: &svc::Service, at: Instant) {
+        let lists = s
+            .status
+            .get("services")
+            .and_then(Value::as_array)
+            .is_some_and(|l| !l.is_empty());
+        if lists && s.app.as_deref() == Some(svc::MACHINE_APP) {
+            *word = Some(Word {
+                service: s.clone(),
+                at,
+            });
+        }
+    }
+}
 
 /// Which list of which machine service named a slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +76,10 @@ pub enum List {
 /// One entry of a list: the id it reads at, and what the list says it is
 /// (a service's app, a machine service's machine).
 pub type Listed = (String, Option<String>);
+
+/// A machine service's `GET /api/machines` as read: its entries and the
+/// ones not taken, with why ([`machines_listed`]); `Err` when not read.
+pub type Venue = Result<(Vec<Listed>, Vec<String>), String>;
 
 /// The cache key of `by`'s `list`.
 fn key(by: &str, list: List) -> String {
@@ -109,18 +145,36 @@ pub enum Stopped {
 /// The services of `machine`'s list that do not run and need no row of
 /// their own, by the id they read at (#259, contract v2 §4): a service that
 /// died keeps its row unless somebody else says the same. `active` (the
-/// state of the service's unit, as systemd says it) is a word for stopped,
-/// the machine read no `state` of it, and either the machine's `problems`
-/// name it (`<id>: …`) or it is `inactive` with its unit `disabled` or
-/// `masked`. mediabox-status names only a unit that starts at boot (and one
-/// not installed or not read): a `static` unit that failed, or one whose
-/// `enabled` it cannot read (OBS's, the operator's user unit), is dead with
-/// no problem said, so it is asked and says so itself. One that says its
-/// state answers (switched off, §3): its row is where it is switched on.
+/// state of the service's main unit, as systemd says it) is a word for
+/// stopped, the machine read neither a `state` nor a `health` of it, and
+/// either it is switched off on purpose (`inactive`, its main unit
+/// `disabled` or `masked`: tested first, whatever its other units do) or
+/// the machine's `problems` name its main unit (an `<id>:` line with the
+/// unit's name in it; a line of a side unit, or one that names no unit,
+/// does not say that it does not run). mediabox-status names only a unit
+/// that starts at boot (and one not installed or not read): a `static`
+/// unit that failed, or one whose `enabled` it cannot read (OBS's, the
+/// operator's user unit), is dead with no problem said, so it is asked and
+/// says so itself. One whose status the machine read answers (switched off by its
+/// own state, §3, or running outside its unit): its row is where it is
+/// seen and switched on.
 pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
     let word = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-    let named = |id: &str| {
-        let says = |p: &String| p.strip_prefix(id).is_some_and(|rest| rest.starts_with(':'));
+    // A problem of `id` names it only when it names its main unit: one of
+    // a side unit, or in words that name no unit, does not say that the
+    // service does not run. With no units listed, any problem of `id`.
+    let named = |id: &str, e: &Value| {
+        let main = e.pointer("/units/0").and_then(|u| word(u, "name"));
+        let says = |p: &String| {
+            let Some(rest) = p.strip_prefix(id).and_then(|r| r.strip_prefix(':')) else {
+                return false;
+            };
+            main.as_deref().is_none_or(|main| {
+                rest.split_whitespace()
+                    .map(|w| w.trim_matches(|c| matches!(c, ':' | ',' | ';' | '(' | ')' | '"')))
+                    .any(|w| w == main)
+            })
+        };
         machine.problems.iter().any(says)
     };
     // The first of its units is its main one, whose state `active` is.
@@ -137,13 +191,14 @@ pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
         .flatten()
         .filter_map(|e| {
             let active = word(e, "active")?;
-            if word(e, "state").is_some() || !STOPPED.contains(&active.as_str()) {
+            let read = word(e, "state").is_some() || word(e, "health").is_some();
+            if read || !STOPPED.contains(&active.as_str()) {
                 return None;
             }
-            let why = if word(e, "id").is_some_and(|id| named(&id)) {
-                Stopped::Named
-            } else if active == "inactive" && disabled(e) {
+            let why = if active == "inactive" && disabled(e) {
                 Stopped::Off
+            } else if word(e, "id").is_some_and(|id| named(&id, e)) {
+                Stopped::Named
             } else {
                 return None;
             };
@@ -160,7 +215,7 @@ const STOPPED: [&str; 3] = ["inactive", "failed", "deactivating"];
 /// `GET /api/machines`: each machine service's id (by its `status_url`)
 /// and its machine's name, each id once; the entries not taken, with why.
 /// `Err` for an answer that is no list.
-pub fn machines_listed(body: &Value) -> Result<(Vec<Listed>, Vec<String>), String> {
+pub fn machines_listed(body: &Value) -> Venue {
     let all = body
         .as_array()
         .ok_or("the machines answer is no JSON list")?;
@@ -192,6 +247,16 @@ fn at_machine(lister: &svc::Service, id: &str) -> bool {
 }
 
 impl Slot {
+    /// A machine service's word on its services, and whether it is its
+    /// answer now: `None` when it never listed any.
+    fn word_now(&self) -> Option<(&Word, bool)> {
+        if self.service.app.as_deref() != Some(svc::MACHINE_APP) {
+            return None;
+        }
+        let w = self.word.as_ref()?;
+        Some((w, self.service.error.is_none() && self.at == Some(w.at)))
+    }
+
     /// Whether `by`'s `services` list found it.
     fn found_in_services_of(&self, by: &str) -> bool {
         self.found
@@ -208,11 +273,11 @@ impl Slot {
 /// started since. Once it answers, the word on it is its own again.
 pub(super) fn unshown(slots: &[Slot]) -> Vec<String> {
     let mut out = Vec::new();
-    for lister in slots
-        .iter()
-        .filter(|s| s.at.is_some() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
-    {
-        let off = not_running(&lister.service)
+    for lister in slots.iter() {
+        let Some((word, _)) = lister.word_now() else {
+            continue;
+        };
+        let off = not_running(&word.service)
             .into_iter()
             .filter(|(_, why)| *why == Stopped::Off);
         for (id, _) in off {
@@ -220,7 +285,7 @@ pub(super) fn unshown(slots: &[Slot]) -> Vec<String> {
                 s.service.id.eq_ignore_ascii_case(&id)
                     && s.found_in_services_of(&lister.service.id)
                     && s.service.error.is_some()
-                    && s.at < lister.at
+                    && s.at < Some(word.at)
             }) {
                 out.push(id);
             }
@@ -249,27 +314,29 @@ impl Services {
             .collect()
     }
 
-    /// Takes in the `services` list of every machine service that answers.
+    /// Takes in the `services` list of every machine service, as its word
+    /// says it ([`Word`]).
     pub(super) fn find_listed(&self) {
-        let listers: Vec<(svc::Service, Option<Instant>)> = self
+        let listers: Vec<(svc::Service, Instant, bool)> = self
             .slots
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|s| s.at.is_some() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
-            .map(|s| (s.service.clone(), s.at))
+            .filter_map(|s| {
+                let (w, now) = s.word_now()?;
+                Some((w.service.clone(), w.at, now))
+            })
             .collect();
-        for (lister, at) in listers {
+        for (lister, at, now) in listers {
             let (listed, bad) = services_listed(&lister.status);
-            // One that stopped answering says nothing of now: all it
-            // listed is asked.
-            let silent = lister.error.is_some();
-            let stopped = if silent {
-                Vec::new()
-            } else {
+            // One that stopped answering, or answers with no list, says
+            // nothing of now: all it listed last is asked.
+            let stopped = if now {
                 not_running(&lister)
+            } else {
+                Vec::new()
             };
-            self.count_unasked(&lister.id, at.filter(|_| !silent), &listed, &stopped);
+            self.count_unasked(&lister.id, now.then_some(at), &listed, &stopped);
             let listed = self.settled(&lister, listed, &stopped);
             self.take_list(&lister.id, List::Services, &listed, &bad);
         }
@@ -278,7 +345,8 @@ impl Services {
     /// Counts `by`'s answer of `at` as its word on each slot its `services`
     /// list found: whether it still asks for it (#259). An answer counts
     /// once, however often its list is taken in. `None`: it stopped
-    /// answering, and the count starts anew with its next answer.
+    /// answering or lists nothing, and the count starts anew with its next
+    /// answer that lists.
     fn count_unasked(
         &self,
         by: &str,
@@ -324,7 +392,7 @@ impl Services {
     /// - A slot the list found goes only after [`MISSES`] answers in a row
     ///   that ask for it no more: one may land on a restart, or on a list
     ///   being written, and the slot's panel and what it remembers would go
-    ///   with it.
+    ///   with it. One the list still names, never while it answers itself.
     fn settled(
         &self,
         lister: &svc::Service,
@@ -349,14 +417,19 @@ impl Services {
                 .iter()
                 .any(|s| s.found.is_none() && same(&s.service.id, id))
         };
+        let has = |all: &[Listed], id: &str| all.iter().any(|(x, _)| same(x, id));
         // The slots this list found that stay: one goes only once MISSES
-        // answers in a row ask for it no more (`count_unasked`).
+        // answers in a row ask for it no more (`count_unasked`); one the
+        // list still names never while it answers itself (it runs, whatever
+        // its unit says).
         let kept: Vec<Listed> = slots
             .iter()
-            .filter(|s| s.found_in_services_of(&lister.id) && s.unasked < MISSES)
+            .filter(|s| {
+                let answers = s.service.error.is_none() && has(&listed, &s.service.id);
+                s.found_in_services_of(&lister.id) && (s.unasked < MISSES || answers)
+            })
             .map(|s| (s.service.id.clone(), s.service.app.clone()))
             .collect();
-        let has = |all: &[Listed], id: &str| all.iter().any(|(x, _)| same(x, id));
         let unlisted: Vec<Listed> = kept
             .iter()
             .filter(|(id, _)| !has(&listed, id))
@@ -421,19 +494,49 @@ impl Services {
             .collect()
     }
 
-    /// Every [`MACHINES_EVERY`], asks each machine service the box's
-    /// config names for the venue's other machine services and takes them
-    /// in, without those of a machine whose machine service the config
-    /// names at another address (#259). A machine service that does not
-    /// answer it keeps what it found.
-    pub(super) fn find_machines(&self) {
-        {
-            let mut at = self.machines_at.lock().unwrap_or_else(|e| e.into_inner());
-            if at.is_some_and(|t| t.elapsed() < MACHINES_EVERY) {
-                return;
-            }
-            *at = Some(Instant::now());
+    /// Whether the venue's machine services are asked this round: every
+    /// [`MACHINES_EVERY`].
+    pub(super) fn machines_due(&self) -> bool {
+        let mut at = self.machines_at.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_some_and(|t| t.elapsed() < MACHINES_EVERY) {
+            return false;
         }
+        *at = Some(Instant::now());
+        true
+    }
+
+    /// Whether `id` is a machine service the box's config names: the one
+    /// asked for the venue's other machine services.
+    pub(super) fn asks_venue(&self, id: &str) -> bool {
+        self.slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|s| {
+                s.service.id == id
+                    && s.found.is_none()
+                    && s.service.app.as_deref() == Some(svc::MACHINE_APP)
+            })
+    }
+
+    /// `id`'s `GET /api/machines`, asked now; `answered`: its status was
+    /// read this round, else it is not asked (it would wait out its
+    /// [`WAIT`] again) and reads as not read.
+    pub(super) fn venue_of(&self, id: &str, answered: bool) -> Venue {
+        if !answered {
+            return Err("its status not read".to_owned());
+        }
+        json_of("machines", self.get(id, "/api/machines", WAIT))
+            .and_then(|(v, _)| machines_listed(&v))
+    }
+
+    /// Takes in each configured machine service's venue list, as read
+    /// ([`Self::venue_of`]), in the config's order: the venue's other
+    /// machine services, without those of a machine whose machine service
+    /// the config names at another address (#259). One it names no more
+    /// goes after [`MISSES`] answers in a row ([`Self::count_machines`]);
+    /// a machine service that does not answer keeps what it found.
+    pub(super) fn take_venues(&self, read: Vec<(&str, Venue)>) {
         let configured: Vec<Listed> = self
             .slots
             .read()
@@ -457,21 +560,55 @@ impl Services {
                     .iter()
                     .any(|(_, m)| matches!((m, name), (Some(m), Some(n)) if same(m, n)))
         };
-        for (by, _) in &configured {
-            let read = json_of("machines", self.get(by, "/api/machines", WAIT))
-                .and_then(|(v, _)| machines_listed(&v));
+        for (by, read) in read {
             match read {
                 Ok((all, bad)) => {
+                    let kept = self.count_machines(by, Some(&all));
                     let listed: Vec<Listed> = all
                         .into_iter()
                         .filter(|(id, name)| !again(id, name.as_deref()))
                         .map(|(id, _)| (id, None))
+                        .chain(kept)
                         .collect();
                     self.take_list(by, List::Machines, &listed, &bad);
                 }
-                Err(e) => debug!(service = %by, error = %e, "services: machines not read"),
+                Err(e) => {
+                    debug!(service = %by, error = %e, "services: machines not read");
+                    self.count_machines(by, None);
+                }
             }
         }
+    }
+
+    /// Counts `by`'s answer to `GET /api/machines`, `all` it lists, on
+    /// each machine service it found so (#259), as [`Self::count_unasked`]
+    /// counts a `services` list: one goes only after [`MISSES`] answers in
+    /// a row that name it no more. The ones not named that stay; `None`
+    /// (not read): the count starts anew.
+    fn count_machines(&self, by: &str, all: Option<&[Listed]>) -> Vec<Listed> {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let mut kept = Vec::new();
+        let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
+        let found = |s: &Slot| {
+            s.found
+                .as_ref()
+                .is_some_and(|f| f.list == List::Machines && same(&f.by, by))
+        };
+        for s in slots.iter_mut().filter(|s| found(s)) {
+            let Some(all) = all else {
+                s.unasked = 0;
+                continue;
+            };
+            if all.iter().any(|(id, _)| same(id, &s.service.id)) {
+                s.unasked = 0;
+                continue;
+            }
+            s.unasked += 1;
+            if s.unasked < MISSES {
+                kept.push((s.service.id.clone(), None));
+            }
+        }
+        kept
     }
 
     /// Takes in `by`'s `list` as read: a slot for each id no slot has yet
@@ -611,5 +748,7 @@ impl Services {
     }
 }
 
+#[cfg(test)]
+mod fuzz;
 #[cfg(test)]
 mod tests;

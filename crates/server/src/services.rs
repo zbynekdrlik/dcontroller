@@ -37,6 +37,16 @@ pub const CONFIG_WAIT: Duration = Duration::from_secs(5);
 pub const SOURCES_WAIT: Duration = Duration::from_secs(12);
 /// Unanswered asks in a row after which an answering service is silent.
 pub const MISSES: u32 = 3;
+/// How many services are asked at once at most (#259). A switched-off PC
+/// holds each ask of its services a whole [`WAIT`]: asked one after
+/// another, 15 of them held every round, and every other service's turn
+/// to red, by 30 s. A round asks each service once and ends when all are
+/// done, so one address is never asked twice at once and none more often
+/// than one after another.
+pub const ASKS_AT_ONCE: usize = 16;
+/// How long a round's askers run before there are twice as many, while
+/// asks are left ([`at_once`]).
+pub const HURRY: Duration = Duration::from_millis(50);
 /// The port of an address that names none (the contract names no port of
 /// its own: plain HTTP's).
 pub const PORT: u16 = 80;
@@ -349,6 +359,9 @@ struct Slot {
     unasked: u32,
     /// A machine service's answer last counted so, by when it came.
     counted: Option<Instant>,
+    /// A machine service's newest answer that lists services (#259): one
+    /// that lists none is no word, so this one still holds.
+    word: Option<found::Word>,
     /// The bearer token's file its switch sends (#260): its config
     /// entry's, or the one of the entry it was found through.
     token: Option<std::path::PathBuf>,
@@ -372,6 +385,7 @@ impl Slot {
             listed_by: None,
             unasked: 0,
             counted: None,
+            word: None,
             token: None,
         }
     }
@@ -561,6 +575,9 @@ impl Services {
                 Instant::now(),
             );
             let changed = answered && remember(&mut s.drivers, &s.service.status);
+            if answered && let Some(at) = s.at {
+                found::Word::take(&mut s.word, &s.service, at);
+            }
             s.service.tally_drivers = s.drivers.clone();
             s.service.listed_by.clone_from(&s.listed_by);
             let (now, why) = s.service.state();
@@ -621,17 +638,28 @@ impl Services {
             .unwrap_or_default()
     }
 
-    /// Asks every service once and takes the answers in; then the
-    /// services the machine services list (#260, contract v2 §4), and
-    /// every [`found::MACHINES_EVERY`] the venue's other machine services.
+    /// Asks every service once, [`ASKS_AT_ONCE`] at a time, and takes the
+    /// answers in; every [`found::MACHINES_EVERY`] a machine service the
+    /// config names is asked right after its status for the venue's other
+    /// machine services. Then the services the machine services list
+    /// (#260, contract v2 §4) and the venue's lists are taken in, in the
+    /// slots' order.
     fn read_all(&self) {
-        for id in self.due(Instant::now()) {
+        let venue = self.machines_due();
+        let due = self.due(Instant::now());
+        let read = at_once(&due, |id| {
             let started = Instant::now();
-            let read = self.status_now(&id);
-            self.take_in(&id, started, read);
-        }
+            let read = self.status_now(id);
+            let answered = read.is_ok();
+            self.take_in(id, started, read);
+            (venue && self.asks_venue(id)).then(|| self.venue_of(id, answered))
+        });
         self.find_listed();
-        self.find_machines();
+        self.take_venues(
+            read.into_iter()
+                .filter_map(|(id, v)| Some((id, v?)))
+                .collect(),
+        );
     }
 
     /// `GET /api/services/{id}/config`: the config with its ETag, the
@@ -863,6 +891,64 @@ impl Services {
         };
         (out, Some(before))
     }
+}
+
+/// `ask` of each of `ids`, each once, at most [`ASKS_AT_ONCE`] at a time;
+/// the outcomes in `ids`' order, each with its id. One asker starts the
+/// round; while asks are left after each [`HURRY`], the askers double (2,
+/// 4, … [`ASKS_AT_ONCE`]): a round of services that answer at once starts
+/// one thread, as the reader asked one after another before, and one that
+/// waits on silent services has them all asked within a fifth of a second.
+/// One id alone is asked on the calling thread. A thread that cannot be
+/// started is said in the log, and the calling thread asks itself.
+fn at_once<T: Send>(ids: &[String], ask: impl Fn(&str) -> T + Sync) -> Vec<(&str, T)> {
+    use std::sync::atomic::AtomicUsize;
+    if let [id] = ids {
+        return vec![(id.as_str(), ask(id))];
+    }
+    let next = AtomicUsize::new(0);
+    let left = AtomicUsize::new(ids.len());
+    let done: Mutex<Vec<(usize, T)>> = Mutex::new(Vec::with_capacity(ids.len()));
+    let caller = std::thread::current();
+    let work = || {
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(id) = ids.get(k) else { return };
+            let got = ask(id);
+            done.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((k, got));
+            if left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                caller.unpark();
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        let mut askers = 0;
+        while left.load(Ordering::Acquire) > 0 {
+            let waiting = ids.len().saturating_sub(next.load(Ordering::Relaxed));
+            let more = askers.max(1).min(ASKS_AT_ONCE - askers).min(waiting);
+            for _ in 0..more {
+                let started = std::thread::Builder::new()
+                    .name("services-ask".into())
+                    .spawn_scoped(s, work);
+                match started {
+                    Ok(_) => askers += 1,
+                    Err(e) => {
+                        warn!(error = %e, "services: an asker not started, the reader asks itself");
+                        work();
+                        break;
+                    }
+                }
+            }
+            std::thread::park_timeout(HURRY);
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.sort_by_key(|(k, _)| *k);
+    done.into_iter()
+        .map(|(k, t)| (ids[k].as_str(), t))
+        .collect()
 }
 
 fn plural(n: usize, word: &str) -> String {

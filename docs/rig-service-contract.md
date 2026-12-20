@@ -77,14 +77,16 @@ A machine may run one more service, the machine service, for what belongs to no 
 - Its status adds `services: [{id, app, status_url}]`: every rig service this machine can run, also those that are off or down. An entry may also say:
   - `active`: the state of the service's unit, in systemd's word (`active`, `inactive`, `failed` and so on; `unknown` when it cannot be read);
   - `state`: the service's own `state` (§3) as the machine last read it, `null` when it read none;
+  - `health`: the service's own `health` (§1) as the machine last read it, `null` when it read none;
   - `units: [{name, load, enabled, active}]`: the service's units in systemd's words (`enabled` is its `UnitFileState`, `unknown` when it cannot be read), the main one first.
-- The machine service names in its `problems`, as `<id>: <what is wrong>`, a service whose unit is not installed, cannot be read, or does not run although it starts at boot (`enabled`, `enabled-runtime`), and one that runs and whose status it cannot read. It names no other stopped unit: a `static` one that failed, or one whose `enabled` it cannot read (OBS's, a user unit).
-- dcontroller asks every listed service, and one that does not answer says so on the Map. It leaves out only a service that does not run (`active` is `inactive`, `failed` or `deactivating`, and no `state` was read) while one of these holds:
-  - the machine service's `problems` name it;
-  - it is switched off on purpose: `active` is `inactive` and its main unit is `disabled` or `masked`.
-- A row dcontroller has from a list goes only after three answers in a row that leave it out: one answer may land on a restart.
-- While the machine service does not answer, its last word counts for nothing: dcontroller asks every service it listed. One it last said is switched off on purpose gets its row once it answers.
-- `GET /api/machines` answers the venue's machines that this one knows: `[{name, status_url}]`. dcontroller's config can then hold one address per site.
+- The machine service names in its `problems`, as `<id>: <what is wrong>` with the unit's name in it, a service whose unit is not installed, cannot be read, or does not run although it starts at boot (`enabled`, `enabled-runtime`); and as `<id>: <what is wrong>` one that runs and whose status it cannot read. It names no other stopped unit: a `static` one that failed, or one whose `enabled` it cannot read (OBS's, a user unit).
+- It always lists at least itself. An answer with an empty or no `services` says its list could not be read, and says nothing of any service.
+- dcontroller asks every listed service, and one that does not answer says so on the Map. It leaves out only a service that does not run (`active` is `inactive`, `failed` or `deactivating`, and neither its `state` nor its `health` was read) while one of these holds:
+  - it is switched off on purpose: `active` is `inactive` and its main unit is `disabled` or `masked` (whatever its other units do);
+  - the machine service's `problems` name its main unit (`<id>: …` with the main unit's name in it). A problem of another of its units, or one that names no unit, does not say that the service does not run.
+- A row dcontroller has from a list goes only after three answers in a row that leave it out (one answer may land on a restart); one the list still names, never while the service answers itself.
+- While the machine service does not answer, or answers with no list, its last list counts for nothing: dcontroller asks every service it listed, and counts its answers anew from its next list. One it last said is switched off on purpose gets its row once it answers.
+- `GET /api/machines` answers the venue's machines that this one knows: `[{name, status_url}]`. dcontroller's config can then hold one address per site. A machine it names no more goes after three answers in a row.
 
 mediabox runs it on the boxes it sets up (camera-box#1602). On other PCs it stays open until it is agreed per PC.
 

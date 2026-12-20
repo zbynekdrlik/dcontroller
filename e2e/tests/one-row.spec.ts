@@ -172,8 +172,10 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await expect(one.getByTestId("map-row-words")).toHaveText("ok", { timeout: 40_000 });
   } finally {
     await obs();
-    // Listed no more, then an older service again: what it found goes.
-    await fake("/_test/status", machine([]));
+    // Listed no more (it lists itself alone, as a machine service always
+    // lists at least itself), then an older service again: what it found
+    // goes.
+    await fake("/_test/status", machine([entry(cam2, "mediabox-status", SERVICE.at)]));
     await expect.poll(ids, { timeout: 30_000 }).toEqual([...CONFIG].sort());
     await fake("/_test/reset");
     await expect.poll(async () => (await services()).filter((s) => s.id === SERVICE.at && !("machine" in s && (s as { machine: unknown }).machine)).length, { timeout: 30_000 }).toBe(1);
