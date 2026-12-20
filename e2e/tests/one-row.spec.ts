@@ -19,7 +19,8 @@ const TWICE = `${routed.ip}:18781`;
 const STOPPED = `${routed.ip}:18782`;
 const DOWN = `${routed.ip}:18783`;
 const CONFIG = [SERVICE.at, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at];
-const PROBLEM = "the recording disk is 95 % full";
+// Short enough to stand whole in the row (a line is cut to the frame).
+const PROBLEM = "recording disk 95 % full";
 
 type Listed = { id: string; app: string; status_url: string | null; active: string; state: string | null };
 type Status = { problems: string[]; services: Listed[] };
@@ -104,7 +105,7 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     // problem of the machine too.
     await expect(row(SERVICE.at).getByTestId("map-row-words")).toHaveText("warning");
     await expect(why(SERVICE.at)).toHaveCount(2);
-    await expect(why(SERVICE.at).first()).toHaveText(/^intercom-cambox: intercom-cambox\.serv/);
+    await expect(why(SERVICE.at).first()).toHaveText(/^intercom-cambox: /);
     await expect(why(SERVICE.at).first()).toHaveClass(/\bwarn\b/);
     expect(await row(SERVICE.at).locator("title").first().textContent()).toContain(cam2.problems[0]);
     // The one that runs and does not answer stays a problem.

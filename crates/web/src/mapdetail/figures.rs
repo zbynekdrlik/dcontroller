@@ -102,6 +102,8 @@ fn device(d: Detail, name: &str) -> AnyView {
             (k, b) => format!("{k} · {b} in trouble"),
         };
         let (st, word) = map::node_state(g, n);
+        // Its service's trouble alone is its Health tile's.
+        let said = node.program.as_ref().is_some_and(|p| p.words == word);
         let word_of = |b: Option<&String>| b.map_or_else(|| "–".to_owned(), Clone::clone);
         let own = match node.kind {
             map::NodeKind::Missing => tile(
@@ -138,7 +140,7 @@ fn device(d: Detail, name: &str) -> AnyView {
             {tile("map-fig-in", "Receives".to_owned(), ins.len().to_string(), count(&ins), bad(&ins) > 0)}
             {tile("map-fig-out", "Sends".to_owned(), outs.len().to_string(), count(&outs), bad(&outs) > 0)}
             {(!inside.is_empty()).then(|| tile("map-fig-inside", "Inside".to_owned(), inside.len().to_string(), count(&inside), bad(&inside) > 0))}
-            {(st >= map::State::Warn).then(|| tile_in("map-fig-trouble", "Its own trouble".to_owned(), "yes".to_owned(), word.clone(), st, String::new()))}
+            {(st >= map::State::Warn && !said).then(|| tile_in("map-fig-trouble", "Its own trouble".to_owned(), "yes".to_owned(), word.clone(), st, String::new()))}
         }
         .into_any()
     })
@@ -168,9 +170,11 @@ fn asio(d: Detail) -> AnyView {
     }
 }
 
-/// A rig service: its health, problems, legs and version. Without `legs`
-/// in the panel of its video node (#259), whose lines count them.
-fn service(d: Detail, id: &str, legs_too: bool) -> AnyView {
+/// A rig service: its health, problems, legs and version. In the panel of
+/// its video node (#259, not `whole`) its health with its first problem and
+/// its version: the node's tiles count its lines, the details list its
+/// problems.
+fn service(d: Detail, id: &str, whole: bool) -> AnyView {
     d.m.services.with(|s| {
         let Some(Ok(all)) = s else {
             return ().into_any();
@@ -186,8 +190,8 @@ fn service(d: Detail, id: &str, legs_too: bool) -> AnyView {
             .count();
         view! {
             {tile("map-fig-health", "Health".to_owned(), state.to_owned(), why, matches!(state, "bad" | "warn"))}
-            {tile("map-fig-problems", "Problems".to_owned(), x.problems.len().to_string(), String::new(), !x.problems.is_empty())}
-            {legs_too.then(|| tile("map-fig-legs", "Legs".to_owned(), legs.len().to_string(), if bad_legs > 0 { format!("{bad_legs} in trouble") } else { String::new() }, bad_legs > 0))}
+            {whole.then(|| tile("map-fig-problems", "Problems".to_owned(), x.problems.len().to_string(), String::new(), !x.problems.is_empty()))}
+            {whole.then(|| tile("map-fig-legs", "Legs".to_owned(), legs.len().to_string(), if bad_legs > 0 { format!("{bad_legs} in trouble") } else { String::new() }, bad_legs > 0))}
             {tile("map-fig-version", "Version".to_owned(), x.version.clone().unwrap_or_else(|| "–".to_owned()), [x.app.clone(), x.run_id.as_ref().map(|r| format!("run {r}"))].into_iter().flatten().collect::<Vec<_>>().join(" · "), false)}
         }
         .into_any()
