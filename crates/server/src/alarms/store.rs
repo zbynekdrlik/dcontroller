@@ -43,10 +43,11 @@ pub struct After {
     pub of: HashMap<String, i64>,
 }
 
-/// [`Store::losses`]' query: a few hundred rows by the index on the time,
-/// named so that a site's 30 days are never read whole.
+/// [`Store::losses`]' query: a few hundred rows by the index on the time
+/// (a site keeps 30 days of them), summed here since each line counts from
+/// its own time.
 const LOSSES: &str = "SELECT conn, t, lost, duplicated, skipped, COALESCE(covered, 0)
-     FROM video INDEXED BY video_t WHERE t > ?1 AND t <= ?2";
+     FROM video WHERE t > ?1 AND t <= ?2";
 
 const FIELDS: &str = "key, words, last, project, start, over, reason, production";
 

@@ -104,6 +104,12 @@ pub fn start(s: Shared, stop: Arc<AtomicBool>) {
         return;
     };
     info!(production = ?cfg.production, "alarms: judging");
+    // Its age grows from here even when it never gets to look.
+    s.alarms
+        .said
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .looked = Some(Instant::now());
     std::thread::Builder::new()
         .name("alarms".into())
         .spawn(move || {

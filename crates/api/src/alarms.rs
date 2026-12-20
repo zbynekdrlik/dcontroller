@@ -44,8 +44,8 @@ pub struct Alarms {
     /// `None`: not known yet (right after a start), or the box's config
     /// has no `[alarms]` and judges nothing.
     pub production: Option<Production>,
-    /// Seconds since the judge last looked (every 5 s); `None` without
-    /// `[alarms]`. One that grows is a judge that stopped.
+    /// Seconds since the judge last looked (every 5 s) or started; `None`
+    /// without `[alarms]`. One that grows is a judge that stopped.
     pub judged_s: Option<u64>,
     pub open: Vec<Alarm>,
     /// At most [`ALARMS_MOST`].
