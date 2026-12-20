@@ -785,13 +785,14 @@ fn a_round_takes_one_wait_however_many_do_not_answer() {
 
 #[test]
 fn the_asks_run_at_most_asks_at_once_each_once_in_their_order() {
+    // Asks that each wait 4 HURRY: the askers double up to ASKS_AT_ONCE.
     let ids: Vec<String> = (0..40).map(|k| format!("10.0.0.{k}:80")).collect();
     let open = Open::default();
     let asked = StdMutex::new(Vec::new());
     let out = at_once(&ids, |id| {
         open.ask();
         asked.lock().unwrap().push(id.to_owned());
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(4 * HURRY);
         open.done();
         id.len()
     });
@@ -808,6 +809,18 @@ fn the_asks_run_at_most_asks_at_once_each_once_in_their_order() {
     let me = std::thread::current().id();
     assert_eq!(at_once(&ids[..1], |_| std::thread::current().id())[0].1, me);
     assert!(at_once(&[], |_| ()).is_empty());
+    // Asks that each wait long: all asked within a few HURRY.
+    let started = Instant::now();
+    at_once(&ids[..ASKS_AT_ONCE], |_| std::thread::sleep(10 * HURRY));
+    assert!(started.elapsed() < 18 * HURRY, "{:?}", started.elapsed());
+    // Asks that answer at once: one asker, as one after another.
+    let threads = StdMutex::new(std::collections::HashSet::new());
+    let started = Instant::now();
+    at_once(&ids, |_| {
+        threads.lock().unwrap().insert(std::thread::current().id())
+    });
+    assert!(started.elapsed() < HURRY, "{:?}", started.elapsed());
+    assert_eq!(threads.into_inner().unwrap().len(), 1);
 }
 
 #[test]
