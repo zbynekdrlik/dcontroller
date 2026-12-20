@@ -145,14 +145,14 @@ mod tests {
     #[test]
     fn the_read_is_one_field_of_one_service_the_config_lists() {
         let read: Read = toml::from_str(
-            "service = \"10.77.9.204:8910\"\npointer = \"/event_live\"\nequals = true",
+            "service = \"10.0.0.24:8910\"\npointer = \"/event_live\"\nequals = true",
         )
         .unwrap();
-        let ids = ["10.77.9.204:8910".to_owned()];
+        let ids = ["10.0.0.24:8910".to_owned()];
         read.check(&ids).unwrap();
         let e = read.check(&[]).unwrap_err();
         assert!(
-            e.starts_with("[alarms] event \"production\": service 10.77.9.204:8910 is not in"),
+            e.starts_with("[alarms] event \"production\": service 10.0.0.24:8910 is not in"),
             "{e}"
         );
         let whole = Read {
