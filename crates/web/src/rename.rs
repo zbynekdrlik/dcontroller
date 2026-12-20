@@ -333,6 +333,7 @@ pub fn RenameDialog() -> impl IntoView {
                     name: new,
                     was: None,
                     reset,
+                    elsewhere: false,
                 };
                 match crate::scenes::post_json::<_, RenameReply<ChannelPlan>>(
                     "/api/rename/channel/plan",

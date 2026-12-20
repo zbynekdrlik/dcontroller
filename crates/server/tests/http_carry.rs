@@ -291,6 +291,7 @@ fn was_keys() -> api::ChannelRename {
         channel: 5,
         name: "KEYS L".into(),
         was: Some("KEYS L mix".into()),
+        elsewhere: true,
         ..api::ChannelRename::default()
     }
 }
@@ -338,6 +339,44 @@ async fn a_channel_renamed_on_a_device_not_on_this_network_moves_its_receivers_a
     );
     // No rename of any device is in the log.
     assert!(!log.iter().any(|e| e.kind == "rename" && e.what == "tx"));
+}
+
+#[tokio::test]
+async fn a_device_that_may_only_be_off_keeps_its_receivers() {
+    let (site, shared) = serve(band_alone());
+    let ask = api::ChannelRename {
+        elsewhere: false,
+        ..was_keys()
+    };
+    let plan: api::RenameReply<api::ChannelPlan> =
+        post(&shared, "/api/rename/channel/plan", &ask).await;
+    assert!(!plan.ok && plan.value.is_none());
+    assert!(
+        plan.message.starts_with("dsg is not on this network now: ")
+            && plan.message.contains("\"elsewhere\": true"),
+        "{}",
+        plan.message
+    );
+    // A plan made up without it is refused the same way.
+    let plan = api::ChannelPlan {
+        device: "dsg".into(),
+        channel: 5,
+        label: "KEYS L mix".into(),
+        reads: "KEYS L".into(),
+        name: "KEYS L".into(),
+        renamed: true,
+        absent: true,
+        ..api::ChannelPlan::default()
+    };
+    let run: api::RenameReply<api::RenameResult> =
+        post(&shared, "/api/rename/channel", &plan).await;
+    assert!(
+        run.message.contains("\"elsewhere\": true"),
+        "{}",
+        run.message
+    );
+    assert!(site.sent(0).is_empty());
+    assert_eq!(shared.changes.list().unwrap(), vec![]);
 }
 
 #[tokio::test]

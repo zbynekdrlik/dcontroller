@@ -318,6 +318,7 @@ pub fn plan(
         name: name.to_owned(),
         renamed: r.renamed,
         absent: r.absent,
+        elsewhere: req.elsewhere,
         not_carried,
         joining,
         joining_scenes,
@@ -348,6 +349,7 @@ pub fn ask_again(confirmed: &api::ChannelPlan) -> api::ChannelRename {
         name: confirmed.name.clone(),
         was: was.then(|| confirmed.label.clone()),
         reset: confirmed.reset,
+        elsewhere: confirmed.elsewhere,
     }
 }
 
