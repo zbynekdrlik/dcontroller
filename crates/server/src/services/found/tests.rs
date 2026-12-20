@@ -1432,3 +1432,32 @@ fn only_a_problem_that_names_its_main_unit_names_a_service() {
         assert!(!red(&services));
     }
 }
+
+#[test]
+fn a_service_its_machine_lists_no_more_goes_after_three_answers_answering_or_not() {
+    // strih-snv's list leaves its tally out (uninstalled, or listed at
+    // another port), while the tally still answers: its row goes as one
+    // listed no more, whatever it says itself.
+    let (machine, tally) = ("10.77.9.22:8893", "10.77.9.22:9247");
+    let unlisted = {
+        let mut v: Value = serde_json::from_str(STRIH).unwrap();
+        v["services"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|e| e["id"] != "strih-tally");
+        v.to_string()
+    };
+    let services = Services::new(&[machine.to_owned()]);
+    says(&services, machine, STRIH);
+    services.find_listed();
+    for _ in 1..MISSES {
+        says(&services, tally, LIGHTS);
+        says(&services, machine, &unlisted);
+        services.find_listed();
+        assert!(ids(&services).contains(&tally.to_owned()));
+    }
+    says(&services, tally, LIGHTS);
+    says(&services, machine, &unlisted);
+    services.find_listed();
+    assert!(!ids(&services).contains(&tally.to_owned()));
+}
