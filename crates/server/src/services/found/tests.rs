@@ -331,3 +331,194 @@ fn a_listed_service_gets_the_token_only_at_its_machine_and_one_that_is_down_is_a
     assert_eq!(services.due(now), std::slice::from_ref(&machine));
     assert_eq!(services.due(now + DOWN_EVERY).len(), 4);
 }
+
+/// The machine services' answers at SNV on 20.12.2026 (#259).
+const STRIH: &str =
+    include_str!("../../../../../e2e/fixtures/rig-status-2026-12-20/strih-snv-machine.json");
+const CAM2: &str =
+    include_str!("../../../../../e2e/fixtures/rig-status-2026-12-20/cam2-machine.json");
+const CAM3: &str =
+    include_str!("../../../../../e2e/fixtures/rig-status-2026-12-20/cam3-machine.json");
+
+/// `id` answers `body` now.
+fn says(s: &Services, id: &str, body: &str) {
+    s.keep(id, Instant::now(), parse(id, body).unwrap());
+}
+
+/// Every service the page gets, by id, sorted.
+fn ids(s: &Services) -> Vec<String> {
+    let mut all: Vec<String> = s
+        .snapshot(Instant::now())
+        .into_iter()
+        .map(|x| x.id)
+        .collect();
+    all.sort();
+    all
+}
+
+const TALLY: &str = r#"{"app": "strih-tally", "version": "1.0", "health": "ok"}"#;
+
+#[test]
+fn a_listed_service_whose_app_the_config_names_on_that_machine_is_the_configs_one() {
+    // SNV: the config names strih-tally at :9240, strih-snv's machine
+    // service the same app at :9247 (it answers on both).
+    let (tally, machine) = ("10.77.9.22:9240", "10.77.9.22:8893");
+    let rest = ["10.77.9.22:8770", "10.77.9.22:8790"];
+    let with = |more: &[&str]| -> Vec<String> {
+        let mut all: Vec<String> = rest.iter().chain(more).map(|x| (*x).to_owned()).collect();
+        all.push("10.77.9.22:8899".into());
+        all.sort();
+        all
+    };
+    let services = Services::new(&[tally.to_owned(), machine.to_owned()]);
+    says(&services, machine, STRIH);
+    services.find_listed();
+    // What runs at :9240 is not known before it answered once.
+    assert_eq!(ids(&services), with(&[tally, machine, "10.77.9.22:9247"]));
+    says(&services, tally, TALLY);
+    for _ in 0..2 {
+        services.find_listed();
+        assert_eq!(ids(&services), with(&[tally, machine]));
+    }
+    // The machine service lists the config's one: its machine's word.
+    let s = services.snapshot(Instant::now());
+    assert_eq!(by_id(&s, tally).listed_by.as_deref(), Some(machine));
+    // It stops answering: still the one row, in trouble.
+    for _ in 0..MISSES {
+        services.take_in(tally, Instant::now(), Err("refused".into()));
+    }
+    services.find_listed();
+    assert_eq!(ids(&services), with(&[tally, machine]));
+    let s = services.snapshot(Instant::now());
+    assert!(by_id(&s, tally).unreachable());
+
+    // Named twice on purpose: two, whichever the machine service lists.
+    for second in ["10.77.9.22:9247", "10.77.9.22:9300"] {
+        let services = Services::new(&[tally.to_owned(), second.to_owned(), machine.to_owned()]);
+        for id in [tally, second] {
+            says(&services, id, TALLY);
+        }
+        says(&services, machine, STRIH);
+        services.find_listed();
+        assert_eq!(ids(&services), with(&[tally, second, machine]));
+    }
+
+    // The config's one by the PC's other address, or by a name while its
+    // status says the machine: that machine's. On another machine: not.
+    let here = r#"{"app": "strih-tally", "health": "ok",
+        "machine": {"name": "STRIH-SNV", "addresses": []}}"#;
+    for (id, body, same) in [
+        ("10.77.7.22:9240", TALLY, true),
+        ("strih.lan:9240", here, true),
+        ("strih.lan:9240", TALLY, false),
+        ("10.77.9.204:9240", TALLY, false),
+    ] {
+        let services = Services::new(&[id.to_owned(), machine.to_owned()]);
+        says(&services, id, body);
+        says(&services, machine, STRIH);
+        services.find_listed();
+        let found = services
+            .snapshot(Instant::now())
+            .iter()
+            .any(|x| x.id == "10.77.9.22:9247");
+        assert_eq!(found, !same, "{id} {body}");
+    }
+}
+
+#[test]
+fn a_listed_service_its_machine_says_is_not_running_is_not_asked() {
+    // cam2 at SNV: its intercom is switched off (the unit inactive, no
+    // status read); cam3's runs.
+    let (cam2, cam3) = ("10.77.9.62:8893", "10.77.9.63:8893");
+    let services = Services::new(&[cam2.to_owned(), cam3.to_owned()]);
+    says(&services, cam2, CAM2);
+    says(&services, cam3, CAM3);
+    services.find_listed();
+    assert_eq!(ids(&services), [cam2, "10.77.9.63:8793", cam3]);
+    assert!(
+        !services
+            .due(Instant::now())
+            .contains(&"10.77.9.62:8793".to_owned())
+    );
+    // Started: asked from now; stopped: let go again.
+    let started = CAM2.replace(
+        r#""active":"inactive","state":null"#,
+        r#""active":"active""#,
+    );
+    assert_ne!(started, CAM2);
+    says(&services, cam2, &started);
+    services.find_listed();
+    assert_eq!(
+        ids(&services),
+        ["10.77.9.62:8793", cam2, "10.77.9.63:8793", cam3]
+    );
+    says(&services, cam2, CAM2);
+    services.find_listed();
+    assert_eq!(ids(&services), [cam2, "10.77.9.63:8793", cam3]);
+
+    // Which words say it does not run. A service being started, one whose
+    // unit the machine cannot read and one of a list that says no `active`
+    // are asked; so is one switched off that answers (its state read): its
+    // row is where it is switched on again.
+    for (entry, asked) in [
+        (serde_json::json!({"active": "active"}), true),
+        (serde_json::json!({"active": "activating"}), true),
+        (serde_json::json!({"active": "reloading"}), true),
+        (serde_json::json!({"active": "unknown"}), true),
+        (serde_json::json!({}), true),
+        (serde_json::json!({"active": null}), true),
+        (
+            serde_json::json!({"active": "inactive", "state": "off"}),
+            true,
+        ),
+        (
+            serde_json::json!({"active": "inactive", "state": null}),
+            false,
+        ),
+        (serde_json::json!({"active": "failed"}), false),
+        (serde_json::json!({"active": "deactivating"}), false),
+    ] {
+        let mut one = entry.clone();
+        one["id"] = "x".into();
+        one["app"] = "x".into();
+        one["status_url"] = "http://10.77.9.67:8794/api/status".into();
+        let status = serde_json::json!({"app": "machine", "health": "ok", "services": [one]});
+        let by = "10.77.9.67:8893";
+        let services = Services::new(&[by.to_owned()]);
+        says(&services, by, &status.to_string());
+        services.find_listed();
+        assert_eq!(ids(&services).len() == 2, asked, "{entry}");
+    }
+
+    // One the config names is asked whatever its machine says.
+    let intercom = "10.77.9.62:8793";
+    let services = Services::new(&[intercom.to_owned(), cam2.to_owned()]);
+    says(&services, cam2, CAM2);
+    services.find_listed();
+    assert_eq!(ids(&services), [intercom, cam2]);
+    let s = services.snapshot(Instant::now());
+    assert_eq!(by_id(&s, intercom).listed_by.as_deref(), Some(cam2));
+}
+
+#[test]
+fn a_machine_service_the_config_names_is_not_found_again_at_the_machines_other_address() {
+    let (other, _) = stand_in(&[("/api/status", 200, &machine_status("cam7", &[]))]);
+    let (machine, routes) = stand_in(&[("/api/status", 200, &machine_status("cam7", &[]))]);
+    routes.lock().unwrap().insert(
+        "/api/machines".into(),
+        (
+            200,
+            serde_json::json!([
+                {"name": "CAM7", "status_url": format!("http://{other}/api/status")},
+                {"name": "cam3", "status_url": "http://10.77.9.63:8893/api/status"}
+            ])
+            .to_string(),
+        ),
+    );
+    let services = Services::new(std::slice::from_ref(&machine));
+    services.read_all();
+    assert_eq!(
+        ids(&services),
+        ["10.77.9.63:8893".to_owned(), machine.clone()]
+    );
+}
