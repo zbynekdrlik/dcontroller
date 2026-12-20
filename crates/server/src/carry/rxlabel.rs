@@ -10,6 +10,7 @@ use rusqlite::params;
 use tracing::{info, warn};
 
 use super::channel::moved_text;
+use crate::asked::Asked;
 use crate::change::Changes;
 use crate::history::{Store, unix_now};
 
@@ -28,6 +29,27 @@ pub fn relabel_in_scene(scene: &mut api::Scene, device: &str, channel: u16, labe
         }
     }
     n
+}
+
+/// `POST /api/rename`: an RX label's rename and its scene rows, or a TX
+/// label's bare reset.
+pub fn rename(s: &crate::Shared, asked: Asked<'_>, req: &api::Rename) -> api::ChangeResult {
+    // Only an RX label has scene rows to change: a scene switch reads them,
+    // so the label and its rows change between two switches.
+    let _switch = matches!(req.target, api::RenameTarget::Rx(_)).then(|| s.scenes.hold());
+    let (mut r, after) = s.changes.rename_read(&s.dante, asked.user, req);
+    if let (true, api::RenameTarget::Rx(c), Some(label)) = (r.ok, req.target, after) {
+        follow(
+            &s.history,
+            &s.changes,
+            asked.user,
+            &req.device,
+            c,
+            &label,
+            &mut r,
+        );
+    }
+    r
 }
 
 /// After RX `channel` of `device` read back `label` from a rename: its

@@ -20,6 +20,7 @@ use std::time::Duration;
 use dcontroller_api as api;
 use tracing::{info, warn};
 
+use crate::asked::Asked;
 use crate::change::{self, Changes};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
@@ -748,9 +749,10 @@ impl Scenes {
         store: &Store,
         changes: &Changes,
         dante: &Shared,
-        user: &str,
+        asked: Asked<'_>,
         req: &api::SceneSave,
     ) -> Result<api::Scene, SceneError> {
+        let user = asked.user;
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, name = %req.name, devices = ?req.devices, rows = req.rows.len(), "scene: save asked");
         let refuse = |e: SceneError| {
@@ -816,9 +818,10 @@ impl Scenes {
         store: &Store,
         changes: &Changes,
         dante: &Shared,
-        user: &str,
+        asked: Asked<'_>,
         req: &api::SceneApply,
     ) -> Result<api::SceneResult, SceneError> {
+        let user = asked.user;
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, name = %req.name, at = %req.at, rows = ?req.rows, "scene: switch asked");
         let scene = store

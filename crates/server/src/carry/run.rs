@@ -186,17 +186,6 @@ impl Waits {
     fn after_restore(&self, now: Duration) -> Duration {
         self.request.saturating_sub(now).min(self.back)
     }
-
-    /// Why a run whose turn comes `now` into its request is not begun: the
-    /// waits would not fit any more.
-    pub fn too_late(&self, now: Duration) -> Option<String> {
-        (now + self.forward + self.back > self.request).then(|| {
-            format!(
-                "waited {} s for another rename or a scene switch to end: nothing changed, ask again",
-                now.as_secs()
-            )
-        })
-    }
 }
 
 /// What a run did so far.

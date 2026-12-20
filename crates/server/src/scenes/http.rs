@@ -3,9 +3,12 @@
 //! the work runs on a blocking thread, and each write is logged with the
 //! user.
 
+use std::time::Instant;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 
+use crate::asked::Asked;
 use crate::{Shared, user};
 
 /// A scene request's error as an HTTP answer, logged.
@@ -78,9 +81,10 @@ pub(crate) async fn scene_save(
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<dcontroller_api::SceneSave>,
 ) -> Result<axum::Json<dcontroller_api::SceneReply<dcontroller_api::Scene>>, (StatusCode, String)> {
-    let who = user(&headers);
+    let (who, since) = (user(&headers), Instant::now());
     let r = tokio::task::spawn_blocking(move || {
-        s.scenes.save(&s.history, &s.changes, &s.dante, &who, &req)
+        let asked = Asked { user: &who, since };
+        s.scenes.save(&s.history, &s.changes, &s.dante, asked, &req)
     })
     .await
     .map_err(|e| task_failed("save", e))?;
@@ -109,9 +113,11 @@ pub(crate) async fn scene_apply(
     axum::Json<dcontroller_api::SceneReply<dcontroller_api::SceneResult>>,
     (StatusCode, String),
 > {
-    let who = user(&headers);
+    let (who, since) = (user(&headers), Instant::now());
     let r = tokio::task::spawn_blocking(move || {
-        s.scenes.apply(&s.history, &s.changes, &s.dante, &who, &req)
+        let asked = Asked { user: &who, since };
+        s.scenes
+            .apply(&s.history, &s.changes, &s.dante, asked, &req)
     })
     .await
     .map_err(|e| task_failed("apply", e))?;
@@ -156,10 +162,11 @@ pub(crate) async fn scene_rename(
     axum::Json<dcontroller_api::SceneReply<dcontroller_api::ScenePreview>>,
     (StatusCode, String),
 > {
-    let who = user(&headers);
+    let (who, since) = (user(&headers), Instant::now());
     let r = tokio::task::spawn_blocking(move || {
+        let asked = Asked { user: &who, since };
         s.scenes
-            .rename(&s.history, &s.changes, &s.dante, &who, &req)
+            .rename(&s.history, &s.changes, &s.dante, asked, &req)
     })
     .await
     .map_err(|e| task_failed("rename", e))?;

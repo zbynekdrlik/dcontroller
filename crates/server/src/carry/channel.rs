@@ -35,6 +35,7 @@ use rusqlite::params;
 use tracing::{info, warn};
 
 use super::{Carry, Live, Subject, in_time, live_receivers, run_live};
+use crate::asked::Asked;
 use crate::change::Changes;
 use crate::dante::Shared;
 use crate::history::{Store, unix_now};
@@ -546,10 +547,10 @@ impl Carry {
         scenes: &Scenes,
         changes: &Changes,
         dante: &Shared,
-        user: &str,
+        asked: Asked<'_>,
         confirmed: &api::ChannelPlan,
     ) -> Result<api::RenameResult, String> {
-        let since = Instant::now();
+        let user = asked.user;
         let _one = self.one(scenes);
         info!(%user, device = %confirmed.device, channel = confirmed.channel,
             label = %confirmed.label, name = %confirmed.name, renamed = confirmed.renamed,
@@ -560,7 +561,7 @@ impl Carry {
                 "carry: channel refused, the plan moved");
             return Err(format!("{why}: look at it again; nothing changed"));
         }
-        in_time(since)?;
+        in_time(&asked)?;
         // A reset (#164): the reset itself, the default read back, then the
         // plan of carrying the old label's rows to it.
         let mut first = None;
@@ -596,7 +597,7 @@ impl Carry {
             device: live.device.clone(),
             channel: live.channel,
         };
-        let d = Live::new(dante, changes, user, what, since);
+        let d = Live::new(dante, changes, asked, what);
         let mut result = run_live(d, &live, &due, || {
             store
                 .carry_label(&live.device, &live.label, &live.name)
@@ -799,10 +800,11 @@ pub async fn run_route(
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<api::ChannelPlan>,
 ) -> Result<axum::Json<api::RenameReply<api::RenameResult>>, StatusCode> {
-    let who = crate::user(&headers);
+    let (who, since) = (crate::user(&headers), Instant::now());
     tokio::task::spawn_blocking(move || {
+        let asked = Asked { user: &who, since };
         s.carry
-            .run_channel(&s.history, &s.scenes, &s.changes, &s.dante, &who, &req)
+            .run_channel(&s.history, &s.scenes, &s.changes, &s.dante, asked, &req)
     })
     .await
     .map(|r| axum::Json(api::RenameReply::from(r)))

@@ -739,17 +739,6 @@ fn slow_steps_shorten_the_wait_on_the_new_name_and_leave_the_restore_its_20_s() 
 }
 
 #[test]
-fn a_run_whose_turn_comes_too_late_in_its_request_is_not_begun() {
-    let s = Duration::from_secs;
-    // Its waits still fit: 25 s in, 50 s there and 20 s back.
-    assert_eq!(WAITS.too_late(s(25)), None);
-    assert_eq!(
-        WAITS.too_late(s(26)).as_deref(),
-        Some("waited 26 s for another rename or a scene switch to end: nothing changed, ask again")
-    );
-}
-
-#[test]
 fn a_run_with_slow_steps_still_ends_within_the_100_s_of_a_request() {
     let s = Duration::from_secs;
     // What each read and each write takes: a site that answers slowly, and
