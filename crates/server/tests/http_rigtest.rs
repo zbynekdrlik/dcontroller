@@ -30,7 +30,7 @@ fn rig_server() -> (String, Heard) {
             "snv": {"holders": [{"repo": "o/other", "overdue": false, "resources": ["strih-snv"]}]},
             "pp": {"holders": [{"repo": "o/restream", "run_id": "41", "job": "e2e", "reason": "a soak",
                 "acquired_at": "2026-12-18T16:00:00Z", "expected_release_at": "2026-12-18T16:10:30Z",
-                "overdue": true, "resources": ["strih-pp"]}]}}"#,
+                "declared_hold_s": 630, "overdue": true, "stale": true, "resources": ["strih-pp"]}]}}"#,
     )
 }
 
@@ -314,6 +314,13 @@ async fn a_start_goes_to_the_rig_server_with_the_venue_and_the_token_and_is_logg
         ["resolume-pp off: not answering"]
     );
     assert_eq!(now.runs[0].ended, Some(1_797_610_230));
+    // What its end is worth: the hold it declared, and whether it beats.
+    let said = serde_json::to_value(&now).unwrap();
+    let holder = &said["lease"][0];
+    assert_eq!(
+        (&holder["declared_hold_s"], &holder["stale"]),
+        (&serde_json::json!(630), &serde_json::json!(true))
+    );
     // And who holds this venue, never another's holder.
     assert_eq!(
         (now.lease, now.lease_error),

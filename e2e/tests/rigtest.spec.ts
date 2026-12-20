@@ -177,9 +177,10 @@ test("the rig test: started through its confirm, running, its report by verdict 
 });
 
 // Who holds the venue (#259): whoever waits
-// for the rig sees the holder, why and until when; past that time it is
-// amber; a lease the rig server does not say is said, never free.
-test("the venue's lease: free, held with its reason and end, amber once overdue, unread never free", async ({ page }) => {
+// for the rig sees the holder, why and until when; past that time, or once
+// it no longer beats, it is amber; a lease the rig server does not say is
+// said, never free.
+test("the venue's lease: free, held with its reason and end, amber once overdue or silent, unread never free", async ({ page }) => {
   const msgs = watchConsole(page);
   const at = `http://${RIG.at}`;
   const say = async (body: object) => expect((await page.request.post(`${at}/_test/lease`, { data: body })).ok()).toBe(true);
@@ -191,7 +192,9 @@ test("the venue's lease: free, held with its reason and end, amber once overdue,
     reason: "a 60 min soak",
     acquired_at: "2026-12-20T13:00:00Z",
     expected_release_at: "2026-12-20T14:15:00Z",
+    declared_hold_s: 4500,
     overdue: false,
+    stale: false,
     resources: ["strih-e2e", "stream-e2e"],
   };
   expect((await page.request.post(`${at}/_test/reset`)).ok()).toBe(true);
@@ -223,7 +226,7 @@ test("the venue's lease: free, held with its reason and end, amber once overdue,
     // Past its time: amber, the word said.
     await holders([{ ...soak, overdue: true }]);
     await expect(lease).toHaveAttribute("data-state", "overdue", { timeout: 20_000 });
-    await expect(row).toHaveAttribute("data-overdue", "true");
+    await expect(row).toHaveAttribute("data-state", "overdue");
     await expect(row.locator(".chip.warn")).toHaveText("overdue");
     const warn = await page.evaluate(() => {
       const e = document.body.appendChild(document.createElement("i"));
@@ -235,12 +238,32 @@ test("the venue's lease: free, held with its reason and end, amber once overdue,
     expect(await color()).toBe(warn);
     expect(warn).not.toBe(plain);
 
-    // Two holders of two parts, the second not readable: both said.
-    const torn = { repo: null, run_id: null, job: null, reason: null, acquired_at: null, expected_release_at: null, overdue: false, resources: ["resolume-e2e"] };
-    await holders([soak, torn]);
+    // Its run died in the middle of its hold: amber at once, and its end,
+    // which nobody keeps any more, is gone.
+    await holders([{ ...soak, stale: true }]);
+    await expect(lease).toHaveAttribute("data-state", "silent", { timeout: 20_000 });
+    await expect(row.locator(".chip.warn")).toHaveText("no sign of life");
+    await expect(row).toContainText("a 60 min soak");
+    await expect(row).not.toContainText("until");
+    await expect(row).not.toContainText("overdue");
+
+    // Holders that gave no end: one that beats (its rolling time is no end of
+    // its own), one whose beats stopped (past that time), and one nobody can
+    // read, with and without a beat.
+    const rolls = { ...soak, declared_hold_s: null };
+    const torn = { repo: null, run_id: null, job: null, reason: null, acquired_at: null, expected_release_at: null, declared_hold_s: null, overdue: false, stale: false, resources: ["resolume-e2e"] };
+    await holders([rolls, { ...rolls, overdue: true }, torn, { ...torn, stale: true }]);
     await page.reload();
-    await expect(row).toHaveCount(2, { timeout: 30_000 });
-    await expect(row.nth(1)).toHaveText("holder not knownno reason saidno end saidresolume-e2e");
+    await expect(row).toHaveText(
+      [
+        "restreama 60 min soakno end givenstrih-e2e · stream-e2e",
+        "restreama 60 min soakno sign of lifestrih-e2e · stream-e2e",
+        "holder not knownno reason saidno end givenresolume-e2e",
+        "holder not knownno reason saidno sign of liferesolume-e2e",
+      ],
+      { timeout: 30_000 },
+    );
+    expect(await row.evaluateAll((r) => r.map((e) => e.getAttribute("data-state")))).toEqual(["held", "silent", "held", "silent"]);
 
     // A rig server that does not say the leases (installed before them), or
     // could not read them: said, never free, the page whole otherwise.

@@ -331,9 +331,11 @@ def test_each_venue_names_its_holders_with_their_reason_and_end_and_the_part_the
     [pp] = leases["pp"]["holders"]
     assert pp.pop("acquired_at").endswith("Z")
     assert pp == {"repo": "o/first", "run_id": "11", "job": "e2e", "reason": "two venues at once",
-                  "expected_release_at": "2026-12-19T17:30:00Z", "overdue": True, "resources": ["stream-pp"]}
-    assert [(h["repo"], h["reason"], h["overdue"], h["resources"]) for h in leases["snv"]["holders"]] == [
-        ("o/first", "two venues at once", True, ["strih-snv"]), ("o/second", None, False, ["resolume-snv"])]
+                  "expected_release_at": "2026-12-19T17:30:00Z", "declared_hold_s": 1800, "overdue": True,
+                  "stale": False, "resources": ["stream-pp"]}
+    assert [(h["repo"], h["reason"], h["declared_hold_s"], h["overdue"], h["resources"])
+            for h in leases["snv"]["holders"]] == [("o/first", "two venues at once", 1800, True, ["strih-snv"]),
+                                                   ("o/second", None, None, False, ["resolume-snv"])]
 
 
 def test_a_holder_of_the_whole_rig_holds_every_venue_whole(tmp_path):
@@ -344,13 +346,27 @@ def test_a_holder_of_the_whole_rig_holds_every_venue_whole(tmp_path):
         ("pp", "o/whole", PP), ("snv", "o/whole", SNV)]
 
 
+def test_a_holder_whose_run_died_is_stale_long_before_its_end(tmp_path):
+    """Its declared hold still runs, but nobody beats: anybody may take the lease."""
+    with Server(tmp_path, clock=[datetime.now(timezone.utc)]) as s:
+        _hold(s, "o/dead", "44", "2099-01-01T00:00:00Z", declared="4500")
+        beat = pathlib.Path(s.lease_dir, "heartbeat")
+        seen = []
+        for age in (0, 6000):  # past the 5400 s a holder without its own threshold has
+            os.utime(beat, (beat.stat().st_atime, beat.stat().st_mtime - age))
+            [pp] = s.listing()["leases"]["pp"]["holders"]
+            seen.append((pp["stale"], pp["overdue"]))
+    assert seen == [(False, False), (True, False)]
+
+
 def test_a_lockdir_whose_holder_does_not_read_is_held_never_free(tmp_path):
     with Server(tmp_path) as s:
         os.makedirs(s.lease_dir)
         pathlib.Path(s.lease_dir, "holder.json").write_text("{torn")
         [pp] = s.listing()["leases"]["pp"]["holders"]
     assert pp == {"repo": None, "run_id": None, "job": None, "reason": None, "acquired_at": None,
-                  "expected_release_at": None, "overdue": False, "resources": PP}
+                  "expected_release_at": None, "declared_hold_s": None, "overdue": False, "stale": True,
+                  "resources": PP}
 
 
 @pytest.mark.parametrize("broken", ["table", "venues", "parent"])
