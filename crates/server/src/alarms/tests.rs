@@ -320,6 +320,28 @@ fn an_alarm_open_when_the_server_stopped_goes_on_or_ends_at_the_first_look() {
     assert_eq!(v.open(), NONE);
     let ended = db.ended_alarms(0, 10).unwrap();
     assert_eq!(ended[0].reason.as_deref(), Some(track::OVER_WHILE_DOWN));
+    assert_eq!(
+        ended[0].end,
+        Some(UNIX + 65),
+        "when the server before last judged it"
+    );
+}
+
+#[test]
+fn nothing_starts_while_the_production_ends() {
+    // The crew switches the rig off after the event's "no".
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.production = Some(true);
+    v.looks(30);
+    v.production = Some(false);
+    v.locked = false;
+    v.looks(55);
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    assert_eq!(v.open(), NONE);
+    v.looks(10);
+    assert_eq!(v.answer().production, Some(api::Production::Off));
+    assert_eq!(db.ended_alarms(0, 10).unwrap(), []);
 }
 
 #[test]

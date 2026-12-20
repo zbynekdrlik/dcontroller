@@ -844,8 +844,15 @@ fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
     ] {
         assert_eq!(part(&l, key), Some("silent:strih-snv"), "{key}");
     }
-    // What else runs on the box is judged as before.
+    // What else runs on the box is judged as before: its own fault.
     assert_eq!(l.get("event:shading"), Some(&Verdict::Over("")));
+    down(&mut r.services[2]);
+    let l = look(&r);
+    assert!(
+        matches!(l.get("event:shading"), Some(Verdict::Wrong(_))),
+        "{:?}",
+        l.get("event:shading")
+    );
     // Its own problem says why.
     let mut r = well();
     let i = obs(&mut r);
