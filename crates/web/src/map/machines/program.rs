@@ -410,3 +410,73 @@ fn an_obs_box_whose_service_names_no_machine_is_one_box() {
     assert!(b.starts_with(r#"class="node video off"#), "{b}");
     assert!(b.contains(">off</text>"), "{b}");
 }
+
+#[test]
+fn an_obs_stands_in_its_pc_while_only_its_dante_audio_is_lost() {
+    // No video line ends at the OBS's node; its Dante input lost samples,
+    // so it has a box: a row of its PC, as with a line.
+    let lost = |l: [u64; 4]| VideoConn {
+        id: "dante".into(),
+        node: "strih-snv".into(),
+        sink: "strih-snv".into(),
+        sink_input: "dante-input".into(),
+        kind: "dante".into(),
+        direction: "in".into(),
+        lost_5m: l[0],
+        lost_1h: l[1],
+        lost_3h: l[2],
+        lost_6h: l[3],
+        ..VideoConn::default()
+    };
+    let (d, mut v, s) = snv();
+    for l in [[7, 7, 7, 7], [0, 0, 0, 7], [0, 0, 0, 0]] {
+        v.connections = vec![lost(l)];
+        for span in [Span::M5, Span::H1, Span::H3, Span::H6] {
+            let mut g = build(&d, None, span);
+            with_video(&mut g, &v, span);
+            crate::services::with_services(&mut g, &s, &d, Some(&v));
+            // The page's video boxes and the grouping's are the same.
+            let boxes: Vec<&str> = g
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Video)
+                .map(|n| n.name.as_str())
+                .collect();
+            let all = parts_of(&d, Some(&v), &s);
+            let parts: Vec<&str> = all
+                .iter()
+                .filter(|p| p.kind == Kind::Video)
+                .map(|p| p.name.as_str())
+                .collect();
+            assert_eq!(boxes, parts, "{l:?} {span:?}");
+            // So the OBS is a row of its PC, whichever box it is.
+            let g = with_machines(&g, &d, Some(&v), &s, &[]);
+            let i = super::super::service_node_of(&g, OBS).unwrap();
+            assert_eq!(g.nodes[i].of, machine_node_of(&g, "strih-snv"));
+        }
+    }
+}
+
+#[test]
+fn a_machine_service_that_does_not_answer_says_only_that() {
+    // What it last said of its machine is old news, also under the event
+    // set's word for it.
+    const CAM2: &str = "10.77.9.62:8893";
+    let (d, v, mut s) = snv();
+    let lines = |s: &[Service], ready: &[&str]| {
+        let mut g = build(&d, None, Span::H1);
+        with_video(&mut g, &v, Span::H1);
+        crate::services::with_services(&mut g, s, &d, Some(&v));
+        let i = chosen_box(&g, Some(&Sel::Service { id: CAM2.into() })).unwrap();
+        g.nodes[i].ready = ready
+            .iter()
+            .map(|w| ("not working", (*w).to_owned()))
+            .collect();
+        rows(&with_machines(&g, &d, Some(&v), s, &[]), "cam2").remove(1)
+    };
+    let entry = ["cam2: no answer: refused"];
+    assert_eq!(lines(&s, &entry).2.len(), 3);
+    s.iter_mut().find(|x| x.id == CAM2).unwrap().error = Some("refused".into());
+    assert_eq!(lines(&s, &[]), row(CAM2, "not answering", &[]));
+    assert_eq!(lines(&s, &entry).2, entry);
+}

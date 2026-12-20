@@ -11,7 +11,9 @@ import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, routed } from "../env";
 // runs and does not answer. The Map's PC box then has one row for the OBS
 // (its video node with the service's version, health and problems), one for
 // the tally (the config's), none for the stopped one (its machine's problem
-// says it, amber), and the one that does not answer in red.
+// says it, amber), and the one that does not answer in red. An OBS that dies
+// is in red too: its machine names no problem (it cannot read whether the
+// operator's unit starts at boot).
 const DEVICE = "dc-e2e-device";
 const MACHINE = SERVICE.machine;
 const OBS = VIDEO.nodes;
@@ -22,9 +24,10 @@ const CONFIG = [SERVICE.at, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at];
 // Short enough to stand whole in the row (a line is cut to the frame).
 const PROBLEM = "recording disk 95 % full";
 
-type Listed = { id: string; app: string; status_url: string | null; active: string; state: string | null };
+type Unit = { name: string; load: string; enabled: string; active: string };
+type Listed = { id: string; app: string; status_url: string | null; active: string; state: string | null; units: Unit[] };
 type Status = { problems: string[]; services: Listed[] };
-type Service = { id: string; listed_by?: string; error: string | null };
+type Service = { id: string; listed_by?: string; error: string | null; age_s: number | null };
 
 const real = (name: string): Status => JSON.parse(readFileSync(resolve(__dirname, `../fixtures/rig-status-2026-12-20/${name}.json`), "utf8"));
 
@@ -49,6 +52,7 @@ test("a PC box has one row per app: the OBS's video node and service, the config
   const msgs = watchConsole(page);
   const fake = (path: string, data?: object) => page.request.post(`http://${SERVICE.at}${path}`, data ? { data } : {});
   const obs = (problem?: string) => page.request.get(`http://${VIDEO.nodes}/_test/obs${problem ? `?problem=${encodeURIComponent(problem)}` : ""}`);
+  const obsDies = () => page.request.get(`http://${VIDEO.nodes}/_test/obs?dead=1`);
   const services = async (): Promise<Service[]> => page.request.get("/api/services").then((r) => r.json());
   const ids = async () => (await services()).map((s) => s.id).sort();
   const map = page.getByTestId("map");
@@ -151,6 +155,21 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     // The problem gone, the row is ok again.
     expect((await obs()).ok()).toBe(true);
     await expect(one.getByTestId("map-row-words")).toHaveText("ok", { timeout: 30_000 });
+
+    // The OBS dies: its machine says its unit is inactive and no problem of
+    // it. Its row stays (one slot, its age counted on) and says it.
+    const [alive, ...rest] = listed;
+    expect(alive.units[0].enabled).toBe("unknown");
+    const dead = { ...alive, active: "inactive", state: null, health: null, units: [{ ...alive.units[0], active: "inactive" }] };
+    expect((await obsDies()).ok()).toBe(true);
+    expect((await fake("/_test/status", machine([dead, ...rest]))).ok()).toBe(true);
+    await expect(one.getByTestId("map-row-words")).toHaveText("not answering", { timeout: 30_000 });
+    await expect.poll(async () => (await services()).find((s) => s.id === OBS)?.age_s ?? -1, { timeout: 30_000 }).toBeGreaterThan(14);
+    await expect(one.getByTestId("map-row-words")).toHaveText("not answering");
+    // It is back.
+    expect((await obs()).ok()).toBe(true);
+    expect((await fake("/_test/status", machine(listed))).ok()).toBe(true);
+    await expect(one.getByTestId("map-row-words")).toHaveText("ok", { timeout: 40_000 });
   } finally {
     await obs();
     // Listed no more, then an older service again: what it found goes.

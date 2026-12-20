@@ -37,7 +37,7 @@
 //! #260 "every PC reads as a PC"); a lone part with neither stays a box.
 
 use crate::service::{Service, programs};
-use crate::{Device, Devices, MachineJoin, MachineSet, VideoReport};
+use crate::{Device, Devices, MachineJoin, MachineSet, VideoConn, VideoReport};
 
 /// What a part is, in the order a machine lists its parts (its rows, and
 /// the part whose place it takes while it has none of its own): its video
@@ -492,12 +492,47 @@ fn addresses(parts: &[Part], members: &[usize]) -> String {
     .join(" · ")
 }
 
+/// The video boxes the Map has, each once, in the order they are drawn: the
+/// ends of every video line it draws ([`VideoReport::drawn`]), then each
+/// node that lost samples of its Dante audio, which is said on its box (a
+/// video node with neither has none). Lost in any of the windows: the page
+/// shows one the server does not know, so the box is there in all of them.
+/// The page's boxes (`map::with_video`) and the machines' parts
+/// ([`parts_of`]) are both read here: a box the grouping did not know would
+/// stand outside its machine. A name a Dante device has too is that
+/// device's box.
+pub fn video_boxes(v: &VideoReport) -> Vec<&str> {
+    let lost = |c: &VideoConn| {
+        [c.lost_5m, c.lost_1h, c.lost_3h, c.lost_6h]
+            .iter()
+            .any(|n| *n > 0)
+    };
+    let audio = v.connections.iter().filter(|c| {
+        c.direction == "in"
+            && c.kind == "dante"
+            && lost(c)
+            && ![c.node.as_str(), c.from_name(), c.sink.as_str()]
+                .iter()
+                .any(|n| v.left_out(n))
+    });
+    let mut out: Vec<&str> = Vec::new();
+    for name in v
+        .drawn()
+        .flat_map(|c| [c.from_name(), c.sink.as_str()])
+        .chain(audio.map(|c| c.sink.as_str()))
+    {
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 /// The parts the API's answers make, the boxes the Map draws them as: each
 /// listed Dante device (in `/api/devices` order), each absent one no listed
 /// device has the name of, each source a receiver is subscribed to that is
-/// neither (not on the network, no record), each end of a video line the
-/// Map draws ([`VideoReport::drawn`]) that is none of those, and each rig
-/// service. A Dante device that is a video node too is the node's part
+/// neither (not on the network, no record), each video box ([`video_boxes`])
+/// that is none of those, and each rig service. A Dante device that is a video node too is the node's part
 /// (#124: one name, one box), with both its sides. A service that is the
 /// program a video node's own box is (#259, `service::programs`: an OBS's)
 /// is that box's part, which says the service's word, never a second one;
@@ -567,21 +602,19 @@ pub fn parts_of(d: &Devices, video: Option<&VideoReport>, services: &[Service]) 
         }
     }
     let nodes_own = parts.len();
-    for c in video.iter().flat_map(|v| v.drawn()) {
-        for name in [c.from_name(), c.sink.as_str()] {
-            if !has(&parts, name) {
-                parts.push(Part {
-                    name: name.to_owned(),
-                    kind: Kind::Video,
-                    dante: None,
-                    host: node_host(name).flatten(),
-                    under: None,
-                    listed: true,
-                    macs: Vec::new(),
-                    said: None,
-                    addresses: Vec::new(),
-                });
-            }
+    for name in video.into_iter().flat_map(video_boxes) {
+        if !has(&parts, name) {
+            parts.push(Part {
+                name: name.to_owned(),
+                kind: Kind::Video,
+                dante: None,
+                host: node_host(name).flatten(),
+                under: None,
+                listed: true,
+                macs: Vec::new(),
+                said: None,
+                addresses: Vec::new(),
+            });
         }
     }
     let boxes = parts.len();

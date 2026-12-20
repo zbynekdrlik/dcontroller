@@ -164,7 +164,8 @@ function startVideo(): Promise<Server[]> {
   // The OBS box is a rig service too, on the node's own port (#259: strih-snv
   // on 20.12.2026, its OBS's real answer, on the suite's machine). Only a
   // machine service that lists it makes the server ask it; `GET
-  // /_test/obs?problem=<words>` gives it a problem, without words none.
+  // /_test/obs?problem=<words>` gives it a problem, without words none;
+  // `?dead=1` and it answers no status (its node's video read still does).
   const obs = JSON.parse(readFileSync(resolve(__dirname, "fixtures/rig-status-2026-12-20/strih-snv-obs.json"), "utf8"));
   let problem: string | null = null;
   // The frames its camera input received: `GET /_test/still?on=1` makes
@@ -172,6 +173,7 @@ function startVideo(): Promise<Server[]> {
   // #259), `on=0` lets them go on.
   let still = false;
   let received = 0;
+  let dead = false;
   const list = listen(VIDEO.list, (url) =>
     url === "/video-nodes.json"
       ? {
@@ -185,11 +187,14 @@ function startVideo(): Promise<Server[]> {
       : null,
   );
   const nodes = listen(VIDEO.nodes, (url) => {
+    if (url === "/api/status" && dead) return null;
     if (url === "/api/status")
       return { ...obs, machine: { name: SERVICE.machine, addresses: [routed.ip] }, ...(problem ? { health: "warn", problems: [problem] } : {}) };
     if (url.startsWith("/_test/obs")) {
-      problem = new URL(url, "http://x").searchParams.get("problem");
-      return { problem };
+      const asked = new URL(url, "http://x").searchParams;
+      problem = asked.get("problem");
+      dead = asked.has("dead");
+      return { problem, dead };
     }
     if (url.startsWith("/_test/still")) {
       still = new URL(url, "http://x").searchParams.get("on") === "1";

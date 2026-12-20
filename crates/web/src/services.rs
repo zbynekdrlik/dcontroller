@@ -409,9 +409,10 @@ pub fn with_services(
         } else {
             words
         };
-        // Its machine's only voice for a service that does not run (#259).
+        // Its machine's only voice for a service that does not run (#259),
+        // while it answers: what it said before is old news.
         let problems = match s.app.as_deref() {
-            Some(MACHINE_APP) => s.problems.iter().skip(1).cloned().collect(),
+            Some(MACHINE_APP) if !s.unreachable() => s.problems.iter().skip(1).cloned().collect(),
             _ => Vec::new(),
         };
         g.nodes.push(Node {

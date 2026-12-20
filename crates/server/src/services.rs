@@ -344,6 +344,11 @@ struct Slot {
     /// The machine service whose `services` list names it now (a
     /// configured service too): its machine's word for it.
     listed_by: Option<String>,
+    /// How many answers in a row of the machine service whose `services`
+    /// list found it ask for it no more (#259): it goes at [`MISSES`].
+    unasked: u32,
+    /// A machine service's answer last counted so, by when it came.
+    counted: Option<Instant>,
     /// The bearer token's file its switch sends (#260): its config
     /// entry's, or the one of the entry it was found through.
     token: Option<std::path::PathBuf>,
@@ -365,6 +370,8 @@ impl Slot {
             drivers: std::collections::BTreeMap::new(),
             found: None,
             listed_by: None,
+            unasked: 0,
+            counted: None,
             token: None,
         }
     }
@@ -404,6 +411,10 @@ pub struct Services {
     /// `found::key`: a list taken again unchanged changes nothing and says
     /// nothing in the log.
     lists: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
+    /// What the log last said of each machine service's entries that are
+    /// not read (#259), by the machine service and the kind of line: apart
+    /// from `lists`, which a drop clears.
+    said: Mutex<std::collections::BTreeMap<(String, &'static str), Vec<String>>>,
     /// When the venue's machine services were last asked
     /// (`GET /api/machines`, #260).
     machines_at: Mutex<Option<Instant>>,
@@ -439,6 +450,7 @@ impl Services {
             drivers_file: None,
             writing_drivers: Mutex::new(()),
             lists: Mutex::new(std::collections::BTreeMap::new()),
+            said: Mutex::new(std::collections::BTreeMap::new()),
             machines_at: Mutex::new(None),
             switching: Mutex::new(()),
         }
@@ -473,12 +485,18 @@ impl Services {
         self.ids().into_iter().find(|x| x.eq_ignore_ascii_case(id))
     }
 
-    /// Every service with its answer's age, in the config's order.
+    /// Every service with its answer's age, in the config's order; none of
+    /// those asked and not shown ([`found::unshown`]).
     pub fn snapshot(&self, now: Instant) -> Vec<svc::Service> {
-        self.slots
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let slots = self.slots.read().unwrap_or_else(|e| e.into_inner());
+        let unshown = found::unshown(&slots);
+        slots
             .iter()
+            .filter(|s| {
+                !unshown
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&s.service.id))
+            })
             .map(|s| svc::Service {
                 age_s: s.at.map(|t| {
                     i64::try_from(now.saturating_duration_since(t).as_secs()).unwrap_or(i64::MAX)
