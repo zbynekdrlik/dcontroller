@@ -696,3 +696,109 @@ fn a_row_goes_only_after_three_reads_in_a_row_say_so() {
         assert!(!ids(&services).contains(&tally.to_owned()));
     }
 }
+
+#[test]
+fn a_machine_service_that_stopped_answering_leaves_none_of_its_services_out() {
+    // cam2: its intercom does not run, and its machine's problem says so.
+    let (machine, intercom) = ("10.77.9.62:8893", "10.77.9.62:8793");
+    let asked = |s: &Services| s.due(Instant::now()).contains(&intercom.to_owned());
+    let services = Services::new(&[machine.to_owned()]);
+    says(&services, machine, CAM2);
+    services.find_listed();
+    // It misses a read: its last answer still holds.
+    for _ in 1..MISSES {
+        refuses(&services, machine);
+        services.find_listed();
+        assert!(!asked(&services));
+    }
+    // It stopped answering: what it last said of the intercom counts for
+    // nothing, so the intercom is asked and says itself that it is down.
+    refuses(&services, machine);
+    services.find_listed();
+    assert!(asked(&services));
+    refuses(&services, intercom);
+    let s = services.snapshot(Instant::now());
+    assert!(by_id(&s, machine).unreachable() && by_id(&s, intercom).unreachable());
+    // Started meanwhile: it answers.
+    says(
+        &services,
+        intercom,
+        r#"{"app": "intercom", "health": "ok", "state": "on"}"#,
+    );
+    for _ in 0..2 * MISSES {
+        refuses(&services, machine);
+        services.find_listed();
+    }
+    let s = services.snapshot(Instant::now());
+    assert_eq!(by_id(&s, intercom).state().0, "ok");
+    // The machine service is back, its first answers older news (a service
+    // it read before it started): the row stays.
+    for _ in 1..MISSES {
+        says(&services, machine, CAM2);
+        services.find_listed();
+    }
+    says(
+        &services,
+        machine,
+        &with_entry(CAM2, "intercom-cambox", |e| e["active"] = "active".into()),
+    );
+    services.find_listed();
+    assert!(ids(&services).contains(&intercom.to_owned()));
+}
+
+#[test]
+fn a_service_switched_off_on_purpose_is_never_red() {
+    let (machine, intercom) = ("10.77.9.62:8893", "10.77.9.62:8793");
+    let off = {
+        let body = with_entry(CAM2, "intercom-cambox", |e| {
+            e["units"][0]["enabled"] = "disabled".into();
+        });
+        let mut v: Value = serde_json::from_str(&body).unwrap();
+        v["problems"].as_array_mut().unwrap().remove(0);
+        v.to_string()
+    };
+    let running = with_entry(CAM2, "intercom-cambox", |e| e["active"] = "active".into());
+    let on = r#"{"app": "intercom", "health": "ok", "state": "on"}"#;
+    let row = |s: &Services| {
+        s.snapshot(Instant::now())
+            .into_iter()
+            .find(|x| x.id == intercom)
+            .map(|x| x.state().0)
+    };
+    // Switched off while its machine's word lags a read behind its own: it
+    // misses its third read before its machine has said it three times.
+    let services = Services::new(&[machine.to_owned()]);
+    says(&services, machine, &running);
+    services.find_listed();
+    says(&services, intercom, on);
+    for (read, body) in [&running, &off, &off, &off].into_iter().enumerate() {
+        refuses(&services, intercom);
+        says(&services, machine, body);
+        services.find_listed();
+        assert_ne!(row(&services), Some("bad"), "read {read}");
+    }
+    assert_eq!(row(&services), None);
+    // Its machine service stops answering: it is asked, and nothing is
+    // shown of it while it does not answer either (the machine's own row is
+    // red).
+    for _ in 0..2 * MISSES {
+        refuses(&services, machine);
+        services.find_listed();
+        refuses(&services, intercom);
+        assert_eq!(row(&services), None);
+    }
+    assert!(
+        services
+            .due(Instant::now() + DOWN_EVERY)
+            .contains(&intercom.to_owned())
+    );
+    // Started meanwhile: it answers, and from then on it has its own voice.
+    says(&services, intercom, on);
+    assert_eq!(row(&services), Some("ok"));
+    for _ in 0..MISSES {
+        refuses(&services, intercom);
+        refuses(&services, machine);
+        services.find_listed();
+    }
+    assert_eq!(row(&services), Some("bad"));
+}
