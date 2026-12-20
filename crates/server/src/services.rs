@@ -480,12 +480,18 @@ impl Services {
         self.ids().into_iter().find(|x| x.eq_ignore_ascii_case(id))
     }
 
-    /// Every service with its answer's age, in the config's order.
+    /// Every service with its answer's age, in the config's order; none of
+    /// those asked and not shown ([`found::unshown`]).
     pub fn snapshot(&self, now: Instant) -> Vec<svc::Service> {
-        self.slots
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let slots = self.slots.read().unwrap_or_else(|e| e.into_inner());
+        let unshown = found::unshown(&slots);
+        slots
             .iter()
+            .filter(|s| {
+                !unshown
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&s.service.id))
+            })
             .map(|s| svc::Service {
                 age_s: s.at.map(|t| {
                     i64::try_from(now.saturating_duration_since(t).as_secs()).unwrap_or(i64::MAX)

@@ -11,7 +11,8 @@
 //! One slot per app and machine (#259): a listed service whose app the
 //! config names on that machine is the config's ([`Services::settled`]). One
 //! that does not run is not asked while its machine's problems say it, or
-//! when it is switched off on purpose ([`not_running`]).
+//! when it is switched off on purpose ([`not_running`]); a machine service
+//! that stopped answering leaves none of its list out.
 
 use super::*;
 
@@ -199,6 +200,35 @@ impl Slot {
     }
 }
 
+/// The found services that are asked and not shown (#259): one that does
+/// not answer, while the newest word on it is its machine's (newer than its
+/// own last answer) that it is switched off on purpose. Nothing is wrong
+/// with it, so it has no row in trouble: not in the reads before it goes,
+/// nor while its machine service, silent itself, leaves open whether it was
+/// started since. Once it answers, the word on it is its own again.
+pub(super) fn unshown(slots: &[Slot]) -> Vec<String> {
+    let mut out = Vec::new();
+    for lister in slots
+        .iter()
+        .filter(|s| s.at.is_some() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
+    {
+        let off = not_running(&lister.service)
+            .into_iter()
+            .filter(|(_, why)| *why == Stopped::Off);
+        for (id, _) in off {
+            if slots.iter().any(|s| {
+                s.service.id.eq_ignore_ascii_case(&id)
+                    && s.found_in_services_of(&lister.service.id)
+                    && s.service.error.is_some()
+                    && s.at < lister.at
+            }) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
 impl Services {
     /// The services to ask this round, in their order: every one, except
     /// a found one that stopped answering ([`MISSES`] in a row), asked only
@@ -231,8 +261,15 @@ impl Services {
             .collect();
         for (lister, at) in listers {
             let (listed, bad) = services_listed(&lister.status);
-            let stopped = not_running(&lister);
-            self.count_unasked(&lister.id, at, &listed, &stopped);
+            // One that stopped answering says nothing of now: all it
+            // listed is asked.
+            let silent = lister.error.is_some();
+            let stopped = if silent {
+                Vec::new()
+            } else {
+                not_running(&lister)
+            };
+            self.count_unasked(&lister.id, at.filter(|_| !silent), &listed, &stopped);
             let listed = self.settled(&lister, listed, &stopped);
             self.take_list(&lister.id, List::Services, &listed, &bad);
         }
@@ -240,7 +277,8 @@ impl Services {
 
     /// Counts `by`'s answer of `at` as its word on each slot its `services`
     /// list found: whether it still asks for it (#259). An answer counts
-    /// once, however often its list is taken in.
+    /// once, however often its list is taken in. `None`: it stopped
+    /// answering, and the count starts anew with its next answer.
     fn count_unasked(
         &self,
         by: &str,
@@ -257,6 +295,12 @@ impl Services {
             return;
         }
         lister.counted = at;
+        if at.is_none() {
+            for s in slots.iter_mut().filter(|s| s.found_in_services_of(by)) {
+                s.unasked = 0;
+            }
+            return;
+        }
         for s in slots.iter_mut().filter(|s| s.found_in_services_of(by)) {
             let id = &s.service.id;
             let asked = listed.iter().any(|(x, _)| same(x, id))
