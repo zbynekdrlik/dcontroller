@@ -1264,3 +1264,113 @@ fn a_machine_the_venues_list_names_no_more_goes_only_after_three_answers() {
     round();
     assert!(!has(&other));
 }
+
+/// strih-snv's list with strih-tally's main unit `enabled` and `active` as
+/// given, its status not read, and its side unit `strih-tally-mdns`
+/// inactive although it starts at boot: its machine names the side unit.
+fn tally_side_down(enabled: &str, active: &'static str) -> String {
+    let body = with_entry(STRIH, "strih-tally", |e| {
+        died(active)(e);
+        e["units"][0]["enabled"] = enabled.into();
+        e["units"][1]["active"] = "inactive".into();
+    });
+    let mut v: Value = serde_json::from_str(&body).unwrap();
+    v["health"] = "warn".into();
+    v["problems"] = serde_json::json!([
+        "strih-tally: strih-tally-mdns.service is inactive although it starts at boot (enabled)"
+    ]);
+    v.to_string()
+}
+
+#[test]
+fn a_service_is_switched_off_by_its_main_unit_whatever_its_side_units_say() {
+    let (machine, tally) = ("10.77.9.22:8893", "10.77.9.22:9247");
+    let red = |s: &Services| {
+        s.snapshot(Instant::now())
+            .iter()
+            .any(|x| x.id == tally && x.state().0 == "bad")
+    };
+    // Switched off on purpose while its side unit is down: never red, not
+    // while its machine service is silent either.
+    let services = Services::new(&[machine.to_owned()]);
+    says(&services, machine, STRIH);
+    services.find_listed();
+    says(&services, tally, LIGHTS);
+    let off = tally_side_down("disabled", "inactive");
+    for _ in 0..MISSES {
+        refuses(&services, tally);
+        says(&services, machine, &off);
+        services.find_listed();
+        assert!(!red(&services));
+    }
+    for _ in 0..2 * MISSES {
+        refuses(&services, machine);
+        services.find_listed();
+        refuses(&services, tally);
+        assert!(!red(&services));
+    }
+    // Dead with a main unit its machine never names (static): the problem
+    // of its side unit does not say it, so its own row does.
+    let services = Services::new(&[machine.to_owned()]);
+    says(&services, machine, STRIH);
+    services.find_listed();
+    says(&services, tally, LIGHTS);
+    let dead = tally_side_down("static", "failed");
+    for _ in 0..2 * MISSES {
+        refuses(&services, tally);
+        says(&services, machine, &dead);
+        services.find_listed();
+    }
+    assert!(by_id(&services.snapshot(Instant::now()), tally).unreachable());
+    // Its main unit named too: its machine says it, the row may go.
+    let both = {
+        let mut v: Value = serde_json::from_str(&tally_side_down("enabled", "failed")).unwrap();
+        v["problems"].as_array_mut().unwrap().push(
+            "strih-tally: strih-tally.service is failed although it starts at boot (enabled)"
+                .into(),
+        );
+        v.to_string()
+    };
+    for _ in 0..MISSES {
+        says(&services, machine, &both);
+        services.find_listed();
+    }
+    assert!(!ids(&services).contains(&tally.to_owned()));
+}
+
+#[test]
+fn a_service_that_answers_keeps_its_row_whatever_its_unit_says() {
+    // strih-tally runs outside its unit, which is switched off on purpose
+    // (inactive, disabled); it says no state of its own.
+    let (machine, tally) = ("10.77.9.22:8893", "10.77.9.22:9247");
+    let outside = |health: Value| {
+        with_entry(STRIH, "strih-tally", |e| {
+            died("inactive")(e);
+            e["units"][0]["enabled"] = "disabled".into();
+            e["health"] = health;
+        })
+    };
+    // Its machine read its health: it is asked, from the first word on.
+    let services = Services::new(&[machine.to_owned()]);
+    says(&services, machine, &outside("bad".into()));
+    services.find_listed();
+    assert!(services.due(Instant::now()).contains(&tally.to_owned()));
+    // Its machine could not read it (no health): it keeps its row while it
+    // answers itself.
+    says(&services, tally, LIGHTS);
+    for _ in 0..2 * MISSES {
+        says(&services, tally, LIGHTS);
+        says(&services, machine, &outside(Value::Null));
+        services.find_listed();
+        assert!(ids(&services).contains(&tally.to_owned()));
+    }
+    // It stops: never red, and it goes (switched off on purpose).
+    for _ in 0..MISSES {
+        refuses(&services, tally);
+        says(&services, machine, &outside(Value::Null));
+        services.find_listed();
+        let s = services.snapshot(Instant::now());
+        assert!(!s.iter().any(|x| x.id == tally && x.state().0 == "bad"));
+    }
+    assert!(!ids(&services).contains(&tally.to_owned()));
+}
