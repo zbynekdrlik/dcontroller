@@ -18,6 +18,8 @@ mod readiness;
 pub use readiness::*;
 mod rules;
 pub use rules::*;
+mod alarms;
+pub use alarms::*;
 pub mod machines;
 pub mod rigtest;
 pub mod service;

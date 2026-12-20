@@ -1,0 +1,256 @@
+//! The alarms' rows in the history DB (#259 step 5): one per alarm, written
+//! at its start and at its end, nothing in between; and the pictures lost
+//! in the Map's newest window, read in one go for every line.
+
+use std::collections::HashMap;
+
+use dcontroller_api as api;
+use rusqlite::{Row, params};
+
+use crate::history::Store;
+
+/// Schema step 24, applied by `history::Store` with the other steps: a new
+/// table only (a site's DB holds hundreds of MB). `over` is the end, NULL
+/// while the alarm is open, at most one open per key.
+pub const SCHEMA: &str = "CREATE TABLE alarm (id INTEGER PRIMARY KEY, key TEXT NOT NULL,
+         start INTEGER NOT NULL, over INTEGER, words TEXT NOT NULL, last TEXT NOT NULL,
+         reason TEXT, project TEXT NOT NULL, production TEXT NOT NULL);
+     CREATE UNIQUE INDEX alarm_open ON alarm (key) WHERE over IS NULL;
+     CREATE INDEX alarm_over ON alarm (over);";
+
+/// How long an ended alarm is kept, seconds: as the hours of the latency
+/// history.
+pub const KEEP_S: i64 = crate::history::KEEP_HOURS;
+/// The Map's newest window, seconds: what a line's and a camera's loss is
+/// judged over.
+pub const WINDOW_S: i64 = 300;
+
+/// What was lost in the window: pictures lost, duplicated and skipped, and
+/// the time a camera's reads of it covered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Lost {
+    pub lost: u64,
+    pub duplicated: u64,
+    pub skipped: u64,
+    pub covered: u64,
+}
+
+/// [`Store::losses`]' query: the index on the time is named, or SQLite
+/// reads the whole table (30 days) to group it by connection.
+const LOSSES: &str = "SELECT conn, SUM(lost), SUM(duplicated), SUM(skipped),
+         COALESCE(SUM(covered), 0)
+     FROM video INDEXED BY video_t WHERE t > ?1 AND t <= ?2 GROUP BY conn";
+
+const FIELDS: &str = "key, words, last, project, start, over, reason, production";
+
+fn alarm(r: &Row<'_>) -> rusqlite::Result<api::Alarm> {
+    Ok(api::Alarm {
+        key: r.get(0)?,
+        words: r.get(1)?,
+        last: r.get(2)?,
+        project: r.get(3)?,
+        start: r.get(4)?,
+        end: r.get(5)?,
+        reason: r.get(6)?,
+        // A word of a newer version: nobody knows here.
+        production: api::Production::of(&r.get::<_, String>(7)?)
+            .unwrap_or(api::Production::Unknown),
+        read: None,
+    })
+}
+
+impl Store {
+    /// An alarm started. One open under its key already keeps its row.
+    pub fn open_alarm(&self, a: &api::Alarm) -> Result<(), String> {
+        self.conn()
+            .execute(
+                "INSERT OR IGNORE INTO alarm (key, start, words, last, project, production)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    a.key,
+                    a.start,
+                    a.words,
+                    a.last,
+                    a.project,
+                    a.production.word()
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// An alarm ended (`a.end`); those that ended more than [`KEEP_S`]
+    /// before it go.
+    pub fn end_alarm(&self, a: &api::Alarm) -> Result<(), String> {
+        let end = a.end.unwrap_or(a.start);
+        let db = self.conn();
+        db.execute(
+            "UPDATE alarm SET over = ?2, last = ?3, reason = ?4 WHERE key = ?1 AND over IS NULL",
+            params![a.key, end, a.last, a.reason],
+        )
+        .map_err(|e| e.to_string())?;
+        db.execute("DELETE FROM alarm WHERE over < ?1", [end - KEEP_S])
+            .map(|_| ())
+            .map_err(|e| format!("prune: {e}"))
+    }
+
+    /// The alarms no end was written of.
+    pub fn open_alarms(&self) -> Result<Vec<api::Alarm>, String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare(&format!(
+                "SELECT {FIELDS} FROM alarm WHERE over IS NULL ORDER BY start DESC, id DESC"
+            ))
+            .map_err(|e| e.to_string())?;
+        q.query_map([], alarm)
+            .and_then(|rows| rows.collect())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The newest `most` alarms that ended at `since` or later.
+    pub fn ended_alarms(&self, since: i64, most: usize) -> Result<Vec<api::Alarm>, String> {
+        let db = self.read_conn();
+        let mut q = db
+            .prepare(&format!(
+                "SELECT {FIELDS} FROM alarm WHERE over >= ?1 ORDER BY over DESC, id DESC LIMIT ?2"
+            ))
+            .map_err(|e| e.to_string())?;
+        let most = i64::try_from(most).unwrap_or(i64::MAX);
+        q.query_map([since, most], alarm)
+            .and_then(|rows| rows.collect())
+            .map_err(|e| e.to_string())
+    }
+
+    /// What every video connection and every camera's capture
+    /// (`video::capture_id`) lost in the Map's newest window before `now`:
+    /// the same stored reads `/api/video` sums, in one query.
+    pub fn losses(&self, now: i64) -> Result<HashMap<String, Lost>, String> {
+        let db = self.read_conn();
+        let mut q = db.prepare_cached(LOSSES).map_err(|e| e.to_string())?;
+        q.query_map([now - WINDOW_S, now], |r| {
+            let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
+            Ok((
+                r.get(0)?,
+                Lost {
+                    lost: u(1)?,
+                    duplicated: u(2)?,
+                    skipped: u(3)?,
+                    covered: u(4)?,
+                },
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a(key: &str, start: i64) -> api::Alarm {
+        api::Alarm {
+            key: key.into(),
+            words: format!("{key} wrong"),
+            last: format!("{key} wrong"),
+            project: "obs".into(),
+            start,
+            end: None,
+            reason: None,
+            production: api::Production::On,
+            read: None,
+        }
+    }
+
+    fn ended(key: &str, start: i64, end: i64) -> api::Alarm {
+        api::Alarm {
+            end: Some(end),
+            last: format!("{key} worse"),
+            reason: Some("over".into()),
+            ..a(key, start)
+        }
+    }
+
+    #[test]
+    fn an_alarm_is_one_row_open_until_its_end_is_written() {
+        let st = Store::memory().unwrap();
+        st.open_alarm(&a("x", 100)).unwrap();
+        // Started again while open: its row stays as it is.
+        st.open_alarm(&a("x", 900)).unwrap();
+        st.open_alarm(&a("y", 200)).unwrap();
+        assert_eq!(st.open_alarms().unwrap(), [a("y", 200), a("x", 100)]);
+        assert_eq!(st.ended_alarms(0, 10).unwrap(), []);
+        st.end_alarm(&ended("x", 100, 400)).unwrap();
+        assert_eq!(st.open_alarms().unwrap(), [a("y", 200)]);
+        assert_eq!(st.ended_alarms(0, 10).unwrap(), [ended("x", 100, 400)]);
+        // The same thing wrong again is another row; its end is its own.
+        st.open_alarm(&a("x", 500)).unwrap();
+        st.end_alarm(&ended("x", 500, 600)).unwrap();
+        assert_eq!(
+            st.ended_alarms(0, 10).unwrap(),
+            [ended("x", 500, 600), ended("x", 100, 400)]
+        );
+        // Newest first, from the time asked on, at most the count asked.
+        assert_eq!(st.ended_alarms(401, 10).unwrap().len(), 1);
+        assert_eq!(st.ended_alarms(400, 10).unwrap().len(), 2);
+        assert_eq!(st.ended_alarms(0, 1).unwrap(), [ended("x", 500, 600)]);
+    }
+
+    #[test]
+    fn an_alarm_over_for_a_year_goes_and_an_open_one_never_does() {
+        let st = Store::memory().unwrap();
+        st.open_alarm(&a("old", 100)).unwrap();
+        st.end_alarm(&ended("old", 100, 200)).unwrap();
+        st.open_alarm(&a("open", 100)).unwrap();
+        st.open_alarm(&a("new", 300)).unwrap();
+        st.end_alarm(&ended("new", 300, 200 + KEEP_S)).unwrap();
+        assert_eq!(st.ended_alarms(0, 10).unwrap().len(), 2);
+        st.open_alarm(&a("new", 400)).unwrap();
+        st.end_alarm(&ended("new", 400, 201 + KEEP_S)).unwrap();
+        let keys = |v: Vec<api::Alarm>| v.into_iter().map(|a| a.key).collect::<Vec<_>>();
+        assert_eq!(keys(st.ended_alarms(0, 10).unwrap()), ["new", "new"]);
+        assert_eq!(keys(st.open_alarms().unwrap()), ["open"]);
+    }
+
+    #[test]
+    fn the_losses_are_the_maps_newest_window_read_by_the_time_index() {
+        let st = Store::memory().unwrap();
+        let p = |t, lost, covered| api::VideoPoint {
+            t,
+            lost,
+            duplicated: 2,
+            skipped: 1,
+            covered,
+            ..api::VideoPoint::default()
+        };
+        st.add_video("line", &p(700, 50, None)).unwrap();
+        st.add_video("line", &p(701, 3, None)).unwrap();
+        st.add_video("line", &p(1000, 4, None)).unwrap();
+        st.add_video("line", &p(1001, 80, None)).unwrap();
+        st.add_video("capture:cam2", &p(990, 6, Some(10))).unwrap();
+        let l = st.losses(1000).unwrap();
+        let line = Lost {
+            lost: 7,
+            duplicated: 4,
+            skipped: 2,
+            covered: 0,
+        };
+        assert_eq!(l["line"], line);
+        assert_eq!((l["capture:cam2"].lost, l["capture:cam2"].covered), (6, 10));
+        // The figures `/api/video` gives the Map.
+        assert_eq!(st.video_windows("line", 1000).unwrap()[0], (7, 4, 2));
+        let plan: Vec<String> = st
+            .conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {LOSSES}"))
+            .unwrap()
+            .query_map([700, 1000], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|s| s.contains("SEARCH video USING INDEX video_t (t>? AND t<?)")),
+            "{plan:?}"
+        );
+    }
+}
