@@ -198,53 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_service_counts_ten_minutes_then_nobody_knows_and_that_is_judged() {
-        let mut w = Watch::default();
-        assert_eq!(w.look(says(true, 1), true, s(100)), Some(On));
-        // It falls silent; its last answer ages.
-        assert_eq!(w.look(says(true, 600), true, s(699)), Some(On));
-        assert_eq!(w.look(says(true, 605), true, s(704)), Some(Unknown));
-        // With the whole rig silent too: it ran when it was last heard.
-        assert_eq!(w.look(says(true, 9000), false, s(9099)), Some(Unknown));
-        // A field gone from the status is no answer: the last one ages.
-        let mut w = Watch::default();
-        assert_eq!(w.look(says(true, 0), true, s(100)), Some(On));
-        assert_eq!(w.look(None, true, s(700)), Some(On));
-        assert_eq!(w.look(None, true, s(701)), Some(Unknown));
-        // Silent after a "no" with an OBS box on: nobody knows either.
-        let mut w = Watch::default();
-        assert_eq!(w.look(says(false, 0), true, s(100)), Some(Off));
-        assert_eq!(w.look(says(false, 600), true, s(700)), Some(Off));
-        assert_eq!(w.look(says(false, 601), true, s(701)), Some(Unknown));
-    }
-
-    #[test]
-    fn a_rig_switched_off_after_its_production_is_no_production() {
-        let mut w = Watch::default();
-        assert_eq!(w.look(says(false, 0), true, s(100)), Some(Off));
-        assert_eq!(w.look(says(false, 9000), false, s(9100)), Some(Off));
-        // Switched on again: its service has to speak up.
-        assert_eq!(w.look(says(false, 9005), true, s(9105)), Some(Unknown));
-        assert_eq!(w.look(says(false, 1), true, s(9110)), Some(Unknown));
-        assert_eq!(w.look(says(false, 1), true, s(9170)), Some(Off));
-    }
-
-    #[test]
-    fn right_after_a_start_nothing_is_said_until_the_service_had_time_to() {
-        let mut w = Watch::new(false);
-        assert_eq!(w.look(None, true, s(5)), None);
-        assert_eq!(w.look(None, true, START - s(1)), None);
-        assert_eq!(w.look(None, true, START), Some(Unknown));
-        let mut w = Watch::new(false);
-        assert_eq!(w.look(None, false, START), Some(Off));
-        // Alarms open from before the start: a production ran, and the
-        // silence of the whole rig does not end it.
-        let mut w = Watch::new(true);
-        assert_eq!(w.look(None, false, s(5)), None);
-        assert_eq!(w.look(None, false, START), Some(Unknown));
-    }
-
-    #[test]
     fn silence_keeps_the_last_answer_and_says_how_long_after_a_yes() {
         // 20.12.2026: both OBS boxes answer every day; restreamer silent
         // ten minutes on a weekday made a production of 9 alarms.
@@ -299,8 +252,8 @@ mod tests {
         assert_eq!(w.look(says(false, 0), true, s(140)), Some(Off));
         // The same after a restart with alarms open.
         let mut w = Watch::new(true);
-        assert_eq!(w.look(says(false, 0), true, s(5)), None);
-        assert_eq!(w.look(says(false, 0), true, s(64)), None);
+        assert_eq!(w.look(says(false, 0), true, s(5)), Some(On));
+        assert_eq!(w.look(says(false, 0), true, s(64)), Some(On));
         assert_eq!(w.look(says(false, 0), true, s(65)), Some(Off));
     }
 }

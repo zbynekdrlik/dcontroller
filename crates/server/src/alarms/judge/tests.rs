@@ -83,6 +83,13 @@ fn line(id: &str, node: &str, source: &str) -> VideoConn {
 
 /// Everything on and well, read a moment ago.
 fn well() -> Reads {
+    let mut r = unstored();
+    stored(&mut r);
+    r
+}
+
+/// [`well`] with no read stored yet.
+fn unstored() -> Reads {
     let machine = |name: &str, host: &str| json!({"name": name, "addresses": [host]});
     let cam = |name: &str, host: &str| {
         service(
@@ -235,8 +242,13 @@ fn conn<'a>(r: &'a mut Reads, id: &str) -> &'a mut VideoConn {
     r.video.connections.iter_mut().find(|c| c.id == id).unwrap()
 }
 
+/// What `id` lost, its newest read a moment ago unless `l` says another.
 fn lost(r: &mut Reads, id: &str, l: Lost) {
-    r.losses.as_mut().unwrap().insert(id.into(), l);
+    let newest = if l.newest == 0 { r.unix - 5 } else { l.newest };
+    r.losses
+        .as_mut()
+        .unwrap()
+        .insert(id.into(), Lost { newest, ..l });
 }
 
 fn look(r: &Reads) -> Look {

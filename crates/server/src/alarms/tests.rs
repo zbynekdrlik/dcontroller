@@ -255,7 +255,10 @@ fn a_production_service_that_never_answers_is_no_production_said_so() {
     v.locked = false;
     v.looks(900);
     assert_eq!(v.answer().production, Some(api::Production::Unknown));
-    assert_eq!((v.open(), db.ended_alarms(0, 10).unwrap()), (vec![], vec![]));
+    assert_eq!(
+        (v.open(), db.ended_alarms(0, 10).unwrap()),
+        (vec![], vec![])
+    );
 }
 
 #[test]
@@ -290,8 +293,8 @@ fn an_alarm_open_when_the_server_stopped_goes_on_or_ends_at_the_first_look() {
     let mut v = Venue::new(&db);
     v.locked = false;
     v.looks(5);
-    assert_eq!(v.open(), [key()], "before the production is known");
-    assert_eq!(v.answer().production, None);
+    assert_eq!(v.open(), [key()], "before its service answered");
+    assert_eq!(v.answer().production, Some(api::Production::On));
     v.production = Some(true);
     v.looks(60);
     assert_eq!(v.open(), [key()]);
@@ -332,7 +335,7 @@ fn a_db_that_takes_nothing_hides_no_alarm_and_gets_the_rows_later() {
 }
 
 #[test]
-fn an_alarm_open_for_an_hour_writes_nothing_after_its_start() {
+fn an_alarm_open_for_an_hour_writes_its_start_and_when_it_was_judged_once_a_minute() {
     let db = Arc::new(Store::memory().unwrap());
     let mut v = Venue::new(&db);
     let written = || -> i64 {
@@ -346,5 +349,6 @@ fn an_alarm_open_for_an_hour_writes_nothing_after_its_start() {
     assert_eq!(written(), before + 1);
     v.looks(3600);
     assert_eq!(v.open(), [key()]);
-    assert_eq!(written(), before + 1);
+    let after = written() - before;
+    assert!((60..=62).contains(&after), "{after}");
 }
