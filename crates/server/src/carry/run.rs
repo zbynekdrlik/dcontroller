@@ -17,8 +17,8 @@ use dcontroller_api as api;
 use tracing::{info, warn};
 
 use super::rows::{Ran, There, Way, at, carry_row, not_ok, rx, said, settle, step};
-use crate::change::Sent;
 use crate::change::recase::{self, Recased};
+use crate::change::{Sent, Subscribed};
 
 /// What a run renames and the receiver channels it carries: a device
 /// (each row keeps its TX label, at the device's new name) or one TX
@@ -176,7 +176,7 @@ pub trait Dante {
     /// label must be none of them.
     fn labels(&mut self) -> Result<Vec<String>, String>;
     /// One subscription change.
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult;
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> Subscribed;
     /// The pause between two read-backs ([`crate::scenes::SETTLE_EVERY`]).
     fn wait(&mut self);
     /// The time since the request came in.

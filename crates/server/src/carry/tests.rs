@@ -553,7 +553,7 @@ impl Dante for Net {
         unreachable!("a device's name has no temporary one")
     }
 
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> Subscribed {
         let k = self.key(&change.rx_device);
         let s = change.source.as_ref().unwrap();
         self.calls.push(format!(
@@ -563,10 +563,13 @@ impl Dante for Net {
         self.clock += self.write_takes;
         if self.no_answer(&k) {
             // Not read back: no channel, as the change log answers it.
-            return api::ChangeResult {
-                ok: false,
-                message: "read before: 0x1000: no reply within the wait".into(),
-                channel: None,
+            return Subscribed {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: "read before: 0x1000: no reply within the wait".into(),
+                    channel: None,
+                },
+                answered: false,
             };
         }
         let sends = format!("subscribe {k} {} ", change.rx_channel);
@@ -590,10 +593,13 @@ impl Dante for Net {
                 c.clone()
             });
             self.somebody();
-            return api::ChangeResult {
-                ok: false,
-                message: "device refused: busy".into(),
-                channel: now,
+            return Subscribed {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: "device refused: busy".into(),
+                    channel: now,
+                },
+                answered: true,
             };
         }
         let ch = self
@@ -606,10 +612,13 @@ impl Dante for Net {
         ch.source.clone_from(&change.source);
         self.pending.insert((k, change.rx_channel), self.settle);
         self.somebody();
-        api::ChangeResult {
-            ok: true,
-            message: "done, read back from the device".into(),
-            channel: None,
+        Subscribed {
+            result: api::ChangeResult {
+                ok: true,
+                message: "done, read back from the device".into(),
+                channel: None,
+            },
+            answered: true,
         }
     }
 

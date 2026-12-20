@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::super::run::{Dante, run};
 use super::super::tests::{Repatch, says_all_is_well, up_to};
 use super::*;
-use crate::change::Sent;
+use crate::change::{Sent, Subscribed};
 use crate::scenes::SETTLE_EVERY;
 
 const DEV: &str = "stage-rack";
@@ -621,7 +621,7 @@ impl Dante for Net {
         Ok(vec![self.label.clone(), "Hand mic".into()])
     }
 
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> Subscribed {
         let s = change.source.as_ref().unwrap();
         let k = change.rx_device.clone();
         self.calls.push(format!(
@@ -629,10 +629,13 @@ impl Dante for Net {
             change.rx_channel, s.channel, s.device
         ));
         if self.no_answer(&k) {
-            return api::ChangeResult {
-                ok: false,
-                message: "read before: 0x1000: no reply within the wait".into(),
-                channel: None,
+            return Subscribed {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: "read before: 0x1000: no reply within the wait".into(),
+                    channel: None,
+                },
+                answered: false,
             };
         }
         if self
@@ -643,10 +646,13 @@ impl Dante for Net {
             let rx = &self.rx[&k];
             let now = rx.iter().find(|c| c.channel == change.rx_channel).cloned();
             self.somebody();
-            return api::ChangeResult {
-                ok: false,
-                message: "device refused: busy".into(),
-                channel: now,
+            return Subscribed {
+                result: api::ChangeResult {
+                    ok: false,
+                    message: "device refused: busy".into(),
+                    channel: now,
+                },
+                answered: true,
             };
         }
         let ch = self
@@ -659,10 +665,13 @@ impl Dante for Net {
         ch.source.clone_from(&change.source);
         self.pending.insert((k, change.rx_channel), self.settle);
         self.somebody();
-        api::ChangeResult {
-            ok: true,
-            message: "done".into(),
-            channel: None,
+        Subscribed {
+            result: api::ChangeResult {
+                ok: true,
+                message: "done".into(),
+                channel: None,
+            },
+            answered: true,
         }
     }
 

@@ -273,11 +273,13 @@ fn try_row(
     if !ran.sent.contains(row) {
         ran.sent.push(row.clone());
     }
-    let r = d.subscribe(&api::SubscriptionChange {
-        rx_device: row.rx_device.clone(),
-        rx_channel: row.rx_channel,
-        source: Some(target.clone()),
-    });
+    let r = d
+        .subscribe(&api::SubscriptionChange {
+            rx_device: row.rx_device.clone(),
+            rx_channel: row.rx_channel,
+            source: Some(target.clone()),
+        })
+        .result;
     if r.ok {
         ran.broken.retain(|b| b.row != *row);
         return Ok(There::Sent(target));

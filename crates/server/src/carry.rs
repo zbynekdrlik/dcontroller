@@ -36,7 +36,7 @@ use dstack::discover::Device;
 use tracing::{info, warn};
 
 use crate::asked::{self, Asked};
-use crate::change::{Changes, Sent};
+use crate::change::{Changes, Sent, Subscribed};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
 use crate::scenes::Scenes;
@@ -339,7 +339,7 @@ impl run::Dante for Live<'_> {
             .rename_to(self.dante, self.asked.user, &req, at)
     }
 
-    fn subscribe(&mut self, change: &api::SubscriptionChange) -> api::ChangeResult {
+    fn subscribe(&mut self, change: &api::SubscriptionChange) -> Subscribed {
         let target = self.target(&change.rx_device);
         self.changes
             .apply_to(self.dante, self.asked.user, change, target)

@@ -303,3 +303,14 @@ fn a_checked_change_is_sent_only_on_the_expected_source_and_in_time() {
         NOT_IN_TIME
     );
 }
+
+#[test]
+fn a_lost_reply_is_no_answer_and_a_refusal_is_one() {
+    let op = 0x3010;
+    assert!(answered(None));
+    assert!(answered(Some(&ReadError::Refused { op, status: 0x22 })));
+    assert!(answered(Some(&ReadError::Malformed { op })));
+    assert!(!answered(Some(&ReadError::Timeout { op })));
+    let kind = std::io::ErrorKind::ConnectionRefused;
+    assert!(!answered(Some(&ReadError::Io { op, kind })));
+}
