@@ -340,3 +340,73 @@ fn a_machine_says_every_problem_of_its_machine_service_in_amber() {
     let rows = rows_of(&g, machine_node_of(&g, "cam2").unwrap());
     assert_eq!(rows.len(), 2);
 }
+
+#[test]
+fn the_event_sets_words_lead_an_obs_rows_lines_and_say_nothing_twice() {
+    let (d, v, mut s) = snv();
+    let o = obs(&mut s);
+    o.health = Some("bad".into());
+    o.problems = vec!["no scene is on air".into()];
+    let lines = |ready: &[&str]| {
+        let mut g = build(&d, None, Span::H1);
+        with_video(&mut g, &v, Span::H1);
+        crate::services::with_services(&mut g, &s, &d, Some(&v));
+        let i = chosen_box(&g, Some(&Sel::Service { id: OBS.into() })).unwrap();
+        g.nodes[i].ready = ready
+            .iter()
+            .map(|w| ("not working", (*w).to_owned()))
+            .collect();
+        rows(&with_machines(&g, &d, Some(&v), &s, &[]), "strih-snv")
+            .remove(0)
+            .2
+    };
+    assert_eq!(
+        lines(&["OBS: no frames"]),
+        ["OBS: no frames", "no scene is on air"]
+    );
+    // Its why is the service's own problem: one line.
+    assert_eq!(
+        lines(&["OBS: no scene is on air"]),
+        ["OBS: no scene is on air"]
+    );
+}
+
+#[test]
+fn an_obs_box_whose_service_names_no_machine_is_one_box() {
+    // An older OBS service: its node stands alone, as one box with both.
+    let (d, v, mut s) = snv();
+    s.retain(|x| x.id == OBS);
+    s[0].machine = None;
+    s[0].health = Some("warn".into());
+    s[0].problems = vec!["the recording disk is full".into()];
+    let map = |s: &[Service]| {
+        let mut g = build(&d, None, Span::H1);
+        with_video(&mut g, &v, Span::H1);
+        crate::services::with_services(&mut g, s, &d, Some(&v));
+        let g = only(&with_machines(&g, &d, Some(&v), s, &[]), Layer::Video);
+        let i = chosen_box(&g, Some(&Sel::Service { id: OBS.into() })).unwrap();
+        assert_eq!(g.nodes[i].name, "strih-snv");
+        let drawing = svg(&g, &layout(&g), None);
+        let boxes: Vec<String> = drawing
+            .split("<g ")
+            .map(|t| t.split("</g>").next().unwrap().to_owned())
+            .filter(|t| t.contains(r#"data-testid="map-node""#))
+            .collect();
+        assert_eq!(boxes.len(), 3, "{boxes:?}");
+        boxes
+            .into_iter()
+            .find(|t| t.contains(r#"data-node="strih-snv""#))
+            .unwrap()
+    };
+    let b = map(&s);
+    assert!(b.starts_with(r#"class="node video warn"#), "{b}");
+    assert!(b.contains(r#" data-service="10.77.9.22:8899""#), "{b}");
+    assert!(b.contains(">video · obs v0.4.90</text>"), "{b}");
+    assert!(b.contains(">the recording disk is full</text>"), "{b}");
+    s[0].health = Some("ok".into());
+    s[0].problems.clear();
+    s[0].state = Some("off".into());
+    let b = map(&s);
+    assert!(b.starts_with(r#"class="node video off"#), "{b}");
+    assert!(b.contains(">off</text>"), "{b}");
+}

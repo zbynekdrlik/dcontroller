@@ -74,7 +74,10 @@ Whatever dcontroller reads at one of `machine.addresses` joins that machine: a D
 A machine may run one more service, the machine service, for what belongs to no single service. Its first job is the list of services, so that a switched-off or crashed service is still found.
 
 - It follows §1-§3. Its `app` is `machine`.
-- Its status adds `services: [{id, app, status_url}]`: every rig service this machine can run, also those that are off or down.
+- Its status adds `services: [{id, app, status_url}]`: every rig service this machine can run, also those that are off or down. An entry may also say:
+  - `active`: the state of the service's unit, in systemd's word (`active`, `inactive`, `failed` and so on; `unknown` when it cannot be read);
+  - `state`: the service's own `state` (§3) as the machine last read it, `null` when it read none.
+- dcontroller does not ask a listed service that does not run (`active` is `inactive`, `failed` or `deactivating`, and no `state` was read). So the machine service names in its `problems` each service that should run and does not.
 - `GET /api/machines` answers the venue's machines that this one knows: `[{name, status_url}]`. dcontroller's config can then hold one address per site.
 
 mediabox runs it on the boxes it sets up (camera-box#1602). On other PCs it stays open until it is agreed per PC.
