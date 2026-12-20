@@ -416,9 +416,10 @@ impl Dante for Net {
         Ok(out)
     }
 
-    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+    fn rename(&mut self, from: &str, to: &str) -> Sent {
         self.calls.push(format!("rename {from} -> {to}"));
         let ok = !self.refuse_rename && !(self.refuse_back && to == "mics");
+        let before = Some(self.tx.clone());
         if ok {
             let old = std::mem::replace(&mut self.tx, to.to_owned());
             // Its own subscriptions move with it, as Dante devices do.
@@ -436,8 +437,8 @@ impl Dante for Net {
             .rename_reads
             .clone()
             .unwrap_or_else(|| Some(self.tx.clone()));
-        (
-            api::ChangeResult {
+        Sent {
+            result: api::ChangeResult {
                 ok,
                 message: if ok {
                     format!("done, read back from the device: {to}")
@@ -446,8 +447,10 @@ impl Dante for Net {
                 },
                 channel: None,
             },
+            before,
             back,
-        )
+            answered: ok,
+        }
     }
 
     fn name(&mut self, device: &str) -> Option<String> {

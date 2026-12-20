@@ -34,7 +34,7 @@ use dstack::device::valid_device_name;
 use dstack::discover::Device;
 use tracing::{info, warn};
 
-use crate::change::Changes;
+use crate::change::{Changes, Sent};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
 use crate::scenes::Scenes;
@@ -294,7 +294,7 @@ impl run::Dante for Live<'_> {
         }
     }
 
-    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+    fn rename(&mut self, from: &str, to: &str) -> Sent {
         let (device, target) = match &self.what {
             Subject::Device { .. } => (from.to_owned(), api::RenameTarget::Device),
             Subject::Tx { device, channel } => (device.clone(), api::RenameTarget::Tx(*channel)),

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use super::super::run::{Dante, run};
 use super::*;
+use crate::change::Sent;
 
 const DEV: &str = "stage-rack";
 
@@ -494,9 +495,10 @@ impl Dante for Net {
         Ok(out)
     }
 
-    fn rename(&mut self, from: &str, to: &str) -> (api::ChangeResult, Option<String>) {
+    fn rename(&mut self, from: &str, to: &str) -> Sent {
         self.calls.push(format!("rename {from} -> {to}"));
         let ok = !self.refuse_rename && !(self.refuse_back && to == FIRST);
+        let before = Some(self.label.clone());
         if ok {
             to.clone_into(&mut self.label);
         }
@@ -505,14 +507,16 @@ impl Dante for Net {
             .clone()
             .unwrap_or_else(|| Some(self.label.clone()));
         let message = if ok { "done" } else { "device refused: no" };
-        (
-            api::ChangeResult {
+        Sent {
+            result: api::ChangeResult {
                 ok,
                 message: message.into(),
                 channel: None,
             },
+            before,
             back,
-        )
+            answered: ok,
+        }
     }
 
     fn name(&mut self, _current: &str) -> Option<String> {

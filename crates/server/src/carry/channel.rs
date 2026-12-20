@@ -650,7 +650,9 @@ fn reset_then_plan(
         target: api::RenameTarget::Tx(planned.channel),
         name: None,
     };
-    let (sent, back) = changes.rename_to(dante, user, &req, target.clone());
+    let crate::change::Sent {
+        result: sent, back, ..
+    } = changes.rename_to(dante, user, &req, target.clone());
     // Its TX labels after the reset, a few tries apart (one missed
     // answer must not leave the rows behind); none for a reset that changed
     // nothing: the scenes' switch lock is held meanwhile.
