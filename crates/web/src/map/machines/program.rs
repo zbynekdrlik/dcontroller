@@ -410,3 +410,49 @@ fn an_obs_box_whose_service_names_no_machine_is_one_box() {
     assert!(b.starts_with(r#"class="node video off"#), "{b}");
     assert!(b.contains(">off</text>"), "{b}");
 }
+
+#[test]
+fn an_obs_stands_in_its_pc_while_only_its_dante_audio_is_lost() {
+    // No video line ends at the OBS's node; its Dante input lost samples,
+    // so it has a box: a row of its PC, as with a line.
+    let lost = |l: [u64; 4]| VideoConn {
+        id: "dante".into(),
+        node: "strih-snv".into(),
+        sink: "strih-snv".into(),
+        sink_input: "dante-input".into(),
+        kind: "dante".into(),
+        direction: "in".into(),
+        lost_5m: l[0],
+        lost_1h: l[1],
+        lost_3h: l[2],
+        lost_6h: l[3],
+        ..VideoConn::default()
+    };
+    let (d, mut v, s) = snv();
+    for l in [[7, 7, 7, 7], [0, 0, 0, 7], [0, 0, 0, 0]] {
+        v.connections = vec![lost(l)];
+        for span in [Span::M5, Span::H1, Span::H3, Span::H6] {
+            let mut g = build(&d, None, span);
+            with_video(&mut g, &v, span);
+            crate::services::with_services(&mut g, &s, &d, Some(&v));
+            // The page's video boxes and the grouping's are the same.
+            let boxes: Vec<&str> = g
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Video)
+                .map(|n| n.name.as_str())
+                .collect();
+            let all = parts_of(&d, Some(&v), &s);
+            let parts: Vec<&str> = all
+                .iter()
+                .filter(|p| p.kind == Kind::Video)
+                .map(|p| p.name.as_str())
+                .collect();
+            assert_eq!(boxes, parts, "{l:?} {span:?}");
+            // So the OBS is a row of its PC, whichever box it is.
+            let g = with_machines(&g, &d, Some(&v), &s, &[]);
+            let i = super::super::service_node_of(&g, OBS).unwrap();
+            assert_eq!(g.nodes[i].of, machine_node_of(&g, "strih-snv"));
+        }
+    }
+}

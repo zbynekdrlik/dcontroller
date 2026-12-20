@@ -1038,3 +1038,46 @@ fn an_obs_service_and_the_video_node_of_its_box_are_one_part() {
     let parts = parts_of(&d, Some(&v), &[vcapture]);
     assert!(part_names(&parts).contains(&"10.77.9.62:8896"));
 }
+
+#[test]
+fn an_obs_box_with_lost_dante_audio_and_no_video_line_is_one_part_too() {
+    // The Map draws a box for the node whose Dante input lost samples, also
+    // while no video line ends at it: its OBS service is that box's part,
+    // in its PC.
+    let (d, mut v, s) = snv_obs();
+    let dante = |sink: &str, lost: [u64; 4]| crate::VideoConn {
+        node: sink.into(),
+        sink: sink.into(),
+        sink_input: "dante-input".into(),
+        kind: "dante".into(),
+        direction: "in".into(),
+        lost_5m: lost[0],
+        lost_1h: lost[1],
+        lost_3h: lost[2],
+        lost_6h: lost[3],
+        ..crate::VideoConn::default()
+    };
+    // Whatever window the page shows: the server knows none.
+    for lost in [[7, 7, 7, 7], [0, 0, 0, 7]] {
+        v.connections = vec![dante("strih-snv", lost)];
+        let parts = parts_of(&d, Some(&v), &s);
+        assert_eq!(
+            part_names(&parts),
+            [
+                "strih-snv-obs",
+                "strih-snv",
+                "10.77.9.22:8893",
+                "10.77.9.204:8893",
+                "10.77.9.204:8899",
+            ]
+        );
+        assert_eq!(parts[1].kind, Kind::Video);
+        assert_eq!(parts[1].said.as_deref(), Some("strih-snv"));
+    }
+    // Nothing lost, or the node left out of the Map: no box of its own.
+    v.connections = vec![dante("strih-snv", [0; 4])];
+    assert!(!part_names(&parts_of(&d, Some(&v), &s)).contains(&"strih-snv"));
+    v.connections = vec![dante("strih-snv", [7; 4])];
+    v.left_out = vec!["strih-snv".into()];
+    assert!(!part_names(&parts_of(&d, Some(&v), &s)).contains(&"strih-snv"));
+}
