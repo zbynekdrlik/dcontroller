@@ -881,3 +881,193 @@ fn why_a_listed_service_is_not_asked_is_said_once_per_change() {
     assert_eq!(count(&third, "10.77.9.22:8770: switched off"), 1);
     assert_eq!((count(&third, twice), count(&third, no_url)), (0, 0));
 }
+
+/// What is true of a service and its machine service at one read.
+#[derive(Debug, Clone, Copy)]
+struct Now {
+    /// Its unit, in systemd's words.
+    active: &'static str,
+    enabled: &'static str,
+    /// The `state` its own status says; `None`: it does not answer.
+    state: Option<&'static str>,
+    /// Its machine service answers.
+    machine: bool,
+}
+
+/// What its row and its machine's must say at each read of a step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Want {
+    /// Its own row is ok at the step's last read.
+    Up,
+    /// Its own row stays ok at every read.
+    Kept,
+    /// From this read of the step on, its own row or its machine's says what
+    /// is wrong.
+    Down(u32),
+    /// Nothing is red of it and nobody names it, at every read.
+    Off,
+}
+
+/// cam2's machine service and its intercom, read by read as `read_all` asks
+/// them, on a clock of its own.
+struct Life {
+    services: Services,
+    clock: Instant,
+}
+
+impl Life {
+    const MACHINE: &str = "10.77.9.62:8893";
+    const ID: &str = "10.77.9.62:8793";
+    const NAME: &str = "intercom-cambox";
+
+    /// The machine's status as mediabox-status gives it (camera-box
+    /// `status.rs`): a stopped unit is its problem only when it starts at
+    /// boot; `state` as the service's own status says it.
+    fn status(now: Now) -> String {
+        let body = with_entry(CAM2, Life::NAME, |e| {
+            e["active"] = now.active.into();
+            e["units"][0]["active"] = now.active.into();
+            e["units"][0]["enabled"] = now.enabled.into();
+            e["state"] = now.state.into();
+        });
+        let mut v: Value = serde_json::from_str(&body).unwrap();
+        let named = now.enabled == "enabled" && now.active != "active";
+        v["health"] = if named { "warn" } else { "ok" }.into();
+        v["problems"] = if named {
+            let what = format!(
+                "{0}: {0}.service is {1} although it starts at boot (enabled)",
+                Life::NAME,
+                now.active
+            );
+            serde_json::json!([what])
+        } else {
+            serde_json::json!([])
+        };
+        v.to_string()
+    }
+
+    /// One round of the reader.
+    fn read(&mut self, now: Now) {
+        self.clock += READ_EVERY;
+        for id in self.services.due(self.clock) {
+            let body = if id == Life::MACHINE {
+                now.machine.then(|| Life::status(now))
+            } else {
+                assert_eq!(id, Life::ID);
+                now.state.map(|state| {
+                    serde_json::json!({"app": "intercom", "health": "ok", "state": state})
+                        .to_string()
+                })
+            };
+            let read = body
+                .ok_or_else(|| "Connection refused".to_owned())
+                .and_then(|b| parse(&id, &b));
+            self.services.take_in(&id, self.clock, read);
+        }
+        self.services.find_listed();
+    }
+
+    /// `reads` rounds of `now`, `want` checked after each.
+    fn step(&mut self, what: &str, now: Now, reads: u32, want: Want) {
+        for k in 1..=reads {
+            self.read(now);
+            let all = self.services.snapshot(Instant::now());
+            let own = all.iter().find(|s| s.id == Life::ID).map(|s| s.state().0);
+            let machine = by_id(&all, Life::MACHINE);
+            let silent = machine.unreachable();
+            let named = !silent && machine.problems.iter().any(|p| p.starts_with(Life::NAME));
+            let at = format!("{what}, read {k}: {now:?}, own {own:?}, named {named}");
+            let heard = if now.machine {
+                !silent
+            } else {
+                silent || k < MISSES
+            };
+            assert!(heard, "{at}");
+            match want {
+                Want::Up => assert!(k < reads || own == Some("ok") && !named, "{at}"),
+                Want::Kept => assert_eq!(own, Some("ok"), "{at}"),
+                Want::Down(from) => {
+                    assert!(k < from || own == Some("bad") || named || silent, "{at}");
+                    assert!(k < reads || own == Some("bad") || named, "{at}");
+                }
+                Want::Off => assert!(own != Some("bad") && !named, "{at}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_service_has_a_voice_through_its_whole_life_and_is_never_red_when_switched_off() {
+    // A unit that starts at boot (its machine names it when it is down),
+    // a static one and one whose `enabled` its machine cannot read (OBS's:
+    // neither is ever named). The last is switched off by its own state.
+    for enabled in ["enabled", "static", "unknown"] {
+        let mut life = Life {
+            services: Services::new(&[Life::MACHINE.to_owned()]),
+            clock: Instant::now(),
+        };
+        let runs = Now {
+            active: "active",
+            enabled,
+            state: Some("on"),
+            machine: true,
+        };
+        let dead = Now {
+            active: if enabled == "unknown" {
+                "inactive"
+            } else {
+                "failed"
+            },
+            state: None,
+            ..runs
+        };
+        let off = if enabled == "unknown" {
+            Now {
+                state: Some("off"),
+                ..runs
+            }
+        } else {
+            Now {
+                active: "inactive",
+                enabled: "disabled",
+                state: None,
+                ..runs
+            }
+        };
+        let silent = |n: Now| Now {
+            machine: false,
+            ..n
+        };
+        // Rounds until one that stopped answering is asked again.
+        let again = 2 + u32::try_from(DOWN_EVERY.as_secs() / READ_EVERY.as_secs()).unwrap();
+        let long = 3 * MISSES;
+        life.step("runs", runs, 3, Want::Up);
+        life.step("dies", dead, long, Want::Down(MISSES));
+        life.step("its machine dies too", silent(dead), long, Want::Down(1));
+        life.step("the machine returns", dead, long, Want::Down(1));
+        life.step("comes back", runs, again, Want::Up);
+        for reads in 1..MISSES {
+            let stopped = Now {
+                active: "inactive",
+                ..dead
+            };
+            life.step("restarts", stopped, reads, Want::Kept);
+            life.step("is back", runs, 2, Want::Kept);
+        }
+        life.step("is switched off", off, long, Want::Off);
+        life.step("its machine dies", silent(off), long, Want::Off);
+        life.step("the machine returns", off, long, Want::Off);
+        life.step("the machine dies again", silent(off), long, Want::Off);
+        life.step("is started meanwhile", silent(runs), again, Want::Up);
+        life.step(
+            "dies, nobody else speaks",
+            silent(dead),
+            long,
+            Want::Down(MISSES),
+        );
+        life.step("the machine returns", dead, long, Want::Down(1));
+        life.step("comes back", runs, again, Want::Up);
+        life.step("is switched off at once", off, 1, Want::Off);
+        life.step("and on", runs, again, Want::Up);
+    }
+}
