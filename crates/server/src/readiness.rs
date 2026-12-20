@@ -17,6 +17,9 @@
 //!   JSON pointer into its status) equals `equals` (default `true`).
 //! - `device = "<Dante device name>"`: ok while it is listed now.
 //! - `video = "<video node name>"`: ok while it answers.
+//! - `screen = "<video node name>"`: the cameraman's screen on that camera
+//!   node: ok while a monitor is connected and drawing (the node's
+//!   `display`, vstack#106); idle while it shows nothing.
 //! - `video_line = "<video connection id>"`: ok while its node reports it
 //!   (within [`LINE_FRESH_S`]) and frames arrive: the frames its newest
 //!   read received (`VideoConn.received`, camera-box's `frames_received`
@@ -78,6 +81,9 @@ pub struct Entry {
     /// A video connection by its id.
     #[serde(default)]
     pub video_line: Option<String>,
+    /// The cameraman's screen of a camera, by its video node's name.
+    #[serde(default)]
+    pub screen: Option<String>,
 }
 
 impl Entry {
@@ -88,6 +94,7 @@ impl Entry {
             (ReadKind::Device, &self.device),
             (ReadKind::Video, &self.video),
             (ReadKind::VideoLine, &self.video_line),
+            (ReadKind::Screen, &self.screen),
         ]
         .into_iter()
         .find_map(|(k, t)| Some((k, t.as_ref()?.trim().to_owned())))
@@ -125,10 +132,10 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
             return Err(format!("event {name:?} is named twice in [[event]]"));
         }
         names.push(name);
-        let reads = [&e.service, &e.device, &e.video, &e.video_line];
+        let reads = [&e.service, &e.device, &e.video, &e.video_line, &e.screen];
         if reads.iter().filter(|r| r.is_some()).count() != 1 {
             return Err(format!(
-                "event {name:?}: names exactly one read: service, device, video or video_line"
+                "event {name:?}: names exactly one read: service, device, video, video_line or screen"
             ));
         }
         if let Some(t) = reads.into_iter().flatten().next()
@@ -186,6 +193,7 @@ pub fn judge(
                 ReadKind::Device => device(&read.target, devices),
                 ReadKind::Video => video_node(&read.target, video),
                 ReadKind::VideoLine => video_line(&read.target, video),
+                ReadKind::Screen => screen(&read.target, video),
             };
             api::ReadyItem {
                 name: e.name.trim().to_owned(),
@@ -297,6 +305,40 @@ fn video_node(name: &str, v: &api::VideoReport) -> (ReadyState, String) {
         Some(e) if e == svc::NOT_ASKED => (ReadyState::Off, e.clone()),
         Some(e) => (ReadyState::Off, format!("not read: {e}")),
         None => (ReadyState::Ok, "answers".to_owned()),
+    }
+}
+
+/// The cameraman's screen on a camera node: off while the node does not
+/// answer ([`video_node`]), says nothing about a screen or has no monitor
+/// connected; idle while the monitor shows nothing; else ok.
+fn screen(name: &str, v: &api::VideoReport) -> (ReadyState, String) {
+    let (state, why) = video_node(name, v);
+    if state != ReadyState::Ok {
+        return (state, why);
+    }
+    let screen = v
+        .nodes
+        .iter()
+        .find(|n| n.name.eq_ignore_ascii_case(name))
+        .and_then(|n| n.screen.as_ref());
+    match screen {
+        None => (
+            ReadyState::Off,
+            "the camera says nothing about a screen".to_owned(),
+        ),
+        Some(s) if !s.connected => (ReadyState::Off, "no monitor connected".to_owned()),
+        Some(s) if !s.drawing => (
+            ReadyState::Idle,
+            "a monitor is connected but shows nothing".to_owned(),
+        ),
+        Some(s) => (
+            ReadyState::Ok,
+            match s.source.as_deref() {
+                Some("local") => "shows its own camera".to_owned(),
+                Some(x) => format!("shows {x}"),
+                None => "shows a picture".to_owned(),
+            },
+        ),
     }
 }
 
