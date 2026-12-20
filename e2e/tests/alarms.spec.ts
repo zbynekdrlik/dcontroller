@@ -1,0 +1,107 @@
+import { test, expect, type ConsoleMessage } from "@playwright/test";
+import { DSYNC, EVENT, INTERCOM, VIDEO, nav } from "../env";
+
+// The venue's alarms (#259 step 5): the box judges by itself what its
+// readers see while a production runs, and every page shows the open ones
+// in one line. The stand-ins lose pictures in every spec (the OBS input,
+// the camera's capture, OBS's Dante audio), so with no production they are
+// the Map's colours and no alarm; the hub's double says when one runs.
+// The judge, the tracker and the restart are unit-tested with given times
+// (`crates/server/src/alarms`); here the real loop, its waits included.
+
+type Alarm = { key: string; words: string; last: string; project: string; start: number; end: number | null; reason: string | null; production: string };
+type Alarms = { production: string | null; judged_s: number | null; open: Alarm[]; ended: Alarm[]; error: string | null };
+
+const LOST = `lost:${VIDEO.conn}`;
+const LINE = `event:${EVENT.line}`;
+const CLOCK = `clock-service:${DSYNC.up}`;
+const PAGES = ["routing", "meters", "switches", "scenes", "clock", "network", "changes", "rig-test", "map-tables", "map"];
+
+const tell = (url: string, method = "POST") => fetch(`http://${url}`, { method }).then((r) => r.json());
+
+test("what goes wrong during a production is an alarm on every page until it ends", async ({ page }) => {
+  test.setTimeout(480_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const alarms = async (): Promise<Alarms> => (await page.request.get("/api/alarms")).json();
+  const open = async () => (await alarms()).open.map((a) => a.key).sort();
+  const ended = async (key: string) => (await alarms()).ended.filter((a) => a.key === key).map((a) => a.reason);
+  const lostNow = async () => {
+    const v = await (await page.request.get("/api/video")).json();
+    return v.connections.find((c: { id: string }) => c.id === VIDEO.conn)?.lost_5m ?? 0;
+  };
+
+  // No production: the line loses pictures, the Map is red, no alarm.
+  await expect.poll(lostNow, { timeout: 120_000 }).toBeGreaterThan(1);
+  await expect.poll(async () => (await alarms()).production, { timeout: 30_000 }).toBe("off");
+  const before = await alarms();
+  expect(before.open).toEqual([]);
+  expect(before.judged_s).toBeLessThan(20);
+  const read = page.waitForResponse((r) => r.url().endsWith("/api/alarms") && r.ok());
+  await page.goto("/#map");
+  await read;
+  const line = page.getByTestId("alarms");
+  await expect(page.getByTestId("map")).toBeVisible();
+  await expect(line).toHaveCount(0);
+
+  try {
+    // It starts, and a clock loses its lock.
+    await tell(`${INTERCOM.at}/_test/live?on=1`);
+    await tell(`${DSYNC.up}/lock?locked=0`, "GET");
+    const all = [`capture:${VIDEO.cam}`, CLOCK, `event:${EVENT.missing}`, LOST, `lost:dante:${VIDEO.obs}:dante-input`].sort();
+    await expect.poll(open, { timeout: 150_000, intervals: [2_000] }).toEqual(all);
+    const a = (await alarms()).open.find((x) => x.key === LOST)!;
+    expect(a.words).toMatch(new RegExp(`^${VIDEO.cam} → ${VIDEO.obs}: \\d+ pictures damaged in 5 min$`));
+    expect([a.project, a.production, a.end, a.reason]).toEqual(["obs", "on", null, null]);
+
+    // Its line on the page: each by its newest words, the clock's too, so
+    // the clock alarm does not say it again.
+    await expect(line).toContainText(`${VIDEO.cam} → ${VIDEO.obs}: `, { timeout: 15_000 });
+    await expect(line).toHaveAttribute("role", "alert");
+    await expect(line).toContainText(`${DSYNC.up} clock: PTP not locked (mode ACQ)`);
+    await expect(line).toContainText(`${EVENT.missing} off: not on the Dante network`);
+    await expect(page.getByTestId("dsync-alarm")).toHaveCount(0);
+    await expect(line.getByTestId("alarm-open")).toHaveCount(5);
+    await tell(`${DSYNC.up}/lock?locked=1`, "GET");
+    await tell(`${VIDEO.nodes}/_test/still?on=1`, "GET");
+    for (const slug of PAGES) {
+      await nav(page, slug);
+      await expect(line, slug).toBeVisible();
+      await expect(line, slug).toContainText(`${VIDEO.cam} → ${VIDEO.obs}: `);
+    }
+    // An alarm links its place on the Map.
+    await line.getByTestId("alarm-open").filter({ hasText: `${VIDEO.cam} → ${VIDEO.obs}` }).click();
+    await expect(page).toHaveURL(/#map\/video\/jxs/);
+    await expect(page.getByTestId("map-title")).toContainText(VIDEO.cam);
+
+    // Its frames stand still: the event's entry is the one alarm of the
+    // line, what it lost a part of it.
+    await expect.poll(open, { timeout: 90_000, intervals: [2_000] }).toContain(LINE);
+    expect(await open()).not.toContain(LOST);
+    expect(await ended(LOST)).toEqual([`part of: ${EVENT.line} not working: no frames received in the newest read`]);
+    await expect(line).toContainText(`${EVENT.line} not working: no frames`, { timeout: 15_000 });
+    await tell(`${VIDEO.nodes}/_test/still?on=0`, "GET");
+    // The clock locked again: over once it stayed so.
+    await expect.poll(() => ended(CLOCK), { timeout: 90_000, intervals: [2_000] }).toEqual(["over"]);
+    await expect(line).not.toContainText(DSYNC.up, { timeout: 15_000 });
+    await expect.poll(() => ended(LINE), { timeout: 90_000, intervals: [2_000] }).toEqual(["over"]);
+    await expect.poll(open, { timeout: 60_000, intervals: [2_000] }).toContain(LOST);
+  } finally {
+    await tell(`${VIDEO.nodes}/_test/still?on=0`, "GET");
+    await tell(`${DSYNC.up}/lock?locked=1`, "GET");
+    await tell(`${INTERCOM.at}/_test/live?on=0`);
+  }
+  // The production over: its open alarms end with that reason, the line
+  // goes while the pictures are still lost.
+  await expect.poll(open, { timeout: 120_000, intervals: [2_000] }).toEqual([]);
+  expect((await ended(LOST))[0]).toBe("the production ended");
+  expect(await ended(`event:${EVENT.missing}`)).toEqual(["the production ended"]);
+  expect((await alarms()).production).toBe("off");
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  expect(await lostNow()).toBeGreaterThan(1);
+  for (const a of (await alarms()).ended) expect(a.end!, a.key).toBeGreaterThanOrEqual(a.start);
+  expect(msgs).toEqual([]);
+});

@@ -159,7 +159,8 @@ export const SERVICE = {
 // An intercom hub under the same contract (#198): status only (no config,
 // no schema), with `links`, one per leg. Its box also stands under the test
 // device's. `POST /_test/link?id=<leg>&health=<word>` sets a leg's health,
-// `POST /_test/reset` puts every leg back to "ok".
+// `POST /_test/reset` puts every leg back to "ok". It also says whether a
+// production runs (#259): `POST /_test/live?on=1`.
 export const INTERCOM = {
   at: `${routed.ip}:18791`,
   phone: "phone-e2e",

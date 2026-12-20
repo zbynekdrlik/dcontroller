@@ -167,6 +167,11 @@ function startVideo(): Promise<Server[]> {
   // /_test/obs?problem=<words>` gives it a problem, without words none.
   const obs = JSON.parse(readFileSync(resolve(__dirname, "fixtures/rig-status-2026-12-20/strih-snv-obs.json"), "utf8"));
   let problem: string | null = null;
+  // The frames its camera input received: `GET /_test/still?on=1` makes
+  // them stand still (a frozen input keeps answering with the same count,
+  // #259), `on=0` lets them go on.
+  let still = false;
+  let received = 0;
   const list = listen(VIDEO.list, (url) =>
     url === "/video-nodes.json"
       ? {
@@ -185,6 +190,10 @@ function startVideo(): Promise<Server[]> {
     if (url.startsWith("/_test/obs")) {
       problem = new URL(url, "http://x").searchParams.get("problem");
       return { problem };
+    }
+    if (url.startsWith("/_test/still")) {
+      still = new URL(url, "http://x").searchParams.get("on") === "1";
+      return { still };
     }
     const head = { schema: 1, read_at: new Date().toISOString(), run_start: "2026-11-20T00:00:00Z", run_id: "e2e:1" };
     // A cambox's read as camera-box 1.8.19 serves it: its outputs, the same
@@ -213,6 +222,7 @@ function startVideo(): Promise<Server[]> {
     }
     if (url !== "/obs.json") return null;
     reads += 1;
+    if (!still) received += 500;
     return {
       ...head,
       node: VIDEO.obs,
@@ -236,7 +246,7 @@ function startVideo(): Promise<Server[]> {
           kind: "jxs",
           direction: "in",
           latency_ms: 40 + (reads % 3),
-          frames_received: reads * 500,
+          frames_received: received,
           frames_duplicated: 0,
           frames_skipped: 0,
           // camera-box's OBS read: lost slices, the pictures they damaged,
@@ -776,7 +786,9 @@ function startVdisplay(at: string): Promise<Server> {
 // hub's (#213, intercom-hub 1.9.51's own `/api/schema` and a config of
 // that shape, `e2e/fixtures/intercom-*.json`): a group of items with the
 // same fields, an ETag per revision, a PUT that takes If-Match. `POST
-// /_test/reset` puts every leg back to "ok" and the first config back.
+// /_test/reset` puts every leg back to "ok" and the first config back. Its
+// `event_live` is the suite's production (#259, `[alarms]` in the config):
+// false until `POST /_test/live?on=1`.
 function startIntercom(at: string): Promise<Server> {
   const legs = () => [
     { id: "desk", to: SERVICE.device, kind: "dante", direction: "both", health: "ok", problems: [] as string[], detail: "48 kHz · RX 4 / TX 0" },
@@ -790,6 +802,7 @@ function startIntercom(at: string): Promise<Server> {
   let rev = 1;
   const etag = () => `"ic${rev}"`;
   let links = legs();
+  let live = false;
   const [host, port] = at.split(":");
   return new Promise((ok, fail) => {
     const server = createServer((req, res) => {
@@ -803,7 +816,7 @@ function startIntercom(at: string): Promise<Server> {
         const url = new URL(req.url ?? "/", "http://x");
         const at = `${req.method} ${url.pathname}`;
         if (at === "GET /api/status")
-          send(200, { app: "intercom", version: "0.4.0", run_id: "e2e-hub", health: "ok", problems: [], links, clients: 2 });
+          send(200, { app: "intercom", version: "0.4.0", run_id: "e2e-hub", health: "ok", problems: [], links, clients: 2, event_live: live });
         else if (at === "GET /api/config") send(200, config, true);
         else if (at === "GET /api/schema") send(200, schema);
         else if (at === "GET /api/sources") send(200, { errors: [] });
@@ -823,8 +836,12 @@ function startIntercom(at: string): Promise<Server> {
             leg.problems = health === "bad" ? ["no packets for 4 s"] : [];
             send(200, { ok: true });
           }
+        } else if (at === "POST /_test/live") {
+          live = url.searchParams.get("on") === "1";
+          send(200, { live });
         } else if (at === "POST /_test/reset") {
           links = legs();
+          live = false;
           config = first();
           rev += 1;
           send(200, { ok: true });
