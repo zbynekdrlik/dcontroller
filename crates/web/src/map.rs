@@ -909,14 +909,22 @@ pub fn video_missing(c: &dcontroller_api::VideoConn, span: Span) -> dcontroller_
     }
 }
 
-/// What a line misses, as its label says it: its lost (damaged) ones as
-/// before while that is all, else each kind apart.
+/// What a line misses, as its label says it: each kind it has (never
+/// arrived, late, then its lost or damaged ones), so it fits beside its
+/// latency; its lost ones as before while that is all.
 pub fn missing_words(c: &dcontroller_api::VideoConn, m: dcontroller_api::Missing) -> String {
     if m.late == 0 && m.nothing == 0 {
-        video_loss(c, m.lost)
-    } else {
-        m.words(if c.kind == "jxs" { "damaged" } else { "lost" })
+        return video_loss(c, m.lost);
     }
+    [
+        (m.nothing > 0).then(|| format!("{} never arrived", num(m.nothing))),
+        (m.late > 0).then(|| format!("{} late", num(m.late))),
+        (m.lost > 0).then(|| video_loss(c, m.lost)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// The place of the Map's window `span` in a link's per-window counts.
