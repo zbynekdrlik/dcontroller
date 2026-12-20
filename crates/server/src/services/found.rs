@@ -467,8 +467,9 @@ impl Services {
     /// Every [`MACHINES_EVERY`], asks each machine service the box's
     /// config names for the venue's other machine services and takes them
     /// in, without those of a machine whose machine service the config
-    /// names at another address (#259). A machine service that does not
-    /// answer it keeps what it found.
+    /// names at another address (#259). One it names no more goes after
+    /// [`MISSES`] answers in a row ([`Self::count_machines`]); a machine
+    /// service that does not answer it keeps what it found.
     pub(super) fn find_machines(&self) {
         {
             let mut at = self.machines_at.lock().unwrap_or_else(|e| e.into_inner());
@@ -505,16 +506,52 @@ impl Services {
                 .and_then(|(v, _)| machines_listed(&v));
             match read {
                 Ok((all, bad)) => {
+                    let kept = self.count_machines(by, Some(&all));
                     let listed: Vec<Listed> = all
                         .into_iter()
                         .filter(|(id, name)| !again(id, name.as_deref()))
                         .map(|(id, _)| (id, None))
+                        .chain(kept)
                         .collect();
                     self.take_list(by, List::Machines, &listed, &bad);
                 }
-                Err(e) => debug!(service = %by, error = %e, "services: machines not read"),
+                Err(e) => {
+                    debug!(service = %by, error = %e, "services: machines not read");
+                    self.count_machines(by, None);
+                }
             }
         }
+    }
+
+    /// Counts `by`'s answer to `GET /api/machines`, `all` it lists, on
+    /// each machine service it found so (#259), as [`Self::count_unasked`]
+    /// counts a `services` list: one goes only after [`MISSES`] answers in
+    /// a row that name it no more. The ones not named that stay; `None`
+    /// (not read): the count starts anew.
+    fn count_machines(&self, by: &str, all: Option<&[Listed]>) -> Vec<Listed> {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let mut kept = Vec::new();
+        let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
+        let found = |s: &Slot| {
+            s.found
+                .as_ref()
+                .is_some_and(|f| f.list == List::Machines && same(&f.by, by))
+        };
+        for s in slots.iter_mut().filter(|s| found(s)) {
+            let Some(all) = all else {
+                s.unasked = 0;
+                continue;
+            };
+            if all.iter().any(|(id, _)| same(id, &s.service.id)) {
+                s.unasked = 0;
+                continue;
+            }
+            s.unasked += 1;
+            if s.unasked < MISSES {
+                kept.push((s.service.id.clone(), None));
+            }
+        }
+        kept
     }
 
     /// Takes in `by`'s `list` as read: a slot for each id no slot has yet
