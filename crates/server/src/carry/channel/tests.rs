@@ -397,6 +397,8 @@ struct Net {
     rename_reads: Option<Option<String>>,
     /// Its label does not read on its own either.
     name_unread: bool,
+    /// The rack is not on this network: nothing of it connects or reads.
+    gone: bool,
     refuse_subscribe: Vec<(String, u16)>,
     calls: Vec<String>,
     /// The time gone: the waits (it answers at once).
@@ -425,6 +427,7 @@ impl Net {
             refuse_nth: Vec::new(),
             rename_reads: None,
             name_unread: false,
+            gone: false,
             refuse_subscribe: Vec::new(),
             calls: Vec::new(),
             clock: Duration::ZERO,
@@ -435,6 +438,7 @@ impl Net {
         let devices = self
             .rx
             .keys()
+            .filter(|n| !(self.gone && *n == DEV))
             .map(|n| {
                 let t = if n == DEV {
                     tx(&[&self.label, "Hand mic"])
@@ -445,6 +449,7 @@ impl Net {
             })
             .collect();
         api::Devices {
+            enabled: true,
             devices,
             ..api::Devices::default()
         }
@@ -462,7 +467,8 @@ impl Net {
                 let Some(s) = &c.source else {
                     return c;
                 };
-                let up = s.device.eq_ignore_ascii_case(DEV)
+                let up = !self.gone
+                    && s.device.eq_ignore_ascii_case(DEV)
                     && [self.label.as_str(), "Hand mic"]
                         .iter()
                         .any(|l| l.eq_ignore_ascii_case(&s.channel))
@@ -570,7 +576,7 @@ impl Dante for Net {
 
     fn name(&mut self, _current: &str) -> Option<String> {
         self.calls.push("name".into());
-        (!self.name_unread).then(|| self.label.clone())
+        (!self.name_unread && !self.gone).then(|| self.label.clone())
     }
 
     fn labels(&mut self) -> Result<Vec<String>, String> {
@@ -1007,6 +1013,167 @@ fn a_run_with_was_that_fails_puts_no_label_back_and_rolls_forward() {
     assert!(!whats(&r).iter().any(|(w, _)| *w == "restore name"));
 }
 
+/// The site while the stage rack is not on this network (it is at another
+/// one; its receivers and scene rows are here).
+fn without_the_rack() -> api::Devices {
+    let mut s = site();
+    s.devices.remove(0);
+    s
+}
+
+#[test]
+fn a_was_plan_of_a_device_not_on_this_network_lists_what_names_the_old_label_here() {
+    let p = plan(
+        &without_the_rack(),
+        &scenes(),
+        &ask(1, "LEAD", Some("vocal mic")),
+    )
+    .unwrap();
+    assert!(p.absent && p.renamed);
+    assert_eq!(
+        (
+            p.device.as_str(),
+            p.channel,
+            p.label.as_str(),
+            p.name.as_str()
+        ),
+        (DEV, 1, "vocal mic", "LEAD")
+    );
+    assert_eq!(
+        rows_of(&p),
+        vec![("band", 6, "Vocal mic"), ("foh", 1, "VOCAL MIC")]
+    );
+    assert_eq!(p.scenes[0].refs, 2);
+    assert_eq!(p.not_carried, vec!["spare 2 · Spare".to_string()]);
+    assert!(p.joining.is_empty() && p.joining_scenes.is_empty());
+    // A remembered one is named as it was seen last.
+    let mut off = without_the_rack();
+    off.absent.push(api::Absent {
+        device: dev("Stage-Rack", vec![], vec![]),
+        ..api::Absent::default()
+    });
+    let p = plan(&off, &scenes(), &ask(1, "LEAD", Some("Vocal mic"))).unwrap();
+    assert_eq!(p.device, "Stage-Rack");
+    // On the network it is read, as before.
+    let p = plan(&site(), &scenes(), &ask(1, "LEAD", Some("Vocal mic"))).unwrap();
+    assert!(!p.absent && !p.renamed);
+}
+
+#[test]
+fn a_plan_of_a_device_not_on_this_network_is_refused_when_nothing_could_be_meant() {
+    let s = without_the_rack();
+    let no = |d: &api::Devices, a: api::ChannelRename| plan(d, &scenes(), &a).unwrap_err();
+    let was = |name: &str| ask(1, "LEAD", Some(name));
+    let not_listed = "stage-rack is not listed (discovery off or device gone)";
+    // A rename or a reset needs the device itself.
+    assert_eq!(no(&s, ask(1, "LEAD", None)), not_listed);
+    assert_eq!(no(&s, reset(1)), not_listed);
+    // With discovery off no device is listed: that says nothing.
+    let mut dark = s.clone();
+    dark.enabled = false;
+    assert_eq!(no(&dark, was("Vocal mic")), not_listed);
+    // Nothing here names it (a mistyped device or label).
+    assert_eq!(
+        no(&s, was("Vocal mik")),
+        "nothing here names \"Vocal mik\" at stage-rack, which is not on the network"
+    );
+    assert!(
+        no(&s, was("Vo@x")).starts_with("not a Dante channel name: was \"Vo@x\""),
+        "{}",
+        no(&s, was("Vo@x"))
+    );
+    let mut zero = was("Vocal mic");
+    zero.channel = 0;
+    assert_eq!(no(&s, zero), "channel numbers start at 1");
+    let mut unread = s.clone();
+    unread.devices[1].channels = None;
+    assert!(no(&unread, was("Vocal mic")).starts_with("not read just now: foh"));
+}
+
+#[test]
+fn a_device_that_came_or_went_since_the_plan_is_looked_at_again() {
+    let req = ask(1, "LEAD", Some("Vocal mic"));
+    let away = plan(&without_the_rack(), &scenes(), &req).unwrap();
+    let mut back = site();
+    back.devices[0].channels.as_mut().unwrap().tx = tx(&["LEAD", "Hand mic"]);
+    let here = plan(&back, &scenes(), &req).unwrap();
+    assert_eq!(
+        changed_since(&away, &here).unwrap(),
+        "stage-rack is on the network now"
+    );
+    assert_eq!(
+        changed_since(&here, &away).unwrap(),
+        "stage-rack is not on the network now"
+    );
+}
+
+#[test]
+fn a_run_for_a_device_not_on_this_network_subscribes_and_asks_no_connection() {
+    let mut net = Net::new();
+    net.gone = true;
+    let mut p = net.plan("LEAD", Some(FIRST));
+    // A receiver may still say connected just after the rack went away.
+    for r in &mut p.subscriptions {
+        r.state = Some("connected".into());
+    }
+    let n = Cell::new(0);
+    let r = run(&mut net, &p, up_to(20), stored(&n));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.name, "LEAD");
+    assert_eq!(n.get(), 1);
+    assert_eq!(
+        net.sent(),
+        vec![
+            "subscribe band 6 <- LEAD@stage-rack",
+            "subscribe foh 1 <- LEAD@stage-rack",
+        ]
+    );
+    // Read back once, as subscribed: there is nothing to wait for.
+    assert!(!net.calls.contains(&"wait".to_string()));
+    assert!(
+        r.rows
+            .iter()
+            .all(|x| x.ok && x.state.as_deref() == Some("pending"))
+    );
+    assert_eq!(
+        r.steps[0].message,
+        "not sent: stage-rack is not on this network"
+    );
+}
+
+#[test]
+fn a_run_for_a_device_not_on_this_network_that_fails_still_moves_the_rest() {
+    let mut net = Net::new();
+    net.gone = true;
+    net.refuse_subscribe = vec![("band".into(), 6)];
+    let p = net.plan("LEAD", Some(FIRST));
+    let n = Cell::new(0);
+    let r = run(&mut net, &p, up_to(3), stored(&n));
+    assert!(!r.ok && r.restored && r.kept_new, "{r:?}");
+    assert_eq!(r.name, "LEAD");
+    // Its label is what the request says: never asked of the device, and
+    // the others follow it as for one renamed earlier.
+    assert!(!net.calls.contains(&"name".to_string()));
+    assert_eq!(net.source("foh", 1), Some(("LEAD".into(), DEV.into())));
+    assert_eq!(n.get(), 1);
+    let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let changes = Changes::new(file.to_path_buf());
+    let what = super::super::Subject::Tx {
+        device: DEV.into(),
+        channel: 1,
+    };
+    super::super::log(&changes, "op", &what, &p, &r);
+    let log = changes.list().unwrap();
+    let e = log.iter().find(|e| e.what == "carry tx").unwrap();
+    assert!(
+        !e.ok
+            && e.message.starts_with(
+                "stage-rack was not on the network; rows named Vocal mic; stopped at subscription"
+            ),
+        "{e:?}"
+    );
+}
+
 #[test]
 fn the_scene_rows_move_only_for_that_device_and_label() {
     let st = Store::memory().unwrap();
@@ -1205,6 +1372,11 @@ fn a_confirmed_plan_of_every_shape_plans_again_the_same() {
             ask(1, "LEAD", Some("Vocal mic")),
         ),
     ];
+    let shapes = shapes.into_iter().chain([(
+        "was, the device not on this network",
+        without_the_rack(),
+        ask(1, "LEAD", Some("vocal mic")),
+    )]);
     for (shape, devices, req) in shapes {
         let confirmed = plan(&devices, &scenes(), &req).unwrap();
         let live = plan(&devices, &scenes(), &ask_again(&confirmed))

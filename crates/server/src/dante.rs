@@ -277,9 +277,14 @@ impl State {
 
     /// Discovery runs on `interface`, from our address `ip`.
     pub fn on(interface: String, ip: Ipv4Addr) -> Self {
+        Self::on_at(interface, ip, unix_now())
+    }
+
+    /// [`State::on`], started at unix second `unix`.
+    pub fn on_at(interface: String, ip: Ipv4Addr, unix: u64) -> Self {
         State {
             enabled: true,
-            started_at: unix_now(),
+            started_at: unix,
             netmask: None,
             ip: Some(ip),
             interface: Some(interface),

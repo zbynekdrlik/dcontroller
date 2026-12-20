@@ -8,6 +8,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::UNIX_EPOCH;
 
 use dcontroller::dante::State;
 use dstack::arc::op;
@@ -42,9 +43,10 @@ impl Site {
     }
 
     /// Starts `cards`, each on its own port of 127.0.0.1, and a discovery
-    /// that lists them.
-    pub fn start(cards: Vec<Card>) -> (Site, State) {
-        let mut state = State::on("lo".into(), Ipv4Addr::LOCALHOST);
+    /// that runs for `on_s` seconds and lists them.
+    pub fn start(cards: Vec<Card>, on_s: u64) -> (Site, State) {
+        let now = UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let mut state = State::on_at("lo".into(), Ipv4Addr::LOCALHOST, now - on_s);
         let site = Site::default();
         for (n, card) in cards.into_iter().enumerate() {
             let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

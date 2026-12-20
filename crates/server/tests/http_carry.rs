@@ -33,7 +33,7 @@ fn mics_and_band(case_blind: bool) -> Vec<Card> {
 
 /// The server over `cards`.
 fn serve(cards: Vec<Card>) -> (Site, Shared) {
-    let (site, state) = Site::start(cards);
+    let (site, state) = Site::start(cards, 600);
     let shared = off();
     *shared.dante.write().unwrap() = state;
     (site, shared)
@@ -95,4 +95,87 @@ async fn an_rx_label_in_another_case_reaches_a_card_that_compares_case_aside() {
     let r: api::ChangeResult = post(&shared, "/api/rename", &ask).await;
     assert!(r.ok, "{r:?}");
     assert_eq!(site.sent(1), ["rx 1 VOCAL"]);
+}
+
+/// `band` hears a channel of `dsg`, which is not on this network.
+fn band_alone() -> Vec<Card> {
+    vec![Card {
+        name: "band",
+        rx: vec![
+            ("Keys".into(), Some(("KEYS L mix".into(), "dsg".into()))),
+            ("Vocal".into(), Some(("PETKA mic".into(), "mics".into()))),
+        ],
+        ..Card::default()
+    }]
+}
+
+fn was_keys() -> api::ChannelRename {
+    api::ChannelRename {
+        device: "dsg".into(),
+        channel: 5,
+        name: "KEYS L".into(),
+        was: Some("KEYS L mix".into()),
+        ..api::ChannelRename::default()
+    }
+}
+
+#[tokio::test]
+async fn a_channel_renamed_on_a_device_not_on_this_network_moves_its_receivers_and_scene_rows() {
+    let (site, shared) = serve(band_alone());
+    let row = api::SceneRow {
+        rx_device: "band".into(),
+        rx_channel: 1,
+        rx_label: "Keys".into(),
+        source: Some(api::Source {
+            channel: "KEYS L mix".into(),
+            device: "dsg".into(),
+        }),
+    };
+    let scene = api::Scene {
+        name: "snv".into(),
+        devices: vec!["band".into()],
+        rows: vec![row],
+        ..api::Scene::default()
+    };
+    shared.history.add_scene(&scene).unwrap();
+    let (plan, run) = carry(&shared, &was_keys()).await;
+    assert!(plan.absent);
+    assert_eq!(plan.subscriptions.len(), 1);
+    assert_eq!(plan.scenes[0].refs, 1);
+    assert!(run.ok, "{run:?}");
+    assert_eq!(run.name, "KEYS L");
+    // Subscribed, read back; its source is away, so not connected.
+    assert_eq!(site.sent(0), ["rx 1 <- KEYS L@dsg"]);
+    assert_eq!(run.rows.len(), 1);
+    assert!(run.rows[0].ok);
+    assert_eq!(run.rows[0].state.as_deref(), Some("pending"));
+    let scene = shared.history.scene("snv").unwrap().unwrap();
+    assert_eq!(scene.rows[0].source.as_ref().unwrap().channel, "KEYS L");
+    let log = shared.changes.list().unwrap();
+    let entry = log.iter().find(|e| e.what == "carry tx").unwrap();
+    assert!(entry.ok);
+    assert_eq!((entry.rx_device.as_str(), entry.rx_channel), ("dsg", 5));
+    assert_eq!(
+        entry.message,
+        "dsg was not on the network; rows named KEYS L mix; no rename sent; \
+         1 subscription(s) at dsg 5 \u{b7} KEYS L read back; scene rows snv 1"
+    );
+    // No rename of any device is in the log.
+    assert!(!log.iter().any(|e| e.kind == "rename" && e.what == "tx"));
+}
+
+#[tokio::test]
+async fn a_device_not_listed_yet_after_a_start_is_not_taken_as_away() {
+    let (site, state) = Site::start(band_alone(), 5);
+    let shared = off();
+    *shared.dante.write().unwrap() = state;
+    let plan: api::RenameReply<api::ChannelPlan> =
+        post(&shared, "/api/rename/channel/plan", &was_keys()).await;
+    assert!(!plan.ok && plan.value.is_none());
+    assert!(
+        plan.message.starts_with("dsg is not listed yet: "),
+        "{}",
+        plan.message
+    );
+    assert!(site.sent(0).is_empty());
 }

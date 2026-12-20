@@ -242,6 +242,7 @@ pub fn plan(
         reads: now.label.clone(),
         name: name.to_owned(),
         renamed,
+        absent: false,
         not_carried,
         joining,
         joining_scenes,
