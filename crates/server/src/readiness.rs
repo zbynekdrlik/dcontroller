@@ -264,7 +264,7 @@ fn service(
 
 /// Two JSON values alike: numbers by their value (`1` and `1.0`), the rest
 /// exactly.
-fn same(a: &Value, b: &Value) -> bool {
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
     match (a.as_f64(), b.as_f64()) {
         (Some(x), Some(y)) => x == y,
         _ => a == b,
@@ -345,7 +345,7 @@ fn screen(name: &str, v: &api::VideoReport) -> (ReadyState, String) {
 /// A video connection: off while no node reports it (or not for longer
 /// than [`LINE_FRESH_S`]); idle while no frames arrive, or while a node
 /// that counts them has read it once (nothing to compare yet); else ok.
-fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String) {
+pub(crate) fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String) {
     let Some(c) = v.connections.iter().find(|c| c.id == id) else {
         return (ReadyState::Off, "no video node reports it".to_owned());
     };

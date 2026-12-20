@@ -1,0 +1,782 @@
+use super::*;
+use api::{ReadKind, VideoConn, VideoNode};
+use serde_json::json;
+
+/// The shape of SNV's rig (20.12.2026), its names kept, its addresses not:
+/// two cameras into strih, strih's program into stream, graphics into
+/// strih, OBS's Dante audio, every service of the event set.
+const STRIH: &str = "10.0.0.22";
+const STREAM: &str = "10.0.0.24";
+const CAM2: &str = "10.0.0.62";
+const CAM3: &str = "10.0.0.63";
+const PGM: &str = "jxs:stream-snv:JXS PGM src";
+const GRAPHICS: &str = "ndi:strih-snv:CG-obs";
+const LINE2: &str = "jxs:strih-snv:JXS cam2 src";
+const LINE3: &str = "jxs:strih-snv:JXS cam3 src";
+const SOUND: &str = "dante:strih-snv:dante-input";
+
+fn event_set() -> Vec<Entry> {
+    let toml = format!(
+        r#"
+        e = [
+          {{ name = "cam2", service = "{CAM2}:8896" }},
+          {{ name = "cam3", service = "{CAM3}:8896" }},
+          {{ name = "graphics", video_line = "{GRAPHICS}" }},
+          {{ name = "program", video_line = "{PGM}" }},
+          {{ name = "shading", service = "{STRIH}:8770" }},
+          {{ name = "strih PC", device = "strih-snv-obs" }},
+          {{ name = "stream PC", device = "stream-snv-obs" }},
+          {{ name = "restreamer", service = "{STREAM}:8910", pointer = "/ingest_listening" }},
+          {{ name = "mixer", device = "dsg" }},
+          {{ name = "TV 2", service = "10.0.0.5:80", pointer = "/tv/2/health", equals = "ok" }},
+          {{ name = "TV 3", service = "10.0.0.5:80", pointer = "/tv/3/health", equals = "ok" }},
+          {{ name = "cam2 shading", service = "{STRIH}:8770", pointer = "/cameras/cam2/control", equals = "ok" }},
+          {{ name = "cam3 shading", service = "{STRIH}:8770", pointer = "/cameras/cam3/control", equals = "ok" }},
+          {{ name = "cam3 screen", screen = "cam3" }},
+        ]"#
+    );
+    #[derive(serde::Deserialize)]
+    struct All {
+        e: Vec<Entry>,
+    }
+    toml::from_str::<All>(&toml).unwrap().e
+}
+
+fn service(id: &str, status: serde_json::Value) -> svc::Service {
+    let mut s = crate::services::parse(id, &status.to_string()).unwrap();
+    s.age_s = Some(1);
+    s
+}
+
+fn node(name: &str, kind: &str, host: &str, port: u16) -> VideoNode {
+    VideoNode {
+        name: name.into(),
+        kind: kind.into(),
+        age_s: Some(2),
+        host: Some(host.into()),
+        port: Some(port),
+        capture: (kind == "cambox").then(api::VideoCapture::default),
+        screen: (kind == "cambox").then_some(api::VideoScreen {
+            connected: true,
+            drawing: true,
+            source: None,
+        }),
+        ..VideoNode::default()
+    }
+}
+
+fn line(id: &str, node: &str, source: &str) -> VideoConn {
+    VideoConn {
+        id: id.into(),
+        node: node.into(),
+        source: source.into(),
+        sink: node.into(),
+        kind: id.split(':').next().unwrap().into(),
+        direction: "in".into(),
+        age_s: Some(2),
+        received: Some(300),
+        counts_received: true,
+        ..VideoConn::default()
+    }
+}
+
+/// Everything on and well, read a moment ago.
+fn well() -> Reads {
+    let machine = |name: &str, host: &str| json!({"name": name, "addresses": [host]});
+    let cam = |name: &str, host: &str| {
+        service(
+            &format!("{host}:8896"),
+            json!({"app": "vcapture", "health": "ok", "machine": machine(name, host)}),
+        )
+    };
+    let mut sound = line(SOUND, "strih-snv", "");
+    sound.received = None;
+    sound.counts_received = false;
+    Reads {
+        ran: Duration::from_secs(3600),
+        services: vec![
+            cam("cam2", CAM2),
+            cam("cam3", CAM3),
+            service(
+                &format!("{STRIH}:8770"),
+                json!({"app": "bkshading", "health": "ok", "machine": machine("strih-snv", STRIH),
+                    "cameras": {"cam2": {"control": "ok"}, "cam3": {"control": "ok"}}}),
+            ),
+            service(
+                &format!("{STREAM}:8910"),
+                json!({"app": "restreamer", "health": "ok", "ingest_listening": true}),
+            ),
+            service(
+                "10.0.0.5:80",
+                json!({"app": "presenter", "health": "ok",
+                    "tv": {"2": {"health": "ok"}, "3": {"health": "ok"}}}),
+            ),
+        ],
+        dante: Listed {
+            devices: api::Devices {
+                enabled: true,
+                interface: Some("eth1".into()),
+                devices: ["strih-snv-obs", "stream-snv-obs", "dsg"]
+                    .into_iter()
+                    .map(|n| api::Device {
+                        name: n.into(),
+                        ..api::Device::default()
+                    })
+                    .collect(),
+                ..api::Devices::default()
+            },
+            ran: Duration::from_secs(3600),
+            silent: Duration::from_secs(1),
+        },
+        video: api::VideoReport {
+            nodes: vec![
+                node("strih-snv", "obs", STRIH, 8899),
+                node("stream-snv", "obs", STREAM, 8899),
+                node("cam2", "cambox", CAM2, 8896),
+                node("cam3", "cambox", CAM3, 8896),
+            ],
+            connections: vec![
+                line(LINE2, "strih-snv", "cam2"),
+                line(LINE3, "strih-snv", "cam3"),
+                line(GRAPHICS, "strih-snv", ""),
+                line(PGM, "stream-snv", "strih-snv"),
+                sound,
+            ],
+            ..api::VideoReport::default()
+        },
+        losses: Some(std::collections::HashMap::new()),
+        list_host: Some(STRIH.into()),
+        clocks: api::Clocks {
+            nodes: ["dsg", "strih-snv-obs", "stream-snv-obs", "mbc-snv", "amp"]
+                .into_iter()
+                .map(|n| clock(n, true))
+                .collect(),
+            services: vec![api::DsyncNode {
+                node: format!("{STRIH}:8898"),
+                age_s: Some(1),
+                ptp_phase_locked: Some(true),
+                mode: Some("NANO".into()),
+                ..api::DsyncNode::default()
+            }],
+            ..api::Clocks::default()
+        },
+        clocks_silent: Some(Duration::from_secs(1)),
+    }
+}
+
+fn clock(device: &str, locked: bool) -> api::ClockNode {
+    api::ClockNode {
+        device: device.into(),
+        source: "follower".into(),
+        ready: true,
+        follower: Some(api::Follower {
+            locked,
+            settled: true,
+            ..api::Follower::default()
+        }),
+        ..api::ClockNode::default()
+    }
+}
+
+fn down(s: &mut svc::Service) {
+    s.error = Some("timed out".into());
+    s.age_s = Some(60);
+}
+
+/// The services on `host` stop answering.
+fn host_down(r: &mut Reads, host: &str) {
+    for s in r.services.iter_mut().filter(|s| s.host == host) {
+        down(s);
+    }
+}
+
+fn node_down(r: &mut Reads, name: &str) {
+    let n = r.video.nodes.iter_mut().find(|n| n.name == name).unwrap();
+    n.error = Some("timed out".into());
+    n.age_s = Some(60);
+    for c in r.video.connections.iter_mut().filter(|c| c.node == name) {
+        c.age_s = Some(60);
+    }
+}
+
+fn conn<'a>(r: &'a mut Reads, id: &str) -> &'a mut VideoConn {
+    r.video.connections.iter_mut().find(|c| c.id == id).unwrap()
+}
+
+fn lost(r: &mut Reads, id: &str, l: Lost) {
+    r.losses.as_mut().unwrap().insert(id.into(), l);
+}
+
+fn look(r: &Reads) -> Look {
+    judge(&event_set(), r, &[])
+}
+
+/// What is wrong: key, words, project.
+fn wrongs(l: &Look) -> Vec<(&str, &str, &str)> {
+    l.iter()
+        .filter_map(|(k, v)| match v {
+            Verdict::Wrong(w) => Some((k.as_str(), w.words.as_str(), w.project.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn keys(l: &Look) -> Vec<&str> {
+    wrongs(l).into_iter().map(|w| w.0).collect()
+}
+
+fn part<'a>(l: &'a Look, key: &str) -> Option<&'a str> {
+    match l.get(key) {
+        Some(Verdict::Part(of)) => Some(of),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_rig_that_runs_has_nothing_wrong_and_everything_is_judged() {
+    let l = look(&well());
+    assert_eq!(wrongs(&l), []);
+    assert!(l.values().all(|v| *v == Verdict::Over("")), "{l:?}");
+    for key in [
+        "event:cam3 screen",
+        "silent:strih-snv",
+        "list",
+        &format!("still:{LINE2}"),
+        &format!("lost:{SOUND}"),
+        "capture:cam3",
+        "clock:dsg",
+        &format!("clock-service:{STRIH}:8898"),
+        "clocks",
+        "reader:video",
+        "reader:dante",
+    ] {
+        assert!(l.contains_key(key), "{key} is not judged");
+    }
+}
+
+#[test]
+fn an_entry_of_the_event_off_or_not_working_is_one_with_who_can_act() {
+    let mut r = well();
+    r.dante.devices.devices.retain(|d| d.name != "dsg");
+    r.services[4].status["tv"]["3"]["health"] = json!("bad");
+    r.services[3].status["ingest_listening"] = json!(false);
+    r.services[0].health = Some("bad".into());
+    r.services[0].problems = vec!["the picture is black".into()];
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [
+            (
+                "event:TV 3",
+                "TV 3 not working: /tv/3/health is \"bad\", wanted \"ok\"",
+                "presenter"
+            ),
+            (
+                "event:cam2",
+                "cam2 not working: health bad: the picture is black",
+                "vstack"
+            ),
+            (
+                "event:mixer",
+                "mixer off: not on the Dante network",
+                "dcontroller"
+            ),
+            (
+                "event:restreamer",
+                "restreamer not working: /ingest_listening is false, wanted true",
+                "restreamer"
+            ),
+        ]
+    );
+    let Some(Verdict::Wrong(w)) = l.get("event:mixer") else {
+        panic!()
+    };
+    assert_eq!(
+        (w.confirm, w.clear),
+        (Duration::from_secs(60), Duration::from_secs(60))
+    );
+    assert_eq!(
+        w.read.as_ref().map(|r| (r.kind, r.target.as_str())),
+        Some((ReadKind::Device, "dsg"))
+    );
+}
+
+#[test]
+fn a_line_is_wrong_by_the_maps_red_rule_for_lost_pictures() {
+    let mut r = well();
+    let repeated = Lost {
+        duplicated: 90,
+        ..Lost::default()
+    };
+    lost(&mut r, LINE2, repeated);
+    assert_eq!(wrongs(&look(&r)), [], "repeated pictures are amber");
+    let one = Lost {
+        lost: 1,
+        ..Lost::default()
+    };
+    lost(&mut r, LINE2, one);
+    lost(&mut r, GRAPHICS, Lost { lost: 7, ..one });
+    lost(
+        &mut r,
+        SOUND,
+        Lost {
+            lost: 473_114,
+            ..one
+        },
+    );
+    assert_eq!(
+        wrongs(&look(&r)),
+        [
+            (
+                "lost:dante:strih-snv:dante-input",
+                "strih-snv Dante audio: 473114 samples lost in 5 min",
+                "obs"
+            ),
+            (
+                "lost:jxs:strih-snv:JXS cam2 src",
+                "cam2 → strih-snv: 1 pictures damaged in 5 min",
+                "obs"
+            ),
+            (
+                "lost:ndi:strih-snv:CG-obs",
+                "ndi → strih-snv: 7 pictures lost in 5 min",
+                "obs"
+            ),
+        ]
+    );
+    // A camera left out of the Map is no part of the rig.
+    r.video.left_out = vec!["cam2".into()];
+    assert!(!look(&r).contains_key("lost:jxs:strih-snv:JXS cam2 src"));
+    assert!(!look(&r).contains_key("capture:cam2"));
+    // The DB did not say: nobody knows, nothing is over.
+    r.losses = None;
+    let l = look(&r);
+    assert!(
+        !l.keys()
+            .any(|k| k.starts_with("lost:") || k.starts_with("capture:"))
+    );
+    assert!(l.contains_key(&format!("still:{LINE3}")));
+}
+
+#[test]
+fn a_line_whose_frames_stand_still_is_one_alarm_by_its_entry_when_it_has_one() {
+    let mut r = well();
+    let one = Lost {
+        lost: 5,
+        ..Lost::default()
+    };
+    for id in [LINE3, PGM] {
+        conn(&mut r, id).received = Some(0);
+        lost(&mut r, id, one);
+    }
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [
+            (
+                "event:program",
+                "program not working: no frames received in the newest read",
+                "obs"
+            ),
+            (
+                "still:jxs:strih-snv:JXS cam3 src",
+                "cam3 → strih-snv: no frames received in the newest read",
+                "obs"
+            ),
+        ]
+    );
+    // What it lost beside it is the same fault.
+    assert_eq!(part(&l, &format!("lost:{PGM}")), Some("event:program"));
+    assert_eq!(part(&l, &format!("still:{PGM}")), Some("event:program"));
+    let still = format!("still:{LINE3}");
+    assert_eq!(part(&l, &format!("lost:{LINE3}")), Some(still.as_str()));
+    let Some(Verdict::Wrong(w)) = l.get("event:program") else {
+        panic!()
+    };
+    assert_eq!(w.confirm, Duration::from_secs(30), "as any line's");
+    // The first read of a node has nothing to compare: nobody knows yet.
+    for id in [LINE3, PGM] {
+        conn(&mut r, id).received = None;
+    }
+    let l = look(&r);
+    assert_eq!(wrongs(&l), []);
+    assert!(!l.contains_key(&still) && !l.contains_key("event:program"));
+}
+
+#[test]
+fn a_cameras_own_loss_is_wrong_at_the_maps_red_rate() {
+    let mut r = well();
+    let capture = |lost, covered| Lost {
+        lost,
+        covered,
+        ..Lost::default()
+    };
+    lost(&mut r, "capture:cam2", capture(14, 300));
+    lost(&mut r, "capture:cam3", capture(3, 60));
+    assert_eq!(
+        wrongs(&look(&r)),
+        [(
+            "capture:cam3",
+            "cam3 capture: 3 pictures lost in 5 min",
+            "vstack"
+        )]
+    );
+}
+
+#[test]
+fn an_obs_box_that_does_not_answer_is_one_alarm() {
+    let mut r = well();
+    node_down(&mut r, "strih-snv");
+    host_down(&mut r, STRIH);
+    r.dante
+        .devices
+        .devices
+        .retain(|d| d.name != "strih-snv-obs");
+    // The program into stream comes from it: its frames stand still.
+    conn(&mut r, PGM).received = Some(0);
+    lost(
+        &mut r,
+        LINE2,
+        Lost {
+            lost: 9,
+            ..Lost::default()
+        },
+    );
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [("silent:strih-snv", "strih-snv: no answer: timed out", "obs")]
+    );
+    for key in [
+        "event:graphics",
+        "event:program",
+        "event:shading",
+        "event:strih PC",
+        "event:cam2 shading",
+        "event:cam3 shading",
+        &format!("still:{LINE2}"),
+        &format!("lost:{LINE2}"),
+        &format!("lost:{PGM}"),
+        &format!("lost:{SOUND}"),
+    ] {
+        assert_eq!(part(&l, key), Some("silent:strih-snv"), "{key}");
+    }
+    // What is not its own is judged as before.
+    assert_eq!(l.get("event:stream PC"), Some(&Verdict::Over("")));
+    assert_eq!(l.get("event:cam3"), Some(&Verdict::Over("")));
+}
+
+#[test]
+fn a_camera_switched_off_is_one_alarm_with_its_line_and_its_shading() {
+    let mut r = well();
+    node_down(&mut r, "cam3");
+    host_down(&mut r, CAM3);
+    conn(&mut r, LINE3).received = Some(0);
+    r.services[2].status["cameras"]["cam3"]["control"] = json!("relay-unreachable");
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [("event:cam3", "cam3 off: no answer: timed out", "vstack")]
+    );
+    for key in [
+        "event:cam3 shading",
+        "event:cam3 screen",
+        "capture:cam3",
+        &format!("still:{LINE3}"),
+        &format!("lost:{LINE3}"),
+    ] {
+        assert_eq!(part(&l, key), Some("event:cam3"), "{key}");
+    }
+    // The shading of a camera that is on is a fault of its own.
+    let mut r = well();
+    r.services[2].status["cameras"]["cam3"]["control"] = json!("relay-unreachable");
+    assert_eq!(keys(&look(&r)), ["event:cam3 shading"]);
+    // A camera the event does not name: its line says it.
+    let mut r = well();
+    node_down(&mut r, "cam3");
+    conn(&mut r, LINE3).received = Some(0);
+    let entries: Vec<Entry> = event_set()
+        .into_iter()
+        .filter(|e| !e.name.starts_with("cam3"))
+        .collect();
+    assert_eq!(
+        keys(&judge(&entries, &r, &[])),
+        [format!("still:{LINE3}").as_str()]
+    );
+}
+
+#[test]
+fn a_service_that_is_off_is_one_alarm_for_all_its_entries() {
+    let mut r = well();
+    down(&mut r.services[4]);
+    down(&mut r.services[2]);
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [
+            ("event:TV 2", "TV 2 off: no answer: timed out", "presenter"),
+            (
+                "event:shading",
+                "shading off: no answer: timed out",
+                "shading"
+            ),
+        ]
+    );
+    assert_eq!(part(&l, "event:TV 3"), Some("event:TV 2"));
+    assert_eq!(part(&l, "event:cam2 shading"), Some("event:shading"));
+}
+
+#[test]
+fn a_clock_that_lost_its_lock_is_one_and_many_at_once_are_one_together() {
+    let mut r = well();
+    r.clocks.nodes[0] = clock("dsg", false);
+    r.clocks.services[0].ptp_phase_locked = Some(false);
+    let node = format!("clock-service:{STRIH}:8898");
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [
+            (
+                node.as_str(),
+                "10.0.0.22 clock: PTP not locked (mode NANO)",
+                "dsync"
+            ),
+            ("clock:dsg", "dsg clock: follower not locked", "dsync"),
+        ]
+    );
+    assert_eq!(l.get("clock:amp"), Some(&Verdict::Over("")));
+    // Half of the six, three at once: the network's clock.
+    r.clocks.nodes[1] = clock("strih-snv-obs", false);
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [(
+            "clocks",
+            "3 clocks lost their lock: dsg, strih-snv-obs, 10.0.0.22",
+            "dsync"
+        )]
+    );
+    assert_eq!(part(&l, "clock:dsg"), Some("clocks"));
+    assert_eq!(part(&l, &node), Some("clocks"));
+    // Three of many are three faults.
+    r.clocks
+        .nodes
+        .extend(["a", "b", "c"].map(|n| clock(n, true)));
+    assert_eq!(keys(&look(&r)).len(), 3);
+    // One that no longer answers says nothing of its lock.
+    let mut r = well();
+    r.clocks.services[0].ptp_phase_locked = Some(false);
+    r.clocks.services[0].error = Some("timed out".into());
+    assert!(!look(&r).contains_key(&node));
+}
+
+#[test]
+fn a_reader_that_stands_still_is_the_alarm_and_its_last_good_values_say_nothing() {
+    let old = Some(i64::try_from(STUCK.as_secs()).unwrap() + 1);
+    let mut r = well();
+    for s in &mut r.services {
+        s.age_s = old;
+    }
+    for n in &mut r.video.nodes {
+        n.age_s = old;
+    }
+    for c in &mut r.video.connections {
+        c.age_s = old;
+    }
+    r.clocks.services[0].age_s = old;
+    r.clocks.nodes.clear();
+    r.clocks_silent = Some(STUCK + Duration::from_secs(1));
+    r.dante.silent = STUCK + Duration::from_secs(1);
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [
+            ("reader:clocks", "device clocks: not read", "dcontroller"),
+            ("reader:dante", "Dante network: not read", "dcontroller"),
+            ("reader:dsync", "dsync services: not read", "dcontroller"),
+            ("reader:services", "rig services: not read", "dcontroller"),
+            ("reader:video", "video network: not read", "dcontroller"),
+        ]
+    );
+    // Nothing else is judged but the devices the list still has (and the
+    // node list itself).
+    let rest: Vec<&str> = l
+        .iter()
+        .filter(|(k, v)| !k.starts_with("reader:") && !matches!(v, Verdict::Part(_)))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    assert_eq!(
+        rest,
+        ["event:mixer", "event:stream PC", "event:strih PC", "list"]
+    );
+    // A rig that is off is not a reader that stands still: each asked one
+    // carries its error.
+    let mut r = well();
+    for h in [STRIH, STREAM, CAM2, CAM3, "10.0.0.5"] {
+        host_down(&mut r, h);
+    }
+    for s in &mut r.services {
+        s.age_s = Some(90_000);
+    }
+    assert!(!keys(&look(&r)).contains(&"reader:services"));
+}
+
+#[test]
+fn discovery_that_does_not_run_is_the_alarm_of_all_its_devices() {
+    let mut r = well();
+    r.dante.devices.enabled = false;
+    r.dante.devices.error = Some("eth1 has no IPv4 address".into());
+    r.dante.devices.devices.clear();
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [(
+            "reader:dante",
+            "Dante discovery does not run: eth1 has no IPv4 address",
+            "dcontroller"
+        )]
+    );
+    assert_eq!(part(&l, "event:mixer"), Some("reader:dante"));
+}
+
+#[test]
+fn right_after_the_start_nothing_is_said_of_what_was_not_read() {
+    let mut r = well();
+    r.ran = Duration::from_secs(5);
+    for s in &mut r.services {
+        *s = svc::Service {
+            id: s.id.clone(),
+            host: s.host.clone(),
+            error: Some(svc::NOT_ASKED.into()),
+            ..svc::Service::default()
+        };
+    }
+    r.dante.devices.devices.clear();
+    r.dante.ran = Duration::from_secs(5);
+    r.video = api::VideoReport::default();
+    r.clocks = api::Clocks::default();
+    r.clocks_silent = None;
+    let l = look(&r);
+    assert!(l.keys().all(|k| k.starts_with("reader:")), "{l:?}");
+    assert_eq!(wrongs(&l), []);
+    // The list read, its nodes not asked yet.
+    r.video = well().video;
+    r.video.connections.clear();
+    for n in &mut r.video.nodes {
+        n.error = Some(svc::NOT_ASKED.into());
+        n.age_s = None;
+    }
+    let l = look(&r);
+    assert_eq!(wrongs(&l), []);
+    assert!(!l.contains_key("silent:strih-snv") && !l.contains_key("event:program"));
+    // The same after the time a running reader needs: it stands still.
+    r.ran = STUCK + Duration::from_secs(1);
+    assert_eq!(keys(&look(&r)), ["reader:services", "reader:video"]);
+    // Discovery has run long enough: what it does not list is off.
+    r.dante.ran = SETTLE;
+    let l = look(&r);
+    assert!(keys(&l).contains(&"event:mixer"));
+}
+
+#[test]
+fn a_node_list_never_read_is_the_alarm_of_all_it_names() {
+    // strih-pp serves the list: off since before this server started.
+    let mut r = well();
+    host_down(&mut r, STRIH);
+    r.video = api::VideoReport {
+        discovery_error: Some("no route to host".into()),
+        ..api::VideoReport::default()
+    };
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [("list", "video node list: not read: no route to host", "obs")]
+    );
+    for key in [
+        "event:program",
+        "event:shading",
+        "event:cam2 shading",
+        "event:cam3 screen",
+    ] {
+        assert_eq!(part(&l, key), Some("list"), "{key}");
+    }
+    assert!(!rig_on(&r.video));
+    // Read once, its nodes are asked one by one whatever the list says.
+    let mut r = well();
+    r.video.discovery_error = Some("no route to host".into());
+    let l = look(&r);
+    assert_eq!(wrongs(&l), []);
+    assert_eq!(l.get("list"), Some(&Verdict::Over("")));
+}
+
+#[test]
+fn the_rig_is_on_while_an_obs_box_answers() {
+    let mut r = well();
+    assert!(rig_on(&r.video));
+    node_down(&mut r, "strih-snv");
+    assert!(rig_on(&r.video));
+    node_down(&mut r, "stream-snv");
+    assert!(!rig_on(&r.video), "cameras stay on all week");
+    // A box with no video network cannot tell.
+    assert!(rig_on(&api::VideoReport::default()));
+}
+
+#[test]
+fn an_open_alarm_whose_thing_is_gone_is_over_and_says_so() {
+    let why = |r: &Reads, key: &str| match judge(&event_set(), r, &[key.to_owned()]).get(key) {
+        Some(Verdict::Over(why)) => Some(*why),
+        _ => None,
+    };
+    let r = well();
+    for (key, want) in [
+        ("event:old TV", Some("no longer in the event set")),
+        (
+            "lost:jxs:strih-snv:JXS cam9 src",
+            Some("no longer reported"),
+        ),
+        (
+            "still:jxs:strih-snv:JXS cam9 src",
+            Some("no longer reported"),
+        ),
+        ("silent:strih-old", Some("no longer in the video node list")),
+        ("capture:cam9", Some("no longer in the video node list")),
+        ("clock:old-amp", Some("no longer on the network")),
+        ("clock-service:10.0.0.9:8898", Some("no longer asked")),
+        ("a:word of a newer version", None),
+    ] {
+        assert_eq!(why(&r, key), want, "{key}");
+    }
+    let mut out = well();
+    out.video.left_out = vec!["cam3".into(), "strih-snv".into()];
+    for key in ["capture:cam3", "silent:strih-snv", &format!("lost:{LINE3}")] {
+        assert_eq!(why(&out, key), Some("left out of the Map"), "{key}");
+    }
+    // A clock whose device is listed but silent, a travelling PC that left.
+    let mut r = well();
+    r.clocks.nodes.clear();
+    assert_eq!(why(&r, "clock:dsg"), None);
+    r.clocks.services[0].error = Some("timed out".into());
+    let pc = format!("clock-service:{STRIH}:8898");
+    assert_eq!(why(&r, &pc), None, "silence ends nothing");
+    r.clocks.services[0].may_be_off = true;
+    assert_eq!(why(&r, &pc), Some("not there"));
+    // Not read yet, nobody can tell.
+    let mut r = well();
+    r.video = api::VideoReport::default();
+    assert_eq!(why(&r, "lost:jxs:strih-snv:JXS cam9 src"), None);
+    assert_eq!(why(&r, "capture:cam9"), None);
+}
+
+#[test]
+fn an_app_s_project_is_its_own_name_but_for_the_ones_called_otherwise() {
+    for (app, of) in [
+        (Some("restreamer"), "restreamer"),
+        (Some("bkshading"), "shading"),
+        (Some("intercom-cambox"), "intercom"),
+        (Some("vcapture"), "vstack"),
+        (Some("OBS"), "obs"),
+        (None, "dcontroller"),
+    ] {
+        assert_eq!(project(app), of, "{app:?}");
+    }
+}

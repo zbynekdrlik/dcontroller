@@ -51,6 +51,11 @@ pub struct State {
     carried: BTreeMap<String, Vec<api::Carriage>>,
     /// dstack's same-name warning as last asked (#169).
     same_names: Vec<api::SameName>,
+    /// When this discovery started and when its thread last showed life (a
+    /// device read, the same names asked every [`samename::ASK`]), on the
+    /// monotonic clock: what the alarms go by (#259).
+    begun: Option<Instant>,
+    alive: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -272,6 +277,8 @@ impl State {
             carriage: carriage::Tracker::default(),
             carried: BTreeMap::new(),
             same_names: Vec::new(),
+            begun: None,
+            alive: None,
         }
     }
 
@@ -293,6 +300,8 @@ impl State {
             carriage: carriage::Tracker::default(),
             carried: BTreeMap::new(),
             same_names: Vec::new(),
+            begun: Some(Instant::now()),
+            alive: Some(Instant::now()),
         }
     }
 
@@ -414,6 +423,7 @@ impl State {
     /// Stores dstack's same-name warning (#169), as shown on every page.
     pub fn set_same_names(&mut self, list: Vec<api::SameName>) {
         self.same_names = list;
+        self.alive = Some(Instant::now());
     }
 
     /// Marks that dcontroller itself is changing `device` now: a read begun
@@ -458,6 +468,7 @@ impl State {
         now: Instant,
         unix: u64,
     ) -> Vec<api::ChangeEntry> {
+        self.alive = Some(now);
         let Some(e) = self.devices.get_mut(&device.name.to_ascii_lowercase()) else {
             return Vec::new();
         };
@@ -1461,6 +1472,41 @@ fn read(s: &Shared) -> std::sync::RwLockReadGuard<'_, State> {
 
 fn write(s: &Shared) -> std::sync::RwLockWriteGuard<'_, State> {
     s.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the alarms read of discovery (#259), without every device's
+/// channels: whether it runs and why not, the names listed now, how long
+/// it has run and how long its thread has been silent.
+#[derive(Debug, Clone, Default)]
+pub struct Listed {
+    /// Its `devices` carry their names alone.
+    pub devices: api::Devices,
+    pub ran: Duration,
+    pub silent: Duration,
+}
+
+/// The devices listed at `now` ([`Listed`]).
+pub fn listed(s: &Shared, now: Instant) -> Listed {
+    let st = read(s);
+    let since = |t: Option<Instant>| t.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+    Listed {
+        devices: api::Devices {
+            enabled: st.enabled,
+            interface: st.interface.clone(),
+            error: st.error.clone(),
+            devices: st
+                .names()
+                .into_iter()
+                .map(|name| api::Device {
+                    name,
+                    ..api::Device::default()
+                })
+                .collect(),
+            ..api::Devices::default()
+        },
+        ran: since(st.begun),
+        silent: since(st.alive),
+    }
 }
 
 /// The JSON view of `s`.
