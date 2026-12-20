@@ -285,6 +285,7 @@ fn video(d: Detail, id: &str) -> AnyView {
             let sum =
                 |f: fn(&dcontroller_api::VideoPoint) -> u64| v.points.iter().map(f).sum::<u64>();
             let (lost, dup, skip) = (sum(|p| p.lost), sum(|p| p.duplicated), sum(|p| p.skipped));
+            let range_s = v.to.saturating_sub(v.from).unsigned_abs();
             let most = v
                 .points
                 .iter()
@@ -311,9 +312,10 @@ fn video(d: Detail, id: &str) -> AnyView {
                 {tile_titled("map-video-lost", loss.to_owned(), map::num(lost), loss_sub, lost > 0, loss_hover.to_owned())}
                 {why}
                 {resend}
-                // Duplicated or skipped is amber, as its line (#245).
-                {tile_in("map-video-dup", "Frames duplicated".to_owned(), map::num(dup), "in this range: a frame shown twice".to_owned(), if dup > 0 { map::State::Warn } else { map::State::Ok }, String::new())}
-                {tile_in("map-video-skipped", "Frames skipped".to_owned(), map::num(skip), "in this range: dropped as late".to_owned(), if skip > 0 { map::State::Warn } else { map::State::Ok }, String::new())}
+                // Duplicated or skipped is amber by its rate, as its line
+                // (#245, #292).
+                {tile_in("map-video-dup", "Frames duplicated".to_owned(), map::num(dup), "in this range: a frame shown twice".to_owned(), map::unlost_state(dup, range_s), String::new())}
+                {tile_in("map-video-skipped", "Frames skipped".to_owned(), map::num(skip), "in this range: dropped as late".to_owned(), map::unlost_state(skip, range_s), String::new())}
             }
             .into_any()
         }

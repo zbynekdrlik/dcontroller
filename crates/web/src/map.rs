@@ -35,7 +35,7 @@ pub enum State {
     /// Nothing recorded for it.
     Unknown,
     Ok,
-    /// Trouble not yet lost: frames duplicated or skipped (video), or a
+    /// Trouble not yet lost: more than one frame a minute duplicated or skipped (video), or a
     /// rig service's own warning. A Dante link has none (#206).
     Warn,
     /// Late packets (underruns for a bridge, frames lost for video) in
@@ -705,14 +705,26 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
     }
 }
 
+/// Frames duplicated or skipped in `secs`, as a colour: up to 1 a minute
+/// none, above it amber, never red: no picture is lost (the owner's rule
+/// for the same fault at the camera, [`capture_state`], #292).
+pub fn unlost_state(frames: u64, secs: u64) -> State {
+    if frames.saturating_mul(60) > secs.max(60) {
+        State::Warn
+    } else {
+        State::Ok
+    }
+}
+
 /// A video connection's state in a window, as a Dante line's (#124): red
-/// with frames lost in it, amber with frames duplicated or skipped, green
-/// otherwise; not measured while its node gave no latency.
+/// with frames lost in it, amber with more than one a minute duplicated or
+/// skipped ([`unlost_state`]), green otherwise; not measured while its node
+/// gave no latency.
 pub fn video_state(c: &dcontroller_api::VideoConn, span: Span) -> State {
     let (lost, dup, skip) = video_window(c, span);
     if lost > 0 {
         State::Bad
-    } else if dup + skip > 0 {
+    } else if unlost_state(dup + skip, span.secs().unsigned_abs()) == State::Warn {
         State::Warn
     } else if c.latency_ms.is_none() {
         State::Unknown
@@ -1482,7 +1494,8 @@ pub struct Health {
     pub lost_video: Vec<(String, u64)>,
     /// Those with channels no live flow carries (#163): name and count.
     pub uncarried: Vec<(String, usize)>,
-    /// Video connections with frames duplicated or skipped in the window
+    /// Video connections with frames duplicated or skipped in the window,
+    /// more than one a minute
     /// (a Dante link has no amber, #206).
     pub warn: usize,
     /// Video lines whose quality makes their state (#245,
