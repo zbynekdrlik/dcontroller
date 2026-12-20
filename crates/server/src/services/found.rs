@@ -392,7 +392,7 @@ impl Services {
     /// - A slot the list found goes only after [`MISSES`] answers in a row
     ///   that ask for it no more: one may land on a restart, or on a list
     ///   being written, and the slot's panel and what it remembers would go
-    ///   with it. Never while it answers itself.
+    ///   with it. One the list still names, never while it answers itself.
     fn settled(
         &self,
         lister: &svc::Service,
@@ -417,18 +417,19 @@ impl Services {
                 .iter()
                 .any(|s| s.found.is_none() && same(&s.service.id, id))
         };
+        let has = |all: &[Listed], id: &str| all.iter().any(|(x, _)| same(x, id));
         // The slots this list found that stay: one goes only once MISSES
-        // answers in a row ask for it no more (`count_unasked`), and never
-        // while it answers itself (it runs, whatever its unit says).
+        // answers in a row ask for it no more (`count_unasked`); one the
+        // list still names never while it answers itself (it runs, whatever
+        // its unit says).
         let kept: Vec<Listed> = slots
             .iter()
             .filter(|s| {
-                s.found_in_services_of(&lister.id)
-                    && (s.unasked < MISSES || s.service.error.is_none())
+                let answers = s.service.error.is_none() && has(&listed, &s.service.id);
+                s.found_in_services_of(&lister.id) && (s.unasked < MISSES || answers)
             })
             .map(|s| (s.service.id.clone(), s.service.app.clone()))
             .collect();
-        let has = |all: &[Listed], id: &str| all.iter().any(|(x, _)| same(x, id));
         let unlisted: Vec<Listed> = kept
             .iter()
             .filter(|(id, _)| !has(&listed, id))
