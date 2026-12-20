@@ -612,7 +612,7 @@ impl Dante for Net {
             return api::ChangeResult {
                 ok: false,
                 message: "device refused: busy".into(),
-                channel: None,
+                channel: Some(api::RxChannel::default()),
             };
         }
         let ch = self
