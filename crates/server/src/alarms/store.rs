@@ -30,6 +30,9 @@ pub const WINDOW_S: i64 = 300;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Lost {
     pub lost: u64,
+    /// Pictures OBS took too late, and those that never arrived (#283).
+    pub late: u64,
+    pub nothing: u64,
     pub duplicated: u64,
     pub skipped: u64,
     pub covered: u64,
@@ -144,6 +147,7 @@ impl Store {
                     duplicated: u(3)?,
                     skipped: u(4)?,
                     covered: u(5)?,
+                    ..Lost::default()
                 };
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, l))
             })
@@ -254,6 +258,7 @@ mod tests {
             duplicated: 4,
             skipped: 2,
             covered: 0,
+            ..Lost::default()
         };
         assert_eq!(l["line"], line);
         assert_eq!((l["capture:cam2"].lost, l["capture:cam2"].covered), (6, 10));

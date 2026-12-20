@@ -360,6 +360,58 @@ fn a_line_is_wrong_by_the_maps_red_rule_for_lost_pictures() {
 }
 
 #[test]
+fn a_picture_that_never_arrived_or_came_late_is_a_loss_said_by_its_kind() {
+    // SNV 19.12.2026 06:03: one 10 s read, 193 of cam2's pictures and 159
+    // of cam3's never arrived, none lost: a 6 s freeze in the program.
+    let mut r = well();
+    lost(
+        &mut r,
+        LINE2,
+        Lost {
+            nothing: 193,
+            ..Lost::default()
+        },
+    );
+    lost(
+        &mut r,
+        LINE3,
+        Lost {
+            nothing: 159,
+            ..Lost::default()
+        },
+    );
+    // 20.12.2026 10:52: 13 taken too late by stream's OBS.
+    lost(
+        &mut r,
+        PGM,
+        Lost {
+            late: 13,
+            ..Lost::default()
+        },
+    );
+    assert_eq!(
+        wrongs(&look(&r)),
+        [
+            (
+                "lost:jxs:stream-snv:JXS PGM src",
+                "strih-snv → stream-snv: never arrived 0 · late 13 · damaged 0 in 5 min",
+                "obs"
+            ),
+            (
+                "lost:jxs:strih-snv:JXS cam2 src",
+                "cam2 → strih-snv: never arrived 193 · late 0 · damaged 0 in 5 min",
+                "obs"
+            ),
+            (
+                "lost:jxs:strih-snv:JXS cam3 src",
+                "cam3 → strih-snv: never arrived 159 · late 0 · damaged 0 in 5 min",
+                "obs"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_line_whose_frames_stand_still_is_one_alarm_by_its_entry_when_it_has_one() {
     let mut r = well();
     let one = Lost {
@@ -569,6 +621,51 @@ fn a_clock_that_lost_its_lock_is_one_and_many_at_once_are_one_together() {
     r.clocks.services[0].ptp_phase_locked = Some(false);
     r.clocks.services[0].error = Some("timed out".into());
     assert!(!look(&r).contains_key(&node));
+}
+
+#[test]
+fn clocks_in_holdover_count_with_the_many_and_a_long_one_lost_its_lock() {
+    // 20 clocks: 8 not locked and 12 followers in holdover (no PTP heard,
+    // a few seconds each) are the network's clock, one alarm.
+    let held = |name: &str, ms: u64| {
+        let mut c = clock(name, true);
+        c.follower.as_mut().unwrap().holdover = true;
+        c.unwell_ms = Some(ms);
+        c
+    };
+    let mut r = well();
+    r.clocks.services.clear();
+    r.clocks.nodes = (0..8)
+        .map(|i| clock(&format!("u{i}"), false))
+        .chain((0..12).map(|i| held(&format!("h{i:02}"), 5_000)))
+        .collect();
+    let l = look(&r);
+    assert_eq!(keys(&l), ["clocks"]);
+    let Some(Verdict::Wrong(w)) = l.get("clocks") else {
+        panic!()
+    };
+    assert!(
+        w.words.starts_with("20 clocks lost their lock: "),
+        "{}",
+        w.words
+    );
+    assert_eq!(part(&l, "clock:h00"), Some("clocks"));
+    // One in holdover for a minute and more lost its lock: its own alarm.
+    let mut r = well();
+    r.clocks.nodes[4] = held("amp", 61_000);
+    assert_eq!(keys(&look(&r)), ["clock:amp"]);
+    // A short one alone is nothing yet.
+    r.clocks.nodes[4] = held("amp", 5_000);
+    assert_eq!(keys(&look(&r)), Vec::<&str>::new());
+    // Counted against what answers: 3 of the 4 that answer, beside a
+    // service node that does not.
+    let mut r = well();
+    r.clocks.nodes.truncate(4);
+    for n in &mut r.clocks.nodes[..3] {
+        n.follower.as_mut().unwrap().locked = false;
+    }
+    r.clocks.services[0].error = Some("timed out".into());
+    assert_eq!(keys(&look(&r)), ["clocks"]);
 }
 
 #[test]

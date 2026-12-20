@@ -2851,6 +2851,53 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_never_arrived_or_came_late_is_red_on_its_line_said_apart() {
+        // SNV 19.12.2026 06:03: cam2's line, 193 pictures never arrived in
+        // one read and none lost: a 6 s freeze in the program (#259).
+        let c = dcontroller_api::VideoConn {
+            id: "jxs:strih-snv:JXS cam2 src".into(),
+            node: "strih-snv".into(),
+            source: "cam2".into(),
+            sink: "strih-snv".into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            latency_ms: Some(70.0),
+            nothing: [193, 193, 193, 193],
+            ..Default::default()
+        };
+        assert_eq!(video_state(&c, Span::M5), State::Bad);
+        let late = dcontroller_api::VideoConn {
+            nothing: [0; 4],
+            late: [13, 13, 13, 13],
+            ..c.clone()
+        };
+        assert_eq!(video_state(&late, Span::H1), State::Bad);
+        let mut g = build(&net(), None, Span::M5);
+        let v = dcontroller_api::VideoReport {
+            nodes: ["cam2", "strih-snv"]
+                .map(|n| dcontroller_api::VideoNode {
+                    name: n.into(),
+                    kind: "obs".into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            connections: vec![c],
+            ..Default::default()
+        };
+        with_video(&mut g, &v, Span::M5);
+        let e = g
+            .edges
+            .iter()
+            .find(|e| matches!(&e.sel, Sel::Video { .. }))
+            .unwrap();
+        assert_eq!(e.state, State::Bad);
+        assert_eq!(
+            e.lost.as_deref(),
+            Some("never arrived 193 · late 0 · damaged 0")
+        );
+    }
+
+    #[test]
     fn a_video_lines_duplicated_frames_are_coloured_by_their_rate_a_minute() {
         // The same fault as a picture lost at the capture, seen at the
         // receiver, so the owner's rule of 18.12.2026 (#292) holds here

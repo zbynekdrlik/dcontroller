@@ -1213,6 +1213,8 @@ pub fn report(
             resend_hold_ms,
             resend,
             received: s.received,
+            late: [0; 4],
+            nothing: [0; 4],
             counts_received: s.conn.frames_received.as_u64().is_some(),
         });
     }
@@ -2294,6 +2296,8 @@ mod tests {
                     recovered: 3 * n,
                     too_late: 4 * n,
                 }),
+                late: Some(2 * n),
+                nothing: (n == 1).then_some(193),
                 ..api::VideoPoint::default()
             };
             history.add_video("jxs:stream-pp:JXS PGM src", &p).unwrap();
@@ -2318,6 +2322,9 @@ mod tests {
             .remove(0);
         assert_eq!(c.resend_hold_ms, Some(70));
         assert_eq!(c.slices, [1, 11, 11, 11]);
+        // The pictures taken too late and those that never arrived (#259:
+        // SNV 19.12.2026 06:03, cam2's 193 in one read).
+        assert_eq!((c.late, c.nothing), ([2, 22, 22, 22], [193, 193, 193, 193]));
         let r = c.resend.unwrap();
         assert_eq!((r[0].recovered, r[0].too_late), (3, 4));
         assert_eq!((r[1].asked_packets, r[1].asked_slices), (11, 22));

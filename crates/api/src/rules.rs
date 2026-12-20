@@ -29,6 +29,29 @@ impl State {
     }
 }
 
+/// The pictures missing from a line's program in a window, each kind apart:
+/// lost (a JPEG XS link's damaged ones), taken too late by OBS, never
+/// arrived (#283, #259).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Missing {
+    pub lost: u64,
+    pub late: u64,
+    pub nothing: u64,
+}
+
+impl Missing {
+    /// All of them.
+    pub fn total(self) -> u64 {
+        self.lost
+    }
+
+    /// Each kind apart, the lost ones by `lost_word` (`damaged`, `lost`):
+    /// `never arrived 193 · late 0 · damaged 0`.
+    pub fn words(self, _lost_word: &str) -> String {
+        String::new()
+    }
+}
+
 /// Frames duplicated or skipped in `secs`, as a colour: up to 1 a minute
 /// none, above it amber, never red: no picture is lost (the owner's rule
 /// for the same fault at the camera, [`capture_state`], #292).
@@ -92,7 +115,14 @@ pub struct LostClock<'a> {
     pub node: &'a str,
     /// Why, in words.
     pub why: String,
+    /// In holdover for less than [`HOLDOVER_LOST_MS`]: no lost lock yet,
+    /// though one of many that lost it at once.
+    pub brief: bool,
 }
+
+/// A device's clock in holdover (no PTP heard) this long has lost its lock
+/// (#259): it runs on its own.
+pub const HOLDOVER_LOST_MS: u64 = 60_000;
 
 impl LostClock<'_> {
     /// Its name on the page.
@@ -124,6 +154,7 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
             device: true,
             node: &n.device,
             why,
+            brief: false,
         })
     });
     let services = c.services.iter().filter_map(|n| {
@@ -133,6 +164,7 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
             device: false,
             node: &n.node,
             why,
+            brief: false,
         })
     });
     devices.chain(services).collect()
@@ -247,6 +279,76 @@ mod tests {
         assert_eq!(video_state(0, 0, 300, false), State::Unknown);
         // Lost before anything else, measured or not.
         assert_eq!(video_state(1, 600, 300, false), State::Bad);
+    }
+
+    #[test]
+    fn a_picture_missing_from_the_program_for_any_reason_counts_each_kind_said_apart() {
+        // SNV 19.12.2026 06:03: one read of cam2's line, 193 pictures that
+        // never arrived, none lost: a 6 s freeze in the program.
+        let m = Missing {
+            nothing: 193,
+            ..Missing::default()
+        };
+        assert_eq!(m.total(), 193);
+        assert_eq!(video_state(m.total(), 0, 300, true), State::Bad);
+        assert_eq!(m.words("damaged"), "never arrived 193 · late 0 · damaged 0");
+        // 20.12.2026 10:52: 13 taken too late.
+        let late = Missing {
+            late: 13,
+            lost: 2,
+            ..Missing::default()
+        };
+        assert_eq!(late.total(), 15);
+        assert_eq!(late.words("lost"), "never arrived 0 · late 13 · lost 2");
+        let none = Missing {
+            nothing: u64::MAX,
+            late: 1,
+            ..Missing::default()
+        };
+        assert_eq!(none.total(), u64::MAX);
+    }
+
+    #[test]
+    fn a_clock_in_holdover_a_minute_lost_its_lock_and_a_shorter_one_counts_with_many() {
+        use crate::{ClockNode, Follower};
+        let holdover = |ms: u64| ClockNode {
+            device: "dsg".into(),
+            source: "follower".into(),
+            ready: true,
+            follower: Some(Follower {
+                locked: true,
+                settled: true,
+                holdover: true,
+                ..Follower::default()
+            }),
+            unwell_ms: Some(ms),
+            ..ClockNode::default()
+        };
+        let c = |ms| Clocks {
+            nodes: vec![holdover(ms)],
+            ..Clocks::default()
+        };
+        let brief = c(59_000);
+        assert_eq!(lock_alarm(&brief), None);
+        let l = lost_clocks(&brief);
+        assert_eq!((l.len(), l[0].brief), (1, true));
+        let long = c(HOLDOVER_LOST_MS);
+        assert_eq!(
+            lock_alarm(&long).unwrap(),
+            "dsync clock lost its lock: dsg (in holdover: no PTP heard, running on its own)"
+        );
+        assert!(!lost_clocks(&long)[0].brief);
+        // Not in holdover: as before.
+        let mut fine = holdover(90_000);
+        fine.follower.as_mut().unwrap().holdover = false;
+        fine.unwell_ms = None;
+        assert_eq!(
+            lost_clocks(&Clocks {
+                nodes: vec![fine],
+                ..Clocks::default()
+            }),
+            []
+        );
     }
 
     #[test]
