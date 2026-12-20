@@ -489,6 +489,7 @@ impl Dante for Net {
         let ok = !self.refuse_rename && !(self.refuse_back && to == "mics");
         let before = Some(self.tx.clone());
         if ok && self.keeps_case && self.tx.eq_ignore_ascii_case(to) {
+            self.somebody();
             return Sent {
                 result: api::ChangeResult {
                     ok: false,
@@ -565,10 +566,12 @@ impl Dante for Net {
         {
             // Refused, and read back as it was.
             let rx = &self.rx[&k];
+            let now = rx.iter().find(|c| c.channel == change.rx_channel).cloned();
+            self.somebody();
             return api::ChangeResult {
                 ok: false,
                 message: "device refused: busy".into(),
-                channel: rx.iter().find(|c| c.channel == change.rx_channel).cloned(),
+                channel: now,
             };
         }
         let ch = self
