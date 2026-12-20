@@ -8,6 +8,9 @@
 //! bounded ([`MAX_FOUND`]), and every slot found or dropped is said in the
 //! log. A listed `status_url` is taken only in the reader's own shape
 //! (`http://host[:port]/api/status`), so a list can name no other request.
+//! One slot per app and machine (#259): a listed service whose app the
+//! config names on that machine is the config's, and one its machine says
+//! does not run is not asked ([`Services::settled`]).
 
 use super::*;
 
@@ -88,23 +91,66 @@ pub fn services_listed(status: &Value) -> (Vec<(String, Option<String>)>, Vec<St
     (listed, bad)
 }
 
-/// `GET /api/machines`: each machine service's id (by its `status_url`),
-/// each once; the entries not taken, with why. `Err` for an answer that is
-/// no list.
-pub fn machines_listed(body: &Value) -> Result<(Vec<String>, Vec<String>), String> {
+/// The ids of a status's `services` whose machine says they do not run
+/// (#259, contract v2 §4): `active` (the state of the service's unit, as
+/// systemd says it) is a word for stopped, and the machine read no `state`
+/// of the service. One that says its state answers (switched off, §3), so
+/// it is asked: its row is where it is switched on again. So is one whose
+/// entry says no `active`, or one the machine could not read (`unknown`).
+pub fn not_running(status: &Value) -> Vec<String> {
+    let word = |entry: &Value, k: &str| entry.get(k).and_then(Value::as_str).map(str::to_owned);
+    status
+        .get("services")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            word(e, "state").is_none()
+                && word(e, "active").is_some_and(|a| STOPPED.contains(&a.as_str()))
+        })
+        .filter_map(|e| listed_id(&word(e, "status_url")?).ok())
+        .collect()
+}
+
+/// systemd's `ActiveState` words for a unit that does not run. One being
+/// started (`activating`, also between the tries of one that keeps
+/// failing) counts as running, as its machine service counts it.
+const STOPPED: [&str; 3] = ["inactive", "failed", "deactivating"];
+
+/// `GET /api/machines`: each machine service's id (by its `status_url`)
+/// and its machine's name, each id once; the entries not taken, with why.
+/// `Err` for an answer that is no list.
+pub fn machines_listed(
+    body: &Value,
+) -> Result<(Vec<(String, Option<String>)>, Vec<String>), String> {
     let all = body
         .as_array()
         .ok_or("the machines answer is no JSON list")?;
-    let (mut ids, mut bad): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut listed: Vec<(String, Option<String>)> = Vec::new();
+    let mut bad = Vec::new();
     for m in all {
         match m.get("status_url").and_then(Value::as_str).map(listed_id) {
-            Some(Ok(id)) if !ids.iter().any(|x| x.eq_ignore_ascii_case(&id)) => ids.push(id),
+            Some(Ok(id)) if !listed.iter().any(|(x, _)| x.eq_ignore_ascii_case(&id)) => {
+                let name = m.get("name").and_then(Value::as_str).map(str::to_owned);
+                listed.push((id, name));
+            }
             Some(Ok(_)) => {}
             Some(Err(e)) => bad.push(e),
             None => bad.push(format!("{m} names no status_url")),
         }
     }
-    Ok((ids, bad))
+    Ok((listed, bad))
+}
+
+/// Whether the host of `id` is the machine of `lister`, a machine service:
+/// its own host, or an address it says its machine has.
+fn at_machine(lister: &svc::Service, id: &str) -> bool {
+    let host = host_of(id);
+    lister.host.eq_ignore_ascii_case(host)
+        || lister
+            .machine
+            .as_ref()
+            .is_some_and(|m| m.addresses.iter().any(|a| a.eq_ignore_ascii_case(host)))
 }
 
 impl Services {
@@ -139,13 +185,98 @@ impl Services {
             .collect();
         for (by, status) in lists {
             let (listed, bad) = services_listed(&status);
+            let listed = self.settled(&by, listed, &not_running(&status));
             self.take_list(&by, List::Services, &listed, &bad);
         }
     }
 
+    /// What `by`'s `services` list asks for (#259, one row per app and
+    /// machine). A service the config names is its own, as ever. One whose
+    /// app a service of the config says on `by`'s machine (its host, an
+    /// address `by` says, or the machine's name by its own word) is that
+    /// service listed at another address: the config's one stands for it
+    /// (every one of that app there: the config may name two on purpose).
+    /// An app is known once its service answered, and kept while it does
+    /// not. One of `stopped` is left out: its machine's problems say what
+    /// should run and does not.
+    fn settled(
+        &self,
+        by: &str,
+        listed: Vec<(String, Option<String>)>,
+        stopped: &[String],
+    ) -> Vec<(String, Option<String>)> {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let slots = self.slots.read().unwrap_or_else(|e| e.into_inner());
+        let Some(lister) = slots.iter().find(|s| same(&s.service.id, by)) else {
+            return listed;
+        };
+        let lister = &lister.service;
+        // The config's services on the lister's machine.
+        let here: Vec<&svc::Service> = slots
+            .iter()
+            .filter(|s| s.found.is_none())
+            .map(|s| &s.service)
+            .filter(|s| {
+                at_machine(lister, &s.id)
+                    || matches!((&s.machine, &lister.machine), (Some(a), Some(b)) if same(&a.name, &b.name))
+            })
+            .collect();
+        let configured = |id: &str| {
+            slots
+                .iter()
+                .any(|s| s.found.is_none() && same(&s.service.id, id))
+        };
+        let mut out: Vec<(String, Option<String>)> = Vec::new();
+        let mut left = Vec::new();
+        for (id, app) in listed {
+            let stands: Vec<String> = if configured(&id) {
+                vec![id]
+            } else {
+                let ours: Vec<String> = here
+                    .iter()
+                    .filter(|s| matches!((&s.app, &app), (Some(a), Some(b)) if same(a, b)))
+                    .map(|s| s.id.clone())
+                    .collect();
+                if let Some(first) = ours.first() {
+                    left.push(format!("{id}: the config names it at {first}"));
+                    ours
+                } else if stopped.iter().any(|s| same(s, &id)) {
+                    left.push(format!("{id}: its machine says it does not run"));
+                    Vec::new()
+                } else {
+                    vec![id]
+                }
+            };
+            for id in stands {
+                if !out.iter().any(|(x, _)| same(x, &id)) {
+                    out.push((id, app.clone()));
+                }
+            }
+        }
+        drop(slots);
+        self.say_left(by, left);
+        out
+    }
+
+    /// Says in the log which listed services `by`'s list names that are
+    /// not asked, with why, once per change.
+    fn say_left(&self, by: &str, left: Vec<String>) {
+        let key = format!("{} left", key(by, List::Services));
+        let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        if lists.get(&key).map_or(&[][..], Vec::as_slice) == left.as_slice() {
+            return;
+        }
+        for why in &left {
+            info!(service = %by, why = %why, "services: a listed service is not asked");
+        }
+        lists.insert(key, left);
+    }
+
     /// Every [`MACHINES_EVERY`], asks each machine service the box's
     /// config names for the venue's other machine services and takes them
-    /// in. A machine service that does not answer it keeps what it found.
+    /// in, without those of a machine whose machine service the config
+    /// names at another address (#259). A machine service that does not
+    /// answer it keeps what it found.
     pub(super) fn find_machines(&self) {
         {
             let mut at = self.machines_at.lock().unwrap_or_else(|e| e.into_inner());
@@ -154,7 +285,7 @@ impl Services {
             }
             *at = Some(Instant::now());
         }
-        let configured: Vec<String> = self
+        let configured: Vec<(String, Option<String>)> = self
             .slots
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -164,16 +295,30 @@ impl Services {
                     && s.at.is_some()
                     && s.service.app.as_deref() == Some(svc::MACHINE_APP)
             })
-            .map(|s| s.service.id.clone())
+            .map(|s| {
+                let machine = s.service.machine.as_ref().map(|m| m.name.clone());
+                (s.service.id.clone(), machine)
+            })
             .collect();
-        for by in configured {
-            let read = json_of("machines", self.get(&by, "/api/machines", WAIT))
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        // A machine service the config names, listed at another address.
+        let again = |id: &str, name: Option<&str>| {
+            !configured.iter().any(|(c, _)| same(c, id))
+                && configured
+                    .iter()
+                    .any(|(_, m)| matches!((m, name), (Some(m), Some(n)) if same(m, n)))
+        };
+        for (by, _) in &configured {
+            let read = json_of("machines", self.get(by, "/api/machines", WAIT))
                 .and_then(|(v, _)| machines_listed(&v));
             match read {
-                Ok((ids, bad)) => {
-                    let listed: Vec<(String, Option<String>)> =
-                        ids.into_iter().map(|id| (id, None)).collect();
-                    self.take_list(&by, List::Machines, &listed, &bad);
+                Ok((all, bad)) => {
+                    let listed: Vec<(String, Option<String>)> = all
+                        .into_iter()
+                        .filter(|(id, name)| !again(id, name.as_deref()))
+                        .map(|(id, _)| (id, None))
+                        .collect();
+                    self.take_list(by, List::Machines, &listed, &bad);
                 }
                 Err(e) => debug!(service = %by, error = %e, "services: machines not read"),
             }
@@ -261,16 +406,7 @@ impl Services {
         // service of the venue's list gets it (one rig token).
         let lister = slots.iter().find(|s| same(&s.service.id, by));
         let token = lister.and_then(|s| s.token.clone());
-        let at_lister = |id: &str| {
-            let host = host_of(id);
-            lister.is_some_and(|l| {
-                same(host_of(&l.service.id), host)
-                    || l.service
-                        .machine
-                        .as_ref()
-                        .is_some_and(|m| m.addresses.iter().any(|a| same(a, host)))
-            })
-        };
+        let at_lister = |id: &str| lister.is_some_and(|l| at_machine(&l.service, id));
         let given: Vec<bool> = listed
             .iter()
             .map(|(id, _)| list == List::Machines || at_lister(id))
