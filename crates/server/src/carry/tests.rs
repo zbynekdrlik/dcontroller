@@ -1289,14 +1289,15 @@ fn a_receiver_that_goes_off_costs_one_timeout_a_look_not_one_per_row() {
 #[test]
 fn an_input_whose_sends_are_never_answered_does_not_keep_the_next_from_its_turn() {
     // band answers its reads, but no send to its RX 6 in the restore: that
-    // one is tried twice, and band 7 goes back meanwhile.
+    // one is tried twice, and band 7 goes first the second time (there is
+    // no third).
     for read_back in [false, true] {
         let mut net = Net::new();
         net.settle = 0;
         net.mute = Some((("band", 6), 2..usize::MAX));
         net.read_back = read_back;
         let p = net.plan();
-        let r = run(&mut net, &p, up_to(6), || Err("disk full".into()));
+        let r = run(&mut net, &p, up_to(2), || Err("disk full".into()));
         assert_eq!(
             net.sources("band"),
             [
@@ -1478,7 +1479,7 @@ fn a_run_with_slow_steps_still_ends_within_the_100_s_of_a_request() {
     let s = Duration::from_secs;
     // What each read and each write takes: a site that answers slowly, and
     // receivers that answer only at the end of a read's one second.
-    for (read, write) in [(s(0), s(5)), (s(1), s(1)), (s(1), s(3))] {
+    for (read, write) in [(s(0), s(5)), (s(1), s(1)), (s(1), s(3)), (s(2), s(2))] {
         let mut net = Net::new();
         net.read_takes = read;
         net.write_takes = write;
@@ -1487,7 +1488,9 @@ fn a_run_with_slow_steps_still_ends_within_the_100_s_of_a_request() {
         let r = run(&mut net, &p, WAITS, || Ok(String::new()));
         assert!(!r.ok && r.restored, "{r:?}");
         assert_eq!(net.tx, "mics");
-        assert!(net.clock < s(100), "{read:?}, {write:?}: {:?}", net.clock);
+        // No look is begun that would end after the request's time.
+        let clock = net.clock;
+        assert!(clock <= WAITS.request, "{read:?}, {write:?}: {clock:?}");
         // The wait is what gets shorter, on the way there.
         let (there, back) = waits(&net);
         assert!(
