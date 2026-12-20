@@ -802,3 +802,82 @@ fn a_service_switched_off_on_purpose_is_never_red() {
     }
     assert_eq!(row(&services), Some("bad"));
 }
+
+#[test]
+fn a_listed_service_on_another_machine_is_not_the_configs_one_here() {
+    // strih-snv's list names an intercom at stream-snv's address: the
+    // config's intercom of strih-snv is another one.
+    let (hub, machine, other) = ("10.77.9.22:8790", "10.77.9.22:8893", "10.77.9.204:8790");
+    let services = Services::new(&[hub.to_owned(), machine.to_owned()]);
+    says(&services, hub, r#"{"app": "intercom", "health": "ok"}"#);
+    for (at, found) in [(other, true), ("10.77.7.22:8790", false)] {
+        let list = with_entry(STRIH, "intercom-hub", |e| {
+            e["status_url"] = format!("http://{at}/api/status").into();
+        });
+        says(&services, machine, &list);
+        services.find_listed();
+        assert_eq!(ids(&services).contains(&at.to_owned()), found, "{at}");
+    }
+}
+
+/// What `run` says in the log.
+fn logged(run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Kept(Arc<StdMutex<Vec<u8>>>);
+    impl Write for Kept {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let kept = Kept::default();
+    let into = kept.clone();
+    let log = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || into.clone())
+        .finish();
+    // A second one beside it: with one alone, tracing asks a log line's
+    // first user, another test's thread, whether anybody listens.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+    tracing::subscriber::with_default(log, run);
+    let text = kept.0.lock().unwrap().clone();
+    String::from_utf8(text).unwrap()
+}
+
+#[test]
+fn why_a_listed_service_is_not_asked_is_said_once_per_change() {
+    let (tally, machine) = ("10.77.9.22:9240", "10.77.9.22:8893");
+    let services = Services::new(&[tally.to_owned(), machine.to_owned()]);
+    let round = |body: &str| {
+        says(&services, machine, body);
+        services.find_listed();
+    };
+    let count = |log: &str, what: &str| log.matches(what).count();
+    let twice = "10.77.9.22:9247: the config names it at 10.77.9.22:9240";
+    let no_url = "names no status_url";
+    let first = logged(|| {
+        says(&services, tally, TALLY);
+        round(STRIH);
+        round(STRIH);
+    });
+    assert_eq!((count(&first, twice), count(&first, no_url)), (1, 1));
+    // Another service goes: every list is taken in again, and only what is
+    // new is said.
+    let off = with_entry(STRIH, "bkshading-service", |e| {
+        died("inactive")(e);
+        e["units"][0]["enabled"] = "disabled".into();
+    });
+    let second = logged(|| (0..2 * MISSES).for_each(|_| round(&off)));
+    assert_eq!(count(&second, "10.77.9.22:8770: switched off"), 1);
+    assert_eq!((count(&second, twice), count(&second, no_url)), (0, 0));
+    // On again, then off again: a change each time.
+    let third = logged(|| {
+        round(STRIH);
+        (0..2 * MISSES).for_each(|_| round(&off));
+    });
+    assert_eq!(count(&third, "10.77.9.22:8770: switched off"), 1);
+    assert_eq!((count(&third, twice), count(&third, no_url)), (0, 0));
+}

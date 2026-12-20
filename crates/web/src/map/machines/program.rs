@@ -456,3 +456,27 @@ fn an_obs_stands_in_its_pc_while_only_its_dante_audio_is_lost() {
         }
     }
 }
+
+#[test]
+fn a_machine_service_that_does_not_answer_says_only_that() {
+    // What it last said of its machine is old news, also under the event
+    // set's word for it.
+    const CAM2: &str = "10.77.9.62:8893";
+    let (d, v, mut s) = snv();
+    let lines = |s: &[Service], ready: &[&str]| {
+        let mut g = build(&d, None, Span::H1);
+        with_video(&mut g, &v, Span::H1);
+        crate::services::with_services(&mut g, s, &d, Some(&v));
+        let i = chosen_box(&g, Some(&Sel::Service { id: CAM2.into() })).unwrap();
+        g.nodes[i].ready = ready
+            .iter()
+            .map(|w| ("not working", (*w).to_owned()))
+            .collect();
+        rows(&with_machines(&g, &d, Some(&v), s, &[]), "cam2").remove(1)
+    };
+    let entry = ["cam2: no answer: refused"];
+    assert_eq!(lines(&s, &entry).2.len(), 3);
+    s.iter_mut().find(|x| x.id == CAM2).unwrap().error = Some("refused".into());
+    assert_eq!(lines(&s, &[]), row(CAM2, "not answering", &[]));
+    assert_eq!(lines(&s, &entry).2, entry);
+}
