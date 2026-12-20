@@ -49,7 +49,8 @@ pub struct After {
 /// [`Store::losses`]' query: a few hundred rows by the index on the time
 /// (a site keeps 30 days of them), summed here since each line counts from
 /// its own time.
-const LOSSES: &str = "SELECT conn, t, lost, duplicated, skipped, COALESCE(covered, 0)
+const LOSSES: &str = "SELECT conn, t, lost, duplicated, skipped, COALESCE(covered, 0),
+         COALESCE(late, 0), COALESCE(no_packet, 0)
      FROM video WHERE t > ?1 AND t <= ?2";
 
 const FIELDS: &str = "key, words, last, project, start, over, reason, production";
@@ -147,7 +148,8 @@ impl Store {
                     duplicated: u(3)?,
                     skipped: u(4)?,
                     covered: u(5)?,
-                    ..Lost::default()
+                    late: u(6)?,
+                    nothing: u(7)?,
                 };
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, l))
             })
@@ -160,6 +162,8 @@ impl Store {
             }
             let sum = out.entry(conn).or_default();
             sum.lost += l.lost;
+            sum.late += l.late;
+            sum.nothing += l.nothing;
             sum.duplicated += l.duplicated;
             sum.skipped += l.skipped;
             sum.covered += l.covered;

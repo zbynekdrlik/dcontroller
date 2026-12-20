@@ -1177,6 +1177,7 @@ pub fn report(
         let w = history.video_windows(&s.conn.id, now)?;
         // Its resend counts while its node's newest read carries them.
         let (slices, resend) = history.video_jxs_windows(&s.conn.id, now)?;
+        let (late, nothing) = history.video_late_windows(&s.conn.id, now)?;
         let resend = s.conn.resend().map(|_| resend);
         let resend_hold_ms = s.conn.resend_hold_ms.as_u64();
         // Its quality, `bad` once its node has been silent too long.
@@ -1213,8 +1214,8 @@ pub fn report(
             resend_hold_ms,
             resend,
             received: s.received,
-            late: [0; 4],
-            nothing: [0; 4],
+            late,
+            nothing,
             counts_received: s.conn.frames_received.as_u64().is_some(),
         });
     }

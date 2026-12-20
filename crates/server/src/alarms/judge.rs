@@ -517,20 +517,25 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) {
         let l = losses.get(&c.id).copied().unwrap_or_default();
         let unlost = l.duplicated + l.skipped;
         let window = WINDOW_S.unsigned_abs();
-        let red = api::video_state(l.lost, unlost, window, c.latency_ms.is_some());
+        let missing = api::Missing {
+            lost: l.lost,
+            late: l.late,
+            nothing: l.nothing,
+        };
+        let red = api::video_state(missing.total(), unlost, window, c.latency_ms.is_some());
         let verdict = match cause {
             Some(k) => Verdict::Part(k),
             None if red != api::State::Bad => Verdict::Over(""),
             None => {
                 let what = match c.kind.as_str() {
-                    "jxs" => "pictures damaged",
-                    "dante" => "samples lost",
-                    _ => "pictures lost",
+                    "dante" => format!("{} samples lost", l.lost),
+                    "jxs" => missing.words("damaged"),
+                    _ => missing.words("lost"),
                 };
                 Verdict::Wrong(Wrong {
                     read,
                     ..wrong(
-                        format!("{name}: {} {what} in {} min", l.lost, WINDOW_S / 60),
+                        format!("{name}: {what} in {} min", WINDOW_S / 60),
                         OBS,
                         LOST,
                     )
@@ -582,8 +587,8 @@ fn captures(r: &Reads, gone: &[Gone], look: &mut Look) {
 const ALL_CLOCKS: &str = "clocks";
 
 /// The clocks that lost their lock ([`api::lost_clocks`], the page's
-/// rule), each its own alarm; [`CLOCKS`] or more at once, at least half of
-/// those heard, are parts of one.
+/// rule), each its own alarm; [`CLOCKS`] or more at once (those in a short
+/// holdover too), at least half of those that answer, are parts of one.
 fn clocks(r: &Reads, look: &mut Look) {
     let key = |device: bool, node: &str| {
         let kind = if device { "clock" } else { "clock-service" };
@@ -628,6 +633,9 @@ fn clocks(r: &Reads, look: &mut Look) {
     for l in &lost {
         let v = if many {
             Verdict::Part(ALL_CLOCKS.to_owned())
+        } else if l.brief {
+            // A short holdover alone: no lost lock yet.
+            continue;
         } else {
             let words = format!("{} clock: {}", l.name(), l.why);
             Verdict::Wrong(wrong(words, CLOCK, UNLOCKED))

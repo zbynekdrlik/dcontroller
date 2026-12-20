@@ -988,6 +988,29 @@ impl Store {
         Ok((slices, resend))
     }
 
+    /// A JPEG XS link's pictures taken too late and those that never
+    /// arrived (#283) in the windows of [`Store::video_windows`]: what the
+    /// Map counts missing with its lost ones (#259).
+    pub fn video_late_windows(&self, conn: &str, now: i64) -> Result<([u64; 4], [u64; 4]), String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT COALESCE(SUM(late), 0), COALESCE(SUM(no_packet), 0)
+                 FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3",
+            )
+            .map_err(|e| e.to_string())?;
+        let (mut late, mut nothing) = ([0; 4], [0; 4]);
+        for (i, span) in [300, 3600, 3 * 3600, 6 * 3600].into_iter().enumerate() {
+            (late[i], nothing[i]) = q
+                .query_row(params![conn, now - span, now], |r| {
+                    let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
+                    Ok((u(0)?, u(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Ok((late, nothing))
+    }
+
     /// The losses on `node`'s PC as the node timed them (#283; one given
     /// again replaces itself), and the span it counted them in.
     pub fn add_video_losses(

@@ -729,9 +729,9 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
 /// A video connection's state in a window, as a Dante line's (#124), by the
 /// one rule ([`dcontroller_api::video_state`]).
 pub fn video_state(c: &dcontroller_api::VideoConn, span: Span) -> State {
-    let (lost, dup, skip) = video_window(c, span);
+    let (_, dup, skip) = video_window(c, span);
     dcontroller_api::video_state(
-        lost,
+        video_missing(c, span).total(),
         dup + skip,
         span.secs().unsigned_abs(),
         c.latency_ms.is_some(),
@@ -898,6 +898,27 @@ pub fn video_window(c: &dcontroller_api::VideoConn, span: Span) -> (u64, u64, u6
     }
 }
 
+/// The pictures missing from a line's program in a window (#259): lost,
+/// taken too late, never arrived.
+pub fn video_missing(c: &dcontroller_api::VideoConn, span: Span) -> dcontroller_api::Missing {
+    let slot = video_slot(span);
+    dcontroller_api::Missing {
+        lost: video_window(c, span).0,
+        late: c.late[slot],
+        nothing: c.nothing[slot],
+    }
+}
+
+/// What a line misses, as its label says it: its lost (damaged) ones as
+/// before while that is all, else each kind apart.
+pub fn missing_words(c: &dcontroller_api::VideoConn, m: dcontroller_api::Missing) -> String {
+    if m.late == 0 && m.nothing == 0 {
+        video_loss(c, m.lost)
+    } else {
+        m.words(if c.kind == "jxs" { "damaged" } else { "lost" })
+    }
+}
+
 /// The place of the Map's window `span` in a link's per-window counts.
 fn video_slot(span: Span) -> usize {
     Span::ALL.iter().position(|s| *s == span).unwrap_or(0)
@@ -976,7 +997,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             continue;
         };
         let (state, words) = video_line_state(c, span);
-        let (lost, dup, skip) = video_window(c, span);
+        let (_, dup, skip) = video_window(c, span);
+        let missing = video_missing(c, span);
+        let lost = missing.total();
         // Its latency when its node gives one (#213); its bpp after it on
         // the Map's label only (#245).
         let label = c.latency_ms.map_or_else(String::new, trimmed);
@@ -1027,7 +1050,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             to,
             state,
             label: label.clone(),
-            lost: (lost > 0).then(|| video_loss(c, lost)),
+            lost: (lost > 0).then(|| missing_words(c, missing)),
             uncarried: 0,
             leg: None,
             words,
@@ -1039,7 +1062,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
                 c.sink,
                 c.kind,
                 c.sink_input,
-                video_loss(c, lost),
+                missing_words(c, missing),
                 span.words()
             ),
             weight: (lost, u32::try_from(dup + skip).unwrap_or(u32::MAX)),

@@ -43,12 +43,17 @@ impl Missing {
     /// All of them.
     pub fn total(self) -> u64 {
         self.lost
+            .saturating_add(self.late)
+            .saturating_add(self.nothing)
     }
 
     /// Each kind apart, the lost ones by `lost_word` (`damaged`, `lost`):
     /// `never arrived 193 · late 0 · damaged 0`.
-    pub fn words(self, _lost_word: &str) -> String {
-        String::new()
+    pub fn words(self, lost_word: &str) -> String {
+        format!(
+            "never arrived {} · late {} · {lost_word} {}",
+            self.nothing, self.late, self.lost
+        )
     }
 }
 
@@ -64,11 +69,12 @@ pub fn unlost_state(frames: u64, secs: u64) -> State {
 }
 
 /// A video connection's state in a window of `secs`, as a Dante line's
-/// (#124): red with a picture lost in it, amber with more than one a
+/// (#124): red with a picture missing from it for any reason
+/// ([`Missing::total`], #259), amber with more than one a
 /// minute duplicated or skipped (`unlost`, [`unlost_state`]), green
 /// otherwise; not measured while its node gave no latency.
-pub fn video_state(lost: u64, unlost: u64, secs: u64, measured: bool) -> State {
-    if lost > 0 {
+pub fn video_state(missing: u64, unlost: u64, secs: u64, measured: bool) -> State {
+    if missing > 0 {
         State::Bad
     } else if unlost_state(unlost, secs) == State::Warn {
         State::Warn
@@ -143,18 +149,22 @@ impl LostClock<'_> {
 /// may be off: the Clock page and its tile say so), so a travelling node
 /// that is away never alarms (one that answers does, like any); a device
 /// whose service poll has not run yet is not judged, and a node on a newer
-/// schema is not misread.
+/// schema is not misread. A device's follower in holdover (no PTP heard)
+/// lost its lock once that lasts [`HOLDOVER_LOST_MS`]; before, it is listed
+/// `brief`, one of many that lost it at once, never alone.
 pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
     let devices = c.nodes.iter().filter_map(|n| {
         if n.source == "service" && n.service.is_none() {
             return None;
         }
         let (state, why) = n.health();
-        (state == "bad").then_some(LostClock {
+        let holdover = n.source == "follower" && n.follower.as_ref().is_some_and(|f| f.holdover);
+        let brief = holdover && n.unwell_ms.is_none_or(|ms| ms < HOLDOVER_LOST_MS);
+        (state == "bad" || holdover).then_some(LostClock {
             device: true,
             node: &n.device,
             why,
-            brief: false,
+            brief,
         })
     });
     let services = c.services.iter().filter_map(|n| {
@@ -175,6 +185,7 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
 pub fn lock_alarm(c: &Clocks) -> Option<String> {
     let lost: Vec<String> = lost_clocks(c)
         .iter()
+        .filter(|l| !l.brief)
         .map(|l| format!("{} ({})", l.name(), l.why))
         .collect();
     (!lost.is_empty()).then(|| format!("dsync clock lost its lock: {}", lost.join(", ")))
