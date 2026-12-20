@@ -39,6 +39,10 @@ pub enum List {
     Machines,
 }
 
+/// One entry of a list: the id it reads at, and what the list says it is
+/// (a service's app, a machine service's machine).
+pub type Listed = (String, Option<String>);
+
 /// The cache key of `by`'s `list`.
 fn key(by: &str, list: List) -> String {
     format!("{} {list:?}", by.to_lowercase())
@@ -61,8 +65,8 @@ pub fn listed_id(url: &str) -> Result<String, String> {
 /// A machine service's status `services`: each entry's id (by its
 /// `status_url`) and app, in its order, each id once; the entries not
 /// taken, with why. No list: none.
-pub fn services_listed(status: &Value) -> (Vec<(String, Option<String>)>, Vec<String>) {
-    let mut listed: Vec<(String, Option<String>)> = Vec::new();
+pub fn services_listed(status: &Value) -> (Vec<Listed>, Vec<String>) {
+    let mut listed: Vec<Listed> = Vec::new();
     let mut bad = Vec::new();
     for entry in status
         .get("services")
@@ -120,13 +124,11 @@ const STOPPED: [&str; 3] = ["inactive", "failed", "deactivating"];
 /// `GET /api/machines`: each machine service's id (by its `status_url`)
 /// and its machine's name, each id once; the entries not taken, with why.
 /// `Err` for an answer that is no list.
-pub fn machines_listed(
-    body: &Value,
-) -> Result<(Vec<(String, Option<String>)>, Vec<String>), String> {
+pub fn machines_listed(body: &Value) -> Result<(Vec<Listed>, Vec<String>), String> {
     let all = body
         .as_array()
         .ok_or("the machines answer is no JSON list")?;
-    let mut listed: Vec<(String, Option<String>)> = Vec::new();
+    let mut listed: Vec<Listed> = Vec::new();
     let mut bad = Vec::new();
     for m in all {
         match m.get("status_url").and_then(Value::as_str).map(listed_id) {
@@ -199,12 +201,7 @@ impl Services {
     /// An app is known once its service answered, and kept while it does
     /// not. One of `stopped` is left out: its machine's problems say what
     /// should run and does not.
-    fn settled(
-        &self,
-        by: &str,
-        listed: Vec<(String, Option<String>)>,
-        stopped: &[String],
-    ) -> Vec<(String, Option<String>)> {
+    fn settled(&self, by: &str, listed: Vec<Listed>, stopped: &[String]) -> Vec<Listed> {
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let slots = self.slots.read().unwrap_or_else(|e| e.into_inner());
         let Some(lister) = slots.iter().find(|s| same(&s.service.id, by)) else {
@@ -226,7 +223,7 @@ impl Services {
                 .iter()
                 .any(|s| s.found.is_none() && same(&s.service.id, id))
         };
-        let mut out: Vec<(String, Option<String>)> = Vec::new();
+        let mut out: Vec<Listed> = Vec::new();
         let mut left = Vec::new();
         for (id, app) in listed {
             let stands: Vec<String> = if configured(&id) {
@@ -285,7 +282,7 @@ impl Services {
             }
             *at = Some(Instant::now());
         }
-        let configured: Vec<(String, Option<String>)> = self
+        let configured: Vec<Listed> = self
             .slots
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -313,7 +310,7 @@ impl Services {
                 .and_then(|(v, _)| machines_listed(&v));
             match read {
                 Ok((all, bad)) => {
-                    let listed: Vec<(String, Option<String>)> = all
+                    let listed: Vec<Listed> = all
                         .into_iter()
                         .filter(|(id, name)| !again(id, name.as_deref()))
                         .map(|(id, _)| (id, None))
@@ -330,7 +327,7 @@ impl Services {
     /// slots it found and lists no more dropped, with all they found in
     /// turn; for its `services`, each listed slot knows its lister. The
     /// same list again changes nothing; a change is said in the log.
-    fn take_list(&self, by: &str, list: List, listed: &[(String, Option<String>)], bad: &[String]) {
+    fn take_list(&self, by: &str, list: List, listed: &[Listed], bad: &[String]) {
         let seen: Vec<String> = listed
             .iter()
             .map(|(id, app)| format!("{id} {}", app.as_deref().unwrap_or("")))
