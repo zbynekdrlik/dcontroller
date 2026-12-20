@@ -13,8 +13,9 @@ use serde_json::Value;
 use super::START;
 use crate::readiness;
 
-/// How long the last answer counts while the service does not answer.
-pub const ANSWER_HOLDS: Duration = Duration::from_secs(600);
+/// How long its service may be silent after a "yes" before that is an
+/// alarm of its own.
+pub const SILENT_AFTER_YES: Duration = Duration::from_secs(600);
 /// How long a production must be over before it ended: a service that
 /// starts again says "no" for a moment.
 pub const ENDS_AFTER: Duration = Duration::from_secs(60);
@@ -64,7 +65,7 @@ pub struct Watch {
     /// The service's newest answer and when it gave it, on the judge's
     /// own clock.
     last: Option<(bool, Duration)>,
-    /// Alarms were open when the server stopped: a production ran.
+    /// Alarms were open when the server stopped: it said "yes" then.
     ran: bool,
     state: Option<Production>,
     /// Since when the read says it is over.
@@ -72,63 +73,59 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// How long its service has been silent since it last said "yes"
-    /// (since the start for one that ran before it); `None` while it
-    /// answers or last said "no".
-    pub fn silent(&self, _now: Duration) -> Option<Duration> {
-        None
-    }
-
-    /// A "no" came and the production has not ended yet.
-    pub fn ending(&self) -> bool {
-        false
-    }
-
     /// After a start; `ran` while alarms of before it are open.
     pub fn new(ran: bool) -> Self {
         Self {
             ran,
+            state: ran.then_some(Production::On),
             ..Self::default()
         }
     }
 
-    /// The production at `now` (since the judge started): `None` until the
-    /// service answered or had [`START`] to.
-    ///
-    /// An answer counts for [`ANSWER_HOLDS`]. After it nobody knows
-    /// ([`Production::Unknown`], judged as a production: silence never
-    /// switches the alarms off), except that a service which last said "no"
-    /// (or never spoke) while no OBS box answers either (`rig_on` false) is
-    /// a rig that was switched off after its production, as it is most of
-    /// the week: no production.
+    /// How long its service has been silent since it last said "yes"
+    /// (since the start for one that ran before it); `None` while it
+    /// answers or last said "no".
+    pub fn silent(&self, now: Duration) -> Option<Duration> {
+        let since = match self.last {
+            Some((true, at)) => at,
+            Some((false, _)) => return None,
+            None if self.ran => Duration::ZERO,
+            None => return None,
+        };
+        Some(now.saturating_sub(since)).filter(|d| !d.is_zero())
+    }
+
+    /// A "no" came and the production has not ended yet.
+    pub fn ending(&self) -> bool {
+        self.over.is_some()
+    }
+
+    /// The production at `now` (since the judge started). Its service's
+    /// last answer stands however long it is silent (#259, decided after
+    /// the review of 14 days of SNV: two OBS boxes answer every day, so
+    /// silence proves nothing either way); how long a "yes" has been
+    /// silent is its own alarm ([`Watch::silent`]). A service that never
+    /// answered is no production ([`Production::Unknown`], said on the
+    /// page), unless alarms were open when the server stopped. `None`
+    /// until the service answered or had [`START`] to. A production starts
+    /// at once and ends after [`ENDS_AFTER`] of "no".
     pub fn look(
         &mut self,
         answer: Option<(bool, Duration)>,
-        rig_on: bool,
+        _rig_on: bool,
         now: Duration,
     ) -> Option<Production> {
         if let Some((says, age)) = answer {
             self.last = Some((says, now.saturating_sub(age)));
         }
         let read = match self.last {
-            Some((says, at)) if now.saturating_sub(at) <= ANSWER_HOLDS => {
-                if says {
-                    Production::On
-                } else {
-                    Production::Off
-                }
-            }
+            Some((true, _)) => Production::On,
+            Some((false, _)) => Production::Off,
+            None if self.ran => Production::On,
             None if now < START => return self.state,
-            last => {
-                if rig_on || last.map_or(self.ran, |(says, _)| says) {
-                    Production::Unknown
-                } else {
-                    Production::Off
-                }
-            }
+            None => Production::Unknown,
         };
-        let runs = self.state.map_or(self.ran, |s| s != Production::Off);
-        if runs && read == Production::Off {
+        if self.state == Some(Production::On) && read != Production::On {
             let since = *self.over.get_or_insert(now);
             if now.saturating_sub(since) < ENDS_AFTER {
                 return self.state;

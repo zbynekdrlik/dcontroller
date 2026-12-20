@@ -53,7 +53,8 @@ pub enum Step {
 /// Why an alarm ended, when nothing more is known.
 pub const OVER: &str = "over";
 /// Why one ended that was open when the server stopped and is over at the
-/// first look that could judge it: its end is that look's time.
+/// first look that could judge it: its end is when the server before last
+/// looked at it (that look's time when it never said).
 pub const OVER_WHILE_DOWN: &str = "over while dcontroller was not running";
 
 #[derive(Debug)]
@@ -172,6 +173,13 @@ impl Tracker {
     }
 
     fn wrong(&mut self, key: &str, w: &Wrong, at: At, production: api::Production) -> Option<Step> {
+        if self.held_back && !self.held.get(key).is_some_and(|h| h.open) {
+            // Nothing new starts: what is on its way waits.
+            if let Some(h) = self.held.get_mut(key) {
+                h.wrong_at = None;
+            }
+            return None;
+        }
         let h = self.held.entry(key.to_owned()).or_insert_with(|| Held {
             alarm: api::Alarm {
                 key: key.to_owned(),
@@ -227,10 +235,12 @@ impl Tracker {
     /// Over since the first look in a row that said so: ended once that
     /// lasted its clear time; at once when it was open across a restart.
     fn over(&mut self, key: &str, why: &str, at: At) -> Option<(String, Option<i64>)> {
+        let judged = self.judged;
         let h = self.held.get_mut(key)?;
         let since = *h.over.get_or_insert(at);
         if h.restored {
-            return Some((OVER_WHILE_DOWN.to_owned(), None));
+            // Its end: when the server before last looked at it.
+            return Some((OVER_WHILE_DOWN.to_owned(), judged));
         }
         if at.up.saturating_sub(since.up) < h.clear {
             return None;

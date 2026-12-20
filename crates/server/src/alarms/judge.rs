@@ -114,6 +114,7 @@ fn at(kind: api::ReadKind, target: &str) -> Option<api::ReadyRead> {
 const READER: (u64, u64) = (10, 30);
 const SILENT: (u64, u64) = (15, 30);
 const ENTRY: (u64, u64) = (60, 60);
+const PRODUCTION: (u64, u64) = (30, 30);
 const STILL: (u64, u64) = (30, 30);
 const LOST: (u64, u64) = (10, 60);
 const CAPTURE: (u64, u64) = (30, 60);
@@ -126,6 +127,9 @@ struct Gone {
     /// node list itself, which names every node.
     name: String,
     host: Option<String>,
+    /// Only its OBS does not run (the box answers): the service id of that
+    /// program; then only what is OBS's own is its part.
+    program: Option<String>,
 }
 
 impl Gone {
@@ -136,6 +140,9 @@ impl Gone {
 
     /// A service that runs on it.
     fn service(&self, s: &svc::Service) -> bool {
+        if let Some(id) = &self.program {
+            return same(id, &s.id);
+        }
         let here = |a: &str| self.host.as_deref().is_some_and(|h| same(h, a));
         here(&s.host)
             || s.machine
@@ -152,6 +159,7 @@ impl Gone {
             api::ReadKind::Service => {
                 r.services.iter().any(|s| same(&s.id, t) && self.service(s))
                     || (!self.name.is_empty()
+                        && self.program.is_none()
                         && read
                             .pointer
                             .iter()
@@ -163,10 +171,13 @@ impl Gone {
             }
             api::ReadKind::Device => {
                 let t = t.to_ascii_lowercase();
+                // Of OBS alone, its own Dante device (`<box>-obs`).
+                let own = |rest: &str| match &self.program {
+                    Some(_) => rest == "-obs",
+                    None => rest.is_empty() || rest.starts_with('-'),
+                };
                 t.strip_prefix(&self.name.to_ascii_lowercase())
-                    .is_some_and(|rest| {
-                        !self.name.is_empty() && (rest.is_empty() || rest.starts_with('-'))
-                    })
+                    .is_some_and(|rest| !self.name.is_empty() && own(rest))
             }
             api::ReadKind::VideoLine => match r.video.connections.iter().find(|c| c.id == t) {
                 Some(c) => self.line(c),
@@ -221,9 +232,11 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
     readers(r, &mut look);
     let mut gone = boxes(r, &mut look);
     event(entries, r, &mut gone, &mut look);
-    lines(entries, r, &gone, &mut look);
-    captures(r, &gone, &mut look);
+    let unstored = lines(entries, r, &gone, &mut look) | captures(r, &gone, &mut look);
     clocks(r, &mut look);
+    production(entries, r, &mut look);
+    history(r, unstored, &mut look);
+    network(entries, r, &mut look);
     for key in open {
         if !look.contains_key(key)
             && let Some(why) = no_longer(key, entries, r)
@@ -231,8 +244,206 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
             look.insert(key.clone(), Verdict::Over(why));
         }
     }
+    roots(&mut look);
     look
 }
+
+/// A part of a part is a part of its root.
+fn roots(look: &mut Look) {
+    let root = |look: &Look, mut key: String| {
+        for _ in 0..8 {
+            match look.get(&key) {
+                Some(Verdict::Part(of)) => key = of.clone(),
+                _ => break,
+            }
+        }
+        key
+    };
+    let parts: Vec<(String, String)> = look
+        .iter()
+        .filter_map(|(k, v)| match v {
+            Verdict::Part(of) => Some((k.clone(), of.clone())),
+            _ => None,
+        })
+        .collect();
+    for (key, of) in parts {
+        let top = root(look, of);
+        look.insert(key, Verdict::Part(top));
+    }
+}
+
+/// The history DB: an error now, or reads of now it did not store (a line
+/// or camera read a moment ago with no row since): what it lost cannot be
+/// told, and that is the alarm.
+fn history(r: &Reads, unstored: bool, look: &mut Look) {
+    let words = match &r.history {
+        Some(e) => Some(format!("history DB: {e}")),
+        None => unstored.then(|| "history DB: video reads not stored".to_owned()),
+    };
+    let v = words.map_or(Verdict::Over(""), |w| {
+        Verdict::Wrong(wrong(w, OURS, READER))
+    });
+    look.insert("reader:history".to_owned(), v);
+}
+
+/// How long its service may be silent after a "yes", s.
+const SILENT_AFTER_YES_S: u64 = super::production::SILENT_AFTER_YES.as_secs();
+
+/// The service that says a production runs, during one: its own health in
+/// trouble (stream OBS not streaming, #259: restreamer said it, nothing
+/// read it), or silent [`SILENT_AFTER_YES_S`] after its "yes". Silent and
+/// an event entry of it already said: a part of that.
+fn production(entries: &[Entry], r: &Reads, look: &mut Look) {
+    let Some(id) = &r.production_service else {
+        return;
+    };
+    let Some(s) = r.services.iter().find(|s| same(&s.id, id)) else {
+        return;
+    };
+    let key = format!("production:{}", s.id);
+    let name = s.app.clone().unwrap_or_else(|| s.id.clone());
+    let who = project(s.app.as_deref());
+    let v = match s.error.as_deref() {
+        Some(e) if e == svc::NOT_ASKED => return,
+        Some(_) => {
+            let silent = r.production_silent.unwrap_or_default().as_secs();
+            if silent <= SILENT_AFTER_YES_S {
+                return;
+            }
+            let said = entries
+                .iter()
+                .filter(|e| {
+                    e.read().kind == api::ReadKind::Service && same(&e.read().target, &s.id)
+                })
+                .map(event_key)
+                .find(|k| matches!(look.get(k), Some(Verdict::Wrong(_) | Verdict::Part(_))));
+            match said {
+                Some(k) => Verdict::Part(k),
+                None => Verdict::Wrong(wrong(
+                    format!("{name}: production not read for {} min", silent / 60),
+                    &who,
+                    PRODUCTION,
+                )),
+            }
+        }
+        None if secs(s.age_s) > STUCK => return,
+        None => {
+            let trouble = match s.health.as_deref() {
+                Some("bad") => Some(
+                    s.problems
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "health bad".to_owned()),
+                ),
+                Some("warn") => s.problems.first().cloned(),
+                _ => None,
+            };
+            trouble.map_or(Verdict::Over(""), |t| {
+                Verdict::Wrong(wrong(format!("{name}: {t}"), &who, PRODUCTION))
+            })
+        }
+    };
+    look.insert(key, v);
+}
+
+/// Most of what answered falling silent at once is the box's own link, or
+/// the network between: one alarm, the silence of each its part. Silent are
+/// those asked with no answer whose last answer came within a minute of the
+/// newest such; [`CLOCKS`] of them or more, at least as many as answer.
+fn network(entries: &[Entry], r: &Reads, look: &mut Look) {
+    let all = r
+        .services
+        .iter()
+        .map(|s| (s.id.as_str(), s.error.as_deref(), s.age_s))
+        .chain(nodes(r).map(|n| (n.name.as_str(), n.error.as_deref(), n.age_s)))
+        .chain(
+            r.clocks
+                .services
+                .iter()
+                .filter(|n| !n.may_be_off)
+                .map(|n| (n.node.as_str(), n.error.as_deref(), n.age_s)),
+        );
+    let mut heard = 0;
+    let mut silent: Vec<(&str, Duration)> = Vec::new();
+    for (id, error, age) in all {
+        match error {
+            None if secs(age) <= STUCK => heard += 1,
+            Some(e) if e != svc::NOT_ASKED && age.is_some() => silent.push((id, secs(age))),
+            _ => {}
+        }
+    }
+    if heard == 0 && silent.is_empty() {
+        // Nothing asked yet, or every reader stands still: nobody can tell.
+        return;
+    }
+    let newest = silent.iter().map(|(_, a)| *a).min();
+    let deaf: Vec<&str> = silent
+        .iter()
+        .filter(|(_, a)| newest.is_some_and(|n| *a <= n + Duration::from_secs(60)))
+        .map(|(id, _)| *id)
+        .collect();
+    if deaf.len() < CLOCKS || deaf.len() < heard {
+        look.insert(NETWORK.to_owned(), Verdict::Over(""));
+        return;
+    }
+    let words = format!(
+        "dcontroller hears nothing from {} of {}",
+        deaf.len(),
+        deaf.len() + heard
+    );
+    let is = |id: &str| deaf.iter().any(|d| same(d, id));
+    let node_of = |id: &str| {
+        r.video
+            .connections
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.node.clone())
+            .or_else(|| id.split(':').nth(1).map(str::to_owned))
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for (key, v) in look.iter() {
+        if !matches!(v, Verdict::Wrong(_)) {
+            continue;
+        }
+        let ours =
+            match key.split_once(':') {
+                Some(("silent", n)) => r
+                    .video
+                    .nodes
+                    .iter()
+                    .any(|x| same(&x.name, n) && node_gone(x).is_some() && is(n)),
+                Some(("production", id)) => is(id),
+                Some(("event", name)) => entries
+                    .iter()
+                    .find(|e| e.name.trim() == name)
+                    .is_some_and(|e| {
+                        let read = e.read();
+                        match read.kind {
+                            api::ReadKind::Service
+                            | api::ReadKind::Video
+                            | api::ReadKind::Screen => is(&read.target),
+                            api::ReadKind::VideoLine => {
+                                node_of(&read.target).is_some_and(|n| is(&n))
+                            }
+                            api::ReadKind::Device => false,
+                        }
+                    }),
+                _ => key == "list",
+            };
+        if ours {
+            parts.push(key.clone());
+        }
+    }
+    for key in parts {
+        look.insert(key, Verdict::Part(NETWORK.to_owned()));
+    }
+    look.insert(
+        NETWORK.to_owned(),
+        Verdict::Wrong(wrong(words, OURS, SILENT)),
+    );
+}
+
+const NETWORK: &str = "network";
 
 /// A reader that stands still: what it last read says nothing of now.
 fn readers(r: &Reads, look: &mut Look) {
@@ -304,9 +515,25 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
                 key,
                 name: n.name.clone(),
                 host: n.host.clone(),
+                program: None,
             });
         } else if node_heard(n) {
-            look.insert(key, Verdict::Over(""));
+            match obs_down(n, r) {
+                Some((words, program)) => {
+                    let mut w = wrong(words, OBS, SILENT);
+                    w.read = at(api::ReadKind::Video, &n.name);
+                    look.insert(key.clone(), Verdict::Wrong(w));
+                    gone.push(Gone {
+                        key,
+                        name: n.name.clone(),
+                        host: None,
+                        program: Some(program),
+                    });
+                }
+                None => {
+                    look.insert(key, Verdict::Over(""));
+                }
+            }
         }
     }
     let unread = r.video.discovery_error.as_ref();
@@ -319,6 +546,7 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
                 key,
                 name: String::new(),
                 host: r.list_host.clone(),
+                program: None,
             });
         }
         None if !r.video.nodes.is_empty() => {
@@ -328,6 +556,47 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
     }
     gone
 }
+
+/// OBS on an OBS box whose node answers (#259: the node's port is
+/// camera-box's follower, which answers on while OBS is down): its own
+/// service (`app: obs`, `service::programs`) silent or bad, or, without
+/// one, every input of it that counts frames ([`STILL_INPUTS`] or more)
+/// standing still. Its words and its service's id (empty: none).
+fn obs_down(n: &api::VideoNode, r: &Reads) -> Option<(String, String)> {
+    let program = api::service::programs(Some(&r.video), &r.services)
+        .into_iter()
+        .find(|(node, _)| same(node, &n.name))
+        .map(|(_, s)| s);
+    if let Some(s) = program {
+        let id = s.id.clone();
+        match s.error.as_deref() {
+            Some(e) if e != svc::NOT_ASKED => {
+                return Some((format!("OBS on {} does not run", n.name), id));
+            }
+            None if s.health.as_deref() == Some("bad") => {
+                let why = s.problems.first().map_or("health bad", String::as_str);
+                return Some((format!("OBS on {}: {why}", n.name), id));
+            }
+            _ => {}
+        }
+    }
+    let inputs: Vec<&api::VideoConn> = r
+        .video
+        .connections
+        .iter()
+        .filter(|c| same(&c.node, &n.name) && c.direction == "in" && c.kind != "dante")
+        .filter(|c| c.counts_received && line_told(c, r))
+        .collect();
+    (inputs.len() >= STILL_INPUTS && inputs.iter().all(|c| c.received == Some(0))).then(|| {
+        (
+            format!("OBS on {}: no input receives frames", n.name),
+            String::new(),
+        )
+    })
+}
+
+/// So many inputs of one OBS standing still at once are its own fault.
+const STILL_INPUTS: usize = 2;
 
 /// Whether the entry's reader can tell its state now.
 fn told(read: &api::ReadyRead, r: &Reads) -> bool {
@@ -386,6 +655,7 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
             key: String::new(),
             name: n.name.clone(),
             host: n.host.clone(),
+            program: None,
         };
         // The service on the node's own port is the camera's own.
         let own = n.host.as_ref().zip(n.port).map(|(h, p)| format!("{h}:{p}"));
@@ -401,8 +671,26 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
             gone.push(camera);
         }
     }
+    // What a node left out of the Map names (#182: not today): the node,
+    // what runs on it, what another status says of it.
+    let left_out: Vec<Gone> = r
+        .video
+        .nodes
+        .iter()
+        .filter(|n| r.video.left_out(&n.name))
+        .map(|n| Gone {
+            key: String::new(),
+            name: n.name.clone(),
+            host: n.host.clone(),
+            program: None,
+        })
+        .collect();
     for (e, i) in all() {
         let key = event_key(e);
+        if left_out.iter().any(|g| g.entry(&i.read, r)) {
+            look.insert(key, Verdict::Over("left out of the Map"));
+            continue;
+        }
         if !told(&i.read, r) {
             // Discovery that does not run is the alarm of all its devices.
             if i.read.kind == api::ReadKind::Device
@@ -478,7 +766,8 @@ fn entry_wrong(i: &api::ReadyItem, r: &Reads) -> Wrong {
 /// The video lines and OBS's Dante inputs: frames that stand still, and
 /// pictures lost by the Map's red rule ([`api::video_state`]). A line the
 /// event names is said by its entry.
-fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) {
+fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
+    let mut unstored = false;
     let v = &r.video;
     let sound = v.connections.iter().filter(|c| {
         c.kind == "dante" && c.direction == "in" && !v.left_out(&c.node) && !v.left_out(&c.sink)
@@ -521,8 +810,9 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) {
             };
             look.insert(still, verdict);
         }
-        let Some(losses) = &r.losses else { continue };
-        let l = losses.get(&c.id).copied().unwrap_or_default();
+        let Some(l) = recent(r, &c.id, &mut unstored) else {
+            continue;
+        };
         let unlost = l.duplicated + l.skipped;
         let window = WINDOW_S.unsigned_abs();
         let missing = api::Missing {
@@ -552,24 +842,38 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) {
         };
         look.insert(lost, verdict);
     }
+    unstored
+}
+
+/// How long a read of now may wait for its row, s: a slow round of the
+/// video reader is half a minute.
+const ROW_WAITS_S: i64 = 60;
+
+/// What `id` lost in the window, when a read of it of now is stored; else
+/// nobody can tell (`unstored` once the DB answered without it).
+fn recent(r: &Reads, id: &str, unstored: &mut bool) -> Option<Lost> {
+    let losses = r.losses.as_ref()?;
+    let l = losses.get(id).filter(|l| l.newest >= r.unix - ROW_WAITS_S);
+    *unstored |= l.is_none();
+    l.copied()
 }
 
 /// The cameras' loss at their own capture, by the Map's red rule
 /// ([`api::capture_state`]).
-fn captures(r: &Reads, gone: &[Gone], look: &mut Look) {
+fn captures(r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
+    let mut unstored = false;
     for n in nodes(r) {
         let key = format!("capture:{}", n.name);
         if let Some(g) = gone.iter().find(|g| same(&g.name, &n.name)) {
             look.insert(key, Verdict::Part(g.key.clone()));
             continue;
         }
-        let (true, Some(_), Some(losses)) = (node_heard(n), &n.capture, &r.losses) else {
+        if !node_heard(n) || n.capture.is_none() {
+            continue;
+        }
+        let Some(l) = recent(r, &crate::video::capture_id(&n.name), &mut unstored) else {
             continue;
         };
-        let l = losses
-            .get(&crate::video::capture_id(&n.name))
-            .copied()
-            .unwrap_or_default();
         let red = api::capture_state(l.lost, l.covered, WINDOW_S.unsigned_abs());
         let v = if red == api::State::Bad {
             Verdict::Wrong(Wrong {
@@ -590,6 +894,7 @@ fn captures(r: &Reads, gone: &[Gone], look: &mut Look) {
         };
         look.insert(key, v);
     }
+    unstored
 }
 
 const ALL_CLOCKS: &str = "clocks";

@@ -11,10 +11,11 @@ use crate::history::Store;
 
 /// Schema step 24, applied by `history::Store` with the other steps: a new
 /// table only (a site's DB holds hundreds of MB). `over` is the end, NULL
-/// while the alarm is open, at most one open per key.
+/// while the alarm is open, at most one open per key; `judged` when the
+/// judge last looked at it while open (written once a minute).
 pub const SCHEMA: &str = "CREATE TABLE alarm (id INTEGER PRIMARY KEY, key TEXT NOT NULL,
          start INTEGER NOT NULL, over INTEGER, words TEXT NOT NULL, last TEXT NOT NULL,
-         reason TEXT, project TEXT NOT NULL, production TEXT NOT NULL);
+         reason TEXT, project TEXT NOT NULL, production TEXT NOT NULL, judged INTEGER);
      CREATE UNIQUE INDEX alarm_open ON alarm (key) WHERE over IS NULL;
      CREATE INDEX alarm_over ON alarm (over);";
 
@@ -76,21 +77,31 @@ fn alarm(r: &Row<'_>) -> rusqlite::Result<api::Alarm> {
 impl Store {
     /// The judge looked at `at` with these alarms open: what their end is
     /// when the server stops and they are over by its next start.
-    pub fn judged(&self, _at: i64) -> Result<(), String> {
-        Ok(())
+    pub fn judged(&self, at: i64) -> Result<(), String> {
+        self.conn()
+            .execute("UPDATE alarm SET judged = ?1 WHERE over IS NULL", [at])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     /// When the judge last looked at the open alarms, as stored.
     pub fn last_judged(&self) -> Result<Option<i64>, String> {
-        Ok(None)
+        self.conn()
+            .query_row(
+                "SELECT MAX(judged) FROM alarm WHERE over IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())
     }
 
-    /// An alarm started. One open under its key already keeps its row.
+    /// An alarm started, judged at its start. One open under its key
+    /// already keeps its row.
     pub fn open_alarm(&self, a: &api::Alarm) -> Result<(), String> {
         self.conn()
             .execute(
-                "INSERT OR IGNORE INTO alarm (key, start, words, last, project, production)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT OR IGNORE INTO alarm (key, start, words, last, project, production, judged)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?2)",
                 params![
                     a.key,
                     a.start,
@@ -154,7 +165,7 @@ impl Store {
         let db = self.read_conn();
         let mut q = db.prepare_cached(LOSSES).map_err(|e| e.to_string())?;
         let rows = q
-            .query_map([(now - WINDOW_S).max(after.all), now], |r| {
+            .query_map([now - WINDOW_S, now], |r| {
                 let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
                 let l = Lost {
                     lost: u(2)?,
@@ -171,10 +182,11 @@ impl Store {
         let mut out: HashMap<String, Lost> = HashMap::new();
         for row in rows {
             let (conn, t, l) = row.map_err(|e| e.to_string())?;
-            if after.of.get(&conn).is_some_and(|a| t <= *a) {
+            let sum = out.entry(conn.clone()).or_default();
+            sum.newest = sum.newest.max(t);
+            if t <= after.all || after.of.get(&conn).is_some_and(|a| t <= *a) {
                 continue;
             }
-            let sum = out.entry(conn).or_default();
             sum.lost += l.lost;
             sum.late += l.late;
             sum.nothing += l.nothing;

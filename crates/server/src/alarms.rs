@@ -44,6 +44,8 @@ pub const PRODUCTION_OVER: &str = "the production ended";
 /// How long after a line was part of another alarm its reads still carry
 /// what that one lost it: two reads.
 const AFTERMATH: Duration = Duration::from_secs(2 * crate::video::READ_EVERY.as_secs());
+/// How often the time of a look is written while an alarm is open.
+const JUDGED_EVERY: Duration = Duration::from_secs(60);
 /// The starts and ends kept for a DB that takes none now.
 const QUEUE_MOST: usize = 1000;
 
@@ -139,6 +141,8 @@ pub struct Judge {
     parts: HashMap<String, At>,
     /// The video nodes left out of the Map (#182), as last read.
     left_out: Vec<String>,
+    /// When the DB last got the time of this look, while alarms are open.
+    judged: Option<Duration>,
     /// Starts and ends the DB has not taken yet, oldest first.
     unstored: VecDeque<Step>,
     /// The DB's error as last said in the log, and whether this look met
@@ -157,6 +161,7 @@ impl Judge {
             began: None,
             parts: HashMap::new(),
             left_out: Vec::new(),
+            judged: None,
             unstored: VecDeque::new(),
             failing: None,
             failed: false,
@@ -171,11 +176,17 @@ impl Judge {
         if self.track.is_none() {
             let open = s.history.open_alarms();
             let Some(open) = self.kept(open) else { return };
+            let Some(judged) = self.kept(s.history.last_judged()) else {
+                return;
+            };
             if !open.is_empty() {
-                info!(open = open.len(), "alarms: open from before the start");
+                info!(
+                    open = open.len(),
+                    judged, "alarms: open from before the start"
+                );
             }
             let watch = production::Watch::new(!open.is_empty());
-            self.track = Some((watch, Tracker::restored(open)));
+            self.track = Some((watch, Tracker::restored(open).judged(judged)));
         }
         let Some((mut watch, mut tracker)) = self.track.take() else {
             return;
@@ -187,25 +198,43 @@ impl Judge {
         let mut video = readiness::video_now(&s.video);
         video.left_out.clone_from(&self.left_out);
         let answer = self.cfg.production.answer(&services);
-        let production = watch.look(answer, judge::rig_on(&video), up);
+        let production = watch.look(answer, true, up);
         if production != self.production {
             let was = self
                 .production
                 .map_or("not known yet", api::Production::word);
             let is = production.map_or("not known yet", api::Production::word);
             info!(production = is, was, "alarms: production");
-            if self.production == Some(api::Production::Off) {
+            // Begun now: what was lost before is no loss of it. A first
+            // answer after the start says nothing of when it began.
+            let was_off = matches!(
+                self.production,
+                Some(api::Production::Off | api::Production::Unknown)
+            );
+            if production == Some(api::Production::On) && was_off {
                 self.began = Some(At { up, unix });
             }
             self.production = production;
         }
+        // While a "no" waits to end the production nothing new starts: the
+        // crew switches the rig off after the event.
+        tracker.set_starts(!watch.ending());
         let steps = match production {
             // Not known yet, right after the start: no look.
             None => Vec::new(),
-            Some(api::Production::Off) => tracker.end_all(PRODUCTION_OVER, unix),
+            // No production, or a service that never said (#259).
+            Some(api::Production::Off | api::Production::Unknown) => {
+                tracker.end_all(PRODUCTION_OVER, unix)
+            }
             Some(p) => {
                 let after = self.after(up);
-                let losses = self.kept(s.history.losses(unix, &after));
+                let losses = s.history.losses(unix, &after);
+                let history = losses
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .or_else(|| self.failing.clone());
+                let losses = self.kept(losses);
                 let reads = judge::Reads {
                     ran: up,
                     services,
@@ -218,7 +247,10 @@ impl Judge {
                         ..clocks::snapshot(&s.clocks, now)
                     },
                     clocks_silent: clocks::silent(&s.clocks, now),
-                    ..judge::Reads::default()
+                    production_service: crate::services::address(&self.cfg.production.service).ok(),
+                    production_silent: watch.silent(up),
+                    history,
+                    unix,
                 };
                 let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
                 let look = judge::judge(&s.readiness.entries, &reads, &open);
@@ -238,6 +270,23 @@ impl Judge {
             self.unstored.push_back(step);
         }
         self.store(&s.history);
+        // When it last looked at what is open, once a minute: the end of
+        // what is over by the next start (#259).
+        // A new row carries its start as judged.
+        let open = tracker.open();
+        if open.is_empty() {
+            self.judged = None;
+        } else if self.judged.is_none() {
+            self.judged = Some(up);
+        } else if self
+            .judged
+            .is_some_and(|t| up.saturating_sub(t) >= JUDGED_EVERY)
+        {
+            let done = s.history.judged(unix);
+            if self.kept(done).is_some() {
+                self.judged = Some(up);
+            }
+        }
         if !std::mem::take(&mut self.failed) && self.failing.take().is_some() {
             info!("alarms: the history DB answers again");
         }
@@ -245,7 +294,7 @@ impl Judge {
         *said = Said {
             looked: Some(now),
             production,
-            open: tracker.open(),
+            open,
         };
         drop(said);
         self.track = Some((watch, tracker));
