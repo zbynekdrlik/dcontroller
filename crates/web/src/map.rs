@@ -2914,9 +2914,16 @@ mod tests {
             .find(|e| matches!(&e.sel, Sel::Video { .. }))
             .unwrap();
         assert_eq!(e.state, State::Bad);
+        // The label says the kinds it has, the alarm all three.
+        assert_eq!(e.lost.as_deref(), Some("193 never arrived"));
+        let both = dcontroller_api::VideoConn {
+            lost_5m: 30,
+            late: [7, 7, 7, 7],
+            ..Default::default()
+        };
         assert_eq!(
-            e.lost.as_deref(),
-            Some("never arrived 193 · late 0 · damaged 0")
+            missing_words(&both, video_missing(&both, Span::M5)),
+            "7 late · 30 lost"
         );
     }
 
