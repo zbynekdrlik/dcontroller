@@ -207,10 +207,11 @@ fn a_configured_service_a_machine_service_lists_knows_its_lister_and_keeps_its_s
     let s = services.snapshot(Instant::now());
     assert_eq!(s.len(), 2);
     assert_eq!(by_id(&s, &hub).listed_by.as_deref(), Some(machine.as_str()));
-    // Listed no more: the config still names it; its lister is gone.
+    // Listed no more (the list names the machine service alone): the
+    // config still names it; its lister is gone.
     routes.lock().unwrap().insert(
         "/api/status".into(),
-        (200, machine_status("strih-snv", &[])),
+        (200, machine_status("strih-snv", &[("machine", &machine)])),
     );
     services.read_all();
     let s = services.snapshot(Instant::now());
@@ -659,9 +660,13 @@ fn a_row_goes_only_after_three_reads_in_a_row_say_so() {
         ]);
         v.to_string()
     };
+    // Listed no more: the list names the machine's other services.
     let unlisted = {
         let mut v: Value = serde_json::from_str(STRIH).unwrap();
-        v["services"] = serde_json::json!([]);
+        v["services"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|e| e["id"] != "strih-tally");
         v.to_string()
     };
     for gone in [&restarting, &unlisted] {
@@ -696,7 +701,10 @@ fn a_row_goes_only_after_three_reads_in_a_row_say_so() {
             services.find_listed();
         }
         assert_eq!(drivers().len(), 1);
-        // MISSES in a row: it goes.
+        // MISSES in a row, while it does not answer itself either: it goes.
+        for _ in 0..MISSES {
+            refuses(&services, tally);
+        }
         for _ in 0..MISSES {
             assert!(ids(&services).contains(&tally.to_owned()));
             says(&services, machine, gone);
