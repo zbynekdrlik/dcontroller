@@ -814,6 +814,8 @@ mod drawn;
 mod joins;
 #[cfg(test)]
 mod placed;
+#[cfg(test)]
+mod program;
 pub mod rows;
 #[cfg(test)]
 mod tests;
