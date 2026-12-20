@@ -331,8 +331,8 @@ struct Net {
     read_takes: Duration,
     write_takes: Duration,
     repatch: Option<Repatch>,
-    /// A receiver that does not answer its reads of these numbers (from 1)
-    /// nor what is sent to it just before one: each costs a second.
+    /// A receiver that does not answer these of its requests (reads and
+    /// subscriptions, from 1): each costs a second.
     silent: Option<(&'static str, std::ops::Range<usize>)>,
 }
 
@@ -427,11 +427,12 @@ impl Net {
             .collect()
     }
 
-    /// Whether `device` does not answer now, `ahead` reads from the last
-    /// one; the second it takes to find out is gone.
-    fn no_answer(&mut self, device: &str, ahead: usize) -> bool {
-        let read = format!("read {device}");
-        let nth = self.calls.iter().filter(|c| **c == read).count() + ahead;
+    /// Whether `device` does not answer the request just noted; the second
+    /// it takes to find out is gone.
+    fn no_answer(&mut self, device: &str) -> bool {
+        let (read, sub) = (format!("read {device}"), format!("subscribe {device} "));
+        let of = |c: &&String| **c == read || c.starts_with(&sub);
+        let nth = self.calls.iter().filter(of).count();
         let silent = self
             .silent
             .as_ref()
@@ -469,7 +470,7 @@ impl Dante for Net {
     fn read_rx(&mut self, device: &str) -> Result<Vec<api::RxChannel>, String> {
         self.calls.push(format!("read {device}"));
         self.clock += self.read_takes;
-        if self.no_answer(device, 0) {
+        if self.no_answer(device) {
             return Err("read: 0x1000: no reply within the wait".into());
         }
         let out = self.read_now(device);
@@ -550,7 +551,7 @@ impl Dante for Net {
             change.rx_channel, s.channel, s.device
         ));
         self.clock += self.write_takes;
-        if self.no_answer(&k, 1) {
+        if self.no_answer(&k) {
             // Not read back: no channel, as the change log answers it.
             return api::ChangeResult {
                 ok: false,
@@ -885,9 +886,9 @@ fn a_restore_leaves_an_input_somebody_re_patched_meanwhile() {
 
 #[test]
 fn a_receiver_that_goes_off_costs_a_restore_one_timeout_not_one_per_row() {
-    // band reads for its two rows and once for the read-back, then goes
+    // band is read and sent for its two rows and read back once, then goes
     // off: at its next read, or when its first row is sent.
-    for from in [4, 5] {
+    for from in [6, 7] {
         for refuse_back in [false, true] {
             let mut net = Net::new();
             net.settle = 0;
@@ -903,13 +904,13 @@ fn a_receiver_that_goes_off_costs_a_restore_one_timeout_not_one_per_row() {
                 .take_while(|c| *c != "read foh")
                 .collect();
             let n = |what: &str| rest.iter().filter(|c| c.starts_with(what)).count();
-            if refuse_back && from == 5 {
+            if refuse_back && from == 7 {
                 // Read once, there already: nothing to send; then silent.
                 assert_eq!((n("read band"), n("subscribe band")), (2, 0), "{rest:?}");
                 continue;
             }
             assert_eq!(n("read band"), 1, "{from}: {rest:?}");
-            assert_eq!(n("subscribe band"), from - 4, "{from}: {rest:?}");
+            assert_eq!(n("subscribe band"), from - 6, "{from}: {rest:?}");
             let failed: Vec<&str> = r
                 .steps
                 .iter()
@@ -928,12 +929,17 @@ fn a_receiver_that_goes_off_costs_a_restore_one_timeout_not_one_per_row() {
 
 #[test]
 fn one_lost_reply_on_the_way_does_not_keep_a_receiver_from_the_restore() {
-    // band answers again by then: its row sent goes back.
+    // band took its first row and did not answer the read for its second;
+    // it answers again by then, and the first goes back.
     let mut net = Net::new();
     let p = net.plan();
-    net.silent = Some(("band", 2..3));
+    net.silent = Some(("band", 3..4));
     let r = run(&mut net, &p, up_to(20), || Ok(String::new()));
     assert!(!r.ok && r.restored, "{r:?}");
+    assert!(
+        net.calls
+            .contains(&"subscribe band 6 <- Vocal mic@wireless-mics".to_string())
+    );
     assert_eq!(
         net.sources("band")[0],
         Some(("Vocal mic".into(), "mics".into()))
