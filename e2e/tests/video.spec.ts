@@ -236,12 +236,14 @@ test("the Map opens on the last 5 minutes: a line that lost frames earlier in th
   await expect
     .poll(async () => (await video()).connections.find((c: any) => c.id === VIDEO.conn)?.latency_ms ?? null, { timeout: 100_000, intervals: [2_000] })
     .not.toBeNull();
+  // Duplicated frames, nothing lost: one a minute is no colour (#292).
+  let duplicated = 5;
   await page.route((u: URL) => u.pathname === "/api/video", async (route) => {
     const response = await route.fetch();
     const json = await response.json();
     const c = json.connections.find((x: any) => x.id === VIDEO.conn);
     c.lost_5m = 0;
-    c.duplicated_5m = 0;
+    c.duplicated_5m = duplicated;
     c.skipped_5m = 0;
     c.lost_1h = 7;
     c.lost_3h = Math.max(c.lost_3h, 7);
@@ -279,6 +281,11 @@ test("the Map opens on the last 5 minutes: a line that lost frames earlier in th
   await range(300).click();
   await expect(line).toHaveAttribute("data-state", "ok");
   await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 4 bpp · ↻ \d[\d ]*$/);
+
+  // More than one duplicated a minute: amber, on the page's own next read.
+  duplicated = 6;
+  await expect(line).toHaveAttribute("data-state", "warn", { timeout: 40_000 });
+  await expect(line.locator("title")).toContainText("duplicated 6");
   expect(msgs).toEqual([]);
 });
 

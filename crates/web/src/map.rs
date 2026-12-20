@@ -35,7 +35,7 @@ pub enum State {
     /// Nothing recorded for it.
     Unknown,
     Ok,
-    /// Trouble not yet lost: frames duplicated or skipped (video), or a
+    /// Trouble not yet lost: more than one frame a minute duplicated or skipped (video), or a
     /// rig service's own warning. A Dante link has none (#206).
     Warn,
     /// Late packets (underruns for a bridge, frames lost for video) in
@@ -705,14 +705,26 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
     }
 }
 
+/// Frames duplicated or skipped in `secs`, as a colour: up to 1 a minute
+/// none, above it amber, never red: no picture is lost (the owner's rule
+/// for the same fault at the camera, [`capture_state`], #292).
+pub fn unlost_state(frames: u64, secs: u64) -> State {
+    if frames.saturating_mul(60) > secs.max(60) {
+        State::Warn
+    } else {
+        State::Ok
+    }
+}
+
 /// A video connection's state in a window, as a Dante line's (#124): red
-/// with frames lost in it, amber with frames duplicated or skipped, green
-/// otherwise; not measured while its node gave no latency.
+/// with frames lost in it, amber with more than one a minute duplicated or
+/// skipped ([`unlost_state`]), green otherwise; not measured while its node
+/// gave no latency.
 pub fn video_state(c: &dcontroller_api::VideoConn, span: Span) -> State {
     let (lost, dup, skip) = video_window(c, span);
     if lost > 0 {
         State::Bad
-    } else if dup + skip > 0 {
+    } else if unlost_state(dup + skip, span.secs().unsigned_abs()) == State::Warn {
         State::Warn
     } else if c.latency_ms.is_none() {
         State::Unknown
@@ -1482,7 +1494,8 @@ pub struct Health {
     pub lost_video: Vec<(String, u64)>,
     /// Those with channels no live flow carries (#163): name and count.
     pub uncarried: Vec<(String, usize)>,
-    /// Video connections with frames duplicated or skipped in the window
+    /// Video connections with frames duplicated or skipped in the window,
+    /// more than one a minute
     /// (a Dante link has no amber, #206).
     pub warn: usize,
     /// Video lines whose quality makes their state (#245,
@@ -2840,6 +2853,56 @@ mod tests {
     }
 
     #[test]
+    fn a_video_lines_duplicated_frames_are_coloured_by_their_rate_a_minute() {
+        // The same fault as a picture lost at the capture, seen at the
+        // receiver, so the owner's rule of 18.12.2026 (#292) holds here
+        // too: up to 1 a minute no colour. PP's event of 20.12.2026: cam4
+        // 3 duplicated in 5 minutes, nothing lost, its line was amber.
+        let c = |dup: u64, skip: u64| dcontroller_api::VideoConn {
+            latency_ms: Some(70.0),
+            duplicated_5m: dup,
+            duplicated_1h: dup,
+            duplicated_6h: dup,
+            skipped_5m: skip,
+            skipped_1h: skip,
+            skipped_6h: skip,
+            ..Default::default()
+        };
+        for (span, ok, warn) in [(Span::M5, 5, 6), (Span::H1, 60, 61), (Span::H6, 360, 361)] {
+            assert_eq!(video_state(&c(0, 0), span), State::Ok, "{span:?}");
+            assert_eq!(video_state(&c(ok, 0), span), State::Ok, "{span:?} {ok}");
+            assert_eq!(video_state(&c(warn, 0), span), State::Warn, "{span:?}");
+            // Duplicated and skipped count together.
+            assert_eq!(video_state(&c(ok, 1), span), State::Warn, "{span:?}");
+            // Never red: no picture is lost.
+            assert_eq!(video_state(&c(100 * warn, 0), span), State::Warn);
+        }
+        // The panel's tiles ask it with the chart's own range: any length,
+        // a range under a minute (or none yet) counted as one.
+        for (n, secs, state) in [
+            (1, 0, State::Ok),
+            (2, 0, State::Warn),
+            (1, 59, State::Ok),
+            (2, 119, State::Warn),
+            (2, 120, State::Ok),
+            (u64::MAX, 300, State::Warn),
+        ] {
+            assert_eq!(unlost_state(n, secs), state, "{n} in {secs} s");
+        }
+        // A lost frame is red at once, and no latency stays not measured.
+        let lost = dcontroller_api::VideoConn {
+            lost_5m: 1,
+            ..c(3, 0)
+        };
+        assert_eq!(video_state(&lost, Span::M5), State::Bad);
+        let unmeasured = dcontroller_api::VideoConn {
+            latency_ms: None,
+            ..c(3, 0)
+        };
+        assert_eq!(video_state(&unmeasured, Span::M5), State::Unknown);
+    }
+
+    #[test]
     fn a_cameras_capture_loss_is_its_boxs_badge_and_a_line_in_the_strip() {
         use dcontroller_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
         let mut g = build(&net(), None, Span::H1);
@@ -2964,7 +3027,7 @@ mod tests {
                     ..conn("a", "cam3", "strih")
                 },
                 VideoConn {
-                    duplicated_1h: 1,
+                    duplicated_1h: 61,
                     ..conn("b", "cam3", &dante.to_lowercase())
                 },
                 VideoConn {
@@ -3131,7 +3194,7 @@ mod tests {
         };
         let lost = |c: VideoConn| VideoConn { lost_5m: 3, ..c };
         let dup = |c: VideoConn| VideoConn {
-            duplicated_5m: 1,
+            duplicated_5m: 6,
             ..c
         };
         let span = Span::M5;
