@@ -345,6 +345,24 @@ fn says(s: &Services, id: &str, body: &str) {
     s.keep(id, Instant::now(), parse(id, body).unwrap());
 }
 
+/// `id` does not answer.
+fn refuses(s: &Services, id: &str) {
+    s.take_in(id, Instant::now(), Err("Connection refused".into()));
+}
+
+/// `body` with `change` made to its list's entry `id`.
+fn with_entry(body: &str, id: &str, change: impl FnOnce(&mut Value)) -> String {
+    let mut v: Value = serde_json::from_str(body).unwrap();
+    let entry = v["services"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["id"] == id)
+        .unwrap();
+    change(entry);
+    v.to_string()
+}
+
 /// Every service the page gets, by id, sorted.
 fn ids(s: &Services) -> Vec<String> {
     let mut all: Vec<String> = s
@@ -456,38 +474,73 @@ fn a_listed_service_its_machine_says_is_not_running_is_not_asked() {
     services.find_listed();
     assert_eq!(ids(&services), [cam2, "10.77.9.63:8793", cam3]);
 
-    // Which words say it does not run. A service being started, one whose
-    // unit the machine cannot read and one of a list that says no `active`
-    // are asked; so is one switched off that answers (its state read): its
-    // row is where it is switched on again.
-    for (entry, asked) in [
-        (serde_json::json!({"active": "active"}), true),
-        (serde_json::json!({"active": "activating"}), true),
-        (serde_json::json!({"active": "reloading"}), true),
-        (serde_json::json!({"active": "unknown"}), true),
-        (serde_json::json!({}), true),
-        (serde_json::json!({"active": null}), true),
+    // One that runs is asked, whatever else its machine says of it: being
+    // started, its unit not read, no `active` in the list, its status not
+    // read. So is one switched off that answers (its state read): its row
+    // is where it is switched on again. One that does not run is left out
+    // only when its machine's problems name it, or when it is switched off
+    // on purpose (inactive, its unit disabled or masked).
+    let unit = |active: &str, enabled: &str| {
+        serde_json::json!({"active": active, "state": null,
+            "units": [{"name": "x.service", "enabled": enabled, "active": active}]})
+    };
+    let named = "x: x.service is failed although it starts at boot (enabled)";
+    for (entry, problem, asked) in [
+        (serde_json::json!({"active": "active"}), "", true),
+        (serde_json::json!({"active": "activating"}), "", true),
+        (serde_json::json!({"active": "reloading"}), "", true),
+        (serde_json::json!({"active": "unknown"}), "", true),
+        (serde_json::json!({}), "", true),
+        (serde_json::json!({"active": null}), "", true),
         (
-            serde_json::json!({"active": "inactive", "state": "off"}),
+            unit("active", "enabled"),
+            "x: its status http://10.77.9.67:8794/api/status is unreadable: timed out",
             true,
         ),
         (
-            serde_json::json!({"active": "inactive", "state": null}),
-            false,
+            serde_json::json!({"active": "inactive", "state": "off",
+                "units": [{"name": "x.service", "enabled": "disabled"}]}),
+            named,
+            true,
         ),
-        (serde_json::json!({"active": "failed"}), false),
-        (serde_json::json!({"active": "deactivating"}), false),
+        // Named by its machine's problems.
+        (unit("failed", "enabled"), named, false),
+        (unit("inactive", "enabled"), named, false),
+        (unit("deactivating", "enabled"), named, false),
+        // Not named: another service's problem is not its own.
+        (unit("failed", "enabled"), "", true),
+        (
+            unit("failed", "static"),
+            "x-ray: x-ray.service is failed although it starts at boot (enabled)",
+            true,
+        ),
+        // A unit that died and that mediabox-status never names.
+        (unit("failed", "static"), "", true),
+        (unit("failed", "disabled"), "", true),
+        (unit("inactive", "static"), "", true),
+        (unit("inactive", "unknown"), "", true),
+        (unit("inactive", ""), "", true),
+        (unit("deactivating", "disabled"), "", true),
+        (serde_json::json!({"active": "inactive"}), "", true),
+        // Switched off on purpose.
+        (unit("inactive", "disabled"), "", false),
+        (unit("inactive", "masked"), "", false),
     ] {
         let mut one = entry.clone();
         one["id"] = "x".into();
         one["app"] = "x".into();
         one["status_url"] = "http://10.77.9.67:8794/api/status".into();
-        let status = serde_json::json!({"app": "machine", "health": "ok", "services": [one]});
+        let problems: Vec<&str> = Some(problem)
+            .filter(|p| !p.is_empty())
+            .into_iter()
+            .collect();
+        let status = serde_json::json!({"app": "machine", "health": "ok",
+            "problems": problems, "services": [one]});
         let by = "10.77.9.67:8893";
         let services = Services::new(&[by.to_owned()]);
         says(&services, by, &status.to_string());
         services.find_listed();
-        assert_eq!(ids(&services).len() == 2, asked, "{entry}");
+        assert_eq!(ids(&services).len() == 2, asked, "{entry} {problem:?}");
     }
 
     // One the config names is asked whatever its machine says.
@@ -521,4 +574,65 @@ fn a_machine_service_the_config_names_is_not_found_again_at_the_machines_other_a
         ids(&services),
         ["10.77.9.63:8893".to_owned(), machine.clone()]
     );
+}
+
+/// strih-snv's OBS at SNV on 20.12.2026.
+const OBS: &str =
+    include_str!("../../../../../e2e/fixtures/rig-status-2026-12-20/strih-snv-obs.json");
+
+/// The entry of a service whose unit stopped and whose status nobody
+/// answers, as mediabox-status gives it (camera-box `status.rs`).
+fn died(active: &'static str) -> impl FnOnce(&mut Value) {
+    move |e| {
+        e["active"] = active.into();
+        e["units"][0]["active"] = active.into();
+        e["state"] = Value::Null;
+        e["health"] = Value::Null;
+        e["status_error"] = "connect 10.77.9.22:8899: Connection refused (os error 111)".into();
+    }
+}
+
+#[test]
+fn a_service_that_died_without_its_machine_naming_it_keeps_its_row() {
+    // strih-snv: the OBS is the operator's user unit, whose `enabled`
+    // mediabox-status cannot read; it names only a unit that starts at
+    // boot. So the machine stays ok with no problem while its OBS is dead.
+    // The same for a unit that failed and is `static`.
+    let machine = "10.77.9.22:8893";
+    let hub = r#"{"app": "intercom", "health": "ok"}"#;
+    let static_failed = with_entry(STRIH, "intercom-hub", |e| {
+        died("failed")(e);
+        e["units"][0]["enabled"] = "static".into();
+    });
+    for (id, alive, dead) in [
+        (
+            "10.77.9.22:8899",
+            OBS,
+            with_entry(STRIH, "obs", died("inactive")),
+        ),
+        ("10.77.9.22:8790", hub, static_failed),
+    ] {
+        let services = Services::new(&[machine.to_owned()]);
+        says(&services, machine, STRIH);
+        services.find_listed();
+        says(&services, id, alive);
+        for _ in 0..2 * MISSES {
+            refuses(&services, id);
+            says(&services, machine, &dead);
+            services.find_listed();
+        }
+        // Nobody but its own row says it.
+        let s = services.snapshot(Instant::now());
+        let m = by_id(&s, machine);
+        assert_eq!((m.health.as_deref(), m.problems.len()), (Some("ok"), 0));
+        assert!(by_id(&s, id).unreachable(), "{id}");
+
+        // dcontroller started while it is dead: the same.
+        let services = Services::new(&[machine.to_owned()]);
+        says(&services, machine, &dead);
+        services.find_listed();
+        assert!(services.due(Instant::now()).contains(&id.to_owned()));
+        refuses(&services, id);
+        assert!(by_id(&services.snapshot(Instant::now()), id).unreachable());
+    }
 }
