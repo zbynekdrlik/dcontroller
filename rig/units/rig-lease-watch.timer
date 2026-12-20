@@ -1,0 +1,10 @@
+[Unit]
+Description=dcontroller rig lease watch, every minute (dcontroller#259)
+Documentation=https://github.com/zbynekdrlik/dcontroller
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
