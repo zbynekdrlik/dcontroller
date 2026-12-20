@@ -18,10 +18,11 @@
 //!
 //! `was` (a label renamed earlier, e.g. by a reset to Dante's default):
 //! when the channel reads the new label already, no rename is sent; the
-//! live receivers and the scene rows naming `was` move to it. With `was`
-//! the device may also be away (renamed at another site, its receivers and
-//! scene rows here): nothing is sent to it or read from it, and its
-//! receivers are read back as subscribed, not as connected.
+//! live receivers and the scene rows naming `was` move to it. With
+//! `elsewhere` too, the device may be away (its channel renamed at another
+//! site, its receivers and scene rows here): nothing is sent to it or read
+//! from it, and its receivers are read back as subscribed, not as
+//! connected.
 
 use std::net::Ipv4Addr;
 use std::time::Instant;
@@ -174,6 +175,31 @@ fn listed(
     })
 }
 
+/// Whether a request for `device`, which is not listed, can be planned: it
+/// says that the channel was renamed elsewhere, and from which label. A
+/// device that is only switched off comes back with the label it had.
+fn not_here(
+    devices: &api::Devices,
+    device: &str,
+    req: &api::ChannelRename,
+    was: Option<&str>,
+) -> Result<(), String> {
+    let why = if !devices.enabled {
+        return Err(format!(
+            "{device} is not listed (discovery off or device gone)"
+        ));
+    } else if !req.elsewhere {
+        "turn it on first; if its channel was renamed on another network, ask with \"elsewhere\": true and \"was\""
+    } else if req.reset {
+        "a reset is sent to the device"
+    } else if was.is_none() {
+        "\"was\" must say which label its channel had here"
+    } else {
+        return Ok(());
+    };
+    Err(format!("{device} is not on this network now: {why}"))
+}
+
 /// The channel of `device`, which is not on this network (renamed where it
 /// is, e.g. at another site): nothing of it is read, the request says both
 /// labels.
@@ -199,7 +225,8 @@ fn absent(devices: &api::Devices, device: &str, req: &api::ChannelRename, was: &
 /// is another TX channel's of the device, when the channel reads neither
 /// its label to rename nor (with `was`) the new one, or a listed device
 /// did not answer its read. A device that is not listed is planned only
-/// with `was`, while discovery runs, when something here names that label.
+/// with `elsewhere` and `was`, while discovery runs, when something here
+/// names that label.
 pub fn plan(
     devices: &api::Devices,
     scenes: &[api::Scene],
@@ -214,10 +241,8 @@ pub fn plan(
         .devices
         .iter()
         .find(|d| d.name.eq_ignore_ascii_case(device));
-    if dev.is_none() && (was.is_none() || !devices.enabled) {
-        return Err(format!(
-            "{device} is not listed (discovery off or device gone)"
-        ));
+    if dev.is_none() {
+        not_here(devices, device, req, was)?;
     }
     if let Some(twins) = devices
         .same_names
