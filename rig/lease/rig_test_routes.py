@@ -10,10 +10,18 @@ rig test"):
        401 {error}    no or a wrong bearer token, or no usable token file (every start is refused then)
        409 {error}    a rig test of that venue runs
        503 {error}    the report dir cannot be used, or the unit could not be started
-  GET /rig-test.json  {running: [{id, venue, minutes, started}], runs: [report, ...]}
+  GET /rig-test.json  {running: [{id, venue, minutes, started}], runs: [report, ...],
+                       leases: {venue: {holders: [holder, ...]}}}
        `runs` = the last RUNS reports, newest first, a running test's partial one included; a report whose
        runner ended without finishing it is finished by the server: `verdict: "error"`, `ended`, and a step
        `runner` naming that (and, when it held the lease, that its clean-up did not run or did not finish).
+       `leases` = who holds each venue of rig/facts/venues.toml now (its `lease` there), the earliest first, no
+       holder = the venue is free. A holder is {repo, run_id, job, reason, acquired_at, expected_release_at,
+       declared_hold_s, overdue, stale, resources}: text or null; `declared_hold_s` a whole number, null = it gave no
+       end (its `expected_release_at` moves on with every beat); `overdue` (past that time) and `stale` (it no longer
+       beats, anybody may take the lease) the lease's own words; `resources` the venue's resources it holds (a
+       holder of the whole rig holds them all). When the lease cannot be read,
+       `leases_error` (words) stands in place of `leases`: never an empty list, which would read as free.
 
 The token file is `--rig-test-token-file` of the server (default $RIG_TEST_TOKEN_FILE or
 ~/.secrets/rig-test-token): a regular file of this account with no group/other bits, read per request
@@ -35,7 +43,10 @@ from typing import Callable
 HERE = Path(os.path.realpath(__file__)).parent
 RELEASE = HERE.parent
 sys.path.insert(0, str(RELEASE / "bin"))
+import rig_lease_resources as rlr  # noqa: E402
+import rig_lease_state as rls  # noqa: E402
 import rig_lease_write as rlw  # noqa: E402
+import rig_serve_files as rsf  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
 START_PATH = "/rig-test/start"
@@ -44,6 +55,7 @@ MAX_BODY = 1024
 MINUTES = range(1, 31)
 RUNS = 20
 UNIT_PREFIX = "rig-test-"
+HOLDER_WORDS = ("repo", "run_id", "job", "reason", "acquired_at", "expected_release_at")
 SYSTEMCTL_TIMEOUT_S = 10
 RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
 # the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
@@ -99,6 +111,18 @@ def unit_running(name: str) -> bool:
     return r.stdout.strip() in RUNNING_STATES
 
 
+def _holders_of(atoms: list, holders: list) -> list:
+    """The HOLDERS (rig_lease_state.lease_view's) that hold any of ATOMS, each with those it holds."""
+    out = []
+    for h in holders:
+        held = [a for a in atoms if h["resources"] is None or a in h["resources"]]
+        if held:
+            words = {k: h[k] if isinstance(h[k], str) else None for k in HOLDER_WORDS}
+            out.append(dict(words, declared_hold_s=h["declared_hold_s"], overdue=h["overdue"] is True,
+                            stale=h["stale"] is True, resources=held))
+    return out
+
+
 @dataclass
 class Routes:
     """The two routes of one server. Everything outside the process (systemd, the clock) is a field, so a
@@ -106,11 +130,14 @@ class Routes:
 
     report_dir: str
     token_file: str
+    lease_dir: str  # the server's lockdir: whose venue it is, and the runner's
+    stale_secs: int = rls.DEFAULT_STALE_SECS
     venues: Callable[[], dict] = store.load_venues
     spawn: Callable[[list], None] = spawn
     unit_running: Callable[[str], bool] = unit_running
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
-    runner_env: dict = field(default_factory=dict)
+    read_log: rsf.ReadLog = field(default_factory=lambda: rsf.ReadLog(
+        lambda line: print(f"rig-test routes: {line}", file=sys.stderr)))
     # One start or one listing at a time: the window between a start's first report and its unit is never seen
     # as a dead runner (re-entrant: a start checks the running tests under it).
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -156,7 +183,21 @@ class Routes:
                         running.append({k: report.get(k) for k in ("id", "venue", "minutes", "started")})
                     if i < RUNS:
                         runs.append(view)
-        return {"running": running, "runs": runs}
+        return {"running": running, "runs": runs, **self._leases()}
+
+    def _leases(self) -> dict:
+        """`leases`, or `leases_error` when the venues, the resource table or the lockdir cannot be read: the
+        reports are answered all the same, and nothing unread looks free."""
+        try:
+            table = rlr.load_table()
+            holders = rls.lease_view(self.lease_dir, self.now(), self.stale_secs, table=table)["holders"]
+            leases = {name: {"holders": _holders_of(rlr.resolve(rlr.split_names(v["lease"]), table), holders)}
+                      for name, v in self.venues().items()}
+        except Exception as exc:  # noqa: BLE001 - a broken lease file must not take the reports with it
+            self.read_log("the venues' leases", repr(exc))
+            return {"leases_error": "the rig server could not read the lease"}
+        self.read_log("the venues' leases")
+        return {"leases": leases}
 
     # -- POST /rig-test/start -----------------------------------------------------------------------------
     def start(self, auth_header: str | None, raw: bytes | None) -> rlw.Reply:
@@ -210,7 +251,7 @@ class Routes:
             path = store.write_report(self.report_dir, report)
         except store.StoreError as exc:
             return rlw.Reply(503, {"error": str(exc)})
-        env = dict(self.runner_env, RIG_TEST_DIR=self.report_dir)
+        env = {"RIG_LEASE_DIR": self.lease_dir, "RIG_TEST_DIR": self.report_dir}
         try:
             self.spawn(runner_command(run_id, venue, minutes, path, env))
         except OSError as exc:

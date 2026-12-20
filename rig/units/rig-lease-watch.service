@@ -1,0 +1,17 @@
+[Unit]
+Description=dcontroller rig lease watch: reports a hold past its time and a new ask, once each (dcontroller#259)
+Documentation=https://github.com/zbynekdrlik/dcontroller
+
+[Service]
+# One check; rig-lease-watch.timer starts it every minute. Only the timer is enabled.
+Type=oneshot
+# /opt/rig-live/current is the installed release of a git tag (rig/install.sh), never a checkout.
+ExecStart=/usr/bin/python3 /opt/rig-live/current/watch/rig_lease_watch.py
+# A oneshot has no limit of its own: a check that hangs must not stop the next ones for good.
+TimeoutStartSec=300
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rig-lease-watch
+
+NoNewPrivileges=yes

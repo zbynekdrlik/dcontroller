@@ -205,12 +205,15 @@ export const EVENT = {
 // its contract. `POST /rig-test/start {venue, minutes}` with the box's
 // bearer token answers 202 `{id}`, a second start of that venue while one
 // runs 409 in words, a wrong token 401; `GET /rig-test.json` lists every
-// venue's runs. A run lasts `runMs` whatever its minutes, then its report
-// (verdict fail: its readiness step names two machines off). A report of
-// `other` is always listed: the box shows only its own venue's. `GET
+// venue's runs and who holds each venue (`leases`). A run lasts `runMs`
+// whatever its minutes, then its report (verdict fail: its readiness step
+// names two machines off). A report and a holder of `other` are always
+// listed: the box shows only its own venue's, which nobody holds. `GET
 // /_test/starts` lists what each start sent (token right or not, venue,
-// minutes); `POST /_test/reset` forgets the suite's runs. `token` is a
-// low-entropy test value, never a real one.
+// minutes); `POST /_test/lease` puts its body in place of the `leases` part
+// (`{}`: a rig server that does not say them); `POST /_test/reset` forgets
+// the suite's runs and that. `token` is a low-entropy test value, never a
+// real one.
 export const RIG = {
   at: "127.0.0.1:18890",
   venue: "e2e",

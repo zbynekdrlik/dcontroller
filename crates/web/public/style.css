@@ -80,7 +80,6 @@ h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .page-head h1 { font-size: 1.5rem; }
 .page-head .grow { flex: 1 1 auto; }
 @media (max-width: 900px) { .main { padding: 0.7rem 0.8rem 2rem; } }
-}
 
 /* Panels and tiles. */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.1rem; margin-bottom: 1.2rem; min-width: 0; }
@@ -641,6 +640,8 @@ table.sw-stints { min-width: 0; }
    reports; the newest report's verdict is the page's headline. */
 .rt-start { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
 .rt-running { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }
+.rt-running + .rt-running { margin-top: 0.4rem; }
+.rt-free { margin: 0; }
 .rt-report { border-top: 1px solid var(--border); padding: 0.9rem 0; }
 .rt-report:first-of-type { border-top: 0; padding-top: 0.2rem; }
 .rt-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 1rem; margin-bottom: 0.6rem; }

@@ -175,3 +175,116 @@ test("the rig test: started through its confirm, running, its report by verdict 
   }
   expect(msgs).toEqual([]);
 });
+
+// Who holds the venue (#259): whoever waits
+// for the rig sees the holder, why and until when; past that time, or once
+// it no longer beats, it is amber; a lease the rig server does not say is
+// said, never free.
+test("the venue's lease: free, held with its reason and end, amber once overdue or silent, unread never free", async ({ page }) => {
+  // Two states are waited for through the page's own read, every 10 s.
+  test.setTimeout(60_000);
+  const msgs = watchConsole(page);
+  const at = `http://${RIG.at}`;
+  const say = async (body: object) => expect((await page.request.post(`${at}/_test/lease`, { data: body })).ok()).toBe(true);
+  const holders = (list: object[]) => say({ leases: { [RIG.venue]: { holders: list } } });
+  const soak = {
+    repo: "o/restream",
+    run_id: "4711",
+    job: "e2e",
+    reason: "a 60 min soak",
+    acquired_at: "2026-12-20T13:00:00Z",
+    expected_release_at: "2026-12-20T14:15:00Z",
+    declared_hold_s: 4500,
+    overdue: false,
+    stale: false,
+    resources: ["strih-e2e", "stream-e2e"],
+  };
+  expect((await page.request.post(`${at}/_test/reset`)).ok()).toBe(true);
+  try {
+    // Nobody: plain "free", and another venue's holder never shows.
+    await page.goto("/#rig-test");
+    const lease = page.getByTestId("rigtest-lease");
+    await expect(lease).toHaveAttribute("data-state", "free", { timeout: 30_000 });
+    await expect(lease).toHaveText("Leasefree");
+    const row = lease.getByTestId("rigtest-lease-holder");
+    await expect(row).toHaveCount(0);
+    const plain = await lease.locator("p").evaluate((e) => getComputedStyle(e).color);
+
+    // Held: who, why, until when (local time) and the part it holds; the
+    // page reads it by itself.
+    await holders([soak]);
+    await expect(lease).toHaveAttribute("data-state", "held", { timeout: 20_000 });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("restream");
+    await expect(row).toContainText("a 60 min soak");
+    await expect(row).toContainText("strih-e2e · stream-e2e");
+    const until = row.getByTestId("rigtest-lease-until");
+    await expect(until).toHaveText(/^until 20\. 12\. 2026 15:15:00$/);
+    await expect(row).toHaveAttribute("title", /^o\/restream · e2e · 4711 · since 20\. 12\. 2026 14:00:00$/);
+    const color = () => until.evaluate((e) => getComputedStyle(e).color);
+    expect(await color()).toBe(plain);
+    await expect(lease).not.toContainText("overdue");
+
+    // Past its time: amber, the word said.
+    await holders([{ ...soak, overdue: true }]);
+    await expect(lease).toHaveAttribute("data-state", "overdue", { timeout: 20_000 });
+    await expect(row).toHaveAttribute("data-state", "overdue");
+    await expect(row.locator(".chip.warn")).toHaveText("overdue");
+    const warn = await page.evaluate(() => {
+      const e = document.body.appendChild(document.createElement("i"));
+      e.style.color = "var(--warn)";
+      const c = getComputedStyle(e).color;
+      e.remove();
+      return c;
+    });
+    expect(await color()).toBe(warn);
+    expect(warn).not.toBe(plain);
+
+    // Its run died in the middle of its hold: amber at once, and its end,
+    // which nobody keeps any more, is gone.
+    await holders([{ ...soak, stale: true }]);
+    await page.reload();
+    await expect(lease).toHaveAttribute("data-state", "silent", { timeout: 30_000 });
+    await expect(row.locator(".chip.warn")).toHaveText("no sign of life");
+    await expect(row).toContainText("a 60 min soak");
+    await expect(row).not.toContainText("until");
+    await expect(row).not.toContainText("overdue");
+
+    // Holders that gave no end: one that beats (its rolling time is no end of
+    // its own), one whose beats stopped (past that time), and one nobody can
+    // read, with and without a beat.
+    const rolls = { ...soak, declared_hold_s: null };
+    const torn = { repo: null, run_id: null, job: null, reason: null, acquired_at: null, expected_release_at: null, declared_hold_s: null, overdue: false, stale: false, resources: ["resolume-e2e"] };
+    await holders([rolls, { ...rolls, overdue: true }, torn, { ...torn, stale: true }]);
+    await page.reload();
+    await expect(row).toHaveText(
+      [
+        "restreama 60 min soakno end givenstrih-e2e · stream-e2e",
+        "restreama 60 min soakno sign of lifestrih-e2e · stream-e2e",
+        "holder not knownno reason saidno end givenresolume-e2e",
+        "holder not knownno reason saidno sign of liferesolume-e2e",
+      ],
+      { timeout: 30_000 },
+    );
+    expect(await row.evaluateAll((r) => r.map((e) => e.getAttribute("data-state")))).toEqual(["held", "silent", "held", "silent"]);
+
+    // A rig server that does not say the leases (installed before them), or
+    // could not read them: said, never free, the page whole otherwise.
+    for (const [body, words] of [
+      [{}, "not read: the rig server does not say it"],
+      [{ leases_error: "the rig server could not read the lease" }, "not read: the rig server could not read the lease"],
+    ] as const) {
+      await say(body);
+      await page.reload();
+      await expect(lease).toHaveAttribute("data-state", "unread", { timeout: 30_000 });
+      await expect(lease).toHaveText(`Lease${words}`);
+      await expect(row).toHaveCount(0);
+      await expect(page.getByTestId("rigtest-start")).toBeEnabled();
+      await expect(page.getByTestId("rigtest-no-report")).toBeVisible();
+      await expect(page.getByTestId("rigtest-error")).toHaveCount(0);
+    }
+  } finally {
+    await page.request.post(`${at}/_test/reset`);
+  }
+  expect(msgs).toEqual([]);
+});

@@ -34,6 +34,14 @@ def _never_the_live_rig_test(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_the_live_lease_watch(tmp_path_factory, monkeypatch):
+    """#259: no test's lease watch reads dev1's lease server or writes the account's state (`RIG_AIRULESET` above
+    keeps it from a real notification)."""
+    monkeypatch.setenv("RIG_LEASE_WATCH_URL", "http://127.0.0.1:9/rig-lease.json")
+    monkeypatch.setenv("RIG_LEASE_WATCH_STATE", str(tmp_path_factory.mktemp("lease-watch") / "reported.json"))
+
+
+@pytest.fixture(autouse=True)
 def _every_hour_open(monkeypatch):
     """The owner's restreamer window (00:00-07:00 local, camera-box#1580) would make every test that
     holds the rig as restreamer pass or fail by the clock, in this process and in every server or CLI a

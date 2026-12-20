@@ -1,8 +1,8 @@
 //! The Rig test page (#259 step 3, owner 18.12.2026: "vzdy vsetko
 //! pozapiname a dam test, a na poziadanie dostanem report ci je vsetko pod
 //! zatazou ok alebo je nejaky problem a aky"): Start with a minutes choice
-//! (confirmed, logged by the server in Changes), the test running now, and
-//! this box's venue's last reports, newest first: the verdict big (pass
+//! (confirmed, logged by the server in Changes), who holds the venue's
+//! lease, the test running now, and this box's venue's last reports, newest first: the verdict big (pass
 //! green, fail red, error amber), each step with its lines, a failed step
 //! first. The test runs on dev1's rig server; this box's server forwards
 //! the start and reads the runs (`POST /api/rigtest/start`, `GET
@@ -14,7 +14,7 @@
 //! fails (the box's own, or the box's of the rig server) keeps the panels
 //! and the last good reports with its error above.
 
-use dcontroller_api::rigtest::{Reply, Report, Start, Step, Tests};
+use dcontroller_api::rigtest::{Holder, Reply, Report, Start, Step, Tests};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -27,8 +27,9 @@ pub const MINUTES: [u32; 4] = [5, 10, 20, 30];
 /// The length chosen when the page opens.
 pub const DEFAULT_MINUTES: u32 = 10;
 
-const START_HOVER: &str = "Starts the venue's rig test on dev1's rig server: it takes the venue's lease, checks that every machine of the event is on, puts the event's load on, turns stream and record on, grades every link for the minutes chosen, puts it all back and gives one report.";
+const START_HOVER: &str = "Starts the venue's rig test on the rig server: it takes the venue's lease, checks that every machine of the event is on, puts the event's load on, turns stream and record on, grades every link for the minutes chosen, puts it all back and gives one report.";
 const MINUTES_HOVER: &str = "How long the links are graded under the event's load.";
+const LEASE_HOVER: &str = "Who holds the venue's machines on the rig server.";
 const RUNNING_HOVER: &str = "Read again every 10 s; its report comes below when it ends.";
 
 /// The page's state: the newest answer; the box's venue as its newest
@@ -71,6 +72,65 @@ pub fn line_of(d: &Option<Result<Tests, String>>) -> Option<(&'static str, &'sta
             Some(_) => ("status error", "rigtest-error", e),
         }),
     }
+}
+
+/// The venue's lease as its panel says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lease {
+    Free,
+    Held(Vec<Holder>),
+    /// Not read, with why when the rig server answered (else the line above
+    /// the panels says it): never shown as free.
+    Unread(Option<String>),
+}
+
+impl Lease {
+    fn state(&self) -> &'static str {
+        match self {
+            Lease::Free => "free",
+            Lease::Held(h) => ["overdue", "silent"]
+                .into_iter()
+                .find(|s| h.iter().any(|h| stands(h) == *s))
+                .unwrap_or("held"),
+            Lease::Unread(_) => "unread",
+        }
+    }
+}
+
+/// The lease of the newest answer alone: an earlier one says nothing about
+/// who holds the venue now.
+pub fn lease_of(d: &Option<Result<Tests, String>>) -> Lease {
+    let now = d.as_ref().and_then(|r| r.as_ref().ok());
+    match now.and_then(|t| t.lease.as_ref()) {
+        Some(h) if h.is_empty() => Lease::Free,
+        Some(h) => Lease::Held(h.clone()),
+        None => Lease::Unread(now.and_then(|t| t.lease_error.clone())),
+    }
+}
+
+/// How a holder stands: `silent` once it no longer beats (one that gave no
+/// end is past its moving time only because its beats stopped), else
+/// `overdue` past the end it declared, else `held`.
+pub fn stands(h: &Holder) -> &'static str {
+    if h.stale || (h.overdue && h.declared_hold_s.is_none()) {
+        "silent"
+    } else if h.overdue {
+        "overdue"
+    } else {
+        "held"
+    }
+}
+
+/// A holder's name: its project, without the account.
+pub fn who(h: &Holder) -> &str {
+    let repo = h.repo.as_deref().filter(|r| !r.is_empty());
+    repo.map_or("holder not known", |r| r.rsplit('/').next().unwrap_or(r))
+}
+
+/// Why it holds the venue, as it said; else its job.
+pub fn why(h: &Holder) -> &str {
+    let said = h.reason.as_deref().or(h.job.as_deref());
+    said.filter(|w| !w.is_empty()).unwrap_or("no reason said")
 }
 
 /// The confirm's question (under 60 characters: a venue has at most 16).
@@ -225,6 +285,7 @@ pub fn RigTestPage() -> impl IntoView {
             {move || c.data.with(line_of).map(|(class, id, words)| view! { <p class=class data-testid=id>{words}</p> })}
             {move || c.venue.get().map(|v| view! {
                 <StartPanel venue=v/>
+                <LeasePanel/>
                 <RunningPanel/>
                 <ReportsPanel/>
             })}
@@ -268,6 +329,61 @@ fn StartPanel(venue: String) -> impl IntoView {
                 {note}
             </div>
         </section>
+    }
+}
+
+#[component]
+fn LeasePanel() -> impl IntoView {
+    let c = expect_context::<RtCtl>();
+    let lease = Memo::new(move |_| c.data.with(lease_of));
+    let body = move || match lease.get() {
+        Lease::Free => view! { <p class="rt-free">"free"</p> }.into_any(),
+        Lease::Held(all) => all.into_iter().map(holder_view).collect_view().into_any(),
+        Lease::Unread(why) => {
+            let words = why.map_or_else(|| "not read".to_owned(), |w| format!("not read: {w}"));
+            view! { <p class="status">{words}</p> }.into_any()
+        }
+    };
+    view! {
+        <section class="panel" data-testid="rigtest-lease" data-state=move || lease.with(Lease::state)>
+            <div class="panel-head"><h2 title=LEASE_HOVER>"Lease"</h2></div>
+            {body}
+        </section>
+    }
+}
+
+fn holder_view(h: Holder) -> impl IntoView {
+    let stands = stands(&h);
+    let end = (stands != "silent").then(|| {
+        let until = match h.declared_hold_s {
+            Some(_) => format!("until {}", when(h.until)),
+            None => "no end given".to_owned(),
+        };
+        view! {
+            <span class=(stands == "overdue").then_some("status warn")
+                data-testid="rigtest-lease-until">{until}</span>
+        }
+    });
+    let sign = match stands {
+        "silent" => Some("no sign of life"),
+        "overdue" => Some("overdue"),
+        _ => None,
+    };
+    let mut about: Vec<String> = [&h.repo, &h.job, &h.run_id]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    about.push(format!("since {}", when(h.since)));
+    view! {
+        <div class="rt-running" data-testid="rigtest-lease-holder" data-state=stands
+            title=about.join(" · ")>
+            <span class="strong">{who(&h).to_owned()}</span>
+            <span>{why(&h).to_owned()}</span>
+            {end}
+            {sign.map(|s| view! { <span class="chip warn">{s}</span> })}
+            <span class="muted mono">{h.resources.join(" · ")}</span>
+        </div>
     }
 }
 
@@ -461,6 +577,90 @@ mod tests {
             (false, "not sent: server answered 502".to_owned())
         );
         assert!(MINUTES.contains(&DEFAULT_MINUTES));
+    }
+
+    #[test]
+    fn the_lease_is_the_newest_answers_and_one_not_read_is_never_free() {
+        let said = |lease, why: Option<&str>| {
+            Some(Ok(Tests {
+                venue: Some("pp".into()),
+                lease,
+                lease_error: why.map(str::to_owned),
+                ..Tests::default()
+            }))
+        };
+        let holder = |repo: Option<&str>, overdue| Holder {
+            repo: repo.map(str::to_owned),
+            declared_hold_s: Some(600),
+            overdue,
+            ..Holder::default()
+        };
+        let state = |d: &Option<Result<Tests, String>>| lease_of(d).state();
+        assert_eq!(state(&said(Some(vec![]), None)), "free");
+        let one = holder(Some("o/restream"), false);
+        assert_eq!(state(&said(Some(vec![one.clone()]), None)), "held");
+        let late = vec![one, holder(None, true)];
+        assert_eq!(lease_of(&said(Some(late.clone()), None)), Lease::Held(late));
+        assert_eq!(
+            state(&said(Some(vec![holder(None, true)]), None)),
+            "overdue"
+        );
+        // An older rig server, one that could not read it, and no answer.
+        let why = "the rig server does not say it";
+        assert_eq!(
+            lease_of(&said(None, Some(why))),
+            Lease::Unread(Some(why.into()))
+        );
+        for unread in [
+            None,
+            Some(Err("server answered 502".into())),
+            said(None, None),
+        ] {
+            assert_eq!(lease_of(&unread), Lease::Unread(None));
+            assert_eq!(state(&unread), "unread");
+        }
+    }
+
+    #[test]
+    fn a_holder_that_no_longer_beats_is_silent_whatever_end_it_gave() {
+        let holder = |declared_hold_s, overdue, stale| Holder {
+            declared_hold_s,
+            overdue,
+            stale,
+            ..Holder::default()
+        };
+        for (h, how) in [
+            (holder(Some(600), false, false), "held"),
+            (holder(Some(600), true, false), "overdue"),
+            (holder(Some(600), false, true), "silent"),
+            (holder(Some(600), true, true), "silent"),
+            // It gave no end: past its moving time, its beats stopped.
+            (holder(None, false, false), "held"),
+            (holder(None, true, false), "silent"),
+        ] {
+            assert_eq!(stands(&h), how, "{h:?}");
+            assert_eq!(Lease::Held(vec![h]).state(), how);
+        }
+        let both = [holder(None, false, true), holder(Some(1), true, false)];
+        assert_eq!(Lease::Held(both.to_vec()).state(), "overdue");
+    }
+
+    #[test]
+    fn a_holder_is_its_project_and_its_reason_and_says_what_it_left_out() {
+        let mut h = Holder {
+            repo: Some("o/restream".into()),
+            job: Some("e2e".into()),
+            reason: Some("a soak".into()),
+            ..Holder::default()
+        };
+        assert_eq!((who(&h), why(&h)), ("restream", "a soak"));
+        h.reason = None;
+        assert_eq!(why(&h), "e2e");
+        let none = Holder::default();
+        assert_eq!(
+            (who(&none), why(&none)),
+            ("holder not known", "no reason said")
+        );
     }
 
     #[test]

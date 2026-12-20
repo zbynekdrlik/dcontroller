@@ -26,7 +26,7 @@ function startPin(): Promise<Server> {
 // dev1's rig server (#259 step 3), as its contract says (`RIG` in env.ts):
 // a start with the box's token runs for `RIG.runMs`, then leaves its report
 // (verdict fail, its readiness step naming two machines off); one of a
-// venue at a time. Another venue's report is always listed.
+// venue at a time. Another venue's report and holder are always listed.
 function startRig(): Promise<Server> {
   type Run = { id: string; venue: string; minutes: number; started: string };
   const other = {
@@ -41,6 +41,13 @@ function startRig(): Promise<Server> {
   let running: Run[] = [];
   let runs: object[] = [];
   let starts: object[] = [];
+  const held = {
+    leases: {
+      [RIG.venue]: { holders: [] },
+      [RIG.other]: { holders: [{ repo: "o/far", reason: "another venue's", overdue: true, resources: ["strih-far"] }] },
+    },
+  };
+  let lease: object = held;
   let n = 0;
   const timers = new Set<NodeJS.Timeout>();
   const report = (r: Run) => ({
@@ -94,7 +101,11 @@ function startRig(): Promise<Server> {
           // As dev1's rig server: a running test's partial report is listed
           // too, verdict null and no end (review of PR #296).
           const partial = running.map((r) => ({ ...r, ended: null, verdict: null, steps: [{ step: "lease", ok: true, lines: [] }] }));
-          send(200, { running, runs: [...partial, ...runs, other] });
+          send(200, { running, runs: [...partial, ...runs, other], ...lease });
+        }
+        else if (at === "POST /_test/lease") {
+          lease = JSON.parse(raw) as object;
+          send(200, {});
         }
         else if (at === "GET /_test/starts") send(200, starts);
         else if (at === "POST /_test/reset") {
@@ -103,6 +114,7 @@ function startRig(): Promise<Server> {
           running = [];
           runs = [];
           starts = [];
+          lease = held;
           send(200, {});
         } else send(404, { error: "not found" });
       });

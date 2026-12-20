@@ -7,7 +7,7 @@ Everything dcontroller runs from dev1 against the whole rig: the rig test, TEST 
 | `bin/` | entry points: the rig test, TEST / EVENT, the fleet roll |
 | `lib/` | shell libraries the rig scripts source (the lease client `rig-lease.sh`, camera-box's event load `e2e-production-load.sh`) |
 | `e2e-load/` | the event load's generators the load lib copies to the stream box (`phones.sh`, `shading.sh`) |
-| `watch/` | rig-wide watchdogs and their pure `*_decision.py` |
+| `watch/` | rig-wide watchdogs and their pure `*_decision.py`: the lease watch |
 | `lease/` | the rig lease and its HTTP server (:8890); the lockdir is `/var/lib/rig-lease/lock` |
 | `units/` | the systemd user units |
 | `facts/` | the relations between boxes, per venue (which camera feeds which strih, layouts, Dante names); `venues.toml`: the venues the rig test knows |
@@ -41,6 +41,19 @@ The lease server runs as the dcontroller account; camera-box's scripts take the 
 
 - Under the default ACL the umask is not applied: a file's create mode sets the ACL mask that caps the other account. Lease files are created `0666` / `0660`, dirs `0777` / `0770`; a `0600` file would lock the other account out.
 - A file the other account wrote is trusted by `lease/rig_lease_trust.py`: a regular, not world-writable file in a dir no outsider can write (no world bit, no plain group write, made by this account or root or inside a parent they share by a default ACL). A world-writable file or dir, a symlink in the serve dir and another account's file in sticky `/var/tmp` or `/home/<someone>` are refused.
+
+A lease the server cannot look at (the parent missing or closed to its account, a file or a dangling link in place of the lockdir) is neither held nor free: `GET /rig-lease.json` answers `503 {"error": "the rig lease cannot be read"}`, with `?resources=` too, and the marker file the same way when its dir or the file cannot be opened. The reason is in the server's journal, one line per change. Only a lockdir absent under a parent the server can look into reads as free.
+
+## The lease watch (#259)
+
+`watch/rig_lease_watch.py`, run every minute by `rig-lease-watch.timer` on dev1, GETs the lease server's `/rig-lease.json` and reports two things, once each (`watch/rig_lease_watch_decision.py`, pure):
+
+- a hold past its declared time: every entry of `holders` (the whole rig's holder and each scoped one) with its own `overdue`; for a holder that declared no hold (its end rolls with every beat) that its beats stopped. A hold is its repo, run and `acquired_at`, so one extended after its report is not reported again;
+- a new ask (a refused acquire or extend waiting for a booking): its repo, run, kind and length. An ask answered by a booking or an hour old is forgotten, so the run's next one is new.
+
+A report goes to `airuleset.py notify --body <text> --dedup-key <key>`, the text in plain Slovak: who holds what, since when, until when it said, why. Whether it reaches a phone is airuleset's policy: `sent` and `suppressed` count as handed over, anything else is logged and tried again a minute later under a key of its own (`<key>:2`, `:3`: airuleset keeps the claim of a key whose send failed and would answer `dedup` with nothing sent). What was reported and how often the rest was tried is kept in `~/.local/state/rig-lease-watch/reported.json`; a lost file may report once more, never swallow a report; one that cannot be written stops the messages (an ask that keeps being repeated would go out every minute). Every decision is one line in the journal (`journalctl --user -u rig-lease-watch`); a lease server that does not answer, or not with a lease, is an `ERROR` line and exit 1. `RIG_LEASE_WATCH_URL`, `RIG_LEASE_WATCH_STATE` and `RIG_AIRULESET` replace the defaults (the tests).
+
+It starts with `systemctl --user enable --now rig-lease-watch.timer` after the install (only the timer is enabled; `rig/install.sh` never does it).
 
 ## The rig test (#259 step 3)
 
@@ -86,7 +99,7 @@ The logins reach only the load's start and stop, through `airuleset.py secret ex
 | Route | Answer |
 |---|---|
 | `POST /rig-test/start {venue, minutes}` + `Authorization: Bearer <token>` | `202 {id}`; `400 {error}` (no JSON object, a venue `facts/venues.toml` does not name, minutes not a whole 1..30); `401 {error}`; `409 {error}` while a test of that venue runs; `503 {error}` (the report dir unusable, the unit not started) |
-| `GET /rig-test.json` | `{running: [{id, venue, minutes, started}], runs: [report, ...]}`: the last 20 reports newest first, a running one's partial report included; a report whose runner died is finished by the server once: `verdict: "error"`, `ended`, a `runner` step (after the lease, it also says the clean-up did not run) |
+| `GET /rig-test.json` | `{running: [{id, venue, minutes, started}], runs: [report, ...], leases: {venue: {holders: [{repo, run_id, job, reason, acquired_at, expected_release_at, declared_hold_s, overdue, stale, resources}]}}}`. `leases`: who holds each venue of `facts/venues.toml` (its `lease` group) now, the earliest first, with the venue's resources it holds, `declared_hold_s` null for a holder that gave no end, `stale` for one that no longer beats; no holder = free; not readable = `leases_error` in its place, never an empty list. `runs`: the last 20 reports newest first, a running one's partial report included; a report whose runner died is finished by the server once: `verdict: "error"`, `ended`, a `runner` step (after the lease, it also says the clean-up did not run) |
 
 The token file is `--rig-test-token-file` (default `$RIG_TEST_TOKEN_FILE` or `~/.secrets/rig-test-token`, the unit names it): this account's own `0600` file, read per request, unusable = every start refused. A start writes the report's first version, then runs the runner of the server's OWN release (realpath) as the transient user unit `rig-test-<id>` (`systemd-run --user --collect`, `KillMode=mixed`, `TimeoutStopSec=840`: the running child's interruption and the clean-up with each part past its limit, `rig_test.STOP_S`), passing the server's lease dir and report dir on; a restart of the server never stops a test. A test runs while its report has no `ended` and its runner holds `<report>.lock` (an flock the runner takes before its report's first version and lets go after its last; a run by hand counts too) or its unit is active.
 
