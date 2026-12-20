@@ -30,6 +30,16 @@ struct Owed {
     refused: u8,
 }
 
+/// A row the run's own failed send left on none of its names.
+#[derive(Debug)]
+struct Broken {
+    row: api::Carried,
+    /// What it was read back on (`None`: no subscription).
+    on: Option<api::Source>,
+    /// What it was sent to.
+    sent_to: api::Source,
+}
+
 /// What a run did so far.
 #[derive(Debug, Default)]
 pub struct Ran {
@@ -44,6 +54,8 @@ pub struct Ran {
     pub through: Vec<String>,
     /// The rows still to be sent.
     owed: Vec<Owed>,
+    /// The rows a failed send left on something else.
+    broken: Vec<Broken>,
     /// The receivers that did not answer since they were last all looked
     /// at: their other rows are not tried, each would cost a timeout.
     silent: Vec<String>,
@@ -85,29 +97,47 @@ impl Ran {
         });
     }
 
-    /// Whether `now` is a source the run may move: under the old name, the
-    /// new one or a temporary label.
-    fn ours(&self, plan: &impl Carrying, now: &Option<api::Source>) -> bool {
-        now.as_ref().is_some_and(|s| {
-            [plan.old_name(), plan.new_name()]
-                .into_iter()
-                .chain(self.through.iter().map(String::as_str))
-                .any(|n| plan.names(s, n))
-        })
-    }
-
-    /// The source a row that hears `now` should have under `name`: what it
-    /// hears, renamed; as planned when that is none of the run's.
-    fn target(
+    /// The source the run moves `row` from when it hears `now` (`None`: it
+    /// is not the run's to move): `now` itself under the old name, the new
+    /// one or a temporary label, or what a failed send that left it exactly
+    /// there had sent.
+    fn ours(
         &self,
         plan: &impl Carrying,
         row: &api::Carried,
         now: &Option<api::Source>,
-        name: &str,
-    ) -> api::Source {
-        match now {
-            Some(s) if self.ours(plan, now) => plan.renamed_to(s, name),
-            _ => plan.source(row, name),
+    ) -> Option<api::Source> {
+        let names = |s: &&api::Source| {
+            [plan.old_name(), plan.new_name()]
+                .into_iter()
+                .chain(self.through.iter().map(String::as_str))
+                .any(|n| plan.names(s, n))
+        };
+        let broken = || {
+            self.broken
+                .iter()
+                .find(|b| b.row == *row && crate::change::same(&b.on, now))
+                .map(|b| &b.sent_to)
+        };
+        now.as_ref().filter(names).or_else(broken).cloned()
+    }
+
+    /// `row` is on `on` after a send to `sent_to`: remembered when that
+    /// failed and left it on none of the run's names.
+    fn read_back(
+        &mut self,
+        plan: &impl Carrying,
+        row: &api::Carried,
+        on: &Option<api::Source>,
+        sent_to: &api::Source,
+    ) {
+        self.broken.retain(|b| b.row != *row);
+        if self.ours(plan, row, on).is_none() {
+            self.broken.push(Broken {
+                row: row.clone(),
+                on: on.clone(),
+                sent_to: sent_to.clone(),
+            });
         }
     }
 }
@@ -232,10 +262,10 @@ fn try_row(
         return Err(unsent("the channel is not there".into()));
     };
     let now = &now.source;
-    if !ran.ours(plan, now) {
+    let Some(from) = ran.ours(plan, row, now) else {
         return Ok(There::No(now.clone()));
-    }
-    let target = ran.target(plan, row, now, to);
+    };
+    let target = plan.renamed_to(&from, to);
     if !again && crate::change::same(now, &Some(target.clone())) {
         info!(%at, %to, "carry: there already (the device moved it)");
         return Ok(There::Already(target));
@@ -249,12 +279,14 @@ fn try_row(
         source: Some(target.clone()),
     });
     if r.ok {
+        ran.broken.retain(|b| b.row != *row);
         return Ok(There::Sent(target));
     }
     // A refused send is read back (the channel); without that the receiver
     // did not answer.
-    if r.channel.is_none() {
-        ran.silent.push(row.rx_device.clone());
+    match &r.channel {
+        Some(on) => ran.read_back(plan, row, &on.source, &target),
+        None => ran.silent.push(row.rx_device.clone()),
     }
     Err(Failed {
         why: format!("{at}: {}", r.message),
@@ -359,13 +391,15 @@ fn look(d: &mut impl Dante, plan: &impl Carrying, way: Way<'_>, send: bool, ran:
             continue;
         };
         let names = |n: &str| now.as_ref().is_some_and(|s| plan.names(s, n));
-        let dead = ran.ours(plan, now) && !names(way.to) && !names(way.is);
-        if !dead && !names(way.to) {
+        let ours = ran.ours(plan, row, now);
+        let from = ours.filter(|_| names(way.to) || !names(way.is));
+        let Some(from) = from else {
             ran.paid(row);
             seen.left.push((row.clone(), now.clone()));
             continue;
-        }
-        let asked = ran.target(plan, row, now, way.to);
+        };
+        let dead = !names(way.to);
+        let asked = plan.renamed_to(&from, way.to);
         let out = row_now(plan, row, way.to, asked, got);
         if out.ok {
             ran.paid(row);
