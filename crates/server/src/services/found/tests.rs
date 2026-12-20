@@ -172,11 +172,15 @@ fn a_machine_service_brings_the_services_it_lists_also_one_that_is_off_or_down()
         let slot = slots.iter().find(|x| &x.service.id == id).unwrap();
         assert_eq!(slot.token.as_ref(), Some(&token));
     }
-    // Listed no more: not read any more.
+    // Listed no more, at MISSES reads in a row: not read any more.
     routes.lock().unwrap().insert(
         "/api/status".into(),
         (200, machine_status("cam7", &[("capture", &capture)])),
     );
+    for _ in 1..MISSES {
+        services.read_all();
+        assert_eq!(services.snapshot(Instant::now()).len(), 3);
+    }
     services.read_all();
     let s = services.snapshot(Instant::now());
     assert_eq!(
@@ -470,8 +474,10 @@ fn a_listed_service_its_machine_says_is_not_running_is_not_asked() {
         ids(&services),
         ["10.77.9.62:8793", cam2, "10.77.9.63:8793", cam3]
     );
-    says(&services, cam2, CAM2);
-    services.find_listed();
+    for _ in 0..MISSES {
+        says(&services, cam2, CAM2);
+        services.find_listed();
+    }
     assert_eq!(ids(&services), [cam2, "10.77.9.63:8793", cam3]);
 
     // One that runs is asked, whatever else its machine says of it: being
@@ -634,5 +640,59 @@ fn a_service_that_died_without_its_machine_naming_it_keeps_its_row() {
         assert!(services.due(Instant::now()).contains(&id.to_owned()));
         refuses(&services, id);
         assert!(by_id(&services.snapshot(Instant::now()), id).unreachable());
+    }
+}
+
+/// A tally service that takes numbers, its light A on a cambox.
+const LIGHTS: &str = r#"{"app": "strih-tally", "health": "ok", "set_number": "SET-ID-OF",
+    "links": [{"id": "a", "letter": "A", "to": "cam1", "driven_by": "cambox"}]}"#;
+
+#[test]
+fn a_row_goes_only_after_three_reads_in_a_row_say_so() {
+    let (machine, tally) = ("10.77.9.22:8893", "10.77.9.22:9247");
+    let restarting = {
+        let body = with_entry(STRIH, "strih-tally", died("inactive"));
+        let mut v: Value = serde_json::from_str(&body).unwrap();
+        v["health"] = "warn".into();
+        v["problems"] = serde_json::json!([
+            "strih-tally: strih-tally.service is inactive although it starts at boot (enabled)"
+        ]);
+        v.to_string()
+    };
+    let unlisted = {
+        let mut v: Value = serde_json::from_str(STRIH).unwrap();
+        v["services"] = serde_json::json!([]);
+        v.to_string()
+    };
+    for gone in [&restarting, &unlisted] {
+        let services = Services::new(&[machine.to_owned()]);
+        let drivers = || services.drivers_of(tally);
+        says(&services, machine, STRIH);
+        services.find_listed();
+        says(&services, tally, LIGHTS);
+        assert_eq!(drivers().len(), 1);
+        // A read that lands on a restart, or on a list being written: the
+        // same slot stays, with what it remembers. The same answer read
+        // again (the machine missed a read) is no second word; a read
+        // between them that says it is there starts the count anew.
+        for _ in 0..3 {
+            for _ in 1..MISSES {
+                says(&services, machine, gone);
+                for _ in 0..MISSES {
+                    services.find_listed();
+                }
+            }
+            assert!(ids(&services).contains(&tally.to_owned()));
+            says(&services, machine, STRIH);
+            services.find_listed();
+        }
+        assert_eq!(drivers().len(), 1);
+        // MISSES in a row: it goes.
+        for _ in 0..MISSES {
+            assert!(ids(&services).contains(&tally.to_owned()));
+            says(&services, machine, gone);
+            services.find_listed();
+        }
+        assert!(!ids(&services).contains(&tally.to_owned()));
     }
 }
