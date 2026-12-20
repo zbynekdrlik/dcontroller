@@ -166,7 +166,7 @@ def test_an_answered_ask_is_forgotten_so_the_runs_next_one_is_reported(rig):
     rig.check()
     rlb.grant(rig.lease, repo="o/asker", max_hold_s=5400, reason="ok")  # the grant takes the ask away
     assert rig.check().returncode == 0
-    assert json.loads(rig.state.read_text()) == {"reported": []}
+    assert json.loads(rig.state.read_text()) == {"reported": [], "tries": {}}
     rig.ask(at=datetime.now(timezone.utc) + timedelta(seconds=30))
     rig.check()
     assert len(rig.sent()) == 2

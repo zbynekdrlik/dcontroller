@@ -4,8 +4,8 @@ what was reported before go in, the new reports and the journal's lines come out
 
   - A hold past its declared time. `holders` lists every holder of the lease, the whole rig's (`resources` null)
     and each scoped one, each with its own `overdue` (rig_lease_state.holder_keys: held past its own
-    `expected_release_at`; a holder that declared no hold rolls that time forward with every beat, so it is past
-    it only once its beats stopped or were refused at its ceiling). The top-level keys repeat one of these
+    `expected_release_at`). A holder that declared no hold (`declared_hold_s` null) rolls that time forward with
+    every beat: it gave no end, and is past that time only because its beats stopped. The top-level keys repeat one of these
     holders and a `resources` entry names the covering one without an `overdue`, so neither is asked. Only an
     answer without `holders` (the server could not read its resource table) is told by its top-level keys.
   - A new ask: a refused acquire or extend (rig_lease_booking.record_ask). A run that keeps asking moves its
@@ -29,7 +29,7 @@ import rig_lease_state as rls  # noqa: E402
 @dataclass(frozen=True)
 class Report:
     id: str         # what it is about: remembered once it was handed over
-    dedup_key: str  # airuleset's: the same key is sent once
+    dedup_key: str  # airuleset's: the same key is sent once, also when that send failed
     text: str       # the message, plain Slovak
     line: str       # the same thing in the journal
 
@@ -57,8 +57,7 @@ def decide(doc, reported) -> Decision:
             lines.append(f"{report.line}: {word}")
 
     for hold in _holds(doc):
-        due = hold.get("overdue") is True
-        judge(due, "past its time" if due else "in time", _hold(hold))
+        judge(hold.get("overdue") is True, _word(hold), _hold(hold))
     for ask in _dicts(doc.get("asks")):
         judge(True, "an ask", _ask(ask))
     if not reports and not lines:
@@ -76,23 +75,36 @@ def _holds(doc: dict) -> list:
     if not doc["held"]:
         return []
     top = doc.get("holder") if isinstance(doc.get("holder"), dict) else {}
-    return [dict(top, resources=None, **{k: doc.get(k) for k in ("overdue", "stale", "reason")})]
+    return [dict(top, resources=None, **{k: doc.get(k) for k in ("overdue", "stale", "reason", "declared_hold_s")})]
 
 
 def _run(entry: dict) -> str:
     return f"{entry.get('repo') or '?'}#{entry.get('run_id') or '?'}"
 
 
+def _word(h: dict) -> str:
+    """How a hold stands, in the journal."""
+    if rls.parse_ts(h.get("expected_release_at")) is None:
+        return "its end is not known"
+    if not h.get("declared_hold_s"):
+        return "its beats stopped" if h.get("overdue") is True else "no end given"
+    return "past its time" if h.get("overdue") is True else "in time"
+
+
 def _hold(h: dict) -> Report:
     run, since, until = _run(h), h.get("acquired_at"), h.get("expected_release_at")
     parts = h.get("resources")
     parts = ", ".join(map(str, parts)) if isinstance(parts, list) else None
-    gone = " Už sa neozýva." if h.get("stale") is True else ""
+    if h.get("declared_hold_s"):
+        gone = " Už sa neozýva." if h.get("stale") is True else ""
+        holds = (f"drží {parts or 'celý rig'} dlhšie, než povedal: od {_local(since)}, mal skončiť "
+                 f"{_local(until)}.{gone}")
+    else:
+        holds = f"drží {parts or 'celý rig'} od {_local(since)}, koniec neudal a už sa neozýva."
     return Report(
         id=f"hold:{run}:{since}",
         dedup_key=f"rig-lease-overdue:{run}:{since}",
-        text=f"Rig: {_who(h)} drží {parts or 'celý rig'} dlhšie, než povedal: od {_local(since)}, mal skončiť "
-             f"{_local(until)}.{gone} {_reason(h)}",
+        text=f"Rig: {_who(h)} {holds} {_reason(h)}",
         line=f"hold {run} of {parts or 'the whole rig'} since {since} until {until}")
 
 
