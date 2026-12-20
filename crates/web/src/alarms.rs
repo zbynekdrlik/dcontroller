@@ -34,6 +34,9 @@ pub struct Line {
     /// A clock's alarm is open: the clock alarm's own line would say it
     /// twice.
     pub clock: bool,
+    /// The read that says a production runs never answered: no
+    /// production is judged (#259).
+    pub unread: bool,
 }
 
 impl Line {
@@ -63,6 +66,7 @@ pub fn line(a: &Alarms) -> Line {
         more: a.open.len().saturating_sub(SHOWN),
         stopped_min: a.judged_s.filter(|s| *s >= STOPPED_S).map(|s| s / 60),
         clock: a.open.iter().any(Alarm::of_clock),
+        unread: false,
     }
 }
 
@@ -156,6 +160,26 @@ mod tests {
             ..Alarms::default()
         });
         assert_eq!((l.items.len(), l.more, l.clock), (SHOWN, 3, true));
+    }
+
+    #[test]
+    fn a_production_read_that_never_answered_is_said_apart_from_the_alarms() {
+        let a = Alarms {
+            production: Some(Production::Unknown),
+            judged_s: Some(3),
+            ..Alarms::default()
+        };
+        let l = line(&a);
+        assert!(l.unread);
+        assert!(l.is_empty(), "no alarm line for it");
+        for p in [Production::On, Production::Off] {
+            let a = Alarms {
+                production: Some(p),
+                ..a.clone()
+            };
+            assert!(!line(&a).unread, "{p:?}");
+        }
+        assert!(!line(&Alarms::default()).unread);
     }
 
     #[test]
