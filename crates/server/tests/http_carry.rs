@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use dcontroller::Shared;
 use dcontroller::asked::Asked;
+use dcontroller::carry::rxlabel;
+use dcontroller::scenes::SceneError;
 use dcontroller_api as api;
 use serde::de::DeserializeOwned;
 
@@ -188,6 +190,87 @@ async fn a_carried_rename_whose_turn_comes_too_late_changes_nothing() {
     let r = shared.carry.run_channel(h, sc, ch, d, waited(15), &plan);
     assert!(r.unwrap().ok);
     assert_eq!(site.sent(0), ["tx 1 LEAD"]);
+}
+
+fn refused<T: std::fmt::Debug>(r: Result<T, SceneError>) -> String {
+    match r {
+        Err(SceneError::Refused(m)) => m,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_scene_whose_turn_comes_too_late_is_not_saved_switched_or_renamed() {
+    let (site, shared) = serve(mics_and_band(false));
+    let (h, sc, ch, d) = (
+        &shared.history,
+        &shared.scenes,
+        &shared.changes,
+        &shared.dante,
+    );
+    let ask = api::SceneSave {
+        name: "snv".into(),
+        devices: vec!["band".into()],
+        ..api::SceneSave::default()
+    };
+    let draft: api::SceneReply<api::Scene> = post(&shared, "/api/scenes/draft", &ask).await;
+    let ask = api::SceneSave {
+        rows: draft.value.unwrap().rows,
+        ..ask
+    };
+    let m = refused(sc.save(h, ch, d, waited(85), &ask));
+    assert!(is_late(&m, 85, "nothing saved, ask again"), "{m}");
+    assert_eq!(h.scenes().unwrap(), vec![]);
+    assert_eq!(ch.list().unwrap(), vec![]);
+    sc.save(h, ch, d, waited(60), &ask).unwrap();
+
+    // The receiver is on another channel now: the switch would send it back.
+    site.cards()[1].rx[0].1 = Some(("HAND 1".into(), "mics".into()));
+    let name = api::SceneName { name: "snv".into() };
+    let preview: api::ScenePreview = post(&shared, "/api/scenes/preview", &name).await;
+    assert_eq!(preview.changes, 1);
+    let ask = api::SceneApply {
+        name: "snv".into(),
+        at: "14:00".into(),
+        rows: preview.rows.iter().map(api::PreviewRow::key).collect(),
+    };
+    let m = refused(sc.apply(h, ch, d, waited(55), &ask));
+    assert!(is_late(&m, 55, "nothing sent, preview again"), "{m}");
+    assert!(site.sent(1).is_empty());
+    assert_eq!(h.scenes().unwrap().len(), 1, "no way back saved");
+    assert_eq!(h.last_switch_waiting().unwrap(), None);
+    let done = sc.apply(h, ch, d, waited(40), &ask).unwrap();
+    assert_eq!(done.totals.ok, 1);
+    assert_eq!(site.sent(1), ["rx 1 <- PETKA mic@mics"]);
+
+    let ask = api::SceneRenames {
+        name: "snv".into(),
+        ..api::SceneRenames::default()
+    };
+    let m = refused(sc.rename(h, ch, d, waited(85), &ask));
+    assert!(is_late(&m, 85, "nothing stored, preview again"), "{m}");
+}
+
+#[tokio::test]
+async fn an_rx_rename_whose_turn_comes_too_late_changes_nothing() {
+    let (site, shared) = serve(mics_and_band(false));
+    let ask = api::Rename {
+        device: "band".into(),
+        target: api::RenameTarget::Rx(1),
+        name: Some("LEAD".into()),
+    };
+    let r = rxlabel::rename(&shared, waited(85), &ask);
+    assert!(!r.ok);
+    assert!(
+        is_late(&r.message, 85, "nothing changed, ask again"),
+        "{}",
+        r.message
+    );
+    assert!(site.sent(1).is_empty());
+    assert_eq!(shared.changes.list().unwrap(), vec![]);
+    let r = rxlabel::rename(&shared, waited(60), &ask);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(site.sent(1), ["rx 1 LEAD"]);
 }
 
 /// `band` hears a channel of `dsg`, which is not on this network.
