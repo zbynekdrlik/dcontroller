@@ -192,7 +192,9 @@ pub struct ListHolder {
     pub reason: Option<String>,
     pub acquired_at: Option<String>,
     pub expected_release_at: Option<String>,
+    pub declared_hold_s: Option<u64>,
     pub overdue: bool,
+    pub stale: bool,
     pub resources: Vec<String>,
 }
 
@@ -251,7 +253,9 @@ pub fn lease_of(list: &mut List, venue: &str) -> Result<Vec<rt::Holder>, String>
             run_id: h.run_id,
             job: h.job,
             reason: h.reason,
+            declared_hold_s: h.declared_hold_s,
             overdue: h.overdue,
+            stale: h.stale,
             resources: h.resources,
         })
         .collect())

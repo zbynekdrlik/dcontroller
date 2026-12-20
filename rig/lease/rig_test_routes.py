@@ -17,8 +17,10 @@ rig test"):
        `runner` naming that (and, when it held the lease, that its clean-up did not run or did not finish).
        `leases` = who holds each venue of rig/facts/venues.toml now (its `lease` there), the earliest first, no
        holder = the venue is free. A holder is {repo, run_id, job, reason, acquired_at, expected_release_at,
-       overdue, resources}: text or null, `overdue` the lease's own word (past its declared hold), `resources` the
-       venue's resources it holds (a holder of the whole rig holds them all). When the lease cannot be read,
+       declared_hold_s, overdue, stale, resources}: text or null; `declared_hold_s` a whole number, null = it gave no
+       end (its `expected_release_at` moves on with every beat); `overdue` (past that time) and `stale` (it no longer
+       beats, anybody may take the lease) the lease's own words; `resources` the venue's resources it holds (a
+       holder of the whole rig holds them all). When the lease cannot be read,
        `leases_error` (words) stands in place of `leases`: never an empty list, which would read as free.
 
 The token file is `--rig-test-token-file` of the server (default $RIG_TEST_TOKEN_FILE or
@@ -116,7 +118,8 @@ def _holders_of(atoms: list, holders: list) -> list:
         held = [a for a in atoms if h["resources"] is None or a in h["resources"]]
         if held:
             words = {k: h[k] if isinstance(h[k], str) else None for k in HOLDER_WORDS}
-            out.append(dict(words, overdue=h["overdue"] is True, resources=held))
+            out.append(dict(words, declared_hold_s=h["declared_hold_s"], overdue=h["overdue"] is True,
+                            stale=h["stale"] is True, resources=held))
     return out
 
 

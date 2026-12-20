@@ -166,9 +166,11 @@ fn the_lease_is_this_venues_holders_and_what_is_not_said_is_never_free() {
         "pp": {"holders": [
             {"repo": "o/restream", "run_id": "41", "job": "e2e", "reason": "a soak",
              "acquired_at": "2026-12-18T17:00:00Z", "expected_release_at": "2026-12-18T17:11:00Z",
-             "overdue": true, "resources": ["strih-pp", "stream-pp"]},
+             "declared_hold_s": 660, "overdue": true, "stale": true,
+             "resources": ["strih-pp", "stream-pp"]},
             {"repo": null, "run_id": null, "job": null, "reason": null, "acquired_at": null,
-             "expected_release_at": null, "overdue": false, "resources": ["resolume-pp"]}]},
+             "expected_release_at": null, "declared_hold_s": null, "overdue": false,
+             "stale": false, "resources": ["resolume-pp"]}]},
         "free": {"holders": []}, "later": {}}}"#;
     let mut list = list_of(answer(200, body)).unwrap();
     assert_eq!(
@@ -181,7 +183,9 @@ fn the_lease_is_this_venues_holders_and_what_is_not_said_is_never_free() {
                 reason: Some("a soak".into()),
                 since: Some(1_797_613_200),
                 until: Some(1_797_613_860),
+                declared_hold_s: Some(660),
                 overdue: true,
+                stale: true,
                 resources: vec!["strih-pp".into(), "stream-pp".into()],
             },
             rt::Holder {

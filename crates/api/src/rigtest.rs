@@ -59,10 +59,16 @@ pub struct Holder {
     pub reason: Option<String>,
     /// Unix seconds; `None` when the time did not read.
     pub since: Option<i64>,
-    /// Until when it said it holds.
+    /// The hold it declared, seconds; `None`: it gave no end.
+    pub declared_hold_s: Option<u64>,
+    /// The end of the declared hold. Of a holder that gave no end only a
+    /// time that moves on with each of its beats, never to be told as its
+    /// end.
     pub until: Option<i64>,
-    /// Past that time, by the rig server's clock.
+    /// Past `until`, by the rig server's clock.
     pub overdue: bool,
+    /// It no longer beats: anybody may take the lease.
+    pub stale: bool,
     /// The venue's resources it holds.
     pub resources: Vec<String>,
 }

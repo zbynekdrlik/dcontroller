@@ -314,13 +314,6 @@ async fn a_start_goes_to_the_rig_server_with_the_venue_and_the_token_and_is_logg
         ["resolume-pp off: not answering"]
     );
     assert_eq!(now.runs[0].ended, Some(1_797_610_230));
-    // What its end is worth: the hold it declared, and whether it beats.
-    let said = serde_json::to_value(&now).unwrap();
-    let holder = &said["lease"][0];
-    assert_eq!(
-        (&holder["declared_hold_s"], &holder["stale"]),
-        (&serde_json::json!(630), &serde_json::json!(true))
-    );
     // And who holds this venue, never another's holder.
     assert_eq!(
         (now.lease, now.lease_error),
@@ -332,7 +325,9 @@ async fn a_start_goes_to_the_rig_server_with_the_venue_and_the_token_and_is_logg
                 reason: Some("a soak".into()),
                 since: Some(1_797_609_600),
                 until: Some(1_797_610_230),
+                declared_hold_s: Some(630),
                 overdue: true,
+                stale: true,
                 resources: vec!["strih-pp".into()],
             }]),
             None

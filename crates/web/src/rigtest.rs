@@ -27,9 +27,9 @@ pub const MINUTES: [u32; 4] = [5, 10, 20, 30];
 /// The length chosen when the page opens.
 pub const DEFAULT_MINUTES: u32 = 10;
 
-const START_HOVER: &str = "Starts the venue's rig test on dev1's rig server: it takes the venue's lease, checks that every machine of the event is on, puts the event's load on, turns stream and record on, grades every link for the minutes chosen, puts it all back and gives one report.";
+const START_HOVER: &str = "Starts the venue's rig test on the rig server: it takes the venue's lease, checks that every machine of the event is on, puts the event's load on, turns stream and record on, grades every link for the minutes chosen, puts it all back and gives one report.";
 const MINUTES_HOVER: &str = "How long the links are graded under the event's load.";
-const LEASE_HOVER: &str = "Who holds the venue's machines on dev1's rig server: a rig test starts only while nobody else does.";
+const LEASE_HOVER: &str = "Who holds the venue's machines on the rig server.";
 const RUNNING_HOVER: &str = "Read again every 10 s; its report comes below when it ends.";
 
 /// The page's state: the newest answer; the box's venue as its newest
@@ -88,8 +88,10 @@ impl Lease {
     fn state(&self) -> &'static str {
         match self {
             Lease::Free => "free",
-            Lease::Held(h) if h.iter().any(|h| h.overdue) => "overdue",
-            Lease::Held(_) => "held",
+            Lease::Held(h) => ["overdue", "silent"]
+                .into_iter()
+                .find(|s| h.iter().any(|h| stands(h) == *s))
+                .unwrap_or("held"),
             Lease::Unread(_) => "unread",
         }
     }
@@ -103,6 +105,19 @@ pub fn lease_of(d: &Option<Result<Tests, String>>) -> Lease {
         Some(h) if h.is_empty() => Lease::Free,
         Some(h) => Lease::Held(h.clone()),
         None => Lease::Unread(now.and_then(|t| t.lease_error.clone())),
+    }
+}
+
+/// How a holder stands: `silent` once it no longer beats (one that gave no
+/// end is past its moving time only because its beats stopped), else
+/// `overdue` past the end it declared, else `held`.
+pub fn stands(h: &Holder) -> &'static str {
+    if h.stale || (h.overdue && h.declared_hold_s.is_none()) {
+        "silent"
+    } else if h.overdue {
+        "overdue"
+    } else {
+        "held"
     }
 }
 
@@ -338,10 +353,22 @@ fn LeasePanel() -> impl IntoView {
 }
 
 fn holder_view(h: Holder) -> impl IntoView {
-    let until = h.until.map_or_else(
-        || "no end said".to_owned(),
-        |t| format!("until {}", pages::time_text(t)),
-    );
+    let stands = stands(&h);
+    let end = (stands != "silent").then(|| {
+        let until = match h.declared_hold_s {
+            Some(_) => format!("until {}", when(h.until)),
+            None => "no end given".to_owned(),
+        };
+        view! {
+            <span class=(stands == "overdue").then_some("status warn")
+                data-testid="rigtest-lease-until">{until}</span>
+        }
+    });
+    let sign = match stands {
+        "silent" => Some("no sign of life"),
+        "overdue" => Some("overdue"),
+        _ => None,
+    };
     let mut about: Vec<String> = [&h.repo, &h.job, &h.run_id]
         .into_iter()
         .flatten()
@@ -349,12 +376,12 @@ fn holder_view(h: Holder) -> impl IntoView {
         .collect();
     about.push(format!("since {}", when(h.since)));
     view! {
-        <div class="rt-running" data-testid="rigtest-lease-holder" data-overdue=h.overdue.to_string()
+        <div class="rt-running" data-testid="rigtest-lease-holder" data-state=stands
             title=about.join(" · ")>
             <span class="strong">{who(&h).to_owned()}</span>
             <span>{why(&h).to_owned()}</span>
-            <span class=h.overdue.then_some("status warn") data-testid="rigtest-lease-until">{until}</span>
-            {h.overdue.then(|| view! { <span class="chip warn">"overdue"</span> })}
+            {end}
+            {sign.map(|s| view! { <span class="chip warn">{s}</span> })}
             <span class="muted mono">{h.resources.join(" · ")}</span>
         </div>
     }
@@ -564,6 +591,7 @@ mod tests {
         };
         let holder = |repo: Option<&str>, overdue| Holder {
             repo: repo.map(str::to_owned),
+            declared_hold_s: Some(600),
             overdue,
             ..Holder::default()
         };
@@ -591,6 +619,30 @@ mod tests {
             assert_eq!(lease_of(&unread), Lease::Unread(None));
             assert_eq!(state(&unread), "unread");
         }
+    }
+
+    #[test]
+    fn a_holder_that_no_longer_beats_is_silent_whatever_end_it_gave() {
+        let holder = |declared_hold_s, overdue, stale| Holder {
+            declared_hold_s,
+            overdue,
+            stale,
+            ..Holder::default()
+        };
+        for (h, how) in [
+            (holder(Some(600), false, false), "held"),
+            (holder(Some(600), true, false), "overdue"),
+            (holder(Some(600), false, true), "silent"),
+            (holder(Some(600), true, true), "silent"),
+            // It gave no end: past its moving time, its beats stopped.
+            (holder(None, false, false), "held"),
+            (holder(None, true, false), "silent"),
+        ] {
+            assert_eq!(stands(&h), how, "{h:?}");
+            assert_eq!(Lease::Held(vec![h]).state(), how);
+        }
+        let both = [holder(None, false, true), holder(Some(1), true, false)];
+        assert_eq!(Lease::Held(both.to_vec()).state(), "overdue");
     }
 
     #[test]
