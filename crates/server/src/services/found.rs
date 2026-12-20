@@ -139,18 +139,44 @@ pub enum Stopped {
 /// The services of `machine`'s list that do not run and need no row of
 /// their own, by the id they read at (#259, contract v2 §4): a service that
 /// died keeps its row unless somebody else says the same. `active` (the
-/// state of the service's unit, as systemd says it) is a word for stopped,
-/// the machine read no `state` of it, and either the machine's `problems`
-/// name it (`<id>: …`) or it is `inactive` with its unit `disabled` or
-/// `masked`. mediabox-status names only a unit that starts at boot (and one
-/// not installed or not read): a `static` unit that failed, or one whose
-/// `enabled` it cannot read (OBS's, the operator's user unit), is dead with
-/// no problem said, so it is asked and says so itself. One that says its
-/// state answers (switched off, §3): its row is where it is switched on.
+/// state of the service's main unit, as systemd says it) is a word for
+/// stopped, the machine read neither a `state` nor a `health` of it, and
+/// either it is switched off on purpose (`inactive`, its main unit
+/// `disabled` or `masked`: tested first, whatever its other units do) or
+/// the machine's `problems` name it (`<id>: …`, not a line that names only
+/// another of its units). mediabox-status names only a unit that starts
+/// at boot (and one not installed or not read): a `static` unit that
+/// failed, or one whose `enabled` it cannot read (OBS's, the operator's
+/// user unit), is dead with no problem said, so it is asked and says so
+/// itself. One whose status the machine read answers (switched off by its
+/// own state, §3, or running outside its unit): its row is where it is
+/// seen and switched on.
 pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
     let word = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-    let named = |id: &str| {
-        let says = |p: &String| p.strip_prefix(id).is_some_and(|rest| rest.starts_with(':'));
+    // A problem of `id` names it unless it names one of its other units
+    // and not its main one: a side unit that is down says nothing of the
+    // service itself.
+    let named = |id: &str, e: &Value| {
+        let units: Vec<String> = e
+            .get("units")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|u| word(u, "name"))
+            .collect();
+        let says = |p: &String| {
+            let Some(rest) = p.strip_prefix(id).and_then(|r| r.strip_prefix(':')) else {
+                return false;
+            };
+            let words: Vec<&str> = rest
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c| matches!(c, ':' | ',' | ';' | '(' | ')' | '"')))
+                .collect();
+            let names = |u: &String| words.contains(&u.as_str());
+            units
+                .first()
+                .is_none_or(|main| names(main) || !units.iter().any(names))
+        };
         machine.problems.iter().any(says)
     };
     // The first of its units is its main one, whose state `active` is.
@@ -167,13 +193,14 @@ pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
         .flatten()
         .filter_map(|e| {
             let active = word(e, "active")?;
-            if word(e, "state").is_some() || !STOPPED.contains(&active.as_str()) {
+            let read = word(e, "state").is_some() || word(e, "health").is_some();
+            if read || !STOPPED.contains(&active.as_str()) {
                 return None;
             }
-            let why = if word(e, "id").is_some_and(|id| named(&id)) {
-                Stopped::Named
-            } else if active == "inactive" && disabled(e) {
+            let why = if active == "inactive" && disabled(e) {
                 Stopped::Off
+            } else if word(e, "id").is_some_and(|id| named(&id, e)) {
+                Stopped::Named
             } else {
                 return None;
             };
@@ -367,7 +394,7 @@ impl Services {
     /// - A slot the list found goes only after [`MISSES`] answers in a row
     ///   that ask for it no more: one may land on a restart, or on a list
     ///   being written, and the slot's panel and what it remembers would go
-    ///   with it.
+    ///   with it. Never while it answers itself.
     fn settled(
         &self,
         lister: &svc::Service,
@@ -393,10 +420,14 @@ impl Services {
                 .any(|s| s.found.is_none() && same(&s.service.id, id))
         };
         // The slots this list found that stay: one goes only once MISSES
-        // answers in a row ask for it no more (`count_unasked`).
+        // answers in a row ask for it no more (`count_unasked`), and never
+        // while it answers itself (it runs, whatever its unit says).
         let kept: Vec<Listed> = slots
             .iter()
-            .filter(|s| s.found_in_services_of(&lister.id) && s.unasked < MISSES)
+            .filter(|s| {
+                s.found_in_services_of(&lister.id)
+                    && (s.unasked < MISSES || s.service.error.is_none())
+            })
             .map(|s| (s.service.id.clone(), s.service.app.clone()))
             .collect();
         let has = |all: &[Listed], id: &str| all.iter().any(|(x, _)| same(x, id));
