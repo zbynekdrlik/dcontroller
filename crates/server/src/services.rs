@@ -37,6 +37,13 @@ pub const CONFIG_WAIT: Duration = Duration::from_secs(5);
 pub const SOURCES_WAIT: Duration = Duration::from_secs(12);
 /// Unanswered asks in a row after which an answering service is silent.
 pub const MISSES: u32 = 3;
+/// How many services are asked at once (#259). A switched-off PC holds
+/// each ask of its services a whole [`WAIT`]: asked one after another, 15
+/// of them held every round, and every other service's turn to red, by
+/// 30 s. A round asks each service once and ends when all are done, so
+/// one address is never asked twice at once and none more often than one
+/// after another.
+pub const ASKS_AT_ONCE: usize = 16;
 /// The port of an address that names none (the contract names no port of
 /// its own: plain HTTP's).
 pub const PORT: u16 = 80;
@@ -628,17 +635,28 @@ impl Services {
             .unwrap_or_default()
     }
 
-    /// Asks every service once and takes the answers in; then the
-    /// services the machine services list (#260, contract v2 §4), and
-    /// every [`found::MACHINES_EVERY`] the venue's other machine services.
+    /// Asks every service once, [`ASKS_AT_ONCE`] at a time, and takes the
+    /// answers in; every [`found::MACHINES_EVERY`] a machine service the
+    /// config names is asked right after its status for the venue's other
+    /// machine services. Then the services the machine services list
+    /// (#260, contract v2 §4) and the venue's lists are taken in, in the
+    /// slots' order.
     fn read_all(&self) {
-        for id in self.due(Instant::now()) {
+        let venue = self.machines_due();
+        let due = self.due(Instant::now());
+        let read = at_once(&due, |id| {
             let started = Instant::now();
-            let read = self.status_now(&id);
-            self.take_in(&id, started, read);
-        }
+            let read = self.status_now(id);
+            let answered = read.is_ok();
+            self.take_in(id, started, read);
+            (venue && self.asks_venue(id)).then(|| self.venue_of(id, answered))
+        });
         self.find_listed();
-        self.find_machines();
+        self.take_venues(
+            read.into_iter()
+                .filter_map(|(id, v)| Some((id, v?)))
+                .collect(),
+        );
     }
 
     /// `GET /api/services/{id}/config`: the config with its ETag, the
@@ -870,6 +888,42 @@ impl Services {
         };
         (out, Some(before))
     }
+}
+
+/// `ask` of each of `ids`, at most [`ASKS_AT_ONCE`] at a time (the
+/// calling thread is one of the askers), each once; the outcomes in `ids`'
+/// order, each with its id. A thread that cannot be started leaves fewer
+/// askers, said in the log.
+fn at_once<'a, T: Send>(ids: &'a [String], ask: impl Fn(&str) -> T + Sync) -> Vec<(&'a str, T)> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, T)>> = Mutex::new(Vec::with_capacity(ids.len()));
+    let work = || {
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(id) = ids.get(k) else { return };
+            let got = ask(id);
+            done.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((k, got));
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..ASKS_AT_ONCE.min(ids.len()) {
+            let started = std::thread::Builder::new()
+                .name("services-ask".into())
+                .spawn_scoped(s, &work);
+            if let Err(e) = started {
+                warn!(error = %e, "services: an asker not started, fewer ask at once");
+                break;
+            }
+        }
+        work();
+    });
+    let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.sort_by_key(|(k, _)| *k);
+    done.into_iter()
+        .map(|(k, t)| (ids[k].as_str(), t))
+        .collect()
 }
 
 fn plural(n: usize, word: &str) -> String {

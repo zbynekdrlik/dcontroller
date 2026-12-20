@@ -75,6 +75,10 @@ pub enum List {
 /// (a service's app, a machine service's machine).
 pub type Listed = (String, Option<String>);
 
+/// A machine service's `GET /api/machines` as read: its entries and the
+/// ones not taken, with why ([`machines_listed`]); `Err` when not read.
+pub type Venue = Result<(Vec<Listed>, Vec<String>), String>;
+
 /// The cache key of `by`'s `list`.
 fn key(by: &str, list: List) -> String {
     format!("{} {list:?}", by.to_lowercase())
@@ -217,7 +221,7 @@ const STOPPED: [&str; 3] = ["inactive", "failed", "deactivating"];
 /// `GET /api/machines`: each machine service's id (by its `status_url`)
 /// and its machine's name, each id once; the entries not taken, with why.
 /// `Err` for an answer that is no list.
-pub fn machines_listed(body: &Value) -> Result<(Vec<Listed>, Vec<String>), String> {
+pub fn machines_listed(body: &Value) -> Venue {
     let all = body
         .as_array()
         .ok_or("the machines answer is no JSON list")?;
@@ -495,20 +499,49 @@ impl Services {
             .collect()
     }
 
-    /// Every [`MACHINES_EVERY`], asks each machine service the box's
-    /// config names for the venue's other machine services and takes them
-    /// in, without those of a machine whose machine service the config
-    /// names at another address (#259). One it names no more goes after
-    /// [`MISSES`] answers in a row ([`Self::count_machines`]); a machine
-    /// service that does not answer it keeps what it found.
-    pub(super) fn find_machines(&self) {
-        {
-            let mut at = self.machines_at.lock().unwrap_or_else(|e| e.into_inner());
-            if at.is_some_and(|t| t.elapsed() < MACHINES_EVERY) {
-                return;
-            }
-            *at = Some(Instant::now());
+    /// Whether the venue's machine services are asked this round: every
+    /// [`MACHINES_EVERY`].
+    pub(super) fn machines_due(&self) -> bool {
+        let mut at = self.machines_at.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_some_and(|t| t.elapsed() < MACHINES_EVERY) {
+            return false;
         }
+        *at = Some(Instant::now());
+        true
+    }
+
+    /// Whether `id` is a machine service the box's config names: the one
+    /// asked for the venue's other machine services.
+    pub(super) fn asks_venue(&self, id: &str) -> bool {
+        self.slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|s| {
+                s.service.id == id
+                    && s.found.is_none()
+                    && s.service.app.as_deref() == Some(svc::MACHINE_APP)
+            })
+    }
+
+    /// `id`'s `GET /api/machines`, asked now; `answered`: its status was
+    /// read this round, else it is not asked (it would wait out its
+    /// [`WAIT`] again) and reads as not read.
+    pub(super) fn venue_of(&self, id: &str, answered: bool) -> Venue {
+        if !answered {
+            return Err("its status not read".to_owned());
+        }
+        json_of("machines", self.get(id, "/api/machines", WAIT))
+            .and_then(|(v, _)| machines_listed(&v))
+    }
+
+    /// Takes in each configured machine service's venue list, as read
+    /// ([`Self::venue_of`]), in the config's order: the venue's other
+    /// machine services, without those of a machine whose machine service
+    /// the config names at another address (#259). One it names no more
+    /// goes after [`MISSES`] answers in a row ([`Self::count_machines`]);
+    /// a machine service that does not answer keeps what it found.
+    pub(super) fn take_venues(&self, read: Vec<(&str, Venue)>) {
         let configured: Vec<Listed> = self
             .slots
             .read()
@@ -532,9 +565,7 @@ impl Services {
                     .iter()
                     .any(|(_, m)| matches!((m, name), (Some(m), Some(n)) if same(m, n)))
         };
-        for (by, _) in &configured {
-            let read = json_of("machines", self.get(by, "/api/machines", WAIT))
-                .and_then(|(v, _)| machines_listed(&v));
+        for (by, read) in read {
             match read {
                 Ok((all, bad)) => {
                     let kept = self.count_machines(by, Some(&all));

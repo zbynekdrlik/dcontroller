@@ -690,15 +690,17 @@ fn an_answer_is_no_settings_for_a_4xx_or_a_2xx_that_is_no_json() {
     assert_eq!(absent(&Err("connection refused".to_owned())), None);
 }
 
-/// How many asks are open at once: now, and the most.
+/// How many asks are open at once: now, and the most; and how many came.
 #[derive(Default)]
 struct Open {
     now: std::sync::atomic::AtomicUsize,
     most: std::sync::atomic::AtomicUsize,
+    came: std::sync::atomic::AtomicUsize,
 }
 
 impl Open {
     fn ask(&self) {
+        self.came.fetch_add(1, Ordering::SeqCst);
         let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(now, Ordering::SeqCst);
     }
@@ -779,4 +781,50 @@ fn a_round_takes_one_wait_however_many_do_not_answer() {
     for (id, open) in &silent {
         assert_eq!(open.most(), 1, "{id}");
     }
+}
+
+#[test]
+fn the_asks_run_at_most_asks_at_once_each_once_in_their_order() {
+    let ids: Vec<String> = (0..40).map(|k| format!("10.0.0.{k}:80")).collect();
+    let open = Open::default();
+    let asked = StdMutex::new(Vec::new());
+    let out = at_once(&ids, |id| {
+        open.ask();
+        asked.lock().unwrap().push(id.to_owned());
+        std::thread::sleep(Duration::from_millis(20));
+        open.done();
+        id.len()
+    });
+    assert_eq!(open.most(), ASKS_AT_ONCE);
+    let order: Vec<&str> = out.iter().map(|(id, _)| *id).collect();
+    assert_eq!(order, ids.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(out.iter().all(|(id, n)| id.len() == *n));
+    let mut asked = asked.into_inner().unwrap();
+    asked.sort();
+    let mut all = ids.clone();
+    all.sort();
+    assert_eq!(asked, all);
+    // One alone is asked on the caller's own thread; none, nothing.
+    let me = std::thread::current().id();
+    assert_eq!(at_once(&ids[..1], |_| std::thread::current().id())[0].1, me);
+    assert!(at_once(&[], |_| ()).is_empty());
+}
+
+#[test]
+fn a_silent_machine_service_is_not_asked_for_the_venue_as_well() {
+    // A machine service of the config that answered once, then holds every
+    // ask: its status waits WAIT, its venue list is not asked after it.
+    let all = Arc::new(Open::default());
+    let (machine, open) = holds(&all, None);
+    let s = Services::new(std::slice::from_ref(&machine));
+    let said = r#"{"app": "machine", "health": "ok", "contract": 2}"#;
+    s.keep(&machine, Instant::now(), parse(&machine, said).unwrap());
+    let started = Instant::now();
+    s.read_all();
+    assert!(
+        started.elapsed() < WAIT + WAIT / 2,
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(open.came.load(Ordering::SeqCst), 1);
 }
