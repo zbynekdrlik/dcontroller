@@ -66,7 +66,7 @@ pub fn line(a: &Alarms) -> Line {
         more: a.open.len().saturating_sub(SHOWN),
         stopped_min: a.judged_s.filter(|s| *s >= STOPPED_S).map(|s| s / 60),
         clock: a.open.iter().any(Alarm::of_clock),
-        unread: false,
+        unread: a.production == Some(dcontroller_api::Production::Unknown),
     }
 }
 
