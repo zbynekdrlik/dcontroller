@@ -22,10 +22,12 @@ const SENDS: u8 = 2;
 /// What the run did with one planned input.
 #[derive(Debug, Clone, Default)]
 struct Input {
-    /// It was sent, this way or the other.
-    sent: bool,
+    /// What it was last sent, this way or the other.
+    sent: Option<api::Source>,
     /// How often this way.
     sends: u8,
+    /// The last send this way was answered OK.
+    taken: bool,
     /// Why the last send failed.
     why: Option<String>,
 }
@@ -78,37 +80,36 @@ impl Ran {
     /// A restore begins: the sends are counted anew.
     pub fn turn_back(&mut self) {
         for i in &mut self.inputs {
-            (i.sends, i.why) = (0, None);
+            (i.sends, i.taken, i.why) = (0, false, None);
         }
     }
 
-    /// Whose input `n` is when it hears `now`. The run's: one on a name the
+    /// Whose input `n` is when it reads `now`. The run's: one on a name the
     /// renamed thing has or had (a device: any channel of it, it keeps the
     /// one it hears), and one the run sent that hears nothing (a failed
-    /// send may clear it). Every other is somebody's.
-    fn stand(
-        &self,
-        plan: &impl Carrying,
-        way: Way<'_>,
-        n: usize,
-        now: &Option<api::Source>,
-    ) -> Stand {
-        let (row, input) = (&plan.rows()[n], &self.inputs[n]);
+    /// send may clear it: back to what it was sent). Every other is
+    /// somebody's.
+    fn stand(&self, plan: &impl Carrying, way: Way<'_>, n: usize, now: &api::RxChannel) -> Stand {
+        let input = &self.inputs[n];
+        let off = now.state.as_deref() != Some("connected");
+        let now = &now.source;
         let mut names = [plan.old_name(), plan.new_name()]
             .into_iter()
             .chain(self.through.iter().map(String::as_str));
-        let target = match now {
-            Some(s) if names.any(|n| plan.names(s, n)) => plan.renamed_to(s, way.to),
-            None if input.sent => plan.source(row, way.to),
-            now => return Stand::Theirs(now.clone()),
+        let target = match (now, &input.sent) {
+            (Some(s), _) if names.any(|n| plan.names(s, n)) => plan.renamed_to(s, way.to),
+            (None, Some(s)) => plan.renamed_to(s, way.to),
+            _ => return Stand::Theirs(now.clone()),
         };
         let there = same(now, &Some(target.clone()));
         let live = now.as_ref().filter(|s| plan.names(s, way.is));
-        // Its label was away under a temporary one: it reads right and is off.
-        let lost = live.is_some() && !self.through.is_empty() && input.sends == 0;
+        // Its label was away under a temporary one: it reads right and is
+        // off until a send of it is taken.
+        let lost =
+            live.is_some() && !self.through.is_empty() && (input.sends == 0 || !input.taken && off);
         match live {
             // Never sent, on the label the channel has again.
-            Some(s) if !there && !input.sent => Stand::Right(s.clone()),
+            Some(s) if !there && input.sent.is_none() => Stand::Right(s.clone()),
             _ if there && !lost => Stand::Right(target),
             _ => Stand::Due(target),
         }
@@ -175,19 +176,21 @@ pub fn bring(
         Ok(rx) => match rx.iter().find(|c| c.channel == row.rx_channel) {
             None => ("the channel is not there".into(), true),
             Some(c) => {
-                let stand = ran.stand(plan, way, n, &c.source);
+                let stand = ran.stand(plan, way, n, c);
                 let Stand::Due(to) = &stand else {
                     return Ok(stand);
                 };
                 let input = &mut ran.inputs[n];
-                input.sent = true;
+                input.sent = Some(to.clone());
                 input.sends += 1;
                 let r = d.subscribe(&api::SubscriptionChange {
                     rx_device: row.rx_device.clone(),
                     rx_channel: row.rx_channel,
                     source: Some(to.clone()),
                 });
+                input.taken = r.result.ok;
                 if r.result.ok {
+                    input.why = None;
                     return Ok(stand);
                 }
                 (r.result.message, r.answered)
@@ -232,8 +235,7 @@ fn look(d: &mut impl Dante, plan: &impl Carrying, way: Way<'_>, send: bool, ran:
             .map(|(_, r)| r);
         let now = got
             .and_then(|r| r.as_ref().ok())
-            .and_then(|rx| rx.iter().find(|c| c.channel == row.rx_channel))
-            .map(|c| &c.source);
+            .and_then(|rx| rx.iter().find(|c| c.channel == row.rx_channel));
         let (asked, why) = match now.map(|now| ran.stand(plan, way, n, now)) {
             Some(Stand::Theirs(now)) => {
                 let now = said(&now);
@@ -247,7 +249,7 @@ fn look(d: &mut impl Dante, plan: &impl Carrying, way: Way<'_>, send: bool, ran:
             Some(Stand::Right(s)) => (s, None),
             Some(Stand::Due(s)) => {
                 due.push(n);
-                let still = || format!("still {}", said(now.unwrap_or(&None)));
+                let still = || format!("still {}", said(&now.and_then(|c| c.source.clone())));
                 (s, Some(ran.inputs[n].why.clone().unwrap_or_else(still)))
             }
             None => (plan.source(row, way.to), None),
