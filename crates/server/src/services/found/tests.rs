@@ -1184,5 +1184,10 @@ fn a_machine_status_that_lists_nothing_says_nothing_of_its_services() {
         let s = services.snapshot(Instant::now());
         assert!(!s.iter().any(|x| x.id == intercom && x.state().0 == "bad"));
     }
-    assert!(services.due(Instant::now()).contains(&intercom.to_owned()));
+    // Still asked: every DOWN_EVERY, as a found one that does not answer.
+    assert!(
+        services
+            .due(Instant::now() + DOWN_EVERY)
+            .contains(&intercom.to_owned())
+    );
 }
