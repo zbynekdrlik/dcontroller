@@ -10,9 +10,11 @@
 //! (`http://host[:port]/api/status`), so a list can name no other request.
 //! One slot per app and machine (#259): a listed service whose app the
 //! config names on that machine is the config's ([`Services::settled`]). One
-//! that does not run is not asked while its machine's problems say it, or
-//! when it is switched off on purpose ([`not_running`]); a machine service
-//! that stopped answering leaves none of its list out.
+//! that does not run is not asked when it is switched off on purpose, or
+//! while its machine's problems name its main unit ([`not_running`]); a
+//! machine service that stopped answering, or answers with no list
+//! ([`Word`]), leaves none of its list out. The services are asked a few
+//! at a time (`services::at_once`).
 
 use super::*;
 
@@ -147,12 +149,13 @@ pub enum Stopped {
 /// stopped, the machine read neither a `state` nor a `health` of it, and
 /// either it is switched off on purpose (`inactive`, its main unit
 /// `disabled` or `masked`: tested first, whatever its other units do) or
-/// the machine's `problems` name its main unit (`<id>: <unit> …`; a line of
-/// a side unit, or one that names no unit, does not say it does not run). mediabox-status names only a unit that starts
-/// at boot (and one not installed or not read): a `static` unit that
-/// failed, or one whose `enabled` it cannot read (OBS's, the operator's
-/// user unit), is dead with no problem said, so it is asked and says so
-/// itself. One whose status the machine read answers (switched off by its
+/// the machine's `problems` name its main unit (an `<id>:` line with the
+/// unit's name in it; a line of a side unit, or one that names no unit,
+/// does not say that it does not run). mediabox-status names only a unit
+/// that starts at boot (and one not installed or not read): a `static`
+/// unit that failed, or one whose `enabled` it cannot read (OBS's, the
+/// operator's user unit), is dead with no problem said, so it is asked and
+/// says so itself. One whose status the machine read answers (switched off by its
 /// own state, §3, or running outside its unit): its row is where it is
 /// seen and switched on.
 pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
