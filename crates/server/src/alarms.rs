@@ -198,7 +198,7 @@ impl Judge {
         let mut video = readiness::video_now(&s.video);
         video.left_out.clone_from(&self.left_out);
         let answer = self.cfg.production.answer(&services);
-        let production = watch.look(answer, true, up);
+        let production = watch.look(answer, up);
         if production != self.production {
             let was = self
                 .production

@@ -214,17 +214,6 @@ fn video_read(r: &Reads) -> bool {
             .all(|n| n.error.as_deref() != Some(svc::NOT_ASKED))
 }
 
-/// An OBS box answers, or nobody can tell (no node list on this box): the
-/// rig is not switched off.
-pub fn rig_on(video: &api::VideoReport) -> bool {
-    let no_list = video.nodes.is_empty() && video.discovery_error.is_none();
-    no_list
-        || video
-            .nodes
-            .iter()
-            .any(|n| same(&n.kind, "obs") && node_heard(n) && !video.left_out(&n.name))
-}
-
 /// Everything judged at one look; `open` the open alarms' keys, so one
 /// whose thing is no longer there is said over.
 pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {

@@ -109,12 +109,7 @@ impl Watch {
     /// page), unless alarms were open when the server stopped. `None`
     /// until the service answered or had [`START`] to. A production starts
     /// at once and ends after [`ENDS_AFTER`] of "no".
-    pub fn look(
-        &mut self,
-        answer: Option<(bool, Duration)>,
-        _rig_on: bool,
-        now: Duration,
-    ) -> Option<Production> {
+    pub fn look(&mut self, answer: Option<(bool, Duration)>, now: Duration) -> Option<Production> {
         if let Some((says, age)) = answer {
             self.last = Some((says, now.saturating_sub(age)));
         }
@@ -199,58 +194,58 @@ mod tests {
         // 20.12.2026: both OBS boxes answer every day; restreamer silent
         // ten minutes on a weekday made a production of 9 alarms.
         let mut w = Watch::default();
-        assert_eq!(w.look(says(false, 0), true, s(100)), Some(Off));
-        assert_eq!(w.look(says(false, 3600), true, s(3700)), Some(Off));
+        assert_eq!(w.look(says(false, 0), s(100)), Some(Off));
+        assert_eq!(w.look(says(false, 3600), s(3700)), Some(Off));
         assert_eq!(w.silent(s(3700)), None);
         let mut w = Watch::default();
-        assert_eq!(w.look(says(true, 0), true, s(100)), Some(On));
+        assert_eq!(w.look(says(true, 0), s(100)), Some(On));
         assert_eq!(w.silent(s(100)), None);
-        assert_eq!(w.look(says(true, 7200), false, s(7300)), Some(On));
+        assert_eq!(w.look(says(true, 7200), s(7300)), Some(On));
         assert_eq!(w.silent(s(7300)), Some(s(7200)));
     }
 
     #[test]
     fn a_service_that_never_answered_is_no_production_unless_alarms_were_open() {
         let mut w = Watch::new(false);
-        assert_eq!(w.look(None, true, START - s(1)), None);
-        assert_eq!(w.look(None, true, START), Some(Unknown));
+        assert_eq!(w.look(None, START - s(1)), None);
+        assert_eq!(w.look(None, START), Some(Unknown));
         assert_eq!(w.silent(START), None);
         // Alarms open from before the start: it said "yes" then.
         let mut w = Watch::new(true);
-        assert_eq!(w.look(None, false, s(5)), Some(On));
+        assert_eq!(w.look(None, s(5)), Some(On));
         assert_eq!(w.silent(s(5)), Some(s(5)));
     }
 
     #[test]
     fn a_no_is_ending_until_the_production_ended() {
         let mut w = Watch::default();
-        w.look(says(true, 0), true, s(5));
+        w.look(says(true, 0), s(5));
         assert!(!w.ending());
-        w.look(says(false, 0), true, s(10));
+        w.look(says(false, 0), s(10));
         assert!(w.ending());
-        w.look(says(true, 0), true, s(15));
+        w.look(says(true, 0), s(15));
         assert!(!w.ending());
-        w.look(says(false, 0), true, s(20));
-        assert_eq!(w.look(says(false, 0), true, s(80)), Some(Off));
+        w.look(says(false, 0), s(20));
+        assert_eq!(w.look(says(false, 0), s(80)), Some(Off));
         assert!(!w.ending());
     }
 
     #[test]
     fn a_production_starts_at_once_and_ends_when_it_stays_over() {
         let mut w = Watch::default();
-        assert_eq!(w.look(says(false, 0), true, s(5)), Some(Off));
-        assert_eq!(w.look(says(true, 0), true, s(10)), Some(On));
+        assert_eq!(w.look(says(false, 0), s(5)), Some(Off));
+        assert_eq!(w.look(says(true, 0), s(10)), Some(On));
         // Its service started again and says "no" for a moment.
-        assert_eq!(w.look(says(false, 0), true, s(15)), Some(On));
-        assert_eq!(w.look(says(false, 0), true, s(74)), Some(On));
-        assert_eq!(w.look(says(true, 0), true, s(75)), Some(On));
-        assert_eq!(w.look(says(false, 0), true, s(80)), Some(On));
-        assert_eq!(w.look(says(false, 0), true, s(139)), Some(On));
-        assert_eq!(w.look(says(false, 0), true, s(140)), Some(Off));
+        assert_eq!(w.look(says(false, 0), s(15)), Some(On));
+        assert_eq!(w.look(says(false, 0), s(74)), Some(On));
+        assert_eq!(w.look(says(true, 0), s(75)), Some(On));
+        assert_eq!(w.look(says(false, 0), s(80)), Some(On));
+        assert_eq!(w.look(says(false, 0), s(139)), Some(On));
+        assert_eq!(w.look(says(false, 0), s(140)), Some(Off));
         // The same after a restart with alarms open.
         let mut w = Watch::new(true);
-        assert_eq!(w.look(says(false, 0), true, s(5)), Some(On));
-        assert_eq!(w.look(says(false, 0), true, s(64)), Some(On));
-        assert_eq!(w.look(says(false, 0), true, s(65)), Some(Off));
+        assert_eq!(w.look(says(false, 0), s(5)), Some(On));
+        assert_eq!(w.look(says(false, 0), s(64)), Some(On));
+        assert_eq!(w.look(says(false, 0), s(65)), Some(Off));
     }
 }

@@ -1064,30 +1064,12 @@ fn a_node_list_never_read_is_the_alarm_of_all_it_names() {
     ] {
         assert_eq!(part(&l, key), Some("list"), "{key}");
     }
-    assert!(!rig_on(&r.video));
     // Read once, its nodes are asked one by one whatever the list says.
     let mut r = well();
     r.video.discovery_error = Some("no route to host".into());
     let l = look(&r);
     assert_eq!(wrongs(&l), []);
     assert_eq!(l.get("list"), Some(&Verdict::Over("")));
-}
-
-#[test]
-fn the_rig_is_on_while_an_obs_box_answers() {
-    let mut r = well();
-    assert!(rig_on(&r.video));
-    node_down(&mut r, "strih-snv");
-    assert!(rig_on(&r.video));
-    node_down(&mut r, "stream-snv");
-    assert!(!rig_on(&r.video), "cameras stay on all week");
-    // One left out of the Map is no part of the rig.
-    r.video.nodes.push(node("other", "obs", "10.0.0.99", 8899));
-    assert!(rig_on(&r.video));
-    r.video.left_out = vec!["other".into()];
-    assert!(!rig_on(&r.video));
-    // A box with no video network cannot tell.
-    assert!(rig_on(&api::VideoReport::default()));
 }
 
 #[test]
