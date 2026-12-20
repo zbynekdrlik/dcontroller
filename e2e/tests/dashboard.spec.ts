@@ -31,6 +31,28 @@ test.describe("dashboard", () => {
     expect(console_msgs).toEqual([]);
   });
 
+  // One brace too many in style.css took the rule after it, every panel's
+  // frame, for a month (#259): the browser says nothing about a dropped rule.
+  test("a panel has its frame: a border, its own surface, room inside and below", async ({ page }) => {
+    await page.goto("/#rig-test");
+    const panel = page.getByTestId("rigtest-start-panel");
+    await expect(panel).toBeVisible({ timeout: 30_000 });
+    const look = await panel.evaluate((e) => {
+      const s = getComputedStyle(e);
+      return {
+        border: `${s.borderTopStyle} ${s.borderTopWidth}`,
+        surface: s.backgroundColor !== getComputedStyle(document.body).backgroundColor,
+        inside: parseFloat(s.paddingLeft),
+        below: parseFloat(s.marginBottom),
+      };
+    });
+    expect(look.border).toBe("solid 1px");
+    expect(look.surface).toBe(true);
+    expect(look.inside).toBeGreaterThan(8);
+    expect(look.below).toBeGreaterThan(8);
+    expect(console_msgs).toEqual([]);
+  });
+
   test("is an installable PWA: manifest and active service worker", async ({ page }) => {
     await page.goto("/");
     const href = await page.locator('link[rel="manifest"]').getAttribute("href");
