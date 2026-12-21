@@ -1090,6 +1090,12 @@ fn most_of_the_dante_devices_vanishing_together_is_one_alarm() {
     for key in ["event:mixer", "event:strih PC", "event:stream PC"] {
         assert_eq!(part(&l, key), Some("dante"), "{key}");
     }
+    // Minutes later one more leaves: still the one fault.
+    for g in &mut r.dante_gone {
+        g.1 += Duration::from_secs(300);
+    }
+    r.dante_gone.push(("late".into(), Duration::from_secs(5)));
+    assert_eq!(keys(&look(&r)), ["dante"]);
     // One device gone is its own.
     let mut r = well();
     r.dante.devices.devices.retain(|d| d.name != "dsg");
@@ -1110,17 +1116,20 @@ fn a_lines_missing_pictures_while_its_camera_loses_them_at_capture_are_that_alar
             ..Lost::default()
         },
     );
-    lost(
-        &mut r,
-        LINE2,
-        Lost {
-            nothing: 40,
-            ..Lost::default()
-        },
-    );
+    let line = |nothing| Lost {
+        nothing,
+        ..Lost::default()
+    };
+    lost(&mut r, LINE2, line(5));
     let l = look(&r);
     assert_eq!(keys(&l), ["capture:cam2"]);
     assert_eq!(part(&l, &format!("lost:{LINE2}")), Some("capture:cam2"));
+    // Far more than the camera lost: the way there loses them too.
+    lost(&mut r, LINE2, line(4_000));
+    assert_eq!(
+        keys(&look(&r)),
+        ["capture:cam2".to_owned(), format!("lost:{LINE2}")]
+    );
 }
 
 /// A fault put on SNV's rig: its name, what it does, what it must make.

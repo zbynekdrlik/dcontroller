@@ -2521,16 +2521,36 @@ mod tests {
         // first read says 15 378 never arrived (20.12.2026). The outage
         // was said by its own alarm.
         assert_eq!(a.settle(t + 20, Some(0), (0, 0, 0)), (0, 0, 0));
-        assert_eq!(a.settle(t + 30, Some(0), (0, 0, 0)), (0, 0, 0));
-        assert_eq!(a.settle(t + 40, Some(250), (0, 0, 15_378)), (0, 0, 0));
-        assert_eq!(a.settle(t + 50, Some(300), (2, 0, 5)), (2, 0, 5));
+        assert_eq!(a.settle(t + 540, Some(0), (0, 0, 0)), (0, 0, 0));
+        assert_eq!(a.settle(t + 550, Some(250), (0, 0, 15_378)), (0, 0, 0));
+        assert_eq!(a.settle(t + 560, Some(300), (2, 0, 5)), (2, 0, 5));
         // Its node silent for a read: what one read says is at most the
         // frames its rate (30 a second) gives since the last frame, the
         // never-arrived trimmed first.
         assert_eq!(
-            a.settle(t + 70, Some(600), (100, 50, 15_378)),
+            a.settle(t + 580, Some(600), (100, 50, 15_378)),
             (100, 50, 450)
         );
+        // Black for 20 or 30 s and back: too short for the alarm of a line
+        // that stands still, so its missing pictures are the loss.
+        for black in [20, 30] {
+            let mut a = Arrivals::default();
+            a.settle(t, Some(300), (0, 0, 0));
+            a.settle(t + 10, Some(300), (0, 0, 0));
+            for s in (10..=black).step_by(10) {
+                a.settle(t + 10 + s, Some(0), (0, 0, 0));
+            }
+            let missing = u64::try_from(black).unwrap() * 30;
+            let back = a.settle(t + 20 + black, Some(290), (0, 0, missing));
+            assert_eq!(back, (0, 0, missing), "{black} s black");
+        }
+        // The outage itself does not lower the rate the cap takes: 9 s
+        // black over two reads.
+        let mut a = Arrivals::default();
+        a.settle(t, Some(300), (0, 0, 0));
+        a.settle(t + 10, Some(300), (0, 0, 0));
+        a.settle(t + 20, Some(30), (0, 0, 0));
+        assert_eq!(a.settle(t + 30, Some(300), (0, 0, 270)), (0, 0, 270));
         // A line whose rate is not known yet is taken as it says.
         let mut b = Arrivals::default();
         assert_eq!(b.settle(t, Some(300), (0, 0, 9_000)), (0, 0, 9_000));
