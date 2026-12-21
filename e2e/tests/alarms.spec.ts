@@ -13,6 +13,11 @@ type Alarm = { key: string; words: string; last: string; project: string; start:
 type Alarms = { production: string | null; judged_s: number | null; open: Alarm[]; ended: Alarm[]; error: string | null };
 
 const LOST = `lost:${VIDEO.conn}`;
+// The stand-in camera loses pictures at its capture from its fourth read
+// on (red at the Map's rate): its line's missing pictures are a part of that
+// alarm (#259, second review).
+const CAPTURE = `capture:${VIDEO.cam}`;
+const CAPTURED = `${VIDEO.cam} capture: `;
 const LINE = `event:${EVENT.line}`;
 const CLOCK = `clock-service:${DSYNC.up}`;
 const PAGES = ["routing", "meters", "switches", "scenes", "clock", "network", "changes", "rig-test", "map-tables", "map"];
@@ -51,45 +56,46 @@ test("what goes wrong during a production is an alarm on every page until it end
     // It starts, and a clock loses its lock.
     await tell(`${INTERCOM.at}/_test/live?on=1`);
     await tell(`${DSYNC.up}/lock?locked=0`, "GET");
-    const all = [`capture:${VIDEO.cam}`, CLOCK, `event:${EVENT.missing}`, LOST, `lost:dante:${VIDEO.obs}:dante-input`].sort();
+    const all = [CAPTURE, CLOCK, `event:${EVENT.missing}`, `lost:dante:${VIDEO.obs}:dante-input`].sort();
     await expect.poll(open, { timeout: 150_000, intervals: [2_000] }).toEqual(all);
-    const a = (await alarms()).open.find((x) => x.key === LOST)!;
-    expect(a.words).toMatch(new RegExp(`^${VIDEO.cam} → ${VIDEO.obs}: never arrived 0 · late \\d+ · damaged \\d+ in 5 min$`));
-    expect([a.project, a.production, a.end, a.reason]).toEqual(["obs", "on", null, null]);
+    const a = (await alarms()).open.find((x) => x.key === CAPTURE)!;
+    expect(a.words).toMatch(new RegExp(`^${CAPTURED}\\d+ pictures lost in 5 min$`));
+    expect([a.project, a.production, a.end, a.reason]).toEqual(["vstack", "on", null, null]);
 
     // Its line on the page: each by its newest words, the clock's too, so
     // the clock alarm does not say it again.
-    await expect(line).toContainText(`${VIDEO.cam} → ${VIDEO.obs}: `, { timeout: 15_000 });
+    await expect(line).toContainText(CAPTURED, { timeout: 15_000 });
     await expect(line).toHaveAttribute("role", "alert");
     await expect(line).toContainText(`${DSYNC.up} clock: PTP not locked (mode ACQ)`);
     await expect(line).toContainText(`${EVENT.missing} off: not on the Dante network`);
     await expect(page.getByTestId("dsync-alarm")).toHaveCount(0);
-    await expect(line.getByTestId("alarm-open")).toHaveCount(5);
+    await expect(line.getByTestId("alarm-open")).toHaveCount(4);
     await tell(`${DSYNC.up}/lock?locked=1`, "GET");
     await tell(`${VIDEO.nodes}/_test/still?on=1`, "GET");
     for (const slug of PAGES) {
       await nav(page, slug);
       await expect(line, slug).toBeVisible();
-      await expect(line, slug).toContainText(`${VIDEO.cam} → ${VIDEO.obs}: `);
+      await expect(line, slug).toContainText(CAPTURED);
     }
     // An alarm links its place on the Map.
-    await line.getByTestId("alarm-open").filter({ hasText: `${VIDEO.cam} → ${VIDEO.obs}` }).click();
-    await expect(page).toHaveURL(/#map\/video\/jxs/);
+    await line.getByTestId("alarm-open").filter({ hasText: CAPTURED }).click();
+    await expect(page).toHaveURL(new RegExp(`#map/device/${VIDEO.cam}$`));
     await expect(page.getByTestId("map-title")).toContainText(VIDEO.cam);
 
     // Its frames stand still: the event's entry is the one alarm of the
     // line, what it lost a part of it.
     await expect.poll(open, { timeout: 90_000, intervals: [2_000] }).toContain(LINE);
     expect(await open()).not.toContain(LOST);
-    expect(await ended(LOST)).toEqual([`part of: ${EVENT.line} not working: no frames received in the newest read`]);
     await expect(line).toContainText(`${EVENT.line} not working: no frames`, { timeout: 15_000 });
     await tell(`${VIDEO.nodes}/_test/still?on=0`, "GET");
     // The clock locked again: over once it stayed so.
     await expect.poll(() => ended(CLOCK), { timeout: 90_000, intervals: [2_000] }).toEqual(["over"]);
     await expect(line).not.toContainText(DSYNC.up, { timeout: 15_000 });
     await expect.poll(() => ended(LINE), { timeout: 90_000, intervals: [2_000] }).toEqual(["over"]);
-    // It still loses pictures: an alarm of its own again, for those after.
-    await expect.poll(open, { timeout: 90_000, intervals: [2_000] }).toContain(LOST);
+    // It still loses pictures: a part of its camera's capture alarm, never
+    // one of its own.
+    expect(await open()).toContain(CAPTURE);
+    expect(await open()).not.toContain(LOST);
   } finally {
     await tell(`${VIDEO.nodes}/_test/still?on=0`, "GET");
     await tell(`${DSYNC.up}/lock?locked=1`, "GET");
@@ -98,7 +104,7 @@ test("what goes wrong during a production is an alarm on every page until it end
   // The production over: its open alarms end with that reason, the line
   // goes while the pictures are still lost.
   await expect.poll(open, { timeout: 120_000, intervals: [2_000] }).toEqual([]);
-  expect((await ended(LOST))[0]).toBe("the production ended");
+  expect((await ended(CAPTURE))[0]).toBe("the production ended");
   expect(await ended(`event:${EVENT.missing}`)).toEqual(["the production ended"]);
   expect((await alarms()).production).toBe("off");
   await expect(line).toHaveCount(0, { timeout: 15_000 });
