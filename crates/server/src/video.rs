@@ -578,6 +578,31 @@ impl Counters {
 /// so too).
 pub const RUN_SETTLES_S: i64 = 60;
 
+/// What a line's reads said of its frames, for the next read's loss.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Arrivals {
+    /// The newest read received no frame.
+    pub still: bool,
+    /// When a read last received frames (unix), and its frames a second.
+    pub last_frame: Option<i64>,
+    pub rate: Option<f64>,
+    /// When it was last read (unix).
+    pub read: Option<i64>,
+}
+
+impl Arrivals {
+    /// A read at `t` that received `received` frames and misses `missing`
+    /// (lost, taken too late, never arrived): what of that counts.
+    pub fn settle(
+        &mut self,
+        _t: i64,
+        _received: Option<u64>,
+        missing: (u64, u64, u64),
+    ) -> (u64, u64, u64) {
+        missing
+    }
+}
+
 /// What `now` added since `before`: frames lost (damaged pictures too),
 /// duplicated, skipped, each by [`summed`]; the first read of a connection
 /// adds nothing (what it counted came before dcontroller looked).
@@ -938,6 +963,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                             host: None,
                                             port: None,
                                             screen: None,
+                                            run_id: None,
                                         },
                                         None,
                                     )
@@ -2402,6 +2428,56 @@ mod tests {
             Some(api::VideoResend::default())
         );
         assert_eq!(delta_jxs(Some(&a), &jxs("r2", 30, start + 61)).0, 30);
+    }
+
+    #[test]
+    fn a_count_that_falls_within_its_run_is_a_new_base_never_a_loss() {
+        // SNV 20.12.2026 22:10:25: camera-box's log follower started again
+        // and read the last 1 MB anew; a JPEG XS sum fell from 11 389 to
+        // 4 307 within the same run.
+        let t = 1_797_801_025;
+        let read = |n: u64, at| Counters {
+            run_id: "2026-12-20 19-01-02.txt".into(),
+            since: "s".into(),
+            lost: n,
+            slices: n,
+            late: Some(n),
+            at,
+            run_since: t - 7200,
+            ..Counters::default()
+        };
+        let before = read(11_389, t - 10);
+        let fell = read(4_307, t);
+        assert_eq!(delta(Some(&before), &fell), (0, 0, 0));
+        assert_eq!(delta_jxs(Some(&before), &fell).0, 0);
+        assert_eq!(delta_pictures(Some(&before), &fell), (Some(0), None));
+        // From the new base on, its growth.
+        assert_eq!(delta(Some(&fell), &read(4_310, t + 10)), (3, 0, 0));
+    }
+
+    #[test]
+    fn a_burst_after_reads_with_no_frame_is_no_loss_and_one_read_counts_what_its_time_allows() {
+        let t = 1_797_000_000;
+        let mut a = Arrivals::default();
+        assert_eq!(a.settle(t, Some(300), (0, 0, 0)), (0, 0, 0));
+        assert_eq!(a.settle(t + 10, Some(300), (1, 0, 2)), (1, 0, 2));
+        // cam2 switched off: its line reads no frame; switched on again, the
+        // first read says 15 378 never arrived (20.12.2026). The outage
+        // was said by its own alarm.
+        assert_eq!(a.settle(t + 20, Some(0), (0, 0, 0)), (0, 0, 0));
+        assert_eq!(a.settle(t + 30, Some(0), (0, 0, 0)), (0, 0, 0));
+        assert_eq!(a.settle(t + 40, Some(250), (0, 0, 15_378)), (0, 0, 0));
+        assert_eq!(a.settle(t + 50, Some(300), (2, 0, 5)), (2, 0, 5));
+        // Its node silent for a read: what one read says is at most the
+        // frames its rate (30 a second) gives since the last frame, the
+        // never-arrived trimmed first.
+        assert_eq!(
+            a.settle(t + 70, Some(600), (100, 50, 15_378)),
+            (100, 50, 450)
+        );
+        // A line whose rate is not known yet is taken as it says.
+        let mut b = Arrivals::default();
+        assert_eq!(b.settle(t, Some(300), (0, 0, 9_000)), (0, 0, 9_000));
     }
 
     #[test]

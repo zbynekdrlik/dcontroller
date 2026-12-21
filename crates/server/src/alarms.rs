@@ -56,6 +56,21 @@ pub struct Config {
     pub production: production::Read,
 }
 
+/// The Dante devices listed in this run, and when each was last listed:
+/// those gone go to the judge with how long ago (#259).
+#[derive(Debug, Default)]
+pub struct Vanished {
+    last: HashMap<String, Duration>,
+}
+
+impl Vanished {
+    /// The devices listed at `up`; those listed before and not now, each
+    /// with how long ago it was last listed.
+    pub fn look(&mut self, _listed: &[String], _up: Duration) -> Vec<(String, Duration)> {
+        Vec::new()
+    }
+}
+
 /// What the judge last said, for the page.
 #[derive(Debug, Default)]
 struct Said {
@@ -251,6 +266,7 @@ impl Judge {
                     production_silent: watch.silent(up),
                     history,
                     unix,
+                    ..judge::Reads::default()
                 };
                 let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
                 let look = judge::judge(&s.readiness.entries, &reads, &open);

@@ -46,6 +46,8 @@ struct Venue {
     unix: i64,
     production: Option<bool>,
     locked: bool,
+    /// strih's OBS's run.
+    run: &'static str,
 }
 
 impl Venue {
@@ -62,6 +64,7 @@ impl Venue {
             unix: UNIX,
             production: None,
             locked: true,
+            run: "r1",
         }
     }
 
@@ -80,6 +83,7 @@ impl Venue {
                 api::VideoNode {
                     name: "strih-snv".into(),
                     kind: "obs".into(),
+                    run_id: Some(self.run.into()),
                     ..api::VideoNode::default()
                 },
                 Some(now),
@@ -270,6 +274,84 @@ fn a_production_service_that_never_answers_is_no_production_said_so() {
         (v.open(), db.ended_alarms(0, 10).unwrap()),
         (vec![], vec![])
     );
+}
+
+#[test]
+fn obs_started_again_during_a_production_is_one_row_however_often_within_ten_minutes() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.production = Some(false);
+    v.looks(30);
+    // Started again outside a production: nothing, and nothing later.
+    v.run = "r2";
+    v.looks(30);
+    v.production = Some(true);
+    v.looks(30);
+    assert_eq!(v.open(), NONE);
+    v.run = "r3";
+    v.looks(5);
+    assert_eq!(v.open(), ["restart:strih-snv"]);
+    v.looks(300);
+    v.run = "r4";
+    v.looks(5);
+    let open = v.answer().open;
+    assert_eq!(open.len(), 1);
+    assert!(
+        open[0].last.ends_with(", 2 times in 10 min"),
+        "{}",
+        open[0].last
+    );
+    v.looks(595);
+    assert_eq!(v.open(), ["restart:strih-snv"]);
+    v.looks(10);
+    assert_eq!(v.open(), NONE);
+    assert_eq!(db.ended_alarms(0, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_production_read_silent_after_its_no_is_said_how_long() {
+    // Restreamer or its PC died before the event, or its answer lost the
+    // field: its "no" stays, the page says how long it has said nothing.
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.production = Some(false);
+    v.looks(30);
+    assert_eq!(v.answer().unread_s, None);
+    v.production = None;
+    v.looks(700);
+    let a = v.answer();
+    assert_eq!(a.production, Some(api::Production::Off));
+    assert!(
+        a.unread_s.is_some_and(|s| (690..=710).contains(&s)),
+        "{:?}",
+        a.unread_s
+    );
+}
+
+#[test]
+fn a_dante_device_gone_is_said_with_how_long_ago_it_was_last_listed() {
+    let s = Duration::from_secs;
+    let names = |n: &[&str]| n.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    let mut v = Vanished::default();
+    assert_eq!(v.look(&names(&["dsg", "amp"]), s(5)), []);
+    assert_eq!(v.look(&names(&["dsg", "amp", "mbc"]), s(10)), []);
+    // Its name's case aside: the same device.
+    assert_eq!(
+        v.look(&names(&["DSG", "mbc"]), s(15)),
+        [("amp".to_owned(), s(5))]
+    );
+    let mut gone = v.look(&names(&[]), s(45));
+    gone.sort();
+    assert_eq!(
+        gone,
+        [
+            ("amp".to_owned(), s(35)),
+            ("dsg".to_owned(), s(30)),
+            ("mbc".to_owned(), s(30))
+        ]
+    );
+    // Back: no longer gone.
+    assert_eq!(v.look(&names(&["amp", "dsg", "mbc"]), s(50)), []);
 }
 
 #[test]

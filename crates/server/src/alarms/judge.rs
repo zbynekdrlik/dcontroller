@@ -57,6 +57,18 @@ pub struct Reads {
     pub history: Option<String>,
     /// The wall clock's unix seconds at this look.
     pub unix: i64,
+    /// The OBS boxes whose run changed at this look (OBS started again),
+    /// each with when (unix) and how many times in a row, 10 minutes
+    /// apart at most.
+    pub restarts: Vec<(String, i64, u32)>,
+    /// The Dante devices listed earlier that are not now, each with how
+    /// long ago it was last listed.
+    pub dante_gone: Vec<(String, Duration)>,
+}
+
+/// A unix time as Bratislava's clock shows it, `HH:MM`.
+pub fn local_hhmm(_unix: i64) -> String {
+    String::new()
 }
 
 /// The project that can act on an app: its own name, but for those whose
