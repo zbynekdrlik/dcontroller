@@ -593,14 +593,55 @@ pub struct Arrivals {
 impl Arrivals {
     /// A read at `t` that received `received` frames and misses `missing`
     /// (lost, taken too late, never arrived): what of that counts.
+    ///
+    /// The burst that follows reads with no frame received is no loss: the
+    /// outage was said by its own alarm, and a camera back after a short
+    /// outage turned its line red for hours by one burst (15 378 at SNV,
+    /// 20.12.2026). Else one read counts at most the frames the line's rate
+    /// gives since its last frame, those that never arrived cut first.
     pub fn settle(
         &mut self,
-        _t: i64,
-        _received: Option<u64>,
+        t: i64,
+        received: Option<u64>,
         missing: (u64, u64, u64),
     ) -> (u64, u64, u64) {
-        missing
+        let out = if self.still && received.is_some_and(|n| n > 0) {
+            (0, 0, 0)
+        } else if let (Some(rate), Some(last)) = (self.rate, self.last_frame) {
+            let secs = u64::try_from(t.saturating_sub(last)).unwrap_or(0);
+            trim(missing, (rate * secs as f64).ceil() as u64)
+        } else {
+            missing
+        };
+        match received {
+            Some(0) => self.still = true,
+            Some(n) => {
+                let since = self.read.map_or(0, |r| t.saturating_sub(r));
+                if since > 0 {
+                    self.rate = Some(n as f64 / since as f64);
+                }
+                self.still = false;
+                self.last_frame = Some(t);
+            }
+            None => {}
+        }
+        self.read = Some(t);
+        out
     }
+}
+
+/// `missing` (lost, late, never arrived) cut to at most `most` in all,
+/// those that never arrived first, then the late ones.
+fn trim((lost, late, nothing): (u64, u64, u64), most: u64) -> (u64, u64, u64) {
+    let mut over = (lost + late + nothing).saturating_sub(most);
+    let mut cut = |n: u64| {
+        let c = n.min(over);
+        over -= c;
+        n - c
+    };
+    let nothing = cut(nothing);
+    let late = cut(late);
+    (cut(lost), late, nothing)
 }
 
 /// What `now` added since `before`: frames lost (damaged pictures too),
@@ -621,7 +662,9 @@ pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
 /// What a counter grew by from `a` to `z`. A node keeps its counts through
 /// a reconnect within its run (only `counters_since` moves: SNV's Dante
 /// input read the same 473 114 again then, #259), so within one run only
-/// growth counts, and a count that fell starts again from zero. A new run
+/// growth counts, and a count that fell is a new base, never a loss (the
+/// log follower started again and read its last 1 MB anew: a JPEG XS sum fell
+/// 11 389 to 4 307 at SNV on 20.12.2026, second review of #259). A new run
 /// counts nothing while it is younger than [`RUN_SETTLES_S`] (a new run
 /// whose start is not known is that young at its first read); one first read
 /// later counts what it counted since its start.
@@ -630,10 +673,8 @@ fn summed(before: &Counters, now: &Counters, a: u64, z: u64) -> u64 {
     let young = known && now.at.saturating_sub(now.run_since) < RUN_SETTLES_S;
     if before.run_id != now.run_id {
         if known && !young { z } else { 0 }
-    } else if young {
+    } else if young || z < a {
         0
-    } else if z < a {
-        z
     } else {
         z - a
     }
@@ -927,6 +968,8 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
     // and what its quality log last said (#245).
     let mut misfit: HashMap<String, Vec<String>> = HashMap::new();
     let mut qlog: HashMap<String, QualityLog> = HashMap::new();
+    // Per connection: what its reads said of its frames (#259).
+    let mut arrivals: HashMap<String, Arrivals> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         // An unread list is asked again on the next round, not a minute on.
         let unread = latest
@@ -1005,6 +1048,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     // the node counts one only while its read carries it
                     // (the report fills in the windows).
                     st.nodes[slot].0.screen = screen_of(&r.display);
+                    st.nodes[slot].0.run_id = (!r.run_id.is_empty()).then(|| r.run_id.clone());
                     let capture = capture_of(&r);
                     st.nodes[slot].0.capture =
                         capture.as_ref().map(|_| api::VideoCapture::default());
@@ -1065,6 +1109,17 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         let received = delta_received(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
                         let (late, nothing) = delta_pictures(counters.get(&c.id), &now);
+                        let missing = (lost, late.unwrap_or(0), nothing.unwrap_or(0));
+                        let kept = arrivals
+                            .entry(c.id.clone())
+                            .or_default()
+                            .settle(t, received, missing);
+                        if kept != missing {
+                            info!(conn = %c.id, said = ?missing, counted = ?kept,
+                                "video: a burst after no frames, or more than its rate allows, not counted");
+                        }
+                        let (lost, late, nothing) =
+                            (kept.0, late.map(|_| kept.1), nothing.map(|_| kept.2));
                         let now = now.keeping(counters.get(&c.id));
                         counters.insert(c.id.clone(), now);
                         let p = api::VideoPoint {

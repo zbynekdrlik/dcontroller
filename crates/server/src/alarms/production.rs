@@ -97,8 +97,9 @@ impl Watch {
 
     /// How long its service has said nothing (its last answer's age, or
     /// since the start when it never answered).
-    pub fn unread(&self, _now: Duration) -> Option<Duration> {
-        None
+    pub fn unread(&self, now: Duration) -> Option<Duration> {
+        let since = self.last.map_or(Duration::ZERO, |(_, at)| at);
+        Some(now.saturating_sub(since)).filter(|d| !d.is_zero())
     }
 
     /// A "no" came and the production has not ended yet.

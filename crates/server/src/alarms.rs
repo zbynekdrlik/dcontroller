@@ -44,6 +44,10 @@ pub const PRODUCTION_OVER: &str = "the production ended";
 /// How long after a line was part of another alarm its reads still carry
 /// what that one lost it: two reads.
 const AFTERMATH: Duration = Duration::from_secs(2 * crate::video::READ_EVERY.as_secs());
+/// Restarts of one OBS at most this far apart, s, are one row.
+const RESTARTS_APART_S: i64 = 600;
+/// The production's read said nothing this long, or longer, is said.
+const UNREAD_FROM: Duration = Duration::from_secs(10);
 /// How often the time of a look is written while an alarm is open.
 const JUDGED_EVERY: Duration = Duration::from_secs(60);
 /// The starts and ends kept for a DB that takes none now.
@@ -66,8 +70,16 @@ pub struct Vanished {
 impl Vanished {
     /// The devices listed at `up`; those listed before and not now, each
     /// with how long ago it was last listed.
-    pub fn look(&mut self, _listed: &[String], _up: Duration) -> Vec<(String, Duration)> {
-        Vec::new()
+    pub fn look(&mut self, listed: &[String], up: Duration) -> Vec<(String, Duration)> {
+        let now: Vec<String> = listed.iter().map(|n| n.to_ascii_lowercase()).collect();
+        for n in &now {
+            self.last.insert(n.clone(), up);
+        }
+        self.last
+            .iter()
+            .filter(|(n, _)| !now.contains(n))
+            .map(|(n, at)| (n.clone(), up.saturating_sub(*at)))
+            .collect()
     }
 }
 
@@ -76,6 +88,8 @@ impl Vanished {
 struct Said {
     looked: Option<Instant>,
     production: Option<api::Production>,
+    /// How long the production's read has said nothing.
+    unread: Option<Duration>,
     open: Vec<api::Alarm>,
 }
 
@@ -109,6 +123,11 @@ impl Alarms {
                 .looked
                 .map(|t| now.saturating_duration_since(t).as_secs()),
             open: said.open.clone(),
+            // Its own reads every 2 s: a few missed are no silence.
+            unread_s: said
+                .unread
+                .filter(|d| *d >= UNREAD_FROM)
+                .map(|d| d.as_secs()),
             ..api::Alarms::default()
         }
     }
@@ -158,6 +177,12 @@ pub struct Judge {
     left_out: Vec<String>,
     /// When the DB last got the time of this look, while alarms are open.
     judged: Option<Duration>,
+    /// Each OBS box's run as last read, and the restarts in a row within
+    /// 10 minutes of each other (the newest's unix time, how many).
+    runs: HashMap<String, String>,
+    restarted: HashMap<String, (i64, u32)>,
+    /// The Dante devices listed in this run.
+    vanished: Vanished,
     /// Starts and ends the DB has not taken yet, oldest first.
     unstored: VecDeque<Step>,
     /// The DB's error as last said in the log, and whether this look met
@@ -177,6 +202,9 @@ impl Judge {
             parts: HashMap::new(),
             left_out: Vec::new(),
             judged: None,
+            runs: HashMap::new(),
+            restarted: HashMap::new(),
+            vanished: Vanished::default(),
             unstored: VecDeque::new(),
             failing: None,
             failed: false,
@@ -231,6 +259,15 @@ impl Judge {
             }
             self.production = production;
         }
+        let restarts = self.restarts(&video, production, unix);
+        let listed = dante::listed(&s.dante, now);
+        let names: Vec<String> = listed
+            .devices
+            .devices
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+        let dante_gone = self.vanished.look(&names, up);
         // While a "no" waits to end the production nothing new starts: the
         // crew switches the rig off after the event.
         tracker.set_starts(!watch.ending());
@@ -253,7 +290,7 @@ impl Judge {
                 let reads = judge::Reads {
                     ran: up,
                     services,
-                    dante: dante::listed(&s.dante, now),
+                    dante: listed,
                     video,
                     losses,
                     list_host: s.alarms.list_host.clone(),
@@ -266,7 +303,8 @@ impl Judge {
                     production_silent: watch.silent(up),
                     history,
                     unix,
-                    ..judge::Reads::default()
+                    restarts,
+                    dante_gone,
                 };
                 let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
                 let look = judge::judge(&s.readiness.entries, &reads, &open);
@@ -310,6 +348,7 @@ impl Judge {
         *said = Said {
             looked: Some(now),
             production,
+            unread: watch.unread(up),
             open,
         };
         drop(said);
@@ -351,6 +390,37 @@ impl Judge {
                 self.parts.insert(conn, at);
             }
         }
+    }
+
+    /// The OBS boxes whose run changed since the last look, during a
+    /// production, each with when and how many in a row 10 minutes apart at
+    /// most; every box's run is kept, a production or not.
+    fn restarts(
+        &mut self,
+        video: &api::VideoReport,
+        production: Option<api::Production>,
+        unix: i64,
+    ) -> Vec<(String, i64, u32)> {
+        let mut out = Vec::new();
+        for n in video
+            .nodes
+            .iter()
+            .filter(|n| n.kind.eq_ignore_ascii_case("obs"))
+        {
+            let Some(run) = &n.run_id else { continue };
+            let was = self.runs.insert(n.name.clone(), run.clone());
+            if was.is_none_or(|w| w == *run) || production != Some(api::Production::On) {
+                continue;
+            }
+            let count = match self.restarted.get(&n.name) {
+                Some((at, count)) if unix - at <= RESTARTS_APART_S => count + 1,
+                _ => 1,
+            };
+            self.restarted.insert(n.name.clone(), (unix, count));
+            info!(node = %n.name, run = %run, count, "alarms: OBS started again");
+            out.push((n.name.clone(), unix, count));
+        }
+        out
     }
 
     /// Writes what is not stored yet, in its order; what the DB does not

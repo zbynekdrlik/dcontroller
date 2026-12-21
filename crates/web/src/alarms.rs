@@ -61,15 +61,20 @@ fn item(a: &Alarm) -> Item {
     }
 }
 
+/// The production's read silent this long is said, s, whatever it last
+/// said (#259: a stale "no" left a production unjudged).
+pub const UNREAD_SAID_S: u64 = 600;
+
 /// The line for the server's answer.
 pub fn line(a: &Alarms) -> Line {
+    let unread_min = a.unread_s.filter(|s| *s >= UNREAD_SAID_S).map(|s| s / 60);
     Line {
         items: a.open.iter().take(SHOWN).map(item).collect(),
         more: a.open.len().saturating_sub(SHOWN),
         stopped_min: a.judged_s.filter(|s| *s >= STOPPED_S).map(|s| s / 60),
         clock: a.open.iter().any(Alarm::of_clock),
-        unread: a.production == Some(dcontroller_api::Production::Unknown),
-        unread_min: None,
+        unread: a.production == Some(dcontroller_api::Production::Unknown) || unread_min.is_some(),
+        unread_min,
     }
 }
 

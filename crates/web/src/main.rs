@@ -564,8 +564,10 @@ fn App() -> impl IntoView {
                     aria-expanded=move || menu.get().to_string()
                     on:click=move |_| menu.update(|m| *m = !*m)><i></i></button>
                 <h1>{move || view_now.get().title()}</h1>
-                {move || open_alarms.with(|l| l.unread).then(|| view! {
-                    <span class="chip" data-testid="production-unread" title=PRODUCTION_UNREAD_HOVER>"production not read"</span>
+                {move || open_alarms.with(|l| l.unread.then_some(l.unread_min)).map(|min| view! {
+                    <span class="chip" data-testid="production-unread" title=PRODUCTION_UNREAD_HOVER>{
+                        min.map_or_else(|| "production not read".to_owned(), |m| format!("production not read for {m} min"))
+                    }</span>
                 })}
                 <span class="grow"></span>
                 <span class="version" data-testid="version">{VERSION}</span>
@@ -785,7 +787,7 @@ fn hash_device(prefix: &str) -> Option<String> {
 
 /// The hover of the head's chip while the production's read never
 /// answered (#259).
-const PRODUCTION_UNREAD_HOVER: &str = "The service that says whether a production runs has not answered since the start: no alarm is judged.";
+const PRODUCTION_UNREAD_HOVER: &str = "The service that says whether a production runs does not answer: its last answer stands, none since the start is no production.";
 
 /// How often the meters view asks for the chosen device's levels.
 const MTR_POLL: Duration = Duration::from_millis(300);
