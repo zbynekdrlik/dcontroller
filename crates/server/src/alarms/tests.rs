@@ -1,0 +1,393 @@
+use super::*;
+
+const NODE: &str = "10.0.0.22:8898";
+const RESTREAMER: &str = "10.0.0.24:8910";
+/// The wall clock when the judge starts.
+const UNIX: i64 = 1_000_000;
+
+/// A server with nothing on it but `history`.
+fn shared(history: Arc<Store>, alarms: Alarms) -> Shared {
+    let log = std::env::temp_dir().join("dc-alarms-no-change-is-logged.jsonl");
+    Shared {
+        clocks: Arc::default(),
+        dsync: Arc::default(),
+        video: Arc::default(),
+        dante: Arc::default(),
+        changes: Arc::new(crate::change::Changes::new(log)),
+        history,
+        meters: Arc::default(),
+        far: Arc::default(),
+        mdns: Arc::default(),
+        scenes: Arc::default(),
+        carry: Arc::default(),
+        reroute: Arc::default(),
+        elsewhere: Arc::default(),
+        services: Arc::new(crate::services::Services::new(&[RESTREAMER.to_owned()])),
+        switches: Arc::default(),
+        resend: Arc::default(),
+        resend_switch: Arc::default(),
+        netcfg: Arc::default(),
+        tls: None,
+        dstack_pins: Arc::default(),
+        tally_wifi: Arc::default(),
+        readiness: Arc::default(),
+        rigtest: Arc::default(),
+        alarms: Arc::new(alarms),
+    }
+}
+
+/// A venue whose restreamer says whether a production runs, with one OBS
+/// box that answers and one dsync service, with its lock or without. Every
+/// read is put in with the time of the looks, so no test waits.
+struct Venue {
+    s: Shared,
+    begun: Instant,
+    judge: Judge,
+    unix: i64,
+    production: Option<bool>,
+    locked: bool,
+}
+
+impl Venue {
+    fn new(history: &Arc<Store>) -> Self {
+        let cfg: Config = toml::from_str(&format!(
+            "production = {{ service = \"{RESTREAMER}\", pointer = \"/event_live\" }}"
+        ))
+        .unwrap();
+        let begun = Instant::now();
+        Self {
+            judge: Judge::new(cfg.clone(), begun),
+            s: shared(Arc::clone(history), Alarms::new(Some(cfg), None)),
+            begun,
+            unix: UNIX,
+            production: None,
+            locked: true,
+        }
+    }
+
+    /// The looks of the next `secs` seconds, every reader answering.
+    fn looks(&mut self, secs: i64) {
+        for _ in 0..secs / 5 {
+            self.unix += 5;
+            let up = Duration::from_secs((self.unix - UNIX).unsigned_abs());
+            let now = self.begun + up;
+            if let Some(on) = self.production {
+                let status = format!(r#"{{"app": "restreamer", "event_live": {on}}}"#);
+                let read = crate::services::parse(RESTREAMER, &status).unwrap();
+                self.s.services.put(read, now);
+            }
+            self.s.video.write().unwrap().nodes = vec![(
+                api::VideoNode {
+                    name: "strih-snv".into(),
+                    kind: "obs".into(),
+                    ..api::VideoNode::default()
+                },
+                Some(now),
+            )];
+            // The video reader stores a row of each line it reads.
+            if self.unix % 10 == 0 {
+                let ids: Vec<String> = self.s.video.read().unwrap().conns.keys().cloned().collect();
+                for id in ids {
+                    let p = api::VideoPoint {
+                        t: self.unix - 1,
+                        ..api::VideoPoint::default()
+                    };
+                    self.s.history.add_video(&id, &p).unwrap();
+                }
+            }
+            *self.s.dsync.write().unwrap() = vec![(
+                api::DsyncNode {
+                    node: NODE.into(),
+                    ptp_phase_locked: Some(self.locked),
+                    mode: Some("NANO".into()),
+                    ..api::DsyncNode::default()
+                },
+                Some(now),
+            )];
+            self.judge.look(&self.s, now, self.unix);
+        }
+    }
+
+    fn answer(&self) -> api::Alarms {
+        self.s.alarms.answer(Instant::now())
+    }
+
+    fn open(&self) -> Vec<String> {
+        self.answer().open.into_iter().map(|a| a.key).collect()
+    }
+}
+
+fn key() -> String {
+    format!("clock-service:{NODE}")
+}
+
+const NONE: [String; 0] = [];
+
+#[test]
+fn during_a_production_a_fault_is_a_row_with_its_start_and_its_end() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    (v.production, v.locked) = (Some(false), false);
+    v.looks(60);
+    assert_eq!(v.answer().production, Some(api::Production::Off));
+    assert_eq!((v.open().len(), db.open_alarms().unwrap().len()), (0, 0));
+    v.production = Some(true);
+    v.looks(20);
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    assert_eq!(v.open(), NONE, "on its way");
+    v.looks(5);
+    assert_eq!(v.open(), [key()]);
+    let row = db.open_alarms().unwrap().remove(0);
+    assert_eq!(row.start, UNIX + 65, "the production's first look at it");
+    assert_eq!(row.words, "10.0.0.22 clock: PTP not locked (mode NANO)");
+    assert_eq!(
+        (row.project.as_str(), row.production),
+        ("dsync", api::Production::On)
+    );
+    v.locked = true;
+    v.looks(60);
+    assert_eq!(v.open(), [key()]);
+    v.looks(5);
+    assert_eq!(v.open(), NONE);
+    let ended = db.ended_alarms(0, 10).unwrap();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(
+        (ended[0].end, ended[0].reason.as_deref()),
+        (Some(UNIX + 90), Some(track::OVER))
+    );
+}
+
+#[test]
+fn a_line_that_loses_pictures_is_named_by_its_ends_as_its_reader_read_them() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.production = Some(true);
+    let id = "jxs:strih-snv:JXS cam2 src";
+    let read: crate::video::ConnRead = serde_json::from_value(serde_json::json!({
+        "id": id, "source": "cam2", "sink": "strih-snv", "sink_input": "JXS cam2 src",
+        "kind": "jxs", "direction": "in", "frames_received": 900,
+    }))
+    .unwrap();
+    v.s.video.write().unwrap().conns.insert(
+        id.to_owned(),
+        crate::video::Seen {
+            node: "strih-snv".into(),
+            conn: read,
+            at: Instant::now(),
+            received: Some(300),
+        },
+    );
+    let lost = api::VideoPoint {
+        t: UNIX,
+        lost: 4,
+        ..api::VideoPoint::default()
+    };
+    db.add_video(id, &lost).unwrap();
+    v.looks(15);
+    let open = v.answer().open;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(
+        open[0].words,
+        "cam2 → strih-snv: never arrived 0 · late 0 · damaged 4 in 5 min"
+    );
+    assert_eq!(
+        open[0].read.as_ref().map(|r| r.target.as_str()),
+        Some(id),
+        "its line on the Map"
+    );
+    // Out of the window, and over for its clear time.
+    v.looks(340);
+    assert_eq!(v.open(), [format!("lost:{id}")]);
+    v.looks(5);
+    assert_eq!(v.open(), NONE);
+    assert_eq!(db.ended_alarms(0, 10).unwrap()[0].end, Some(UNIX + 300));
+}
+
+#[test]
+fn what_a_line_lost_before_the_production_or_with_another_fault_is_no_alarm() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    let id = "jxs:strih-snv:JXS cam2 src";
+    let conn = |received| crate::video::Seen {
+        node: "strih-snv".into(),
+        conn: serde_json::from_value(serde_json::json!({
+            "id": id, "source": "cam2", "sink": "strih-snv", "kind": "jxs",
+            "direction": "in", "frames_received": 900,
+        }))
+        .unwrap(),
+        at: Instant::now(),
+        received: Some(received),
+    };
+    let put = |v: &Venue, received| {
+        let mut st = v.s.video.write().unwrap();
+        st.conns.insert(id.to_owned(), conn(received));
+    };
+    let lose = |v: &Venue| {
+        let lost = api::VideoPoint {
+            t: v.unix,
+            lost: 4,
+            ..api::VideoPoint::default()
+        };
+        db.add_video(id, &lost).unwrap();
+    };
+    put(&v, 300);
+    v.production = Some(false);
+    v.looks(10);
+    lose(&v);
+    // The production begins a minute after the loss.
+    v.looks(60);
+    v.production = Some(true);
+    v.looks(60);
+    assert_eq!(v.open(), NONE);
+    // The line freezes, and its first read after it counts what it lost.
+    put(&v, 0);
+    v.looks(40);
+    assert_eq!(v.open(), [format!("still:{id}")]);
+    put(&v, 300);
+    v.looks(5);
+    lose(&v);
+    v.looks(120);
+    assert_eq!(v.open(), NONE, "its freeze was the one alarm");
+    // What it loses in a freeze too short to be an alarm is its own.
+    put(&v, 0);
+    v.looks(10);
+    put(&v, 300);
+    lose(&v);
+    v.looks(15);
+    assert_eq!(v.open(), [format!("lost:{id}")]);
+}
+
+#[test]
+fn a_production_service_that_never_answers_is_no_production_said_so() {
+    // A weekday: both OBS boxes answer, restreamer does not (or a build
+    // that does not say `event_live`).
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.locked = false;
+    v.looks(900);
+    assert_eq!(v.answer().production, Some(api::Production::Unknown));
+    assert_eq!(
+        (v.open(), db.ended_alarms(0, 10).unwrap()),
+        (vec![], vec![])
+    );
+}
+
+#[test]
+fn the_end_of_a_production_ends_its_open_alarms_with_that_reason() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    (v.production, v.locked) = (Some(true), false);
+    v.looks(30);
+    assert_eq!(v.open(), [key()]);
+    v.production = Some(false);
+    v.looks(60);
+    assert_eq!(v.open(), [key()], "its service may have started again");
+    v.looks(5);
+    assert_eq!(v.open(), NONE);
+    let ended = db.ended_alarms(0, 10).unwrap();
+    assert_eq!(ended[0].reason.as_deref(), Some(PRODUCTION_OVER));
+    assert_eq!(v.answer().production, Some(api::Production::Off));
+}
+
+#[test]
+fn an_alarm_open_when_the_server_stopped_goes_on_or_ends_at_the_first_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("h.db");
+    let store = || Arc::new(Store::open(&path).unwrap());
+    let mut v = Venue::new(&store());
+    (v.production, v.locked) = (Some(true), false);
+    v.looks(30);
+    assert_eq!(v.open(), [key()]);
+    drop(v);
+    // Still wrong: the same row goes on.
+    let db = store();
+    let mut v = Venue::new(&db);
+    v.locked = false;
+    v.looks(5);
+    assert_eq!(v.open(), [key()], "before its service answered");
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    v.production = Some(true);
+    v.looks(60);
+    assert_eq!(v.open(), [key()]);
+    assert_eq!(db.open_alarms().unwrap()[0].start, UNIX + 5);
+    assert_eq!(db.ended_alarms(0, 10).unwrap(), []);
+    drop((v, db));
+    // Over meanwhile: ended at the first look that can tell, saying so.
+    let db = store();
+    let mut v = Venue::new(&db);
+    v.production = Some(true);
+    v.looks(5);
+    assert_eq!(v.open(), NONE);
+    let ended = db.ended_alarms(0, 10).unwrap();
+    assert_eq!(ended[0].reason.as_deref(), Some(track::OVER_WHILE_DOWN));
+    assert_eq!(
+        ended[0].end,
+        Some(UNIX + 65),
+        "when the server before last judged it"
+    );
+}
+
+#[test]
+fn nothing_starts_while_the_production_ends() {
+    // The crew switches the rig off after the event's "no".
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.production = Some(true);
+    v.looks(30);
+    v.production = Some(false);
+    v.locked = false;
+    v.looks(55);
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    assert_eq!(v.open(), NONE);
+    v.looks(10);
+    assert_eq!(v.answer().production, Some(api::Production::Off));
+    assert_eq!(db.ended_alarms(0, 10).unwrap(), []);
+}
+
+#[test]
+fn a_db_that_takes_nothing_hides_no_alarm_and_gets_the_rows_later() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    (v.production, v.locked) = (Some(true), false);
+    v.looks(5);
+    db.conn()
+        .execute_batch("ALTER TABLE alarm RENAME TO away")
+        .unwrap();
+    v.looks(25);
+    assert_eq!(v.open(), [key()]);
+    v.locked = true;
+    v.looks(65);
+    // The store that took nothing is an alarm of its own (#259).
+    assert_eq!(v.open(), ["reader:history"]);
+    db.conn()
+        .execute_batch("ALTER TABLE away RENAME TO alarm")
+        .unwrap();
+    assert_eq!(db.ended_alarms(0, 10).unwrap(), []);
+    v.looks(5);
+    let keys = |v: Vec<api::Alarm>| v.into_iter().map(|a| a.key).collect::<Vec<_>>();
+    assert_eq!(keys(db.open_alarms().unwrap()), ["reader:history"]);
+    assert_eq!(keys(db.ended_alarms(0, 10).unwrap()), [key()]);
+    // It takes writes again: over once that lasts.
+    v.looks(40);
+    assert_eq!(db.open_alarms().unwrap(), []);
+    assert_eq!(db.ended_alarms(0, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn an_alarm_open_for_an_hour_writes_its_start_and_when_it_was_judged_once_a_minute() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    let written = || -> i64 {
+        db.conn()
+            .query_row("SELECT total_changes()", [], |r| r.get(0))
+            .unwrap()
+    };
+    (v.production, v.locked) = (Some(true), false);
+    let before = written();
+    v.looks(30);
+    assert_eq!(written(), before + 1);
+    v.looks(3600);
+    assert_eq!(v.open(), [key()]);
+    let after = written() - before;
+    assert!((60..=62).contains(&after), "{after}");
+}

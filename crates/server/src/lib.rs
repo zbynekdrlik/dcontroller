@@ -1,5 +1,6 @@
 //! dcontroller server: serves the built PWA and a small JSON API.
 
+pub mod alarms;
 pub mod asked;
 pub mod bridge;
 pub mod carriage;
@@ -150,6 +151,13 @@ pub struct Config {
     /// the page says there is no rig test here.
     #[serde(default)]
     pub rig_test: Option<rigtest::Config>,
+    /// The venue's alarms (#259 step 5): `[alarms] production = { service,
+    /// pointer, equals }` names the one read that says a production runs;
+    /// during one the box judges by itself what it reads and keeps each
+    /// alarm. A site fact: in the box's config. Without it nothing is
+    /// judged.
+    #[serde(default)]
+    pub alarms: Option<alarms::Config>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -171,6 +179,11 @@ impl Config {
         far::check(&cfg.far_bridges, &cfg.far_control).map_err(anyhow::Error::msg)?;
         let service_ids = services::check(&cfg.services).map_err(anyhow::Error::msg)?;
         readiness::check(&cfg.event, &service_ids).map_err(anyhow::Error::msg)?;
+        if let Some(a) = &cfg.alarms {
+            a.production
+                .check(&service_ids)
+                .map_err(anyhow::Error::msg)?;
+        }
         dstackver::check(&cfg.dstack_pins).map_err(anyhow::Error::msg)?;
         if let Some(sw) = &cfg.switches {
             switches::check(sw, cfg.dante_interface.as_deref()).map_err(anyhow::Error::msg)?;
@@ -277,6 +290,8 @@ pub struct Shared {
     pub readiness: std::sync::Arc<readiness::Event>,
     /// The rig test's forwarding to dev1's rig server (#259 step 3).
     pub rigtest: std::sync::Arc<rigtest::RigTest>,
+    /// The venue's alarms as the box judges them (#259 step 5).
+    pub alarms: std::sync::Arc<alarms::Alarms>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -1235,6 +1250,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/far", get(far_report).post(far_action))
         .route("/api/services", get(services_now))
         .route("/api/readiness", get(readiness::route))
+        .route("/api/alarms", get(alarms::route))
         .route("/api/rigtest", get(rigtest::now_route))
         .route("/api/rigtest/start", post(rigtest::start_route))
         .route("/api/switches", get(switches::api::report_route))

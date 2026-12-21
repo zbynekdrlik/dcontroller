@@ -29,30 +29,9 @@ pub use views::{
     node_state, only, pointed, rows_of,
 };
 
-/// How a connection did in the chosen window ([`Span`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum State {
-    /// Nothing recorded for it.
-    Unknown,
-    Ok,
-    /// Trouble not yet lost: more than one frame a minute duplicated or skipped (video), or a
-    /// rig service's own warning. A Dante link has none (#206).
-    Warn,
-    /// Late packets (underruns for a bridge, frames lost for video) in
-    /// the window.
-    Bad,
-}
-
-impl State {
-    pub fn class(self) -> &'static str {
-        match self {
-            State::Unknown => "unknown",
-            State::Ok => "ok",
-            State::Warn => "warn",
-            State::Bad => "bad",
-        }
-    }
-}
+/// How a connection did in the chosen window ([`Span`]), and the rules for
+/// it the server's alarms take too (#259).
+pub use dcontroller_api::{State, unlost_state};
 
 /// One connection, as the hash names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -747,32 +726,16 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
     }
 }
 
-/// Frames duplicated or skipped in `secs`, as a colour: up to 1 a minute
-/// none, above it amber, never red: no picture is lost (the owner's rule
-/// for the same fault at the camera, [`capture_state`], #292).
-pub fn unlost_state(frames: u64, secs: u64) -> State {
-    if frames.saturating_mul(60) > secs.max(60) {
-        State::Warn
-    } else {
-        State::Ok
-    }
-}
-
-/// A video connection's state in a window, as a Dante line's (#124): red
-/// with frames lost in it, amber with more than one a minute duplicated or
-/// skipped ([`unlost_state`]), green otherwise; not measured while its node
-/// gave no latency.
+/// A video connection's state in a window, as a Dante line's (#124), by the
+/// one rule ([`dcontroller_api::video_state`]).
 pub fn video_state(c: &dcontroller_api::VideoConn, span: Span) -> State {
-    let (lost, dup, skip) = video_window(c, span);
-    if lost > 0 {
-        State::Bad
-    } else if unlost_state(dup + skip, span.secs().unsigned_abs()) == State::Warn {
-        State::Warn
-    } else if c.latency_ms.is_none() {
-        State::Unknown
-    } else {
-        State::Ok
-    }
+    let (_, dup, skip) = video_window(c, span);
+    dcontroller_api::video_state(
+        video_missing(c, span).total(),
+        dup + skip,
+        span.secs().unsigned_abs(),
+        c.latency_ms.is_some(),
+    )
 }
 
 /// A JPEG XS link's quality as its node judges its newest 5 s (#245,
@@ -935,6 +898,35 @@ pub fn video_window(c: &dcontroller_api::VideoConn, span: Span) -> (u64, u64, u6
     }
 }
 
+/// The pictures missing from a line's program in a window (#259): lost,
+/// taken too late, never arrived.
+pub fn video_missing(c: &dcontroller_api::VideoConn, span: Span) -> dcontroller_api::Missing {
+    let slot = video_slot(span);
+    dcontroller_api::Missing {
+        lost: video_window(c, span).0,
+        late: c.late[slot],
+        nothing: c.nothing[slot],
+    }
+}
+
+/// What a line misses, as its label says it: each kind it has (never
+/// arrived, late, then its lost or damaged ones), so it fits beside its
+/// latency; its lost ones as before while that is all.
+pub fn missing_words(c: &dcontroller_api::VideoConn, m: dcontroller_api::Missing) -> String {
+    if m.late == 0 && m.nothing == 0 {
+        return video_loss(c, m.lost);
+    }
+    [
+        (m.nothing > 0).then(|| format!("{} never arrived", num(m.nothing))),
+        (m.late > 0).then(|| format!("{} late", num(m.late))),
+        (m.lost > 0).then(|| video_loss(c, m.lost)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
 /// The place of the Map's window `span` in a link's per-window counts.
 fn video_slot(span: Span) -> usize {
     Span::ALL.iter().position(|s| *s == span).unwrap_or(0)
@@ -1013,7 +1005,9 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             continue;
         };
         let (state, words) = video_line_state(c, span);
-        let (lost, dup, skip) = video_window(c, span);
+        let (_, dup, skip) = video_window(c, span);
+        let missing = video_missing(c, span);
+        let lost = missing.total();
         // Its latency when its node gives one (#213); its bpp after it on
         // the Map's label only (#245).
         let label = c.latency_ms.map_or_else(String::new, trimmed);
@@ -1064,7 +1058,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             to,
             state,
             label: label.clone(),
-            lost: (lost > 0).then(|| video_loss(c, lost)),
+            lost: (lost > 0).then(|| missing_words(c, missing)),
             uncarried: 0,
             leg: None,
             words,
@@ -1076,7 +1070,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
                 c.sink,
                 c.kind,
                 c.sink_input,
-                video_loss(c, lost),
+                missing_words(c, missing),
                 span.words()
             ),
             weight: (lost, u32::try_from(dup + skip).unwrap_or(u32::MAX)),
@@ -1159,25 +1153,14 @@ pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
 }
 
 /// A camera's capture loss as a colour by its rate in the window, lost
-/// pictures a minute (owner 18.12.2026, #292: "do 1 za minutu by to
-/// nemalo svietit … 2 za minutu zlto a 3 a viac cerveno"): up to 1 a
-/// minute none, above 1 amber, 3 and more red: the range's reads' loss over
-/// the time those reads covered (`covered_s`; a camera back after days off
-/// is read only since), at least a minute; the whole range from a server
-/// that does not say it.
+/// pictures a minute (#292), by the one rule
+/// ([`dcontroller_api::capture_state`]).
 pub fn capture_state(c: &dcontroller_api::VideoCapture, span: Span) -> State {
-    let per_min = capture_lost(c, span).saturating_mul(60);
-    let secs = match c.covered_s[video_slot(span)] {
-        0 => span.secs().unsigned_abs(),
-        read => read.max(60),
-    };
-    if per_min <= secs {
-        State::Ok
-    } else if per_min < 3 * secs {
-        State::Warn
-    } else {
-        State::Bad
-    }
+    dcontroller_api::capture_state(
+        capture_lost(c, span),
+        c.covered_s[video_slot(span)],
+        span.secs().unsigned_abs(),
+    )
 }
 
 /// A camera's box badge: its capture clean, or the frames it lost there,
@@ -2896,6 +2879,60 @@ mod tests {
         };
         assert_eq!(capture_state(&windows, Span::M5), State::Bad);
         assert_eq!(capture_state(&windows, Span::H1), State::Ok);
+    }
+
+    #[test]
+    fn a_picture_that_never_arrived_or_came_late_is_red_on_its_line_said_apart() {
+        // SNV 19.12.2026 06:03: cam2's line, 193 pictures never arrived in
+        // one read and none lost: a 6 s freeze in the program (#259).
+        let c = dcontroller_api::VideoConn {
+            id: "jxs:strih-snv:JXS cam2 src".into(),
+            node: "strih-snv".into(),
+            source: "cam2".into(),
+            sink: "strih-snv".into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            latency_ms: Some(70.0),
+            nothing: [193, 193, 193, 193],
+            ..Default::default()
+        };
+        assert_eq!(video_state(&c, Span::M5), State::Bad);
+        let late = dcontroller_api::VideoConn {
+            nothing: [0; 4],
+            late: [13, 13, 13, 13],
+            ..c.clone()
+        };
+        assert_eq!(video_state(&late, Span::H1), State::Bad);
+        let mut g = build(&net(), None, Span::M5);
+        let v = dcontroller_api::VideoReport {
+            nodes: ["cam2", "strih-snv"]
+                .map(|n| dcontroller_api::VideoNode {
+                    name: n.into(),
+                    kind: "obs".into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            connections: vec![c],
+            ..Default::default()
+        };
+        with_video(&mut g, &v, Span::M5);
+        let e = g
+            .edges
+            .iter()
+            .find(|e| matches!(&e.sel, Sel::Video { .. }))
+            .unwrap();
+        assert_eq!(e.state, State::Bad);
+        // The label says the kinds it has, the alarm all three.
+        assert_eq!(e.lost.as_deref(), Some("193 never arrived"));
+        let both = dcontroller_api::VideoConn {
+            lost_5m: 30,
+            late: [7, 7, 7, 7],
+            ..Default::default()
+        };
+        assert_eq!(
+            missing_words(&both, video_missing(&both, Span::M5)),
+            "7 late · 30 lost"
+        );
     }
 
     #[test]

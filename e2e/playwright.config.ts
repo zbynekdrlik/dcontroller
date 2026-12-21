@@ -63,6 +63,9 @@ writeFileSync(
     `[[event]]\nname = "${EVENT.missing}"\ndevice = "${EVENT.missingDevice}"\n` +
     // The rig test (#259 step 3): the stand-in rig server.
     `[rig_test]\nurl = "http://${RIG.at}"\nvenue = "${RIG.venue}"\ntoken_file = "${RIG.tokenFile}"\n` +
+    // The venue's alarms (#259): judged only while the hub's double says a
+    // production runs, which it does for `alarms.spec.ts` alone.
+    `[alarms]\nproduction = { service = "${INTERCOM.at}", pointer = "/event_live", equals = true }\n` +
     // The switch ports (#215): the stand-in switches on e2e1.
     `[switches]\ncommunity = "${SWITCHES.community}"\ninterface = "e2e1"\n` +
     // The web UI's own TLS (#247): the ACME and Cloudflare doubles.

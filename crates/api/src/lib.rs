@@ -16,6 +16,10 @@ mod scene;
 pub use scene::*;
 mod readiness;
 pub use readiness::*;
+mod rules;
+pub use rules::*;
+mod alarms;
+pub use alarms::*;
 pub mod machines;
 pub mod rigtest;
 pub mod service;
@@ -993,6 +997,12 @@ pub struct VideoConn {
     /// none, and on its first read.
     #[serde(default)]
     pub received: Option<u64>,
+    /// The pictures OBS took too late and those that never arrived (#283)
+    /// in the Map's windows, as `slices`; 0 while its node publishes none.
+    #[serde(default)]
+    pub late: [u64; 4],
+    #[serde(default)]
+    pub nothing: [u64; 4],
     /// Its node counts the frames it received (its newest read carried
     /// `frames_received`): with `received` still `None`, a first read with
     /// nothing to compare yet, never "counts none".

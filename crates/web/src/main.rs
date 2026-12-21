@@ -14,6 +14,7 @@ use dcontroller_api::{
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+mod alarms;
 mod carriage;
 mod changelog;
 mod changes;
@@ -317,6 +318,24 @@ fn App() -> impl IntoView {
         load_clocks();
     });
     let _ = set_interval_with_handle(load_clocks, CLOCKS_POLL);
+    // The venue's open alarms (#259), on every page. A read that fails
+    // ends none: the last line stays.
+    let open_alarms = RwSignal::new(alarms::Line::default());
+    let load_alarms = move || {
+        spawn_local(async move {
+            match pages::get_json::<dcontroller_api::Alarms>("/api/alarms").await {
+                Ok(a) => {
+                    let new = alarms::line(&a);
+                    if open_alarms.with_untracked(|o| *o != new) {
+                        open_alarms.set(new);
+                    }
+                }
+                Err(e) => leptos::logging::log!("alarms: {e}"),
+            }
+        });
+    };
+    load_alarms();
+    let _ = set_interval_with_handle(load_alarms, CLOCKS_POLL);
     // The chosen dsync node's states, while the clock view shows it.
     let load_dsync = move || {
         let (Some(node), View::Clock) = (dsel.node.get_untracked(), view_now.get_untracked())
@@ -545,6 +564,9 @@ fn App() -> impl IntoView {
                     aria-expanded=move || menu.get().to_string()
                     on:click=move |_| menu.update(|m| *m = !*m)><i></i></button>
                 <h1>{move || view_now.get().title()}</h1>
+                {move || open_alarms.with(|l| l.unread).then(|| view! {
+                    <span class="chip" data-testid="production-unread" title=PRODUCTION_UNREAD_HOVER>"production not read"</span>
+                })}
                 <span class="grow"></span>
                 <span class="version" data-testid="version">{VERSION}</span>
             </header>
@@ -557,8 +579,21 @@ fn App() -> impl IntoView {
             {move || md.0.with(|m| m.as_ref().and_then(mdns::floor_alarm)).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="floor-alarm">{line}</p>
             })}
+            {move || open_alarms.with(|l| (!l.is_empty()).then(|| l.clone())).map(|l| view! {
+                <p class="alarm" role="alert" data-testid="alarms">
+                    {l.items.into_iter().enumerate().map(|(n, i)| view! {
+                        {if n > 0 { " · " } else { "" }}
+                        <a href=i.href data-testid="alarm-open"
+                            title=format!("{} · {}", i.project, pages::time_text(i.since))>{i.words}</a>
+                    }).collect_view()}
+                    {(l.more > 0).then(|| view! { <span data-testid="alarms-more">{format!(" · +{}", l.more)}</span> })}
+                    {l.stopped_min.map(|m| view! { <span data-testid="alarms-stopped">{format!(" Alarms not judged for {m} min")}</span> })}
+                </p>
+            })}
             {move || clk.0.with(|c| match c {
-                Some(Ok(c)) => clock::lock_alarm(c),
+                // Said by its alarm during a production (#259).
+                _ if open_alarms.with(|l| l.clock) => None,
+                Some(Ok(c)) => dcontroller_api::lock_alarm(c),
                 _ => None,
             }).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="dsync-alarm"><a href="#clock" data-testid="dsync-alarm-open">{line}</a></p>
@@ -747,6 +782,10 @@ fn hash_device(prefix: &str) -> Option<String> {
         .map(String::from)
         .filter(|n| !n.is_empty())
 }
+
+/// The hover of the head's chip while the production's read never
+/// answered (#259).
+const PRODUCTION_UNREAD_HOVER: &str = "The service that says whether a production runs has not answered since the start: no alarm is judged.";
 
 /// How often the meters view asks for the chosen device's levels.
 const MTR_POLL: Duration = Duration::from_millis(300);

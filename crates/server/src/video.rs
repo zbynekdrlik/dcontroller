@@ -4,9 +4,9 @@
 //! `GET` every [`READ_EVERY`]. The contract is camera-box's (#1540,
 //! schema 1): every connection's counters are cumulative since its
 //! `counters_since` within the node's `run_id`; the reader stores what each
-//! read added, so a restart or a reconnect counts its new values from zero.
-//! A JPEG XS link's sums go on through a reconnect (only `counters_since`
-//! moves): they start over with a new run alone ([`summed`]).
+//! read added ([`summed`]): within a run only growth, a reconnect moving
+//! `counters_since` alone counts nothing again (#259), and a new run counts
+//! nothing in its first minute.
 //! A loss is lost frames, a JPEG XS link's damaged pictures
 //! (`slices_concealed`) and Dante receive holes; lost slices are parts of a
 //! picture and counted apart, as is what a link's resend did (#281).
@@ -317,6 +317,9 @@ pub struct NodeRead {
     pub schema: Option<u64>,
     #[serde(default, deserialize_with = "text")]
     pub run_id: String,
+    /// When its run began (RFC 3339), as the node says.
+    #[serde(default, deserialize_with = "text")]
+    pub run_start: String,
     /// A camera node's own counters (camera-box 1.8.19 on, cambox only),
     /// since `counters_since`: grid repeats (vcapture 1.9.x; lost frames
     /// before it), dropped and corrupted at its capture.
@@ -519,6 +522,10 @@ pub struct Counters {
     pub nothing: Option<u64>,
     /// The frames received (#294); `None` while the node counts none.
     pub received: Option<u64>,
+    /// When it was read, and when its run began (the node's `run_start`,
+    /// else the first read dcontroller saw of the run), unix seconds.
+    pub at: i64,
+    pub run_since: i64,
 }
 
 impl Counters {
@@ -535,6 +542,21 @@ impl Counters {
             late: c.jxs_dropped_unread.as_u64(),
             nothing: c.jxs_frames_skipped.as_u64(),
             received: c.frames_received.as_u64(),
+            ..Counters::default()
+        }
+    }
+
+    /// This read at `at` (unix), with when its run began: the run's start
+    /// the node says (`run_start`), else the first read of the run (the one
+    /// `before`, when it is of the same run).
+    pub fn in_run(self, before: Option<&Counters>, run_start: Option<i64>, at: i64) -> Self {
+        let same = before
+            .filter(|b| b.run_id == self.run_id && b.run_since > 0)
+            .map(|b| b.run_since);
+        Counters {
+            at,
+            run_since: same.or(run_start).unwrap_or(at),
+            ..self
         }
     }
 
@@ -551,30 +573,41 @@ impl Counters {
     }
 }
 
+/// How long a new run counts nothing, s: what a program loses while it
+/// starts is no loss of the program (#259; camera-box's own pager counts it
+/// so too).
+pub const RUN_SETTLES_S: i64 = 60;
+
 /// What `now` added since `before`: frames lost (damaged pictures too),
-/// duplicated, skipped. A new run or a reconnect (`counters_since`), or a
-/// counter that fell, counts its new value from zero; the first read of a
-/// connection adds nothing (what it counted came before dcontroller looked).
-/// Damaged pictures are a JPEG XS sum: a reconnect does not restart them
-/// ([`summed`]).
+/// duplicated, skipped, each by [`summed`]; the first read of a connection
+/// adds nothing (what it counted came before dcontroller looked).
 pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
     let Some(b) = before else {
         return (0, 0, 0);
     };
-    let fresh = b.run_id != now.run_id || b.since != now.since;
-    let d = |a: u64, z: u64| if fresh || z < a { z } else { z - a };
+    let d = |a: u64, z: u64| summed(b, now, a, z);
     (
-        d(b.lost, now.lost) + summed(b, now, b.concealed, now.concealed),
+        d(b.lost, now.lost) + d(b.concealed, now.concealed),
         d(b.duplicated, now.duplicated),
         d(b.skipped, now.skipped),
     )
 }
 
-/// What a JPEG XS sum grew by from `a` to `z`: its node keeps it through a
-/// reconnect (only `counters_since` moves), so it starts over with a new
-/// run or when it fell.
+/// What a counter grew by from `a` to `z`. A node keeps its counts through
+/// a reconnect within its run (only `counters_since` moves: SNV's Dante
+/// input read the same 473 114 again then, #259), so within one run only
+/// growth counts, and a count that fell starts again from zero. A new run
+/// counts nothing while it is younger than [`RUN_SETTLES_S`] (a new run
+/// whose start is not known is that young at its first read); one first read
+/// later counts what it counted since its start.
 fn summed(before: &Counters, now: &Counters, a: u64, z: u64) -> u64 {
-    if before.run_id != now.run_id || z < a {
+    let known = now.run_since > 0;
+    let young = known && now.at.saturating_sub(now.run_since) < RUN_SETTLES_S;
+    if before.run_id != now.run_id {
+        if known && !young { z } else { 0 }
+    } else if young {
+        0
+    } else if z < a {
         z
     } else {
         z - a
@@ -736,6 +769,9 @@ impl CaptureReads {
     pub fn read(&mut self, id: &str, now: Counters, at: std::time::Instant, t: i64) -> (u64, u64) {
         let every = READ_EVERY.as_secs();
         let before = self.last.get(id);
+        // A camera's counters start with its run (#292).
+        let start = unix_of(&now.since);
+        let now = now.in_run(before.map(|b| &b.0), start, t);
         let (lost, _, _) = delta(before.map(|b| &b.0), &now);
         let covered = before.map_or(every, |(b, was)| {
             // Rounded, never cut: a 10.9 s round is 11 s, not 10.
@@ -755,6 +791,19 @@ impl CaptureReads {
         self.last.insert(id.to_owned(), (now, at));
         (lost, covered)
     }
+}
+
+/// When the node's run began (`run_start`), unix seconds; `None` when it
+/// does not say it in a form read here.
+pub fn run_start(n: &NodeRead) -> Option<i64> {
+    unix_of(&n.run_start)
+}
+
+/// An RFC 3339 time as unix seconds.
+fn unix_of(t: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(time::OffsetDateTime::unix_timestamp)
 }
 
 /// Each listed node's name, the host of its URL and its port (when the
@@ -983,8 +1032,9 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     let ids: Vec<String> = r.connections.iter().map(|c| c.id.clone()).collect();
                     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
                     keep_reported(&mut st.conns, &l.name, &ids);
+                    let began = run_start(&r);
                     for c in r.connections {
-                        let now = Counters::of(&r.run_id, &c);
+                        let now = Counters::of(&r.run_id, &c).in_run(counters.get(&c.id), began, t);
                         let (lost, duplicated, skipped) = delta(counters.get(&c.id), &now);
                         let received = delta_received(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
@@ -1127,6 +1177,7 @@ pub fn report(
         let w = history.video_windows(&s.conn.id, now)?;
         // Its resend counts while its node's newest read carries them.
         let (slices, resend) = history.video_jxs_windows(&s.conn.id, now)?;
+        let (late, nothing) = history.video_late_windows(&s.conn.id, now)?;
         let resend = s.conn.resend().map(|_| resend);
         let resend_hold_ms = s.conn.resend_hold_ms.as_u64();
         // Its quality, `bad` once its node has been silent too long.
@@ -1163,6 +1214,8 @@ pub fn report(
             resend_hold_ms,
             resend,
             received: s.received,
+            late,
+            nothing,
             counts_received: s.conn.frames_received.as_u64().is_some(),
         });
     }
@@ -1750,11 +1803,12 @@ mod tests {
             r.read("cam", c("b", &later, 2), at + s(4300), start + 150),
             (2, 50)
         );
-        // A start it cannot read: its loss since then over the time since
-        // the last read (review 10 of PR #291), never one read's 10 s.
+        // A start it cannot read: the time since the last read (review 10
+        // of PR #291), never one read's 10 s; its loss is the new run's
+        // first minute, which counts nothing (#259).
         assert_eq!(
             r.read("cam", c("x", "?", 1), at + s(4400), start + 250),
-            (1, 100)
+            (0, 100)
         );
         // Another camera is its own.
         assert_eq!(
@@ -2059,8 +2113,12 @@ mod tests {
                 ..api::VideoResend::default()
             })
         );
-        // A new run counts from zero; counts first published in a run too.
-        assert_eq!(delta_jxs(Some(&now), &Counters::of("r2", &c)).1, Some(all));
+        // A new run counts nothing in its first minute (#259); counts first
+        // published in a run count from zero.
+        assert_eq!(
+            delta_jxs(Some(&now), &Counters::of("r2", &c)).1,
+            Some(api::VideoResend::default())
+        );
         let none = Counters {
             resend: None,
             ..now.clone()
@@ -2239,6 +2297,8 @@ mod tests {
                     recovered: 3 * n,
                     too_late: 4 * n,
                 }),
+                late: Some(2 * n),
+                nothing: (n == 1).then_some(193),
                 ..api::VideoPoint::default()
             };
             history.add_video("jxs:stream-pp:JXS PGM src", &p).unwrap();
@@ -2263,6 +2323,9 @@ mod tests {
             .remove(0);
         assert_eq!(c.resend_hold_ms, Some(70));
         assert_eq!(c.slices, [1, 11, 11, 11]);
+        // The pictures taken too late and those that never arrived (#259:
+        // SNV 19.12.2026 06:03, cam2's 193 in one read).
+        assert_eq!((c.late, c.nothing), ([2, 22, 22, 22], [193, 193, 193, 193]));
         let r = c.resend.unwrap();
         assert_eq!((r[0].recovered, r[0].too_late), (3, 4));
         assert_eq!((r[1].asked_packets, r[1].asked_slices), (11, 22));
@@ -2273,6 +2336,93 @@ mod tests {
             .connections
             .remove(0);
         assert_eq!((c.resend_hold_ms, c.resend), (None, None));
+    }
+
+    #[test]
+    fn a_reconnect_counts_what_grew_and_a_new_runs_first_minute_counts_nothing() {
+        // SNV 20.12.2026: strih-snv's Dante input read 473 114 lost at
+        // 17:55:57, and the same 473 114 again at 20:27:03 when its counters'
+        // start moved within the same run (the count did not).
+        let t = 1_797_000_000;
+        let read = |run: &str, since: &str, lost, at| Counters {
+            run_id: run.into(),
+            since: since.into(),
+            lost,
+            at,
+            run_since: t - 7200,
+            ..Counters::default()
+        };
+        let before = read("r1", "2026-12-20T16:55:57Z", 473_114, t);
+        let moved = read("r1", "2026-12-20T19:27:03Z", 473_114, t + 9060);
+        assert_eq!(delta(Some(&before), &moved), (0, 0, 0));
+        let grew = read("r1", "2026-12-20T19:27:03Z", 473_200, t + 9070);
+        assert_eq!(delta(Some(&moved), &grew), (86, 0, 0));
+        // Within the run a count that fell started again: all of it.
+        let fell = read("r1", "2026-12-20T19:30:00Z", 7, t + 9080);
+        assert_eq!(delta(Some(&grew), &fell), (7, 0, 0));
+        // OBS restarted: what its start-up loses in its first minute is no
+        // loss of the program (camera-box's own pager counts it so too).
+        let start = t + 10_000;
+        let new = |lost, at| Counters {
+            run_since: start,
+            ..read("r2", "x", lost, at)
+        };
+        assert_eq!(delta(Some(&fell), &new(900, start + 5)), (0, 0, 0));
+        assert_eq!(
+            delta(Some(&new(900, start + 5)), &new(950, start + 59)),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            delta(Some(&new(950, start + 59)), &new(953, start + 69)),
+            (3, 0, 0)
+        );
+        // A new run first read a minute and more after it began: what it
+        // counted since its start is its own.
+        assert_eq!(delta(Some(&fell), &new(4, start + 120)), (4, 0, 0));
+        // The same rule for a JPEG XS link's sums and its pictures.
+        let jxs = |run: &str, n: u64, at| Counters {
+            slices: n,
+            late: Some(n),
+            nothing: Some(n),
+            resend: Some(api::VideoResend {
+                recovered: n,
+                ..api::VideoResend::default()
+            }),
+            run_since: if run == "r1" { t - 7200 } else { start },
+            ..read(run, "s", 0, at)
+        };
+        let a = jxs("r1", 100, t);
+        assert_eq!(delta_jxs(Some(&a), &jxs("r2", 30, start + 5)).0, 0);
+        assert_eq!(
+            delta_pictures(Some(&a), &jxs("r2", 30, start + 5)),
+            (Some(0), Some(0))
+        );
+        assert_eq!(
+            delta_jxs(Some(&a), &jxs("r2", 30, start + 5)).1,
+            Some(api::VideoResend::default())
+        );
+        assert_eq!(delta_jxs(Some(&a), &jxs("r2", 30, start + 61)).0, 30);
+    }
+
+    #[test]
+    fn a_reads_run_began_when_its_node_says_else_at_its_first_read() {
+        let t = 1_797_000_000;
+        let c = |run: &str| Counters {
+            run_id: run.into(),
+            ..Counters::default()
+        };
+        let first = c("r1").in_run(None, None, t);
+        assert_eq!((first.at, first.run_since), (t, t));
+        let next = c("r1").in_run(Some(&first), None, t + 10);
+        assert_eq!((next.at, next.run_since), (t + 10, t));
+        // Its node says when it began.
+        assert_eq!(c("r1").in_run(None, Some(t - 600), t).run_since, t - 600);
+        // A new run begins anew.
+        assert_eq!(c("r2").in_run(Some(&next), None, t + 20).run_since, t + 20);
+        // The node's run start read from its read.
+        let n = parse_node(OBS).unwrap();
+        assert_eq!(run_start(&n), Some(1_795_774_636));
+        assert_eq!(run_start(&parse_node(QUALITY).unwrap()), None);
     }
 
     #[test]
@@ -2292,8 +2442,9 @@ mod tests {
         assert_eq!(delta(Some(&a), &c("r1", "s1", 5, 4, 2, 3)), (3, 0, 1));
         // Damaged pictures are a loss too.
         assert_eq!(delta(Some(&a), &c("r1", "s1", 2, 4, 1, 7)), (4, 0, 0));
-        // A node restart, a reconnect, or a counter that fell: from zero.
-        assert_eq!(delta(Some(&a), &c("r2", "s1", 1, 0, 0, 0)), (1, 0, 0));
+        // A node restart in its first minute counts nothing (#259); a
+        // counter that fell, at a reconnect or not, from zero.
+        assert_eq!(delta(Some(&a), &c("r2", "s1", 1, 0, 0, 0)), (0, 0, 0));
         assert_eq!(delta(Some(&a), &c("r1", "s2", 0, 2, 0, 0)), (0, 2, 0));
         assert_eq!(delta(Some(&a), &c("r1", "s1", 1, 4, 1, 3)), (1, 0, 0));
     }
