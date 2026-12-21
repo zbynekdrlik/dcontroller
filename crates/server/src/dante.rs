@@ -833,6 +833,7 @@ impl State {
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
                     leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
+                    mdns_via: None,
                     dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
                     // Filled by the server (`dstackver`).
                     dstack_pin: None,
@@ -2416,6 +2417,38 @@ mod tests {
         // Filtered again: the key goes, and the word with it.
         s.apply(Change::Changed(with("open", 1, None)));
         assert_eq!(of(&s, "open"), None);
+    }
+
+    #[test]
+    fn where_a_devices_mdns_runs_comes_from_its_arc_record() {
+        // dstack v0.6.298 (#307, dstack#612): `dstack_mdns=process` only
+        // while its application announces itself.
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        for (name, last, word) in [
+            ("own", 1, Some("process")),
+            ("hub", 2, None),
+            ("odd", 3, Some("service")),
+        ] {
+            let mut d = dev(name, last);
+            if let Some(w) = word {
+                d.txt.insert(dstack::announce::MDNS_KEY.into(), w.into());
+            }
+            s.apply(Change::Added(d));
+        }
+        let said: Vec<_> = s
+            .view()
+            .devices
+            .into_iter()
+            .map(|d| (d.name, d.mdns_via))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("hub".to_owned(), None),
+                ("odd".to_owned(), None),
+                ("own".to_owned(), Some("process".to_owned()))
+            ]
+        );
     }
 
     #[test]

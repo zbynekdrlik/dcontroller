@@ -64,6 +64,9 @@ pub struct Reads {
     /// The Dante devices listed earlier that are not now, each with how
     /// long ago it was last listed.
     pub dante_gone: Vec<(String, Duration)>,
+    /// The address each Dante device of this run was last listed at, by its
+    /// name in lower case: the PC of one that is gone.
+    pub dante_at: std::collections::HashMap<String, String>,
 }
 
 /// A unix time as Bratislava's clock shows it, `HH:MM`: CET, and CEST

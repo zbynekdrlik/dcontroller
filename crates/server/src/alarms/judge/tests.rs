@@ -119,6 +119,7 @@ fn unstored() -> Reads {
                 json!({"app": "presenter", "health": "ok",
                     "tv": {"2": {"health": "ok"}, "3": {"health": "ok"}}}),
             ),
+            hub("strih-snv", STRIH, "10.7.0.22"),
         ],
         dante: Listed {
             devices: api::Devices {
@@ -175,7 +176,30 @@ fn unstored() -> Reads {
         unix: 1_797_000_000,
         restarts: Vec::new(),
         dante_gone: Vec::new(),
+        dante_at: [
+            ("strih-snv-obs", "10.7.0.22:4440"),
+            ("stream-snv-obs", "10.7.0.24:4440"),
+            ("dsg", "10.7.0.5:4440"),
+        ]
+        .map(|(n, a)| (n.to_owned(), a.to_owned()))
+        .into(),
     }
+}
+
+/// The mDNS hub (#307) of the PC `name` at `host`, its Dante address
+/// `dante`.
+fn hub(name: &str, host: &str, dante: &str) -> svc::Service {
+    service(
+        &format!("{host}:8712"),
+        json!({"app": "dmdns", "health": "ok", "addresses": [dante],
+            "machine": {"name": name, "addresses": [dante, host]}}),
+    )
+}
+
+/// The Dante device `name` left the network a moment ago.
+fn left(r: &mut Reads, name: &str) {
+    r.dante.devices.devices.retain(|d| d.name != name);
+    r.dante_gone.push((name.into(), Duration::from_secs(20)));
 }
 
 /// Every line's and camera's read stored a moment ago, nothing lost.
@@ -782,7 +806,7 @@ fn most_of_what_answered_going_silent_at_once_is_one_network_alarm() {
         wrongs(&l),
         [(
             "network",
-            "dcontroller hears nothing from 10 of 10",
+            "dcontroller hears nothing from 11 of 11",
             "dcontroller"
         )]
     );
@@ -1104,6 +1128,142 @@ fn most_of_the_dante_devices_vanishing_together_is_one_alarm() {
     assert_eq!(look(&r).get("dante"), Some(&Verdict::Over("")));
 }
 
+/// The graphics PC (#307): one application, its Dante device under a name
+/// that does not say the PC's, and the PC's mDNS hub.
+const GFX: &str = "10.0.0.41";
+
+fn graphics_pc(r: &mut Reads) {
+    let mut app = service(
+        &format!("{GFX}:8920"),
+        json!({"app": "songplayer", "health": "ok",
+            "machine": {"name": "resolume-snv", "addresses": [GFX]}}),
+    );
+    app.age_s = Some(1);
+    r.services.push(app);
+    r.services.push(hub("resolume-snv", GFX, "10.7.0.41"));
+    r.dante.devices.devices.push(api::Device {
+        name: "songplayer-snv".into(),
+        ..api::Device::default()
+    });
+    r.dante_at
+        .insert("songplayer-snv".into(), "10.7.0.41:4440".into());
+}
+
+fn gfx_hub(r: &mut Reads) -> &mut svc::Service {
+    let id = format!("{GFX}:8712");
+    r.services.iter_mut().find(|s| s.id == id).unwrap()
+}
+
+/// The event set with entries of the graphics PC.
+fn look_gfx(r: &Reads, more: &[&str]) -> Look {
+    let mut entries = event_set();
+    for toml in more {
+        entries.push(toml::from_str(toml).unwrap());
+    }
+    judge(&entries, r, &[])
+}
+
+const MUSIC: &str = "name = \"music\"\ndevice = \"songplayer-snv\"";
+const PLAYER: &str = "name = \"player\"\nservice = \"10.0.0.41:8920\"";
+const GFX_HUB: &str = "mdns-hub:10.0.0.41:8712";
+
+#[test]
+fn a_pcs_mdns_hub_that_died_is_one_alarm_with_its_pcs_devices() {
+    let mut r = well();
+    graphics_pc(&mut r);
+    let l = look_gfx(&r, &[MUSIC, PLAYER]);
+    assert_eq!(wrongs(&l), []);
+    assert_eq!(l.get(GFX_HUB), Some(&Verdict::Over("")));
+    // Silent: its PC's device leaves the network with it.
+    down(gfx_hub(&mut r));
+    left(&mut r, "songplayer-snv");
+    let l = look_gfx(&r, &[MUSIC, PLAYER]);
+    let words = "mDNS hub on resolume-snv does not answer";
+    assert_eq!(wrongs(&l), [(GFX_HUB, words, "dstack")]);
+    assert_eq!(part(&l, "event:music"), Some(GFX_HUB));
+    let Some(Verdict::Wrong(w)) = l.get(GFX_HUB) else {
+        panic!()
+    };
+    assert_eq!(
+        w.read.as_ref().map(|r| (r.kind, r.target.as_str())),
+        Some((ReadKind::Service, "10.0.0.41:8712"))
+    );
+    // Another PC's device that leaves is its own.
+    left(&mut r, "dsg");
+    assert_eq!(
+        keys(&look_gfx(&r, &[MUSIC, PLAYER])),
+        ["event:mixer", GFX_HUB]
+    );
+}
+
+#[test]
+fn a_mdns_hub_that_reads_bad_is_an_alarm_in_its_words() {
+    let mut r = well();
+    graphics_pc(&mut r);
+    let h = gfx_hub(&mut r);
+    h.health = Some("bad".into());
+    h.problems = vec!["a device's lookups got no query socket (not bound)".into()];
+    left(&mut r, "songplayer-snv");
+    let l = look_gfx(&r, &[MUSIC, PLAYER]);
+    let words = "mDNS hub on resolume-snv: a device's lookups got no query socket (not bound)";
+    assert_eq!(wrongs(&l), [(GFX_HUB, words, "dstack")]);
+    assert_eq!(part(&l, "event:music"), Some(GFX_HUB));
+    // `warn` is amber on the Map, no alarm; its reader stands still:
+    // nobody can tell.
+    gfx_hub(&mut r).health = Some("warn".into());
+    assert_eq!(keys(&look_gfx(&r, &[MUSIC, PLAYER])), ["event:music"]);
+    gfx_hub(&mut r).age_s = Some(i64::try_from(STUCK.as_secs()).unwrap() + 1);
+    assert!(!look_gfx(&r, &[]).contains_key(GFX_HUB));
+}
+
+#[test]
+fn a_pc_that_is_off_as_a_whole_is_one_alarm_with_its_hub_a_part() {
+    let mut r = well();
+    graphics_pc(&mut r);
+    host_down(&mut r, GFX);
+    left(&mut r, "songplayer-snv");
+    // The event needs its application: that entry says it.
+    let l = look_gfx(&r, &[MUSIC, PLAYER]);
+    assert_eq!(keys(&l), ["event:player"]);
+    for key in [GFX_HUB, "event:music"] {
+        assert_eq!(part(&l, key), Some("event:player"), "{key}");
+    }
+    // It needs the device alone, or nothing there: the hub's says it.
+    assert_eq!(keys(&look_gfx(&r, &[MUSIC])), [GFX_HUB]);
+    assert_eq!(keys(&look_gfx(&r, &[])), [GFX_HUB]);
+    // An OBS box: its node's silence says it.
+    let mut r = well();
+    node_down(&mut r, "strih-snv");
+    host_down(&mut r, STRIH);
+    left(&mut r, "strih-snv-obs");
+    let l = look(&r);
+    assert_eq!(keys(&l), ["silent:strih-snv"]);
+    let its = format!("mdns-hub:{STRIH}:8712");
+    assert_eq!(part(&l, &its), Some("silent:strih-snv"));
+}
+
+#[test]
+fn a_mdns_hub_the_event_names_is_its_entry_and_one_never_heard_is_not_judged() {
+    let mut r = well();
+    graphics_pc(&mut r);
+    down(gfx_hub(&mut r));
+    let named = "name = \"hub\"\nservice = \"10.0.0.41:8712\"";
+    let l = look_gfx(&r, &[named]);
+    assert_eq!(keys(&l), ["event:hub"]);
+    assert_eq!(part(&l, GFX_HUB), Some("event:hub"));
+    // Silent since before dcontroller started: nobody knows it for a hub,
+    // and an alarm open from before stays.
+    let h = gfx_hub(&mut r);
+    *h = svc::Service {
+        id: h.id.clone(),
+        host: h.host.clone(),
+        error: Some("timed out".into()),
+        ..svc::Service::default()
+    };
+    let l = judge(&event_set(), &r, &[GFX_HUB.to_owned()]);
+    assert_eq!(l.get(GFX_HUB), None);
+}
+
 #[test]
 fn a_lines_missing_pictures_while_its_camera_loses_them_at_capture_are_that_alarm() {
     let mut r = well();
@@ -1188,6 +1348,15 @@ fn faults() -> Vec<Fault> {
                 r.dante_gone.push(("dsg".into(), Duration::from_secs(20)));
             },
             vec!["event:mixer".into()],
+        ),
+        (
+            "strih's mDNS hub dead",
+            |r| {
+                let id = format!("{STRIH}:8712");
+                down(r.services.iter_mut().find(|s| s.id == id).unwrap());
+                left(r, "strih-snv-obs");
+            },
+            vec![format!("mdns-hub:{STRIH}:8712")],
         ),
         (
             "a stage TV without its page",
@@ -1399,6 +1568,7 @@ fn an_open_alarm_whose_thing_is_gone_is_over_and_says_so() {
         ("capture:cam9", Some("no longer in the video node list")),
         ("clock:old-amp", Some("no longer on the network")),
         ("clock-service:10.0.0.9:8898", Some("no longer asked")),
+        ("mdns-hub:10.0.0.9:8712", Some("no longer asked")),
         ("a:word of a newer version", None),
     ] {
         assert_eq!(why(&r, key), want, "{key}");

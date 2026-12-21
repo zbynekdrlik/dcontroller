@@ -28,8 +28,14 @@ pub fn strip(all: Memo<map::Graph>) -> AnyView {
         return ().into_any();
     };
     let clocks = expect_context::<Clk>().0.get();
-    let [devices, subs, clock, network] =
-        pages::device_tiles(&d, clocks.as_ref().and_then(|c| c.as_ref().ok()));
+    let [devices, subs, clock, network] = m.services.with(|s| {
+        let services = match s {
+            Some(Ok(s)) => s.as_slice(),
+            _ => &[],
+        };
+        let clocks = clocks.as_ref().and_then(|c| c.as_ref().ok());
+        pages::device_tiles(&d, clocks, services)
+    });
     // The worst Dante or video connection: a service's leg (#198) is
     // the Intercom view's, never the rig's tile.
     let (hl, worst) = all.with(|g| {

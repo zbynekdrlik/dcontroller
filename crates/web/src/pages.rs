@@ -200,7 +200,12 @@ impl Tile {
 }
 
 /// The tiles that come from the device list alone, for the map: devices, subscriptions, clock, network.
-pub(crate) fn device_tiles(d: &Devices, dsync: Option<&dcontroller_api::Clocks>) -> [Tile; 4] {
+pub(crate) fn device_tiles(
+    d: &Devices,
+    dsync: Option<&dcontroller_api::Clocks>,
+    services: &[dcontroller_api::service::Service],
+) -> [Tile; 4] {
+    let _ = services;
     let read = d.devices.iter().filter(|x| x.channels.is_some()).count();
     let failing = d.devices.iter().filter(|x| x.error.is_some()).count();
     let subs: Vec<&RxChannel> = d
