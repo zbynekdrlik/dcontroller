@@ -47,6 +47,11 @@ pub struct Alarms {
     /// Seconds since the judge last looked (every 5 s) or started; `None`
     /// without `[alarms]`. One that grows is a judge that stopped.
     pub judged_s: Option<u64>,
+    /// How long the read that says a production runs has said nothing,
+    /// s: since its last answer, or since the start when it never
+    /// answered; `None` while it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_s: Option<u64>,
     pub open: Vec<Alarm>,
     /// At most [`ALARMS_MOST`].
     pub ended: Vec<Alarm>,

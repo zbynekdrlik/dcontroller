@@ -886,6 +886,10 @@ pub struct VideoNode {
     /// 1.9.12 on): `None` for a node that says nothing about one.
     #[serde(default)]
     pub screen: Option<VideoScreen>,
+    /// Its newest read's run (`run_id`): an OBS box's changes when OBS
+    /// starts again (#259).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 /// A camera node's HDMI screen for the cameraman, as the node's `display`

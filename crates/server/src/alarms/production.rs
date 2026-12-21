@@ -95,6 +95,13 @@ impl Watch {
         Some(now.saturating_sub(since)).filter(|d| !d.is_zero())
     }
 
+    /// How long its service has said nothing (its last answer's age, or
+    /// since the start when it never answered).
+    pub fn unread(&self, now: Duration) -> Option<Duration> {
+        let since = self.last.map_or(Duration::ZERO, |(_, at)| at);
+        Some(now.saturating_sub(since)).filter(|d| !d.is_zero())
+    }
+
     /// A "no" came and the production has not ended yet.
     pub fn ending(&self) -> bool {
         self.over.is_some()
@@ -214,6 +221,24 @@ mod tests {
         let mut w = Watch::new(true);
         assert_eq!(w.look(None, s(5)), Some(On));
         assert_eq!(w.silent(s(5)), Some(s(5)));
+    }
+
+    #[test]
+    fn how_long_the_read_has_said_nothing_is_kept_whatever_it_last_said() {
+        let mut w = Watch::default();
+        assert_eq!(
+            w.unread(s(50)),
+            Some(s(50)),
+            "never answered: since the start"
+        );
+        w.look(says(false, 0), s(100));
+        assert_eq!(w.unread(s(100)), None);
+        // Restreamer's PC died before the event: its "no" stays, and how
+        // old it is is said.
+        assert_eq!(w.look(None, s(800)), Some(Off));
+        assert_eq!(w.unread(s(800)), Some(s(700)));
+        assert_eq!(w.look(says(true, 3), s(810)), Some(On));
+        assert_eq!(w.unread(s(810)), Some(s(3)));
     }
 
     #[test]

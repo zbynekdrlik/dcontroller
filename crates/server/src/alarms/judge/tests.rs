@@ -173,6 +173,8 @@ fn unstored() -> Reads {
         production_silent: None,
         history: None,
         unix: 1_797_000_000,
+        restarts: Vec::new(),
+        dante_gone: Vec::new(),
     }
 }
 
@@ -853,7 +855,7 @@ fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
         "{:?}",
         l.get("event:shading")
     );
-    // Its own problem says why.
+    // Its own trouble is said apart and takes nothing (second review).
     let mut r = well();
     let i = obs(&mut r);
     r.services[i].health = Some("bad".into());
@@ -861,7 +863,7 @@ fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
     assert_eq!(
         wrongs(&look(&r)),
         [(
-            "silent:strih-snv",
+            "obs:strih-snv",
             "OBS on strih-snv: the program froze",
             "obs"
         )]
@@ -938,6 +940,294 @@ fn a_camera_left_out_of_the_map_is_not_judged_nor_what_names_it() {
             Some(&Verdict::Over("left out of the Map")),
             "{key}"
         );
+    }
+}
+
+/// OBS on strih as a rig service of its box (`:8899`), its status `status`.
+fn strih_obs(r: &mut Reads, status: serde_json::Value) -> usize {
+    let mut s = json!({"app": "obs", "health": "ok",
+        "machine": {"name": "strih-snv", "addresses": [STRIH]}});
+    for (k, v) in status.as_object().unwrap() {
+        s[k] = v.clone();
+    }
+    r.services.push(service(&format!("{STRIH}:8899"), s));
+    r.services.len() - 1
+}
+
+#[test]
+fn an_obs_that_says_one_input_lost_its_picture_is_that_inputs_fault_never_obs_down() {
+    // 20.12.2026: cam2 switched off, strih's OBS said "Kamera 2: obraz
+    // vypadol" (health bad), and the judge took it for OBS down: cam3's
+    // 193 pictures that never came and the program's 100 were its parts.
+    let mut r = well();
+    strih_obs(
+        &mut r,
+        json!({"health": "bad", "problems": ["Kamera 2: obraz vypadol"]}),
+    );
+    node_down(&mut r, "cam2");
+    host_down(&mut r, CAM2);
+    conn(&mut r, LINE2).received = Some(0);
+    let missing = |n| Lost {
+        nothing: n,
+        ..Lost::default()
+    };
+    lost(&mut r, LINE3, missing(193));
+    lost(&mut r, PGM, missing(100));
+    let l = look(&r);
+    assert_eq!(
+        keys(&l),
+        [
+            "event:cam2",
+            &format!("lost:{PGM}"),
+            &format!("lost:{LINE3}"),
+        ]
+    );
+    assert_eq!(l.get("silent:strih-snv"), Some(&Verdict::Over("")));
+    assert_eq!(part(&l, "obs:strih-snv"), Some("event:cam2"));
+    // Any other trouble of OBS is its own alarm and takes nothing.
+    let mut r = well();
+    let why = "OBS beží, ale už 20 s nevykresľuje program";
+    strih_obs(&mut r, json!({"health": "bad", "problems": [why]}));
+    lost(&mut r, LINE3, missing(193));
+    let words = format!("OBS on strih-snv: {why}");
+    assert_eq!(
+        wrongs(&look(&r)),
+        [
+            (
+                format!("lost:{LINE3}").as_str(),
+                "cam3 → strih-snv: never arrived 193 · late 0 · damaged 0 in 5 min",
+                "obs"
+            ),
+            ("obs:strih-snv", words.as_str(), "obs"),
+        ]
+    );
+    // strih's OBS dead: stream's OBS saying its program from strih lost
+    // its picture is strih's alarm.
+    let mut r = well();
+    let i = strih_obs(&mut r, json!({}));
+    down(&mut r.services[i]);
+    for id in [LINE2, LINE3, GRAPHICS, PGM] {
+        conn(&mut r, id).received = Some(0);
+    }
+    r.services.push(service(
+        &format!("{STREAM}:8899"),
+        json!({"app": "obs", "health": "bad",
+            "problems": ["Program zo strih-snv: obraz vypadol"],
+            "machine": {"name": "stream-snv", "addresses": [STREAM]}}),
+    ));
+    let l = look(&r);
+    assert_eq!(keys(&l), ["silent:strih-snv"]);
+    assert_eq!(part(&l, "obs:stream-snv"), Some("silent:strih-snv"));
+}
+
+#[test]
+fn obs_started_again_during_a_production_is_its_own_alarm_with_the_time_and_count() {
+    // An OBS that crashed and was back within 30 s was said nowhere.
+    let at = 1_797_881_979; // 21.12.2026 20:39:39 in Bratislava
+    let mut r = well();
+    r.restarts = vec![("stream-snv".into(), at, 1)];
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [(
+            "restart:stream-snv",
+            "OBS on stream-snv started again at 20:39",
+            "obs"
+        )]
+    );
+    let Some(Verdict::Wrong(w)) = l.get("restart:stream-snv") else {
+        panic!()
+    };
+    assert_eq!(
+        (w.confirm, w.clear),
+        (Duration::ZERO, Duration::from_secs(600)),
+        "a second one within 10 minutes is the same row"
+    );
+    r.restarts = vec![("stream-snv".into(), at + 300, 2)];
+    assert_eq!(
+        wrongs(&look(&r)),
+        [(
+            "restart:stream-snv",
+            "OBS on stream-snv started again at 20:44, 2 times in 10 min",
+            "obs"
+        )]
+    );
+    // The looks after: over, so it ends after its clear time.
+    r.restarts.clear();
+    assert_eq!(look(&r).get("restart:stream-snv"), Some(&Verdict::Over("")));
+}
+
+#[test]
+fn a_time_is_said_by_bratislavas_clock_summer_and_winter() {
+    assert_eq!(local_hhmm(1_797_881_979), "20:39");
+    assert_eq!(local_hhmm(1_782_929_100), "20:05");
+    // The night the clocks go forward and back.
+    assert_eq!(local_hhmm(1_774_745_940), "01:59");
+    assert_eq!(local_hhmm(1_774_746_000), "03:00");
+    assert_eq!(local_hhmm(1_792_889_940), "02:59");
+    assert_eq!(local_hhmm(1_792_890_000), "02:00");
+}
+
+#[test]
+fn most_of_the_dante_devices_vanishing_together_is_one_alarm() {
+    // The switch behind the box's card: every device entry was an alarm.
+    let mut r = well();
+    r.dante.devices.devices.retain(|d| d.name == "dsg");
+    r.dante.devices.devices[0].name = "wireless-mics".into();
+    let mut ago = 20;
+    for name in ["dsg", "strih-snv-obs", "stream-snv-obs", "amp", "mbc-snv"] {
+        r.dante_gone.push((name.into(), Duration::from_secs(ago)));
+        ago += 5;
+    }
+    // One gone yesterday is not of it.
+    r.dante_gone
+        .push(("old-amp".into(), Duration::from_secs(86_400)));
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [("dante", "Dante network: 5 of 6 devices gone", "dcontroller")]
+    );
+    for key in ["event:mixer", "event:strih PC", "event:stream PC"] {
+        assert_eq!(part(&l, key), Some("dante"), "{key}");
+    }
+    // One device gone is its own.
+    let mut r = well();
+    r.dante.devices.devices.retain(|d| d.name != "dsg");
+    r.dante_gone.push(("dsg".into(), Duration::from_secs(20)));
+    assert_eq!(keys(&look(&r)), ["event:mixer"]);
+    assert_eq!(look(&r).get("dante"), Some(&Verdict::Over("")));
+}
+
+#[test]
+fn a_lines_missing_pictures_while_its_camera_loses_them_at_capture_are_that_alarm() {
+    let mut r = well();
+    lost(
+        &mut r,
+        "capture:cam2",
+        Lost {
+            lost: 3,
+            covered: 60,
+            ..Lost::default()
+        },
+    );
+    lost(
+        &mut r,
+        LINE2,
+        Lost {
+            nothing: 40,
+            ..Lost::default()
+        },
+    );
+    let l = look(&r);
+    assert_eq!(keys(&l), ["capture:cam2"]);
+    assert_eq!(part(&l, &format!("lost:{LINE2}")), Some("capture:cam2"));
+}
+
+/// A fault put on SNV's rig: its name, what it does, what it must make.
+type Fault = (&'static str, fn(&mut Reads), Vec<String>);
+
+/// One fault each.
+fn faults() -> Vec<Fault> {
+    vec![
+        (
+            "strih's OBS dead",
+            |r| {
+                let i = strih_obs(r, json!({}));
+                down(&mut r.services[i]);
+                for id in [LINE2, LINE3, GRAPHICS, PGM] {
+                    conn(r, id).received = Some(0);
+                }
+            },
+            vec!["silent:strih-snv".into()],
+        ),
+        (
+            "cam3 switched off",
+            |r| {
+                node_down(r, "cam3");
+                host_down(r, CAM3);
+                conn(r, LINE3).received = Some(0);
+            },
+            vec!["event:cam3".into()],
+        ),
+        (
+            "cam2 loses pictures at its capture",
+            |r| {
+                lost(
+                    r,
+                    "capture:cam2",
+                    Lost {
+                        lost: 3,
+                        covered: 60,
+                        ..Lost::default()
+                    },
+                );
+                lost(
+                    r,
+                    LINE2,
+                    Lost {
+                        nothing: 40,
+                        ..Lost::default()
+                    },
+                );
+            },
+            vec!["capture:cam2".into()],
+        ),
+        (
+            "the mixer off the Dante network",
+            |r| {
+                r.dante.devices.devices.retain(|d| d.name != "dsg");
+                r.dante_gone.push(("dsg".into(), Duration::from_secs(20)));
+            },
+            vec!["event:mixer".into()],
+        ),
+        (
+            "a stage TV without its page",
+            |r| r.services[4].status["tv"]["3"]["health"] = json!("bad"),
+            vec!["event:TV 3".into()],
+        ),
+        (
+            "a clock lost its lock",
+            |r| r.clocks.nodes[4] = clock("amp", false),
+            vec!["clock:amp".into()],
+        ),
+        (
+            "restreamer says stream's OBS does not stream",
+            |r| {
+                r.production_service = Some(format!("{STREAM}:8910"));
+                r.services[3].health = Some("bad".into());
+                r.services[3].problems = vec!["stream OBS is not streaming".into()];
+            },
+            vec![format!("production:{STREAM}:8910")],
+        ),
+        (
+            "stream's OBS started again",
+            |r| r.restarts.push(("stream-snv".into(), r.unix, 1)),
+            vec!["restart:stream-snv".into()],
+        ),
+    ]
+}
+
+#[test]
+fn each_fault_alone_and_any_two_independent_ones_are_each_said() {
+    let said = |fs: &[fn(&mut Reads)]| {
+        let mut r = well();
+        for f in fs {
+            f(&mut r);
+        }
+        let mut k: Vec<String> = keys(&look(&r)).into_iter().map(str::to_owned).collect();
+        k.sort();
+        k
+    };
+    let all = faults();
+    for (name, f, want) in &all {
+        assert_eq!(&said(&[*f]), want, "{name}");
+    }
+    for (i, (a, fa, wa)) in all.iter().enumerate() {
+        for (b, fb, wb) in &all[i + 1..] {
+            let mut want: Vec<String> = wa.iter().chain(wb).cloned().collect();
+            want.sort();
+            assert_eq!(said(&[*fa, *fb]), want, "{a} + {b}");
+        }
     }
 }
 

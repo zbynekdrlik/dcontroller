@@ -578,6 +578,72 @@ impl Counters {
 /// so too).
 pub const RUN_SETTLES_S: i64 = 60;
 
+/// What a line's reads said of its frames, for the next read's loss.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Arrivals {
+    /// The newest read received no frame.
+    pub still: bool,
+    /// When a read last received frames (unix), and its frames a second.
+    pub last_frame: Option<i64>,
+    pub rate: Option<f64>,
+    /// When it was last read (unix).
+    pub read: Option<i64>,
+}
+
+impl Arrivals {
+    /// A read at `t` that received `received` frames and misses `missing`
+    /// (lost, taken too late, never arrived): what of that counts.
+    ///
+    /// The burst that follows reads with no frame received is no loss: the
+    /// outage was said by its own alarm, and a camera back after a short
+    /// outage turned its line red for hours by one burst (15 378 at SNV,
+    /// 20.12.2026). Else one read counts at most the frames the line's rate
+    /// gives since its last frame, those that never arrived cut first.
+    pub fn settle(
+        &mut self,
+        t: i64,
+        received: Option<u64>,
+        missing: (u64, u64, u64),
+    ) -> (u64, u64, u64) {
+        let out = if self.still && received.is_some_and(|n| n > 0) {
+            (0, 0, 0)
+        } else if let (Some(rate), Some(last)) = (self.rate, self.last_frame) {
+            let secs = u64::try_from(t.saturating_sub(last)).unwrap_or(0);
+            trim(missing, (rate * secs as f64).ceil() as u64)
+        } else {
+            missing
+        };
+        match received {
+            Some(0) => self.still = true,
+            Some(n) => {
+                let since = self.read.map_or(0, |r| t.saturating_sub(r));
+                if since > 0 {
+                    self.rate = Some(n as f64 / since as f64);
+                }
+                self.still = false;
+                self.last_frame = Some(t);
+            }
+            None => {}
+        }
+        self.read = Some(t);
+        out
+    }
+}
+
+/// `missing` (lost, late, never arrived) cut to at most `most` in all,
+/// those that never arrived first, then the late ones.
+fn trim((lost, late, nothing): (u64, u64, u64), most: u64) -> (u64, u64, u64) {
+    let mut over = (lost + late + nothing).saturating_sub(most);
+    let mut cut = |n: u64| {
+        let c = n.min(over);
+        over -= c;
+        n - c
+    };
+    let nothing = cut(nothing);
+    let late = cut(late);
+    (cut(lost), late, nothing)
+}
+
 /// What `now` added since `before`: frames lost (damaged pictures too),
 /// duplicated, skipped, each by [`summed`]; the first read of a connection
 /// adds nothing (what it counted came before dcontroller looked).
@@ -596,7 +662,9 @@ pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
 /// What a counter grew by from `a` to `z`. A node keeps its counts through
 /// a reconnect within its run (only `counters_since` moves: SNV's Dante
 /// input read the same 473 114 again then, #259), so within one run only
-/// growth counts, and a count that fell starts again from zero. A new run
+/// growth counts, and a count that fell is a new base, never a loss (the
+/// log follower started again and read its last 1 MB anew: a JPEG XS sum fell
+/// 11 389 to 4 307 at SNV on 20.12.2026, second review of #259). A new run
 /// counts nothing while it is younger than [`RUN_SETTLES_S`] (a new run
 /// whose start is not known is that young at its first read); one first read
 /// later counts what it counted since its start.
@@ -605,10 +673,8 @@ fn summed(before: &Counters, now: &Counters, a: u64, z: u64) -> u64 {
     let young = known && now.at.saturating_sub(now.run_since) < RUN_SETTLES_S;
     if before.run_id != now.run_id {
         if known && !young { z } else { 0 }
-    } else if young {
+    } else if young || z < a {
         0
-    } else if z < a {
-        z
     } else {
         z - a
     }
@@ -902,6 +968,8 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
     // and what its quality log last said (#245).
     let mut misfit: HashMap<String, Vec<String>> = HashMap::new();
     let mut qlog: HashMap<String, QualityLog> = HashMap::new();
+    // Per connection: what its reads said of its frames (#259).
+    let mut arrivals: HashMap<String, Arrivals> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         // An unread list is asked again on the next round, not a minute on.
         let unread = latest
@@ -938,6 +1006,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                                             host: None,
                                             port: None,
                                             screen: None,
+                                            run_id: None,
                                         },
                                         None,
                                     )
@@ -979,6 +1048,7 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                     // the node counts one only while its read carries it
                     // (the report fills in the windows).
                     st.nodes[slot].0.screen = screen_of(&r.display);
+                    st.nodes[slot].0.run_id = (!r.run_id.is_empty()).then(|| r.run_id.clone());
                     let capture = capture_of(&r);
                     st.nodes[slot].0.capture =
                         capture.as_ref().map(|_| api::VideoCapture::default());
@@ -1039,6 +1109,17 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
                         let received = delta_received(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
                         let (late, nothing) = delta_pictures(counters.get(&c.id), &now);
+                        let missing = (lost, late.unwrap_or(0), nothing.unwrap_or(0));
+                        let kept = arrivals
+                            .entry(c.id.clone())
+                            .or_default()
+                            .settle(t, received, missing);
+                        if kept != missing {
+                            info!(conn = %c.id, said = ?missing, counted = ?kept,
+                                "video: a burst after no frames, or more than its rate allows, not counted");
+                        }
+                        let (lost, late, nothing) =
+                            (kept.0, late.map(|_| kept.1), nothing.map(|_| kept.2));
                         let now = now.keeping(counters.get(&c.id));
                         counters.insert(c.id.clone(), now);
                         let p = api::VideoPoint {
@@ -1794,14 +1875,15 @@ mod tests {
             (4, 120)
         );
         // The same run_id with its start moved: a new run as well, since
-        // its start (50 s), not since the last read (100 s).
+        // its start (50 s), not since the last read (100 s); its count fell
+        // within the run, a new base (#259).
         let later = time::OffsetDateTime::from_unix_timestamp(start + 100)
             .unwrap()
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap();
         assert_eq!(
             r.read("cam", c("b", &later, 2), at + s(4300), start + 150),
-            (2, 50)
+            (0, 50)
         );
         // A start it cannot read: the time since the last read (review 10
         // of PR #291), never one read's 10 s; its loss is the new run's
@@ -2357,9 +2439,9 @@ mod tests {
         assert_eq!(delta(Some(&before), &moved), (0, 0, 0));
         let grew = read("r1", "2026-12-20T19:27:03Z", 473_200, t + 9070);
         assert_eq!(delta(Some(&moved), &grew), (86, 0, 0));
-        // Within the run a count that fell started again: all of it.
+        // Within the run a count that fell is a new base (#259).
         let fell = read("r1", "2026-12-20T19:30:00Z", 7, t + 9080);
-        assert_eq!(delta(Some(&grew), &fell), (7, 0, 0));
+        assert_eq!(delta(Some(&grew), &fell), (0, 0, 0));
         // OBS restarted: what its start-up loses in its first minute is no
         // loss of the program (camera-box's own pager counts it so too).
         let start = t + 10_000;
@@ -2405,6 +2487,56 @@ mod tests {
     }
 
     #[test]
+    fn a_count_that_falls_within_its_run_is_a_new_base_never_a_loss() {
+        // SNV 20.12.2026 22:10:25: camera-box's log follower started again
+        // and read the last 1 MB anew; a JPEG XS sum fell from 11 389 to
+        // 4 307 within the same run.
+        let t = 1_797_801_025;
+        let read = |n: u64, at| Counters {
+            run_id: "2026-12-20 19-01-02.txt".into(),
+            since: "s".into(),
+            lost: n,
+            slices: n,
+            late: Some(n),
+            at,
+            run_since: t - 7200,
+            ..Counters::default()
+        };
+        let before = read(11_389, t - 10);
+        let fell = read(4_307, t);
+        assert_eq!(delta(Some(&before), &fell), (0, 0, 0));
+        assert_eq!(delta_jxs(Some(&before), &fell).0, 0);
+        assert_eq!(delta_pictures(Some(&before), &fell), (Some(0), None));
+        // From the new base on, its growth.
+        assert_eq!(delta(Some(&fell), &read(4_310, t + 10)), (3, 0, 0));
+    }
+
+    #[test]
+    fn a_burst_after_reads_with_no_frame_is_no_loss_and_one_read_counts_what_its_time_allows() {
+        let t = 1_797_000_000;
+        let mut a = Arrivals::default();
+        assert_eq!(a.settle(t, Some(300), (0, 0, 0)), (0, 0, 0));
+        assert_eq!(a.settle(t + 10, Some(300), (1, 0, 2)), (1, 0, 2));
+        // cam2 switched off: its line reads no frame; switched on again, the
+        // first read says 15 378 never arrived (20.12.2026). The outage
+        // was said by its own alarm.
+        assert_eq!(a.settle(t + 20, Some(0), (0, 0, 0)), (0, 0, 0));
+        assert_eq!(a.settle(t + 30, Some(0), (0, 0, 0)), (0, 0, 0));
+        assert_eq!(a.settle(t + 40, Some(250), (0, 0, 15_378)), (0, 0, 0));
+        assert_eq!(a.settle(t + 50, Some(300), (2, 0, 5)), (2, 0, 5));
+        // Its node silent for a read: what one read says is at most the
+        // frames its rate (30 a second) gives since the last frame, the
+        // never-arrived trimmed first.
+        assert_eq!(
+            a.settle(t + 70, Some(600), (100, 50, 15_378)),
+            (100, 50, 450)
+        );
+        // A line whose rate is not known yet is taken as it says.
+        let mut b = Arrivals::default();
+        assert_eq!(b.settle(t, Some(300), (0, 0, 9_000)), (0, 0, 9_000));
+    }
+
+    #[test]
     fn a_reads_run_began_when_its_node_says_else_at_its_first_read() {
         let t = 1_797_000_000;
         let c = |run: &str| Counters {
@@ -2443,9 +2575,9 @@ mod tests {
         // Damaged pictures are a loss too.
         assert_eq!(delta(Some(&a), &c("r1", "s1", 2, 4, 1, 7)), (4, 0, 0));
         // A node restart in its first minute counts nothing (#259); a
-        // counter that fell, at a reconnect or not, from zero.
+        // counter that fell within its run is a new base (#259).
         assert_eq!(delta(Some(&a), &c("r2", "s1", 1, 0, 0, 0)), (0, 0, 0));
-        assert_eq!(delta(Some(&a), &c("r1", "s2", 0, 2, 0, 0)), (0, 2, 0));
-        assert_eq!(delta(Some(&a), &c("r1", "s1", 1, 4, 1, 3)), (1, 0, 0));
+        assert_eq!(delta(Some(&a), &c("r1", "s2", 0, 2, 0, 0)), (0, 0, 0));
+        assert_eq!(delta(Some(&a), &c("r1", "s1", 1, 4, 1, 3)), (0, 0, 0));
     }
 }

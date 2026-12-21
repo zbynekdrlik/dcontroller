@@ -57,7 +57,166 @@ pub struct Reads {
     pub history: Option<String>,
     /// The wall clock's unix seconds at this look.
     pub unix: i64,
+    /// The OBS boxes whose run changed at this look (OBS started again),
+    /// each with when (unix) and how many times in a row, 10 minutes
+    /// apart at most.
+    pub restarts: Vec<(String, i64, u32)>,
+    /// The Dante devices listed earlier that are not now, each with how
+    /// long ago it was last listed.
+    pub dante_gone: Vec<(String, Duration)>,
 }
+
+/// A unix time as Bratislava's clock shows it, `HH:MM`: CET, and CEST
+/// from the last Sunday of March to the last Sunday of October, 01:00 UTC.
+pub fn local_hhmm(unix: i64) -> String {
+    let Ok(t) = time::OffsetDateTime::from_unix_timestamp(unix) else {
+        return String::new();
+    };
+    let last_sunday = |month| {
+        let first = time::Date::from_calendar_date(t.year(), month, 1).ok()?;
+        let next = first.replace_month(month.next()).ok()?;
+        let next = if month == time::Month::December {
+            next.replace_year(t.year() + 1).ok()?
+        } else {
+            next
+        };
+        let mut d = next.previous_day()?;
+        while d.weekday() != time::Weekday::Sunday {
+            d = d.previous_day()?;
+        }
+        Some(d.with_hms(1, 0, 0).ok()?.assume_utc().unix_timestamp())
+    };
+    let summer = match (
+        last_sunday(time::Month::March),
+        last_sunday(time::Month::October),
+    ) {
+        (Some(from), Some(to)) => unix >= from && unix < to,
+        _ => false,
+    };
+    let local = t + time::Duration::hours(if summer { 2 } else { 1 });
+    format!("{:02}:{:02}", local.hour(), local.minute())
+}
+
+/// OBS started again (its run changed) during a production: an alarm of
+/// its own, said at once and over 10 minutes later; one more within them
+/// keeps the same row, with the count (#259: an OBS that crashed and was
+/// back within 30 s was said nowhere).
+fn restarts(r: &Reads, look: &mut Look) {
+    for n in nodes(r).filter(|n| same(&n.kind, "obs") && node_heard(n)) {
+        let key = format!("restart:{}", n.name);
+        let v = match r.restarts.iter().find(|(node, ..)| same(node, &n.name)) {
+            Some((_, at, count)) => {
+                let times = if *count > 1 {
+                    format!(", {count} times in 10 min")
+                } else {
+                    String::new()
+                };
+                let words = format!(
+                    "OBS on {} started again at {}{times}",
+                    n.name,
+                    local_hhmm(*at)
+                );
+                Verdict::Wrong(wrong(words, OBS, RESTART))
+            }
+            None => Verdict::Over(""),
+        };
+        look.insert(key, v);
+    }
+}
+
+/// OBS's own trouble on a box where it runs (its service answers, health
+/// bad): its own alarm, which takes nothing; one about an input whose line
+/// or camera has an alarm already is a part of that one (camera-box's words
+/// name it: `Kamera 2: …`, `Program zo strih-snv: …`, `Vstup <name>: …`).
+fn obs_trouble(r: &Reads, look: &mut Look) {
+    for (node, s) in api::service::programs(Some(&r.video), &r.services) {
+        let key = format!("obs:{node}");
+        let gone = matches!(look.get(&format!("silent:{node}")), Some(Verdict::Wrong(_)));
+        if gone || s.error.is_some() || secs(s.age_s) > STUCK {
+            continue;
+        }
+        let Some(why) = s
+            .problems
+            .first()
+            .filter(|_| s.health.as_deref() == Some("bad"))
+        else {
+            look.insert(key, Verdict::Over(""));
+            continue;
+        };
+        let said = input_of(why, node, r).and_then(|c| {
+            [
+                format!("still:{}", c.id),
+                format!("lost:{}", c.id),
+                format!("capture:{}", c.from_name()),
+            ]
+            .into_iter()
+            .find(|k| matches!(look.get(k), Some(Verdict::Wrong(_) | Verdict::Part(_))))
+        });
+        let v = said.map_or_else(
+            || Verdict::Wrong(wrong(format!("OBS on {node}: {why}"), OBS, SILENT)),
+            Verdict::Part,
+        );
+        look.insert(key, v);
+    }
+}
+
+/// The input of `node` a problem in camera-box's words names.
+fn input_of<'a>(problem: &str, node: &str, r: &'a Reads) -> Option<&'a api::VideoConn> {
+    let (who, _) = problem.split_once(": ")?;
+    let mut inputs = r
+        .video
+        .connections
+        .iter()
+        .filter(|c| same(&c.node, node) && c.direction == "in");
+    if let Some(n) = who.strip_prefix("Kamera ") {
+        inputs.find(|c| same(&c.source, &format!("cam{n}")))
+    } else if let Some(from) = who.strip_prefix("Program zo ") {
+        inputs.find(|c| same(&c.source, from))
+    } else {
+        let name = who.strip_prefix("Vstup ")?;
+        inputs.find(|c| same(&c.sink_input, name))
+    }
+}
+
+/// Most of the Dante devices vanishing within a minute (three or more, at
+/// least as many as are still listed) is the Dante side lost (the switch
+/// behind the box's card): one alarm, their event entries its parts.
+fn dante(entries: &[Entry], r: &Reads, look: &mut Look) {
+    let d = &r.dante;
+    if !(d.devices.enabled && d.silent <= STUCK && d.ran >= SETTLE) {
+        return;
+    }
+    let newest = r.dante_gone.iter().map(|(_, a)| *a).min();
+    let gone: Vec<&str> = r
+        .dante_gone
+        .iter()
+        .filter(|(_, a)| newest.is_some_and(|n| *a <= n + Duration::from_secs(60)))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let listed = d.devices.devices.len();
+    if gone.len() < CLOCKS || gone.len() < listed {
+        look.insert(DANTE.to_owned(), Verdict::Over(""));
+        return;
+    }
+    for e in entries {
+        let read = e.read();
+        let key = event_key(e);
+        if read.kind == api::ReadKind::Device
+            && gone.iter().any(|g| same(g, &read.target))
+            && matches!(look.get(&key), Some(Verdict::Wrong(_)))
+        {
+            look.insert(key, Verdict::Part(DANTE.to_owned()));
+        }
+    }
+    let words = format!(
+        "Dante network: {} of {} devices gone",
+        gone.len(),
+        gone.len() + listed
+    );
+    look.insert(DANTE.to_owned(), Verdict::Wrong(wrong(words, OURS, SILENT)));
+}
+
+const DANTE: &str = "dante";
 
 /// The project that can act on an app: its own name, but for those whose
 /// repo is called otherwise. An app nobody heard yet is ours to look at.
@@ -119,6 +278,7 @@ const STILL: (u64, u64) = (30, 30);
 const LOST: (u64, u64) = (10, 60);
 const CAPTURE: (u64, u64) = (30, 60);
 const UNLOCKED: (u64, u64) = (20, 60);
+const RESTART: (u64, u64) = (0, 600);
 
 /// A box that does not answer, and the alarm that says so.
 struct Gone {
@@ -221,8 +381,11 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
     readers(r, &mut look);
     let mut gone = boxes(r, &mut look);
     event(entries, r, &mut gone, &mut look);
-    let unstored = lines(entries, r, &gone, &mut look) | captures(r, &gone, &mut look);
+    let unstored = captures(r, &gone, &mut look) | lines(entries, r, &gone, &mut look);
+    obs_trouble(r, &mut look);
+    restarts(r, &mut look);
     clocks(r, &mut look);
+    dante(entries, r, &mut look);
     production(entries, r, &mut look);
     history(r, unstored, &mut look);
     network(entries, r, &mut look);
@@ -562,10 +725,8 @@ fn obs_down(n: &api::VideoNode, r: &Reads) -> Option<(String, String)> {
             Some(e) if e != svc::NOT_ASKED => {
                 return Some((format!("OBS on {} does not run", n.name), id));
             }
-            None if s.health.as_deref() == Some("bad") => {
-                let why = s.problems.first().map_or("health bad", String::as_str);
-                return Some((format!("OBS on {}: {why}", n.name), id));
-            }
+            // Any other trouble of its own is said apart and takes nothing
+            // (`obs_trouble`, #259).
             _ => {}
         }
     }
@@ -810,6 +971,10 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
             nothing: l.nothing,
         };
         let red = api::video_state(missing.total(), unlost, window, c.latency_ms.is_some());
+        // A camera losing them at its capture: that alarm (#259).
+        let capture = format!("capture:{}", c.from_name());
+        let cause = cause
+            .or_else(|| matches!(look.get(&capture), Some(Verdict::Wrong(_))).then_some(capture));
         let verdict = match cause {
             Some(k) => Verdict::Part(k),
             None if red != api::State::Bad => Verdict::Over(""),

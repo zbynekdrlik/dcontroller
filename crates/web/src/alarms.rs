@@ -37,6 +37,8 @@ pub struct Line {
     /// The read that says a production runs never answered: no
     /// production is judged (#259).
     pub unread: bool,
+    /// How long it has said nothing, minutes, from 10 on.
+    pub unread_min: Option<u64>,
 }
 
 impl Line {
@@ -59,14 +61,20 @@ fn item(a: &Alarm) -> Item {
     }
 }
 
+/// The production's read silent this long is said, s, whatever it last
+/// said (#259: a stale "no" left a production unjudged).
+pub const UNREAD_SAID_S: u64 = 600;
+
 /// The line for the server's answer.
 pub fn line(a: &Alarms) -> Line {
+    let unread_min = a.unread_s.filter(|s| *s >= UNREAD_SAID_S).map(|s| s / 60);
     Line {
         items: a.open.iter().take(SHOWN).map(item).collect(),
         more: a.open.len().saturating_sub(SHOWN),
         stopped_min: a.judged_s.filter(|s| *s >= STOPPED_S).map(|s| s / 60),
         clock: a.open.iter().any(Alarm::of_clock),
-        unread: a.production == Some(dcontroller_api::Production::Unknown),
+        unread: a.production == Some(dcontroller_api::Production::Unknown) || unread_min.is_some(),
+        unread_min,
     }
 }
 
@@ -180,6 +188,27 @@ mod tests {
             assert!(!line(&a).unread, "{p:?}");
         }
         assert!(!line(&Alarms::default()).unread);
+    }
+
+    #[test]
+    fn a_production_read_silent_ten_minutes_whatever_it_last_said_is_said_how_long() {
+        let at = |p, s| {
+            line(&Alarms {
+                production: Some(p),
+                unread_s: Some(s),
+                ..Alarms::default()
+            })
+        };
+        // A stale "no": restreamer died before the event.
+        let l = at(Production::Off, 660);
+        assert_eq!((l.unread, l.unread_min), (true, Some(11)));
+        assert!(l.is_empty());
+        let l = at(Production::Off, 599);
+        assert_eq!((l.unread, l.unread_min), (false, None));
+        assert_eq!(at(Production::Unknown, 130).unread_min, None);
+        assert!(at(Production::Unknown, 130).unread);
+        assert_eq!(at(Production::Unknown, 700).unread_min, Some(11));
+        assert_eq!(at(Production::On, 900).unread_min, Some(15));
     }
 
     #[test]
