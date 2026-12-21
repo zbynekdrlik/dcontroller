@@ -1174,7 +1174,7 @@ fn faults() -> Vec<Fault> {
                     r,
                     LINE2,
                     Lost {
-                        nothing: 40,
+                        nothing: 4,
                         ..Lost::default()
                     },
                 );

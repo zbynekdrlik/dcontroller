@@ -178,21 +178,23 @@ fn input_of<'a>(problem: &str, node: &str, r: &'a Reads) -> Option<&'a api::Vide
     }
 }
 
-/// Most of the Dante devices vanishing within a minute (three or more, at
-/// least as many as are still listed) is the Dante side lost (the switch
+/// Most of the Dante devices vanishing within one minute, whenever that was
+/// (three or more, at least as many as are still listed), is the Dante side lost (the switch
 /// behind the box's card): one alarm, their event entries its parts.
 fn dante(entries: &[Entry], r: &Reads, look: &mut Look) {
     let d = &r.dante;
     if !(d.devices.enabled && d.silent <= STUCK && d.ran >= SETTLE) {
         return;
     }
-    let newest = r.dante_gone.iter().map(|(_, a)| *a).min();
-    let gone: Vec<&str> = r
-        .dante_gone
-        .iter()
-        .filter(|(_, a)| newest.is_some_and(|n| *a <= n + Duration::from_secs(60)))
-        .map(|(name, _)| name.as_str())
-        .collect();
+    // The most that left within one minute: one more leaving later is not
+    // the end of it.
+    let since = |from: Duration| {
+        let minute = from..=from + Duration::from_secs(60);
+        let within = r.dante_gone.iter().filter(move |g| minute.contains(&g.1));
+        within.map(|(name, _)| name.as_str()).collect::<Vec<_>>()
+    };
+    let gone = r.dante_gone.iter().map(|g| since(g.1));
+    let gone = gone.max_by_key(Vec::len).unwrap_or_default();
     let listed = d.devices.devices.len();
     if gone.len() < CLOCKS || gone.len() < listed {
         look.insert(DANTE.to_owned(), Verdict::Over(""));
@@ -971,10 +973,15 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
             nothing: l.nothing,
         };
         let red = api::video_state(missing.total(), unlost, window, c.latency_ms.is_some());
-        // A camera losing them at its capture: that alarm (#259).
+        // A camera losing them at its capture: that alarm (#259), unless the
+        // line misses far more than the camera lost.
         let capture = format!("capture:{}", c.from_name());
-        let cause = cause
-            .or_else(|| matches!(look.get(&capture), Some(Verdict::Wrong(_))).then_some(capture));
+        let cause = cause.or_else(|| {
+            let losses = r.losses.as_ref()?;
+            let taken = losses.get(&crate::video::capture_id(c.from_name()))?.lost;
+            let its = missing.total() <= 2 * taken + 10;
+            (its && matches!(look.get(&capture), Some(Verdict::Wrong(_)))).then_some(capture)
+        });
         let verdict = match cause {
             Some(k) => Verdict::Part(k),
             None if red != api::State::Bad => Verdict::Over(""),

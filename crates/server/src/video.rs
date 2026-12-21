@@ -578,12 +578,20 @@ impl Counters {
 /// so too).
 pub const RUN_SETTLES_S: i64 = 60;
 
+/// A line without a frame for longer than this was said by its own alarm
+/// (it stands still, 30 s), or was switched off: the burst on its return is
+/// no loss, s.
+const OUTAGE_S: i64 = 60;
+
+/// How much of a line's highest rate stays from read to read: an outage
+/// must not lower what a read may count, a camera set slower does in time.
+const RATE_STAYS: f64 = 0.99;
+
 /// What a line's reads said of its frames, for the next read's loss.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Arrivals {
-    /// The newest read received no frame.
-    pub still: bool,
-    /// When a read last received frames (unix), and its frames a second.
+    /// When a read last received frames (unix), and the line's frames a
+    /// second when it runs (its highest of late).
     pub last_frame: Option<i64>,
     pub rate: Option<f64>,
     /// When it was last read (unix).
@@ -594,36 +602,33 @@ impl Arrivals {
     /// A read at `t` that received `received` frames and misses `missing`
     /// (lost, taken too late, never arrived): what of that counts.
     ///
-    /// The burst that follows reads with no frame received is no loss: the
-    /// outage was said by its own alarm, and a camera back after a short
-    /// outage turned its line red for hours by one burst (15 378 at SNV,
-    /// 20.12.2026). Else one read counts at most the frames the line's rate
-    /// gives since its last frame, those that never arrived cut first.
+    /// The burst after an outage of over [`OUTAGE_S`] is no loss: a camera
+    /// switched off and on turned its line red for hours by one burst
+    /// (15 378 at SNV, 21.12.2026). A shorter one is the loss itself, no
+    /// other alarm says it. One read counts at most the frames the line's
+    /// rate gives since its last frame, those that never arrived cut first.
     pub fn settle(
         &mut self,
         t: i64,
         received: Option<u64>,
         missing: (u64, u64, u64),
     ) -> (u64, u64, u64) {
-        let out = if self.still && received.is_some_and(|n| n > 0) {
+        let gap = self.last_frame.map_or(0, |last| t.saturating_sub(last));
+        let still = self.read != self.last_frame;
+        let out = if still && gap > OUTAGE_S && received.is_some_and(|n| n > 0) {
             (0, 0, 0)
-        } else if let (Some(rate), Some(last)) = (self.rate, self.last_frame) {
-            let secs = u64::try_from(t.saturating_sub(last)).unwrap_or(0);
-            trim(missing, (rate * secs as f64).ceil() as u64)
+        } else if let Some(rate) = self.rate {
+            trim(missing, (rate * gap.max(0) as f64).ceil() as u64)
         } else {
             missing
         };
-        match received {
-            Some(0) => self.still = true,
-            Some(n) => {
-                let since = self.read.map_or(0, |r| t.saturating_sub(r));
-                if since > 0 {
-                    self.rate = Some(n as f64 / since as f64);
-                }
-                self.still = false;
-                self.last_frame = Some(t);
+        if let Some(n) = received.filter(|n| *n > 0) {
+            let since = self.read.map_or(0, |r| t.saturating_sub(r));
+            if since > 0 {
+                let kept = self.rate.unwrap_or(0.0) * RATE_STAYS;
+                self.rate = Some(kept.max(n as f64 / since as f64));
             }
-            None => {}
+            self.last_frame = Some(t);
         }
         self.read = Some(t);
         out
