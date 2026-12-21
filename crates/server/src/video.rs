@@ -1820,14 +1820,15 @@ mod tests {
             (4, 120)
         );
         // The same run_id with its start moved: a new run as well, since
-        // its start (50 s), not since the last read (100 s).
+        // its start (50 s), not since the last read (100 s); its count fell
+        // within the run, a new base (#259).
         let later = time::OffsetDateTime::from_unix_timestamp(start + 100)
             .unwrap()
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap();
         assert_eq!(
             r.read("cam", c("b", &later, 2), at + s(4300), start + 150),
-            (2, 50)
+            (0, 50)
         );
         // A start it cannot read: the time since the last read (review 10
         // of PR #291), never one read's 10 s; its loss is the new run's
@@ -2383,9 +2384,9 @@ mod tests {
         assert_eq!(delta(Some(&before), &moved), (0, 0, 0));
         let grew = read("r1", "2026-12-20T19:27:03Z", 473_200, t + 9070);
         assert_eq!(delta(Some(&moved), &grew), (86, 0, 0));
-        // Within the run a count that fell started again: all of it.
+        // Within the run a count that fell is a new base (#259).
         let fell = read("r1", "2026-12-20T19:30:00Z", 7, t + 9080);
-        assert_eq!(delta(Some(&grew), &fell), (7, 0, 0));
+        assert_eq!(delta(Some(&grew), &fell), (0, 0, 0));
         // OBS restarted: what its start-up loses in its first minute is no
         // loss of the program (camera-box's own pager counts it so too).
         let start = t + 10_000;
@@ -2519,9 +2520,9 @@ mod tests {
         // Damaged pictures are a loss too.
         assert_eq!(delta(Some(&a), &c("r1", "s1", 2, 4, 1, 7)), (4, 0, 0));
         // A node restart in its first minute counts nothing (#259); a
-        // counter that fell, at a reconnect or not, from zero.
+        // counter that fell within its run is a new base (#259).
         assert_eq!(delta(Some(&a), &c("r2", "s1", 1, 0, 0, 0)), (0, 0, 0));
-        assert_eq!(delta(Some(&a), &c("r1", "s2", 0, 2, 0, 0)), (0, 2, 0));
-        assert_eq!(delta(Some(&a), &c("r1", "s1", 1, 4, 1, 3)), (1, 0, 0));
+        assert_eq!(delta(Some(&a), &c("r1", "s2", 0, 2, 0, 0)), (0, 0, 0));
+        assert_eq!(delta(Some(&a), &c("r1", "s1", 1, 4, 1, 3)), (0, 0, 0));
     }
 }

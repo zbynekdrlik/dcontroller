@@ -1123,8 +1123,11 @@ fn a_lines_missing_pictures_while_its_camera_loses_them_at_capture_are_that_alar
     assert_eq!(part(&l, &format!("lost:{LINE2}")), Some("capture:cam2"));
 }
 
-/// One fault each, put on SNV's rig, with what it must make.
-fn faults() -> Vec<(&'static str, fn(&mut Reads), Vec<String>)> {
+/// A fault put on SNV's rig: its name, what it does, what it must make.
+type Fault = (&'static str, fn(&mut Reads), Vec<String>);
+
+/// One fault each.
+fn faults() -> Vec<Fault> {
     vec![
         (
             "strih's OBS dead",
