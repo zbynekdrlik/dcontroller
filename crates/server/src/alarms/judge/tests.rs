@@ -855,7 +855,7 @@ fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
         "{:?}",
         l.get("event:shading")
     );
-    // Its own problem says why.
+    // Its own trouble is said apart and takes nothing (second review).
     let mut r = well();
     let i = obs(&mut r);
     r.services[i].health = Some("bad".into());
@@ -863,7 +863,7 @@ fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
     assert_eq!(
         wrongs(&look(&r)),
         [(
-            "silent:strih-snv",
+            "obs:strih-snv",
             "OBS on strih-snv: the program froze",
             "obs"
         )]
