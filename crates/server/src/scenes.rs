@@ -568,7 +568,11 @@ impl Scenes {
             .draft(&req.services)
             .map_err(SceneError::Refused)?;
         info!(%name, devices = ?names, rows = scene.rows.len(), services = ?req.services, "scene: draft");
-        Ok(api::SceneDraft { scene, values })
+        Ok(api::SceneDraft {
+            scene,
+            values,
+            ..api::SceneDraft::default()
+        })
     }
 
     /// What a switch to `name` would change, against the live state.

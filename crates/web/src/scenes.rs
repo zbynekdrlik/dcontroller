@@ -185,6 +185,13 @@ async fn post_empty<Q: serde::Serialize>(url: &str, req: &Q) -> Result<(), Strin
     })
 }
 
+/// The end of a save's question when it replaces the scene saved `when`:
+/// the receivers and services only that one has are named.
+pub fn over_words(when: &str, gone: &[String]) -> String {
+    let _ = (when, gone);
+    String::new()
+}
+
 /// A confirmation the operator is asked for.
 #[derive(Clone, Debug, PartialEq)]
 enum Ask {

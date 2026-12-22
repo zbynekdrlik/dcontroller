@@ -234,6 +234,7 @@ fn the_services_part_reads_plainly() {
             name: "vcapture · cam2".into(),
             ..SettingsPreview::default()
         }],
+        over: None,
     };
     assert_eq!(
         Ask::Save(d.clone()).question(),
@@ -244,6 +245,16 @@ fn the_services_part_reads_plainly() {
     assert_eq!(
         Ask::Save(d).question(),
         "Save scene “cams” with 0 rows of dsg?"
+    );
+    // Over a stored one: what the new one no longer holds is named.
+    let gone = ["mbc-snv".to_owned(), "vcapture 10.0.0.2:8896".to_owned()];
+    assert_eq!(
+        over_words("20. 12. 2026", &[]),
+        ", over the one of 20. 12. 2026?"
+    );
+    assert_eq!(
+        over_words("20. 12. 2026", &gone),
+        ", over the one of 20. 12. 2026? No longer in it: mbc-snv, vcapture 10.0.0.2:8896."
     );
 
     let mut l = LastSwitch {
