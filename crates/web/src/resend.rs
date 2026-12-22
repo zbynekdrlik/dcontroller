@@ -542,6 +542,16 @@ mod tests {
             );
         }
         assert_eq!(state_words(&line(false, "granted", [0; 4], [0; 4])), None);
+        // An automatic link lists only dstack sources: one it has not
+        // looked up yet, or whose record is gone.
+        let auto = ResendLine {
+            automatic: true,
+            ..line(true, "no_dstack", [0; 4], [0; 4])
+        };
+        assert_eq!(
+            state_words(&auto).as_deref(),
+            Some("resend on · source not found")
+        );
     }
 
     #[test]

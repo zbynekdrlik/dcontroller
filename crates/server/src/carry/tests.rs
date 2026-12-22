@@ -2189,3 +2189,22 @@ fn a_device_that_reads_back_as_another_name_is_said_in_the_devices_words() {
         "the device reads back as other: the subscriptions are left as they are"
     );
 }
+
+#[test]
+fn the_receivers_a_device_rename_left_on_the_new_name_have_their_resend_links_moved() {
+    let row = |d: &str| api::ApplyRow {
+        rx_device: d.into(),
+        ..api::ApplyRow::default()
+    };
+    let r = |ok, kept_new| api::RenameResult {
+        ok,
+        kept_new,
+        rows: vec![row("obs"), row("OBS"), row("band")],
+        ..api::RenameResult::default()
+    };
+    // Each once; also when the device kept the new name after a failure.
+    assert_eq!(on_new_name(&r(true, false)), ["obs", "band"]);
+    assert_eq!(on_new_name(&r(false, true)), ["obs", "band"]);
+    // Put back: the old name's links are right.
+    assert!(on_new_name(&r(false, false)).is_empty());
+}
