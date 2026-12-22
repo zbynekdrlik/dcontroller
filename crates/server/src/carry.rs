@@ -39,6 +39,7 @@ use crate::asked::{self, Asked};
 use crate::change::{Changes, Sent, Subscribed};
 use crate::dante::{self, Shared};
 use crate::history::{Store, unix_now};
+use crate::reroute::links;
 use crate::scenes::Scenes;
 
 pub mod channel;
@@ -618,7 +619,21 @@ pub async fn plan_route(
         })
 }
 
-/// `POST /api/rename/device`: runs the plan the operator confirmed.
+/// The receivers a device's rename left on its new name, each once: their
+/// resend links are kept by the source's name and follow (#164).
+fn on_new_name(r: &api::RenameResult) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for row in r.rows.iter().filter(|_| r.ok || r.kept_new) {
+        if !out.iter().any(|d| d.eq_ignore_ascii_case(&row.rx_device)) {
+            out.push(row.rx_device.clone());
+        }
+    }
+    out
+}
+
+/// `POST /api/rename/device`: runs the plan the operator confirmed. The
+/// receivers' resend links follow after the answer, as after a far
+/// bridge's re-route.
 pub async fn run_route(
     State(s): State<crate::Shared>,
     headers: axum::http::HeaderMap,
@@ -627,8 +642,21 @@ pub async fn run_route(
     let (who, since) = (crate::user(&headers), Instant::now());
     tokio::task::spawn_blocking(move || {
         let asked = Asked { user: &who, since };
-        s.carry
-            .run(&s.history, &s.scenes, &s.changes, &s.dante, asked, &req)
+        let r = s
+            .carry
+            .run(&s.history, &s.scenes, &s.changes, &s.dante, asked, &req);
+        if let Ok(done) = &r {
+            let moved = Ok(crate::reroute::Outcome {
+                moved: on_new_name(done),
+                ..crate::reroute::Outcome::default()
+            });
+            let (old, new) = (req.device.clone(), req.name.clone());
+            let (s2, who) = (s.clone(), who.clone());
+            links::spawn_if_due(&moved, &format!("{old} to {new} by {who}"), move |rx| {
+                links::after(&s2, &who, &old, &new, &rx);
+            });
+        }
+        r
     })
     .await
     .map(|r| axum::Json(api::RenameReply::from(r)))

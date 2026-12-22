@@ -112,6 +112,7 @@ pub fn state_words(l: &ResendLine) -> Option<String> {
         "asking" | "off" => "not working yet: no answer from the source yet",
         "silent" => "not working: the source does not answer",
         "multicast" => "not supported: a multicast flow",
+        "no_dstack" if l.automatic => "source not found",
         "no_dstack" => "not supported: the source is no dstack device",
         "no_flow" => "not supported: the source sends no flow here",
         "too_wide" => "not supported: the flow is too wide",
