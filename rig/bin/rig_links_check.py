@@ -239,10 +239,12 @@ STOPPED = ("inactive", "failed", "deactivating")
 
 
 def _services(host):
-    """The box's own status: {"versions": {service: version}, "stopped": {service: its unit's state}}."""
+    """The box's own status: {"versions": {service: version}, "stopped": {service: its unit's state}}. An app whose own
+    status says `state: on` runs, also when it was started outside its unit (both OBS at SNV, 22.12.2026)."""
     services = _get(f"http://{host}:8893/api/status").get("services", [])
     return {"versions": {s.get("id"): s.get("version") for s in services},
-            "stopped": {s.get("id"): s["active"] for s in services if s.get("active") in STOPPED}}
+            "stopped": {s.get("id"): s["active"] for s in services
+                        if s.get("active") in STOPPED and s.get("state") != "on"}}
 
 
 def _side(host):
