@@ -13,6 +13,9 @@
 //!   answer). An operator action: confirmed in the page, logged in Changes
 //!   with who, the minutes asked, the run's id and the answer in words, a
 //!   refusal too.
+//!   `{kind: "check"}` (step 4) starts the venue's check the same way: the
+//!   same runner reads the venue in about a minute, without load or lease,
+//!   and changes nothing.
 //! - `GET /api/rigtest` → the rig server's `GET /rig-test.json`, this
 //!   venue's runs and who holds its lease only, its RFC 3339 times as unix
 //!   seconds.
@@ -47,8 +50,10 @@ pub const START_WAIT: Duration = Duration::from_secs(10);
 pub const READ_WAIT: Duration = Duration::from_secs(3);
 /// The longest test a start asks for.
 pub const MAX_MINUTES: u32 = 120;
-/// The finished runs the page gets, newest first.
+/// The finished runs of a kind the page gets, newest first.
 pub const RUNS_SHOWN: usize = 10;
+/// What a check's start says on a rig server installed before the checks.
+pub const NO_CHECK: &str = "not started: the rig server has no check yet";
 /// Why the lease is not read from a rig server that answers without it (one
 /// installed before it said the venues' leases).
 pub const NO_LEASE: &str = "the rig server does not say it";
@@ -120,9 +125,21 @@ pub fn minutes_refusal(minutes: u32) -> Option<String> {
         .then(|| format!("not started: a rig test runs 1 to {MAX_MINUTES} minutes, not {minutes}"))
 }
 
-/// The rig server's start body.
-pub fn start_body(venue: &str, minutes: u32) -> String {
-    serde_json::json!({ "venue": venue, "minutes": minutes }).to_string()
+/// The rig server's start body. A check carries no minutes: a rig server
+/// from before the checks reads a start with minutes as a test, whatever its
+/// kind, and refuses one without (`no_check_there`).
+pub fn start_body(venue: &str, req: &rt::Start) -> String {
+    match req.kind {
+        rt::Kind::Test => serde_json::json!({ "venue": venue, "minutes": req.minutes }),
+        rt::Kind::Check => serde_json::json!({ "venue": venue, "kind": req.kind }),
+    }
+    .to_string()
+}
+
+/// Whether `answer` to a check's start is that older rig server's refusal: it
+/// asks for the minutes.
+pub fn no_check_there(answer: &Answer) -> bool {
+    answer.code == 400 && services::refusal(answer).contains("minutes must be")
 }
 
 /// A start's answer in the page's words: the run's id, or the refusal.
@@ -203,6 +220,7 @@ pub struct ListHolder {
 pub struct ListRunning {
     pub id: String,
     pub venue: String,
+    pub kind: Option<String>,
     pub minutes: u32,
     pub started: Option<String>,
 }
@@ -212,12 +230,22 @@ pub struct ListRunning {
 pub struct ListReport {
     pub id: String,
     pub venue: String,
+    pub kind: Option<String>,
     pub minutes: u32,
     pub started: Option<String>,
     pub ended: Option<String>,
     /// `null` while the test runs (its partial report).
     pub verdict: Option<String>,
     pub steps: Vec<rt::Step>,
+}
+
+/// A run's kind; one not said (a rig server from before the checks) or not
+/// known here is a test.
+fn kind_of(said: Option<&str>) -> rt::Kind {
+    match said {
+        Some("check") => rt::Kind::Check,
+        _ => rt::Kind::Test,
+    }
 }
 
 /// An RFC 3339 time as unix seconds; `None` when absent or unreadable.
@@ -262,7 +290,8 @@ pub fn lease_of(list: &mut List, venue: &str) -> Result<Vec<rt::Holder>, String>
 }
 
 /// `venue`'s runs in `list`: those running, and the newest
-/// [`RUNS_SHOWN`] finished reports, newest first (by their start; one whose
+/// [`RUNS_SHOWN`] finished reports of each kind (a check is quick: many
+/// never push the tests out), newest first (by their start; one whose
 /// start does not read last).
 pub fn of_venue(list: List, venue: &str) -> (Vec<rt::Running>, Vec<rt::Report>) {
     let running = list
@@ -271,6 +300,7 @@ pub fn of_venue(list: List, venue: &str) -> (Vec<rt::Running>, Vec<rt::Report>) 
         .filter(|r| r.venue == venue)
         .map(|r| rt::Running {
             started: unix_of(r.started.as_deref()),
+            kind: kind_of(r.kind.as_deref()),
             id: r.id,
             venue: r.venue,
             minutes: r.minutes,
@@ -286,6 +316,7 @@ pub fn of_venue(list: List, venue: &str) -> (Vec<rt::Running>, Vec<rt::Report>) 
         .map(|r| rt::Report {
             started: unix_of(r.started.as_deref()),
             ended: unix_of(r.ended.as_deref()),
+            kind: kind_of(r.kind.as_deref()),
             id: r.id,
             venue: r.venue,
             minutes: r.minutes,
@@ -294,7 +325,15 @@ pub fn of_venue(list: List, venue: &str) -> (Vec<rt::Running>, Vec<rt::Report>) 
         })
         .collect();
     runs.sort_by_key(|r| std::cmp::Reverse(r.started));
-    runs.truncate(RUNS_SHOWN);
+    let (mut tests, mut checks) = (0, 0);
+    runs.retain(|r| {
+        let n = match r.kind {
+            rt::Kind::Test => &mut tests,
+            rt::Kind::Check => &mut checks,
+        };
+        *n += 1;
+        *n <= RUNS_SHOWN
+    });
     (running, runs)
 }
 
@@ -339,12 +378,16 @@ impl RigTest {
             at: u64::try_from(crate::history::unix_now()).unwrap_or(0),
             user: user.to_owned(),
             kind: "rig-test".to_owned(),
-            what: "start".to_owned(),
+            what: match req.kind {
+                rt::Kind::Test => "start",
+                rt::Kind::Check => "check",
+            }
+            .to_owned(),
             rx_device: self
                 .cfg
                 .as_ref()
                 .map_or_else(|| NO_VENUE.to_owned(), |c| c.venue.clone()),
-            name_asked: Some(format!("{} min", req.minutes)),
+            name_asked: (req.kind == rt::Kind::Test).then(|| format!("{} min", req.minutes)),
             name_after: reply.id.clone(),
             ok: reply.ok,
             message: reply.message.clone(),
@@ -356,12 +399,15 @@ impl RigTest {
     fn send_start(&self, req: &rt::Start) -> rt::Reply {
         let Some(cfg) = &self.cfg else {
             warn!(
+                kind = ?req.kind,
                 minutes = req.minutes,
                 "rig test: no start sent: no [rig_test] on this box"
             );
             return refused(NOT_HERE);
         };
-        if let Some(why) = minutes_refusal(req.minutes) {
+        if req.kind == rt::Kind::Test
+            && let Some(why) = minutes_refusal(req.minutes)
+        {
             warn!(venue = %cfg.venue, minutes = req.minutes, "rig test: no start sent: {why}");
             return refused(why);
         }
@@ -374,15 +420,21 @@ impl RigTest {
             }
         };
         let bearer = format!("Bearer {}", token.expose());
-        info!(venue = %cfg.venue, minutes = req.minutes, rig_server = %cfg.base(), "rig test: starting");
-        let reply = reply_of(services::send(
+        info!(venue = %cfg.venue, kind = ?req.kind, minutes = req.minutes, rig_server = %cfg.base(), "rig test: starting");
+        let answer = services::send(
             &self.agent,
             "POST",
             &format!("{}/rig-test/start", cfg.base()),
             START_WAIT,
             &[("Authorization", &bearer)],
-            Some(&start_body(&cfg.venue, req.minutes)),
-        ));
+            Some(&start_body(&cfg.venue, req)),
+        );
+        let old = req.kind == rt::Kind::Check && answer.as_ref().is_ok_and(no_check_there);
+        let reply = if old {
+            refused(NO_CHECK)
+        } else {
+            reply_of(answer)
+        };
         if reply.ok {
             info!(venue = %cfg.venue, id = ?reply.id, "rig test: started");
         } else {

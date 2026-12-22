@@ -207,13 +207,15 @@ export const EVENT = {
 // dev1's rig server (#259 step 3): `startRig` in global-setup.ts speaks
 // its contract. `POST /rig-test/start {venue, minutes}` with the box's
 // bearer token answers 202 `{id}`, a second start of that venue while one
-// runs 409 in words, a wrong token 401; `GET /rig-test.json` lists every
+// runs 409 in words, a wrong token 401; `{venue, kind: "check"}` runs a check,
+// whose report names cam2's intercom (`POST /_test/old`: a rig server from
+// before the checks, which asks such a start for its minutes); `GET /rig-test.json` lists every
 // venue's runs and who holds each venue (`leases`). A run lasts `runMs`
 // whatever its minutes, then its report (verdict fail: its readiness step
 // names two machines off). A report and a holder of `other` are always
 // listed: the box shows only its own venue's, which nobody holds. `GET
 // /_test/starts` lists what each start sent (token right or not, venue,
-// minutes); `POST /_test/lease` puts its body in place of the `leases` part
+// kind, minutes); `POST /_test/lease` puts its body in place of the `leases` part
 // (`{}`: a rig server that does not say them); `POST /_test/reset` forgets
 // the suite's runs and that. `token` is a low-entropy test value, never a
 // real one.

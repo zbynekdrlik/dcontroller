@@ -50,8 +50,61 @@ fn a_start_asks_one_to_120_minutes_and_sends_the_venue_and_the_minutes() {
         Some("not started: a rig test runs 1 to 120 minutes, not 0")
     );
     assert!(minutes_refusal(121).is_some());
-    let body: serde_json::Value = serde_json::from_str(&start_body("pp", 10)).unwrap();
+    let ten = rt::Start {
+        minutes: 10,
+        ..rt::Start::default()
+    };
+    let body: serde_json::Value = serde_json::from_str(&start_body("pp", &ten)).unwrap();
     assert_eq!(body, serde_json::json!({"venue": "pp", "minutes": 10}));
+}
+
+#[test]
+fn a_check_never_carries_minutes_and_an_older_rig_servers_refusal_is_known() {
+    // Whatever the page sent: with minutes an older rig server would run a
+    // test, load and lease and all.
+    let check = rt::Start {
+        kind: rt::Kind::Check,
+        minutes: 10,
+    };
+    let body: serde_json::Value = serde_json::from_str(&start_body("pp", &check)).unwrap();
+    assert_eq!(body, serde_json::json!({"venue": "pp", "kind": "check"}));
+    let old = r#"{"error": "minutes must be a whole number from 1 to 30"}"#;
+    assert!(no_check_there(&answer(400, old).unwrap()));
+    let venue = r#"{"error": "venue must be one of: pp, snv"}"#;
+    assert!(!no_check_there(&answer(400, venue).unwrap()));
+    assert!(!no_check_there(&answer(409, old).unwrap()));
+}
+
+#[test]
+fn a_run_says_its_kind_and_checks_never_push_a_test_out() {
+    let mut runs: Vec<serde_json::Value> = (0..RUNS_SHOWN + 3)
+        .map(|i| {
+            serde_json::json!({"id": format!("c-{i}"), "venue": "pp", "kind": "check", "minutes": 0,
+                "started": format!("2026-12-18T10:{i:02}:00Z"), "verdict": "pass"})
+        })
+        .collect();
+    // Written before the checks: no kind. And a kind of a newer rig server.
+    for (id, kind) in [("t-0", None), ("n-0", Some("soak"))] {
+        runs.push(
+            serde_json::json!({"id": id, "venue": "pp", "kind": kind, "minutes": 10,
+            "started": "2026-12-17T10:00:00Z", "verdict": "pass"}),
+        );
+    }
+    let running = serde_json::json!([{"id": "c-x", "venue": "pp", "kind": "check", "minutes": 0}]);
+    let body = serde_json::json!({ "running": running, "runs": runs }).to_string();
+    let (running, runs) = of_venue(list_of(answer(200, &body)).unwrap(), "pp");
+    assert_eq!(running[0].kind, rt::Kind::Check);
+    assert_eq!(runs.len(), RUNS_SHOWN + 2);
+    assert_eq!(
+        (runs[0].id.as_str(), runs[0].kind),
+        ("c-12", rt::Kind::Check)
+    );
+    let tests: Vec<&str> = runs
+        .iter()
+        .filter(|r| r.kind == rt::Kind::Test)
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(tests, ["t-0", "n-0"]);
 }
 
 #[test]
@@ -117,6 +170,7 @@ fn the_list_keeps_this_venues_runs_newest_first_with_unix_times() {
         [rt::Running {
             id: "pp-3".into(),
             venue: "pp".into(),
+            kind: rt::Kind::Test,
             minutes: 20,
             started: Some(1_797_618_600),
         }]
