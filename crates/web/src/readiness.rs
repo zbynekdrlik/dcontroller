@@ -25,20 +25,31 @@ fn word(state: ReadyState) -> &'static str {
 /// What a read names on the Map (an entry's, an alarm's): its service's box, a Dante device's or a
 /// video node's box (one choice for both, as a click on either box makes:
 /// a video node named like a Dante device is that device's box; a
-/// cameraman's screen is its camera's), or its video line.
+/// cameraman's screen is its camera's; a link's is the Dante device's it
+/// is declared by), or its video line.
 pub fn sel(read: &ReadyRead) -> Sel {
     let target = read.target.clone();
     match read.kind {
         ReadKind::Service => Sel::Service { id: target },
-        ReadKind::Device | ReadKind::Video | ReadKind::Screen => Sel::Device { name: target },
+        ReadKind::Device | ReadKind::Video | ReadKind::Screen | ReadKind::Link => {
+            Sel::Device { name: target }
+        }
         ReadKind::VideoLine => Sel::Video { id: target },
     }
 }
 
-/// Where a click on the tile goes: the first entry not ok, as its box or
-/// line on the Map.
+/// The link of a read (an entry's, an alarm's): its box or line on the Map; a
+/// wired link's port is on the Switch ports page.
+pub fn hash(read: &ReadyRead) -> String {
+    match read.kind {
+        ReadKind::Link => "#switches".to_owned(),
+        _ => sel(read).hash(),
+    }
+}
+
+/// Where a click on the tile goes: the first entry not ok.
 fn href(item: Option<&ReadyItem>) -> String {
-    item.map_or_else(|| "#map".to_owned(), |i| sel(&i.read).hash())
+    item.map_or_else(|| "#map".to_owned(), |i| hash(&i.read))
 }
 
 /// The strip's event tile: `None` while the box names no event set; `ok`

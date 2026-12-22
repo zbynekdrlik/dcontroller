@@ -1,12 +1,12 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { EVENT, SERVICE, VIDEO } from "../env";
+import { EVENT, SERVICE, SWITCHES, VIDEO } from "../env";
 
 // The venue's event set (#294, owner 18.12.2026: the stage display, the
 // shading notebook and resolume-pp were off during a rig test and nothing
-// said so). The suite's config names five things an event needs
+// said so). The suite's config names six things an event needs
 // (`EVENT` in `env.ts`): the rig service's double, the test device, the
-// OBS stand-in, its JPEG XS input from the camera, and a Dante device
-// nobody runs. The strip's event tile names the missing one, red; the
+// OBS stand-in, its JPEG XS input from the camera, a Dante device nobody
+// runs, and the camera's wired link. The strip's event tile names the missing one, red; the
 // double switched off (contract v2, its own API with the box's token, as
 // another client would) is named beside it, and its row in its PC's frame
 // is red with its words where it stands; back on, it leaves the tile.
@@ -41,9 +41,9 @@ test("the event tile names what is off and why, red; a service switched off join
   // its second, the frames that read received.
   const lineWhy = async () => (await ready()).find((i) => i.name === EVENT.line)?.why ?? "unread";
   await expect.poll(lineWhy, { timeout: 150_000 }).toMatch(/^[1-9]\d* frames received in the newest read$/);
-  expect(await states()).toEqual({ [EVENT.display]: "ok", [EVENT.device]: "ok", [EVENT.obs]: "ok", [EVENT.line]: "ok", [EVENT.missing]: "off" });
+  expect(await states()).toEqual({ [EVENT.display]: "ok", [EVENT.device]: "ok", [EVENT.obs]: "ok", [EVENT.line]: "ok", [EVENT.missing]: "off", [EVENT.link]: "ok" });
   const items = await ready();
-  expect(items.map((i) => i.name)).toEqual([EVENT.display, EVENT.device, EVENT.obs, EVENT.line, EVENT.missing]);
+  expect(items.map((i) => i.name)).toEqual([EVENT.display, EVENT.device, EVENT.obs, EVENT.line, EVENT.missing, EVENT.link]);
   expect(items.find((i) => i.name === EVENT.missing)!.read).toEqual({ kind: "device", target: EVENT.missingDevice });
 
   await page.goto("/#map");
@@ -159,5 +159,39 @@ test("the event tile names what is off and why, red; a service switched off join
   await expect(tile.locator(".tile-value")).toHaveText("1 off", { timeout: 30_000 });
   await expect(sub).not.toContainText(EVENT.display);
   for (const name of [EVENT.device, EVENT.obs, EVENT.line]) await expect(sub).not.toContainText(name);
+  expect(msgs).toEqual([]);
+});
+
+// A wired link slower than declared (#259, from camera-box#1554: a camera's
+// port at 10 Mbit/s after its cable was moved, 6.12.2026).
+test("a wired link under its declared speed is named with its port, and leaves when it is back", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const sw = (path: string) => page.request.post(`http://${SWITCHES.control}${path}`);
+  const link = async () => {
+    const items: Item[] = (await (await page.request.get("/api/readiness")).json()).items;
+    const i = items.find((x) => x.name === EVENT.link)!;
+    return `${i.state}: ${i.why}`;
+  };
+  const well = `ok: 1000 Mbit/s on ${SWITCHES.sw2} ether3`;
+  await expect.poll(link, { timeout: 90_000 }).toBe(well);
+  const words = `10 Mbit/s on ${SWITCHES.sw2} ether3, wanted 1000`;
+  const tile = page.getByTestId("map-tiles-top").getByTestId("tile-event");
+  const sub = tile.locator(".tile-sub");
+  try {
+    expect((await sw("/_test/speed?mbit=10")).ok()).toBe(true);
+    await expect.poll(link, { timeout: 60_000 }).toBe(`idle: ${words}`);
+    await page.goto("/#map");
+    await expect(sub).toContainText(`${EVENT.link} not working: ${words}`, { timeout: 30_000 });
+    await expect(tile).toHaveClass(/\bbad\b/);
+  } finally {
+    expect((await sw("/_test/reset")).ok()).toBe(true);
+  }
+  await expect.poll(link, { timeout: 60_000 }).toBe(well);
+  await expect(sub).not.toContainText(EVENT.link, { timeout: 30_000 });
   expect(msgs).toEqual([]);
 });

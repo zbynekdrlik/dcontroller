@@ -46,9 +46,15 @@ fn listed(names: &[&str]) -> api::Devices {
 }
 
 fn one(e: Entry, services: &[svc::Service]) -> api::ReadyItem {
-    judge(&[e], services, &listed(&[]), &api::VideoReport::default())
-        .pop()
-        .unwrap()
+    judge(
+        &[e],
+        services,
+        &listed(&[]),
+        &api::VideoReport::default(),
+        &[],
+    )
+    .pop()
+    .unwrap()
 }
 
 fn said(i: &api::ReadyItem) -> (ReadyState, &str) {
@@ -87,14 +93,14 @@ fn an_event_set_is_checked_at_load_each_entry_one_read_a_service_of_the_config()
     let refused = |e: Entry| check(&[e], &ids).unwrap_err();
     assert_eq!(
         refused(entry("nothing")),
-        r#"event "nothing": names exactly one read: service, device, video, video_line or screen"#
+        r#"event "nothing": names exactly one read: service, device, video, video_line, screen or link"#
     );
     assert_eq!(
         refused(Entry {
             device: Some("a".into()),
             ..on_service(DISPLAY, "two")
         }),
-        r#"event "two": names exactly one read: service, device, video, video_line or screen"#
+        r#"event "two": names exactly one read: service, device, video, video_line, screen or link"#
     );
     assert_eq!(
         refused(on_service("10.77.8.51:8792", "stage")),
@@ -369,7 +375,7 @@ fn a_device_is_ok_while_listed_now() {
         ..entry("resolume-pp")
     };
     let item = |d: &api::Devices| {
-        judge(&[e()], &[], d, &api::VideoReport::default())
+        judge(&[e()], &[], d, &api::VideoReport::default(), &[])
             .pop()
             .unwrap()
     };
@@ -408,7 +414,7 @@ fn a_video_node_is_ok_while_it_answers() {
         ..entry("cam4")
     };
     let item = |v: &api::VideoReport| {
-        judge(std::slice::from_ref(&e), &[], &listed(&[]), v)
+        judge(std::slice::from_ref(&e), &[], &listed(&[]), v, &[])
             .pop()
             .unwrap()
     };
@@ -492,7 +498,7 @@ fn a_cameramans_screen_is_ok_while_its_monitor_is_connected_and_drawing() {
             screen: Some(name.into()),
             ..entry("cameraman's screen")
         };
-        let i = judge(&[e], &[], &listed(&[]), &v).pop().unwrap();
+        let i = judge(&[e], &[], &listed(&[]), &v, &[]).pop().unwrap();
         assert_eq!(
             (i.read.kind, i.read.target.as_str()),
             (ReadKind::Screen, name)
@@ -563,7 +569,7 @@ fn a_video_line_is_ok_while_frames_arrive_idle_when_frozen_off_when_not_reported
         v
     };
     let item = |v: &api::VideoReport| {
-        judge(std::slice::from_ref(&e), &[], &listed(&[]), v)
+        judge(std::slice::from_ref(&e), &[], &listed(&[]), v, &[])
             .pop()
             .unwrap()
     };
@@ -656,6 +662,7 @@ fn the_answer_keeps_the_config_order_and_a_change_of_state_is_said_once() {
         &s,
         &listed(&["desk"]),
         &api::VideoReport::default(),
+        &[],
     );
     let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["desk", "stage display", "cam4"]);
@@ -683,7 +690,7 @@ fn the_answer_keeps_the_config_order_and_a_change_of_state_is_said_once() {
         }],
         ..api::VideoReport::default()
     };
-    let items = judge(&entries, &off, &listed(&["desk"]), &cam);
+    let items = judge(&entries, &off, &listed(&["desk"]), &cam, &[]);
     assert_eq!(
         lines(&items),
         [
@@ -789,7 +796,7 @@ fn the_video_network_is_read_from_the_readers_live_state_without_the_history_db(
             ..entry("cam1")
         },
     ];
-    let items = judge(&lines, &[], &listed(&[]), &v);
+    let items = judge(&lines, &[], &listed(&[]), &v, &[]);
     assert_eq!(
         items.iter().map(said).collect::<Vec<_>>(),
         [
@@ -797,4 +804,63 @@ fn the_video_network_is_read_from_the_readers_live_state_without_the_history_db(
             (ReadyState::Off, "not reported for 45 s"),
         ]
     );
+}
+
+#[test]
+fn a_link_and_its_speed_go_together_and_need_the_switches() {
+    let link = |link: Option<&str>, mbit: Option<u32>| Entry {
+        link: link.map(Into::into),
+        mbit,
+        ..entry("cam3 link")
+    };
+    let wrong = r#"event "cam3 link": a link and its mbit (over 0) go together"#;
+    assert_eq!(check(&[link(Some("10.0.0.63"), Some(1000))], &[]), Ok(()));
+    for mbit in [None, Some(0)] {
+        assert_eq!(
+            check(&[link(Some("10.0.0.63"), mbit)], &[]),
+            Err(wrong.to_owned())
+        );
+    }
+    for mbit in [0, 1000] {
+        let e = Entry {
+            device: Some("dsg".into()),
+            ..link(None, Some(mbit))
+        };
+        assert_eq!(check(&[e], &[]), Err(wrong.to_owned()));
+    }
+    let text =
+        "web_dir = \"d\"\n[[event]]\nname = \"cam3 link\"\nlink = \"10.0.0.63\"\nmbit = 1000\n";
+    assert_eq!(
+        crate::Config::parse(text).unwrap_err().to_string(),
+        r#"event "cam3 link": a link is read from the switches, and there is no [switches]"#
+    );
+    let cfg = crate::Config::parse(&format!("{text}[switches]\ncommunity = \"x\"\n")).unwrap();
+    // The entry carries its declared speed into the judge.
+    let at = |speed_mbit| {
+        vec![links::Switch {
+            name: "foh2".into(),
+            answers: true,
+            ports: vec![crate::switches::PortNow {
+                name: "ether1".into(),
+                up: true,
+                speed_mbit,
+                macs: vec![api::switch::PortMac {
+                    ip: Some("10.0.0.63".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }]
+    };
+    let judged = |speed| {
+        let v = api::VideoReport::default();
+        judge(&cfg.event, &[], &listed(&[]), &v, &at(speed)).remove(0)
+    };
+    let slow = judged(10);
+    assert_eq!(
+        said(&slow),
+        (ReadyState::Idle, "10 Mbit/s on foh2 ether1, wanted 1000")
+    );
+    assert_eq!(slow.read.kind, ReadKind::Link);
+    assert_eq!(judged(1000).state, ReadyState::Ok);
 }

@@ -193,7 +193,8 @@ export const NOSETTINGS = {
 // rig service's double (`display`, ok while it answers and is on: its
 // health is warn), the test device, the OBS stand-in node and its JPEG XS
 // input from the camera (frames received grow every read), and a Dante
-// device nobody runs (`missing`, its device `missingDevice`), so the
+// device nobody runs (`missing`, its device `missingDevice`), and the
+// camera's wired link by its MAC on the stand-in switch (`link`), so the
 // strip's event tile shows in every spec, red, naming it.
 export const EVENT = {
   display: "e2e display",
@@ -202,6 +203,7 @@ export const EVENT = {
   line: "camera line",
   missing: "stage display",
   missingDevice: "dc-e2e-stage-display",
+  link: "camera link",
 } as const;
 
 // dev1's rig server (#259 step 3): `startRig` in global-setup.ts speaks

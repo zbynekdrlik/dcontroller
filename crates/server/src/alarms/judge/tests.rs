@@ -101,6 +101,7 @@ fn unstored() -> Reads {
     sound.received = None;
     sound.counts_received = false;
     Reads {
+        switches: Vec::new(),
         ran: Duration::from_secs(3600),
         services: vec![
             cam("cam2", CAM2),
@@ -1708,5 +1709,61 @@ fn an_app_s_project_is_its_own_name_but_for_the_ones_called_otherwise() {
         (None, "dcontroller"),
     ] {
         assert_eq!(project(app), of, "{app:?}");
+    }
+}
+
+#[test]
+fn a_slow_link_is_an_alarm_and_one_seen_on_no_port_is_its_machines() {
+    let set = {
+        let mut e = event_set();
+        e.push(Entry {
+            name: "cam3 link".into(),
+            link: Some(CAM3.into()),
+            mbit: Some(1000),
+            ..Entry::default()
+        });
+        e
+    };
+    let at = |speed_mbit: u32| {
+        vec![links::Switch {
+            name: "foh2".into(),
+            answers: true,
+            ports: vec![crate::switches::PortNow {
+                name: "ether1".into(),
+                up: true,
+                speed_mbit,
+                macs: vec![api::switch::PortMac {
+                    ip: Some(CAM3.into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }]
+    };
+    let key = "event:cam3 link";
+    let mut r = well();
+    r.switches = at(1000);
+    assert_eq!(judge(&set, &r, &[]).get(key), Some(&Verdict::Over("")));
+    r.switches = at(10);
+    assert_eq!(
+        wrongs(&judge(&set, &r, &[])),
+        [(
+            key,
+            "cam3 link not working: 10 Mbit/s on foh2 ether1, wanted 1000",
+            "dcontroller"
+        )]
+    );
+    // Its switch says nothing now: nobody can tell, never "over".
+    r.switches[0].answers = false;
+    assert_eq!(judge(&set, &r, &[]).get(key), None);
+    // The camera itself is silent: one alarm, the camera's.
+    for switches in [at(10), Vec::new()] {
+        let mut r = well();
+        r.switches = switches;
+        host_down(&mut r, CAM3);
+        node_down(&mut r, "cam3");
+        let l = judge(&set, &r, &[]);
+        assert_eq!(part(&l, key), Some("event:cam3"), "{l:?}");
+        assert_eq!(keys(&l), ["event:cam3"]);
     }
 }

@@ -61,6 +61,7 @@ writeFileSync(
     `[[event]]\nname = "${EVENT.obs}"\nvideo = "${VIDEO.obs}"\n` +
     `[[event]]\nname = "${EVENT.line}"\nvideo_line = "${VIDEO.conn}"\n` +
     `[[event]]\nname = "${EVENT.missing}"\ndevice = "${EVENT.missingDevice}"\n` +
+    `[[event]]\nname = "${EVENT.link}"\nlink = "${SWITCHES.cam}"\nmbit = 1000\n` +
     // The rig test (#259 step 3): the stand-in rig server.
     `[rig_test]\nurl = "http://${RIG.at}"\nvenue = "${RIG.venue}"\ntoken_file = "${RIG.tokenFile}"\n` +
     // The venue's alarms (#259): judged only while the hub's double says a

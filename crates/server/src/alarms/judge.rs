@@ -18,7 +18,7 @@ use super::START;
 use super::store::{Lost, WINDOW_S};
 use super::track::{Look, Verdict, Wrong};
 use crate::dante::Listed;
-use crate::readiness::{self, Entry, LINE_FRESH_S};
+use crate::readiness::{self, Entry, LINE_FRESH_S, links};
 
 /// How old a read may get with its reader saying no error: a running
 /// reader says one after three unanswered asks (about 100 s in a round
@@ -36,6 +36,8 @@ pub struct Reads {
     /// Since when the judge runs.
     pub ran: Duration,
     pub services: Vec<svc::Service>,
+    /// The switches as last read (the event's links).
+    pub switches: Vec<links::Switch>,
     pub dante: Listed,
     /// The video network live (`readiness::video_now`), with the nodes
     /// left out of the Map.
@@ -360,6 +362,10 @@ impl Gone {
                     self.name.is_empty() || t.split(':').nth(1).is_some_and(|n| same(n, &self.name))
                 }
             },
+            // The machine's own address; of OBS alone, no link is.
+            api::ReadKind::Link => {
+                self.program.is_none() && self.host.as_deref().is_some_and(|h| same(h, t))
+            }
         }
     }
 }
@@ -592,7 +598,7 @@ fn network(entries: &[Entry], r: &Reads, look: &mut Look) {
                             api::ReadKind::VideoLine => {
                                 node_of(&read.target).is_some_and(|n| is(&n))
                             }
-                            api::ReadKind::Device => false,
+                            api::ReadKind::Device | api::ReadKind::Link => false,
                         }
                     }),
                 _ => key == "list",
@@ -792,6 +798,9 @@ fn told(read: &api::ReadyRead, r: &Reads) -> bool {
                 None => listed(),
             }
         }
+        // Seen on no port: what is on it is off (its own entry says so) or
+        // its switch is silent; the link itself nobody can tell.
+        api::ReadKind::Link => links::port(&read.target, &r.switches).is_some(),
     }
 }
 
@@ -812,7 +821,13 @@ fn event_key(e: &Entry) -> String {
 /// The event set's entries (#294), judged by its own judge. A camera that
 /// does not answer is said by its entry, and joins the silent boxes.
 fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
-    let items = readiness::judge(entries, &r.services, &r.dante.devices, &r.video);
+    let items = readiness::judge(
+        entries,
+        &r.services,
+        &r.dante.devices,
+        &r.video,
+        &r.switches,
+    );
     let off = |i: &api::ReadyItem| i.state == api::ReadyState::Off && told(&i.read, r);
     let all = || entries.iter().zip(&items);
     for n in nodes(r).filter(|n| !same(&n.kind, "obs") && node_gone(n).is_some()) {
@@ -1010,7 +1025,7 @@ fn entry_wrong(i: &api::ReadyItem, r: &Reads) -> Wrong {
             let s = r.services.iter().find(|s| same(&s.id, t));
             project(s.and_then(|s| s.app.as_deref()))
         }
-        api::ReadKind::Device => OURS.to_owned(),
+        api::ReadKind::Device | api::ReadKind::Link => OURS.to_owned(),
         api::ReadKind::Video => project(node.map(|n| n.kind.as_str())),
         api::ReadKind::Screen => CAMERA.to_owned(),
         api::ReadKind::VideoLine => OBS.to_owned(),
