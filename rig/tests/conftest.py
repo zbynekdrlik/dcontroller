@@ -48,6 +48,17 @@ def _never_the_live_lease_watch(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_the_live_alarm_watch(tmp_path_factory, monkeypatch):
+    """#259 step 5: nor does a test's alarm watch read a venue's box, take the account's relay cursor over or page."""
+    base = tmp_path_factory.mktemp("alarm-watch")
+    (base / "venues.toml").write_text("")
+    monkeypatch.setenv("RIG_ALARM_WATCH_VENUES", str(base / "venues.toml"))
+    monkeypatch.setenv("RIG_ALARM_WATCH_STATE", str(base / "state.json"))
+    monkeypatch.setenv("RIG_ALARM_WATCH_OLD_CURSOR", str(base / "mdns-relay.json"))
+    monkeypatch.setenv("RIG_ALARM_WATCH_PAGES", "")
+
+
+@pytest.fixture(autouse=True)
 def _every_hour_open(monkeypatch):
     """The owner's restreamer window (00:00-07:00 local, camera-box#1580) would make every test that
     holds the rig as restreamer pass or fail by the clock, in this process and in every server or CLI a

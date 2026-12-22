@@ -25,46 +25,21 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from watch_stands import NOTIFY_STUB, PEER_STUB
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WATCH = ROOT / "rig" / "watch"
 LIB = ROOT / "rig" / "lib" / "rig-lease.sh"
 sys.path.insert(0, str(WATCH))
 import rig_lease_watch as watch  # noqa: E402
 import rig_lease_watch_decision as decision  # noqa: E402
+import rig_watch_common as common  # noqa: E402
 import rig_lease_booking as rlb  # noqa: E402
 import rig_lease_state as rls  # noqa: E402
 
 NOW = datetime(2026, 12, 20, 16, 0, tzinfo=timezone.utc)  # 17:00 in Bratislava
 PAST, AHEAD = "2026-01-05T10:00:00Z", "2099-01-01T00:00:00Z"
 CLEAR = ["notify", "--clear-owner-notice", "rig-lease-overdue"]
-
-PEER_STUB = r"""
-import json, os, pathlib, signal, sys, time
-here, to, text = pathlib.Path(__file__).parent, sys.argv[-1], sys.stdin.buffer.read().decode()
-with (here / "peer-calls").open("a") as f:
-    f.write(json.dumps({"args": sys.argv[1:], "text": text, "isolated": sys.flags.isolated}) + "\n")
-how = json.loads((here / "sessions").read_text()).get(to, "offline")
-if how == "kill":
-    os.kill(os.getppid(), signal.SIGKILL)
-if how == "hang":
-    time.sleep(60)
-print({"live": f"delivered to 1 {to} session(s)", "offline": f"{to} has no live session: only the owner starts sessions.",
-       "no link": f"{to} is not linked with dcontroller (peer-links.json)"}.get(how, how), file=sys.stderr)
-sys.exit(0 if how == "live" else 1)
-"""
-NOTIFY_STUB = r"""
-import json, os, pathlib, signal, sys, time
-here = pathlib.Path(__file__).parent
-with (here / "notify-calls").open("a") as f:
-    f.write(json.dumps(sys.argv[1:]) + "\n")
-word, code = (here / "word").read_text().split()
-if word == "hang":
-    time.sleep(60)
-if word == "kill":
-    os.kill(os.getppid(), signal.SIGKILL)
-print("clear-owner-notice" if "--clear-owner-notice" in sys.argv and code == "0" else word)
-sys.exit(int(code))
-"""
 
 
 def _server_module():
@@ -456,8 +431,8 @@ def test_a_hold_extended_while_nobody_took_it_is_told_when_it_is_late_again(know
 # --- a command that fails, a check that is killed ---------------------------------------------------------
 
 def test_a_hung_peer_channel_is_ended_and_the_next_receiver_asked(known, monkeypatch, capsys):
-    assert watch.PEER_TIMEOUT_S >= 20, "a hung session can hold the real one for 12 s"
-    monkeypatch.setattr(watch, "PEER_TIMEOUT_S", 1)
+    assert common.PEER_TIMEOUT_S >= 20, "a hung session can hold the real one for 12 s"
+    monkeypatch.setattr(common, "PEER_TIMEOUT_S", 1)
     for name, value in known.env().items():
         monkeypatch.setenv(name, value)
     known.sessions("dcontroller", late="hang")
@@ -469,7 +444,7 @@ def test_a_hung_peer_channel_is_ended_and_the_next_receiver_asked(known, monkeyp
 
 
 def test_a_hung_notify_is_ended_and_said(known, monkeypatch, capsys):
-    monkeypatch.setattr(watch, "NOTIFY_TIMEOUT_S", 1)
+    monkeypatch.setattr(common, "NOTIFY_TIMEOUT_S", 1)
     for name, value in known.env().items():
         monkeypatch.setenv(name, value)
     known.hold("o/late", "2", PAST)
@@ -587,13 +562,16 @@ def test_a_state_lost_while_the_owner_has_the_line_never_leaves_it_there(known):
     assert known.owner()[1:] == [None]
 
 
-def test_a_state_that_cannot_be_written_sends_nothing_and_says_so(rig):
+@pytest.mark.parametrize("which", ["state", "pace"])
+def test_a_state_or_a_pace_that_cannot_be_written_sends_nothing_and_says_so(rig, which):
     """Else the same report would go out every minute."""
     rig.sessions("camera-box")
     rig.ask()
-    rig.state.parent.parent.write_text("a file where the dir should be")
+    parent = getattr(rig, which).parent
+    parent.parent.mkdir(exist_ok=True)
+    parent.write_text("a file where the dir should be")
     r = rig.check()
-    assert r.returncode == 1 and f"the state {rig.state} cannot be written" in r.stderr and rig.told() == []
+    assert r.returncode == 1 and f"the state {rig.state} or the pace cannot be written" in r.stderr and rig.told() == []
 
 
 # --- the decision -----------------------------------------------------------------------------------------
@@ -697,6 +675,6 @@ def test_the_timer_runs_the_one_check_every_minute_and_only_it_is_enabled():
     assert "Unit" not in timer["Timer"], "a timer starts the service of its own name"
     assert service["Service"]["Type"] == "oneshot" and "Install" not in service
     # Every receiver there is today (the rig's three holders and dcontroller) hung, and notify as well.
-    worst = watch.READ_TIMEOUT_S + 4 * watch.PEER_TIMEOUT_S + watch.NOTIFY_TIMEOUT_S
+    worst = watch.READ_TIMEOUT_S + 4 * common.PEER_TIMEOUT_S + common.NOTIFY_TIMEOUT_S
     assert int(service["Service"]["TimeoutStartSec"]) > worst
     assert service["Service"]["ExecStart"].endswith("/opt/rig-live/current/watch/rig_lease_watch.py")

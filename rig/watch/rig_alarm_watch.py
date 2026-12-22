@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""dcontroller#259 step 5 -- one look at every venue's alarms, run every 30 s by rig-alarm-watch.timer on dev1: each
+start and each end goes once to the session that can act. Read-only for the venues: it only GETs their dcontroller.
+
+It reads `/api/alarms` and `/api/changes` (the mDNS meter's alarms, for dstack) of every venue of
+rig/facts/venues.toml, the way the rig test reads its readiness. What is an alarm, whom it is told and in which words
+is decided in rig_alarm_watch_decision.py; sending and the pace shared with the lease watch are rig_watch_common.py.
+One look sends one receiver one message, whatever it has to say. What nobody took stays in the state and is tried
+again at every look, within the pace.
+
+The state is written before the first send and after each one taken: a look killed in a send may tell that once more, it
+never swallows it.
+
+The owner's phone (decision.PAGES, `airuleset.py notify --dedup-key page:...`) is off until RIG_ALARM_WATCH_PAGES names
+the kinds that may page.
+
+The cursor of the mDNS relay this watch replaced is taken over once (then the file is renamed `.taken`), so nothing the
+relay told is told twice.
+
+Exit 1, with one ERROR line per cause, when a venue with a production was not read, a venue's changes were not read,
+an alarm is with nobody, a page did not go out or the state could not be written.
+
+Environment (the defaults are dev1's; the tests set their own):
+  RIG_ALARM_WATCH_VENUES      the venues, default this release's facts/venues.toml
+  RIG_ALARM_WATCH_STATE       the state, default <user state dir>/rig-alarm-watch/state.json
+  RIG_ALARM_WATCH_PAGES       the kinds that page the owner, split by spaces, default none
+  RIG_ALARM_WATCH_OLD_CURSOR  the replaced relay's cursor, default <user state dir>/dcontroller/mdns-relay.json
+  the pace, the two commands and the checkout: rig_watch_common.py
+"""
+from __future__ import annotations
+
+import http.client
+import os
+import sys
+import time
+import urllib.parse
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "bin")]
+import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
+import rig_alarm_watch_decision as decision  # noqa: E402
+import rig_http  # noqa: E402
+import rig_lease_sidecar as rsc  # noqa: E402
+import rig_test_store as store  # noqa: E402
+
+READ_TIMEOUT_S = 10
+SEND_BUDGET_S = 180  # no send begins later in a look: hung sessions never keep the next look from the venues
+READINESS = "/api/readiness"
+NOT_READ = (OSError, ValueError, http.client.HTTPException)
+
+
+@dataclass(frozen=True)
+class Box:
+    url: str             # its page
+    address: str | None  # where it is dialled when its name leads elsewhere
+
+    def get(self, path: str):
+        return rig_http.get_json(self.url + path, READ_TIMEOUT_S, self.address)
+
+    def page(self, name: str) -> str:
+        """The page for the owner's phone."""
+        return f"{self.url}/" + (f" (len zo siete v {name.upper()})" if self.address else "")
+
+    def link(self) -> str:
+        """Where a session on dev1 reads the alarms: the name alone leads to another venue's box when there is an
+        address."""
+        if self.address is None:
+            return f"{self.url}/ (every page shows the open alarms; the list: {self.url}/api/alarms)"
+        u = urllib.parse.urlsplit(self.url)
+        return (f"{self.url}/ on the venue's network, from dev1 `curl --resolve {u.hostname}:{u.port or 443}:"
+                f"{self.address} {self.url}/api/alarms`")
+
+
+def boxes() -> dict:
+    path = os.environ.get("RIG_ALARM_WATCH_VENUES") or store.VENUES
+    out = {}
+    for name, facts in store.load_venues(Path(path)).items():
+        url = facts["readiness_url"]
+        if not url.endswith(READINESS):
+            raise store.StoreError(f"{path}: [{name}] readiness_url does not end with {READINESS}")
+        out[name] = Box(url.removesuffix(READINESS), facts["readiness_address"])
+    return out
+
+
+def load(path: str) -> dict:
+    """{venue: Venue}; a lost or unreadable state is an empty one (one that does not read is said on stderr)."""
+    raw, venues = rsc.read_json(path, "alarm watch state") or {}, {}
+    for name, v in raw.items():
+        try:
+            venues[name] = decision.restore(v)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            print(f"no alarm watch state of {name} in {path} ({type(exc).__name__}: {exc}) -- read as empty",
+                  file=sys.stderr)
+    return venues
+
+
+def old_cursor(path: str) -> dict | None:
+    raw = rsc.read_json(path, "mDNS relay cursor")
+    try:
+        return None if raw is None else decision.cursor_of(raw)
+    except (KeyError, TypeError, ValueError) as exc:
+        print(f"no mDNS relay cursor in {path} ({type(exc).__name__}: {exc}) -- not taken over", file=sys.stderr)
+        return None
+
+
+class Look:
+    """One look: the venues' state, where it is kept and whether everything went well."""
+
+    def __init__(self, path: str, venues: dict, rig: dict, now: int):
+        self.path, self.venues, self.rig, self.now, self.ok = path, venues, rig, now, True
+        self.links = {name: box.link() for name, box in rig.items()}
+        self.until = time.monotonic() + SEND_BUDGET_S
+
+    def fail(self, words: str) -> None:
+        self.ok = False
+        common.fail(words)
+
+    def save(self) -> None:
+        common.write_state(self.path, {name: decision.stored(v) for name, v in self.venues.items()})
+
+    def read(self, name: str) -> None:
+        v, box = self.venues[name], self.rig[name]
+        try:
+            line = decision.answered(name, v, decision.alarms_of(box.get("/api/alarms")), self.now)
+        except NOT_READ as exc:
+            line, bad = decision.silent(name, v, f"{type(exc).__name__}: {exc}", self.now)
+            if bad:
+                self.fail(line)
+            else:
+                print(line, flush=True)
+            return
+        print(line, flush=True)
+        try:
+            decision.changed(v, box.get("/api/changes"), self.now)
+        except NOT_READ as exc:
+            self.fail(f"{name}: its changes were not read, the mDNS alarms wait: {type(exc).__name__}: {exc}")
+
+    def send(self, to: str, items: list, why_not: dict) -> str:
+        """"" once TO took ITEMS as one message, else why it did not."""
+        why = common.send(to, decision.message(to, items, why_not, self.links), self.now)
+        if not why:
+            for _, r in items:
+                decision.taken(r, to)
+            self.save()
+            print(f"taken by {to}: {_names(items)}", flush=True)
+        return why
+
+    def tell(self) -> None:
+        batches: dict = {}
+        for name, r in decision.due(self.venues):
+            batches.setdefault(decision.receiver(r), []).append((name, r))
+        ours, why_not = batches.pop(common.US, []), {}
+        for to, items in batches.items():
+            why = self.send(to, items, {}) if time.monotonic() < self.until else "no time left in this look"
+            if not why:
+                continue
+            why_not[to] = why
+            wait = [x for x in items if why == common.TOO_OFTEN and decision.waits(x[1])]
+            if wait:
+                print(f"waits for {to} ({why}): {_names(wait)}", flush=True)
+            ours += [x for x in items if x not in wait]
+        if ours:
+            ours.sort(key=lambda x: x[1].end is not None)
+            why = self.send(common.US, ours, why_not)
+            if why:
+                others = "".join(f"; {to}: {w}" for to, w in why_not.items())
+                self.fail(f"nobody took it, the next look tries again: {_names(ours)}: {common.US}: {why}{others}")
+
+    def page(self, on: list) -> None:
+        for name, v in self.venues.items():
+            for r in v.records:
+                page = decision.page_of(r, on)
+                if page is None or time.monotonic() >= self.until:
+                    continue
+                check = f"{page.kind}-{name}"
+                if not common.take_try(f"the owner's phone: {check}", self.now):
+                    print(f"the page of {name} {r.key} waits: {common.TOO_OFTEN}", flush=True)
+                    continue
+                word, why = common.notify("--body", decision.page_text(name, r, page, self.rig[name].page(name)),
+                                          "--dedup-key", f"page:{check}:{r.start}")
+                if word == "dedup":  # one page per check in 10 minutes: another alarm of this kind had it
+                    print(f"the page of {name} {r.key} waits: {check} paged within 10 minutes", flush=True)
+                elif word in ("sent", "suppressed"):
+                    r.paged = True
+                    self.save()
+                    if word == "sent":
+                        print(f"the owner's phone has {name} {r.key}", flush=True)
+                    else:
+                        self.fail(f"the page of {name} {r.key} was suppressed: airuleset's policy does not let it out")
+                else:
+                    self.fail(f"the page of {name} {r.key} did not go out: {why or f'notify said {word or chr(63)}'}")
+
+
+def _names(items: list) -> str:
+    return ", ".join(f"{name} {r.key} {'started' if r.end is None else 'ended'}" for name, r in items)
+
+
+def main() -> int:
+    now, path = int(time.time()), common.state_file("RIG_ALARM_WATCH_STATE", "rig-alarm-watch", "state.json")
+    try:
+        rig = boxes()
+    except store.StoreError as exc:
+        common.fail(f"the venues were not read: {exc}")
+        return 1
+    before = load(path)
+    relay = common.state_file("RIG_ALARM_WATCH_OLD_CURSOR", "dcontroller", "mdns-relay.json")
+    new = [name for name in rig if name not in before]
+    cursor = old_cursor(relay) if new else None
+    look = Look(path, {name: before.get(name) or decision.new_venue(now, cursor) for name in rig}, rig, now)
+    try:
+        on = decision.pages_on(os.environ.get("RIG_ALARM_WATCH_PAGES", ""))
+    except ValueError as exc:
+        on = []
+        look.fail(f"RIG_ALARM_WATCH_PAGES: {exc}: nothing pages")
+    for name in rig:
+        look.read(name)
+    try:
+        look.save()
+        if cursor:
+            os.replace(relay, relay + ".taken")
+        look.page(on)
+        look.tell()
+        for v in look.venues.values():
+            decision.forget(v)
+        look.save()
+    except OSError as exc:
+        look.fail(f"the state {path} or the pace cannot be written: {exc}")
+    return 0 if look.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

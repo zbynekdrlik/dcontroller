@@ -68,16 +68,12 @@ import os
 import re
 import shutil
 import signal
-import socket
-import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -89,6 +85,7 @@ import obs_inputs  # noqa: E402
 import obs_outputs  # noqa: E402
 import obs_scene  # noqa: E402
 import rig_check  # noqa: E402
+import rig_http  # noqa: E402
 import rig_links_check  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
@@ -111,7 +108,6 @@ READ_INTERVAL_S = 10
 READ_SETTLE_S = 20
 READ_BUDGET_S = 90
 READ_TIMEOUT_S = 5
-MAX_ANSWER = 4 * 1024 * 1024
 LEASE_TIMEOUT_S = 30
 LOAD_TIMEOUT_S = 600      # the lib's every ssh / scp has its own 60 s limit
 STOP_TIMEOUT_S = 300
@@ -213,24 +209,6 @@ def _interrupt(p: subprocess.Popen) -> None:
             print(f"rig-test: pid {p.pid} still runs {wait} s after {sig.name}", file=sys.stderr)
 
 
-class _At(http.client.HTTPSConnection):
-    """HTTPS to ADDRESS for the URL's host: the SNI, the certificate's check and the Host header stay the name's
-    (dev1 resolves a venue box's name to the other venue's box, rig/facts/venues.toml)."""
-
-    def __init__(self, host: str, port: int | None, address: str, timeout: float):
-        self._tls = ssl.create_default_context()
-        super().__init__(host, port, timeout=timeout, context=self._tls)
-        self._address = address
-
-    def connect(self) -> None:
-        sock = socket.create_connection((self._address, self.port), self.timeout)
-        try:
-            self.sock = self._tls.wrap_socket(sock, server_hostname=self.host)
-        except BaseException:
-            sock.close()
-            raise
-
-
 class Ports:
     """The outside world of one run. Tests replace what reaches a network, a box or the clock."""
 
@@ -239,16 +217,7 @@ class Ports:
 
     def http_json(self, url: str, timeout: float, address: str | None = None):
         """A GET's JSON; with ADDRESS (https only) dialled there, checked as the URL's host."""
-        if address is None:
-            with urllib.request.urlopen(url, timeout=timeout) as r:
-                return json.loads(r.read(MAX_ANSWER))
-        u = urllib.parse.urlsplit(url)
-        with contextlib.closing(_At(u.hostname, u.port, address, timeout)) as c:
-            c.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""))
-            r = c.getresponse()
-            if r.status != 200:
-                raise OSError(f"HTTP {r.status}")
-            return json.loads(r.read(MAX_ANSWER))
+        return rig_http.get_json(url, timeout, address)
 
     def run(self, cmd: list, env: dict, timeout: float, abort: threading.Event | GradeWatch | None = None) -> Result:
         """One command in a session of its own. On a timeout, a stop or ABORT set (the lease lost; the grade's: or an
