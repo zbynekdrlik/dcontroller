@@ -867,7 +867,7 @@ mod tests {
         let all = ["a".to_owned()];
         let mut f = Follow::default();
         f.switched(t.clone(), &all);
-        let mut due = |f: &mut Follow| {
+        let due = |f: &mut Follow| {
             !f.pass(Some(t.clone()), &all, |_| true, &[], false)
                 .is_empty()
         };
