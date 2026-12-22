@@ -19,17 +19,27 @@ Exit: 0 PASS, 1 FAIL, 2 usage or refused.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
 import sys
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # dcontroller#259: the pin files, the box facts (strih-boxes/*.env) and obs_phase2.py are mediabox's, read from its pinned
 # helper bundle's scripts/ (rig/bin/rig_artifacts.py), never copied here.
 HERE = Path(os.environ.get("RIG_MEDIABOX_SCRIPTS") or Path(__file__).resolve().parent).resolve()
+# The pins that count are camera-box main's, read live; HERE's are the fallback (dcontroller#259 step 4)
+PINS_URL = "https://raw.githubusercontent.com/zbynekdrlik/camera-box/main/scripts"
+PINS_TIMEOUT_S = 4         # for each of the five files; the first that does not read ends the live read
+PIN_FILES = {"obs": ("obs-release.pin", r"^OBS_RELEASE_TAG=(\S+)"),
+             "dsync": ("dantesync-version-gate.sh", r"DANTESYNC_VERSION_PIN:-([0-9.]+)\}"),
+             "vcapture": ("capture-release.pin", r"^CAPTURE_RELEASE_TAG=(\S+)"),
+             "intercom-cambox": ("cambox-intercom-release.pin", r"^INTERCOM_CAMBOX_RELEASE_TAG=(\S+)"),
+             "intercom-hub": ("intercom-release.pin", r"^INTERCOM_RELEASE_TAG=(\S+)")}
 FPS = 30
 MIN_FRAMES = 0.98          # of the expected pictures over the window (two reads are never exactly the window apart)
 CAPTURE_LOST_PER_MIN = 1   # a camera's single repeated frame is a note, more is a fault
@@ -149,21 +159,41 @@ def grade(a, b, minutes, pin, cameras):
     return {"pass": not fails, "fails": fails, "notes": notes}
 
 
-def _pin(path, key):
-    m = re.search(rf"^{key}=(\S+)", (HERE / path).read_text(), re.MULTILINE)
-    if not m:
-        raise SystemExit(f"rig-links-check: {path} names no {key}")
-    return m.group(1)
+def _pin_text(path):
+    url = os.environ.get("RIG_PINS_URL") or PINS_URL  # the tests' own
+    with urllib.request.urlopen(f"{url}/{path}", timeout=PINS_TIMEOUT_S) as r:
+        return r.read(1024 * 1024).decode("utf-8")
+
+
+def _pins_of(text_of):
+    found = {}
+    for app, (path, pattern) in PIN_FILES.items():
+        m = re.search(pattern, text_of(path), re.MULTILINE)
+        if not m:
+            raise ValueError(f"{path} names no version of {app}")
+        found[app] = m.group(1)
+    return found
 
 
 def pins():
-    """The pinned version of every app the check grades, from the pin files."""
-    gate = (HERE / "dantesync-version-gate.sh").read_text()
-    return {"obs": _pin("obs-release.pin", "OBS_RELEASE_TAG"),
-            "dsync": re.search(r"DANTESYNC_VERSION_PIN:-([0-9.]+)\}", gate).group(1),
-            "vcapture": _pin("capture-release.pin", "CAPTURE_RELEASE_TAG"),
-            "intercom-cambox": _pin("cambox-intercom-release.pin", "INTERCOM_CAMBOX_RELEASE_TAG"),
-            "intercom-hub": _pin("intercom-release.pin", "INTERCOM_RELEASE_TAG")}
+    """-> (the pinned version of every app the check grades, which pins they are and when they were read, in words).
+    All of them from camera-box main, or all from the helper bundle: never a mix of the two."""
+    at = time.strftime("read at %Y-%m-%d %H:%M:%S %Z")
+    try:
+        return _pins_of(_pin_text), f"pins of camera-box main, {at}"
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        why = f"{type(e).__name__}: {e}"
+        print(f"rig-links-check: the pins of camera-box main did not read: {why}", file=sys.stderr)
+    try:
+        found = _pins_of(lambda path: (HERE / path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"no pins: camera-box main did not read ({why}), the helper bundle neither: {e}") from e
+    try:
+        version = f" {json.loads((HERE.parent / 'MEDIABOX-HELPERS.json').read_text(encoding='utf-8'))['version']}"
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"rig-links-check: the helper bundle names no version: {e!r}", file=sys.stderr)
+        version = ""
+    return found, f"pins of mediabox's helper bundle{version}, {at}: camera-box main did not read ({why})"
 
 
 def venue(name):
@@ -206,19 +236,29 @@ def _services(host):
             "stopped": {s.get("id"): s["active"] for s in services if s.get("active") in STOPPED}}
 
 
+def _side(host):
+    return {"connections": _get(f"http://{host}:8899/video-connections.json").get("connections", []), **_services(host)}
+
+
+CAMERA_KEYS = ("capture_frames", "capture_lost", "capture_dropped", "capture_corrupted", "capture_format", "capture_fps",
+               "black")
+
+
+def _camera(host):
+    d = _get(f"http://{host}:8896/video.json")
+    if not d:
+        return None
+    since = next((c.get("counters_since") for c in d.get("connections", []) if c.get("kind") == "jxs"), None)
+    return dict({k: d.get(k) for k in CAMERA_KEYS}, counters_since=since, **_services(host))
+
+
 def snapshot(v, load):
-    s = {"load": load, "cams": {}}
-    for side in ("strih", "stream"):
-        s[side] = {"connections": _get(f"http://{v[side]}:8899/video-connections.json").get("connections", []),
-                   **_services(v[side])}
-    for cam in v["cameras"]:
-        host = f"{v['camera_net']}.{60 + int(cam[3:])}"
-        d = _get(f"http://{host}:8896/video.json")
-        if d:
-            since = next((c.get("counters_since") for c in d.get("connections", []) if c.get("kind") == "jxs"), None)
-            s["cams"][cam] = dict({k: d.get(k) for k in ("capture_frames", "capture_lost", "capture_dropped", "capture_corrupted")},
-                                  counters_since=since, **_services(host))
-    return s
+    """Every box read once, all at the same time: a box that does not answer costs its own timeout only."""
+    with ThreadPoolExecutor(max_workers=len(v["cameras"]) + 2) as pool:
+        sides = {side: pool.submit(_side, v[side]) for side in ("strih", "stream")}
+        cams = {cam: pool.submit(_camera, f"{v['camera_net']}.{60 + int(cam[3:])}") for cam in v["cameras"]}
+        return {"load": load, "cams": {cam: d for cam, f in cams.items() if (d := f.result())},
+                **{side: f.result() for side, f in sides.items()}}
 
 
 class Obs:
@@ -245,7 +285,7 @@ def main(argv=None):
     p.add_argument("--drive", action="store_true", help="start and stop the stream and the recording (off air only)")
     p.add_argument("--out", help="write the result JSON here")
     a = p.parse_args(argv)
-    v, pin = venue(a.venue), pins()
+    v, (pin, pins_are) = venue(a.venue), pins()
     obs = Obs(v["stream"])
     started = []
     if a.drive and any(obs.load().values()):
@@ -270,6 +310,7 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001 - the other output still has to be stopped
                 print(f"rig-links-check: Stop{out} failed: {e}", file=sys.stderr)
     r = grade(first, last, round(min(took, a.minutes + 1), 2), pin, v["cameras"])
+    r["notes"].insert(0, pins_are)
     r.update(venue=a.venue, minutes=a.minutes, at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), start=first, end=last)
     if a.out:
         Path(a.out).write_text(json.dumps(r, indent=1))

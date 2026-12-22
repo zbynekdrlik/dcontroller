@@ -248,8 +248,9 @@ def test_a_ready_rig_under_load_passes_with_every_step_in_order(tmp_path, capsys
     assert report["verdict"] == "pass"
     assert _steps(report) == [("prepare", True), ("lease", True), ("readiness", True), ("load", True),
                               ("grade", True), ("clean-up", True), ("load totals", True)]
-    assert set(report) == {"id", "venue", "minutes", "started", "ended", "verdict", "steps"}
+    assert set(report) == {"id", "venue", "kind", "minutes", "started", "ended", "verdict", "steps"}
     assert report["id"] == "pp-test-1" and report["venue"] == "pp" and report["minutes"] == 10
+    assert report["kind"] == "test"
     assert report["started"].endswith("Z") and report["ended"].endswith("Z") and report["ended"] >= report["started"]
     for s in report["steps"]:
         assert set(s) == {"step", "ok", "lines"} and all(isinstance(x, str) for x in s["lines"])
@@ -847,7 +848,7 @@ def test_a_pinned_input_that_cannot_be_fetched_is_an_error(tmp_path):
                                                        "says 1: refused"]
 
 
-def test_the_box_facts_follow_rig_links_check_and_its_pins_come_from_the_bundle(tmp_path):
+def test_the_box_facts_follow_rig_links_check_and_its_fallback_pins_come_from_the_bundle(tmp_path):
     """The replacement of camera-box's venue and pin tests (rig/bin/PROVENANCE.md): rig_links_check.py reads
     both from RIG_MEDIABOX_SCRIPTS, and the runner's box facts dial the boxes by the same rule."""
     scripts = _bundle(tmp_path) / "mediabox-helpers" / "scripts"
@@ -858,8 +859,10 @@ def test_the_box_facts_follow_rig_links_check_and_its_pins_come_from_the_bundle(
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout)
     assert got["here"] == str(scripts.resolve())
-    assert got["pins"] == {"obs": "v0.4.87", "dsync": "1.35.26", "vcapture": "v1.9.1", "intercom-cambox": "v1.9.60",
-                           "intercom-hub": "v1.9.63"}
+    pins, said = got["pins"]
+    assert said.startswith("pins of mediabox's helper bundle, read at ") and "camera-box main did not read (" in said
+    assert pins == {"obs": "v0.4.87", "dsync": "1.35.26", "vcapture": "v1.9.1", "intercom-cambox": "v1.9.60",
+                    "intercom-hub": "v1.9.63"}
     mine = rt.box_facts(scripts, "pp")
     assert mine["cameras"] == got["venue"]["cameras"] == ["cam1", "cam4", "cam6", "cam7"]
     assert mine["stream"] == got["venue"]["stream"] == "stream-pp.remote.lan"

@@ -4,8 +4,10 @@ or each problem by name (owner 18.12.2026 ~19:25: "vzdy vsetko pozapiname a dam 
 report ci je vsetko pod zatazou ok alebo je nejaky problem a aky").
 
     rig-test --venue pp --minutes 10 [--readiness-url URL] [--out FILE] [--id ID]
+    rig-test --venue pp --kind check [the same]
 
-The steps, in order, each one entry of the report (rig_test_store.py holds its format):
+A `check` (step 4, `RigCheck`) changes nothing on the rig, takes no lease and is done in about a minute: its steps are
+below the test's. The steps of the test, in order, each one entry of the report (rig_test_store.py holds its format):
   prepare      the pinned inputs (rig/pins.toml: mediabox's helper bundle, vstack's probe tools), the venue's box
                facts from the bundle, the login files (by name, never read here) and the tools the load and the
                grade run (bash, sshpass, ssh, scp, curl, timeout, setsid, Python's websocket for obs_phase2.py,
@@ -36,6 +38,18 @@ The steps, in order, each one entry of the report (rig_test_store.py holds its f
   load totals  the load's own totals at its stop: every monitor received frames, every phone got bytes, the
                shading panel served previews (camera-box 18.12.2026: a load that did not run fails the test)
 The first step that fails ends the run, after the clean-up.
+
+The steps of a check, every one run whatever the others say (rig_check.py judges, every fault by machine):
+  prepare         the helper bundle, the venue's box facts, Python's websocket
+  readiness       as the test reads it
+  versions        every app against its pin: camera-box main's read live, else the helper bundle's (the report says
+                  which; the test's grade has the same rule, rig_links_check.pins)
+  cameras         each camera's input: the format rig/facts/venues.toml declares, pictures counting, not black
+  strih inputs    each camera's JPEG XS input on the strih: on its declared camera, its pictures coming
+  OBS             no test marker burned into an input; a recording with no event live is a fault
+  intercom        runs on each camera whose box facts name it
+  shading relays  each camera's answers the strih's shading panel
+What was not read fails its step.
 
 Verdict and exit: pass 0; fail 1 (the rig: not ready, the load not running, a link or a version off, a clean-up
 problem); error 2 (the test could not judge: an input or a tool missing, the lease held by another holder or lost,
@@ -71,14 +85,17 @@ from pathlib import Path
 HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import rig_artifacts  # noqa: E402
+import obs_inputs  # noqa: E402
 import obs_outputs  # noqa: E402
 import obs_scene  # noqa: E402
+import rig_check  # noqa: E402
 import rig_links_check  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
 LEASE_LIB = HERE.parent / "lib" / "rig-lease.sh"
 LOAD_SH = HERE / "rig-test-load.sh"
 LINKS_CHECK = HERE / "rig_links_check.py"
+OBS_INPUTS = HERE / "obs_inputs.py"
 OBS_OUTPUTS = HERE / "obs_outputs.py"
 OBS_SCENE = HERE / "obs_scene.py"
 OBS_NAME = "the stream PC's OBS"
@@ -99,6 +116,7 @@ LEASE_TIMEOUT_S = 30
 LOAD_TIMEOUT_S = 600      # the lib's every ssh / scp has its own 60 s limit
 STOP_TIMEOUT_S = 300
 OBS_TIMEOUT_S = int(obs_outputs.DEADLINE_S) + 20  # obs_outputs.py ends by its own deadline, printing what it did
+INPUTS_TIMEOUT_S = 2 * int(obs_inputs.DEADLINE_S) + 20  # the same for obs_inputs.py, one deadline for each box
 SCENE_TIMEOUT_S = int(obs_scene.DEADLINE_S) + 20  # the same for obs_scene.py
 # rig_links_check past its window: the drive's 16 s, two snapshots of up to ~12 reads of 10 s each, OBS's calls
 GRADE_EXTRA_S = 600
@@ -115,6 +133,7 @@ HOLD_EXTRA_S = (READ_BUDGET_S + READ_INTERVAL_S + 2 * OBS_TIMEOUT_S + 3 * READ_T
                 + SCENE_TIMEOUT_S + GRADE_EXTRA_S + 5 * KILL_S + CLEANUP_S + 60)
 EVENT_EVERY_S = 10        # how often restreamer is asked during the grade whether an event is live
 POLL_S = 1.0              # how often a running command looks whether the lease was lost
+CHECK_WINDOW_S = 12       # between the check's two reads of the boxes: they publish their counters every 5 s
 TAIL = 15
 EXIT = {"pass": 0, "fail": 1, "error": 2}
 
@@ -344,8 +363,9 @@ def obs_lines(found: dict, how: str) -> tuple:
 def box_facts(scripts: Path, venue: str) -> dict:
     """The venue's boxes from mediabox's box facts (the helper bundle's `strih-boxes/*.env`): rig_links_check's own
     `venue()` (the cameras, the strih and the stream box as this machine dials them, the cameras' net), plus the
-    strih's LAN address (the stream box's view of it, for the phone and shading loops), its NDI prefix and what the
-    stream box's test scene is made of (`dev_scene`: `clip` = no sound of the program). Raises ValueError naming what
+    strih's LAN address (the stream box's view of it, for the phone and shading loops), its NDI prefix, its
+    JPEG XS inputs (`jxs_cameras`, `STRIH_JXS_CAMERAS` as it stands) and what the stream box's test scene is made of
+    (`dev_scene`: `clip` = no sound of the program). Raises ValueError naming what
     is missing."""
     rig_links_check.HERE = Path(scripts)  # the module reads its facts from HERE at call time
     dev_scene = ""
@@ -366,7 +386,7 @@ def box_facts(scripts: Path, venue: str) -> dict:
     if need or not v["cameras"]:
         raise ValueError(f"the strih of venue '{venue}' lacks {', '.join(need) or 'STRIH_CAMERAS'}")
     return dict(v, strih_lan=strih["STRIH_IP"].strip(), ndi_prefix=strih["STRIH_NDI_PREFIX"].strip(),
-                dev_scene=dev_scene)
+                jxs_cameras=strih.get("STRIH_JXS_CAMERAS", "").strip(), dev_scene=dev_scene)
 
 
 def read_readiness(ports: Ports, url: str, address: str | None = None) -> tuple:
@@ -619,6 +639,8 @@ def install_stop_handlers() -> None:
 class RigTest:
     """One run: the steps, the clean-up, the report."""
 
+    kind = "test"
+
     def __init__(self, ports: Ports, run_id: str, venue: str, minutes: int, facts: dict, out: str,
                  readiness_url: str | None = None, beat_every: float = BEAT_S, event_every: float = EVENT_EVERY_S):
         self.ports, self.id, self.venue, self.minutes, self.facts, self.out = ports, run_id, venue, minutes, facts, out
@@ -626,7 +648,8 @@ class RigTest:
         self.url = readiness_url or facts["readiness_url"]
         self.address = None if readiness_url else facts["readiness_address"]
         self.beat_every, self.event_every = beat_every, event_every
-        self.report = {"id": run_id, "venue": venue, "minutes": minutes, "started": store.utc(ports.now()),
+        self.report = {"id": run_id, "venue": venue, "kind": self.kind, "minutes": minutes,
+                       "started": store.utc(ports.now()),
                        "ended": None, "verdict": None, "steps": []}
         self.boxes, self.scripts, self.probe, self.work = None, None, None, None
         self.lease, self.lease_held, self.beater = None, False, None
@@ -658,6 +681,10 @@ class RigTest:
             raise Failed(step, error)
 
     # -- the steps -----------------------------------------------------------------------------------------
+    def _websocket_missing(self) -> list:
+        return [] if self.ports.python_has("websocket") else [
+            "missing: the Python module websocket (websocket-client), which obs_phase2.py talks to OBS with"]
+
     def prepare(self) -> Step:
         lines, ok = [], True
         try:
@@ -687,10 +714,8 @@ class RigTest:
         if missing:
             ok = False
             lines.append(f"missing on this machine: {', '.join(missing)}")
-        if not self.ports.python_has("websocket"):
-            ok = False
-            lines.append("missing: the Python module websocket (websocket-client), which obs_phase2.py drives OBS with")
-        return Step("prepare", ok, lines)
+        no_websocket = self._websocket_missing()
+        return Step("prepare", ok and not no_websocket, lines + no_websocket)
 
     def _load_env(self) -> dict:
         b = self.boxes
@@ -994,7 +1019,8 @@ class RigTest:
         global _CLEANING
         _CLEANING = True
         try:
-            ok = self.add(self.clean_up()).ok
+            cleaned = self.clean_up()
+            ok = cleaned is None or self.add(cleaned).ok
             if self.load_started:
                 monitors, phones = planned_load(self.load_started)
                 try:
@@ -1013,9 +1039,83 @@ class RigTest:
                 shutil.rmtree(self.work, ignore_errors=True)
 
 
+class RigCheck(RigTest):
+    """The test's sibling without load (#259 step 4): it reads the venue and changes nothing, so it takes no lease and
+    has no clean-up. Every step runs, so one report names every fault."""
+
+    kind = "check"
+
+    def prepare(self) -> Step:
+        try:
+            self.scripts = self.ports.artifact("mediabox-helpers") / "scripts"
+            self.boxes = box_facts(self.scripts, self.venue)
+            self.declared = rig_check.declared(self.scripts, self.boxes)
+        except (rig_artifacts.ArtifactError, KeyError) as exc:
+            return Step("prepare", False, [f"a pinned input is missing: {exc}"])
+        except (OSError, ValueError) as exc:
+            return Step("prepare", False, [str(exc)])
+        b, no_websocket = self.boxes, self._websocket_missing()
+        return Step("prepare", not no_websocket, no_websocket + [
+            f"mediabox helpers: {self.scripts}",
+            f"{self.venue}: cameras {' '.join(b['cameras'])}, strih {b['strih']}, stream {b['stream']}"])
+
+    def _obs_boxes(self) -> dict:
+        """obs_inputs.py's answer; one that gave none is the error of both boxes."""
+        cmd = [sys.executable, str(OBS_INPUTS), "--venue", self.venue]
+        try:
+            r = self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), INPUTS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            why = f"no answer in {INPUTS_TIMEOUT_S} s"
+        else:
+            found = obs_inputs.parse(r.out) if r.rc == 0 else None
+            if found is not None:
+                return found
+            why = " / ".join([f"rc {r.rc}"] + _tail(r.err, 1))
+        return {side: {"error": why} for side in obs_inputs.SIDES}
+
+    def _shading(self) -> tuple:
+        url = f"http://{self.boxes['strih']}:{rig_check.SHADING_PORT}/api/status"
+        try:
+            return self.ports.http_json(url, READ_TIMEOUT_S), ""
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+
+    def _judged(self):
+        """(step, its judgement) in order; a judgement that raises is that step's own fault, the rest still run."""
+        cams = self.boxes["cameras"]
+        first = rig_links_check.snapshot(self.boxes, None)
+        self.ports.sleep(CHECK_WINDOW_S)
+        last = rig_links_check.snapshot(self.boxes, None)
+        obs = self._obs_boxes()
+        yield "versions", lambda: rig_check.versions(last, cams, *rig_links_check.pins())
+        yield "cameras", lambda: rig_check.cameras(first, last, cams, self.facts["camera_input"])
+        yield "strih inputs", lambda: rig_check.strih_inputs(first, last, obs["strih"], cams, self.declared["ports"])
+        yield "OBS", lambda: rig_check.outputs(obs, *self._event_live())
+        yield "intercom", lambda: rig_check.intercom(last, self.declared["intercom"])
+        yield "shading relays", lambda: rig_check.relays(*self._shading(), cams)
+
+    def steps(self) -> None:
+        self.need(self.prepare(), error=True)
+        done = [self.add(readiness(self.ports, self.url, address=self.address))]
+        for name, judge in self._judged():
+            try:
+                ok, lines = judge()
+            except Exception as exc:  # noqa: BLE001 - a box's answer of an unknown shape hides no other step
+                traceback.print_exc()
+                ok, lines = False, [f"FAIL: not read: {type(exc).__name__}: {exc}"]
+            done.append(self.add(Step(name, ok, lines)))
+        failed = [s for s in done if not s.ok]
+        if failed:
+            raise Failed(failed[0], error=False)
+
+    def clean_up(self) -> Step | None:
+        return None
+
+
 def summary(report: dict, out: str) -> str:
-    rows = [f"RIG TEST {report['id']}: {str(report.get('verdict')).upper()} ({report['venue']}, "
-            f"{report['minutes']} min)"]
+    how_long = "check" if report["kind"] == "check" else f"{report['minutes']} min"
+    rows = [f"RIG {report['kind'].upper()} {report['id']}: {str(report.get('verdict')).upper()} ({report['venue']}, "
+            f"{how_long})"]
     for s in report["steps"]:
         rows.append(f"  {s['step']:<12} {'ok' if s['ok'] else 'FAIL'}")
         rows += [f"      {ln}" for ln in s["lines"] if not s["ok"]]
@@ -1029,7 +1129,7 @@ def _refused(a, now: datetime, why: str, write: bool = True) -> int:
     runner's (it holds its lock), never touched."""
     print(f"rig-test: refused: {why}", file=sys.stderr)
     if write and a.out and a.id and store.ID.fullmatch(a.id):
-        report = {"id": a.id, "venue": a.venue, "minutes": a.minutes, "started": store.utc(now),
+        report = {"id": a.id, "venue": a.venue, "kind": a.kind, "minutes": a.minutes, "started": store.utc(now),
                   "ended": store.utc(now), "verdict": "error",
                   "steps": [{"step": "refused", "ok": False, "lines": [why]}]}
         try:
@@ -1042,11 +1142,14 @@ def _refused(a, now: datetime, why: str, write: bool = True) -> int:
 def main(argv=None, ports: Ports | None = None) -> int:
     p = argparse.ArgumentParser(description="dcontroller#259: the on-demand rig test of a venue")
     p.add_argument("--venue", required=True)
-    p.add_argument("--minutes", type=int, default=10)
+    p.add_argument("--kind", choices=store.KINDS, default="test")
+    p.add_argument("--minutes", type=int, default=10, help="how long a test grades under load; a check has none")
     p.add_argument("--readiness-url")
     p.add_argument("--out", help="the report file (default <$RIG_TEST_DIR or /var/lib/rig-test>/<id>.json)")
     p.add_argument("--id", help="the run's id (the rig server names it; default: a new one)")
     a = p.parse_args(argv)
+    if a.kind == "check":
+        a.minutes = 0
     _reset_stop()
     ports = ports or Ports()
     now = ports.now()
@@ -1056,7 +1159,7 @@ def main(argv=None, ports: Ports | None = None) -> int:
         return _refused(a, now, str(exc))
     if a.venue not in venues:
         return _refused(a, now, f"unknown venue '{a.venue}' (known: {', '.join(venues) or 'none'})")
-    if a.minutes not in MINUTES:
+    if a.kind == "test" and a.minutes not in MINUTES:
         return _refused(a, now, f"--minutes must be {MINUTES.start}..{MINUTES.stop - 1}")
     run_id = a.id or store.new_id(a.venue, now)
     if not store.ID.fullmatch(run_id):
@@ -1067,7 +1170,7 @@ def main(argv=None, ports: Ports | None = None) -> int:
         out = a.out or store.report_path(store.report_dir(), run_id)
     except store.StoreError as exc:
         return _refused(a, now, str(exc))
-    test = RigTest(ports, run_id, a.venue, a.minutes, venues[a.venue], out, a.readiness_url)
+    test = (RigCheck if a.kind == "check" else RigTest)(ports, run_id, a.venue, a.minutes, venues[a.venue], out, a.readiness_url)
     with contextlib.ExitStack() as held:
         try:
             held.enter_context(store.runner_lock(out))
