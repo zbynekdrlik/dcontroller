@@ -365,8 +365,9 @@ def box_facts(scripts: Path, venue: str) -> dict:
                 jxs_cameras=strih.get("STRIH_JXS_CAMERAS", "").strip(), dev_scene=dev_scene)
 
 
-def read_readiness(ports: Ports, url: str, address: str | None = None) -> tuple:
-    """One read: ("items", [(name, state, why)]) | ("unreachable", reason) | ("bad", reason)."""
+def read_readiness(ports: Ports, url: str, address: str | None = None, test_camera: str | None = None) -> tuple:
+    """One read: ("items", [(name, state, why)]) | ("unreachable", reason) | ("bad", reason). TEST_CAMERA: the camera
+    whose shading control is off on purpose (the rig stands in TEST): that is its state then."""
     try:
         data = ports.http_json(url, READ_TIMEOUT_S, address)
     except (OSError, http.client.HTTPException) as exc:  # before ValueError: a certificate error is both
@@ -382,8 +383,14 @@ def read_readiness(ports: Ports, url: str, address: str | None = None) -> tuple:
         name = it.get("name") if isinstance(it.get("name"), str) and it.get("name") else "(unnamed)"
         state = it.get("state") if isinstance(it.get("state"), str) else "(no state)"
         why = it.get("why") if isinstance(it.get("why"), str) else ""
+        read = it.get("read") if isinstance(it.get("read"), dict) else {}
+        if test_camera and state != "ok" and read.get("pointer") == f"/cameras/{test_camera}/control":
+            state, why = rig_check.ON_PURPOSE, ""
         parsed.append((name, state, why))
     return ("items", parsed)
+
+
+FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
 
 
 def _agree_key(read: tuple):
@@ -392,15 +399,16 @@ def _agree_key(read: tuple):
 
 
 def _all_ok(read: tuple) -> bool:
-    return read[0] == "items" and bool(read[1]) and all(s == "ok" for _, s, _ in read[1])
+    return read[0] == "items" and bool(read[1]) and all(s in FINE for _, s, _ in read[1])
 
 
-def readiness(ports: Ports, url: str, abort: threading.Event | None = None, address: str | None = None) -> Step:
+def readiness(ports: Ports, url: str, abort: threading.Event | None = None, address: str | None = None,
+              test_camera: str | None = None) -> Step:
     """Read until two reads agree (all ok at once, else after READ_SETTLE_S), at most READ_BUDGET_S."""
     box = f"the venue's dcontroller ({url} at {address})" if address else f"the venue's dcontroller ({url})"
     t0, prev, reads, agreed = ports.monotonic(), None, 0, False
     while True:
-        cur = read_readiness(ports, url, address)
+        cur = read_readiness(ports, url, address, test_camera)
         reads += 1
         elapsed = ports.monotonic() - t0
         agreed = prev is not None and _agree_key(prev) == _agree_key(cur)
@@ -421,11 +429,13 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
     if not body:
         return Step("readiness", False, lines + ["the venue's dcontroller names nothing the event needs "
                                                  "(no [[event]] in its config)"])
-    bad = [f"{n}: {s} ({w})" if w else f"{n}: {s}" for n, s, w in body if s != "ok"]
+    bad = [f"{n}: {s} ({w})" if w else f"{n}: {s}" for n, s, w in body if s not in FINE]
+    off = [f"{n}: {s}" for n, s, _ in body if s == rig_check.ON_PURPOSE]
     ok_names = [n for n, s, _ in body if s == "ok"]
     if agreed and not bad:
-        return Step("readiness", True, [f"all {len(body)} ready ({reads} reads): {', '.join(ok_names)}"])
-    return Step("readiness", False, lines + bad + ([f"ready: {', '.join(ok_names)}"] if ok_names else []))
+        how_many = f"{len(ok_names)}" if off else f"all {len(body)}"
+        return Step("readiness", True, [f"{how_many} ready ({reads} reads): {', '.join(ok_names)}"] + off)
+    return Step("readiness", False, lines + bad + off + ([f"ready: {', '.join(ok_names)}"] if ok_names else []))
 
 
 # ndi-recv-probe's `rate: 30.0 fps (150 frames / 5.01s)` (its last line when the stop ends it) or `TOTAL: … = 29.80 fps`
@@ -980,7 +990,7 @@ class RigTest:
         self.need(step, error=True)
         self.beater = Beater(self.lease, self.abort, self.beat_every)
         self.beater.start()
-        self.need(readiness(self.ports, self.url, self.abort, self.address))
+        self.need(readiness(self.ports, self.url, self.abort, self.address, self.test_camera))
         step, error = self.load()
         self.need(step, error=error)
         step, error = self.grade()
@@ -1106,7 +1116,8 @@ class RigCheck(RigTest):
 
     def steps(self) -> None:
         self.need(self.prepare(), error=True)
-        done = [s for s in (self.mode(), self.add(readiness(self.ports, self.url, address=self.address))) if s]
+        done = [s for s in [self.mode()] if s]
+        done.append(self.add(readiness(self.ports, self.url, address=self.address, test_camera=self.test_camera)))
         for name, judge in self._judged():
             try:
                 ok, lines = judge()
