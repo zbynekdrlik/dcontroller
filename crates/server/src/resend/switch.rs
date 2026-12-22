@@ -47,13 +47,8 @@ pub struct Done {
     pub message: String,
     /// The state read after the switch, to show at once.
     pub read: Option<ResendState>,
-}
-
-impl Done {
-    /// The link was as asked already.
-    pub fn unchanged(&self) -> bool {
-        self.ok && self.before == self.after
-    }
+    /// The device says its link was so already: nothing changed.
+    pub unchanged: bool,
 }
 
 /// What an outcome says, and whether the link is as asked.
@@ -108,6 +103,7 @@ pub fn switch_with(link: &mut impl Link, source: &str, on: bool, automatic: bool
                     "refused: the receiver does not answer its resend state ({e}): nothing switched"
                 ),
                 read: None,
+                unchanged: false,
             };
         }
     };
@@ -121,6 +117,7 @@ pub fn switch_with(link: &mut impl Link, source: &str, on: bool, automatic: bool
         Ok(sw) if sw.outcome == Outcome::Unchanged => Some(on),
         _ => None,
     });
+    let unchanged = matches!(&sent, Ok(sw) if sw.outcome == Outcome::Unchanged);
     let on_off = |b: bool| if b { "on" } else { "off" };
     let (ok, message, after) = match sent {
         Err(e) => (false, format!("no answer to the switch ({e})"), read_back),
@@ -154,6 +151,7 @@ pub fn switch_with(link: &mut impl Link, source: &str, on: bool, automatic: bool
         ok,
         message,
         read,
+        unchanged,
     }
 }
 
@@ -304,7 +302,7 @@ impl Switcher {
             message: logged(&done.message, because),
             ..dapi::ChangeEntry::default()
         };
-        if log == Log::Every || !done.unchanged() {
+        if log == Log::Every || !done.unchanged {
             changes.log_made(&entry);
         }
         if let Some(s) = done.read.take() {
@@ -331,6 +329,7 @@ impl Switcher {
                     ok: false,
                     message,
                     read: None,
+                    unchanged: false,
                 },
                 receiver.to_owned(),
                 false,

@@ -32,9 +32,9 @@ pub trait Switch {
 }
 
 /// What switching a link on that may have been off came to: `None` when it
-/// was on already, else whether it was taken, and its words.
+/// was on already (also for a slot listed off for its counts alone), else whether it was taken, and its words.
 pub fn cleared(done: &Done) -> Option<(bool, String)> {
-    (!done.unchanged()).then(|| (done.ok, done.message.clone()))
+    (!done.unchanged).then(|| (done.ok, done.message.clone()))
 }
 
 /// A re-routed receiver whose link may have to move.
