@@ -635,6 +635,7 @@ impl Scenes {
                 self.settings.follow().unread(&read.shown.service);
                 continue;
             }
+            self.settings.follow().read(&read.shown.service);
             if !self.arrive_at(store, changes, &target, &due.by, read)? {
                 return Ok(());
             }

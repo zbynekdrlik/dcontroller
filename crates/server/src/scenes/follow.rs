@@ -236,6 +236,13 @@ impl Follow {
         }
     }
 
+    /// `device` answered its read: its unread ones count anew.
+    pub fn read(&mut self, device: &str) {
+        if let Some(w) = self.waiting.get_mut(&device.to_ascii_lowercase()) {
+            w.unread = 0;
+        }
+    }
+
     /// `target` is the one followed now.
     pub fn is_target(&self, target: &Target) -> bool {
         self.target.as_ref() == Some(target)
@@ -260,8 +267,9 @@ impl Follow {
 }
 
 /// Follows the last scene switched to every [`EVERY`], until `stop`: its
-/// receivers on one thread, its services on another, so a service that
-/// answers slowly holds up no receiver's arrival.
+/// receivers on one thread, its services on another, so reading a service
+/// that answers slowly holds up no receiver's arrival (setting one takes
+/// the switch lock, as a receiver's does).
 pub fn start(
     scenes: Arc<super::Scenes>,
     store: Arc<Store>,
@@ -847,5 +855,36 @@ mod tests {
         assert_eq!(a.len(), ARRIVALS_MAX);
         assert_eq!(a[0].device, "d3");
         assert_eq!(a.last().unwrap().device, format!("d{}", ARRIVALS_MAX + 2));
+    }
+
+    /// Unread reads count in a row: an answered one starts them anew.
+    #[test]
+    fn an_answered_read_ends_the_rest_an_unread_service_was_given() {
+        let t = Target {
+            name: "s".into(),
+            at: 1,
+        };
+        let all = ["a".to_owned()];
+        let mut f = Follow::default();
+        f.switched(t.clone(), &all);
+        let mut due = |f: &mut Follow| {
+            !f.pass(Some(t.clone()), &all, |_| true, &[], false)
+                .is_empty()
+        };
+        assert!(!due(&mut f) && due(&mut f));
+        for _ in 1..UNREAD_FAST {
+            f.unread("a");
+            assert!(due(&mut f));
+        }
+        f.read("a");
+        f.unread("a");
+        assert!(due(&mut f), "one unread read is no row of them");
+        f.unread("a");
+        assert!(due(&mut f));
+        f.unread("a");
+        for _ in 1..UNREAD_EVERY {
+            assert!(!due(&mut f));
+        }
+        assert!(due(&mut f));
     }
 }

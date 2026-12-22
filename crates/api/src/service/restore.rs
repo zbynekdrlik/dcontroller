@@ -91,14 +91,15 @@ fn over(
     match (now, saved) {
         (Value::Object(n), Value::Object(s)) => objects(w, node, n, s, at, kept),
         // Set or taken off as a whole.
-        (Value::Null, _) => fresh(w, node, None, saved, at),
+        (Value::Null, _) => fresh(w, node, None, &[], saved, at),
         (_, Value::Null) => Ok(Value::Null),
         _ if now.is_object() != saved.is_object() || now.is_array() != saved.is_array() => {
             Err(w.other_shape(at, "is of another kind now"))
         }
         // One value by two spellings (50, 50.0) stays as the service has it.
+        _ if same(now, saved) => Ok(now.clone()),
         _ => {
-            let v = fresh(w, node, Some(now), saved, at)?;
+            let v = fresh(w, node, Some(now), &[], saved, at)?;
             Ok(if same(now, &v) { now.clone() } else { v })
         }
     }
@@ -144,7 +145,7 @@ fn objects(
         if c.is_none() {
             return Err(w.other_shape(at, "is not there now"));
         }
-        out.insert(k.clone(), fresh(w, c, None, s, at)?);
+        out.insert(k.clone(), fresh(w, c, None, &[], s, at)?);
         at.pop();
     }
     Ok(Value::Object(out))
@@ -153,11 +154,13 @@ fn objects(
 /// `saved` as a new value of `node`, taken whole: what is `now` there (a
 /// list's item by its number) gives only the keys the operator does not
 /// set, and a new item never carries one (contract §1.3). A key its schema
-/// does not name is another shape here too.
+/// does not name is another shape here too, unless one of `peers` (the
+/// list's items now) has it.
 fn fresh(
     w: &Walk<'_>,
     node: Option<&Value>,
     now: Option<&Value>,
+    peers: &[Value],
     saved: &Value,
     at: &mut Vec<String>,
 ) -> Result<Value, String> {
@@ -165,28 +168,42 @@ fn fresh(
     match saved {
         Value::Array(list) => {
             let item = node.and_then(|n| n.get("items")).filter(|i| i.is_object());
+            let peers = now.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             let mut out = Vec::with_capacity(list.len());
             for (i, x) in list.iter().enumerate() {
                 at.push(i.to_string());
-                out.push(fresh(w, item, now.and_then(|n| n.get(i)), x, at)?);
+                out.push(fresh(w, item, peers.get(i), peers, x, at)?);
                 at.pop();
             }
             Ok(Value::Array(out))
         }
         Value::Object(o) => {
-            // Its schema lists its keys and lets no other in by a word.
+            // Its schema lists its keys and names no others beside them.
             let closed = node.is_some_and(|n| {
-                n.get("properties").is_some() && n.get("additionalProperties") != Some(&true.into())
+                n.get("properties").is_some()
+                    && n.get("additionalProperties") != Some(&true.into())
+                    && ["oneOf", "anyOf", "allOf"]
+                        .iter()
+                        .all(|k| n.get(k).is_none())
             });
+            let there = |k: &str| now.into_iter().chain(peers).any(|n| n.get(k).is_some());
             let own = |k: &str| child(node, k).is_some_and(|c| hidden(w.schema, c));
             let mut out = Map::new();
             for (k, x) in o.iter().filter(|(k, _)| !own(k)) {
                 let c = child(node, k);
                 at.push(k.clone());
-                if closed && c.is_none() {
+                if closed && c.is_none() && !there(k) {
+                    // Stored as not set (`with_unset`), and gone since.
+                    if x.is_null() {
+                        at.pop();
+                        continue;
+                    }
                     return Err(w.other_shape(at, "is not there now"));
                 }
-                out.insert(k.clone(), fresh(w, c, now.and_then(|n| n.get(k)), x, at)?);
+                out.insert(
+                    k.clone(),
+                    fresh(w, c, now.and_then(|n| n.get(k)), &[], x, at)?,
+                );
                 at.pop();
             }
             for (k, n) in now.and_then(Value::as_object).into_iter().flatten() {
@@ -219,7 +236,11 @@ fn unset_in(root: &Value, node: &Value, v: &Value) -> Value {
             (k.clone(), x)
         })
         .collect();
-    let named = node.get("properties").and_then(Value::as_object);
+    // A map's item that is not there is no key left unset.
+    let named = node
+        .get("properties")
+        .filter(|_| items_of_map(node).is_none())
+        .and_then(Value::as_object);
     for (k, c) in named.into_iter().flatten() {
         if !o.contains_key(k) && unnull(root, c).1 && !hidden(root, c) {
             out.insert(k.clone(), Value::Null);
