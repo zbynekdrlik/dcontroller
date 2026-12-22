@@ -640,6 +640,14 @@ rig_lease_acquire() {
   local stale_secs="${6:-5400}"
   local declared="${RIG_LEASE_RESOURCES:-}" resolved="" resolve_rc=0
 
+  # dcontroller#293: the limit judges the OTHER holders, which beat every 30 s. One below the remote
+  # holders' own 180 s calls a live holder dead (22.12.2026: a "10" dropped camera-box's live hold).
+  case "$stale_secs" in "" | *[!0123456789]*) stale_secs=5400 ;; esac
+  if [ "$stale_secs" -lt 180 ]; then
+    echo "[rig-lease] the stale limit ${stale_secs} s is below 180 s, which a holder that beats can miss: 180 s is used." >&2
+    stale_secs=180
+  fi
+
   if [ -n "${declared//[[:space:],]/}" ]; then
     resolved="$(rig_lease_resources_resolve "$declared")" || resolve_rc=$?
     if [ "$resolve_rc" -ne 0 ] || [ -z "$resolved" ]; then
