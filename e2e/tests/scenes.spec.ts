@@ -92,7 +92,7 @@ test.describe("scenes", () => {
       await subscribe(page, { channel: "Mix R", device: DEVICE });
       await page.getByTestId("scene-switch").click();
       await confirm(page, /^Switch to scene /);
-      await expect(page.getByTestId("scene-line")).toHaveText(/^Not switched: the receivers changed since the preview/);
+      await expect(page.getByTestId("scene-line")).toHaveText(/^Not switched: the receivers or the scene changed since the preview/);
       await expect(page.getByTestId("scene-changes")).toHaveText("0 change(s)");
       expect((await page.request.get("/api/scenes").then((r) => r.json())).length).toBe(scenesBefore);
       expect((await stageR(page)).source).toEqual({ channel: "Mix R", device: DEVICE });
