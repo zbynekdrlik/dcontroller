@@ -20,7 +20,8 @@ below the test's. The steps of the test, in order, each one entry of the report 
                A lease lost while the test runs stops the step running at once
   readiness    the venue dcontroller's GET /api/readiness (#294), read every 10 s until two reads agree; a read
                that is not all ok waits until 20 s have passed (a video line reads idle for ~10 s after a
-               restart). Every item ok, else each one not ok by name with its reason
+               restart). Every item ok, else each one not ok by name with its reason: the test fails, and its load
+               runs all the same (22.12.2026: stage TVs that were off hid what the rig loses). Not read = the end
   load         nothing starts while the stream PC may serve an event: its OBS streams or records, or is not read, or
                its restreamer has an event live (= an error). Then the event load (rig/lib/e2e-production-load.sh,
                camera-box issue 1569): cambox monitors on the intercom NDI, phones on the hub's MJPEG, the shading
@@ -40,7 +41,7 @@ below the test's. The steps of the test, in order, each one entry of the report 
                the lease released
   load totals  the load's own totals at its stop: every monitor received frames, every phone got bytes, the
                shading panel served previews (camera-box 18.12.2026: a load that did not run fails the test)
-The first step that fails ends the run, after the clean-up.
+Any other step that fails ends the run, after the clean-up.
 
 The steps of a check, every one run whatever the others say (rig_check.py judges, every fault by machine):
   mode            as the test reads it; in TEST the test camera's intercom and shading relay off and the test marker
@@ -202,6 +203,7 @@ class Step:
     step: str
     ok: bool
     lines: list
+    unready: bool = False  # the readiness was read and names things not ready: the load runs all the same
 
     def as_json(self) -> dict:
         return {"step": self.step, "ok": self.ok, "lines": [str(x) for x in self.lines]}
@@ -455,7 +457,8 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
     if agreed and not bad:
         how_many = f"{len(ok_names)}" if off else f"all {len(body)}"
         return Step("readiness", True, [f"{how_many} ready ({reads} reads): {', '.join(ok_names)}"] + off)
-    return Step("readiness", False, lines + bad + off + ([f"ready: {', '.join(ok_names)}"] if ok_names else []))
+    return Step("readiness", False, lines + bad + off + ([f"ready: {', '.join(ok_names)}"] if ok_names else []),
+                unready=True)
 
 
 # ndi-recv-probe's `rate: 30.0 fps (150 frames / 5.01s)` (its last line when the stop ends it) or `TOTAL: … = 29.80 fps`
@@ -662,6 +665,7 @@ class RigTest:
         self.lease, self.lease_held, self.beater = None, False, None
         self.abort = threading.Event()
         self.load_tried, self.load_started = False, ""
+        self.unready = False  # something the event needs was not ready: the verdict is fail, whatever the load gives
         # obs_was_off: OBS read both outputs off right before the grade, which then ran: the clean-up checks OBS.
         # grade_refused: it exited 2, so it started nothing. grade_left_on: it may have left an output on (it was
         # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
@@ -1020,7 +1024,12 @@ class RigTest:
             raise Failed(mode, error=False)
         self._take_lease(Lease(self.ports, self.id, self.venue, self.facts["lease"], self.minutes * 60 + HOLD_EXTRA_S,
                                f"dcontroller rig test of {self.venue}, {self.minutes} min under the event's load (#259)"))
-        self.need(readiness(self.ports, self.url, self.abort, self.address, self.test_camera))
+        ready = readiness(self.ports, self.url, self.abort, self.address, self.test_camera)
+        if ready.unready:
+            self.unready = True
+            self.add(ready)
+        else:
+            self.need(ready)
         step, error = self.load()
         self.need(step, error=error)
         step, error = self.grade()
@@ -1063,7 +1072,7 @@ class RigTest:
         finally:
             _CLEANING = True  # before the call: no stop may land between here and the clean-up
             cleaned = self.finish()
-        failed = failed or not cleaned
+        failed = failed or self.unready or not cleaned
         error = error or bool(self.beater is not None and self.beater.lost)
         self.report["verdict"] = "error" if error else "fail" if failed else "pass"
         self.report["ended"] = store.utc(self.ports.now())
