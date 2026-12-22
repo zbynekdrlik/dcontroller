@@ -138,3 +138,16 @@ def test_a_service_that_is_stopped_is_said_so_not_as_an_unread_version(monkeypat
     assert "cam2 intercom-cambox: not running (inactive)" in fails
     assert "cam2 dsync: version not read" in fails and not any("cam2 vcapture" in f for f in fails), fails
     assert not any("obs" in f for f in fails), "a state that says nothing is graded by the version"
+
+
+@pytest.mark.parametrize("state, fails", [("on", []), ("off", ["stream obs: not running (inactive)"]),
+                                          (None, ["stream obs: not running (inactive)"])])
+def test_an_app_that_says_it_is_on_runs_whatever_its_unit_says(monkeypatch, state, fails):
+    """dcontroller#259, SNV 22.12.2026: both OBS started outside `strih-obs.service`. The box's status said
+    `active: inactive` of the unit beside `state: on`, the app's own word, and every check called them not running."""
+    services = [{"id": "obs", "version": "v0.4.90", "active": "inactive", "state": state},
+                {"id": "dsync", "version": "1.35.26", "active": "active", "state": None}]
+    monkeypatch.setattr(rlc, "_get", lambda url: {"services": services})
+    found = []
+    rlc._versions("stream", rlc._services("t"), PINS, ("obs", "dsync"), found)
+    assert found == fails
