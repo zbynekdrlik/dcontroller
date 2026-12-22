@@ -4,7 +4,7 @@ Imported on 18.12.2026 for dcontroller#259 step 3 (the on-demand rig test, owner
 
 - Source: `zbynekdrlik/camera-box` (public), commit `ea4a9b528030cd2604b7d6265ff88751b0d2d715` (dev, 18.12.2026; it carries the load preflight of `af84b18d1b`, camera-box's comment of 18.12.2026 ~19:43 on #259: "Vendor this version").
 - Read with `gh api repos/zbynekdrlik/camera-box/contents/<path>?ref=ea4a9b5280`; every file's git blob hash was checked against that commit's tree before the import.
-- The test copy of `camera-set.sh` is mediabox's helper bundle v1.8.41's (`mediabox-helpers.tar.gz`, camera-box `57066112d6`, sha256 in the bundle's manifest `00ca6201…`; the same blob as that commit's `scripts/camera-set.sh`).
+- The test copy of `camera-set.sh` is mediabox's helper bundle v1.8.42's (`mediabox-helpers.tar.gz`, camera-box `768d7dabfd`, unchanged since v1.8.41, sha256 in the bundle's manifest `00ca6201…`; the same blob as that commit's `scripts/camera-set.sh`).
 - The first commit of the import (`978b68f`) holds the files byte for byte; the commits after it change only what this file lists under "Changed".
 
 ## Files
@@ -18,7 +18,7 @@ Imported on 18.12.2026 for dcontroller#259 step 3 (the on-demand rig test, owner
 | `rig/tests/test_rig_links_check_1563.py` | `tests/python/test_rig_links_check_1563.py` | `cfb9a883f8de` (v1.8.41) | the module path `rig/bin/rig_links_check.py`; 2 tests not imported (below) and the two imports only they used (`copy`, `json`); the test of a stopped service is dcontroller's own |
 | `rig/tests/test_e2e_production_load_1569.py` | `tests/python/test_e2e_production_load_1569.py` | `8bbec59f3ed8` | the stand-in panel's cameras in bkshading's real shape and a test of the reasons (19.12.2026); path constants (`LIB`, `PHONES`, `SHADING`; `CAMSET` = `rig/tests/camera_box_copy/camera-set.sh`; `E2E` dropped with its tests); the start tests' environment names `E2E_LOAD_INTERKOM_SOURCE="STRIH-SNV (interkom)"` (the lib's fallback reads it from mediabox's `strih-box-facts.sh`, not here; the rig test always names the source); 4 tests not imported (below) |
 | `rig/tests/test_e2e_load_preflight_1553.py` | `tests/python/test_e2e_load_preflight_1553.py` | `caae5d8e4a43` (v1.8.41) | no |
-| `rig/tests/camera_box_copy/camera-set.sh` | `scripts/camera-set.sh` (bundle v1.8.41) | `67ae116875a5` | no; `rig/tests/camera_box_copy/.shellcheckrc` disables SC1091 there (it sources a bundle helper not copied here). A test fixture only (the load tests' camera resolver), never sourced by the rig tools, which take the bundle's; `test_rig_artifacts_259.py` pins it to the bundle `rig/pins.toml` names |
+| `rig/tests/camera_box_copy/camera-set.sh` | `scripts/camera-set.sh` (bundle v1.8.42) | `67ae116875a5` | no; `rig/tests/camera_box_copy/.shellcheckrc` disables SC1091 there (it sources a bundle helper not copied here). A test fixture only (the load tests' camera resolver), never sourced by the rig tools, which take the bundle's; `test_rig_artifacts_259.py` pins it to the bundle `rig/pins.toml` names |
 
 `rig/ruff.toml` ignores F811 (the fixture import a test's own `panel` shadows) and E741 (one-letter loop names) for the two imported load test files: camera-box's ruff does not select them, and the files stay as imported.
 

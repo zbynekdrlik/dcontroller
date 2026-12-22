@@ -92,7 +92,7 @@ camera-box tested the shell client from three Rust files that run only bash agai
 
 **`scripts/rig-busy-gate.sh`** (blob `0e581a40dcaa`) and the tests that run or read it. The gate is the rig test's entry (the OBS busy check, the YouTube leg) and sources box-side code that stays in mediabox: `scripts/lib/obs-fleet.sh` (the box addresses, one of the shared helpers of design point 5), `scripts/obs_phase2.py` (the OBS WebSocket client that ships to the boxes) and `scripts/youtube_leg_e2e.py`. Design point 5 allows them only from mediabox's pinned helper bundle, which does not exist yet (step 0), so here the gate cannot run and its tests fail on the missing `obs-fleet.sh`. Asked on #259 as a design question; until it is answered the gate moves with the rig test (step 3).
 
-Tests that test camera-box files staying there. Each keeps running in camera-box at its own path only while that file is there: they come back with their code (the gate's with the rig test, step 3; the heartbeat's and the soak's with the step that moves them), and step 2 must not remove camera-box's lease copy before then without carrying them (a `- [ ]` line under steps 2 and 3 on #259):
+Tests that test camera-box files staying there. Each keeps running in camera-box at its own path only while that file is there: those scripts stay in camera-box with its E2E (#259, decided 22.12.2026), so these tests stay there too. Its next release (after v1.8.41) has no lease library of its own: `scripts/lib/rig-lease.sh` there loads this one from `/opt/rig-live/<tag>/`, the tag and its files' sha256 pinned in `scripts/rig-live.pin` (#293), so an installed release on dev1 is never deleted without looking at that pin:
 
 | Test (camera-box `tests/python/`) | What it needs |
 |---|---|

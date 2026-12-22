@@ -118,7 +118,7 @@ def test_the_repos_pins_name_the_bundle_and_the_probe_tools():
     pins = ra.load_pins()
     assert set(pins) == {"mediabox-helpers", "probe-tools"}
     assert pins["mediabox-helpers"].url.endswith("/mediabox-helpers.tar.gz")
-    assert [e.path for e in pins["mediabox-helpers"].add] == ["scripts/capture-release.pin"]
+    assert pins["mediabox-helpers"].add == (), "the bundle has every file the rig tools read (since v1.8.42)"
     assert pins["probe-tools"].url.endswith("/vcapture-probe-tools-linux-amd64.tar.gz")
 
 
@@ -126,7 +126,7 @@ def test_the_tests_copies_are_the_pinned_bundles():
     """rig/tests/camera_box_copy/ stands in for the bundle's in the load's and the mode's tests (rig/bin/PROVENANCE.md):
     when pins.toml moves to another bundle, refresh the copies from it and their hashes here."""
     pins = ra.load_pins()
-    assert "/download/v1.8.41/" in pins["mediabox-helpers"].url
+    assert "/download/v1.8.42/" in pins["mediabox-helpers"].url
     copies = ROOT / "rig" / "tests" / "camera_box_copy"
     for name, sha in (("camera-set.sh", "00ca6201289377b72d17a9a3f6251f85fb99771819c45f3c5bfd521ab82b12e2"),
                       ("optical-chain-health.sh", "938c694ec087766db858b92b9801b52e6d6f4d7388148d0a0bc1bf653c953856"),
