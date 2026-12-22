@@ -204,8 +204,11 @@ fn the_config_version_counts_also_read_only_or_on_one_side_alone() {
 #[test]
 fn a_stored_config_says_which_keys_are_not_set() {
     let v = with_unset(&camera(), &json!({"version": 1, "jxs": {"host": "a"}}));
-    // `hold` may be null; `bpp_max` may not, `old` is retired.
-    assert_eq!(v, json!({"version": 1, "jxs": {"host": "a", "hold": null}}));
+    // `hold` may be null, `bpp_max` may be left out; `old` is retired.
+    assert_eq!(
+        v,
+        json!({"version": 1, "tags": null, "jxs": {"host": "a", "bpp_max": null, "hold": null}})
+    );
     let map = with_unset(&items(), &json!({"screens": {"A": {"mode": "x"}}}));
     assert_eq!(map, json!({"screens": {"A": {"mode": "x"}}, "extra": null}));
     // And back: what was set since is taken off.
