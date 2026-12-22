@@ -168,6 +168,11 @@ def test_test_excuses_the_test_camera_only(pp):
                       "FAIL: cam7: the shading relay does not answer"]
 
 
+def test_a_relay_that_answers_in_test_is_not_said_to_be_off(pp):
+    pp.shading["cameras"]["cam4"] = {"control": "no-camera-link"}
+    assert "cam4: runs (no-camera-link)" in _lines(pp.check()[1])["shading relays"]
+
+
 def test_an_event_live_in_test_is_the_first_fault(pp):
     pp.event = LIVE
     pp.cams[1]["black"] = True
