@@ -18,6 +18,36 @@ pub enum Kind {
     Test,
     Check,
     Cameras,
+    /// A run of a kind of a newer rig server; `other_kind` says its word.
+    /// Never started from here.
+    Other,
+}
+
+/// Where an input of the strih's OBS is set: its camera, its port and the
+/// one address it takes pictures from (empty: any); `None`: not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputOn {
+    pub camera: Option<u32>,
+    pub port: Option<u32>,
+    pub sender: Option<String>,
+}
+
+/// An input of the strih a check found set otherwise than declared: as it
+/// stood, and both in the rig server's words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WrongInput {
+    pub input: String,
+    pub was: InputOn,
+    pub from: String,
+    pub to: String,
+}
+
+impl std::fmt::Display for WrongInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {} \u{2192} {}", self.input, self.from, self.to)
+    }
 }
 
 /// `POST /api/rigtest/start`: run this box's venue's test for `minutes`,
@@ -27,6 +57,10 @@ pub enum Kind {
 pub struct Start {
     pub kind: Kind,
     pub minutes: u32,
+    /// What putting the cameras back changes, as it was confirmed: only
+    /// these inputs, and only while they stand as they say.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<WrongInput>,
 }
 
 /// Its answer, always a 200: `ok` with the run's `id`, else the refusal in
@@ -94,6 +128,8 @@ pub struct Running {
     pub id: String,
     pub venue: String,
     pub kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_kind: Option<String>,
     /// 0 for a check.
     pub minutes: u32,
     /// Unix seconds; `None` when the rig server's time did not read.
@@ -116,10 +152,13 @@ pub struct Report {
     pub verdict: String,
     /// In the order the test ran them.
     pub steps: Vec<Step>,
-    /// The strih's inputs a check, or a camera put-back at its end, found on
-    /// another camera than declared; `None`: it did not say.
+    /// The strih's inputs a check, or a camera put-back at its end, found
+    /// with another camera, port or sender than declared; `None`: it did not
+    /// say.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub wrong_inputs: Option<Vec<String>>,
+    pub wrong_inputs: Option<Vec<WrongInput>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_kind: Option<String>,
 }
 
 /// One step of a run, each a part of the report.
