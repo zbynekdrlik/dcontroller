@@ -134,7 +134,7 @@ fn texts_read_plainly() {
          strih-snv-obs? The devices are not changed."
     );
     assert!(
-        Ask::Switch("snv".into(), vec![RowKey::default(); 3])
+        Ask::Switch("snv".into(), vec![RowKey::default(); 3], vec![])
             .question()
             .starts_with("Switch to scene “snv”? 3 subscription(s) change")
     );
@@ -213,4 +213,69 @@ fn the_follow_says_who_waits_and_what_was_set_on_arrival() {
         arrival_text(&held),
         "yamaha came online: 2 changed, 1 kept, 0 failed, 1 held · read back: 2 as the scene, 1 not"
     );
+}
+
+/// #252: the rig services beside the Dante rows, said only when there are any.
+#[test]
+fn the_services_part_reads_plainly() {
+    use dcontroller_api::{SettingsPreview, SettingsResult};
+    let row = SettingRow::default();
+    assert_eq!(
+        Ask::Switch("snv".into(), vec![], vec![row.clone(); 2]).question(),
+        "Switch to scene “snv”? 0 subscription(s) and 2 setting(s) change; the state now is \
+         saved first as the way back."
+    );
+    let mut d = SceneDraft {
+        scene: Scene {
+            name: "cams".into(),
+            ..Scene::default()
+        },
+        values: vec![SettingsPreview {
+            name: "vcapture · cam2".into(),
+            ..SettingsPreview::default()
+        }],
+    };
+    assert_eq!(
+        Ask::Save(d.clone()).question(),
+        "Save scene “cams” with 0 rows of no receiver and the settings of vcapture · cam2?"
+    );
+    d.scene.devices = vec!["dsg".into()];
+    d.values.clear();
+    assert_eq!(
+        Ask::Save(d).question(),
+        "Save scene “cams” with 0 rows of dsg?"
+    );
+
+    let mut l = LastSwitch {
+        settings: vec![SettingsPreview {
+            trouble: "no answer".into(),
+            ..SettingsPreview::default()
+        }],
+        ..LastSwitch::default()
+    };
+    assert_eq!(last_state(&l), "1 service(s) not compared");
+    l.settings_waiting = vec!["vcapture · cam2".into()];
+    assert_eq!(last_state(&l), "waiting for 1 service(s)");
+    l.waiting = vec!["dsg".into()];
+    assert_eq!(last_state(&l), "waiting for 1 receiver(s), 1 service(s)");
+    l.settings[0].rows = vec![row];
+    assert_eq!(last_state(&l), "1 setting(s) differ from the scene now");
+    l.differs = vec![Default::default()];
+    assert_eq!(
+        last_state(&l),
+        "1 row(s), 1 setting(s) differ from the scene now"
+    );
+
+    let mut r = SceneResult {
+        settings: vec![SettingsResult {
+            action: "changed".into(),
+            ok: true,
+            ..SettingsResult::default()
+        }],
+        ..SceneResult::default()
+    };
+    assert!(all_ok(&r));
+    assert!(totals_text(&r).ends_with(" not · services: 1 changed, 0 kept, 0 failed"));
+    r.settings[0].ok = false;
+    assert!(!all_ok(&r));
 }
