@@ -4,6 +4,7 @@ The plan is pure; the two loops run for real against a fake panel / hub; the sta
 under the caller's `set -euo pipefail` with a fake `sshpass` that executes the box-side text locally
 (ssh -> `bash -s`, scp -> a copy), so every pidfile, session leader and kill is the real one."""
 
+import collections
 import http.server
 import json
 import os
@@ -60,6 +61,7 @@ def test_no_camera_is_refused():
 
 class _Panel(http.server.BaseHTTPRequestHandler):
     puts = []
+    pulls = collections.Counter()  # GETs of the MJPEG by the URL's query
     refuse = False  # a camera that does not take the write: the panel answers 502
     cameras = [
         # the shape of bkshading 0.2.38's GET /api/cameras, read at PP 19.12.2026: the camera's values are the
@@ -85,7 +87,8 @@ class _Panel(http.server.BaseHTTPRequestHandler):
             self._send(json.dumps({"cameras": self.cameras}).encode())
         elif self.path.endswith("/preview.jpg"):
             self._send(b"\xff\xd8jpeg\xff\xd9", "image/jpeg")
-        elif self.path == "/interkom.mjpeg":
+        elif self.path.split("?")[0] == "/interkom.mjpeg":
+            self.pulls[self.path.partition("?")[2]] += 1
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
             self.end_headers()
@@ -113,7 +116,7 @@ class _Panel(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture()
 def panel():
-    _Panel.puts, _Panel.refuse = [], False
+    _Panel.puts, _Panel.pulls, _Panel.refuse = [], collections.Counter(), False
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Panel)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -194,11 +197,17 @@ def test_the_phones_end_on_a_stop_that_signals_twice(panel):
     moment hung 5 to 30 of them in each of 6 laps."""
     procs = []
     try:
-        for _ in range(150):
-            procs.append(subprocess.Popen(["timeout", "180", "bash", str(PHONES), "1", "120", f"{panel}/interkom.mjpeg"],
+        for k in range(150):
+            procs.append(subprocess.Popen(["timeout", "180", "bash", str(PHONES), "1", "120", f"{panel}/interkom.mjpeg?{k}"],
                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                           start_new_session=True))
-        time.sleep(5)  # past the 3 s preflight, into the viewers
+        # each one's second pull is its viewer's (the first is the preflight): only then is there a viewer to stop.
+        # A fixed 5 s was too short on a busy CI runner (run 51060175542)
+        end = time.monotonic() + 90
+        while any(_Panel.pulls[str(k)] < 2 for k in range(150)) and time.monotonic() < end:
+            time.sleep(0.1)
+        late = [k for k in range(150) if _Panel.pulls[str(k)] < 2]
+        assert late == [], f"{len(late)} phone loads never pulled as a viewer"
         for p in procs:
             os.killpg(p.pid, signal.SIGTERM)
         end = time.monotonic() + 20
