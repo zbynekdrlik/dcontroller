@@ -54,6 +54,12 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
         return {"inputSettings": ws["inputs"][rdata["inputName"]][1]}
     if rtype == "GetInputDefaultSettings":
         return {"defaultInputSettings": {"genlock_burn": False, "jxs_camera": 0, "jxs_port": 7000}}
+    if rtype == "GetSceneList":
+        return {"scenes": [{"sceneName": n} for n in ws.get("scenes", {})]}
+    if rtype in ("GetSceneItemList", "GetGroupSceneItemList"):
+        of = ws["scenes" if rtype == "GetSceneItemList" else "groups"][rdata["sceneName"]]
+        return {"sceneItems": [{"sourceName": n, "sceneItemEnabled": on, "isGroup": n in ws.get("groups", {})}
+                               for n, on in of]}
     raise AssertionError("the check sent " + rtype)
 '''
 
@@ -72,7 +78,7 @@ class Venue:
         scripts = _bundle(tmp) / "mediabox-helpers" / "scripts"
         (scripts / "obs_phase2.py").write_text(FAKE_OBS)
         jxs = " ".join(f"{n}:{p}" for n, p in PORTS.items())
-        (scripts / "strih-boxes" / "strih-pp.env").write_text(f"{STRIH_PP}STRIH_JXS_CAMERAS={jxs}\n")
+        (scripts / "strih-boxes" / "strih-pp.env").write_text(f"{STRIH_PP}STRIH_JXS_CAMERAS={jxs}\nSTRIH_JXS_CAMERA_SENDER_BIND=on\n")
         (scripts / "strih-boxes" / "stream-pp.env").write_text(STREAM_PP)
         (scripts / "mediabox-boxes").mkdir()
         self.scripts, self.tmp, self.state = scripts, tmp, tmp / "obs.json"
@@ -86,7 +92,7 @@ class Venue:
                       STREAM: {"obs": "v0.4.87", "dsync": "1.35.26"}}
         self.links = {n: _jxs(f"JXS cam{n} src", f"cam{n}") for n in PORTS}
         self.after = {("cam", n): 600 for n in PORTS} | {("link", n): 300 for n in PORTS}
-        settings = {n: {"genlock_burn": False, "jxs_port": p, "jxs_camera": n} for n, p in PORTS.items()}
+        settings = {n: {"genlock_burn": False, "jxs_port": p, "jxs_camera": n, "jxs_sender": f"10.77.9.6{n}"} for n, p in PORTS.items()}
         self.obs = {STRIH: {"streaming": False, "recording": False, "inputs": {
                         **{f"JXS cam{n} src": ["camera_box_jxs_source", s] for n, s in settings.items()},
                         "NDI cam1": ["ndi_source", {"genlock_burn": False}], "Browser": ["browser_source", {"url": "x"}]}},
@@ -223,6 +229,41 @@ def test_a_strih_input_on_another_camera_is_named_whichever_it_is(pp):
         "strih, JXS cam7 src: set to cam7, port 7000; cam7, port 7007 declared"]}
 
 
+def test_a_strih_input_tied_to_another_cameras_sender_is_named(pp):
+    """OBS takes an input's pictures from its `jxs_sender` alone."""
+    pp.obs[STRIH]["inputs"]["JXS cam4 src"][1]["jxs_sender"] = "10.77.9.67"
+    pp.obs[STRIH]["inputs"]["JXS cam6 src"][1]["jxs_sender"] = "10.0.0.9"
+    del pp.obs[STRIH]["inputs"]["JXS cam7 src"][1]["jxs_sender"]
+    assert pp.faults() == {"strih inputs": [
+        "strih, JXS cam4 src: tied to cam7's sender; cam4's sender declared",
+        "strih, JXS cam6 src: tied to sender 10.0.0.9; cam6's sender declared",
+        "strih, JXS cam7 src: tied to no sender; cam7's sender declared"]}
+    wrong = pp.check()[1]["wrong_inputs"]
+    assert [(w["input"], w["from"], w["to"]) for w in wrong][:2] == [
+        ("JXS cam4 src", "cam4, port 7004, cam7's sender", "cam4, port 7004, cam4's sender"),
+        ("JXS cam6 src", "cam6, port 7006, sender 10.0.0.9", "cam6, port 7006, cam6's sender")] and len(wrong) == 3
+
+
+def test_a_venue_that_binds_no_sender_wants_none(pp):
+    f = pp.scripts / "strih-boxes" / "strih-pp.env"
+    f.write_text(f.read_text().replace("SENDER_BIND=on", "SENDER_BIND=off"))
+    for n in (1, 6, 7):
+        pp.obs[STRIH]["inputs"][f"JXS cam{n} src"][1]["jxs_sender"] = ""
+    assert pp.faults() == {"strih inputs": ["strih, JXS cam4 src: tied to cam4's sender; no sender declared"]}
+
+
+@pytest.mark.parametrize("fact", ["", "STRIH_JXS_CAMERA_SENDER_BIND=maybe\n"])
+def test_a_sender_that_cannot_be_derived_is_said_and_offers_nothing(pp, fact):
+    f = pp.scripts / "strih-boxes" / "strih-pp.env"
+    f.write_text(f.read_text().replace("STRIH_JXS_CAMERA_SENDER_BIND=on\n", fact))
+    pp.obs[STRIH]["inputs"]["JXS cam6 src"][1].update(jxs_port=7001, jxs_camera=1)
+    _, report, _ = pp.check()
+    [step] = [s for s in report["steps"] if s["step"] == "strih inputs"]
+    assert "FAIL: strih, JXS cam1 src: its declared sender: not read" in step["lines"]
+    assert "FAIL: strih, JXS cam6 src: set to cam1, port 7001; cam6, port 7006 declared" in step["lines"]
+    assert report["wrong_inputs"] == []
+
+
 def test_a_strih_input_that_is_missing_or_gets_no_pictures_is_named(pp):
     del pp.obs[STRIH]["inputs"]["JXS cam1 src"]
     pp.after[("link", 4)] = 0
@@ -294,7 +335,8 @@ def test_a_stop_does_not_wait_for_a_box_that_hangs(monkeypatch):
 
 
 def test_a_camera_without_a_declared_port_is_named(pp):
-    (pp.scripts / "strih-boxes" / "strih-pp.env").write_text(f"{STRIH_PP}STRIH_JXS_CAMERAS=1:7001 4:7004 6:7006\n")
+    (pp.scripts / "strih-boxes" / "strih-pp.env").write_text(f"{STRIH_PP}STRIH_JXS_CAMERAS=1:7001 4:7004 6:7006\n"
+                                                              "STRIH_JXS_CAMERA_SENDER_BIND=on\n")
     assert pp.faults() == {"strih inputs": [
         "strih, JXS cam7 src: the venue's facts declare no JPEG XS port for it"]}
 
@@ -339,7 +381,7 @@ def test_an_obs_that_hangs_costs_its_own_deadline_only(pp):
     r = rt.Ports().run([sys.executable, str(rt.OBS_INPUTS), "--venue", "pp", "--deadline", "1"], env, 20)
     got = rt.obs_inputs.parse(r.out)
     assert got["strih"] == {"error": "OutOfTime: no answer within 1 s"}
-    assert got["stream"]["jxs"] == {"JXS PGM src": {"port": 7100, "camera": 100}}
+    assert got["stream"]["jxs"] == {"JXS PGM src": {"port": 7100, "camera": 100, "sender": ""}}
 
 
 def test_a_reader_that_gives_no_answer_reads_neither_obs(pp, monkeypatch):
@@ -357,13 +399,13 @@ def test_an_intercom_runs_only_where_the_box_facts_name_it(pp):
     assert faults["intercom"] == ["cam6: the intercom: not read"]
 
 
-def test_a_shading_relay_that_does_not_answer_is_named_and_a_camera_that_is_off_is_not(pp):
+def test_a_shading_relay_that_does_not_answer_or_has_no_camera_is_named(pp):
     pp.shading["cameras"] = {"cam1": {"control": "relay-unreachable"}, "cam4": {"control": "no-camera-link"},
                              "cam6": {"control": None}}
     rc, report, _ = pp.check()
     assert rc == 1 and report["steps"][-1]["lines"] == [
-        "FAIL: cam1: the shading relay does not answer", "FAIL: cam6: the shading relay: not read",
-        "FAIL: cam7: the shading relay: not read", "cam4: runs (no-camera-link)"]
+        "FAIL: cam1: the shading relay does not answer", "FAIL: cam4: the shading relay: no-camera-link",
+        "FAIL: cam6: the shading relay: not read", "FAIL: cam7: the shading relay: not read"]
 
 
 def test_a_shading_panel_that_does_not_answer_is_not_read(pp):

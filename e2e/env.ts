@@ -208,8 +208,11 @@ export const EVENT = {
 // its contract. `POST /rig-test/start {venue, minutes}` with the box's
 // bearer token answers 202 `{id}`, a second start of that venue while one
 // runs 409 in words, a wrong token 401; `{venue, kind: "check"}` runs a check,
-// whose report names cam2's intercom (`POST /_test/old`: a rig server from
-// before the checks, which asks such a start for its minutes); `GET /rig-test.json` lists every
+// whose report names cam2's intercom, and the inputs `POST /_test/wrong`
+// gave as `wrong_inputs` (`{inputs, agoS}`: the check ended that long ago;
+// none said before it); `{venue, kind: "cameras"}` puts
+// those back (`POST /_test/old`: a rig server from before the checks, which
+// asks such a start for its minutes); `GET /rig-test.json` lists every
 // venue's runs and who holds each venue (`leases`). A run lasts `runMs`
 // whatever its minutes, then its report (verdict fail: its readiness step
 // names two machines off). A report and a holder of `other` are always

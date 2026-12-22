@@ -411,6 +411,59 @@ async fn a_check_is_sent_without_minutes_and_logged_as_one() {
 }
 
 #[tokio::test]
+async fn the_cameras_put_back_is_sent_and_logged_as_that_and_an_older_rig_server_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let wrong = r#"{"input": "JXS cam4 src", "was": {"camera": 7, "port": 7007, "sender": null}, "from": "cam7, port 7007, sender not read", "to": "cam4, port 7004, cam4's sender"}"#;
+    let back = &format!(r#"{{"kind": "cameras", "inputs": [{wrong}]}}"#);
+    let wrong: serde_json::Value = serde_json::from_str(wrong).unwrap();
+    let (url, heard) = rig_server_saying(202, r#"{"id": "pp-b1"}"#);
+    let shared = shared_for(&url, &token_file(&dir));
+    let (_, body) = post_as_op(shared.clone(), "/api/rigtest/start", back).await;
+    let r: rt::Reply = serde_json::from_str(&body).unwrap();
+    assert_eq!((r.ok, r.message.as_str()), (true, "started pp-b1"));
+    let sent: serde_json::Value = serde_json::from_str(&heard.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({"venue": "pp", "kind": "cameras", "inputs": [wrong]})
+    );
+    // Without a list nothing is sent.
+    let (_, body) = post_as_op(
+        shared.clone(),
+        "/api/rigtest/start",
+        r#"{"kind": "cameras"}"#,
+    )
+    .await;
+    assert!(body.contains("not started: no input to put back"), "{body}");
+    assert_eq!(heard.lock().unwrap().len(), 1);
+    let mut logged = rig_entries(&shared);
+    logged.retain(|e| e.ok);
+    assert_eq!(logged.len(), 1);
+    assert_eq!(
+        (logged[0].what.as_str(), logged[0].name_asked.as_deref()),
+        (
+            "cameras",
+            Some(
+                "JXS cam4 src: cam7, port 7007, sender not read \u{2192} cam4, port 7004, cam4's sender"
+            )
+        )
+    );
+    assert_eq!(logged[0].user, "op@example.com");
+
+    let (url, _) = rig_server_saying(400, r#"{"error": "kind must be one of: test, check"}"#);
+    let shared = shared_for(&url, &token_file(&dir));
+    let (_, body) = post_as_op(shared.clone(), "/api/rigtest/start", back).await;
+    let r: rt::Reply = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (r.ok, r.message.as_str()),
+        (
+            false,
+            "not started: the rig server cannot put cameras back yet"
+        )
+    );
+    assert!(!rig_entries(&shared)[0].ok);
+}
+
+#[tokio::test]
 async fn a_rig_server_from_before_the_checks_starts_nothing_and_that_is_said() {
     let (url, _) = rig_server_saying(
         400,

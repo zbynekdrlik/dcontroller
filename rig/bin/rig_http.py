@@ -43,3 +43,21 @@ def get_json(url: str, timeout: float, address: str | None = None):
         if r.status != 200:
             raise OSError(f"HTTP {r.status}")
         return json.loads(r.read(MAX_ANSWER))
+
+
+def event_live(read) -> tuple:
+    """Restreamer's own status, READ() getting its JSON: -> (is an event live: True, False or None = it does not say,
+    why None)."""
+    try:
+        answer = read()
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    live = answer.get("event_live") if isinstance(answer, dict) else None
+    return (live, "") if isinstance(live, bool) else (None, "its status has no event_live")
+
+
+def event_busy(live: bool | None, why: str) -> list:
+    """What event_live()'s answer has against using the stream PC, in words."""
+    if live is False:
+        return []
+    return ["restreamer on the stream PC: " + ("an event is live" if live else f"whether an event is live: not read ({why})")]

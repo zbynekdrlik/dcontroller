@@ -238,6 +238,93 @@ test("the rig check: started by its own button, running, its report beside the t
   expect(msgs).toEqual([]);
 });
 
+// "Put the cameras back" (#259 step 4): offered only when the newest check
+// found an input of the strih on another camera, confirmed, in Changes, and
+// gone once they are back.
+test("the cameras put back: offered by a check that found a wrong input, confirmed, reported, logged, then gone", async ({ page }) => {
+  test.setTimeout(150_000);
+  const msgs = watchConsole(page);
+  const at = `http://${RIG.at}`;
+  expect((await page.request.post(`${at}/_test/reset`)).ok()).toBe(true);
+  const before = await changes(page);
+  try {
+    await page.goto("/#rig-test");
+    const p = page.getByTestId("rigtest-page");
+    const note = p.getByTestId("rigtest-note");
+    const button = p.getByTestId("rigtest-cameras");
+    const started = new RegExp(`^started ${RIG.venue}-\\d+$`);
+    const check = async () => {
+      await p.getByTestId("rigtest-check").click();
+      await expect(note).toHaveText(started);
+      const id = (await note.textContent())!.replace("started ", "");
+      await expect(p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`)).toBeVisible({ timeout: RIG.runMs + 30_000 });
+    };
+
+    // A check that says nothing of the inputs (an older rig server's), and none yet: no button.
+    await expect(p.getByTestId("rigtest-check")).toBeVisible({ timeout: 30_000 });
+    await expect(button).toHaveCount(0);
+    await check();
+    await expect(button).toHaveCount(0);
+
+    // A check that ended more than ten minutes ago offers nothing.
+    const wrong = {
+      input: "JXS cam3 src",
+      was: { camera: 5, port: 7000, sender: "10.77.9.65" },
+      from: "cam5, port 7000, cam5's sender",
+      to: "cam3, port 7003, cam3's sender",
+    };
+    const say = async (agoS: number) => expect((await page.request.post(`${at}/_test/wrong`, { data: { inputs: [wrong], agoS } })).ok()).toBe(true);
+    await say(700);
+    await check();
+    await expect(button).toHaveCount(0);
+
+    // One input on another camera: the button names it, the confirm from
+    // where to where; dismissed it sends nothing.
+    await say(0);
+    await check();
+    await expect(button).toHaveText("Put the cameras back…");
+    await expect(button).toHaveAttribute("title", "JXS cam3 src");
+    const asked: string[] = [];
+    page.once("dialog", (d) => {
+      asked.push(d.message());
+      void d.dismiss();
+    });
+    await button.click();
+    await expect.poll(() => asked.length).toBe(1);
+    expect(asked).toEqual([`Put the cameras back at ${RIG.venue}?\nJXS cam3 src: cam5, port 7000, cam5's sender → cam3, port 7003, cam3's sender`]);
+    expect(await sent(page)).toHaveLength(3);
+
+    page.once("dialog", (d) => void d.accept());
+    await button.click();
+    await expect.poll(async () => (await sent(page)).length).toBe(4);
+    expect((await sent(page))[3]).toEqual({ auth: true, venue: RIG.venue, kind: "cameras", minutes: null, inputs: [wrong] });
+    await expect(note).toHaveText(started);
+    const id = (await note.textContent())!.replace("started ", "");
+    const run = p.locator(`[data-testid="rigtest-running"][data-id="${id}"]`);
+    await expect(run).toContainText("cameras back");
+    await expect(run).not.toContainText("min");
+    const report = p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`);
+    await expect(report).toHaveAttribute("data-verdict", "pass", { timeout: RIG.runMs + 30_000 });
+    await expect(report.getByTestId("rigtest-summary")).toHaveText("all OK");
+    await expect(report.locator('[data-step="put back"]').getByTestId("rigtest-line")).toHaveText(["JXS cam3 src: was on cam5, port 7000, cam5's sender; now on cam3, port 7003, cam3's sender"]);
+    await expect(button).toHaveCount(0);
+
+    const mine = newEntries(before, await changes(page)).filter((e) => e.kind === "rig-test");
+    expect(mine.map((e) => [e.what, e.rx_device, e.ok, e.name_asked])).toEqual([
+      ["cameras", RIG.venue, true, `JXS cam3 src: ${wrong.from} → ${wrong.to}`],
+      ["check", RIG.venue, true, null],
+      ["check", RIG.venue, true, null],
+      ["check", RIG.venue, true, null],
+    ]);
+    await nav(page, "changes");
+    const row = page.locator('[data-testid="change-row"][data-kind="rig-test"]').filter({ hasText: `started ${id}` });
+    await expect(row).toContainText(`cameras put back @ ${RIG.venue}`, { timeout: 15_000 });
+  } finally {
+    await page.request.post(`${at}/_test/reset`);
+  }
+  expect(msgs).toEqual([]);
+});
+
 // Who holds the venue (#259): whoever waits
 // for the rig sees the holder, why and until when; past that time, or once
 // it no longer beats, it is amber; a lease the rig server does not say is

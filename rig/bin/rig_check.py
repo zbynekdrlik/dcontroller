@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -22,12 +23,14 @@ INTERCOM = "intercom-cambox"
 SHADING_PORT = 8770     # the strih's shading panel: its status (contract v2) says for each camera whether its relay answers
 NO_RELAY = "relay-unreachable"
 RATE_OFF = 0.01         # how far a rate may be from the declared one: 59.94 is 60, 50 is not
+ON_PURPOSE = "off on purpose (TEST)"
+NO_SENDER = "its declared sender: not read"
 LINK_RATE_MIN = 0.9     # of a JPEG XS link's 30 pictures: it delivers (what it lost is the rig test's to grade)
 STRIH, STREAM = "the strih's OBS", "the stream PC's OBS"
 
 
 def declared(scripts: Path, boxes: dict) -> dict:
-    """{"ports": {camera: port}, "intercom": [camera, ...]} of the venue's BOXES (rig_test.box_facts). Raises ValueError
+    """{"ports": {camera: port}, "intercom": [camera, ...], "addresses": addresses(), "senders": senders()} of the venue's BOXES (rig_test.box_facts). Raises ValueError
     or OSError when a camera's own facts are not there."""
     ports = {}
     for entry in boxes["jxs_cameras"].split():
@@ -43,7 +46,62 @@ def declared(scripts: Path, boxes: dict) -> dict:
             raise ValueError(f"{f.name} names no MEDIABOX_SERVICES")
         if INTERCOM in m[1].split():
             intercom.append(cam)
-    return {"ports": ports, "intercom": intercom}
+    found = addresses(scripts, sorted(set(ports) | set(boxes["cameras"])))
+    return {"ports": ports, "intercom": intercom, "addresses": found, "senders": senders(boxes, found)}
+
+
+def input_of(cam: str) -> str:
+    return f"JXS {cam} src"
+
+
+def addresses(scripts: Path, cams: list) -> dict:
+    """{camera: the address its box sends from} by camera_resolve of the bundle's camera-set.sh, as mediabox derives a
+    declared sender; a camera it does not know is left out."""
+    # each camera on its own, as strih-jxs-sender.sh does it: one the file does not know must not lose the others
+    script = ('f="$1"; shift; for c; do (CAMERA_ACTIVE_SET="$c"; . "$f" >&2 && camera_resolve "$c" >&2 && echo "$c $CAMERA_IP"); done; '
+              'exit 0')
+    try:
+        r = subprocess.run(["bash", "-c", script, "rig-check", str(Path(scripts) / "camera-set.sh"), *cams], capture_output=True,
+                           text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"rig-check: the cameras' addresses did not read: {exc!r}", file=sys.stderr)
+        return {}
+    if r.stderr.strip():
+        print(f"rig-check: camera-set.sh: {r.stderr.strip()}", file=sys.stderr)
+    return dict(ln.split() for ln in r.stdout.splitlines() if re.fullmatch(r"cam\d+ \d+(\.\d+){3}", ln))
+
+
+def senders(boxes: dict, found: dict) -> dict:
+    """{camera: the one address its input takes pictures from} by the strih's `STRIH_JXS_CAMERA_SENDER_BIND` and the
+    addresses FOUND: "" (any sender) while it is off; a camera whose sender cannot be derived is left out."""
+    if boxes["jxs_sender_bind"] == "off":
+        return dict.fromkeys(boxes["cameras"], "")
+    return {c: found[c] for c in boxes["cameras"] if c in found} if boxes["jxs_sender_bind"] == "on" else {}
+
+
+def to_put_back(boxes: dict, facts: dict) -> dict:
+    """{input: {"camera", "port", "sender"}} of the venue's cameras, as obs_cameras.py takes it (FACTS: declared());
+    sender None = it could not be derived. Raises ValueError for a camera without a declared port."""
+    found = {}
+    for cam in boxes["cameras"]:
+        if cam not in facts["ports"]:
+            raise ValueError(f"STRIH_JXS_CAMERAS of the strih names no port of {cam}")
+        found[input_of(cam)] = {"camera": int(cam[3:]), "port": facts["ports"][cam], "sender": facts["senders"].get(cam)}
+    return found
+
+
+def _whose(sender: str | None, cams: dict) -> str:
+    """A sender in words, by the cameras' addresses CAMS."""
+    if not sender:
+        return "sender not read" if sender is None else "no sender"
+    return next((f"{cam}'s sender" for cam, address in cams.items() if address == sender), f"sender {sender}")
+
+
+def _on(has: dict | None, cams: dict | None = None) -> str:
+    """The camera and port an input is set to, in words; with CAMS (the cameras' addresses) its sender too."""
+    if has is None or has["port"] is None or has["camera"] is None:
+        return "not read"
+    return f"cam{has['camera']}, port {has['port']}" + ("" if cams is None else f", {_whose(has['sender'], cams)}")
 
 
 def _said(faults: list, facts: list) -> tuple:
@@ -114,15 +172,17 @@ def _counting(new: int | None) -> list:
     return [] if new else ["no new picture between the two reads"]
 
 
-def strih_inputs(first: dict, last: dict, obs: dict, cams: list, ports: dict) -> tuple:
-    """Each camera's JPEG XS input of the strih: set to its declared camera (OBS), its pictures coming (`:8899`)."""
+def strih_inputs(first: dict, last: dict, obs: dict, cams: list, facts_of: dict) -> tuple:
+    """Each camera's JPEG XS input of the strih: set to its declared camera, port and sender (OBS; FACTS_OF is
+    declared()'s), its pictures coming (`:8899`)."""
     faults, facts = [], []
     a, b = (rig_links_check._by_name(s, "strih") for s in (first, last))
     if "error" in obs:
         faults.append(f"{STRIH}: which camera each input is on: not read ({obs['error']})")
     for cam in cams:
-        name, bad = f"JXS {cam} src", []
-        port, number, link = ports.get(cam), int(cam[3:]), b.get(name)
+        name, bad = input_of(cam), []
+        port, number, link = facts_of["ports"].get(cam), int(cam[3:]), b.get(name)
+        sender = facts_of["senders"].get(cam)
         if port is None:
             bad.append("the venue's facts declare no JPEG XS port for it")
         elif "error" not in obs:
@@ -130,10 +190,14 @@ def strih_inputs(first: dict, last: dict, obs: dict, cams: list, ports: dict) ->
             if has is None:
                 bad.append(f"{STRIH} has no such JPEG XS input")
             elif (has["port"], has["camera"]) != (port, number):
-                on = "not read" if has["port"] is None or has["camera"] is None else f"cam{has['camera']}, port {has['port']}"
-                bad.append(f"set to {on}; {cam}, port {port} declared")
+                bad.append(f"set to {_on(has)}; {cam}, port {port} declared")
             elif link and link.get("source") not in (None, cam):
                 bad.append(f"its pictures come from {link['source']}")
+            if sender is None:
+                bad.append(NO_SENDER)
+            elif has is not None and has["sender"] != sender:
+                tied, wanted = (_whose(x, facts_of["addresses"]) for x in (has["sender"], sender))
+                bad.append(f"tied to {tied}; {wanted} declared")
         rate = (link or {}).get("fps")
         if link is None:
             bad.append("its pictures: not read")
@@ -151,8 +215,54 @@ def strih_inputs(first: dict, last: dict, obs: dict, cams: list, ports: dict) ->
     return _said(faults, facts)
 
 
-def outputs(obs: dict, live: bool | None, why: str) -> tuple:
-    """No test burn on any input of either OBS; the stream and the recording on or off are facts, a recording is a fault
+def _wrong(name: str, has: dict, want: dict, cams: dict) -> dict:
+    """One of a report's `wrong_inputs`: what the page confirms and `--kind cameras --inputs` takes back."""
+    return {"input": name, "was": has, "from": _on(has, cams), "to": _on(want, cams)}
+
+
+def as_asked(asked: list, targets: dict, cams: dict) -> dict:
+    """{input: how it stood when it was confirmed} of ASKED (`wrong_inputs` sent back), None for one that is declared
+    otherwise by now."""
+    return {w["input"]: w["was"] if w["input"] in targets and _on(targets[w["input"]], cams) == w["to"] else None
+            for w in asked}
+
+
+def wrong_inputs(obs: dict, cams: list, facts: dict) -> list | None:
+    """The cameras' inputs of the strih whose camera, port or sender is not the declared one (_wrong), None when OBS was
+    not read: what `--kind cameras` can put back (not an input that is not there, or whose declared sender is not
+    known)."""
+    if "error" in obs:
+        return None
+    wrong = []
+    for cam in cams:
+        has, port, sender = obs["jxs"].get(input_of(cam)), facts["ports"].get(cam), facts["senders"].get(cam)
+        want = {"camera": int(cam[3:]), "port": port, "sender": sender}
+        if None not in (has, port, sender) and has != want:
+            wrong.append(_wrong(input_of(cam), has, want, facts["addresses"]))
+    return wrong
+
+
+def put_back(inputs: dict, targets: dict, cams: dict, error: str | None = None) -> tuple:
+    """-> (ok, lines, the inputs still wrong): where each input of TARGETS (to_put_back) is by INPUTS (obs_cameras.py's
+    `inputs`), and what ended the writes (ERROR). CAMS: the cameras' addresses."""
+    faults, facts, wrong = [error] if error else [], [], []
+    for name, want in targets.items():
+        was, now, problem = (inputs[name][k] for k in ("before", "after", "problem"))
+        if now == want:
+            facts.append(f"{name}: on {_on(now, cams)}" if was == now else
+                         f"{name}: was on {_on(was, cams)}; now on {_on(now, cams)}")
+            continue
+        at = f"on {_on(now, cams)}" if now else f"was on {_on(was, cams)}, now not read" if was else "not read"
+        declared_as = _on(want, None if want["sender"] is None else cams)
+        faults.append(f"strih, {name}: {at}; {declared_as} declared" + (f": {problem}" if problem else ""))
+        if now and want["sender"] is not None:
+            wrong.append(_wrong(name, now, want, cams))
+    return *_said(faults, facts), wrong
+
+
+def outputs(obs: dict, live: bool | None, why: str, test: bool = False) -> tuple:
+    """No test burn on any input of either OBS (a fact when the rig stands in TEST) and no NDI camera input in a scene
+    (the cameras are JPEG XS; an operator's emergency source is named, never touched); the stream and the recording on or off are facts, a recording is a fault
     only when restreamer says no event is live (LIVE, None = it does not say: WHY)."""
     faults, facts = [], []
     for name, box in ((STRIH, obs["strih"]), (STREAM, obs["stream"])):
@@ -160,7 +270,13 @@ def outputs(obs: dict, live: bool | None, why: str) -> tuple:
             faults.append(f"{name}: not read ({box['error']})")
             continue
         if box["burning"]:
-            faults.append(f"{name}: the test marker is burned into {', '.join(box['burning'])}")
+            burned = f"{name}: the test marker is burned into {', '.join(box['burning'])}"
+            if test:
+                facts.append(f"{burned}, on purpose (TEST)")
+            else:
+                faults.append(burned)
+        faults += [f"{name}: the NDI camera input {x['input']} ({x['sender']}) is shown in {', '.join(x['scenes'])}"
+                   for x in box["ndi_cameras"]]
         if box["recording"] and live is False:
             faults.append(f"{name}: records and no event is live")
         on = [f"{what} {'on' if box[key] else 'off'}" for what, key in (("stream", "streaming"), ("recording", "recording"))]
@@ -172,26 +288,29 @@ def outputs(obs: dict, live: bool | None, why: str) -> tuple:
     return _said(faults, facts)
 
 
-def intercom(snap: dict, cams: list) -> tuple:
-    """The intercom of each camera whose box facts name it runs, by the box's own status."""
+def intercom(snap: dict, cams: list, test_camera: str | None = None) -> tuple:
+    """The intercom of each camera whose box facts name it runs, by the box's own status. TEST_CAMERA: the camera whose
+    intercom the rig's TEST turned off, None in EVENT."""
     if not cams:
         return _said([f"no camera's box facts name an intercom ({INTERCOM})"], [])
-    faults, runs = [], []
+    faults, runs, facts = [], [], []
     for cam in cams:
         box = snap["cams"].get(cam) or {}
         stopped = (box.get("stopped") or {}).get(INTERCOM)
-        if stopped:
+        if stopped and cam == test_camera:
+            facts.append(f"{cam}: {ON_PURPOSE}")
+        elif stopped:
             faults.append(f"{cam}: the intercom does not run ({stopped})")
         elif (box.get("versions") or {}).get(INTERCOM):
             runs.append(cam)
         else:
             faults.append(f"{cam}: the intercom: not read")
-    return _said(faults, [f"runs: {', '.join(runs)}"] if runs else [])
+    return _said(faults, ([f"runs: {', '.join(runs)}"] if runs else []) + facts)
 
 
-def relays(status, why: str, cams: list) -> tuple:
-    """Each camera's shading relay answers the strih's shading panel (STATUS, its contract v2 status; None: WHY). What
-    the relay says of its camera (`no-camera-link`) is a fact: readiness judges the camera's control."""
+def relays(status, why: str, cams: list, test_camera: str | None = None) -> tuple:
+    """Each camera's shading relay answers the strih's shading panel (STATUS, its contract v2 status; None: WHY) and has
+    its camera. TEST_CAMERA as `intercom` has it: only its relay that does not answer is off on purpose."""
     if status is None:
         return _said([f"the strih's shading panel: not read ({why})"], [])
     faults, facts = [], []
@@ -201,8 +320,12 @@ def relays(status, why: str, cams: list) -> tuple:
         control = entry.get("control") if isinstance(entry, dict) else None
         if not isinstance(control, str) or not control:
             faults.append(f"{cam}: the shading relay: not read")
+        elif control == NO_RELAY and cam == test_camera:
+            facts.append(f"{cam}: {ON_PURPOSE}")
         elif control == NO_RELAY:
             faults.append(f"{cam}: the shading relay does not answer")
+        elif control != "ok":
+            faults.append(f"{cam}: the shading relay: {control}")
         else:
-            facts.append(f"{cam}: runs" + ("" if control == "ok" else f" ({control})"))
+            facts.append(f"{cam}: runs")
     return _said(faults, facts)

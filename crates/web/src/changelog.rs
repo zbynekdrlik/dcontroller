@@ -88,6 +88,7 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         // The venue's rig test started (#259 step 3): asked the minutes,
         // after the run's id; its check (step 4) has no minutes.
         ("rig-test", "check") => format!("rig check @ {}", e.rx_device),
+        ("rig-test", "cameras") => format!("cameras put back @ {}", e.rx_device),
         ("rig-test", _) => format!("rig test @ {}", e.rx_device),
         // A tally light's number (#246): its letter, its service.
         ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
@@ -635,6 +636,11 @@ mod tests {
             ..rt.clone()
         };
         assert_eq!(change_target(&ix, &check), "rig check @ pp");
+        let back = ChangeEntry {
+            what: "cameras".into(),
+            ..check.clone()
+        };
+        assert_eq!(change_target(&ix, &back), "cameras put back @ pp");
         assert_eq!(value_text("rig-test", &rt.name_after), "\u{2014}");
         assert_eq!(value_text("rig-test", &rt.name_asked), "10 min");
         assert_eq!(changes::device_of(&rt), None);
