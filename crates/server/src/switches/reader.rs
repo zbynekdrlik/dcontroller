@@ -662,11 +662,21 @@ impl Reader {
             names = changed.len(),
             "switches: MAC round"
         );
+        // Each Dante device's MACs as last read, kept while it is gone.
+        let mut dante: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for (mac, names) in &k.dante {
+            for n in names {
+                let of = dante.entry(n.to_ascii_lowercase()).or_default();
+                of.insert(mac.clone());
+            }
+        }
         let mut st = self.latest.write().unwrap_or_else(|e| e.into_inner());
+        st.dante_macs.append(&mut dante);
         for sw in &fresh {
             let Some(s) = st.switches.values_mut().find(|s| s.name == sw.identity) else {
                 continue;
             };
+            s.learned = Some(at);
             for p in &mut s.ports {
                 let key = (sw.identity.clone(), p.name.clone());
                 let u = up.get(&key);

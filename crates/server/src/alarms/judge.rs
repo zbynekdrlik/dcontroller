@@ -37,7 +37,7 @@ pub struct Reads {
     pub ran: Duration,
     pub services: Vec<svc::Service>,
     /// The switches as last read (the event's links).
-    pub switches: Vec<links::Switch>,
+    pub links: links::Links,
     pub dante: Listed,
     /// The video network live (`readiness::video_now`), with the nodes
     /// left out of the Map.
@@ -326,6 +326,18 @@ impl Gone {
                 .is_some_and(|m| same(&m.name, &self.name) || m.addresses.iter().any(|a| here(a)))
     }
 
+    /// The Dante device `name` is of it (`<box>` or `<box>-…`, the rig's
+    /// naming); of OBS alone, its own (`<box>-obs`).
+    fn device(&self, name: &str) -> bool {
+        let own = |rest: &str| match &self.program {
+            Some(_) => rest == "-obs",
+            None => rest.is_empty() || rest.starts_with('-'),
+        };
+        name.to_ascii_lowercase()
+            .strip_prefix(&self.name.to_ascii_lowercase())
+            .is_some_and(|rest| !self.name.is_empty() && own(rest))
+    }
+
     /// The event's entry reads something of it: what runs on it, its Dante
     /// device (`<box>-…`), a line of it, or what another machine's status
     /// says under its name (`/cameras/cam2/control`).
@@ -345,16 +357,7 @@ impl Gone {
             api::ReadKind::Video | api::ReadKind::Screen => {
                 self.name.is_empty() || same(t, &self.name)
             }
-            api::ReadKind::Device => {
-                let t = t.to_ascii_lowercase();
-                // Of OBS alone, its own Dante device (`<box>-obs`).
-                let own = |rest: &str| match &self.program {
-                    Some(_) => rest == "-obs",
-                    None => rest.is_empty() || rest.starts_with('-'),
-                };
-                t.strip_prefix(&self.name.to_ascii_lowercase())
-                    .is_some_and(|rest| !self.name.is_empty() && own(rest))
-            }
+            api::ReadKind::Device => self.device(t),
             api::ReadKind::VideoLine => match r.video.connections.iter().find(|c| c.id == t) {
                 Some(c) => self.line(c),
                 // Not reported: its id names the node (`jxs:<node>:…`).
@@ -362,9 +365,11 @@ impl Gone {
                     self.name.is_empty() || t.split(':').nth(1).is_some_and(|n| same(n, &self.name))
                 }
             },
-            // The machine's own address; of OBS alone, no link is.
+            // By the machine's address or its Dante device; of OBS alone, no
+            // link is.
             api::ReadKind::Link => {
-                self.program.is_none() && self.host.as_deref().is_some_and(|h| same(h, t))
+                self.program.is_none()
+                    && (self.host.as_deref().is_some_and(|h| same(h, t)) || self.device(t))
             }
         }
     }
@@ -666,6 +671,14 @@ fn readers(r: &Reads, look: &mut Look) {
             clocks.then(|| "device clocks: not read".to_owned()),
         ),
         ("dante", dante),
+        (
+            "switches",
+            r.links
+                .switches
+                .iter()
+                .any(|s| s.stuck)
+                .then(|| "switch ports: not read".to_owned()),
+        ),
     ] {
         let v = words.map_or(Verdict::Over(""), |w| {
             Verdict::Wrong(wrong(w, OURS, READER))
@@ -798,9 +811,7 @@ fn told(read: &api::ReadyRead, r: &Reads) -> bool {
                 None => listed(),
             }
         }
-        // Seen on no port: what is on it is off (its own entry says so) or
-        // its switch is silent; the link itself nobody can tell.
-        api::ReadKind::Link => links::port(&read.target, &r.switches).is_some(),
+        api::ReadKind::Link => links::judge(&read.target, 0, &r.links).told,
     }
 }
 
@@ -821,13 +832,7 @@ fn event_key(e: &Entry) -> String {
 /// The event set's entries (#294), judged by its own judge. A camera that
 /// does not answer is said by its entry, and joins the silent boxes.
 fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
-    let items = readiness::judge(
-        entries,
-        &r.services,
-        &r.dante.devices,
-        &r.video,
-        &r.switches,
-    );
+    let items = readiness::judge(entries, &r.services, &r.dante.devices, &r.video, &r.links);
     let off = |i: &api::ReadyItem| i.state == api::ReadyState::Off && told(&i.read, r);
     let all = || entries.iter().zip(&items);
     for n in nodes(r).filter(|n| !same(&n.kind, "obs") && node_gone(n).is_some()) {
@@ -843,7 +848,10 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
             port.is_some() && port == n.port
         };
         let its = |(_, i): &(&Entry, &api::ReadyItem)| {
-            off(i) && i.read.pointer.is_none() && camera.entry(&i.read, r)
+            off(i)
+                && i.read.pointer.is_none()
+                && i.read.kind != api::ReadKind::Link
+                && camera.entry(&i.read, r)
         };
         let own = all()
             .filter(its)
@@ -1254,9 +1262,16 @@ fn no_longer(key: &str, entries: &[Entry], r: &Reads) -> Option<&'static str> {
         v.nodes.iter().find(|n| same(&n.name, name)),
     );
     match kind {
-        "event" => {
-            (!entries.iter().any(|e| e.name.trim() == name)).then_some("no longer in the event set")
-        }
+        "event" => match entries.iter().find(|e| e.name.trim() == name) {
+            None => Some("no longer in the event set"),
+            // The switches are found one by one after a start: until then one
+            // not found yet may be the one it is on.
+            Some(e) => e
+                .link
+                .as_deref()
+                .is_some_and(|l| r.ran >= START && links::unplugged(l.trim(), &r.links))
+                .then_some("no longer on a switch port"),
+        },
         "silent" | "capture" if left_out => Some("left out of the Map"),
         "silent" | "capture" => match listed {
             None => video_read(r).then_some("no longer in the video node list"),

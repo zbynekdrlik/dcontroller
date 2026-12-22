@@ -3,10 +3,10 @@ import { EVENT, SERVICE, SWITCHES, VIDEO } from "../env";
 
 // The venue's event set (#294, owner 18.12.2026: the stage display, the
 // shading notebook and resolume-pp were off during a rig test and nothing
-// said so). The suite's config names six things an event needs
+// said so). The suite's config names seven things an event needs
 // (`EVENT` in `env.ts`): the rig service's double, the test device, the
 // OBS stand-in, its JPEG XS input from the camera, a Dante device nobody
-// runs, and the camera's wired link. The strip's event tile names the missing one, red; the
+// runs, and two wired links: the camera's port and the test device's. The strip's event tile names the missing one, red; the
 // double switched off (contract v2, its own API with the box's token, as
 // another client would) is named beside it, and its row in its PC's frame
 // is red with its words where it stands; back on, it leaves the tile.
@@ -41,9 +41,11 @@ test("the event tile names what is off and why, red; a service switched off join
   // its second, the frames that read received.
   const lineWhy = async () => (await ready()).find((i) => i.name === EVENT.line)?.why ?? "unread";
   await expect.poll(lineWhy, { timeout: 150_000 }).toMatch(/^[1-9]\d* frames received in the newest read$/);
-  expect(await states()).toEqual({ [EVENT.display]: "ok", [EVENT.device]: "ok", [EVENT.obs]: "ok", [EVENT.line]: "ok", [EVENT.missing]: "off", [EVENT.link]: "ok" });
+  await expect.poll(async () => (await states())[EVENT.deviceLink], { timeout: 90_000 }).toBe("ok");
+  expect(await states()).toEqual({ [EVENT.display]: "ok", [EVENT.device]: "ok", [EVENT.obs]: "ok", [EVENT.line]: "ok", [EVENT.missing]: "off", [EVENT.link]: "ok", [EVENT.deviceLink]: "ok" });
   const items = await ready();
-  expect(items.map((i) => i.name)).toEqual([EVENT.display, EVENT.device, EVENT.obs, EVENT.line, EVENT.missing, EVENT.link]);
+  expect(items.map((i) => i.name)).toEqual([EVENT.display, EVENT.device, EVENT.obs, EVENT.line, EVENT.missing, EVENT.link, EVENT.deviceLink]);
+  expect(items.find((i) => i.name === EVENT.deviceLink)!.why).toBe(`1000 Mbit/s on ${SWITCHES.sw1} ether1`);
   expect(items.find((i) => i.name === EVENT.missing)!.read).toEqual({ kind: "device", target: EVENT.missingDevice });
 
   await page.goto("/#map");

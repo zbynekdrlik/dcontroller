@@ -119,6 +119,8 @@ pub struct Seen {
     pub found: Instant,
     pub last_heard: Instant,
     pub answered: Option<Instant>,
+    /// When its ports last got their devices from its MAC table.
+    pub learned: Option<Instant>,
     pub error: Option<String>,
     pub misses: u32,
     pub ports: Vec<PortNow>,
@@ -138,6 +140,7 @@ impl Seen {
             found: now,
             last_heard: now,
             answered: None,
+            learned: None,
             error: None,
             misses: 0,
             ports: Vec::new(),
@@ -187,6 +190,9 @@ pub struct State {
     pub switches: BTreeMap<String, Seen>,
     /// The ones the config leaves out, never read.
     pub excluded: BTreeMap<String, Seen>,
+    /// Each Dante device's MACs as last read in this run, by its name in
+    /// lower case: its card stays where it is while the device is gone.
+    pub dante_macs: BTreeMap<String, BTreeSet<String>>,
     /// The closed stretches' figures for the Devices list (`store.rs`).
     pub stints: Arc<store::StintCache>,
 }

@@ -51,7 +51,7 @@ fn one(e: Entry, services: &[svc::Service]) -> api::ReadyItem {
         services,
         &listed(&[]),
         &api::VideoReport::default(),
-        &[],
+        &Default::default(),
     )
     .pop()
     .unwrap()
@@ -375,9 +375,15 @@ fn a_device_is_ok_while_listed_now() {
         ..entry("resolume-pp")
     };
     let item = |d: &api::Devices| {
-        judge(&[e()], &[], d, &api::VideoReport::default(), &[])
-            .pop()
-            .unwrap()
+        judge(
+            &[e()],
+            &[],
+            d,
+            &api::VideoReport::default(),
+            &Default::default(),
+        )
+        .pop()
+        .unwrap()
     };
     let on = item(&listed(&["desk", "SongPlayer-PP"]));
     assert_eq!(said(&on), (ReadyState::Ok, "on the Dante network"));
@@ -414,9 +420,15 @@ fn a_video_node_is_ok_while_it_answers() {
         ..entry("cam4")
     };
     let item = |v: &api::VideoReport| {
-        judge(std::slice::from_ref(&e), &[], &listed(&[]), v, &[])
-            .pop()
-            .unwrap()
+        judge(
+            std::slice::from_ref(&e),
+            &[],
+            &listed(&[]),
+            v,
+            &Default::default(),
+        )
+        .pop()
+        .unwrap()
     };
     let node = |error: Option<&str>| api::VideoNode {
         name: "CAM4".into(),
@@ -498,7 +510,9 @@ fn a_cameramans_screen_is_ok_while_its_monitor_is_connected_and_drawing() {
             screen: Some(name.into()),
             ..entry("cameraman's screen")
         };
-        let i = judge(&[e], &[], &listed(&[]), &v, &[]).pop().unwrap();
+        let i = judge(&[e], &[], &listed(&[]), &v, &Default::default())
+            .pop()
+            .unwrap();
         assert_eq!(
             (i.read.kind, i.read.target.as_str()),
             (ReadKind::Screen, name)
@@ -569,9 +583,15 @@ fn a_video_line_is_ok_while_frames_arrive_idle_when_frozen_off_when_not_reported
         v
     };
     let item = |v: &api::VideoReport| {
-        judge(std::slice::from_ref(&e), &[], &listed(&[]), v, &[])
-            .pop()
-            .unwrap()
+        judge(
+            std::slice::from_ref(&e),
+            &[],
+            &listed(&[]),
+            v,
+            &Default::default(),
+        )
+        .pop()
+        .unwrap()
     };
     assert_eq!(
         said(&item(&line(3, Some(300), None))),
@@ -662,7 +682,7 @@ fn the_answer_keeps_the_config_order_and_a_change_of_state_is_said_once() {
         &s,
         &listed(&["desk"]),
         &api::VideoReport::default(),
-        &[],
+        &Default::default(),
     );
     let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["desk", "stage display", "cam4"]);
@@ -690,7 +710,13 @@ fn the_answer_keeps_the_config_order_and_a_change_of_state_is_said_once() {
         }],
         ..api::VideoReport::default()
     };
-    let items = judge(&entries, &off, &listed(&["desk"]), &cam, &[]);
+    let items = judge(
+        &entries,
+        &off,
+        &listed(&["desk"]),
+        &cam,
+        &Default::default(),
+    );
     assert_eq!(
         lines(&items),
         [
@@ -796,7 +822,7 @@ fn the_video_network_is_read_from_the_readers_live_state_without_the_history_db(
             ..entry("cam1")
         },
     ];
-    let items = judge(&lines, &[], &listed(&[]), &v, &[]);
+    let items = judge(&lines, &[], &listed(&[]), &v, &Default::default());
     assert_eq!(
         items.iter().map(said).collect::<Vec<_>>(),
         [
@@ -836,10 +862,13 @@ fn a_link_and_its_speed_go_together_and_need_the_switches() {
     );
     let cfg = crate::Config::parse(&format!("{text}[switches]\ncommunity = \"x\"\n")).unwrap();
     // The entry carries its declared speed into the judge.
-    let at = |speed_mbit| {
-        vec![links::Switch {
+    let at = |speed_mbit| links::Links {
+        switches: vec![links::Switch {
+            heard: true,
             name: "foh2".into(),
             answers: true,
+            learned: true,
+            stuck: false,
             ports: vec![crate::switches::PortNow {
                 name: "ether1".into(),
                 up: true,
@@ -850,7 +879,8 @@ fn a_link_and_its_speed_go_together_and_need_the_switches() {
                 }],
                 ..Default::default()
             }],
-        }]
+        }],
+        ..Default::default()
     };
     let judged = |speed| {
         let v = api::VideoReport::default();

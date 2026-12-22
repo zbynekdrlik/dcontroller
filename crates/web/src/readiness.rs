@@ -3,7 +3,7 @@
 //! test and nothing said so): `tile-event` shows while anything the event
 //! needs is off or not doing its job (`mapstrip::shows`), red, its
 //! headline the counts, its sub each one by name with why, its link the
-//! first one's box on the Map; and each one's own box (its service, its
+//! first one's box on the Map (a wired link's: the Switch ports page); and each one's own box (its service, its
 //! Dante device, absent too, its video node) or video line is red with
 //! its words where it stands ([`with_readiness`]). Pure: the words come
 //! from `/api/readiness`, which the server judges.
@@ -112,7 +112,8 @@ pub fn box_words(i: &ReadyItem) -> String {
 /// A video line on its line (`Sel::Video`), at least bad, the item's why
 /// its words while that makes its state (as `services::merge` does for a
 /// sender), its name and why in its hover. An entry the Map draws no box
-/// or line for changes nothing (the strip still says it); an entry ok
+/// or line for (a wired link named by an address or a port) changes
+/// nothing (the strip still says it); an entry ok
 /// changes nothing. A box keeps each entry's state word (`off`, `not
 /// working`): a PC row says it while nothing of its own is wrong.
 pub fn with_readiness(g: &mut Graph, r: &Readiness) {

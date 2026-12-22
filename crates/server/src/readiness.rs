@@ -30,7 +30,7 @@
 //!   is since the last read it answered. A node that counts none is judged
 //!   by its node's quality (bad: idle), then its JPEG XS window's fps, else
 //!   by being reported.
-//! - `link = "<address, MAC, Dante device or switch/port>"` with `mbit`:
+//! - `link = "<address, Dante device or switch/port>"` with `mbit`:
 //!   ok while the switch port it is on runs at that speed or faster
 //!   ([`links`]).
 //!
@@ -87,8 +87,8 @@ pub struct Entry {
     /// The cameraman's screen of a camera, by its video node's name.
     #[serde(default)]
     pub screen: Option<String>,
-    /// A wired link: the address, the MAC or the Dante device on it, or the
-    /// port itself (`<switch>/<port>`).
+    /// A wired link: the address or the Dante device on it, or the port
+    /// itself (`<switch>/<port>`).
     #[serde(default)]
     pub link: Option<String>,
     /// The speed that link must run at, Mbit/s.
@@ -184,6 +184,9 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
                 "event {name:?}: a link and its mbit (over 0) go together"
             ));
         }
+        if let Some(Err(why)) = e.link.as_deref().map(|l| links::check(l.trim())) {
+            return Err(format!("event {name:?}: link: {why}"));
+        }
         // A field, never the whole status (`""` would compare all of it).
         if let Some(p) = &e.pointer
             && !(p.starts_with('/') && p.len() > 1)
@@ -205,7 +208,7 @@ pub fn judge(
     services: &[svc::Service],
     devices: &api::Devices,
     video: &api::VideoReport,
-    switches: &[links::Switch],
+    links: &links::Links,
 ) -> Vec<api::ReadyItem> {
     entries
         .iter()
@@ -222,7 +225,10 @@ pub fn judge(
                 ReadKind::Video => video_node(&read.target, video),
                 ReadKind::VideoLine => video_line(&read.target, video),
                 ReadKind::Screen => screen(&read.target, video),
-                ReadKind::Link => links::judge(&read.target, e.mbit.unwrap_or(u32::MAX), switches),
+                ReadKind::Link => {
+                    let j = links::judge(&read.target, e.mbit.unwrap_or(u32::MAX), links);
+                    (j.state, j.why)
+                }
             };
             api::ReadyItem {
                 name: e.name.trim().to_owned(),
@@ -533,8 +539,8 @@ pub fn now(s: &crate::Shared) -> Vec<api::ReadyItem> {
     let video = video_now(&s.video);
     let devices = crate::dante::snapshot(&s.dante);
     let services = s.services.snapshot(std::time::Instant::now());
-    let switches = links::now(&s.switches);
-    judge(entries, &services, &devices, &video, &switches)
+    let links = links::now(&s.switches);
+    judge(entries, &services, &devices, &video, &links)
 }
 
 /// `GET /api/readiness`: the event set judged now (#294); each change of
