@@ -143,7 +143,9 @@ impl Changes {
             .append(true)
             .open(&self.path)
             .map_err(|e| format!("open {}: {e}", self.path.display()))?;
-        writeln!(f, "{line}").map_err(|e| format!("write {}: {e}", self.path.display()))
+        // One write: two services' saves log at the same time (#252).
+        f.write_all(format!("{line}\n").as_bytes())
+            .map_err(|e| format!("write {}: {e}", self.path.display()))
     }
 
     /// Runs one confirmed change by `user`: reads the channel, sends the

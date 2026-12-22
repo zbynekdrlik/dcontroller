@@ -84,7 +84,7 @@ pub fn done_words(asked: &str, back: Option<&str>) -> (bool, String) {
 impl Services {
     /// The machine `s` runs on, as its status says, else as the machine
     /// service that lists it says; empty when neither says.
-    fn machine_of(&self, s: &svc::Service) -> String {
+    pub(super) fn machine_of(&self, s: &svc::Service) -> String {
         if let Some(m) = &s.machine {
             return m.name.clone();
         }

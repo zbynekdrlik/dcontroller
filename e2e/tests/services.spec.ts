@@ -146,7 +146,8 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     await nav(page, "changes");
     // This service's rows (#213: model.spec saves the intercom's too).
     const rows = page.locator('[data-testid="change-row"][data-kind="service"]').filter({ hasText: `@ ${ID}` });
-    const saved = rows.filter({ hasText: "saved and read back" });
+    // The save made here (#252: scene-settings.spec saves its volume alone).
+    const saved = rows.filter({ hasText: "saved and read back" }).filter({ hasText: "ndi.source" });
     await expect(saved).toHaveCount(1);
     await expect(saved).toContainText(`e2e-display settings @ ${ID}`);
     await expect(saved.locator("td").nth(3)).toHaveText("ndi.source: CAM 1 · volume_db: -6");

@@ -391,6 +391,10 @@ function startService(at: string): Promise<Server> {
   let v2 = false;
   let state = "on";
   let busy: string | null = null;
+  // Every config PUT refused with 409 and these words (#252: OBS streams),
+  // and no answer at all (its PC is off), both until told otherwise.
+  let refuse: string | null = null;
+  let silent = false;
   // A whole status a spec gives it to say instead of its own (#259: a
   // machine service with its list), until the reset.
   let says: object | null = null;
@@ -419,14 +423,16 @@ function startService(at: string): Promise<Server> {
       req.on("data", (c: Buffer) => (raw += c.toString()));
       req.on("end", () => {
         const at = `${req.method} ${req.url}`;
-        if (at === "GET /api/status") send(200, status());
+        if (silent && !req.url?.startsWith("/_test/")) res.destroy();
+        else if (at === "GET /api/status") send(200, status());
         else if (at === "GET /api/config") send(200, config, true);
         else if (at === "GET /api/schema") send(200, schema);
         else if (at === "GET /api/sources")
           send(200, { ndi: [{ name: "CAM 1", address: "a" }, { name: "CAM 2", address: "b" }], modes: ["1920x1080@50", "1280x720@50"], errors: [] });
         else if (at === "PUT /api/config") {
           const asked = JSON.parse(raw);
-          if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
+          if (refuse !== null) send(409, { error: refuse });
+          else if (req.headers["if-match"] !== etag()) send(412, { error: "config changed since it was read; read it again" });
           else if (asked.output.mode === "1280x720@50") send(400, { error: "output.mode 1280x720@50 is not offered by this display" });
           else {
             config = asked;
@@ -452,6 +458,12 @@ function startService(at: string): Promise<Server> {
         } else if (req.method === "POST" && req.url?.startsWith("/_test/busy")) {
           busy = new URL(req.url, "http://x").searchParams.get("error");
           send(200, { busy });
+        } else if (req.method === "POST" && req.url?.startsWith("/_test/refuse")) {
+          refuse = new URL(req.url, "http://x").searchParams.get("error");
+          send(200, { refuse });
+        } else if (req.method === "POST" && req.url?.startsWith("/_test/silent")) {
+          silent = new URL(req.url, "http://x").searchParams.get("on") === "1";
+          send(200, { silent });
         } else if (at === "POST /_test/status") {
           says = JSON.parse(raw) as object;
           send(200, {});
@@ -465,6 +477,8 @@ function startService(at: string): Promise<Server> {
           v2 = false;
           state = "on";
           busy = null;
+          refuse = null;
+          silent = false;
           send(200, { rev });
         } else send(404, { error: "not found" });
       });

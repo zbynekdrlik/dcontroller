@@ -8,6 +8,7 @@ import collections
 import http.server
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -244,6 +245,23 @@ FAKE_PROBE = r"""#!/usr/bin/env bash
 echo "connected to '$1' -- measuring ${2}s..."
 while true; do echo "5s window: 300 frames = 60.00 fps"; sleep 1; done
 """
+
+
+def test_the_stop_says_when_a_monitor_had_no_picture(tmp_path):
+    log = tmp_path / "e2e-load-display.log"
+    rates = [("30.0", 150), ("30.0", 150), ("0.0", 0), ("30.0", 151), ("0.0", 0)]
+    log.write_text("connected to 'X (interkom)' -- measuring 900s...\n"
+                   + "".join(f"rate: {r} fps ({n} frames / 5.00s)\n" for r, n in rates))
+    text = subprocess.run(["bash", "-c", f'set -euo pipefail; . "{LIB}"; _e2e_load_rates_text "$0"', str(log)],
+                          capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["bash", "-c", text], capture_output=True, text=True, check=True).stdout
+    assert re.fullmatch(r"rate: 0\.0 fps \(0 frames / 5\.00s\) windows=5 empty=2 first_empty_at=10 last_read_ago=[0-3]\n", out), out
+    old = time.time() - 285
+    os.utime(log, (old, old))
+    out = subprocess.run(["bash", "-c", text], capture_output=True, text=True, check=True).stdout
+    assert 285 <= int(out.rsplit("last_read_ago=", 1)[1]) <= 290, out
+    log.write_text("no such source\n")
+    assert subprocess.run(["bash", "-c", text], capture_output=True, text=True, check=True).stdout == "no such source\n"
 
 
 def _served():

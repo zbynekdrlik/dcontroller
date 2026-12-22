@@ -4,7 +4,8 @@
 //! the reader asks each one's `GET /api/status` every [`READ_EVERY`] and
 //! keeps the newest answer, as the dsync reader does (`dsync.rs`). The
 //! config, its schema and the picker lists are read only when the page asks
-//! (`GET /api/services/{id}/config`). A save (`PUT`) is one at a time, sent
+//! (`GET /api/services/{id}/config`). A save (`PUT`) is one at a time per
+//! service, sent
 //! with the ETag it was read with (`If-Match`), read back and logged as a
 //! `service` change with the fields before, asked for and after. A service
 //! whose status names `set_number` (strih-tally) also takes a tally light's
@@ -397,13 +398,13 @@ pub fn user_agent() -> String {
     format!("dcontroller/{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// The services, their newest reads, and the lock that runs saves one at
-/// a time.
+/// The services, their newest reads, and the locks that run each one's
+/// saves one at a time.
 pub struct Services {
     slots: RwLock<Vec<Slot>>,
     agent: ureq::Agent,
     names: Names,
-    saving: Mutex<()>,
+    saving: Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>>,
     /// Tally sets, one at a time (#246): their own lock, never a config
     /// save's.
     tallying: Mutex<()>,
@@ -457,7 +458,7 @@ impl Services {
                 .user_agent(&user_agent())
                 .build(),
             names,
-            saving: Mutex::new(()),
+            saving: Mutex::default(),
             tallying: Mutex::new(()),
             no_settings: Mutex::new(std::collections::BTreeSet::new()),
             odd_machine: Mutex::new(std::collections::BTreeSet::new()),
@@ -652,7 +653,7 @@ impl Services {
     /// machine services. Then the services the machine services list
     /// (#260, contract v2 §4) and the venue's lists are taken in, in the
     /// slots' order.
-    fn read_all(&self) {
+    pub(crate) fn read_all(&self) {
         let venue = self.machines_due();
         let due = self.due(Instant::now());
         let read = at_once(&due, |id| {
@@ -669,236 +670,6 @@ impl Services {
                 .collect(),
         );
     }
-
-    /// `GET /api/services/{id}/config`: the config with its ETag, the
-    /// schema and the picker lists, read from the service now.
-    pub fn form(&self, id: &str) -> svc::ServiceForm {
-        let Some(id) = self.known(id) else {
-            return svc::ServiceForm {
-                message: format!("{id} is not a configured service"),
-                ..svc::ServiceForm::default()
-            };
-        };
-        let config = self.get(&id, "/api/config", CONFIG_WAIT);
-        let schema = self.get(&id, "/api/schema", CONFIG_WAIT);
-        // Neither is there (#202): the service serves no settings, which
-        // the contract allows; said once in the log, no error on the page.
-        if let (Some(c), Some(s)) = (absent(&config), absent(&schema)) {
-            let message = format!("serves no settings: config {c}; schema {s}");
-            if self.says_no_settings(&id, true) {
-                info!(service = %id, why = %message, "service: serves no settings");
-            }
-            return svc::ServiceForm {
-                message,
-                none: true,
-                ..svc::ServiceForm::default()
-            };
-        }
-        self.says_no_settings(&id, false);
-        let config = json_of("config", config);
-        let schema = json_of("schema", schema);
-        let sources = json_of("picker lists", self.get(&id, "/api/sources", SOURCES_WAIT));
-        let (sources, sources_errors) = match sources {
-            Ok((v, _)) => {
-                let errors = v
-                    .get("errors")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().map(svc::text).collect())
-                    .unwrap_or_default();
-                (v, errors)
-            }
-            Err(e) => (Value::Null, vec![e]),
-        };
-        match (config, schema) {
-            (Ok((config, etag)), Ok((schema, _))) => svc::ServiceForm {
-                ok: true,
-                message: String::new(),
-                config,
-                etag,
-                schema,
-                sources,
-                sources_errors,
-                none: false,
-            },
-            (c, s) => {
-                let why: Vec<String> = [c.err(), s.err()].into_iter().flatten().collect();
-                warn!(service = %id, why = %why.join("; "), "service: settings not read");
-                svc::ServiceForm {
-                    message: why.join("; "),
-                    sources,
-                    sources_errors,
-                    ..svc::ServiceForm::default()
-                }
-            }
-        }
-    }
-
-    /// Whether `id` serving no settings (`none`) is news for the log: true
-    /// the first time it serves none; a read that finds settings (or an
-    /// error) forgets it, so a later absence is said again.
-    fn says_no_settings(&self, id: &str, none: bool) -> bool {
-        let mut said = self.no_settings.lock().unwrap_or_else(|e| e.into_inner());
-        if none {
-            said.insert(id.to_owned())
-        } else {
-            said.remove(id);
-            false
-        }
-    }
-
-    /// `PUT /api/services/{id}/config`: sends the whole config with
-    /// `If-Match`, reads it back and logs the change (who, the fields
-    /// before, asked for and after, the result).
-    pub fn save(
-        &self,
-        id: &str,
-        req: &svc::ServiceSave,
-        user: &str,
-        changes: &crate::change::Changes,
-    ) -> svc::ServiceSaved {
-        let Some(id) = self.known(id) else {
-            return svc::ServiceSaved {
-                message: format!("{id} is not a configured service"),
-                ..svc::ServiceSaved::default()
-            };
-        };
-        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        let app = self
-            .snapshot(Instant::now())
-            .into_iter()
-            .find(|s| s.id == id)
-            .map(|s| s.name())
-            .unwrap_or_default();
-        let (out, before) = self.send_save(&id, req);
-        let asked = before
-            .as_ref()
-            .map(|b| svc::diff(b, &req.config))
-            .unwrap_or_default();
-        let after_of = |c: &svc::Changed| {
-            svc::get(&out.config, &c.keys).map_or_else(|| "none".to_owned(), svc::text)
-        };
-        let list = |f: &dyn Fn(&svc::Changed) -> String| {
-            (!asked.is_empty()).then(|| {
-                asked
-                    .iter()
-                    .map(|c| format!("{}: {}", c.path, f(c)))
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            })
-        };
-        changes.log_made(&api::ChangeEntry {
-            at: u64::try_from(crate::history::unix_now()).unwrap_or(0),
-            user: user.to_owned(),
-            kind: "service".to_owned(),
-            what: "config".to_owned(),
-            rx_device: id.clone(),
-            rx_label: app,
-            name_before: list(&|c| c.before.clone()),
-            name_asked: list(&|c| c.after.clone()),
-            // What the service holds after a save it took, even when it
-            // reads back other than asked.
-            name_after: if out.sent && !out.config.is_null() {
-                list(&after_of)
-            } else {
-                None
-            },
-            ok: out.ok,
-            message: out.message.clone(),
-            ..api::ChangeEntry::default()
-        });
-        out
-    }
-
-    /// The save itself: the config before (read now, for the log), the
-    /// `PUT`, and the read-back.
-    fn send_save(&self, id: &str, req: &svc::ServiceSave) -> (svc::ServiceSaved, Option<Value>) {
-        let refused = |message: String| svc::ServiceSaved {
-            message,
-            ..svc::ServiceSaved::default()
-        };
-        if req.etag.is_empty() {
-            return (
-                refused("no ETag: read the settings again before a save".to_owned()),
-                None,
-            );
-        }
-        let before = match json_of("config", self.get(id, "/api/config", CONFIG_WAIT)) {
-            Ok((v, _)) => v,
-            Err(e) => return (refused(format!("not sent: {e}")), None),
-        };
-        let body = req.config.to_string();
-        let put = send(
-            &self.agent,
-            "PUT",
-            &format!("http://{id}/api/config"),
-            CONFIG_WAIT,
-            &[("If-Match", &req.etag)],
-            Some(&body),
-        );
-        let refusal_text = match put {
-            Err(e) => {
-                warn!(service = %id, error = %e, "service: save not sent");
-                return (refused(format!("not sent: {e}")), Some(before));
-            }
-            Ok(a) if (200..300).contains(&a.code) => None,
-            Ok(a) => Some(refusal(&a)),
-        };
-        // Read back either way: a refused save shows what is there now.
-        let back = json_of("config", self.get(id, "/api/config", CONFIG_WAIT));
-        let (config, etag) = match &back {
-            Ok((v, tag)) => (v.clone(), tag.clone()),
-            Err(_) => (Value::Null, None),
-        };
-        let out = match (refusal_text, back) {
-            (Some(why), _) => {
-                warn!(service = %id, why = %why, "service: save refused");
-                svc::ServiceSaved {
-                    ok: false,
-                    sent: false,
-                    message: format!("refused by the service: {why}"),
-                    config,
-                    etag,
-                    changed: Vec::new(),
-                }
-            }
-            (None, Err(e)) => {
-                warn!(service = %id, error = %e, "service: saved, not read back");
-                svc::ServiceSaved {
-                    sent: true,
-                    message: format!("sent, but {e}"),
-                    ..svc::ServiceSaved::default()
-                }
-            }
-            (None, Ok((back, etag))) => {
-                let changed = svc::diff(&before, &back);
-                let off = svc::diff(&req.config, &back);
-                let message = if off.is_empty() {
-                    format!(
-                        "saved and read back: {} changed",
-                        plural(changed.len(), "field")
-                    )
-                } else {
-                    format!(
-                        "saved; read back differs from what was asked at {}",
-                        off.iter()
-                            .map(|c| c.path.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                info!(service = %id, changed = changed.len(), differs = off.len(), "service: saved");
-                svc::ServiceSaved {
-                    ok: off.is_empty(),
-                    sent: true,
-                    message,
-                    config: back,
-                    etag,
-                    changed,
-                }
-            }
-        };
-        (out, Some(before))
-    }
 }
 
 /// `ask` of each of `ids`, each once, at most [`ASKS_AT_ONCE`] at a time;
@@ -909,7 +680,7 @@ impl Services {
 /// waits on silent services has them all asked within a fifth of a second.
 /// One id alone is asked on the calling thread. A thread that cannot be
 /// started is said in the log, and the calling thread asks itself.
-fn at_once<T: Send>(ids: &[String], ask: impl Fn(&str) -> T + Sync) -> Vec<(&str, T)> {
+pub(crate) fn at_once<T: Send>(ids: &[String], ask: impl Fn(&str) -> T + Sync) -> Vec<(&str, T)> {
     use std::sync::atomic::AtomicUsize;
     if let [id] = ids {
         return vec![(id.as_str(), ask(id))];
@@ -989,10 +760,11 @@ pub fn start(services: Arc<Services>, stop: Arc<AtomicBool>) {
         .expect("spawn the services reader");
 }
 
+pub mod config;
 pub mod drivers;
 pub mod found;
 pub mod state;
 pub mod tally;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

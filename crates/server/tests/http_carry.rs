@@ -233,6 +233,7 @@ async fn a_scene_whose_turn_comes_too_late_is_not_saved_switched_or_renamed() {
         name: "snv".into(),
         at: "14:00".into(),
         rows: preview.rows.iter().map(api::PreviewRow::key).collect(),
+        ..api::SceneApply::default()
     };
     let m = refused(sc.apply(h, ch, d, waited(55), &ask));
     assert!(is_late(&m, 55, "nothing sent, preview again"), "{m}");

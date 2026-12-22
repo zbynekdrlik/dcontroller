@@ -1,8 +1,10 @@
 //! #258: the read-back's loop (`settle`) and its rows' results
 //! (`read_rows`), through counting readers: no network, no sleep.
 use std::cell::Cell;
+use std::collections::BTreeMap;
 
 use super::*;
+use crate::scenes::settle::{read_rows, settling};
 
 #[test]
 fn a_changed_or_kept_row_waits_only_while_pending_from_a_listed_source() {

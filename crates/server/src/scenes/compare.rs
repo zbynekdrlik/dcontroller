@@ -197,5 +197,6 @@ pub fn preview_with(
         warnings,
         note: NOTE.to_owned(),
         renames: fates.renames(),
+        settings: Vec::new(),
     }
 }

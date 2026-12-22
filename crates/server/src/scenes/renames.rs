@@ -562,6 +562,13 @@ impl Scenes {
             .scene(&req.name)
             .map_err(SceneError::Store)?
             .ok_or_else(|| refuse(format!("no scene named {:?}: deleted since?", req.name)))?;
+        // The answer reads its services too (#252).
+        asked
+            .in_time(
+                ONE_WRITE + super::settings::read_time(scene.settings.len()),
+                "nothing stored, preview again",
+            )
+            .map_err(refuse)?;
         let (now, _) = live(dante, &scene.devices);
         let (_, fates) = read(store, &scene, &now).map_err(SceneError::Store)?;
         let found = fates.renames();
@@ -600,6 +607,7 @@ impl Scenes {
                 format!("{u} did not answer the read: its rows will not be sent"),
             );
         }
+        p.settings = self.preview_settings(&taken);
         Ok(p)
     }
 }

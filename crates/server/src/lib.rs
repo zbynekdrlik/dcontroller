@@ -51,7 +51,7 @@ use tower_http::trace::TraceLayer;
 
 use scenes::http::{
     scene_apply, scene_delete, scene_draft, scene_last, scene_list, scene_preview, scene_rename,
-    scene_save,
+    scene_save, scene_services,
 };
 
 /// This build's version, the same string the dashboard shows.
@@ -1273,6 +1273,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         )
         .route("/api/scenes", get(scene_list))
         .route("/api/scenes/last", get(scene_last))
+        .route("/api/scenes/services", get(scene_services))
         .route("/api/scenes/draft", axum::routing::post(scene_draft))
         .route("/api/scenes/save", axum::routing::post(scene_save))
         .route("/api/scenes/preview", axum::routing::post(scene_preview))

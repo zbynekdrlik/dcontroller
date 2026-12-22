@@ -52,6 +52,7 @@ mod tests {
         ("rigtest.rs", include_str!("rigtest.rs")),
         ("samename.rs", include_str!("samename.rs")),
         ("scenes.rs", include_str!("scenes.rs")),
+        ("scenes/settings.rs", include_str!("scenes/settings.rs")),
         ("services.rs", include_str!("services.rs")),
         ("settings.rs", include_str!("settings.rs")),
         ("svcform.rs", include_str!("svcform.rs")),

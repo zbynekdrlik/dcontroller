@@ -4,6 +4,7 @@ use super::*;
 mod arrivals;
 mod read_back;
 mod renamed;
+mod settings;
 
 fn src(c: &str, d: &str) -> Option<api::Source> {
     Some(api::Source {
@@ -373,6 +374,7 @@ fn the_store_keeps_scenes_newest_first_and_refuses_a_name_in_use() {
         devices: vec!["rx-a".into()],
         rows: vec![row("rx-a", 1, "L", src("Out 1", "tx-a"))],
         addresses: vec![],
+        settings: vec![],
     };
     st.add_scene(&mk("snv", 10)).unwrap();
     st.add_scene(&mk("mixed", 20)).unwrap();

@@ -1,9 +1,10 @@
 //! Dante patch scenes (#168): a named set of RX subscriptions, saved from
 //! the devices' live state and switched to only on an operator's confirmed
-//! click. Scenes hold subscriptions only: never renames, latency, clock or
-//! multicast flows.
+//! click; and the settings of the rig services ticked beside them (#252).
+//! Never renames, latency, clock or multicast flows.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::Source;
 
@@ -32,6 +33,18 @@ pub struct SceneAddress {
     pub address: String,
 }
 
+/// One rig service's settings in a scene (#252): its whole config as it
+/// was read at the save.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneSetting {
+    /// `host:port`, as the service is known here.
+    pub service: String,
+    /// The app that answered there then.
+    pub app: String,
+    pub config: Value,
+}
+
 /// A saved scene (`GET /api/scenes`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -46,6 +59,60 @@ pub struct Scene {
     pub rows: Vec<SceneRow>,
     /// The receivers' and the sources' addresses at save time.
     pub addresses: Vec<SceneAddress>,
+    /// The ticked rig services' settings (#252); none in a scene saved
+    /// before they were part of one.
+    pub settings: Vec<SceneSetting>,
+}
+
+/// A service a scene can hold: it serves settings (`GET
+/// /api/scenes/services`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneService {
+    pub service: String,
+    /// Its app and the machine it runs on.
+    pub name: String,
+}
+
+/// One value of a service's settings that a switch changes; in a draft,
+/// one the scene will hold (`now` and `scene` are the same).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingRow {
+    pub service: String,
+    pub keys: Vec<String>,
+    /// The field by its schema's titles (`JPEG XS › Target`).
+    pub title: String,
+    pub now: String,
+    pub scene: String,
+}
+
+/// One service of a scene read now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsPreview {
+    pub service: String,
+    /// Its app and the machine it runs on.
+    pub name: String,
+    /// The values that differ from the scene: what a switch sends.
+    pub rows: Vec<SettingRow>,
+    /// Why nothing is sent to it (no answer, another app, another config
+    /// shape); empty when its settings were read and can be set.
+    pub trouble: String,
+    /// It did not answer: a switch now sets it once it answers again.
+    pub waits: bool,
+    /// Its fields the scene does not know, left as they are.
+    pub kept: Vec<String>,
+}
+
+/// `POST /api/scenes/draft`'s answer: the scene a save would store, and
+/// its services' values with their titles.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneDraft {
+    #[serde(flatten)]
+    pub scene: Scene,
+    pub values: Vec<SettingsPreview>,
 }
 
 /// `POST /api/scenes/draft` (the rows to show before saving) and
@@ -58,6 +125,10 @@ pub struct SceneSave {
     pub devices: Vec<String>,
     /// Only in a save: the rows of the draft the operator confirmed.
     pub rows: Vec<SceneRow>,
+    /// Only in a draft: the ticked services, by id.
+    pub services: Vec<String>,
+    /// Only in a save: the settings of the draft the operator confirmed.
+    pub settings: Vec<SceneSetting>,
 }
 
 /// `POST /api/scenes/preview`, `POST /api/scenes/delete`: one scene by name.
@@ -78,6 +149,8 @@ pub struct SceneApply {
     /// The rows the confirmed preview showed as changing: a live state that
     /// now gives other rows is refused (preview again).
     pub rows: Vec<RowKey>,
+    /// The settings values it showed as changing, compared the same way.
+    pub settings: Vec<SettingRow>,
 }
 
 /// One RX channel of a receiver.
@@ -136,6 +209,8 @@ pub struct ScenePreview {
     /// The devices the scene names that answer under a new name now,
     /// matched (#251): the scene takes their new names only on a confirm.
     pub renames: Vec<SceneRename>,
+    /// The scene's services, read now (#252).
+    pub settings: Vec<SettingsPreview>,
 }
 
 /// A device a scene names that was renamed outside dcontroller (#251):
@@ -234,6 +309,45 @@ pub struct SceneResult {
     pub before: String,
     pub rows: Vec<ApplyRow>,
     pub totals: ApplyTotals,
+    /// The scene's services, one result each (#252).
+    pub settings: Vec<SettingsResult>,
+}
+
+/// What a switch did with one service's settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsResult {
+    pub service: String,
+    pub name: String,
+    /// `changed` (the service took them), `kept` (already as the scene),
+    /// `failed` (refused, or not sent), `held` (another app or config
+    /// shape, or it serves no settings) or `waiting` (no answer: set once it answers again).
+    pub action: String,
+    /// It reads back as the scene asks.
+    pub ok: bool,
+    /// The save's words, a refusal in the service's own.
+    pub message: String,
+}
+
+/// `services: 1 changed, 1 kept, 0 failed`, and the held and waiting ones
+/// when there are any; empty for a scene with no service.
+pub fn settings_counts(results: &[SettingsResult]) -> String {
+    if results.is_empty() {
+        return String::new();
+    }
+    let n = |a: &str| results.iter().filter(|r| r.action == a).count();
+    let mut out = format!(
+        "services: {} changed, {} kept, {} failed",
+        n("changed"),
+        n("kept"),
+        n("failed")
+    );
+    for a in ["held", "waiting"] {
+        if n(a) > 0 {
+            out.push_str(&format!(", {} {a}", n(a)));
+        }
+    }
+    out
 }
 
 /// The answer of a scene draft, save or switch: the result, or why it was
@@ -314,11 +428,54 @@ pub struct LastSwitch {
     pub waiting: Vec<String>,
     /// The receivers that came online since the switch, the newest last.
     pub arrivals: Vec<SceneArrival>,
+    /// The scene's services that differ from it now or could not be
+    /// compared (#252).
+    pub settings: Vec<SettingsPreview>,
+    /// The services that did not answer at the switch, by name: set once
+    /// when they answer again.
+    pub settings_waiting: Vec<String>,
+    /// The ones set so since (`message` says what was done).
+    pub settings_arrivals: Vec<SceneArrival>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_stored_before_the_services_reads_with_none_and_a_draft_reads_as_a_scene() {
+        let old = r#"{"name":"snv","saved_at":5,"saved_by":"op","devices":["a"],
+            "rows":[{"rx_device":"a","rx_channel":1,"rx_label":"L","source":null}],"addresses":[]}"#;
+        let s: Scene = serde_json::from_str(old).unwrap();
+        assert!(s.settings.is_empty() && s.rows.len() == 1);
+        let draft = SceneDraft {
+            scene: s.clone(),
+            values: vec![SettingsPreview::default()],
+        };
+        let text = serde_json::to_string(&draft).unwrap();
+        assert_eq!(serde_json::from_str::<Scene>(&text).unwrap(), s);
+        assert_eq!(serde_json::from_str::<SceneDraft>(&text).unwrap(), draft);
+        // A page of the version before asks with no settings.
+        let ask: SceneApply = serde_json::from_str(r#"{"name":"snv","at":"","rows":[]}"#).unwrap();
+        assert!(ask.settings.is_empty());
+    }
+
+    #[test]
+    fn the_services_counts_name_held_and_waiting_ones_only_when_there_are_any() {
+        let r = |a: &str| SettingsResult {
+            action: a.into(),
+            ..SettingsResult::default()
+        };
+        assert_eq!(settings_counts(&[]), "");
+        assert_eq!(
+            settings_counts(&[r("changed"), r("kept")]),
+            "services: 1 changed, 1 kept, 0 failed"
+        );
+        assert_eq!(
+            settings_counts(&[r("failed"), r("waiting"), r("held"), r("waiting")]),
+            "services: 0 changed, 0 kept, 1 failed, 1 held, 2 waiting"
+        );
+    }
 
     #[test]
     fn a_reply_carries_the_value_or_the_refusals_words() {

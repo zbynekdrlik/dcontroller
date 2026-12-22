@@ -116,13 +116,13 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    /// Remembers the last scene switched to, with no receiver waiting yet.
+    /// Remembers the last scene switched to, with nothing waiting yet.
     pub fn set_last_switch(&self, name: &str, at: i64, user: &str) -> Result<(), String> {
         self.conn()
             .execute(
-                "INSERT INTO scene_last (id, name, at, user, waiting) VALUES (1, ?1, ?2, ?3, '[]')
+                "INSERT INTO scene_last (id, name, at, user, waiting, services) VALUES (1, ?1, ?2, ?3, '[]', '[]')
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, at = excluded.at,
-                     user = excluded.user, waiting = '[]'",
+                     user = excluded.user, waiting = '[]', services = '[]'",
                 params![name, at, user],
             )
             .map(|_| ())
@@ -181,6 +181,41 @@ impl Store {
                 .map_err(|e| format!("scene_last waiting: {e}"))
         })
         .transpose()
+    }
+
+    /// The services (by id) of the switch to `name` at `at` that wait to
+    /// answer (#252). Whether it was stored, as [`Store::set_last_waiting`].
+    pub fn set_settings_waiting(
+        &self,
+        name: &str,
+        at: i64,
+        services: &[String],
+    ) -> Result<bool, String> {
+        let body = serde_json::to_string(services).map_err(|e| e.to_string())?;
+        self.conn()
+            .execute(
+                "UPDATE scene_last SET services = ?3 WHERE id = 1 AND name = ?1 AND at = ?2",
+                params![name, at, body],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The services of the switch to `name` at `at` that wait to answer;
+    /// none once another switch is the last one.
+    pub fn settings_waiting(&self, name: &str, at: i64) -> Result<Vec<String>, String> {
+        let body: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT services FROM scene_last WHERE id = 1 AND name = ?1 AND at = ?2",
+                params![name, at],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        body.map_or(Ok(Vec::new()), |b| {
+            serde_json::from_str(&b).map_err(|e| format!("scene_last services: {e}"))
+        })
     }
 
     /// The last scene switched to: its name, when and by whom.

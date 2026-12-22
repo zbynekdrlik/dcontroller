@@ -340,6 +340,25 @@ def test_a_camera_that_is_not_ready_gets_no_load(tmp_path):
     assert load["ok"] and load["lines"][0] == "not ready, so without load: cam4"
 
 
+def test_a_camera_not_ready_in_any_of_reads_that_disagree_gets_no_load(tmp_path):
+    ports = FakePorts(tmp_path, reads=[_off("cam4", "no answer") if i % 2 == 0 else READY for i in range(30)])
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail"
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["PREFLIGHT_EXCLUDED_CAMS"] == "cam4"
+
+
+def test_with_no_camera_ready_for_the_load_the_links_are_graded_without_it(tmp_path):
+    ports = FakePorts(tmp_path, reads=[_off("cam4", "no answer")] * 4,
+                      start=(1, "", "e2e-load: no strih camera to load\n"))
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail"
+    assert [s for s, _ in _steps(report)] == ["prepare", "lease", "readiness", "load", "grade", "clean-up"]
+    load = report["steps"][3]
+    assert not load["ok"] and load["lines"][0] == "not ready, so without load: cam4"
+    assert load["lines"][-1] == "no camera is ready for the load: the links are graded without it"
+
+
 def test_a_readiness_that_is_not_read_ends_the_run_with_nothing_loaded(tmp_path):
     for number, reads in enumerate(([OSError("no route")] * 9, [{"items": []}] * 9, [{"no": "items"}] * 9)):
         ports = FakePorts(tmp_path, reads=reads)
@@ -1022,6 +1041,25 @@ def test_the_partial_report_is_written_after_every_step(tmp_path):
 
 
 # --- the load totals and the load's own lib --------------------------------------------------------------
+
+def test_a_monitor_that_died_during_the_load_fails():
+    line = "cam5 monitor: rate: 30.0 fps (150 frames / 5.00s) windows=3 empty=0 first_empty_at=- last_read_ago={}\n"
+    dead = rt.load_totals(line.format(285), ["cam5"], 0)
+    assert dead.lines[0] == "cam5 monitor: stopped 285 s before the end of the load, after 3 reads of 5 s"
+    fine = rt.load_totals(line.format(6), ["cam5"], 0)
+    assert "cam5 monitor: 30.0 fps" in fine.lines and not any("stopped" in ln for ln in fine.lines)
+
+
+def test_a_monitor_without_pictures_for_a_while_fails_with_when_and_how_long():
+    """cam5, 22.12.2026: only its last 5 s were kept (0 frames), so nobody could say since when."""
+    line = "cam5 monitor: rate: {} fps ({} frames / 5.00s) windows=60 empty={} first_empty_at={} last_read_ago=2\n"
+    ended = rt.load_totals(line.format("0.0", 0, 2, 290), ["cam5"], 0)
+    assert ended.lines[0] == "cam5 monitor: no picture in 2 of 60 reads of 5 s, the first after 290 s; at the stop 0.0 fps"
+    gap = rt.load_totals(line.format("30.0", 150, 3, 40), ["cam5"], 0)
+    assert gap.lines[0] == "cam5 monitor: no picture in 3 of 60 reads of 5 s, the first after 40 s; at the stop 30.0 fps"
+    fine = rt.load_totals(line.format("30.0", 150, 0, "-"), ["cam5"], 0)
+    assert "cam5 monitor: 30.0 fps" in fine.lines and not any("no picture" in ln for ln in fine.lines)
+
 
 def test_load_totals_read_the_libs_own_report():
     step = rt.load_totals(TOTALS, ["cam1", "cam4"], 2)
