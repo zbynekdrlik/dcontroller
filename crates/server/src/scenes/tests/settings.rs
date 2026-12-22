@@ -683,13 +683,11 @@ fn a_scene_saved_again_keeps_being_the_one_switched_to() {
         site.log("scene", "save")[0]
     );
     // The scene confirmed as replaced is no longer the stored one.
-    if new.saved_at != old.saved_at {
-        let e = site.store_draft(d).unwrap_err();
-        assert_eq!(
-            e,
-            "the scene \"snv\" was saved again or deleted since: look at it again"
-        );
-    }
+    let e = site.store_draft(d).unwrap_err();
+    assert_eq!(
+        e,
+        "the scene \"snv\" was saved again or deleted since: look at it again"
+    );
     // Without the confirm a name in use stays refused.
     let mut d = site.draft("snv", &[&a]).unwrap();
     d.over = None;
