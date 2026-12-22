@@ -1081,3 +1081,19 @@ fn an_obs_box_with_lost_dante_audio_and_no_video_line_is_one_part_too() {
     v.left_out = vec!["strih-snv".into()];
     assert!(!part_names(&parts_of(&d, Some(&v), &s)).contains(&"strih-snv"));
 }
+
+#[test]
+fn a_service_asked_by_its_machines_name_is_with_its_video_node_unheard() {
+    let of = |host: &str| {
+        let parts = [
+            part("stream-snv", Kind::Video, None, Some("10.0.0.24")),
+            part(&format!("{host}:8910"), Kind::Service, None, Some(host)),
+        ];
+        group(&parts, &[]).iter().map(|m| m.parts.len()).max()
+    };
+    assert_eq!(of("stream-snv.lan"), Some(2));
+    assert_eq!(of("10.0.0.24"), Some(2));
+    // Another name, and an address: no name of a machine.
+    assert_ne!(of("stream-snv2.lan"), Some(2));
+    assert_ne!(of("10.0.0.25"), Some(2));
+}
