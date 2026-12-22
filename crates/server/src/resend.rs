@@ -16,6 +16,11 @@
 //! the history DB (`store.rs`, schema step 16), the newest read per device
 //! stays in [`Latest`] for `/api/links`. `switch.rs` switches one link
 //! (`d5 b9`), confirmed and logged.
+//!
+//! From v0.6.313 (#164) a receiver links every dstack source by itself and
+//! keeps only the links switched off ([`automatic_links`]): it lists a
+//! source only while a flow comes from it, and Dante hardware not at all.
+//! What it does not list is not said, never "off".
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +66,8 @@ pub struct Read {
     /// The device as discovery names it.
     pub device: String,
     pub state: ResendState,
+    /// Its links are automatic ([`automatic_links`]).
+    pub automatic: bool,
     pub at: Instant,
 }
 
@@ -232,6 +239,25 @@ pub fn step(prev: Option<&Baseline>, now: &ResendState) -> (Vec<(String, Counts)
     (out, next)
 }
 
+/// Whether the read `s` has the link from `source` on. A receiver whose
+/// links are switched on one by one names every link on, so any other is
+/// off; an `automatic` one names at most 8 of the sources linked now and
+/// lists a slot of each, so one in neither is not known (`None`).
+pub fn listed(s: &ResendState, source: &str, automatic: bool) -> Option<bool> {
+    let named = s
+        .links
+        .iter()
+        .any(|n| n.as_str().eq_ignore_ascii_case(source));
+    if named || !automatic {
+        return Some(named);
+    }
+    s.slots
+        .iter()
+        .filter(|e| e.source.as_str().eq_ignore_ascii_case(source))
+        .map(|e| e.state != SlotState::Off)
+        .max()
+}
+
 /// A slot state's key (dstack#524 issuecomment-7520586532's table).
 pub fn key(s: SlotState) -> &'static str {
     match s {
@@ -258,14 +284,14 @@ pub fn ability(a: Ability) -> &'static str {
 /// The link from `source` in the read `s`: whether it is on, and its
 /// state's key. Several flows from one source: the worst of their slots
 /// (not working, not working yet, not supported, then working). On with
-/// no slot from that source: `no_slot` (no flow from it now).
-pub fn line_state(s: &ResendState, source: &str) -> (bool, &'static str) {
-    let on = s
-        .links
-        .iter()
-        .any(|n| n.as_str().eq_ignore_ascii_case(source));
-    if !on {
-        return (false, "off");
+/// no slot from that source: `no_slot` (no flow from it now). An
+/// `automatic` receiver that does not list the source says nothing of it:
+/// off, with no key.
+pub fn line_state(s: &ResendState, source: &str, automatic: bool) -> (bool, &'static str) {
+    match listed(s, source, automatic) {
+        Some(true) => {}
+        Some(false) => return (false, "off"),
+        None => return (false, ""),
     }
     const WORST: [SlotState; 8] = [
         SlotState::Silent,
@@ -305,33 +331,47 @@ fn sources(s: &ResendState) -> Vec<String> {
     out
 }
 
-/// `/api/links`' resend part from the reads (`reads`: each device's name
-/// and its read) and the stored windows: every line with its link on, a
-/// slot or counts in the last 6 hours; every device that answers.
-/// `name_of` gives a source its listed spelling (a link's name is lower
-/// case on the wire).
+/// `/api/links`' resend part from the reads and the stored windows: every
+/// line with its link on, a slot or counts in the last 6 hours; every
+/// device that answers. `name_of` gives a source its listed spelling (a
+/// link's name is lower case on the wire). `hardware`: a listed device that
+/// is no dstack one. An automatic receiver lists it `off` while its slot
+/// still has counts of a flow before, though nobody switched it off: its
+/// line says nothing then.
 pub fn lines(
-    reads: &[(String, ResendState)],
+    reads: &[Read],
     windows: &store::Windows,
     name_of: impl Fn(&str) -> String,
+    hardware: impl Fn(&str) -> bool,
 ) -> (Vec<api::ResendLine>, Vec<api::ResendDevice>) {
     let mut out: Vec<api::ResendLine> = Vec::new();
     let mut devices = Vec::new();
-    for (device, s) in reads {
+    for Read {
+        device,
+        state: s,
+        automatic,
+        ..
+    } in reads
+    {
         devices.push(api::ResendDevice {
             device: device.clone(),
             ability: ability(s.ability).to_owned(),
             serves: s.serves,
             links_on: s.links_total,
+            automatic: *automatic,
         });
         for src in sources(s) {
-            let (on, state) = line_state(s, &src);
+            let (on, state) = match line_state(s, &src, *automatic) {
+                (false, _) if *automatic && hardware(&src) => (false, ""),
+                said => said,
+            };
             out.push(api::ResendLine {
                 from: name_of(&src),
                 to: device.clone(),
                 on,
                 state: state.to_owned(),
                 exact: s.version >= 2,
+                automatic: *automatic,
                 ..api::ResendLine::default()
             });
         }
@@ -347,16 +387,22 @@ pub fn lines(
                 l.filled_late = w.filled;
             }
             None => {
-                let read = reads.iter().find(|(d, _)| d.eq_ignore_ascii_case(&w.rx));
+                let read = reads.iter().find(|r| r.device.eq_ignore_ascii_case(&w.rx));
                 out.push(api::ResendLine {
                     from: w.tx.clone(),
                     to: w.rx.clone(),
                     on: false,
-                    state: if read.is_some() { "off" } else { "" }.to_owned(),
+                    state: if read.is_some_and(|r| !r.automatic) {
+                        "off"
+                    } else {
+                        ""
+                    }
+                    .to_owned(),
                     recovered: w.recovered,
                     missing: w.missing,
                     filled_late: w.filled,
-                    exact: read.is_some_and(|(_, s)| s.version >= 2),
+                    exact: read.is_some_and(|r| r.state.version >= 2),
+                    automatic: read.is_some_and(|r| r.automatic),
                 });
             }
         }
@@ -367,28 +413,35 @@ pub fn lines(
 }
 
 /// The fresh reads in `latest` (younger than [`STALE`]).
-pub fn fresh(latest: &Latest, now: Instant) -> Vec<(String, ResendState)> {
+pub fn fresh(latest: &Latest, now: Instant) -> Vec<Read> {
     let map = latest.read().unwrap_or_else(|e| e.into_inner());
-    let mut out: Vec<(String, ResendState)> = map
+    let mut out: Vec<Read> = map
         .values()
         .filter(|r| now.saturating_duration_since(r.at) <= STALE)
-        .map(|r| (r.device.clone(), r.state.clone()))
+        .cloned()
         .collect();
-    out.sort_by_key(|(d, _)| d.to_ascii_lowercase());
+    out.sort_by_key(|r| r.device.to_ascii_lowercase());
     out
 }
 
 /// `/api/links`' resend part now: the fresh reads, the stored windows
-/// ending at `now` (unix seconds), sources by the names `listed`.
+/// ending at `now` (unix seconds), sources by the names `listed`, those
+/// that are no dstack device in `hardware`.
 pub fn links_part(
     latest: &Latest,
     store: &Store,
     listed: &[String],
+    hardware: &[String],
     now: i64,
 ) -> Result<(Vec<api::ResendLine>, Vec<api::ResendDevice>), String> {
     let windows = store.resend_windows(now)?;
     let reads = fresh(latest, Instant::now());
-    Ok(lines(&reads, &windows, |n| name_in(listed, n)))
+    Ok(lines(
+        &reads,
+        &windows,
+        |n| name_in(listed, n),
+        |n| hardware.iter().any(|h| h.eq_ignore_ascii_case(n)),
+    ))
 }
 
 /// `name` as `listed` spells it (case aside), else as it is.
@@ -409,10 +462,26 @@ pub const FIRST: Version = Version::new(0, 6, 267);
 /// (dstack keeps such checks on its `Device`, as `states_flow_slots`: this
 /// one belongs there too, a follow-up for dstack; until then it is here.)
 pub fn answers_resend(d: &Device) -> bool {
+    runs(d, FIRST)
+}
+
+/// The first dstack whose receivers link every dstack source by themselves
+/// and keep only the links switched off (dstack #524, #164). The state's
+/// body does not say it, so the version does.
+pub const AUTOMATIC: Version = Version::new(0, 6, 313);
+
+/// Whether `d`'s resend links are automatic ([`AUTOMATIC`]).
+pub fn automatic_links(d: &Device) -> bool {
+    runs(d, AUTOMATIC)
+}
+
+/// Whether `d` runs dstack `first` or newer (its ARC record's
+/// `dstack_vers`).
+fn runs(d: &Device, first: Version) -> bool {
     d.txt
         .get(VERSION_KEY)
         .and_then(|v| Version::parse(v))
-        .is_some_and(|v| v >= FIRST)
+        .is_some_and(|v| v >= first)
 }
 
 /// Starts the reader thread.
@@ -472,7 +541,7 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
                                 "dstack older than 0.6.278: still missing is the two-reads estimate"
                             };
                             info!(device = %d.name, ability = ability(s.ability), serves = s.serves,
-                                links_on = s.links_total, state_version = s.version, counts,
+                                links_on = s.links_total, automatic = automatic_links(d), state_version = s.version, counts,
                                 "resend: device answers its resend state");
                         }
                         let (rows, next) = step(base.get(&key), &s);
@@ -486,7 +555,7 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
                         {
                             warn!(device = %d.name, error = %e, "resend: counts not stored");
                         }
-                        keep(latest, &d.name, s, asked);
+                        keep(latest, &d.name, s, automatic_links(d), asked);
                     }
                     Heard::Stopped => {
                         warn!(device = %d.name, misses = CADENCE.misses,
@@ -531,28 +600,35 @@ fn run(dante: &dante::Shared, store: &Store, latest: &Latest, stop: &AtomicBool)
 /// Keeps `device`'s read `s`, asked at `asked`, as its newest, unless a
 /// newer one is kept already (a switch's read made meanwhile: it must not
 /// be put back by an older one); logs each line whose state changed.
-pub fn keep(latest: &Latest, device: &str, s: ResendState, asked: Instant) {
+/// `automatic`: the device's links are ([`automatic_links`]).
+pub fn keep(latest: &Latest, device: &str, s: ResendState, automatic: bool, asked: Instant) {
     let mut map = latest.write().unwrap_or_else(|e| e.into_inner());
     let key = device.to_ascii_lowercase();
     if let Some(before) = map.get(&key) {
         if before.at > asked {
             return;
         }
-        changed(device, &before.state, &s);
+        changed(device, &before.state, &s, automatic);
     }
     map.insert(
         key,
         Read {
             device: device.to_owned(),
             state: s,
+            automatic,
             at: Instant::now(),
         },
     );
 }
 
+/// A line's state in a log line: a source not listed has no key.
+fn said(key: &'static str) -> &'static str {
+    if key.is_empty() { "not_listed" } else { key }
+}
+
 /// Logs each line of `device` whose state changed between two reads (a
 /// link switched, a lease granted or run out): the event.
-fn changed(device: &str, before: &ResendState, now: &ResendState) {
+fn changed(device: &str, before: &ResendState, now: &ResendState, automatic: bool) {
     if before.started_unix_ms != now.started_unix_ms {
         info!(%device, "resend: the device started again, its counts count from zero");
     }
@@ -563,9 +639,12 @@ fn changed(device: &str, before: &ResendState, now: &ResendState) {
         }
     }
     for src in all {
-        let (a, b) = (line_state(before, &src), line_state(now, &src));
+        let (a, b) = (
+            line_state(before, &src, automatic),
+            line_state(now, &src, automatic),
+        );
         if a != b {
-            info!(%device, source = %src, from = a.1, to = b.1, on = b.0, "resend: a link's state changed");
+            info!(%device, source = %src, from = said(a.1), to = said(b.1), on = b.0, "resend: a link's state changed");
         }
     }
 }

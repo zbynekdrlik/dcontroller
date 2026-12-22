@@ -171,6 +171,13 @@ pub struct Device {
     /// say.
     #[serde(default)]
     pub leg_filter: Option<String>,
+    /// Why its lost packets are not asked again, as its ARC record says
+    /// (#164, dstack v0.6.313 `dstack_resend`, the worst of its links):
+    /// `silent`, `no_flow`, `too_wide`, `no_record` or `not_asked` once a
+    /// linked source has given no lease for 60 s; `None` while every link
+    /// works, or a device that does not say.
+    #[serde(default)]
+    pub resend_missing: Option<String>,
     /// Where its mDNS runs, as its ARC record says (#307, dstack v0.6.298
     /// `dstack_mdns`): `process` while its application announces itself
     /// and not through its PC's hub; `None` through the hub, or a device
@@ -1391,7 +1398,7 @@ pub struct Links {
     #[serde(default)]
     pub resend: Vec<resend::ResendLine>,
     /// Every receiver that answers the resend state now: the lines into
-    /// it can be switched.
+    /// it can be switched (an `automatic` one's: those it lists).
     #[serde(default)]
     pub resend_devices: Vec<resend::ResendDevice>,
 }
@@ -1889,6 +1896,7 @@ mod tests {
                     netcfg::PortMode::Switched,
                 )),
                 leg_filter: Some("open".into()),
+                resend_missing: Some("silent".into()),
                 mdns_via: Some("process".into()),
                 dstack: Some("0.6.298".into()),
                 dstack_pin: Some("0.6.298".into()),
