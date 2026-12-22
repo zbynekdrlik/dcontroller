@@ -119,3 +119,84 @@ fn a_configs_values_are_its_leaves() {
     assert_eq!(paths(&v), ["a.b"]);
     assert_eq!(v[0].after, "1");
 }
+
+/// A schema with a map and a list of items, each with the service's own key.
+fn items() -> Value {
+    let item = json!({"type": "object", "properties": {
+        "mode": {"title": "Mode", "type": "string"},
+        "serial": {"type": "string", "readOnly": true}}});
+    json!({"properties": {
+        "screens": {"title": "Screens", "additionalProperties": item.clone()},
+        "outs": {"title": "Outputs", "type": "array", "items": item.clone()},
+        "extra": {"title": "Extra", "anyOf": [item, {"type": "null"}]},
+        "free": {"title": "Free", "type": "object"}}})
+}
+
+#[test]
+fn an_unknown_key_is_another_shape_also_inside_what_is_not_there_now() {
+    let now = json!({"screens": {}, "outs": [], "extra": null, "free": {}});
+    for (saved, at) in [
+        (
+            json!({"screens": {"B": {"mode": "x", "old": 1}}}),
+            "Screens › B › old",
+        ),
+        (
+            json!({"outs": [{"mode": "x", "old": 1}]}),
+            "Outputs › 1 › old",
+        ),
+        (json!({"extra": {"mode": "x", "old": 1}}), "Extra › old"),
+    ] {
+        assert_eq!(
+            restore(&items(), &now, &saved).unwrap_err(),
+            format!("another config shape: {at} is not there now")
+        );
+    }
+    // An object whose schema names no key takes any, as a new value.
+    let lacks = json!({"screens": {}});
+    let r = restore(&items(), &lacks, &json!({"free": {"a": 1}})).unwrap();
+    assert_eq!(r.config["free"], json!({"a": 1}));
+}
+
+#[test]
+fn a_list_items_own_keys_stay_the_services() {
+    let now = json!({"outs": [{"mode": "x", "serial": "NOW"}]});
+    let saved = json!({"outs": [{"mode": "y", "serial": "OLD"}, {"mode": "z", "serial": "OLD2"}]});
+    let r = restore(&items(), &now, &saved).unwrap();
+    assert_eq!(
+        r.config["outs"],
+        json!([{"mode": "y", "serial": "NOW"}, {"mode": "z"}])
+    );
+    let same = json!({"outs": [{"mode": "x", "serial": "OLD"}]});
+    let r = restore(&items(), &now, &same).unwrap();
+    assert!(diff(&now, &r.config).is_empty());
+}
+
+#[test]
+fn the_config_version_counts_also_read_only_or_on_one_side_alone() {
+    let own = json!({"properties": {"version": {"const": 2, "readOnly": true}, "a": {}}});
+    for (schema, now, saved, said) in [
+        (
+            &own,
+            json!({"version": 2, "a": 1}),
+            json!({"version": 1, "a": 1}),
+            "2 now, 1 saved",
+        ),
+        (
+            &own,
+            json!({"version": 2, "a": 1}),
+            json!({"a": 1}),
+            "2 now, none saved",
+        ),
+        (
+            &own,
+            json!({"a": 1}),
+            json!({"version": 1, "a": 1}),
+            "none now, 1 saved",
+        ),
+    ] {
+        assert_eq!(
+            restore(schema, &now, &saved).unwrap_err(),
+            format!("another config shape: version is {said}")
+        );
+    }
+}

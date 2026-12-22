@@ -489,3 +489,103 @@ fn a_scene_stored_before_the_services_reads_and_switches_as_before() {
     assert!(!m.contains("services"), "{m}");
     site.pass();
 }
+
+/// A key the service leaves out while it is not set: the way back takes
+/// off what the switch added.
+#[test]
+fn the_way_back_unsets_a_key_the_switch_set() {
+    let (a, fa) = service(50);
+    {
+        let mut f = fa.lock().unwrap();
+        f.schema["properties"]["hold"] =
+            json!({"title": "Hold", "anyOf": [{"type": "integer"}, {"type": "null"}]});
+        f.config["hold"] = json!(5);
+    }
+    let site = Site::new(&[&a]);
+    site.save("snv", &[&a]);
+    fa.lock().unwrap().config = json!({"ndi": {"source": "CAM 1"}, "fps": 50});
+    let r = site.switch(&site.preview("snv")).unwrap();
+    assert_eq!(fa.lock().unwrap().config["hold"], json!(5));
+    let back = site.preview(&r.before);
+    assert_eq!(back.settings[0].rows[0].title, "Hold");
+    assert!(site.switch(&back).unwrap().settings[0].ok);
+    assert_eq!(fa.lock().unwrap().config["hold"], Value::Null);
+}
+
+/// Services that take long over a save hold up no other: together they
+/// end in about the time of one.
+#[test]
+fn services_slow_to_save_hold_up_no_other() {
+    let made: Vec<_> = (0..4).map(|_| service(50)).collect();
+    let ids: Vec<&str> = made.iter().map(|(a, _)| a.as_str()).collect();
+    let site = Site::new(&ids);
+    site.save("snv", &ids);
+    let slow = std::time::Duration::from_secs(1);
+    for (_, f) in &made {
+        by_hand(f, 30);
+        f.lock().unwrap().slow = slow;
+    }
+    let p = site.preview("snv");
+    let at = Instant::now();
+    let r = site.switch(&p).unwrap();
+    assert!(at.elapsed() < slow * 3, "{:?}", at.elapsed());
+    assert!(r.settings.iter().all(|s| s.ok));
+    let order: Vec<&str> = r.settings.iter().map(|s| s.service.as_str()).collect();
+    assert_eq!(order, ids, "in the scene's order");
+    assert!(made.iter().all(|(_, f)| fps(f) == json!(50)));
+    assert_eq!(site.log("service", "config").len(), 4);
+}
+
+/// Its status answers and its settings do not: asked again a few passes in
+/// a row, then once in a while, and set when they answer.
+#[test]
+fn a_service_whose_settings_do_not_answer_is_asked_ever_less() {
+    let (a, fa) = service(50);
+    let site = Site::new(&[&a]);
+    site.save("snv", &[&a]);
+    by_hand(&fa, 30);
+    off(&fa, true);
+    site.switch(&site.preview("snv")).unwrap();
+    off(&fa, false);
+    fa.lock().unwrap().broken = true;
+    site.services.read_all();
+    let reads = |f: &Double| {
+        let f = f.lock().unwrap();
+        f.asked
+            .iter()
+            .filter(|(_, p, _)| p == "/api/config")
+            .count()
+    };
+    let before = reads(&fa);
+    for _ in 0..26 {
+        site.pass();
+    }
+    let asked = reads(&fa) - before;
+    assert!((3..=6).contains(&asked), "asked {asked} times in 26 passes");
+    fa.lock().unwrap().broken = false;
+    for _ in 0..13 {
+        site.pass();
+    }
+    assert_eq!((fps(&fa), puts(&fa)), (json!(50), 1));
+}
+
+/// A switch that is not stored has nothing that waits: no arrival follows.
+#[test]
+fn a_silent_service_does_not_wait_when_the_switch_was_not_stored() {
+    let (a, fa) = service(50);
+    let site = Site::new(&[&a]);
+    site.save("snv", &[&a]);
+    off(&fa, true);
+    let p = site.preview("snv");
+    site.store
+        .conn()
+        .execute("DROP TABLE scene_last", [])
+        .unwrap();
+    let r = site.switch(&p).unwrap();
+    assert_eq!(r.settings[0].action, "failed");
+    assert!(
+        r.settings[0].message.ends_with("; not waited for"),
+        "{}",
+        r.settings[0].message
+    );
+}

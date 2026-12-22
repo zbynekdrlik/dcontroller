@@ -26,6 +26,10 @@ pub struct Fake {
     pub off: bool,
     /// Every `PUT` is refused with this status and `error`.
     pub refuse: Option<(u16, String)>,
+    /// Its config answers a 500, its status as ever.
+    pub broken: bool,
+    /// How long it takes over a `PUT` before it answers.
+    pub slow: std::time::Duration,
 }
 
 pub fn etag(rev: u64) -> String {
@@ -53,6 +57,8 @@ pub fn serve() -> (String, Arc<Mutex<Fake>>) {
         schema: serde_json::json!({"type": "object", "properties": {"fps": {"type": "integer"}}}),
         off: false,
         refuse: None,
+        broken: false,
+        slow: std::time::Duration::ZERO,
     }));
     let state = Arc::clone(&fake);
     std::thread::spawn(move || {
@@ -91,6 +97,9 @@ pub fn serve() -> (String, Arc<Mutex<Fake>>) {
             f.asked.push((method.clone(), path.clone(), agent));
             match (method.as_str(), path.as_str()) {
                 ("GET", "/api/status") => reply(&mut c, 200, None, &f.status),
+                ("GET", "/api/config") if f.broken => {
+                    reply(&mut c, 500, None, r#"{"error": "broken"}"#);
+                }
                 ("GET", "/api/config") => {
                     let b = f.config.to_string();
                     reply(&mut c, 200, Some(etag(f.rev)), &b);
@@ -103,6 +112,7 @@ pub fn serve() -> (String, Arc<Mutex<Fake>>) {
                     r#"{"ndi": [{"name": "CAM 1"}], "errors": ["no ALSA"]}"#,
                 ),
                 ("PUT", "/api/config") => {
+                    std::thread::sleep(f.slow);
                     let new: Value = serde_json::from_slice(&body).unwrap();
                     if let Some((code, why)) = &f.refuse {
                         let body = serde_json::json!({ "error": why }).to_string();
