@@ -1228,9 +1228,13 @@ fn a_pc_that_is_off_as_a_whole_is_one_alarm_with_its_hub_a_part() {
     for key in [GFX_HUB, "event:music"] {
         assert_eq!(part(&l, key), Some("event:player"), "{key}");
     }
-    // It needs the device alone, or nothing there: the hub's says it.
-    assert_eq!(keys(&look_gfx(&r, &[MUSIC])), [GFX_HUB]);
-    assert_eq!(keys(&look_gfx(&r, &[])), [GFX_HUB]);
+    // It needs the device alone: the hub's says that the PC is off.
+    assert_eq!(
+        wrongs(&look_gfx(&r, &[MUSIC])),
+        [(GFX_HUB, "resolume-snv does not answer", "dstack")]
+    );
+    // It needs nothing there: off is no fault of the event.
+    assert_eq!(keys(&look_gfx(&r, &[])), Vec::<String>::new());
     // An OBS box: its node's silence says it.
     let mut r = well();
     node_down(&mut r, "strih-snv");
@@ -1240,6 +1244,48 @@ fn a_pc_that_is_off_as_a_whole_is_one_alarm_with_its_hub_a_part() {
     assert_eq!(keys(&l), ["silent:strih-snv"]);
     let its = format!("mdns-hub:{STRIH}:8712");
     assert_eq!(part(&l, &its), Some("silent:strih-snv"));
+}
+
+#[test]
+fn a_mdns_hub_on_a_box_left_out_of_the_map_is_not_judged() {
+    let mut r = well();
+    r.video.left_out = vec!["strih-snv".into()];
+    node_down(&mut r, "strih-snv");
+    host_down(&mut r, STRIH);
+    let its = format!("mdns-hub:{STRIH}:8712");
+    assert_eq!(
+        look(&r).get(&its),
+        Some(&Verdict::Over("left out of the Map"))
+    );
+}
+
+#[test]
+fn devices_that_left_with_their_pcs_hub_are_not_the_dante_network() {
+    // Three on the hub's PC, as many as are still listed.
+    let mut r = well();
+    graphics_pc(&mut r);
+    down(gfx_hub(&mut r));
+    r.dante.devices.devices.truncate(3);
+    r.dante_gone.clear();
+    for name in ["songplayer-snv", "arena", "keys"] {
+        r.dante_at.insert(name.into(), "10.7.0.41:4440".into());
+        r.dante_gone.push((name.into(), Duration::from_secs(20)));
+    }
+    let l = look_gfx(&r, &[MUSIC]);
+    assert_eq!(l.get("dante"), Some(&Verdict::Over("")));
+    assert!(matches!(l.get(GFX_HUB), Some(Verdict::Wrong(_))));
+}
+
+#[test]
+fn a_device_already_said_off_does_not_join_a_hub_that_fails_later() {
+    let mut r = well();
+    graphics_pc(&mut r);
+    left(&mut r, "songplayer-snv");
+    gfx_hub(&mut r).health = Some("bad".into());
+    let mut entries = event_set();
+    entries.push(toml::from_str(MUSIC).unwrap());
+    let l = judge(&entries, &r, &["event:music".into()]);
+    assert_eq!(keys(&l), ["event:music", GFX_HUB]);
 }
 
 #[test]
