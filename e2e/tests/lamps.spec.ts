@@ -66,6 +66,9 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
       const json = await response.json();
       for (const c of json.connections) {
         for (const k of Object.keys(c)) if (/^(lost|duplicated|skipped)_/.test(k)) c[k] = 0;
+        // Nor any taken too late or never arrived (#259).
+        c.late = [0, 0, 0, 0];
+        c.nothing = [0, 0, 0, 0];
         if (c.quality_health) {
           c.quality_health = "ok";
           c.quality_problems = [];
@@ -168,6 +171,9 @@ test("a camera whose tally light may run on WiFi warns only with no light", asyn
       const json = await response.json();
       for (const c of json.connections) {
         for (const k of Object.keys(c)) if (/^(lost|duplicated|skipped)_/.test(k)) c[k] = 0;
+        // Nor any taken too late or never arrived (#259).
+        c.late = [0, 0, 0, 0];
+        c.nothing = [0, 0, 0, 0];
         if (c.quality_health) {
           c.quality_health = "ok";
           c.quality_problems = [];

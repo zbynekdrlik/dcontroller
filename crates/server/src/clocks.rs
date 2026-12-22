@@ -140,6 +140,17 @@ pub fn snapshot(latest: &Latest, now: Instant) -> api::Clocks {
     }
 }
 
+/// How long ago the newest read of any device was (#259: a reader that
+/// stands still); `None` with fewer than two devices read, when one that
+/// went silent would look the same.
+pub fn silent(latest: &Latest, now: Instant) -> Option<Duration> {
+    let map = latest.read().unwrap_or_else(|e| e.into_inner());
+    map.values()
+        .map(|(_, at)| now.saturating_duration_since(*at))
+        .min()
+        .filter(|_| map.len() >= 2)
+}
+
 /// The clock reader's cadence on the info port ([`crate::infopoll`]).
 pub const CADENCE: Cadence = Cadence {
     every: READ_EVERY,

@@ -160,6 +160,9 @@ const MIGRATIONS: &[&str] = &[
     // 23: the time a camera's capture read covers (#292; NULL: an older
     // row or a connection's): its rate a minute is over what was read.
     "ALTER TABLE video ADD COLUMN covered INTEGER;",
+    // 24: the venue's alarms (#259 step 5), a row each with its start and
+    // its end (`alarms/store.rs`).
+    crate::alarms::store::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -983,6 +986,29 @@ impl Store {
                 .map_err(|e| e.to_string())?;
         }
         Ok((slices, resend))
+    }
+
+    /// A JPEG XS link's pictures taken too late and those that never
+    /// arrived (#283) in the windows of [`Store::video_windows`]: what the
+    /// Map counts missing with its lost ones (#259).
+    pub fn video_late_windows(&self, conn: &str, now: i64) -> Result<([u64; 4], [u64; 4]), String> {
+        let db = self.conn();
+        let mut q = db
+            .prepare_cached(
+                "SELECT COALESCE(SUM(late), 0), COALESCE(SUM(no_packet), 0)
+                 FROM video WHERE conn = ?1 AND t > ?2 AND t <= ?3",
+            )
+            .map_err(|e| e.to_string())?;
+        let (mut late, mut nothing) = ([0; 4], [0; 4]);
+        for (i, span) in [300, 3600, 3 * 3600, 6 * 3600].into_iter().enumerate() {
+            (late[i], nothing[i]) = q
+                .query_row(params![conn, now - span, now], |r| {
+                    let u = |k| r.get::<_, i64>(k).map(|v| u64::try_from(v).unwrap_or(0));
+                    Ok((u(0)?, u(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Ok((late, nothing))
     }
 
     /// The losses on `node`'s PC as the node timed them (#283; one given
@@ -2142,6 +2168,59 @@ mod bridge_tests {
         };
         assert_eq!(row("jxs:a"), (0, 401, 2, None));
         assert_eq!(row("ndi:b"), (5, 0, 0, None));
+    }
+
+    #[test]
+    fn a_database_from_before_the_alarms_opens_with_its_rows_and_takes_one() {
+        // A site's DB (hundreds of MB) as the version before left it: the
+        // step adds a table and its indexes, nothing it holds is written.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.db");
+        let before = {
+            let db = Connection::open(&path).unwrap();
+            for step in &MIGRATIONS[..23] {
+                db.execute_batch(step).unwrap();
+            }
+            db.pragma_update(None, "user_version", 23).unwrap();
+            db.execute_batch(
+                "INSERT INTO video (conn, t, latency_ms, lost, duplicated, skipped)
+                 VALUES ('ndi:b', 100, 3, 5, 0, 0);",
+            )
+            .unwrap();
+            let pages: i64 = db
+                .pragma_query_value(None, "page_count", |r| r.get(0))
+                .unwrap();
+            pages
+        };
+        let st = Store::open(&path).unwrap();
+        assert_eq!(st.video_windows("ndi:b", 100).unwrap()[0], (5, 0, 0));
+        assert_eq!(st.open_alarms().unwrap(), []);
+        let (at, pages): (i64, i64) = {
+            let db = st.conn();
+            (
+                db.pragma_query_value(None, "user_version", |r| r.get(0))
+                    .unwrap(),
+                db.pragma_query_value(None, "page_count", |r| r.get(0))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(at, 24);
+        assert_eq!(pages, before + 3, "a page for the table and each index");
+        let a = api::Alarm {
+            key: "k".into(),
+            words: "w".into(),
+            last: "w".into(),
+            project: "obs".into(),
+            start: 1,
+            end: None,
+            reason: None,
+            production: api::Production::On,
+            read: None,
+        };
+        st.open_alarm(&a).unwrap();
+        drop(st);
+        // Open ones are there for the next start.
+        assert_eq!(Store::open(&path).unwrap().open_alarms().unwrap(), [a]);
     }
 
     #[test]

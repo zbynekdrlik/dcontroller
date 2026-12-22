@@ -264,7 +264,7 @@ fn service(
 
 /// Two JSON values alike: numbers by their value (`1` and `1.0`), the rest
 /// exactly.
-fn same(a: &Value, b: &Value) -> bool {
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
     match (a.as_f64(), b.as_f64()) {
         (Some(x), Some(y)) => x == y,
         _ => a == b,
@@ -345,7 +345,7 @@ fn screen(name: &str, v: &api::VideoReport) -> (ReadyState, String) {
 /// A video connection: off while no node reports it (or not for longer
 /// than [`LINE_FRESH_S`]); idle while no frames arrive, or while a node
 /// that counts them has read it once (nothing to compare yet); else ok.
-fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String) {
+pub(crate) fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String) {
     let Some(c) = v.connections.iter().find(|c| c.id == id) else {
         return (ReadyState::Off, "no video node reports it".to_owned());
     };
@@ -455,10 +455,11 @@ impl Event {
 }
 
 /// The video network as its reader last saw it ([`crate::video::live`]),
-/// with what [`judge`] reads of a connection: its id, its node, its age,
-/// the frames its newest read received and whether its node counts them,
-/// its JPEG XS window's fps. No windows: never the history DB, so a DB
-/// that fails turns no entry off and costs the Map's reads nothing.
+/// with what [`judge`] and the alarms read of a connection: its id, its
+/// node, its ends, its age, the frames its newest read received and whether
+/// its node counts them, its JPEG XS window's fps. No windows: never the
+/// history DB, so a DB that fails turns no entry off and costs the Map's
+/// reads nothing.
 pub fn video_now(latest: &crate::video::Latest) -> api::VideoReport {
     let (discovery_error, nodes, seen) = crate::video::live(latest);
     let connections = seen
@@ -474,8 +475,13 @@ pub fn video_now(latest: &crate::video::Latest) -> api::VideoReport {
                 counts_received: s.conn.frames_received.as_u64().is_some(),
                 id: s.conn.id,
                 node: s.node,
+                // Its ends: the alarms (#259) name it by them.
+                source: s.conn.source,
+                sink: s.conn.sink,
+                sink_input: s.conn.sink_input,
                 kind: s.conn.kind,
                 direction: s.conn.direction,
+                latency_ms: s.conn.latency_ms,
                 ..api::VideoConn::default()
             }
         })

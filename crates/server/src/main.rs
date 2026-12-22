@@ -253,7 +253,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         tally_wifi: Arc::new(cfg.tally_wifi.clone()),
         readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
         rigtest: Arc::new(dcontroller::rigtest::RigTest::new(cfg.rig_test.clone())),
+        alarms: Arc::new(dcontroller::alarms::Alarms::new(
+            cfg.alarms.clone(),
+            cfg.video_nodes_url.as_deref(),
+        )),
     };
+    // The venue's alarms (#259 step 5): judged from the readers above.
+    dcontroller::alarms::start(shared.clone(), Arc::clone(&stop));
     let router = app(&cfg.web_dir, shared);
     // The same router on the TLS listeners (each request marked by its
     // peer: a LAN client is no Access user and not the box) and on the
