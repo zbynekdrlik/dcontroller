@@ -157,12 +157,16 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
             }
             // 1: one Dante address; an absent device's only with one NIC.
             let dante = same(&x.dante, &y.dante) && ((x.listed && y.listed) || one_nic(x, y));
-            // 2: a video node and a service at its host.
-            let hosted = same(&x.host, &y.host)
-                && matches!(
-                    (x.kind, y.kind),
-                    (Kind::Video, Kind::Service) | (Kind::Service, Kind::Video)
-                );
+            // 2: a video node and a service at its host, or asked by its name.
+            let at = |v: &Part, s: &Part| {
+                let named = |h: &String| crate::service::host_names(h, &v.name);
+                same(&v.host, &s.host) || s.host.as_ref().is_some_and(named)
+            };
+            let hosted = match (x.kind, y.kind) {
+                (Kind::Video, Kind::Service) => at(x, y),
+                (Kind::Service, Kind::Video) => at(y, x),
+                _ => false,
+            };
             // 3: joined to one machine name; the part that carries that
             // name is of that machine too.
             let joined = match (join_of(a), join_of(b)) {
