@@ -258,3 +258,24 @@ def test_the_grade_leaves_out_only_the_stopped_intercom_it_was_told_of():
     cams["cam4"] = side({})  # it runs, or did not read: judged as ever
     r = rt.rig_links_check.grade(snap, snap, 1, pins, list(cams), intercom_off=["cam4"])
     assert "cam4 intercom-cambox: version not read" in r["fails"]
+
+
+# --- readiness in TEST ------------------------------------------------------------------------------------
+
+def _control(cam, state="idle", why='wanted "ok"'):
+    return {"name": f"{cam} shading control", "state": state, "why": why,
+            "read": {"kind": "service", "target": "10.77.8.202:8770", "pointer": f"/cameras/{cam}/control"}}
+
+
+@pytest.mark.parametrize("state, off, ok", [(TEST, "cam4", True), (EVENT, "cam4", False), (TEST, "cam6", False)])
+def test_readiness_excuses_the_test_cameras_shading_control_in_test_only(pp, painter, state, off, ok):
+    painter.write_text(state + "\n")
+    pp.reads = [{"items": [{"name": "resolume-pp", "state": "ok", "why": ""}, _control(off)]}]
+    _, report, _ = pp.check()
+    [step] = [s for s in report["steps"] if s["step"] == "readiness"]
+    assert step["ok"] is ok
+    if ok:
+        assert step["lines"][1:] == ["cam4 shading control: off on purpose (TEST)"]
+        assert step["lines"][0].startswith("1 ready (") and step["lines"][0].endswith(": resolume-pp")
+    else:
+        assert f'{off} shading control: idle (wanted "ok")' in step["lines"]
