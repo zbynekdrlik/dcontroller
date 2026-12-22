@@ -218,8 +218,11 @@ def venue(name):
 def _get(url):
     try:
         with urllib.request.urlopen(url, timeout=10) as r:
-            return json.loads(r.read())
-    except (OSError, ValueError) as e:
+            answer = json.loads(r.read())
+        if not isinstance(answer, dict):
+            raise ValueError("its answer is no JSON object")
+        return answer
+    except (OSError, ValueError, http.client.HTTPException) as e:
         print(f"  could not read {url}: {e}", file=sys.stderr)
         return {}
 
@@ -253,12 +256,16 @@ def _camera(host):
 
 
 def snapshot(v, load):
-    """Every box read once, all at the same time: a box that does not answer costs its own timeout only."""
-    with ThreadPoolExecutor(max_workers=len(v["cameras"]) + 2) as pool:
+    """Every box read once, all at the same time: a box that does not answer costs its own timeout only. A stop
+    (SIGINT, the lease lost) leaves at once, never after a hung read: the clean-up turns the stream off."""
+    pool = ThreadPoolExecutor(max_workers=len(v["cameras"]) + 2)
+    try:
         sides = {side: pool.submit(_side, v[side]) for side in ("strih", "stream")}
         cams = {cam: pool.submit(_camera, f"{v['camera_net']}.{60 + int(cam[3:])}") for cam in v["cameras"]}
         return {"load": load, "cams": {cam: d for cam, f in cams.items() if (d := f.result())},
                 **{side: f.result() for side, f in sides.items()}}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 class Obs:

@@ -138,6 +138,8 @@ def strih_inputs(first: dict, last: dict, obs: dict, cams: list, ports: dict) ->
         if link is None:
             bad.append("its pictures: not read")
         else:
+            if not link.get("source"):
+                bad.append("whose pictures come: not read")
             bad += _counting(rig_links_check._delta(a.get(name), link, "jxs_frames"))
             if not _number(rate):
                 bad.append("pictures a second not read")
@@ -172,6 +174,8 @@ def outputs(obs: dict, live: bool | None, why: str) -> tuple:
 
 def intercom(snap: dict, cams: list) -> tuple:
     """The intercom of each camera whose box facts name it runs, by the box's own status."""
+    if not cams:
+        return _said([f"no camera's box facts name an intercom ({INTERCOM})"], [])
     faults, runs = [], []
     for cam in cams:
         box = snap["cams"].get(cam) or {}

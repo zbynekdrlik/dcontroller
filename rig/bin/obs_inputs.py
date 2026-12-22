@@ -51,7 +51,10 @@ def read(host: str) -> dict:
 
     found = dict(obs.load(), burning=[], jxs={})
     defaults = None
-    for item in ask("GetInputList")["inputs"]:
+    inputs = ask("GetInputList")["inputs"]
+    if not inputs:  # an empty or another scene collection: "no burn" would be said of nothing
+        raise ValueError("it has no input")
+    for item in inputs:
         name, jxs = item["inputName"], item["inputKind"] == JXS_KIND
         if jxs and defaults is None:
             defaults = ask("GetInputDefaultSettings", {"inputKind": JXS_KIND})["defaultInputSettings"]
