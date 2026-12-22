@@ -118,6 +118,7 @@ OBS_NAME = "the stream PC's OBS"
 RESTREAMER = "restreamer on the stream PC"
 EVENT_IS_LIVE = f"{RESTREAMER} has an event live: the test's stream would go out: "
 RESTREAMER_PORT = 8910    # its rig-service status (contract v2), on every stream PC
+VCAPTURE_PORT = 8896  # a camera's video service
 REPO = "zbynekdrlik/dcontroller"
 TOOLS = ("bash", "sshpass", "ssh", "scp", "curl", "timeout", "setsid")
 MINUTES = range(1, 31)
@@ -483,11 +484,12 @@ _NO_STEP = re.compile(r"^shading: no step on (\S+): (.+)")
 _FAILED_ON = re.compile(r"^shading: (\d+) failed on (\S+)")
 
 
-def load_totals(text: str, monitors: list, phones: int) -> Step:
+def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ())) -> Step:
     """The load's totals at its stop (the lib's e2e-load.txt): every monitor a frame rate above 0, every phone
     viewer bytes above 0, the shading panel previews above 0, its active shading at least one step and none failed.
-    A generator missing from the totals fails; each camera that got no step is named with its reason."""
-    fails, notes = [], []
+    A generator missing from the totals fails; each camera that got no step is named with its reason. WATCHED: the
+    fails and notes of the cameramen's own monitors."""
+    fails, notes = list(watched[0]), list(watched[1])
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     for cam in monitors:
         line = next((ln for ln in lines if ln.startswith(f"{cam} monitor:")), None)
@@ -686,6 +688,7 @@ class RigTest:
         self.abort = threading.Event()
         self.load_tried, self.load_started = False, ""
         self.screens = ()  # the cameras whose cameraman has a monitor at the event
+        self.watching = {}  # the monitors that are their own load: camera -> (frames presented, when) at its start
         self.unready = ()  # something the event needs was not ready: the verdict is fail, whatever the load gives
         # obs_was_off: OBS read both outputs off right before the grade, which then ran: the clean-up checks OBS.
         # grade_refused: it exited 2, so it started nothing. grade_left_on: it may have left an output on (it was
@@ -788,16 +791,50 @@ class RigTest:
         out = self._without_load()
         return [f"not ready, so without load: {' '.join(out)}"] if out else []
 
+    def _screen(self, cam: str) -> dict | None:
+        """What CAM's own video service says of the cameraman's monitor (vcapture's `display`); None = not read."""
+        host = f"{self.boxes['camera_net']}.{rig_links_check.CAMERA_HOST + int(cam[3:])}"
+        try:
+            d = self.ports.http_json(f"http://{host}:{VCAPTURE_PORT}/video.json", READ_TIMEOUT_S).get("display")
+        except (OSError, http.client.HTTPException, ValueError, AttributeError) as exc:
+            print(f"rig-test: {cam}'s monitor was not read: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return None
+        return d if isinstance(d, dict) and isinstance(d.get("frames_presented"), int) else None
+
     def _viewers(self) -> dict:
         """The lib's knobs for who watches the intercom's picture: the event set's monitors on the cameras that get a
-        load, a phone for everybody else, whose camera may be off (a phone pulls from the hub). {} = the event set names
-        no monitor: the lib's rule."""
-        cams, out = self.boxes["cameras"], self._without_load()
-        monitors = [c for c in cams if c in self.screens]
-        if not monitors:
-            return {}
-        return {"E2E_LOAD_DISPLAY_CAMS": " ".join(c for c in monitors if c not in out) or "none",
-                "E2E_LOAD_PHONES": str(len(cams) - len(monitors))}
+        load (none named: the first two), a phone for everybody else, whose camera may be off (a phone pulls from the
+        hub). A monitor that receives the picture is its own load and gets no stand-in: two NDI receivers on one host
+        share UDP 5960 and only one of them gets the picture (cam5, 23.12.2026)."""
+        cams = self.boxes["cameras"]
+        ready = [c for c in cams if c not in self._without_load()]
+        monitors = [c for c in cams if c in self.screens] or ready[:2]
+        stand_ins = []
+        for cam in (c for c in monitors if c in ready):
+            shown = self._screen(cam)
+            if shown is not None and shown.get("state") == "receiving":
+                self.watching[cam] = (shown["frames_presented"], self.ports.monotonic())
+            else:
+                stand_ins.append(cam)
+        return {"E2E_LOAD_DISPLAY_CAMS": " ".join(stand_ins) or "none", "E2E_LOAD_PHONES": str(len(cams) - len(monitors))}
+
+    def _watched(self) -> tuple:
+        """-> (fails, notes): what the monitors that were their own load showed since its start."""
+        fails, notes = [], []
+        for cam, (before, since) in self.watching.items():
+            who, shown = f"{cam} monitor (the cameraman's own)", self._screen(cam)
+            if shown is None:
+                fails.append(f"{who} was not read at the end of the load")
+            elif shown.get("state") != "receiving":
+                fails.append(f"{who}: {shown.get('state')} at the end of the load")
+            elif shown["frames_presented"] < before:
+                fails.append(f"{who}: its counter fell from {before} to {shown['frames_presented']}, vcapture restarted")
+            elif shown["frames_presented"] == before:
+                fails.append(f"{who} got no picture under load")
+            else:
+                secs = max(self.ports.monotonic() - since, 1.0)
+                notes.append(f"{who}: {(shown['frames_presented'] - before) / secs:.1f} fps")
+        return fails, notes
 
     def _load_env(self) -> dict:
         b = self.boxes
@@ -1133,6 +1170,7 @@ class RigTest:
         global _CLEANING
         _CLEANING = True
         try:
+            watched = self._watched() if self.load_started else ([], [])  # before the clean-up stops the load
             cleaned = self.clean_up()
             ok = cleaned is None or self.add(cleaned).ok
             if self.load_started:
@@ -1142,7 +1180,7 @@ class RigTest:
                 except OSError as exc:
                     text = ""
                     print(f"rig-test: no load totals: {exc}", file=sys.stderr)
-                ok = self.add(load_totals(text, monitors, phones)).ok and ok
+                ok = self.add(load_totals(text, monitors, phones, watched)).ok and ok
             return ok
         except Exception as exc:  # noqa: BLE001 - the report still gets its verdict
             traceback.print_exc()
