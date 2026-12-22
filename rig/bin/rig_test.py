@@ -24,7 +24,7 @@ below the test's. The steps of the test, in order, each one entry of the report 
                runs all the same (22.12.2026: stage TVs that were off hid what the rig loses). Not read = the end
   load         nothing starts while the stream PC may serve an event: its OBS streams or records, or is not read, or
                its restreamer has an event live (= an error). Then the event load (rig/lib/e2e-production-load.sh,
-               camera-box issue 1569): cambox monitors on the intercom NDI, phones on the hub's MJPEG, the shading
+               camera-box issue 1569), none on a camera that is not ready: cambox monitors on the intercom NDI, phones on the hub's MJPEG, the shading
                panel with active shading
   grade        the stream PC read again the same way (rig/bin/obs_outputs.py, restreamer's status): in use = an error,
                the grade does not start and nothing of OBS is stopped. The test scene goes on program
@@ -203,7 +203,7 @@ class Step:
     step: str
     ok: bool
     lines: list
-    unready: bool = False  # the readiness was read and names things not ready: the load runs all the same
+    unready: tuple = ()  # the names a readiness that was read found not ready: the load runs all the same
 
     def as_json(self) -> dict:
         return {"step": self.step, "ok": self.ok, "lines": [str(x) for x in self.lines]}
@@ -458,7 +458,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
         how_many = f"{len(ok_names)}" if off else f"all {len(body)}"
         return Step("readiness", True, [f"{how_many} ready ({reads} reads): {', '.join(ok_names)}"] + off)
     return Step("readiness", False, lines + bad + off + ([f"ready: {', '.join(ok_names)}"] if ok_names else []),
-                unready=True)
+                unready=tuple(n for n, s, _ in body if s not in FINE) or ("the reads did not agree",))
 
 
 # ndi-recv-probe's `rate: 30.0 fps (150 frames / 5.01s)` (its last line when the stop ends it) or `TOTAL: … = 29.80 fps`
@@ -665,7 +665,7 @@ class RigTest:
         self.lease, self.lease_held, self.beater = None, False, None
         self.abort = threading.Event()
         self.load_tried, self.load_started = False, ""
-        self.unready = False  # something the event needs was not ready: the verdict is fail, whatever the load gives
+        self.unready = ()  # something the event needs was not ready: the verdict is fail, whatever the load gives
         # obs_was_off: OBS read both outputs off right before the grade, which then ran: the clean-up checks OBS.
         # grade_refused: it exited 2, so it started nothing. grade_left_on: it may have left an output on (it was
         # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
@@ -759,10 +759,14 @@ class RigTest:
             lines += [f"FAIL: {x} and the rig stands in TEST" for x in self._stream_pc_busy()]
         return self.add(Step("mode", len(lines) == 1, lines), first=True)
 
+    def _without_load(self) -> list:
+        """The cameras that are not ready: off, or lent to another project's test, which the load would disturb."""
+        return [c for c in self.boxes["cameras"] if c in self.unready]
+
     def _load_env(self) -> dict:
         b = self.boxes
         return dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts), CAMERA_ACTIVE_SET=" ".join(b["cameras"]),
-                    PREFLIGHT_EXCLUDED_CAMS="", E2E_LOAD_INTERKOM_SOURCE=f"{b['ndi_prefix']} (interkom)",
+                    PREFLIGHT_EXCLUDED_CAMS=" ".join(self._without_load()), E2E_LOAD_INTERKOM_SOURCE=f"{b['ndi_prefix']} (interkom)",
                     RIG_TEST_CAMERA_NET=b["camera_net"])
 
     def _with_logins(self, cmd: list) -> list:
@@ -786,7 +790,8 @@ class RigTest:
             return Step("load", False, [f"the load's start did not end in {LOAD_TIMEOUT_S} s"]), False
         if r.rc == 0:
             self.load_started = r.out
-            return Step("load", True, _tail(r.out, 40)), False
+            out = self._without_load()
+            return Step("load", True, ([f"not ready, so without load: {' '.join(out)}"] if out else []) + _tail(r.out, 40)), False
         if r.rc == 2:
             return Step("load", False, _tail(r.out + r.err) + ["the load could not be started (rc 2: an input or a "
                                                               "login is missing)"]), True
@@ -1026,7 +1031,7 @@ class RigTest:
                                f"dcontroller rig test of {self.venue}, {self.minutes} min under the event's load (#259)"))
         ready = readiness(self.ports, self.url, self.abort, self.address, self.test_camera)
         if ready.unready:
-            self.unready = True
+            self.unready = ready.unready
             self.add(ready)
         else:
             self.need(ready)
@@ -1072,7 +1077,7 @@ class RigTest:
         finally:
             _CLEANING = True  # before the call: no stop may land between here and the clean-up
             cleaned = self.finish()
-        failed = failed or self.unready or not cleaned
+        failed = failed or bool(self.unready) or not cleaned
         error = error or bool(self.beater is not None and self.beater.lost)
         self.report["verdict"] = "error" if error else "fail" if failed else "pass"
         self.report["ended"] = store.utc(self.ports.now())
