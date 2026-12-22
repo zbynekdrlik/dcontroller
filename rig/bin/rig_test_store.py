@@ -3,7 +3,9 @@
 server's routes (lease/rig_test_routes.py).
 
 A report is one JSON file `<dir>/<id>.json`:
-  {id, venue, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}
+  {id, venue, kind, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}
+`kind` is "test" (under the event's load) or "check" (nothing changed on the rig, `minutes` 0); a report without it,
+written before there were checks, is a test (`kind_of`). A check that passed says nothing about a rig under load.
 `started` / `ended` are UTC `YYYY-MM-DDTHH:MM:SSZ`; `verdict` is "pass" | "fail" | "error". While the test
 runs, `ended` and `verdict` are null and `steps` holds the steps done so far: the server writes the first
 version before it starts the runner, and the runner rewrites it after every step.
@@ -41,9 +43,11 @@ VENUES = HERE.parent / "facts" / "venues.toml"
 DIR_MODE_SHARED = 0o770
 DIR_MODE_PRIVATE = 0o700
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
+KINDS = ("test", "check")
+CAMERA_INPUT = re.compile(r"([1-9]\d{2,4})x([1-9]\d{2,4})@([1-9]\d{0,2}(?:\.\d+)?)", re.ASCII)
 VENUE = re.compile(r"[a-z][a-z0-9-]{0,15}", re.ASCII)
 VERDICTS = ("pass", "fail", "error")
-VENUE_KEYS = ("lease", "readiness_url", "cam_login", "stream_login")
+VENUE_KEYS = ("lease", "readiness_url", "cam_login", "stream_login", "camera_input")
 
 
 class StoreError(Exception):
@@ -64,7 +68,8 @@ def new_id(venue: str, now: datetime) -> str:
 
 
 def load_venues(path: Path = VENUES) -> dict[str, dict]:
-    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login}}; every key a non-empty string,
+    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input}}; every key a non-empty
+    string, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
     `readiness_address` None when not named (the URL is then dialled by its own host) and only with an https URL
     (the certificate proves one of our boxes answers there; every venue's box has the same name, so WHICH venue
     answers is this file's word alone)."""
@@ -84,8 +89,16 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
                                     or not entry["readiness_url"].strip().startswith("https://")):
             raise StoreError(f"{path}: [{name}] readiness_address must be an address, with an https readiness_url")
         venues[name] = {k: entry[k].strip() for k in VENUE_KEYS}
+        size = CAMERA_INPUT.fullmatch(venues[name]["camera_input"])
+        if size is None:
+            raise StoreError(f"{path}: [{name}] camera_input must be like 1920x1080@60")
+        venues[name]["camera_input"] = (int(size[1]), int(size[2]), float(size[3]))
         venues[name]["readiness_address"] = address.strip() if address else None
     return venues
+
+
+def kind_of(report: dict) -> str:
+    return "check" if report.get("kind") == "check" else "test"
 
 
 def ensure_dir(path: str) -> None:

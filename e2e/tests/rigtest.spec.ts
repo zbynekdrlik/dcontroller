@@ -28,7 +28,7 @@ type Entry = {
   ok: boolean;
   message: string;
 };
-type Sent = { auth: boolean; venue: string | null; minutes: number | null };
+type Sent = { auth: boolean; venue: string | null; kind: string | null; minutes: number | null };
 
 const changes = async (page: Page) => (await (await page.request.get("/api/changes")).json()) as Entry[];
 const sent = async (page: Page) => (await (await page.request.get(`http://${RIG.at}/_test/starts`)).json()) as Sent[];
@@ -172,6 +172,68 @@ test("the rig test: started through its confirm, running, its report by verdict 
   } finally {
     writeFileSync(RIG.tokenFile, `${RIG.token}\n`);
     await page.request.post(`http://${RIG.at}/_test/reset`);
+  }
+  expect(msgs).toEqual([]);
+});
+
+// The check (#259 step 4): the second button starts it at once, without
+// minutes or a confirm (it changes nothing), its report says it is one; a
+// rig server from before the checks starts nothing, and the page says so.
+test("the rig check: started by its own button, running, its report beside the tests'; an older rig server starts nothing", async ({ page }) => {
+  test.setTimeout(90_000);
+  const msgs = watchConsole(page);
+  const at = `http://${RIG.at}`;
+  expect((await page.request.post(`${at}/_test/reset`)).ok()).toBe(true);
+  const before = await changes(page);
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    void d.dismiss();
+  });
+  try {
+    await page.goto("/#rig-test");
+    const p = page.getByTestId("rigtest-page");
+    const button = p.getByTestId("rigtest-check");
+    await expect(button).toHaveText("Check", { timeout: 30_000 });
+    const note = p.getByTestId("rigtest-note");
+
+    // A rig server from before the checks: it must not run a test instead.
+    expect((await page.request.post(`${at}/_test/old`)).ok()).toBe(true);
+    await button.click();
+    await expect(note).toHaveText("not started: the rig server has no check yet");
+    await expect(note).toHaveAttribute("data-ok", "false");
+    await expect(p.getByTestId("rigtest-running")).toHaveCount(0);
+    expect((await page.request.post(`${at}/_test/reset`)).ok()).toBe(true);
+
+    await button.click();
+    await expect(note).toHaveText(new RegExp(`^started ${RIG.venue}-\\d+$`));
+    const id = (await note.textContent())!.replace("started ", "");
+    const run = p.locator(`[data-testid="rigtest-running"][data-id="${id}"]`);
+    await expect(run).toContainText("check");
+    await expect(run).not.toContainText("min");
+    expect(await sent(page)).toEqual([{ auth: true, venue: RIG.venue, kind: "check", minutes: null }]);
+    expect(dialogs).toEqual([]);
+
+    const report = p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`);
+    await expect(report).toBeVisible({ timeout: RIG.runMs + 30_000 });
+    await expect(report).toHaveAttribute("data-verdict", "fail");
+    await expect(report.getByTestId("rigtest-summary")).toHaveText("problem in intercom");
+    await expect(report.locator(".rt-head")).toContainText(/ · check · took \d+ s$/);
+    const first = report.getByTestId("rigtest-step").first();
+    await expect(first).toHaveAttribute("data-step", "intercom");
+    await expect(first.getByTestId("rigtest-line")).toHaveText(["FAIL: cam2: the intercom does not run (inactive)", "runs: cam3"]);
+
+    // Both starts are in Changes as checks, by the venue.
+    const mine = newEntries(before, await changes(page)).filter((e) => e.kind === "rig-test");
+    expect(mine.map((e) => [e.what, e.rx_device, e.ok, e.name_asked, e.name_after])).toEqual([
+      ["check", RIG.venue, true, null, id],
+      ["check", RIG.venue, false, null, null],
+    ]);
+    await nav(page, "changes");
+    const row = page.locator('[data-testid="change-row"][data-kind="rig-test"]').filter({ hasText: `started ${id}` });
+    await expect(row).toContainText(`rig check @ ${RIG.venue}`, { timeout: 15_000 });
+  } finally {
+    await page.request.post(`${at}/_test/reset`);
   }
   expect(msgs).toEqual([]);
 });

@@ -3,16 +3,20 @@
 page starts a venue's rig test and reads its reports through these (design: #259 comment "Design: the on-demand
 rig test"):
 
-  POST /rig-test/start  {venue, minutes}  with `Authorization: Bearer <token>`
+  POST /rig-test/start  {venue, minutes} or {venue, kind: "check"}  with `Authorization: Bearer <token>`
        202 {id}       the runner (bin/rig-test of the server's own release) runs as the transient user unit
                       `rig-test-<id>` (`systemd-run --user --collect`); its report is `<report dir>/<id>.json`
-       400 {error}    no JSON object, a venue rig/facts/venues.toml does not name, minutes not a whole 1..30
+       400 {error}    no JSON object, a venue rig/facts/venues.toml does not name, a kind other than "test" (the
+                      default) and "check", a test's minutes not a whole 1..30, a check with minutes: a rig server
+                      from before the checks reads a start with minutes as a test, so a check never carries them
        401 {error}    no or a wrong bearer token, or no usable token file (every start is refused then)
-       409 {error}    a rig test of that venue runs
+       409 {error}    a rig test or a check of that venue runs
        503 {error}    the report dir cannot be used, or the unit could not be started
-  GET /rig-test.json  {running: [{id, venue, minutes, started}], runs: [report, ...],
+  GET /rig-test.json  {running: [{id, venue, kind, minutes, started}], runs: [report, ...],
                        leases: {venue: {holders: [holder, ...]}}}
-       `runs` = the last RUNS reports, newest first, a running test's partial one included; a report whose
+       `kind` = "test" or "check" (a report without it is a test); a check's `minutes` is 0 and its `pass` says
+       nothing about the rig under load.
+       `runs` = the last RUNS reports of each kind, newest first, a running test's partial one included; a report whose
        runner ended without finishing it is finished by the server: `verdict: "error"`, `ended`, and a step
        `runner` naming that (and, when it held the lease, that its clean-up did not run or did not finish).
        `leases` = who holds each venue of rig/facts/venues.toml now (its `lease` there), the earliest first, no
@@ -57,6 +61,7 @@ RUNS = 20
 UNIT_PREFIX = "rig-test-"
 HOLDER_WORDS = ("repo", "run_id", "job", "reason", "acquired_at", "expected_release_at")
 SYSTEMCTL_TIMEOUT_S = 10
+CHECK_MAX_S = 600  # a check's reads each at their limit
 RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
 # the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
 # OBS's check, the lease), each part past its own limit: rig_test.STOP_S (test_rig_test_obs_259 checks it)
@@ -72,17 +77,17 @@ def unit_name(run_id: str) -> str:
     return f"{UNIT_PREFIX}{run_id}"
 
 
-def runner_command(run_id: str, venue: str, minutes: int, out: str, env: dict) -> list:
+def runner_command(run_id: str, venue: str, kind: str, minutes: int, out: str, env: dict) -> list:
     """The systemd-run line of one test: the runner of THIS release (realpath, never through `current`), the
     lease dir and the report dir the server uses passed on (a transient unit gets the user manager's
     environment, not the server's)."""
     cmd = ["systemd-run", "--user", "--unit", unit_name(run_id), "--collect", "--quiet",
            "--property=KillMode=mixed", f"--property=TimeoutStopSec={STOP_GRACE_S}",
-           f"--property=RuntimeMaxSec={minutes * 60 + 3600}",
-           f"--description=dcontroller rig test {run_id} ({venue}, {minutes} min, #259)"]
+           f"--property=RuntimeMaxSec={CHECK_MAX_S if kind == 'check' else minutes * 60 + 3600}",
+           f"--description=dcontroller rig {kind} {run_id} ({venue}{'' if kind == 'check' else f', {minutes} min'}, #259)"]
     cmd += [f"--setenv={k}={v}" for k, v in sorted(env.items()) if v]
-    return cmd + ["--", sys.executable, str(RELEASE / "bin" / "rig-test"), "--venue", venue, "--minutes",
-                  str(minutes), "--id", run_id, "--out", out]
+    return cmd + ["--", sys.executable, str(RELEASE / "bin" / "rig-test"), "--venue", venue,
+                  *(["--kind", "check"] if kind == "check" else ["--minutes", str(minutes)]), "--id", run_id, "--out", out]
 
 
 def spawn(cmd: list) -> None:
@@ -174,14 +179,17 @@ class Routes:
         return dead, False
 
     def listing(self) -> dict:
-        running, runs = [], []
+        running, runs, listed = [], [], dict.fromkeys(store.KINDS, 0)
         with self.lock:
-            for i, report in enumerate(store.read_reports(self.report_dir)):
-                if i < RUNS or report.get("ended") is None:
+            for report in store.read_reports(self.report_dir):
+                kind = store.kind_of(report)
+                shown = listed[kind] < RUNS  # each kind its own: a check is quick, many never push the tests out
+                listed[kind] += 1
+                if shown or report.get("ended") is None:
                     view, live = self._view(report)
                     if live:
-                        running.append({k: report.get(k) for k in ("id", "venue", "minutes", "started")})
-                    if i < RUNS:
+                        running.append(dict({k: report.get(k) for k in ("id", "venue", "minutes", "started")}, kind=kind))
+                    if shown:
                         runs.append(view)
         return {"running": running, "runs": runs, **self._leases()}
 
@@ -209,9 +217,9 @@ class Routes:
             if raw is None:
                 return rlw.Reply(400, {"error": f"the body must be a JSON object of at most {MAX_BODY} bytes"})
             body = rlw.parse_body(raw)
-            venue, minutes = self._validated(body)
+            venue, kind, minutes = self._validated(body)
             with self.lock:
-                return self._start(venue, minutes)
+                return self._start(venue, kind, minutes)
         except rlw.Reply as reply:
             if reply.payload.get("error") == "bad_json":
                 return rlw.Reply(400, {"error": "the body is no JSON object"})
@@ -228,32 +236,39 @@ class Routes:
         venue = body.get("venue")
         if not isinstance(venue, str) or venue not in venues:
             raise rlw.Reply(400, {"error": f"venue must be one of: {', '.join(sorted(venues))}"})
+        kind = body.get("kind", "test")
+        if kind not in store.KINDS:
+            raise rlw.Reply(400, {"error": f"kind must be one of: {', '.join(store.KINDS)}"})
         minutes = body.get("minutes")
+        if kind == "check":
+            if minutes is not None:
+                raise rlw.Reply(400, {"error": "a check takes no minutes"})
+            return venue, kind, 0
         if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes not in MINUTES:
             raise rlw.Reply(400, {"error": f"minutes must be a whole number from {MINUTES.start} to "
                                            f"{MINUTES.stop - 1}"})
-        return venue, minutes
+        return venue, kind, minutes
 
-    def _start(self, venue: str, minutes: int) -> rlw.Reply:
+    def _start(self, venue: str, kind: str, minutes: int) -> rlw.Reply:
         try:
             store.ensure_dir(self.report_dir)
         except store.StoreError as exc:
             return rlw.Reply(503, {"error": str(exc)})
         for report in store.read_reports(self.report_dir):
             if report.get("venue") == venue and self._view(report)[1]:
-                return rlw.Reply(409, {"error": f"a rig test of {venue} runs: {report.get('id')} since "
+                return rlw.Reply(409, {"error": f"a rig {store.kind_of(report)} of {venue} runs: {report.get('id')} since "
                                                 f"{report.get('started')}"})
         now = self.now()
         run_id = store.new_id(venue, now)
-        report = {"id": run_id, "venue": venue, "minutes": minutes, "started": store.utc(now), "ended": None,
-                  "verdict": None, "steps": []}
+        report = {"id": run_id, "venue": venue, "kind": kind, "minutes": minutes, "started": store.utc(now),
+                  "ended": None, "verdict": None, "steps": []}
         try:
             path = store.write_report(self.report_dir, report)
         except store.StoreError as exc:
             return rlw.Reply(503, {"error": str(exc)})
         env = {"RIG_LEASE_DIR": self.lease_dir, "RIG_TEST_DIR": self.report_dir}
         try:
-            self.spawn(runner_command(run_id, venue, minutes, path, env))
+            self.spawn(runner_command(run_id, venue, kind, minutes, path, env))
         except OSError as exc:
             report.update(ended=store.utc(self.now()), verdict="error",
                           steps=[{"step": "start", "ok": False, "lines": [f"the runner could not start: {exc}"]}])
@@ -262,4 +277,4 @@ class Routes:
             except store.StoreError as exc2:
                 print(f"rig-test routes: {exc2}", file=sys.stderr)
             return rlw.Reply(503, {"error": f"the runner could not start: {exc}"})
-        return rlw.Reply(202, {"id": run_id}, note=f"rig test {run_id} ({venue}, {minutes} min)")
+        return rlw.Reply(202, {"id": run_id}, note=f"rig {kind} {run_id} ({venue}, {minutes} min)")

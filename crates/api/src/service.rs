@@ -10,9 +10,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod hub;
 mod lamp;
 mod program;
 mod v2;
+pub use hub::*;
 use lamp::leg_entries;
 pub use lamp::*;
 pub use program::programs;

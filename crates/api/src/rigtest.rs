@@ -8,10 +8,22 @@
 
 use serde::{Deserialize, Serialize};
 
-/// `POST /api/rigtest/start`: run this box's venue's test for `minutes`.
+/// What runs: the venue's test under the event's load, or its check (step
+/// 4), which reads the venue in about a minute and changes nothing on it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Test,
+    Check,
+}
+
+/// `POST /api/rigtest/start`: run this box's venue's test for `minutes`, or
+/// its check (`minutes` left out).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Start {
+    pub kind: Kind,
     pub minutes: u32,
 }
 
@@ -79,6 +91,8 @@ pub struct Holder {
 pub struct Running {
     pub id: String,
     pub venue: String,
+    pub kind: Kind,
+    /// 0 for a check.
     pub minutes: u32,
     /// Unix seconds; `None` when the rig server's time did not read.
     pub started: Option<i64>,
@@ -90,10 +104,12 @@ pub struct Running {
 pub struct Report {
     pub id: String,
     pub venue: String,
+    pub kind: Kind,
+    /// 0 for a check.
     pub minutes: u32,
     pub started: Option<i64>,
     pub ended: Option<i64>,
-    /// `pass` (all OK under load), `fail` (a problem, named in its step's
+    /// `pass` (all OK, under load for a test), `fail` (a problem, named in its step's
     /// lines) or `error` (the test itself could not run).
     pub verdict: String,
     /// In the order the test ran them.
@@ -118,6 +134,7 @@ mod tests {
         let r: Report = serde_json::from_str(r#"{"id": "pp-1", "verdict": "fail"}"#).unwrap();
         assert_eq!(r.id, "pp-1");
         assert_eq!((r.started, r.ended, r.steps.len()), (None, None, 0));
+        assert_eq!(r.kind, Kind::Test, "a report from before the checks");
         let t: Tests = serde_json::from_str("{}").unwrap();
         assert_eq!(t, Tests::default());
         assert_eq!(t.lease, None, "a lease not said is not a free one");

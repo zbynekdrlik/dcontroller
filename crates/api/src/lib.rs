@@ -171,6 +171,12 @@ pub struct Device {
     /// say.
     #[serde(default)]
     pub leg_filter: Option<String>,
+    /// Where its mDNS runs, as its ARC record says (#307, dstack v0.6.298
+    /// `dstack_mdns`): `process` while its application announces itself
+    /// and not through its PC's hub; `None` through the hub, or a device
+    /// that does not say.
+    #[serde(default)]
+    pub mdns_via: Option<String>,
     /// The dstack it runs, as its ARC record says (`dstack_vers`, #277);
     /// `None` on other makers' devices.
     #[serde(default)]
@@ -1883,6 +1889,7 @@ mod tests {
                     netcfg::PortMode::Switched,
                 )),
                 leg_filter: Some("open".into()),
+                mdns_via: Some("process".into()),
                 dstack: Some("0.6.298".into()),
                 dstack_pin: Some("0.6.298".into()),
                 read_at: Some(1),

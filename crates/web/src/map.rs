@@ -313,6 +313,9 @@ pub struct Node {
     /// A Dante device whose PC's Dante-leg filter reads open (#272,
     /// `leg::open`): a bad of its own state, said on its box.
     pub leg_open: bool,
+    /// A Dante device that announces itself although its PC's mDNS hub runs
+    /// (#307, `mdnshub`): an amber trouble of its own.
+    pub past_hub: bool,
     /// A dstack device's version (#277), and its words when it is behind
     /// the rig's pin: an amber trouble of its own (`dstackver::of`).
     pub dstack: Option<String>,
@@ -390,6 +393,7 @@ impl Node {
             went_by: None,
             lamp: None,
             leg_open: false,
+            past_hub: false,
             dstack: None,
             dstack_off: None,
             lead: None,

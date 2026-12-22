@@ -36,6 +36,7 @@ mod mapshow;
 mod mapstrip;
 mod matrix;
 mod mdns;
+mod mdnshub;
 mod menu;
 mod mtr;
 mod net;

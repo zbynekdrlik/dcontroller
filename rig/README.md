@@ -10,7 +10,7 @@ Everything dcontroller runs from dev1 against the whole rig: the rig test, TEST 
 | `watch/` | rig-wide watchdogs and their pure `*_decision.py`: the lease watch |
 | `lease/` | the rig lease and its HTTP server (:8890); the lockdir is `/var/lib/rig-lease/lock` |
 | `units/` | the systemd user units |
-| `facts/` | the relations between boxes, per venue (which camera feeds which strih, layouts, Dante names); `venues.toml`: the venues the rig test knows |
+| `facts/` | the relations between boxes, per venue (which camera feeds which strih, layouts, Dante names); `venues.toml`: the venues the rig test and the rig check know |
 | `pins.toml` | the external, read-only inputs (mediabox's helper bundle, vstack's probe tools), each by its sha256 |
 | `tests/` | the tests of everything above |
 
@@ -100,18 +100,35 @@ Verdict: `pass`; `fail` = the rig (not ready, the load not running, a link or a 
 
 The logins reach only the load's start and stop, through `airuleset.py secret exec` (`CAM_PW`, `STREAM_PW`; the secret names are in `facts/venues.toml`).
 
-**The report** (`bin/rig_test_store.py`), one JSON file `<report dir>/<id>.json`: `{id, venue, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}`, times UTC `YYYY-MM-DDTHH:MM:SSZ`; while the test runs `ended` and `verdict` are null and `steps` holds the steps done. The report dir is `$RIG_TEST_DIR`, else `/var/lib/rig-test`: a shared parent like the lease's (root-owned, per-uid ACL, made by airuleset), written the lease's way (an O_EXCL temp created 0660, then a rename) and read only when `rig_lease_trust` trusts it.
+**The report** (`bin/rig_test_store.py`), one JSON file `<report dir>/<id>.json`: `{id, venue, kind, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}`, `kind` `test` or `check` (below; a report without it is a test: a reader that waits for a rig that holds under load takes only those), times UTC `YYYY-MM-DDTHH:MM:SSZ`; while the test runs `ended` and `verdict` are null and `steps` holds the steps done. The report dir is `$RIG_TEST_DIR`, else `/var/lib/rig-test`: a shared parent like the lease's (root-owned, per-uid ACL, made by airuleset), written the lease's way (an O_EXCL temp created 0660, then a rename) and read only when `rig_lease_trust` trusts it.
 
 **The routes** on the rig server (`lease/rig_test_routes.py`, :8890), the contract dcontroller's page uses:
 
 | Route | Answer |
 |---|---|
-| `POST /rig-test/start {venue, minutes}` + `Authorization: Bearer <token>` | `202 {id}`; `400 {error}` (no JSON object, a venue `facts/venues.toml` does not name, minutes not a whole 1..30); `401 {error}`; `409 {error}` while a test of that venue runs; `503 {error}` (the report dir unusable, the unit not started) |
-| `GET /rig-test.json` | `{running: [{id, venue, minutes, started}], runs: [report, ...], leases: {venue: {holders: [{repo, run_id, job, reason, acquired_at, expected_release_at, declared_hold_s, overdue, stale, resources}]}}}`. `leases`: who holds each venue of `facts/venues.toml` (its `lease` group) now, the earliest first, with the venue's resources it holds, `declared_hold_s` null for a holder that gave no end, `stale` for one that no longer beats; no holder = free; not readable = `leases_error` in its place, never an empty list. `runs`: the last 20 reports newest first, a running one's partial report included; a report whose runner died is finished by the server once: `verdict: "error"`, `ended`, a `runner` step (after the lease, it also says the clean-up did not run) |
+| `POST /rig-test/start {venue, minutes}`, a check `{venue, kind: "check"}`, + `Authorization: Bearer <token>` | `202 {id}`; `400 {error}` (no JSON object, a venue `facts/venues.toml` does not name, another kind, a test's minutes not a whole 1..30, a check with minutes); `401 {error}`; `409 {error}` while a test or a check of that venue runs; `503 {error}` (the report dir unusable, the unit not started) |
+| `GET /rig-test.json` | `{running: [{id, venue, kind, minutes, started}], runs: [report, ...], leases: {venue: {holders: [{repo, run_id, job, reason, acquired_at, expected_release_at, declared_hold_s, overdue, stale, resources}]}}}`. `leases`: who holds each venue of `facts/venues.toml` (its `lease` group) now, the earliest first, with the venue's resources it holds, `declared_hold_s` null for a holder that gave no end, `stale` for one that no longer beats; no holder = free; not readable = `leases_error` in its place, never an empty list. `runs`: the last 20 reports of each kind, newest first, a running one's partial report included; a report whose runner died is finished by the server once: `verdict: "error"`, `ended`, a `runner` step (after the lease, it also says the clean-up did not run) |
 
 The token file is `--rig-test-token-file` (default `$RIG_TEST_TOKEN_FILE` or `~/.secrets/rig-test-token`, the unit names it): this account's own `0600` file, read per request, unusable = every start refused. A start writes the report's first version, then runs the runner of the server's OWN release (realpath) as the transient user unit `rig-test-<id>` (`systemd-run --user --collect`, `KillMode=mixed`, `TimeoutStopSec=840`: the running child's interruption and the clean-up with each part past its limit, `rig_test.STOP_S`), passing the server's lease dir and report dir on; a restart of the server never stops a test. A test runs while its report has no `ended` and its runner holds `<report>.lock` (an flock the runner takes before its report's first version and lets go after its last; a run by hand counts too) or its unit is active.
 
 **The pinned inputs** (`pins.toml`, `bin/rig_artifacts.py`): mediabox's helper bundle (box facts, pins, `camera-set.sh`, `obs_phase2.py`; plus `scripts/capture-release.pin`, which the bundle does not carry yet) and vstack's probe tools (`ndi-recv-probe`). Each is fetched once into `$RIG_ARTIFACTS_DIR` (default `~/.cache/rig/artifacts`) as `<name>-<key of its hashes>/`, its sha256 checked before anything is unpacked (tarfile's `data` filter); `bin/rig_artifacts.py fetch` does it ahead of a run. The imported camera-box parts and their changes: `bin/PROVENANCE.md`.
+
+## The rig check (#259 step 4)
+
+The rig test's sibling without load: `bin/rig-test --venue snv --kind check` (`RigCheck` in `bin/rig_test.py`, the same report, unit, lock and routes). It only reads (HTTP GETs, OBS websocket reads), takes no lease and is done in about a minute (34 s at SNV), so it may run at any time, beside another project's run too. Every step runs whatever the others say: one report names every fault, a line `FAIL: <machine>: <what>`; what did not read fails its step. The judgements are pure (`bin/rig_check.py`).
+
+| Step | What |
+|---|---|
+| `prepare` | the helper bundle, the venue's box facts, Python's `websocket`. Missing = `error`, the only step that ends the run |
+| `readiness` | as the test reads it |
+| `versions` | the apps the grade judges, against their pins (below) |
+| `cameras` | each camera's `:8896/video.json` read twice, 12 s apart (the counters are published every 5 s): the input of `facts/venues.toml` `camera_input` (a rate within 1 %: 59.94 is 60), pictures counting, not black |
+| `strih inputs` | each camera's `JXS camN src` on the strih: port and camera as `STRIH_JXS_CAMERAS` declares (OBS), pictures of that camera coming at 27 a second or more (`:8899`). The cameras are the venue's `STRIH_CAMERAS`; an input of a camera of the other venue is not looked at |
+| `OBS` | on the strih and the stream PC (`bin/obs_inputs.py`): no input with `genlock_burn` on (the filter that draws the marker stands on every camera input all the time, alone it draws nothing). Stream and recording on or off are facts; a recording is a fault only when restreamer says `event_live: false` |
+| `intercom` | runs on each camera whose `mediabox-boxes/camN.env` names `intercom-cambox`: a rig left in camera-box's TEST names cam2 here |
+| `shading relays` | the strih's shading panel (`:8770/api/status`) reaches each camera's relay (`relay-unreachable` = it does not). A camera that is off (`no-camera-link`) is readiness's |
+
+**The pins** (`rig_links_check.pins()`, the test's grade and the check alike): camera-box `main`'s five files read live over HTTPS (4 s each), else the helper bundle's; all from one place, never a mix, and the report says which, when, and why not the live ones. A fleet that runs a release main does not pin yet reads off its pin until camera-box merges it.
 
 ## Boundaries
 

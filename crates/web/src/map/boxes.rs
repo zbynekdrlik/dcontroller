@@ -255,12 +255,15 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
                 n,
                 crate::lamps::with_hover(
                     n,
-                    crate::leg::with_hover(
-                        match n.same_name {
-                            Some(count) => format!("{} (same name: {count} devices)", n.name),
-                            None => n.name.clone(),
-                        },
-                        n.leg_open
+                    crate::mdnshub::with_hover(
+                        crate::leg::with_hover(
+                            match n.same_name {
+                                Some(count) => format!("{} (same name: {count} devices)", n.name),
+                                None => n.name.clone(),
+                            },
+                            n.leg_open
+                        ),
+                        n.past_hub
                     )
                 )
             ),
@@ -301,6 +304,13 @@ fn third_line(n: &Node, r: super::Rect) -> String {
             r.x + 12.0,
             r.y + 52.0,
             esc(crate::leg::OPEN)
+        ),
+        // Past its PC's mDNS hub (#307), whole in the box's hover.
+        (None, _) if n.past_hub => format!(
+            r#"<text class="sub warn" data-testid="map-node-mdns" x="{:.1}" y="{:.1}">{}</text>"#,
+            r.x + 12.0,
+            r.y + 52.0,
+            esc(&short(crate::mdnshub::PAST_HUB, 32))
         ),
         (None, _) if !n.hidden_sources.is_empty() => format!(
             r#"<text class="sub" data-testid="map-node-hidden" data-count="{}" x="{:.1}" y="{:.1}"><title>{}</title>{}</text>"#,
@@ -352,7 +362,7 @@ fn displaced(n: &Node) -> Option<String> {
             .is_some_and(|h| h >= State::Warn && second != h.class()),
         _ => !n.off,
     };
-    if n.same_name.is_some() || n.leg_open {
+    if n.same_name.is_some() || n.leg_open || n.past_hub {
         None
     } else if !n.hidden_sources.is_empty() {
         Some(format!(

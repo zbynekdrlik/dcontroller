@@ -14,6 +14,8 @@ readiness_address = "10.76.8.205"
 # airuleset.py secret exec --file ~/.secrets/<name>: the cameras' root login and the stream box's login
 cam_login = "rig-cam-login"
 stream_login = "rig-cam-login"
+# what every camera feeds its cambox (the rig check): width x height @ pictures a second
+camera_input = "1920x1080@60"
 
 [snv]
 # snv-cams, strih-snv, stream-snv, imag, resolume-snv
@@ -22,3 +24,5 @@ lease = "snv"
 readiness_url = "https://dcontroller.newlevel.media/api/readiness"
 cam_login = "rig-cam-login"
 stream_login = "rig-cam-login"
+# what every camera feeds its cambox (the rig check): width x height @ pictures a second
+camera_input = "1920x1080@60"

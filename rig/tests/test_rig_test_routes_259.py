@@ -113,7 +113,7 @@ def test_a_start_writes_the_first_report_and_runs_the_runner_of_this_release(tmp
     run_id = body["id"]
     assert run_id.startswith("pp-20261219-1800") and store.ID.fullmatch(run_id)
     report = json.loads(pathlib.Path(s.report_dir, f"{run_id}.json").read_text())
-    assert report == {"id": run_id, "venue": "pp", "minutes": 12, "started": report["started"], "ended": None,
+    assert report == {"id": run_id, "venue": "pp", "kind": "test", "minutes": 12, "started": report["started"], "ended": None,
                       "verdict": None, "steps": []}
     [line] = s.systemd.lines
     assert line[:6] == ["systemd-run", "--user", "--unit", f"rig-test-{run_id}", "--collect", "--quiet"]
@@ -214,7 +214,7 @@ def test_a_run_by_hand_holds_its_lock_and_counts_as_running(tmp_path):
             store.write_report(s.report_dir, report)
             status, body = s.start()
             assert status == 409 and "pp-by-hand" in body["error"]
-            assert s.listing()["running"] == [{"id": "pp-by-hand", "venue": "pp", "minutes": 5,
+            assert s.listing()["running"] == [{"id": "pp-by-hand", "venue": "pp", "kind": "test", "minutes": 5,
                                                "started": "2026-12-19T17:00:00Z"}]
             store.write_report(s.report_dir, dict(report, ended="2026-12-19T17:08:00Z", verdict="pass"))
         assert not os.path.exists(path + ".lock")
@@ -245,12 +245,46 @@ def test_a_token_file_others_can_read_refuses_every_start(tmp_path):
     ({"venue": "pp", "minutes": True}, "minutes must be a whole number from 1 to 30"),
     ({"venue": "pp", "minutes": 10.5}, "minutes must be a whole number from 1 to 30"),
     ([1, 2], "the body is no JSON object"),
+    ({"venue": "pp", "kind": "soak"}, "kind must be one of: test, check"),
+    ({"venue": "pp", "kind": None, "minutes": 5}, "kind must be one of: test, check"),
+    # a rig server from before the checks would run it as a test: a check that carries minutes is refused here too
+    ({"venue": "pp", "kind": "check", "minutes": 5}, "a check takes no minutes"),
 ])
 def test_a_bad_body_is_400_and_starts_nothing(tmp_path, body, error):
     with Server(tmp_path) as s:
         status, got = s.request("POST", rtr.START_PATH, body)
     assert status == 400 and got == {"error": error}
     assert s.systemd.lines == [] and s.reports() == []
+
+
+def test_a_check_runs_the_runner_without_minutes_and_is_listed_by_its_kind(tmp_path):
+    with Server(tmp_path) as s:
+        status, body = s.request("POST", rtr.START_PATH, {"venue": "pp", "kind": "check"})
+        assert status == 202, body
+        run_id = body["id"]
+        report = json.loads(pathlib.Path(s.report_dir, f"{run_id}.json").read_text())
+        assert (report["kind"], report["minutes"], report["steps"]) == ("check", 0, [])
+        [line] = s.systemd.lines
+        assert line[line.index("--") + 3:] == ["--venue", "pp", "--kind", "check", "--id", run_id, "--out",
+                                               os.path.join(s.report_dir, f"{run_id}.json")]
+        assert "--property=RuntimeMaxSec=600" in line
+        assert s.listing()["running"] == [{"id": run_id, "venue": "pp", "kind": "check", "minutes": 0,
+                                           "started": report["started"]}]
+        status, body = s.start()
+        assert status == 409 and body["error"].startswith(f"a rig check of pp runs: {run_id} since ")
+
+
+def test_many_checks_never_push_a_test_out_of_the_listing(tmp_path):
+    with Server(tmp_path) as s:
+        store.ensure_dir(s.report_dir)
+        old = {"venue": "pp", "ended": "2026-12-01T09:00:00Z", "verdict": "pass", "steps": []}
+        # written before there were checks: no kind
+        store.write_report(s.report_dir, dict(old, id="pp-test", minutes=10, started="2026-12-01T00:00:00Z"))
+        for i in range(rtr.RUNS + 5):
+            store.write_report(s.report_dir, dict(old, id=f"pp-check-{i:02d}", kind="check", minutes=0,
+                                                  started=f"2026-12-02T00:{i:02d}:00Z"))
+        ids = [r["id"] for r in s.listing()["runs"]]
+    assert len(ids) == rtr.RUNS + 1 and ids[0] == "pp-check-24" and ids[-1] == "pp-test"
 
 
 def test_a_body_that_is_no_json_or_too_long_is_400(tmp_path):
@@ -292,7 +326,7 @@ def test_the_listing_names_the_running_test_and_the_last_20_reports_newest_first
                                               "verdict": "pass", "steps": []})
         run_id = s.start()[1]["id"]
         listing = s.listing()
-    assert listing["running"] == [{"id": run_id, "venue": "pp", "minutes": 10,
+    assert listing["running"] == [{"id": run_id, "venue": "pp", "kind": "test", "minutes": 10,
                                    "started": listing["runs"][0]["started"]}]
     runs = listing["runs"]
     assert len(runs) == rtr.RUNS
@@ -429,7 +463,7 @@ def test_the_venues_are_the_facts_file():
 
 def test_the_readiness_address_is_optional_and_only_for_an_https_url(tmp_path):
     f = tmp_path / "venues.toml"
-    rest = 'lease = "pp"\ncam_login = "c"\nstream_login = "s"\n'
+    rest = 'lease = "pp"\ncam_login = "c"\nstream_login = "s"\ncamera_input = "1920x1080@60"\n'
     f.write_text(f'[pp]\n{rest}readiness_url = "http://x/api/readiness"\n')
     assert store.load_venues(f)["pp"]["readiness_address"] is None
     f.write_text(f'[pp]\n{rest}readiness_url = "https://x/api/readiness"\nreadiness_address = "10.0.0.9"\n')
@@ -440,8 +474,18 @@ def test_the_readiness_address_is_optional_and_only_for_an_https_url(tmp_path):
             store.load_venues(f)
 
 
+def test_the_camera_input_is_a_size_and_a_rate(tmp_path):
+    assert {v["camera_input"] for v in store.load_venues().values()} == {(1920, 1080, 60.0)}
+    f = tmp_path / "venues.toml"
+    for bad in ("1920x1080", "1920x1080@", "1080p60", "1920x1080@0", "axb@60"):
+        f.write_text('[pp]\nlease = "pp"\nreadiness_url = "http://x"\ncam_login = "c"\nstream_login = "s"\n'
+                     f'camera_input = "{bad}"\n')
+        with pytest.raises(store.StoreError, match=r"\[pp\] camera_input must be like 1920x1080@60"):
+            store.load_venues(f)
+
+
 def test_a_venue_without_its_facts_is_refused(tmp_path):
     bad = tmp_path / "venues.toml"
     bad.write_text('[pp]\nlease = "pp"\n')
-    with pytest.raises(store.StoreError, match=r"\[pp\] has no readiness_url, cam_login, stream_login"):
+    with pytest.raises(store.StoreError, match=r"\[pp\] has no readiness_url, cam_login, stream_login, camera_input"):
         store.load_venues(bad)
