@@ -193,6 +193,38 @@ test.describe("scenes", () => {
     }
   });
 
+  test("leaving the page while an answer is on its way breaks nothing", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    const answered: string[] = [];
+    const waiting: (() => void)[] = [];
+    for (const path of ["draft", "last"]) {
+      await page.route(`**/api/scenes/${path}`, async (route) => {
+        const r = await route.fetch();
+        await new Promise<void>((done) => waiting.push(done));
+        await route.fulfill({ response: r });
+        answered.push(path);
+      });
+    }
+    await page.goto("/#map");
+    await nav(page, "scenes");
+    await page.getByTestId("scene-name").fill("e2e left");
+    await page.locator(`[data-testid="scene-device"][data-name="${DEVICE}"]`).click();
+    await page.getByTestId("scene-draft").click();
+    await expect.poll(() => waiting.length, { timeout: 20_000 }).toBe(2);
+    await nav(page, "map");
+    await expect(page.getByTestId("scenes-panel")).toHaveCount(0);
+    waiting.forEach((go) => go());
+    await expect.poll(() => answered.length).toBe(2);
+    // The page still works after both answers.
+    await nav(page, "scenes");
+    await expect(page.getByTestId("scenes-panel")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
   // #252, owner 13.12.2026: the rig is switched while half of it is still
   // booting. A receiver off at the switch gets its rows once it comes online;
   // one that stays on keeps a change made by hand.
