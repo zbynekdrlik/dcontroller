@@ -6,7 +6,9 @@
 //! green, fail red, error amber), each step with its lines, a failed step
 //! first. Check (step 4) beside Start is its sibling that changes nothing:
 //! no minutes, no confirm (logged all the same), its report beside the
-//! tests'. The test runs on dev1's rig server; this box's server forwards
+//! tests'. "Put the cameras back…" (confirmed) shows only while the newest
+//! check found an input of the strih wrong ([`to_put_back`]).
+//! The test runs on dev1's rig server; this box's server forwards
 //! the start and reads the runs (`POST /api/rigtest/start`, `GET
 //! /api/rigtest`, every answer a 200).
 //!
@@ -16,7 +18,7 @@
 //! fails (the box's own, or the box's of the rig server) keeps the panels
 //! and the last good reports with its error above.
 
-use dcontroller_api::rigtest::{Holder, Kind, Reply, Report, Start, Step, Tests};
+use dcontroller_api::rigtest::{Holder, Kind, Reply, Report, Start, Step, Tests, WrongInput};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -49,6 +51,8 @@ pub struct RtCtl {
     pub minutes: RwSignal<u32>,
     pub note: RwSignal<Option<(bool, String)>>,
     pub busy: RwSignal<bool>,
+    /// The time of the newest read, unix seconds: a check's age by it.
+    pub now: RwSignal<i64>,
     turns: StoredValue<pages::Turns>,
 }
 
@@ -141,6 +145,31 @@ pub fn question(venue: &str, minutes: u32) -> String {
     format!("Start the rig test at {venue} for {minutes} min?")
 }
 
+/// The same before the cameras are put back: each input from where to where.
+pub fn back_question(venue: &str, inputs: &[WrongInput]) -> String {
+    let each: String = inputs.iter().map(|w| format!("\n{w}")).collect();
+    format!("Put the cameras back at {venue}?{each}")
+}
+
+/// How long after it ended a check offers what it found, seconds.
+const OFFERED_S: i64 = 600;
+
+/// The strih's inputs to put back on their cameras: those the newest check,
+/// or a camera put-back since, found wrong. Of `runs` newest first; a
+/// put-back that says nothing of them was refused and changed nothing.
+/// Nothing once that run ended more than [`OFFERED_S`] before `now`.
+pub fn to_put_back(runs: &[Report], now: i64) -> Vec<WrongInput> {
+    runs.iter()
+        .find(|r| match r.kind {
+            Kind::Test | Kind::Other => false,
+            Kind::Check => true,
+            Kind::Cameras => r.wrong_inputs.is_some(),
+        })
+        .filter(|r| r.ended.is_some_and(|e| now - e <= OFFERED_S))
+        .and_then(|r| r.wrong_inputs.clone())
+        .unwrap_or_default()
+}
+
 /// The answer to a start, as its note says it: ok and the words.
 pub fn note_of(reply: &Result<Reply, String>) -> (bool, String) {
     match reply {
@@ -167,11 +196,14 @@ pub fn verdict_word(verdict: &str) -> String {
     }
 }
 
-/// A run's length as shown: a test's minutes, a check by its name.
-pub fn length(kind: Kind, minutes: u32) -> String {
+/// A run's length as shown: a test's minutes, another kind by its name, one
+/// not known here by the rig server's word.
+pub fn length(kind: Kind, other: Option<&str>, minutes: u32) -> String {
     match kind {
         Kind::Test => format!("{minutes} min"),
         Kind::Check => "check".to_owned(),
+        Kind::Cameras => "cameras back".to_owned(),
+        Kind::Other => other.unwrap_or("?").to_owned(),
     }
 }
 
@@ -186,7 +218,7 @@ pub fn summary(r: &Report) -> String {
         .map(|s| s.step.as_str())
         .collect();
     match (r.verdict.as_str(), failed.as_slice()) {
-        ("pass", []) if r.kind == Kind::Check => "all OK".to_owned(),
+        ("pass", []) if r.kind != Kind::Test => "all OK".to_owned(),
         ("pass", []) => "all OK under load".to_owned(),
         (_, []) => "no step failed".to_owned(),
         (_, [one]) => format!("problem in {one}"),
@@ -208,6 +240,10 @@ pub fn took(r: &Report) -> Option<String> {
     u64::try_from(e - s).ok().map(changes::span)
 }
 
+fn now_s() -> i64 {
+    (js_sys::Date::now() / 1000.0) as i64
+}
+
 /// A time of the rig server, local; `?` when it did not read.
 fn when(t: Option<i64>) -> String {
     t.map_or_else(|| "?".to_owned(), pages::time_text)
@@ -223,6 +259,7 @@ pub fn provide(shown: impl Fn() -> bool + Copy + Send + Sync + 'static) -> RtCtl
         minutes: RwSignal::new(DEFAULT_MINUTES),
         note: RwSignal::new(None),
         busy: RwSignal::new(false),
+        now: RwSignal::new(now_s()),
         turns: StoredValue::new(pages::Turns::default()),
     };
     provide_context(c);
@@ -247,6 +284,7 @@ pub fn load(c: RtCtl) {
         if let Err(e) = &r {
             leptos::logging::log!("rig test: {e}");
         }
+        c.now.set(now_s());
         if !c.turns.try_update_value(|x| x.take(n)).unwrap_or(false) {
             return;
         }
@@ -267,17 +305,11 @@ pub fn load(c: RtCtl) {
     });
 }
 
-/// The test's start: asks first.
-fn start(c: RtCtl, venue: &str) {
-    let minutes = c.minutes.get_untracked();
-    if !window()
-        .confirm_with_message(&question(venue, minutes))
-        .unwrap_or(false)
-    {
-        return;
+/// A start that changes the rig: asks `question` first.
+fn start(c: RtCtl, question: &str, what: Start) {
+    if window().confirm_with_message(question).unwrap_or(false) {
+        send(c, what);
     }
-    let kind = Kind::Test;
-    send(c, Start { kind, minutes });
 }
 
 /// `POST /api/rigtest/start`; its answer is the note, and the runs are read
@@ -324,6 +356,31 @@ fn StartPanel(venue: String) -> impl IntoView {
             }
         })
         .collect_view();
+    let wrong = Memo::new(move |_| {
+        let now = c.now.get();
+        let runs = c
+            .good
+            .with(|g| g.as_ref().map(|t| to_put_back(&t.runs, now)));
+        runs.unwrap_or_default()
+    });
+    let cameras = move || {
+        let wrong = wrong.get();
+        (!wrong.is_empty()).then(|| {
+            let names: Vec<&str> = wrong.iter().map(|w| w.input.as_str()).collect();
+            let names = names.join(", ");
+            let what = Start {
+                kind: Kind::Cameras,
+                minutes: 0,
+                inputs: wrong,
+            };
+            view! {
+                <button data-testid="rigtest-cameras" title=names
+                    disabled=move || c.busy.get()
+                    on:click=move |_| start(c, &back_question(&venue.get_value(), &what.inputs), what.clone())>
+                    "Put the cameras back…"</button>
+            }
+        })
+    };
     let note = move || {
         c.note.get().map(|(ok, words)| {
             view! {
@@ -342,10 +399,14 @@ fn StartPanel(venue: String) -> impl IntoView {
                 <div class="seg-group">{minutes}</div>
                 <button class="primary" data-testid="rigtest-start" title=START_HOVER
                     disabled=move || c.busy.get()
-                    on:click=move |_| start(c, &venue.get_value())>"Start…"</button>
+                    on:click=move |_| {
+                        let minutes = c.minutes.get_untracked();
+                        start(c, &question(&venue.get_value(), minutes), Start { kind: Kind::Test, minutes, inputs: vec![] });
+                    }>"Start…"</button>
                 <button data-testid="rigtest-check" title=CHECK_HOVER
                     disabled=move || c.busy.get()
-                    on:click=move |_| send(c, Start { kind: Kind::Check, minutes: 0 })>"Check"</button>
+                    on:click=move |_| send(c, Start { kind: Kind::Check, minutes: 0, inputs: vec![] })>"Check"</button>
+                {cameras}
                 {note}
             </div>
         </section>
@@ -431,7 +492,7 @@ fn RunningPanel() -> impl IntoView {
                         <div class="rt-running" data-testid="rigtest-running" data-id=r.id.clone()>
                             <span class="strong">{r.venue.clone()}</span>
                             <span>{format!("started {}", when(r.started))}</span>
-                            <span>{length(r.kind, r.minutes)}</span>
+                            <span>{length(r.kind, r.other_kind.as_deref(), r.minutes)}</span>
                             <span class="muted mono">{r.id.clone()}</span>
                         </div>
                     }).collect_view()}
@@ -460,7 +521,7 @@ fn ReportsPanel() -> impl IntoView {
 fn report_view(r: Report) -> impl IntoView {
     let class = format!("rt-verdict {}", verdict_class(&r.verdict));
     let mut about = vec![r.venue.clone(), format!("started {}", when(r.started))];
-    about.push(length(r.kind, r.minutes));
+    about.push(length(r.kind, r.other_kind.as_deref(), r.minutes));
     if let Some(t) = took(&r) {
         about.push(format!("took {t}"));
     }
@@ -521,6 +582,8 @@ mod tests {
             ended: Some(1_797_613_830),
             verdict: verdict.into(),
             steps,
+            wrong_inputs: None,
+            other_kind: None,
         }
     }
 
@@ -537,8 +600,8 @@ mod tests {
         let mut check = report("pass", vec![step("cameras", true)]);
         check.kind = Kind::Check;
         assert_eq!(summary(&check), "all OK", "a check puts no load on");
-        assert_eq!(length(Kind::Check, 0), "check");
-        assert_eq!(length(Kind::Test, 10), "10 min");
+        assert_eq!(length(Kind::Check, None, 0), "check");
+        assert_eq!(length(Kind::Test, None, 10), "10 min");
         let one = vec![step("lease", true), step("readiness", false)];
         assert_eq!(summary(&report("fail", one)), "problem in readiness");
         let two = vec![
@@ -558,6 +621,73 @@ mod tests {
         let mut open = report("error", vec![]);
         open.ended = None;
         assert_eq!(took(&open), None);
+    }
+
+    #[test]
+    fn the_inputs_to_put_back_are_the_newest_checks_or_what_a_put_back_left() {
+        let input = |name: &str| WrongInput {
+            input: name.to_owned(),
+            from: "cam7, port 7007, cam7's sender".to_owned(),
+            to: "cam4, port 7004, cam4's sender".to_owned(),
+            ..WrongInput::default()
+        };
+        let run = |kind, wrong: Option<&[&str]>| {
+            let mut r = report("fail", vec![]);
+            r.kind = kind;
+            r.wrong_inputs = wrong.map(|w| w.iter().map(|s| input(s)).collect());
+            r
+        };
+        let ended = report("fail", vec![]).ended.unwrap();
+        let to_put_back = |runs: &[Report]| -> Vec<String> {
+            super::to_put_back(runs, ended + 600)
+                .into_iter()
+                .map(|w| w.input)
+                .collect()
+        };
+        let bad = || run(Kind::Check, Some(&["JXS cam4 src"]));
+        // Newest first.
+        assert_eq!(to_put_back(&[bad()]), ["JXS cam4 src"]);
+        assert_eq!(
+            to_put_back(&[run(Kind::Test, None), bad()]),
+            ["JXS cam4 src"]
+        );
+        assert!(to_put_back(&[run(Kind::Check, Some(&[])), bad()]).is_empty());
+        assert!(
+            to_put_back(&[run(Kind::Check, None), bad()]).is_empty(),
+            "the newest check did not read it"
+        );
+        // A put-back says what it left; one refused says nothing.
+        assert!(to_put_back(&[run(Kind::Cameras, Some(&[])), bad()]).is_empty());
+        assert_eq!(
+            to_put_back(&[run(Kind::Cameras, None), bad()]),
+            ["JXS cam4 src"]
+        );
+        assert!(to_put_back(&[]).is_empty());
+        let mut ok = run(Kind::Cameras, Some(&[]));
+        ok.verdict = "pass".into();
+        assert_eq!(summary(&ok), "all OK", "no load on");
+        assert_eq!(length(Kind::Cameras, None, 0), "cameras back");
+        // Ten minutes after it ended a check offers nothing; nor one whose
+        // end did not read.
+        assert!(super::to_put_back(&[bad()], ended + 601).is_empty());
+        let mut open = bad();
+        open.ended = None;
+        assert!(super::to_put_back(&[open], ended).is_empty());
+        assert_eq!(
+            back_question("pp", &[input("JXS cam4 src"), input("JXS cam6 src")]),
+            "Put the cameras back at pp?\n\
+             JXS cam4 src: cam7, port 7007, cam7's sender \u{2192} cam4, port 7004, cam4's sender\n\
+             JXS cam6 src: cam7, port 7007, cam7's sender \u{2192} cam4, port 7004, cam4's sender"
+        );
+    }
+
+    #[test]
+    fn a_run_of_a_kind_not_known_here_is_its_own_word_never_a_passed_test() {
+        let mut soak = report("pass", vec![step("grade", true)]);
+        soak.kind = Kind::Other;
+        soak.other_kind = Some("soak".into());
+        assert_eq!(summary(&soak), "all OK");
+        assert_eq!(length(soak.kind, soak.other_kind.as_deref(), 10), "soak");
     }
 
     #[test]

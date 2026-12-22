@@ -90,8 +90,7 @@ class Scenes:
                 "scenes": [s.get("sceneName") for s in r.get("scenes", [])]}
 
     def outputs_on(self) -> list:
-        load = self.obs.load()
-        return [what for what, key in (("the stream", "streaming"), ("the recording", "recording")) if load[key]]
+        return on_of(self.obs.load())
 
     def _moving(self) -> bool:
         cursor = self._ask("GetCurrentSceneTransitionCursor", ignore_err=True).get("transitionCursor")
@@ -157,7 +156,11 @@ def _said(s: dict) -> str:
     return f"'{s['program']}'" + (f" (preview '{s['preview']}')" if s.get("preview") else "")
 
 
-def _are_on(on: list) -> str:
+def on_of(load: dict) -> list:
+    return [what for what, key in (("the stream", "streaming"), ("the recording", "recording")) if load[key]]
+
+
+def are_on(on: list) -> str:
     return f"{' and '.join(on)} {'is' if len(on) == 1 else 'are'} on"
 
 
@@ -165,7 +168,7 @@ def take(scenes: Scenes, state: Path) -> list:
     while True:  # judged again when somebody changed the scenes since the read
         on = scenes.outputs_on()
         if on:
-            raise Refused(f"{_are_on(on)}: the scene is not touched")
+            raise Refused(f"{are_on(on)}: the scene is not touched")
         now = scenes.read()
         if now["program"] == scenes.test:
             return [f"the test scene {_said(now)} was already on program: nothing is changed, nothing is put back"]
@@ -212,7 +215,7 @@ def restore(scenes: Scenes, state: Path) -> list:
         on = scenes.outputs_on()
         now = scenes.read()
         if on:
-            raise Unfinished(f"{_are_on(on)}: the scene is left on '{now['program']}', it was {_said(was)} before the "
+            raise Unfinished(f"{are_on(on)}: the scene is left on '{now['program']}', it was {_said(was)} before the "
                              "test")
         if now["program"] == was["program"]:
             if not was.get("landed"):

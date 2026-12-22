@@ -4,8 +4,11 @@ server's routes (lease/rig_test_routes.py).
 
 A report is one JSON file `<dir>/<id>.json`:
   {id, venue, kind, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}
-`kind` is "test" (under the event's load) or "check" (nothing changed on the rig, `minutes` 0); a report without it,
-written before there were checks, is a test (`kind_of`). A check that passed says nothing about a rig under load.
+`kind` is "test" (under the event's load), "check" (nothing changed on the rig, `minutes` 0) or "cameras" (the strih's
+inputs put back on their cameras, `minutes` 0); a report without it, written before there were checks, is a test
+(`kind_of`). A check and a camera put-back that read the strih's OBS carry `wrong_inputs`: its inputs with
+another camera, port or sender than declared, each {input, was: {camera, port, sender}, from, to} (`from` and `to` in
+words), [] = none. A check that passed says nothing about a rig under load.
 `started` / `ended` are UTC `YYYY-MM-DDTHH:MM:SSZ`; `verdict` is "pass" | "fail" | "error". While the test
 runs, `ended` and `verdict` are null and `steps` holds the steps done so far: the server writes the first
 version before it starts the runner, and the runner rewrites it after every step.
@@ -43,8 +46,10 @@ VENUES = HERE.parent / "facts" / "venues.toml"
 DIR_MODE_SHARED = 0o770
 DIR_MODE_PRIVATE = 0o700
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
-KINDS = ("test", "check")
+# what the rig server starts, each with its name in a sentence
+KINDS = {"test": "a rig test", "check": "a rig check", "cameras": "a camera put-back"}
 CAMERA_INPUT = re.compile(r"([1-9]\d{2,4})x([1-9]\d{2,4})@([1-9]\d{0,2}(?:\.\d+)?)", re.ASCII)
+CAMERA = re.compile(r"cam[1-9]\d?", re.ASCII)
 VENUE = re.compile(r"[a-z][a-z0-9-]{0,15}", re.ASCII)
 VERDICTS = ("pass", "fail", "error")
 VENUE_KEYS = ("lease", "readiness_url", "cam_login", "stream_login", "camera_input")
@@ -68,8 +73,8 @@ def new_id(venue: str, now: datetime) -> str:
 
 
 def load_venues(path: Path = VENUES) -> dict[str, dict]:
-    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input}}; every key a non-empty
-    string, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
+    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input, test_camera}}; every key a non-empty
+    string, `test_camera` (`cam2`) None at a venue without one, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
     `readiness_address` None when not named (the URL is then dialled by its own host) and only with an https URL
     (the certificate proves one of our boxes answers there; every venue's box has the same name, so WHICH venue
     answers is this file's word alone)."""
@@ -94,11 +99,42 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
             raise StoreError(f"{path}: [{name}] camera_input must be like 1920x1080@60")
         venues[name]["camera_input"] = (int(size[1]), int(size[2]), float(size[3]))
         venues[name]["readiness_address"] = address.strip() if address else None
+        venues[name]["test_camera"] = test_camera = entry.get("test_camera")
+        if test_camera is not None and not (isinstance(test_camera, str) and CAMERA.fullmatch(test_camera)):
+            raise StoreError(f"{path}: [{name}] test_camera must be like cam2")
     return venues
 
 
+WRONG_INPUT = re.compile(r"JXS cam[1-9]\d? src", re.ASCII)
+WRONG_WORDS = re.compile(r"[\w ,.':-]{1,200}", re.ASCII)
+MAX_WRONG = 16
+
+
+def asked_inputs(value) -> list | None:
+    """VALUE as the inputs to put back, a list of a report's `wrong_inputs` entries sent back ({input, was: {camera,
+    port, sender}, from, to}); None when it is not that. Its words go into a command line: nothing but plain ones."""
+    def number(x) -> bool:
+        return x is None or (isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 65535)
+
+    def entry(w) -> bool:
+        if not isinstance(w, dict) or set(w) != {"input", "was", "from", "to"}:
+            return False
+        was = w["was"]
+        return (isinstance(was, dict) and set(was) == {"camera", "port", "sender"} and number(was["camera"])
+                and number(was["port"]) and (was["sender"] in (None, "") or _plain(was["sender"]))
+                and _plain(w["from"]) and _plain(w["to"])
+                and isinstance(w["input"], str) and WRONG_INPUT.fullmatch(w["input"]) is not None)
+
+    return value if isinstance(value, list) and 0 < len(value) <= MAX_WRONG and all(map(entry, value)) else None
+
+
+def _plain(text) -> bool:
+    return isinstance(text, str) and WRONG_WORDS.fullmatch(text) is not None
+
+
 def kind_of(report: dict) -> str:
-    return "check" if report.get("kind") == "check" else "test"
+    kind = report.get("kind")
+    return kind if isinstance(kind, str) and kind in KINDS else "test"
 
 
 def ensure_dir(path: str) -> None:

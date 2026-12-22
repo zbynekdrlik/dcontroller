@@ -65,14 +65,67 @@ fn a_check_never_carries_minutes_and_an_older_rig_servers_refusal_is_known() {
     let check = rt::Start {
         kind: rt::Kind::Check,
         minutes: 10,
+        ..rt::Start::default()
     };
     let body: serde_json::Value = serde_json::from_str(&start_body("pp", &check)).unwrap();
     assert_eq!(body, serde_json::json!({"venue": "pp", "kind": "check"}));
     let old = r#"{"error": "minutes must be a whole number from 1 to 30"}"#;
-    assert!(no_check_there(&answer(400, old).unwrap()));
+    let there = |a: Result<Answer, String>| not_there(rt::Kind::Check, &a.unwrap());
+    assert_eq!(there(answer(400, old)), Some(NO_CHECK));
     let venue = r#"{"error": "venue must be one of: pp, snv"}"#;
-    assert!(!no_check_there(&answer(400, venue).unwrap()));
-    assert!(!no_check_there(&answer(409, old).unwrap()));
+    assert_eq!(there(answer(400, venue)), None);
+    assert_eq!(there(answer(409, old)), None);
+}
+
+/// An entry of a report's `wrong_inputs`.
+const WRONG: &str = r#"{"input": "JXS cam4 src", "was": {"camera": 7, "port": 7007, "sender": null}, "from": "cam7, port 7007, sender not read", "to": "cam4, port 7004, cam4's sender"}"#;
+
+#[test]
+fn a_camera_put_back_carries_no_minutes_and_a_rig_server_without_it_is_known() {
+    let wrong: serde_json::Value = serde_json::from_str(WRONG).unwrap();
+    let cameras = rt::Start {
+        kind: rt::Kind::Cameras,
+        minutes: 10,
+        inputs: vec![serde_json::from_str(WRONG).unwrap()],
+    };
+    let body: serde_json::Value = serde_json::from_str(&start_body("pp", &cameras)).unwrap();
+    // The entry goes back as the check said it, a null too.
+    assert_eq!(
+        body,
+        serde_json::json!({"venue": "pp", "kind": "cameras", "inputs": [wrong]})
+    );
+    // One with the checks, one from before them; a venue it does not know
+    // is its own refusal.
+    for (old, answered) in [
+        ("kind must be one of: test, check", true),
+        ("minutes must be a whole number from 1 to 30", true),
+        ("venue must be one of: pp, snv", false),
+    ] {
+        let body = serde_json::json!({ "error": old }).to_string();
+        let refusal = answer(400, &body).unwrap();
+        assert_eq!(not_there(rt::Kind::Cameras, &refusal).is_some(), answered);
+        assert_eq!(not_there(rt::Kind::Test, &refusal), None);
+    }
+}
+
+#[test]
+fn the_inputs_a_run_found_wrong_are_its_own_and_not_said_is_not_none() {
+    let body = r#"{"runs": [
+        {"id": "a", "venue": "pp", "kind": "cameras", "verdict": "fail", "wrong_inputs": [WRONG]},
+        {"id": "b", "venue": "pp", "kind": "check", "verdict": "pass", "wrong_inputs": []},
+        {"id": "c", "venue": "pp", "kind": "check", "verdict": "fail"}]}"#
+        .replace("WRONG", WRONG);
+    let (_, runs) = of_venue(list_of(answer(200, &body)).unwrap(), "pp");
+    assert_eq!(runs[0].kind, rt::Kind::Cameras);
+    let wrong: Vec<_> = runs.into_iter().map(|r| r.wrong_inputs).collect();
+    assert_eq!(
+        wrong,
+        [
+            Some(vec![serde_json::from_str(WRONG).unwrap()]),
+            Some(vec![]),
+            None
+        ]
+    );
 }
 
 #[test]
@@ -104,7 +157,13 @@ fn a_run_says_its_kind_and_checks_never_push_a_test_out() {
         .filter(|r| r.kind == rt::Kind::Test)
         .map(|r| r.id.as_str())
         .collect();
-    assert_eq!(tests, ["t-0", "n-0"]);
+    assert_eq!(tests, ["t-0"]);
+    let other = runs.iter().find(|r| r.id == "n-0").unwrap();
+    assert_eq!(
+        (other.kind, other.other_kind.as_deref()),
+        (rt::Kind::Other, Some("soak"))
+    );
+    assert!(runs.iter().all(|r| r.id == "n-0" || r.other_kind.is_none()));
 }
 
 #[test]
@@ -171,6 +230,7 @@ fn the_list_keeps_this_venues_runs_newest_first_with_unix_times() {
             id: "pp-3".into(),
             venue: "pp".into(),
             kind: rt::Kind::Test,
+            other_kind: None,
             minutes: 20,
             started: Some(1_797_618_600),
         }]
