@@ -521,6 +521,7 @@ mod tests {
             ended: Some(1_797_613_830),
             verdict: verdict.into(),
             steps,
+            wrong_inputs: None,
         }
     }
 
@@ -558,6 +559,40 @@ mod tests {
         let mut open = report("error", vec![]);
         open.ended = None;
         assert_eq!(took(&open), None);
+    }
+
+    #[test]
+    fn the_inputs_to_put_back_are_the_newest_checks_or_what_a_put_back_left() {
+        let run = |kind, wrong: Option<&[&str]>| {
+            let mut r = report("fail", vec![]);
+            r.kind = kind;
+            r.wrong_inputs = wrong.map(|w| w.iter().map(|s| (*s).to_owned()).collect());
+            r
+        };
+        let bad = || run(Kind::Check, Some(&["JXS cam4 src"]));
+        // Newest first.
+        assert_eq!(to_put_back(&[bad()]), ["JXS cam4 src"]);
+        assert_eq!(
+            to_put_back(&[run(Kind::Test, None), bad()]),
+            ["JXS cam4 src"]
+        );
+        assert!(to_put_back(&[run(Kind::Check, Some(&[])), bad()]).is_empty());
+        assert!(
+            to_put_back(&[run(Kind::Check, None), bad()]).is_empty(),
+            "the newest check did not read it"
+        );
+        // A put-back says what it left; one refused says nothing.
+        assert!(to_put_back(&[run(Kind::Cameras, Some(&[])), bad()]).is_empty());
+        assert_eq!(
+            to_put_back(&[run(Kind::Cameras, None), bad()]),
+            ["JXS cam4 src"]
+        );
+        assert!(to_put_back(&[]).is_empty());
+        let mut ok = run(Kind::Cameras, Some(&[]));
+        ok.verdict = "pass".into();
+        assert_eq!(summary(&ok), "all OK", "no load on");
+        assert_eq!(length(Kind::Cameras, 0), "cameras back");
+        assert!(back_question(&"v".repeat(16)).chars().count() < 60);
     }
 
     #[test]

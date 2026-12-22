@@ -52,9 +52,25 @@ function startRig(): Promise<Server> {
   let lease: object = held;
   let n = 0;
   let old = false;
+  let wrong: string[] | undefined;
   const timers = new Set<NodeJS.Timeout>();
+  const back = (r: Run) => {
+    const lines = (wrong ?? []).map((w) => `${w}: was on cam5, port 7000; now on cam3, port 7003`);
+    wrong = [];
+    return {
+      ...r,
+      ended: new Date().toISOString(),
+      verdict: "pass",
+      wrong_inputs: wrong,
+      steps: [
+        { step: "lease", ok: true, lines: [`the lease of strih-${r.venue} taken`] },
+        { step: "put back", ok: true, lines },
+      ],
+    };
+  };
   const checked = (r: Run) => ({
     ...r,
+    ...(wrong === undefined ? {} : { wrong_inputs: wrong }),
     ended: new Date().toISOString(),
     verdict: "fail",
     steps: [
@@ -95,7 +111,7 @@ function startRig(): Promise<Server> {
           starts.push({ auth, venue: asked.venue ?? null, kind: asked.kind ?? null, minutes: asked.minutes ?? null });
           if (!auth) return send(401, { error: "no valid token" });
           const { venue } = asked;
-          const check = asked.kind === "check" && !old;
+          const check = (asked.kind === "check" || asked.kind === "cameras") && !old;
           const minutes = check ? 0 : asked.minutes;
           if (check && asked.minutes !== undefined) return send(400, { error: "a check takes no minutes" });
           if (typeof venue !== "string") return send(400, { error: "venue must be one of: e2e" });
@@ -104,12 +120,12 @@ function startRig(): Promise<Server> {
           const busy = running.find((r) => r.venue === venue);
           if (busy) return send(409, { error: `a rig test of ${venue} runs already (${busy.id})` });
           n += 1;
-          const r: Run = { id: `${venue}-${n}`, venue, ...(old ? {} : { kind: check ? "check" : "test" }), minutes, started: new Date().toISOString() };
+          const r: Run = { id: `${venue}-${n}`, venue, ...(old ? {} : { kind: check ? String(asked.kind) : "test" }), minutes, started: new Date().toISOString() };
           running.push(r);
           const t = setTimeout(() => {
             timers.delete(t);
             running = running.filter((x) => x !== r);
-            runs.unshift((check ? checked : report)(r));
+            runs.unshift((r.kind === "cameras" ? back : check ? checked : report)(r));
           }, RIG.runMs);
           t.unref();
           timers.add(t);
@@ -128,6 +144,10 @@ function startRig(): Promise<Server> {
           old = true;
           send(200, {});
         }
+        else if (at === "POST /_test/wrong") {
+          wrong = JSON.parse(raw) as string[];
+          send(200, {});
+        }
         else if (at === "GET /_test/starts") send(200, starts);
         else if (at === "POST /_test/reset") {
           for (const t of timers) clearTimeout(t);
@@ -137,6 +157,7 @@ function startRig(): Promise<Server> {
           starts = [];
           lease = held;
           old = false;
+          wrong = undefined;
           send(200, {});
         } else send(404, { error: "not found" });
       });

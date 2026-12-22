@@ -635,6 +635,11 @@ mod tests {
             ..rt.clone()
         };
         assert_eq!(change_target(&ix, &check), "rig check @ pp");
+        let back = ChangeEntry {
+            what: "cameras".into(),
+            ..check.clone()
+        };
+        assert_eq!(change_target(&ix, &back), "cameras put back @ pp");
         assert_eq!(value_text("rig-test", &rt.name_after), "\u{2014}");
         assert_eq!(value_text("rig-test", &rt.name_asked), "10 min");
         assert_eq!(changes::device_of(&rt), None);

@@ -69,10 +69,48 @@ fn a_check_never_carries_minutes_and_an_older_rig_servers_refusal_is_known() {
     let body: serde_json::Value = serde_json::from_str(&start_body("pp", &check)).unwrap();
     assert_eq!(body, serde_json::json!({"venue": "pp", "kind": "check"}));
     let old = r#"{"error": "minutes must be a whole number from 1 to 30"}"#;
-    assert!(no_check_there(&answer(400, old).unwrap()));
+    let there = |a: Result<Answer, String>| not_there(rt::Kind::Check, &a.unwrap());
+    assert_eq!(there(answer(400, old)), Some(NO_CHECK));
     let venue = r#"{"error": "venue must be one of: pp, snv"}"#;
-    assert!(!no_check_there(&answer(400, venue).unwrap()));
-    assert!(!no_check_there(&answer(409, old).unwrap()));
+    assert_eq!(there(answer(400, venue)), None);
+    assert_eq!(there(answer(409, old)), None);
+}
+
+#[test]
+fn a_camera_put_back_carries_no_minutes_and_a_rig_server_without_it_is_known() {
+    let cameras = rt::Start {
+        kind: rt::Kind::Cameras,
+        minutes: 10,
+    };
+    let body: serde_json::Value = serde_json::from_str(&start_body("pp", &cameras)).unwrap();
+    assert_eq!(body, serde_json::json!({"venue": "pp", "kind": "cameras"}));
+    // One with the checks, one from before them; a venue it does not know
+    // is its own refusal.
+    for (old, answered) in [
+        ("kind must be one of: test, check", true),
+        ("minutes must be a whole number from 1 to 30", true),
+        ("venue must be one of: pp, snv", false),
+    ] {
+        let body = serde_json::json!({ "error": old }).to_string();
+        let refusal = answer(400, &body).unwrap();
+        assert_eq!(not_there(rt::Kind::Cameras, &refusal).is_some(), answered);
+        assert_eq!(not_there(rt::Kind::Test, &refusal), None);
+    }
+}
+
+#[test]
+fn the_inputs_a_run_found_wrong_are_its_own_and_not_said_is_not_none() {
+    let body = r#"{"runs": [
+        {"id": "a", "venue": "pp", "kind": "cameras", "verdict": "fail", "wrong_inputs": ["JXS cam4 src"]},
+        {"id": "b", "venue": "pp", "kind": "check", "verdict": "pass", "wrong_inputs": []},
+        {"id": "c", "venue": "pp", "kind": "check", "verdict": "fail"}]}"#;
+    let (_, runs) = of_venue(list_of(answer(200, body)).unwrap(), "pp");
+    assert_eq!(runs[0].kind, rt::Kind::Cameras);
+    let wrong: Vec<_> = runs.into_iter().map(|r| r.wrong_inputs).collect();
+    assert_eq!(
+        wrong,
+        [Some(vec!["JXS cam4 src".to_owned()]), Some(vec![]), None]
+    );
 }
 
 #[test]
