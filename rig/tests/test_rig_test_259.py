@@ -1042,6 +1042,17 @@ def test_the_partial_report_is_written_after_every_step(tmp_path):
 
 # --- the load totals and the load's own lib --------------------------------------------------------------
 
+def test_a_monitor_without_pictures_for_a_while_fails_with_when_and_how_long():
+    """cam5, 22.12.2026: only its last 5 s were kept (0 frames), so nobody could say since when."""
+    line = "cam5 monitor: rate: {} fps ({} frames / 5.00s) windows=60 empty={} first_empty_at={}\n"
+    ended = rt.load_totals(line.format("0.0", 0, 2, 290), ["cam5"], 0)
+    assert ended.lines[0] == "cam5 monitor: no picture in 2 of 60 reads of 5 s, the first after 290 s; at the stop 0.0 fps"
+    gap = rt.load_totals(line.format("30.0", 150, 3, 40), ["cam5"], 0)
+    assert gap.lines[0] == "cam5 monitor: no picture in 3 of 60 reads of 5 s, the first after 40 s; at the stop 30.0 fps"
+    fine = rt.load_totals(line.format("30.0", 150, 0, "-"), ["cam5"], 0)
+    assert "cam5 monitor: 30.0 fps" in fine.lines and not any("no picture" in ln for ln in fine.lines)
+
+
 def test_load_totals_read_the_libs_own_report():
     step = rt.load_totals(TOTALS, ["cam1", "cam4"], 2)
     assert step.ok and step.lines == ["cam1 monitor: 30.0 fps", "cam4 monitor: 29.80 fps", "2 phone(s): 4900000 bytes",
