@@ -42,8 +42,20 @@ def _never_the_live_lease_watch(tmp_path_factory, monkeypatch):
     base = tmp_path_factory.mktemp("lease-watch")
     monkeypatch.setenv("RIG_LEASE_WATCH_URL", "http://127.0.0.1:9/rig-lease.json")
     monkeypatch.setenv("RIG_LEASE_WATCH_STATE", str(base / "reported.json"))
+    monkeypatch.setenv("RIG_WATCH_PACE", str(base / "pace.json"))
     monkeypatch.setenv("RIG_PEER_CHANNEL", str(base / "no-peer-channel.py"))
     monkeypatch.setenv("RIG_DCONTROLLER_CHECKOUT", str(base / "no-checkout"))
+
+
+@pytest.fixture(autouse=True)
+def _never_the_live_alarm_watch(tmp_path_factory, monkeypatch):
+    """#259 step 5: nor does a test's alarm watch read a venue's box, take the account's relay cursor over or page."""
+    base = tmp_path_factory.mktemp("alarm-watch")
+    (base / "venues.toml").write_text("")
+    monkeypatch.setenv("RIG_ALARM_WATCH_VENUES", str(base / "venues.toml"))
+    monkeypatch.setenv("RIG_ALARM_WATCH_STATE", str(base / "state.json"))
+    monkeypatch.setenv("RIG_ALARM_WATCH_OLD_CURSOR", str(base / "mdns-relay.json"))
+    monkeypatch.setenv("RIG_ALARM_WATCH_PAGES", "")
 
 
 @pytest.fixture(autouse=True)

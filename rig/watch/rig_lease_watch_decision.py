@@ -22,16 +22,12 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
-from zoneinfo import ZoneInfo
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lease"))
-import rig_lease_booking as rlb  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
 import rig_lease_state as rls  # noqa: E402
 
-MANAGER, GRANTER = "dcontroller", "camera-box"
-# A session takes 6 messages in 10 minutes from dcontroller, its own session's included (airuleset's
-# peer_policy.py). A try counts even when it failed: a hung session has taken the text and never says so.
-TRIES, TRIES_WINDOW_S = 3, 600
+MANAGER, GRANTER = common.US, "camera-box"
 OWNER_AFTER_S = 1800
 
 
@@ -74,15 +70,6 @@ def decide(doc, taken) -> Decision:
     return Decision(reports, kept, lines)
 
 
-def recent(tries, now: int) -> list:
-    """The times in TRIES that still count."""
-    return [t for t in tries if now - TRIES_WINDOW_S < t <= now]
-
-
-def may_try(tries, now: int) -> bool:
-    return len(recent(tries, now)) < TRIES
-
-
 def owner_line(reports, since: dict, now: int) -> str:
     """The owner's one line: every hold no session took for OWNER_AFTER_S since it was first tried (a hold that was
     in time again meanwhile is tried anew); "" for none."""
@@ -91,17 +78,8 @@ def owner_line(reports, since: dict, now: int) -> str:
             f"Spusti reláciu {MANAGER}, hlásenie jej príde samo.") if holds else ""
 
 
-def _plain(value):
-    """A holder's words as one short printable line: they go into a command's arguments and the journal."""
-    if isinstance(value, list):
-        return [_plain(v) for v in value]
-    if not isinstance(value, str):
-        return value
-    return "".join(c if c.isprintable() else " " for c in value[:rlb.REASON_MAX])
-
-
 def _dicts(value) -> list:
-    return [{k: _plain(x) for k, x in v.items()} for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+    return [{k: common.plain(x) for k, x in v.items()} for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
 def _holds(doc: dict) -> list:
@@ -185,7 +163,4 @@ def _minutes(seconds) -> str:
 def _local(ts) -> str:
     """A served UTC time as local day and time, `?` when it does not read."""
     t = rls.parse_ts(ts)
-    if t is None:
-        return "?"
-    t = t.astimezone(ZoneInfo(rlb.WINDOW_TZ))
-    return f"{t.day}.{t.month}. {t:%H:%M}"
+    return "?" if t is None else common.local(t)

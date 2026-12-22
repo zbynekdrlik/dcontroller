@@ -428,9 +428,13 @@ def test_a_running_release_resolves_its_own_files_never_through_current(tmp_path
                   f"sys.path.insert(0, {str(lease.parent / 'watch')!r})\n"
                   "import rig_lease_watch as w\n"
                   "print(sys.path[0]); print(sys.path[1]); print(w.rsc.__file__)\n")
+    alarms = probe("import sys\n"
+                   f"sys.path.insert(0, {str(lease.parent / 'watch')!r})\n"
+                   "import rig_alarm_watch as w\n"
+                   "print(w.decision.__file__); print(w.rig_http.__file__); print(w.store.VENUES)\n")
     real = str(rel.resolve())
-    assert len(server) == 1 and len(modules) == 2 and len(watch) == 3, (server, modules, watch)
-    for p in server + modules + watch:
+    assert len(server) == 1 and len(modules) == 2 and len(watch) == 3 and len(alarms) == 3, (server, modules, watch)
+    for p in server + modules + watch + alarms:
         assert p.startswith(real + os.sep) and f"{os.sep}current{os.sep}" not in p, (p, real)
     assert pathlib.Path(modules[0]).resolve() == (rel / "lib" / "rig-lease.sh").resolve()
 

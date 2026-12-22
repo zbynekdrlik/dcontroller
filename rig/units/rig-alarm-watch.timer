@@ -1,0 +1,10 @@
+[Unit]
+Description=dcontroller rig alarm watch, every 30 s (dcontroller#259)
+Documentation=https://github.com/zbynekdrlik/dcontroller
+
+[Timer]
+OnCalendar=*:*:00/30
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

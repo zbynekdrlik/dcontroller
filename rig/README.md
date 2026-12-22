@@ -7,7 +7,7 @@ Everything dcontroller runs from dev1 against the whole rig: the rig test, TEST 
 | `bin/` | entry points: the rig test, TEST / EVENT, the fleet roll |
 | `lib/` | shell libraries the rig scripts source (the lease client `rig-lease.sh`, camera-box's event load `e2e-production-load.sh`) |
 | `e2e-load/` | the event load's generators the load lib copies to the stream box (`phones.sh`, `shading.sh`) |
-| `watch/` | rig-wide watchdogs and their pure `*_decision.py`: the lease watch |
+| `watch/` | rig-wide watchdogs and their pure `*_decision.py`: the lease watch, the alarm watch; what both share is `rig_watch_common.py` |
 | `lease/` | the rig lease and its HTTP server (:8890); the lockdir is `/var/lib/rig-lease/lock` |
 | `units/` | the systemd user units |
 | `facts/` | the relations between boxes, per venue (which camera feeds which strih, layouts, Dante names); `venues.toml`: the venues the rig test and the rig check know |
@@ -57,11 +57,29 @@ A lease the server cannot look at (the parent missing or closed to its account, 
 - **Once**: a report a session took is never sent again, also when the hold is extended and late again. Until then every check tries it again.
 - **The pace**: a session takes 6 messages in 10 minutes from dcontroller, its session's own included, so the watch asks one receiver at most 3 times in 10 minutes, all reports together (a try counts also when it failed: a hung session may have the text), and in one check never again after it did not take one. Nobody there: tried at minute 0, 1, 2, 10, 11, 12 and so on.
 - **The owner**: a hold still late 30 minutes after its first try with no session taking it goes into dcontroller's footer `U` (`airuleset.py notify --owner-notice rig-lease-overdue`), one Slovak line for all such holds. It is cleared (`--clear-owner-notice`) as soon as none is left: released, in time again, or taken by a session (they are still tried). A hold that was in time again starts its 30 minutes anew.
-- **The state**, `~/.local/state/rig-lease-watch/reported.json`: `taken` (the reports a session has), `since` (when a hold nobody took was first tried), `tries` (per receiver, the last 10 minutes), `notice` (the owner's line that is up, `null` while that is not known: then the next check puts it up again or clears it). It is written before each send: a killed check has counted its try, and a state that cannot be written stops the messages. A lost one tells once more and clears the owner's line, which may still be there.
+- **The state**, `~/.local/state/rig-lease-watch/reported.json`: `taken` (the reports a session has), `since` (when a hold nobody took was first tried), `notice` (the owner's line that is up, `null` while that is not known: then the next check puts it up again or clears it). It is written before each send: a killed check has counted its try, and a state that cannot be written stops the messages. A lost one tells once more and clears the owner's line, which may still be there.
 - **The journal** (`journalctl --user -u rig-lease-watch`): one line per decision, a delivery with its receiver (`...: taken by camera-box`). A report nobody has is one `ERROR` line and exit 1 in every check until somebody has it; so are a lease server that does not answer, or not with a lease, and an owner's line that could not be changed.
 - `RIG_LEASE_WATCH_URL`, `RIG_LEASE_WATCH_STATE`, `RIG_PEER_CHANNEL`, `RIG_AIRULESET` and `RIG_DCONTROLLER_CHECKOUT` replace the defaults (the tests).
 
 It starts with `systemctl --user enable --now rig-lease-watch.timer` after the install (only the timer is enabled; `rig/install.sh` never does it). dcontroller's own session takes reports only when it was started after 20.12.2026 19:01 (airuleset's change); an older one refuses them.
+
+## The alarm watch
+
+`watch/rig_alarm_watch.py`, run every 30 s by `rig-alarm-watch.timer` on dev1, reads every venue's dcontroller (`facts/venues.toml`, GET only) and tells what is wrong to the session that can act (`watch/rig_alarm_watch_decision.py`, pure; the way is airuleset#1498's):
+
+| What | Told to |
+|---|---|
+| each start and end of the venue's own alarms (`/api/alarms`) | the alarm's `project`, else `dcontroller`; the end to whoever took the start; `dsync`'s go to `dstack`, its only way |
+| `box:<venue>`: the box answers badly (its proxy without its server, a refused port, another shape), or cannot be reached although its last answer said a production runs, or that its judge does not judge; `judge:<venue>`: it answers and its judge stood still for 60 s or its history does not read (each after 90 s, over after 60 s of good answers) | `dcontroller` |
+| the mDNS meter's starts and ends among `/api/changes` | `dstack` |
+
+- **Once**: one look sends one receiver one message, however much it has to say; nothing while an alarm lasts. One that is over before anybody was told is one line. A rig switched off after an event is no alarm.
+- **The pace** is shared with the lease watch (`~/.local/state/rig-watch/pace.json`, under a lock): together at most 3 tries per receiver in 10 minutes, half of what a session takes. A receiver that had its share: what is open goes to `dcontroller` now, what is over waits.
+- **The state**, `~/.local/state/rig-alarm-watch/state.json`, is written before each send; a lost one tells what is open once more, and what ended within the last 15 minutes.
+- **The journal** (`journalctl --user -u rig-alarm-watch`): one line per venue and look, one per delivery, one `ERROR` per cause and exit 1 while something is with nobody.
+- **The owner's phone** is off. `RIG_ALARM_WATCH_PAGES="stream-box production clocks network"` (any of them) in a drop-in of the service (`systemctl --user edit rig-alarm-watch.service`, `[Service] Environment=…`) turns on the alarms that stop a production, each once, by `airuleset.py notify --dedup-key page:…`. Only once camera-box's own pager of the same failure is off: two pages for one fault are worse than one.
+
+It starts with `systemctl --user enable --now rig-alarm-watch.timer` after the install, and only after the old relay is off (`systemctl --user disable --now dcontroller-mdns-relay.timer`): its cursor is taken over once.
 
 ## The rig test (#259 step 3)
 
