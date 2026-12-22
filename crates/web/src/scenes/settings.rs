@@ -11,6 +11,21 @@ pub fn changes(settings: &[SettingsPreview]) -> Vec<SettingRow> {
     settings.iter().flat_map(|s| s.rows.clone()).collect()
 }
 
+/// The services to offer: the ones that serve settings `now`, and a ticked
+/// one of `before` that no longer does, so it can still be unticked.
+pub fn offered(
+    before: &[SceneService],
+    ticked: &[String],
+    mut now: Vec<SceneService>,
+) -> Vec<SceneService> {
+    for s in before.iter().filter(|s| ticked.contains(&s.service)) {
+        if !now.iter().any(|n| n.service == s.service) {
+            now.push(s.clone());
+        }
+    }
+    now
+}
+
 /// ` and the settings of vcapture · cam2` after a save's question; empty
 /// with no service.
 pub fn save_words(names: &[String]) -> String {

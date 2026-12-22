@@ -279,3 +279,20 @@ fn the_services_part_reads_plainly() {
     r.settings[0].ok = false;
     assert!(!all_ok(&r));
 }
+
+#[test]
+fn a_ticked_service_that_went_off_can_still_be_unticked() {
+    let s = |id: &str| SceneService {
+        service: id.into(),
+        name: format!("app · {id}"),
+    };
+    let ticked = ["b".to_owned()];
+    assert_eq!(
+        settings::offered(&[s("a"), s("b")], &ticked, vec![s("c")]),
+        [s("c"), s("b")]
+    );
+    assert_eq!(
+        settings::offered(&[s("b")], &ticked, vec![s("b")]),
+        [s("b")]
+    );
+}

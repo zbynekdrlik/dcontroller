@@ -264,7 +264,9 @@ fn reload(p: Page) {
     spawn_local(async move { p.list.set(Some(pages::get_json("/api/scenes").await)) });
     spawn_local(async move {
         match pages::get_json("/api/scenes/services").await {
-            Ok(v) => p.services.set(v),
+            Ok(now) => p.services.update(|list| {
+                *list = p.ticked.with_untracked(|t| settings::offered(list, t, now));
+            }),
             Err(e) => leptos::logging::log!("scene services: {e}"),
         }
     });
