@@ -220,6 +220,7 @@ test.describe("scenes", () => {
     waiting.forEach((go) => go());
     await expect.poll(() => answered.length).toBe(2);
     // The page still works after both answers.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await nav(page, "scenes");
     await expect(page.getByTestId("scenes-panel")).toBeVisible();
     expect(errors).toEqual([]);
