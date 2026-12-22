@@ -213,3 +213,31 @@ fn a_stored_config_says_which_keys_are_not_set() {
     let r = restore(&camera(), &now, &v).unwrap();
     assert_eq!(r.config["jxs"], json!({"host": "a", "hold": null}));
 }
+
+/// A schema that does not name every key is open: a list as it is now, and
+/// a key one of its items has now or its union may name, is no other shape.
+#[test]
+fn a_lists_key_the_schema_does_not_name_is_no_other_shape_while_it_is_there() {
+    let now = json!({"outs": [{"mode": "x", "gain": 3}], "screens": {}});
+    let r = restore(&items(), &now, &now).unwrap();
+    assert_eq!(r.config, now);
+    let saved = json!({"outs": [{"mode": "x", "gain": 3}, {"mode": "y", "gain": 4}]});
+    let r = restore(&items(), &now, &saved).unwrap();
+    assert_eq!(r.config["outs"], saved["outs"]);
+    let union = json!({"properties": {"legs": {"type": "array", "items": {
+        "properties": {"kind": {"type": "string"}},
+        "oneOf": [{"properties": {"port": {}}}, {"properties": {"file": {}}}]}}}});
+    let saved = json!({"legs": [{"kind": "udp", "port": 5}]});
+    let r = restore(&union, &json!({"legs": []}), &saved).unwrap();
+    assert_eq!(r.config, saved);
+}
+
+#[test]
+fn a_key_stored_as_not_set_is_never_another_shape_nor_a_maps_item() {
+    let saved = json!({"screens": {"B": {"mode": "x", "hold": null}}});
+    let r = restore(&items(), &json!({"screens": {}}), &saved).unwrap();
+    assert_eq!(r.config, json!({"screens": {"B": {"mode": "x"}}}));
+    let map = json!({"properties": {"A": {"type": ["object", "null"]}},
+        "additionalProperties": {"type": "object"}});
+    assert_eq!(with_unset(&map, &json!({"B": {}})), json!({"B": {}}));
+}
