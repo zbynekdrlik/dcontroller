@@ -12,7 +12,7 @@ paths:
 
 # The venue's alarms (#259 step 5)
 
-Design: #259 comment 7892129919; the decisions after the review that replayed 14 days of SNV's history are marked "review". The venue's box judges by itself every 5 s, with no page open and no request of its own to any machine; nothing here tells anybody (the delivery is `rig/watch`'s, a later part).
+Design: #259 comment 7892129919; the decisions after the review that replayed 14 days of SNV's history are marked "review". The venue's box judges by itself every 5 s, with no page open and no request of its own to any machine; nothing here tells anybody (the delivery is `rig/watch/rig_alarm_watch.py`'s, on dev1).
 
 - Parts: `alarms.rs` (the loop `Judge::look`, `GET /api/alarms`), `production.rs` (does a production run), `judge.rs` (pure: the readers' state to one `Verdict` per key), `track.rs` (pure: verdicts and times to starts and ends), `store.rs` (the `alarm` table, schema step 24; the one losses query). Page: `web/src/alarms.rs`, one line on every page.
 - A `Verdict` is `Wrong`, `Over` or `Part(cause's key)`; no verdict means nobody can tell now. Silence is the alarm of what is silent, never the end of another alarm: never judge a value without its age (`STUCK` 180 s with no error from its reader: the reader itself stands still, `reader:<name>`), and never say `Over` for something not read.

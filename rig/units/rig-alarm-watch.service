@@ -1,0 +1,17 @@
+[Unit]
+Description=dcontroller rig alarm watch: tells each start and end of the venues' alarms to the session that can act (dcontroller#259)
+Documentation=https://github.com/zbynekdrlik/dcontroller
+
+[Service]
+# One look; rig-alarm-watch.timer starts it every 30 s. Only the timer is enabled.
+Type=oneshot
+# /opt/rig-live/current is the installed release of a git tag (rig/install.sh), never a checkout.
+ExecStart=/usr/bin/python3 /opt/rig-live/current/watch/rig_alarm_watch.py
+# A oneshot has no limit of its own: a look that hangs must not stop the next ones for good.
+TimeoutStartSec=420
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rig-alarm-watch
+
+NoNewPrivileges=yes
