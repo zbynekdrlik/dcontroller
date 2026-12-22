@@ -326,12 +326,20 @@ pub fn changed_keys(p: &api::ScenePreview) -> Vec<api::RowKey> {
         .collect()
 }
 
-/// The same rows, in any order, receiver names case aside.
+/// The same rows set to the same sources, in any order, device names case
+/// aside.
 pub fn same_keys(a: &[api::RowKey], b: &[api::RowKey]) -> bool {
     let norm = |v: &[api::RowKey]| {
-        let mut v: Vec<(String, u16)> = v
+        let mut v: Vec<_> = v
             .iter()
-            .map(|k| (k.rx_device.to_ascii_lowercase(), k.rx_channel))
+            .map(|k| {
+                let from = k.source.as_ref();
+                (
+                    k.rx_device.to_ascii_lowercase(),
+                    k.rx_channel,
+                    from.map(|s| (s.channel.clone(), s.device.to_ascii_lowercase())),
+                )
+            })
             .collect();
         v.sort();
         v
@@ -545,8 +553,9 @@ impl Scenes {
             .map(|()| held)
     }
 
-    /// The rows a save of `req.devices` would hold, read live. Refused
-    /// when the name is taken or a receiver does not answer.
+    /// The rows a save of `req.devices` would hold, read live, and the
+    /// scene of that name it would replace. Refused when a receiver does
+    /// not answer.
     pub fn draft(
         &self,
         store: &Store,
@@ -555,11 +564,7 @@ impl Scenes {
     ) -> Result<api::SceneDraft, SceneError> {
         let name = valid_name(&req.name).map_err(bad)?;
         let names = settings::receivers(&req.devices, req.services.len()).map_err(bad)?;
-        if store.scene(&name).map_err(SceneError::Store)?.is_some() {
-            return Err(SceneError::Refused(format!(
-                "a scene named {name:?} exists already"
-            )));
-        }
+        let old = store.scene(&name).map_err(SceneError::Store)?;
         let (now, _) = live(dante, &names);
         let mut scene = draft(&now, &name, &names).map_err(SceneError::Refused)?;
         let values;
@@ -567,8 +572,16 @@ impl Scenes {
             .settings
             .draft(&req.services)
             .map_err(SceneError::Refused)?;
-        info!(%name, devices = ?names, rows = scene.rows.len(), services = ?req.services, "scene: draft");
-        Ok(api::SceneDraft { scene, values })
+        let over = old.map(|old| api::SceneOver {
+            saved_at: old.saved_at,
+            gone: settings::gone(&old, &scene),
+        });
+        info!(%name, devices = ?names, rows = scene.rows.len(), services = ?req.services, ?over, "scene: draft");
+        Ok(api::SceneDraft {
+            scene,
+            values,
+            over,
+        })
     }
 
     /// What a switch to `name` would change, against the live state.
@@ -691,10 +704,15 @@ impl Scenes {
             .map_err(refuse)?;
         scene.saved_at = u64::try_from(unix_now()).unwrap_or(0);
         scene.saved_by = user.to_owned();
-        let done = store.add_scene(&scene);
+        let done = if req.over == 0 {
+            store.add_scene(&scene).map(|()| None)
+        } else {
+            store.save_over(&mut scene, req.over).map(Some)
+        };
         let message = match &done {
-            Ok(()) => format!(
-                "saved: {} rows of {}{}",
+            Ok(was) => format!(
+                "saved{}: {} rows of {}{}",
+                settings::over_words(was.as_ref()),
                 scene.rows.len(),
                 names.join(", "),
                 settings::saved_words(&scene.settings)
@@ -703,7 +721,7 @@ impl Scenes {
         };
         info!(%user, %name, ok = done.is_ok(), %message, "scene: save");
         log_scene(changes, user, "save", &name, done.is_ok(), message);
-        done.map(|()| scene)
+        done.map(|_| scene)
     }
 
     /// Deletes a scene the operator confirmed. Logged with the user.
@@ -775,7 +793,7 @@ impl Scenes {
             "scene: switch preview, read live");
         if !same_keys(&changed_keys(&p), &req.rows) {
             let m = format!(
-                "the receivers changed since the preview ({} change(s) now, {} previewed): preview again",
+                "the receivers or the scene changed since the preview ({} change(s) now, {} previewed): preview again",
                 p.changes,
                 req.rows.len()
             );

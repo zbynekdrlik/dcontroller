@@ -92,7 +92,7 @@ test.describe("scenes", () => {
       await subscribe(page, { channel: "Mix R", device: DEVICE });
       await page.getByTestId("scene-switch").click();
       await confirm(page, /^Switch to scene /);
-      await expect(page.getByTestId("scene-line")).toHaveText(/^Not switched: the receivers changed since the preview/);
+      await expect(page.getByTestId("scene-line")).toHaveText(/^Not switched: the receivers or the scene changed since the preview/);
       await expect(page.getByTestId("scene-changes")).toHaveText("0 change(s)");
       expect((await page.request.get("/api/scenes").then((r) => r.json())).length).toBe(scenesBefore);
       expect((await stageR(page)).source).toEqual({ channel: "Mix R", device: DEVICE });
@@ -118,6 +118,21 @@ test.describe("scenes", () => {
       expect((await stageR(page)).source).toEqual({ channel: "Mix R", device: DEVICE });
 
       // The last switch is shown, every row as the scene.
+      await expect(page.getByTestId("last-panel")).toContainText(`Last switch: ${SCENE}`);
+      await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
+      // Saved again over itself: one scene of the name, still the one switched to (#252).
+      const savedAt = async () =>
+        (await (await page.request.get("/api/scenes")).json()).filter((s: { name: string }) => s.name === SCENE).map((s: { saved_at: number }) => s.saved_at);
+      const [first] = await savedAt();
+      await expect.poll(() => Math.floor(Date.now() / 1000)).toBeGreaterThan(first);
+      await row.getByTestId("scene-again").click();
+      await expect(page.getByTestId("scene-name")).toHaveValue(SCENE);
+      await expect(page.locator('[data-testid="draft-row"]')).toHaveCount(4);
+      await page.getByTestId("scene-save").click();
+      await confirm(page, new RegExp(`^Save scene “${SCENE}” with 4 rows of ${DEVICE}, over the one of .+\\?$`));
+      await expect(page.getByTestId("scene-line")).toHaveText(`Saved scene “${SCENE}”`);
+      await expect.poll(savedAt).toEqual([expect.any(Number)]);
+      expect((await savedAt())[0]).toBeGreaterThan(first);
       await expect(page.getByTestId("last-panel")).toContainText(`Last switch: ${SCENE}`);
       await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
       // A subscription changes outside the scene (as an app restart would bring an old one back):
@@ -176,6 +191,39 @@ test.describe("scenes", () => {
       }
       await subscribe(page, null);
     }
+  });
+
+  test("leaving the page while an answer is on its way breaks nothing", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    const answered: string[] = [];
+    const waiting: (() => void)[] = [];
+    for (const path of ["draft", "last"]) {
+      await page.route(`**/api/scenes/${path}`, async (route) => {
+        const r = await route.fetch();
+        await new Promise<void>((done) => waiting.push(done));
+        await route.fulfill({ response: r });
+        answered.push(path);
+      });
+    }
+    await page.goto("/#map");
+    await nav(page, "scenes");
+    await page.getByTestId("scene-name").fill("e2e left");
+    await page.locator(`[data-testid="scene-device"][data-name="${DEVICE}"]`).click();
+    await page.getByTestId("scene-draft").click();
+    await expect.poll(() => waiting.length, { timeout: 20_000 }).toBe(2);
+    await nav(page, "map");
+    await expect(page.getByTestId("scenes-panel")).toHaveCount(0);
+    waiting.forEach((go) => go());
+    await expect.poll(() => answered.length).toBe(2);
+    // The page still works after both answers.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await nav(page, "scenes");
+    await expect(page.getByTestId("scenes-panel")).toBeVisible();
+    expect(errors).toEqual([]);
   });
 
   // #252, owner 13.12.2026: the rig is switched while half of it is still

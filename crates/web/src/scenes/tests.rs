@@ -234,6 +234,7 @@ fn the_services_part_reads_plainly() {
             name: "vcapture · cam2".into(),
             ..SettingsPreview::default()
         }],
+        over: None,
     };
     assert_eq!(
         Ask::Save(d.clone()).question(),
@@ -244,6 +245,16 @@ fn the_services_part_reads_plainly() {
     assert_eq!(
         Ask::Save(d).question(),
         "Save scene “cams” with 0 rows of dsg?"
+    );
+    // Over a stored one: what the new one no longer holds is named.
+    let gone = ["mbc-snv".to_owned(), "vcapture 10.0.0.2:8896".to_owned()];
+    assert_eq!(
+        over_words("20. 12. 2026", &[]),
+        ", over the one of 20. 12. 2026?"
+    );
+    assert_eq!(
+        over_words("20. 12. 2026", &gone),
+        ", over the one of 20. 12. 2026? No longer in it: mbc-snv, vcapture 10.0.0.2:8896."
     );
 
     let mut l = LastSwitch {
@@ -294,5 +305,38 @@ fn a_ticked_service_that_went_off_can_still_be_unticked() {
     assert_eq!(
         settings::offered(&[s("b")], &ticked, vec![s("b")]),
         [s("b")]
+    );
+}
+
+/// A draft that comes after the form was changed is not shown.
+#[test]
+fn a_draft_is_shown_only_for_the_form_as_it_stands() {
+    let form = |n: &str| SceneSave {
+        name: n.into(),
+        devices: vec!["dsg".into()],
+        ..SceneSave::default()
+    };
+    assert!(same_form(&form("snv"), &form("snv")));
+    assert!(!same_form(&form("snv"), &form("pp")));
+}
+
+/// "Save again…" waits for the services only when the scene holds some.
+#[test]
+fn a_scene_is_saved_again_once_its_parts_are_read() {
+    let mut s = Scene::default();
+    assert!(can_save_again(&s, true, false));
+    assert!(!can_save_again(&s, false, true));
+    s.settings.push(dcontroller_api::SceneSetting::default());
+    assert!(!can_save_again(&s, true, false));
+    assert!(can_save_again(&s, true, true));
+}
+
+/// "Save again…" chooses what is there now, by its name now.
+#[test]
+fn a_scene_saved_again_chooses_what_it_held_and_is_there() {
+    let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        held_of(&s(&["DSG", "mbc-snv"]), &s(&["dsg", "gone"])),
+        ["DSG"]
     );
 }

@@ -51,6 +51,7 @@ impl Site {
         let ask = api::SceneSave {
             name: d.scene.name,
             settings: d.scene.settings,
+            over: d.over.map_or(0, |o| o.saved_at),
             ..api::SceneSave::default()
         };
         self.scenes
@@ -639,9 +640,114 @@ fn an_arrival_read_before_another_switch_sends_nothing() {
     let was = puts(&fa);
     let arrive = |target| {
         site.scenes
-            .arrive_at(&site.store, &site.changes, target, "op", late.clone())
+            .arrive_at(
+                &site.store,
+                &site.changes,
+                target,
+                "op",
+                &saved.settings[0],
+                late.clone(),
+            )
             .unwrap()
     };
     assert!(!arrive(&old));
     assert_eq!((fps(&fa), puts(&fa)), (json!(30), was));
+}
+
+/// Saved again over itself (#252): the box goes on following its scene.
+#[test]
+fn a_scene_saved_again_keeps_being_the_one_switched_to() {
+    let ((a, fa), (b, _fb)) = (service(50), service(25));
+    let site = Site::new(&[&a, &b]);
+    let mut old = site.save("snv", &[&a, &b]);
+    site.switch(&site.preview("snv")).unwrap();
+    // Saved a while ago, so the two saves are told apart.
+    let was = old.clone();
+    old.saved_at -= 100;
+    assert!(site.store.replace_scene(&was, &old).unwrap());
+    let at = site.store.last_switch().unwrap();
+    by_hand(&fa, 30);
+    let d = site.draft("SNV", &[&a]).unwrap();
+    let over = d.over.clone().unwrap();
+    assert_eq!(
+        (over.saved_at, over.gone),
+        (old.saved_at, vec![format!("vdisplay {b}")])
+    );
+    let new = site.store_draft(d.clone()).unwrap();
+    assert_eq!(new.name, "snv", "the stored name stays as it is");
+    assert_eq!(site.store.scenes().unwrap(), vec![new.clone()]);
+    assert_eq!(
+        (new.settings.len(), &new.settings[0].config["fps"]),
+        (1, &json!(30))
+    );
+    assert_eq!(site.store.last_switch().unwrap(), at);
+    assert!(site.last().settings.is_empty());
+    assert!(
+        site.log("scene", "save")[0]
+            .message
+            .starts_with("saved over the one of "),
+        "{:?}",
+        site.log("scene", "save")[0]
+    );
+    // The scene confirmed as replaced is no longer the stored one.
+    let e = site.store_draft(d).unwrap_err();
+    assert_eq!(
+        e,
+        "the scene \"snv\" was saved again or deleted since: look at it again"
+    );
+    // Without the confirm a name in use stays refused.
+    let mut d = site.draft("snv", &[&a]).unwrap();
+    d.over = None;
+    let e = site.store_draft(d).unwrap_err();
+    assert_eq!(e, "a scene named \"snv\" exists already");
+    // A new name replaces nothing.
+    assert_eq!(site.draft("other", &[&a]).unwrap().over, None);
+}
+
+/// The scene saved again while a service of it still waits (#252): its
+/// arrival sets what the scene holds now, or nothing once it is out of it.
+#[test]
+fn a_scene_saved_again_is_what_a_waiting_service_gets() {
+    let ((a, fa), (b, _fb)) = (service(50), service(25));
+    let site = Site::new(&[&a, &b]);
+    let was = site.save("snv", &[&a, &b]);
+    by_hand(&fa, 30);
+    off(&fa, true);
+    site.switch(&site.preview("snv")).unwrap();
+    off(&fa, false);
+    let (name, at, _) = site.store.last_switch().unwrap().unwrap();
+    let target = crate::scenes::follow::Target { name, at };
+    let read = Settings::new(Arc::clone(&site.services))
+        .read(&was.settings)
+        .remove(0);
+    let mut now = was.clone();
+    now.settings[0].config["fps"] = json!(40);
+    assert!(site.store.replace_scene(&was, &now).unwrap());
+    // Read for the scene before: not sent, the others go on.
+    let go_on = site
+        .scenes
+        .arrive_at(
+            &site.store,
+            &site.changes,
+            &target,
+            "op",
+            &was.settings[0],
+            read,
+        )
+        .unwrap();
+    assert!(go_on);
+    assert_eq!((fps(&fa), puts(&fa)), (json!(30), 0));
+    // Saved without it: it waits no more, also when it answers.
+    let mut without = now.clone();
+    without.settings.remove(0);
+    assert!(site.store.replace_scene(&now, &without).unwrap());
+    site.services.read_all();
+    for _ in 0..4 {
+        site.pass();
+    }
+    assert_eq!((fps(&fa), puts(&fa)), (json!(30), 0));
+    assert_eq!(
+        site.store.settings_waiting("snv", at).unwrap(),
+        Vec::<String>::new()
+    );
 }

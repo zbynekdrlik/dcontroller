@@ -113,6 +113,17 @@ pub struct SceneDraft {
     #[serde(flatten)]
     pub scene: Scene,
     pub values: Vec<SettingsPreview>,
+    /// The stored scene of this name a save replaces (#252).
+    pub over: Option<SceneOver>,
+}
+
+/// The scene a draft's save would replace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneOver {
+    pub saved_at: u64,
+    /// Its receivers and services the new one does not hold.
+    pub gone: Vec<String>,
 }
 
 /// `POST /api/scenes/draft` (the rows to show before saving) and
@@ -129,6 +140,9 @@ pub struct SceneSave {
     pub services: Vec<String>,
     /// Only in a save: the settings of the draft the operator confirmed.
     pub settings: Vec<SceneSetting>,
+    /// Only in a save: when the scene it replaces was saved, as the
+    /// operator confirmed it ([`SceneOver::saved_at`]); 0 = a new name.
+    pub over: u64,
 }
 
 /// `POST /api/scenes/preview`, `POST /api/scenes/delete`: one scene by name.
@@ -153,12 +167,13 @@ pub struct SceneApply {
     pub settings: Vec<SettingRow>,
 }
 
-/// One RX channel of a receiver.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// One RX channel of a receiver and the source a switch sets it to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RowKey {
     pub rx_device: String,
     pub rx_channel: u16,
+    pub source: Option<Source>,
 }
 
 impl PreviewRow {
@@ -166,6 +181,7 @@ impl PreviewRow {
         RowKey {
             rx_device: self.rx_device.clone(),
             rx_channel: self.rx_channel,
+            source: self.scene.clone(),
         }
     }
 }
@@ -451,6 +467,7 @@ mod tests {
         let draft = SceneDraft {
             scene: s.clone(),
             values: vec![SettingsPreview::default()],
+            over: Some(SceneOver::default()),
         };
         let text = serde_json::to_string(&draft).unwrap();
         assert_eq!(serde_json::from_str::<Scene>(&text).unwrap(), s);

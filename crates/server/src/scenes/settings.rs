@@ -191,6 +191,37 @@ pub fn way_back(read: &[ReadNow]) -> Vec<api::SceneSetting> {
         .collect()
 }
 
+/// The receivers and services `old` holds and `new` does not.
+pub fn gone(old: &api::Scene, new: &api::Scene) -> Vec<String> {
+    let devices = old
+        .devices
+        .iter()
+        .filter(|d| !new.devices.iter().any(|n| n.eq_ignore_ascii_case(d)))
+        .cloned();
+    let holds = |s: &api::SceneSetting| {
+        let mut held = new.settings.iter();
+        held.any(|n| n.service.eq_ignore_ascii_case(&s.service))
+    };
+    let services = old
+        .settings
+        .iter()
+        .filter(|s| !holds(s))
+        .map(|s| format!("{} {}", s.app, s.service));
+    devices.chain(services).collect()
+}
+
+/// ` over the one of lan:10.0.0.5 (264 rows, 5 services)` in a save's log.
+pub fn over_words(was: Option<&api::Scene>) -> String {
+    was.map_or_else(String::new, |w| {
+        format!(
+            " over the one of {} ({} rows, {} services)",
+            w.saved_by,
+            w.rows.len(),
+            w.settings.len()
+        )
+    })
+}
+
 /// `, settings of vcapture cam2:8896` after a save's rows, for the log.
 pub fn saved_words(settings: &[api::SceneSetting]) -> String {
     if settings.is_empty() {
@@ -519,9 +550,24 @@ impl Settings {
             self.follow().pass(None, &[], |_| false, &[], false);
             return Ok(Due::default());
         };
-        let stored = store.settings_waiting(&name, at)?;
+        let settings = store.scene(&name)?.map(|s| s.settings).unwrap_or_default();
+        // Only a service of the scene as it is saved now waits.
+        let ours = |id: &String| settings.iter().any(|s| s.service.eq_ignore_ascii_case(id));
+        let mut stored = store.settings_waiting(&name, at)?;
+        let all = stored.len();
+        stored.retain(ours);
+        if stored.len() < all {
+            info!(%name, waiting = ?stored, "scene follow: saved again without a waiting service");
+            store.set_settings_waiting(&name, at, &stored)?;
+        }
         let target = Target { name, at };
         let mut follow = self.follow();
+        let gone: Vec<String> = follow
+            .waiting_names()
+            .into_iter()
+            .filter(|n| !ours(n))
+            .collect();
+        follow.drop_waiting(&gone);
         // The ones waiting in this run; after a start, the ones stored.
         let waiting = if follow.is_target(&target) {
             follow.waiting_names()
@@ -541,10 +587,7 @@ impl Settings {
         if due.is_empty() {
             return Ok(Due::default());
         }
-        let settings = store
-            .scene(&target.name)?
-            .map(|s| s.settings)
-            .unwrap_or_default()
+        let settings = settings
             .into_iter()
             .filter(|s| due.iter().any(|d| d.eq_ignore_ascii_case(&s.service)))
             .collect();
@@ -636,28 +679,39 @@ impl Scenes {
                 continue;
             }
             self.settings.follow().read(&read.shown.service);
-            if !self.arrive_at(store, changes, &target, &due.by, read)? {
+            let of = |s: &&api::SceneSetting| s.service == read.shown.service;
+            let Some(saved) = due.settings.iter().find(of) else {
+                continue;
+            };
+            if !self.arrive_at(store, changes, &target, &due.by, saved, read)? {
                 return Ok(());
             }
         }
         Ok(())
     }
 
-    /// Sets the service `read` before the switch lock was taken, while
-    /// `target` is still the last switch; `false`: switched since, nothing
-    /// sent.
+    /// Sets the service `read` against `saved` before the switch lock was
+    /// taken, while `target` is still the last switch and its scene still
+    /// holds `saved`; `false`: switched since, nothing sent.
     pub(super) fn arrive_at(
         &self,
         store: &Store,
         changes: &Changes,
         target: &Target,
         by: &str,
+        saved: &api::SceneSetting,
         read: ReadNow,
     ) -> Result<bool, String> {
         let _one = self.hold();
         if !still_target(store, target)? {
             info!(name = %target.name, "scene follow: switched since, the services are left to the new target");
             return Ok(false);
+        }
+        // Saved again since the read: the next pass reads what it holds now.
+        let scene = store.scene(&target.name)?;
+        if !scene.is_some_and(|s| s.settings.contains(saved)) {
+            info!(name = %target.name, service = %saved.service, "scene follow: the scene was saved again, read once more");
+            return Ok(true);
         }
         self.settings.arrive(store, changes, target, by, read);
         Ok(true)
