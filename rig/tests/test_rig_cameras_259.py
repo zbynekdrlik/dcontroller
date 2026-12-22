@@ -69,9 +69,6 @@ class Strih(Venue):
         super().__init__(tmp, monkeypatch)
         (self.scripts / "obs_phase2.py").write_text(FAKE_OBS.replace(
             '    if rtype == "GetStreamStatus":\n', WRITES + '    if rtype == "GetStreamStatus":\n', 1))
-        for n in PORTS:
-            f = self.scripts / "mediabox-boxes" / f"cam{n}.env"
-            f.write_text(f.read_text() + f"MEDIABOX_LAN_IP=10.77.9.6{n}\n")
         self.before_put = None
 
     def input(self, n):
@@ -110,16 +107,18 @@ def _wrote(n):
 
 
 def test_only_the_wrong_inputs_go_back_and_nothing_else_of_them_is_written(pp):
-    pp.move(4, 7, genlock_latency_ms_src=70, jxs_sender="")
-    pp.move(6, 1, jxs_sender="10.77.9.66")
+    pp.move(4, 7, genlock_latency_ms_src=70)
+    pp.move(6, 1)
     rc, report, ports = pp.put()
     assert rc == 0, report
     assert (report["kind"], report["minutes"], report["wrong_inputs"]) == ("cameras", 0, [])
     assert _steps(report) == [(s, True) for s in ("prepare", "lease", "event", "put back", "strih inputs", "clean-up")]
     assert pp.writes() == [_wrote(4), _wrote(6)]
     assert _step(report, "put back")["lines"] == [
-        "JXS cam1 src: on cam1, port 7001", "JXS cam4 src: was on cam7, port 7007; now on cam4, port 7004",
-        "JXS cam6 src: was on cam1, port 7001; now on cam6, port 7006", "JXS cam7 src: on cam7, port 7007"]
+        "JXS cam1 src: on cam1, port 7001, cam1's sender",
+        "JXS cam4 src: was on cam7, port 7007, cam4's sender; now on cam4, port 7004, cam4's sender",
+        "JXS cam6 src: was on cam1, port 7001, cam6's sender; now on cam6, port 7006, cam6's sender",
+        "JXS cam7 src: on cam7, port 7007, cam7's sender"]
     assert pp.now(4) == (4, 7004) and pp.now(6) == (6, 7006)
     [put] = [c for c in ports.calls if c[0] == "put"]
     assert put[2]["resources"] == ["strih-pp"], "the strih alone, never the whole venue"
@@ -190,9 +189,10 @@ def test_a_write_obs_refuses_half_way_says_where_each_input_is(pp):
     assert rc == 1 and report["wrong_inputs"] == ["JXS cam4 src", "JXS cam6 src"]
     assert _step(report, "put back")["lines"] == [
         "FAIL: the strih's OBS: RuntimeError: SetInputSettings failed: 600",
-        "FAIL: strih, JXS cam4 src: on cam1, port 7001; cam4, port 7004 declared",
-        "FAIL: strih, JXS cam6 src: on cam7, port 7007; cam6, port 7006 declared",
-        "JXS cam1 src: was on cam4, port 7004; now on cam1, port 7001", "JXS cam7 src: on cam7, port 7007"]
+        "FAIL: strih, JXS cam4 src: on cam1, port 7001, cam4's sender; cam4, port 7004, cam4's sender declared",
+        "FAIL: strih, JXS cam6 src: on cam7, port 7007, cam6's sender; cam6, port 7006, cam6's sender declared",
+        "JXS cam1 src: was on cam4, port 7004, cam1's sender; now on cam1, port 7001, cam1's sender",
+        "JXS cam7 src: on cam7, port 7007, cam7's sender"]
     assert not _lease_dir().exists()
 
 
@@ -203,7 +203,7 @@ def test_a_write_that_does_not_stick_is_named_and_the_next_one_still_goes(pp):
     rc, report, _ = pp.put()
     assert rc == 1 and report["wrong_inputs"] == ["JXS cam4 src"] and pp.now(6) == (6, 7006)
     assert _step(report, "put back")["lines"][0] == (
-        "FAIL: strih, JXS cam4 src: on cam1, port 7001; cam4, port 7004 declared: the write did not change it")
+        "FAIL: strih, JXS cam4 src: on cam1, port 7001, cam4's sender; cam4, port 7004, cam4's sender declared: the write did not change it")
 
 
 def test_a_strih_that_goes_on_air_half_way_gets_no_further_write(pp, monkeypatch):
@@ -215,18 +215,36 @@ def test_a_strih_that_goes_on_air_half_way_gets_no_further_write(pp, monkeypatch
     assert rc == 1 and pp.writes() == [_wrote(1)] and report["wrong_inputs"] == ["JXS cam6 src"]
     lines = _step(report, "put back")["lines"]
     assert lines[0] == "FAIL: the strih's OBS: the stream is on: nothing more is changed"
-    assert "FAIL: strih, JXS cam6 src: on cam7, port 7007; cam6, port 7006 declared" in lines
+    assert "FAIL: strih, JXS cam6 src: on cam7, port 7007, cam6's sender; cam6, port 7006, cam6's sender declared" in lines
 
 
-def test_an_input_bound_to_another_camera_box_is_left_not_blacked(pp):
-    """OBS takes its pictures from jxs_sender only; port and camera alone would leave it without any."""
+def test_an_input_tied_to_another_cameras_sender_is_put_back_whole(pp):
+    """After the operator's pick OBS takes the pictures from the picked camera's box alone."""
     pp.move(4, 7, jxs_sender="10.77.9.67")
-    pp.move(6, 7, jxs_sender="10.77.9.66")
+    pp.input(6)["jxs_sender"] = ""
+    rc, report, _ = pp.put()
+    assert rc == 0, report
+    keys = ["inputName", "inputSettings", "overlay"]
+    assert pp.writes() == [
+        [keys, "JXS cam4 src", {"jxs_port": 7004, "jxs_camera": 4, "jxs_sender": "10.77.9.64"}, True],
+        [keys, "JXS cam6 src", {"jxs_sender": "10.77.9.66"}, True]]
+    assert _step(report, "put back")["lines"][1:3] == [
+        "JXS cam4 src: was on cam7, port 7007, cam7's sender; now on cam4, port 7004, cam4's sender",
+        "JXS cam6 src: was on cam6, port 7006, no sender; now on cam6, port 7006, cam6's sender"]
+
+
+def test_an_input_whose_declared_sender_cannot_be_derived_is_not_written_and_said(pp):
+    camset = pp.scripts / "camera-set.sh"
+    text = camset.read_text()
+    assert text.count("cam4) CAMERA_IP=") == 1
+    camset.write_text(text.replace("cam4) CAMERA_IP=", "cam44) CAMERA_IP="))
+    pp.move(4, 7)
+    pp.move(6, 7)
     rc, report, _ = pp.put()
     assert rc == 1 and pp.writes() == [_wrote(6)] and pp.now(4) == (7, 7007)
     assert _step(report, "put back")["lines"][0] == (
-        "FAIL: strih, JXS cam4 src: on cam7, port 7007; cam4, port 7004 declared: it takes pictures from 10.77.9.67 "
-        "only, cam4 sends from 10.77.9.64: not changed")
+        "FAIL: strih, JXS cam4 src: on cam7, port 7007, sender 10.77.9.64; cam4, port 7004 declared: its declared sender: "
+        "not read: not changed")
 
 
 def test_an_input_that_is_gone_or_of_another_kind_is_named(pp):
@@ -235,7 +253,7 @@ def test_an_input_that_is_gone_or_of_another_kind_is_named(pp):
     rc, report, _ = pp.put()
     assert rc == 1 and pp.writes() == []
     assert [ln for ln in _step(report, "put back")["lines"] if ln.startswith("FAIL")] == [
-        f"FAIL: strih, JXS cam{n} src: not read; cam{n}, port {PORTS[n]} declared: no such JPEG XS input" for n in (1, 4)]
+        f"FAIL: strih, JXS cam{n} src: not read; cam{n}, port {PORTS[n]}, cam{n}'s sender declared: no such JPEG XS input" for n in (1, 4)]
 
 
 def test_a_stop_in_the_middle_reads_where_each_input_is_and_gives_the_lease_back(pp, monkeypatch):
@@ -259,8 +277,8 @@ def test_a_stop_in_the_middle_reads_where_each_input_is_and_gives_the_lease_back
         rt.signal.signal(rt.signal.SIGINT, old[1])
     assert rc == 2 and report["wrong_inputs"] == ["JXS cam6 src"]
     lines = _step(report, "clean-up")["lines"]
-    assert lines[0] == "FAIL: strih, JXS cam6 src: on cam7, port 7007; cam6, port 7006 declared"
-    assert "JXS cam4 src: on cam4, port 7004" in lines and "the lease of strih-pp released" in lines
+    assert lines[0] == "FAIL: strih, JXS cam6 src: on cam7, port 7007, cam6's sender; cam6, port 7006, cam6's sender declared"
+    assert "JXS cam4 src: on cam4, port 7004, cam4's sender" in lines and "the lease of strih-pp released" in lines
     assert not _lease_dir().exists()
 
 
@@ -274,7 +292,7 @@ def test_an_obs_that_stops_answering_ends_in_time_and_is_read_again(pp):
                         "--deadline", "1"], env, 20)
     found = rt.obs_cameras.parse(r.out)
     assert r.rc == 1 and found["error"] == "OutOfTime: no answer within 1 s"
-    assert found["inputs"]["JXS cam4 src"]["after"] == {"camera": 4, "port": 7004}
+    assert found["inputs"]["JXS cam4 src"]["after"] == {"camera": 4, "port": 7004, "sender": "10.77.9.64"}
 
 
 def test_inputs_back_without_pictures_fail(pp):
