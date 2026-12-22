@@ -790,7 +790,8 @@ fn the_scene_takes_the_new_names_only_as_confirmed() {
         changed_keys(&p),
         vec![api::RowKey {
             rx_device: "dsg".into(),
-            rx_channel: 3
+            rx_channel: 3,
+            source: None,
         }]
     );
     // The rename's decision: refused unless confirmed as found, else the

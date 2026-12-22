@@ -667,7 +667,11 @@ impl Scenes {
                 continue;
             }
             self.settings.follow().read(&read.shown.service);
-            if !self.arrive_at(store, changes, &target, &due.by, read)? {
+            let of = |s: &&api::SceneSetting| s.service == read.shown.service;
+            let Some(saved) = due.settings.iter().find(of) else {
+                continue;
+            };
+            if !self.arrive_at(store, changes, &target, &due.by, saved, read)? {
                 return Ok(());
             }
         }
@@ -683,6 +687,7 @@ impl Scenes {
         changes: &Changes,
         target: &Target,
         by: &str,
+        saved: &api::SceneSetting,
         read: ReadNow,
     ) -> Result<bool, String> {
         let _one = self.hold();

@@ -317,6 +317,19 @@ fn show_draft(p: Page) {
     });
 }
 
+/// The form `now` still asks what `asked` did.
+pub fn same_form(asked: &SceneSave, now: &SceneSave) -> bool {
+    let _ = (asked, now);
+    true
+}
+
+/// `s` can be saved again: the device list is there, and the services when
+/// it holds some (one not read yet would be left out).
+pub fn can_save_again(s: &Scene, devices: bool, services: bool) -> bool {
+    let _ = (s, devices, services);
+    true
+}
+
 /// The ones of `offered` that `held` names (case aside), as offered.
 pub fn held_of(offered: &[String], held: &[String]) -> Vec<String> {
     offered

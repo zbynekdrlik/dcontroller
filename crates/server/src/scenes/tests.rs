@@ -547,7 +547,19 @@ fn a_switch_is_bound_to_the_rows_its_preview_showed() {
     let k = |d: &str, c: u16| api::RowKey {
         rx_device: d.into(),
         rx_channel: c,
+        source: None,
     };
+    // The same channel set to another source (the scene was saved again).
+    let to = |ch: &str, dev: &str| api::RowKey {
+        source: Some(api::Source {
+            channel: ch.into(),
+            device: dev.into(),
+        }),
+        ..k("rx-a", 1)
+    };
+    assert!(same_keys(&[to("L", "TX")], &[to("L", "tx")]));
+    assert!(!same_keys(&[to("L", "tx")], &[to("R", "tx")]));
+    assert!(!same_keys(&[to("L", "tx")], &[k("rx-a", 1)]));
     assert!(same_keys(
         &[k("rx-a", 1), k("rx-b", 2)],
         &[k("RX-B", 2), k("rx-a", 1)]

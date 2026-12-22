@@ -308,6 +308,29 @@ fn a_ticked_service_that_went_off_can_still_be_unticked() {
     );
 }
 
+/// A draft that comes after the form was changed is not shown.
+#[test]
+fn a_draft_is_shown_only_for_the_form_as_it_stands() {
+    let form = |n: &str| SceneSave {
+        name: n.into(),
+        devices: vec!["dsg".into()],
+        ..SceneSave::default()
+    };
+    assert!(same_form(&form("snv"), &form("snv")));
+    assert!(!same_form(&form("snv"), &form("pp")));
+}
+
+/// "Save again…" waits for the services only when the scene holds some.
+#[test]
+fn a_scene_is_saved_again_once_its_parts_are_read() {
+    let mut s = Scene::default();
+    assert!(can_save_again(&s, true, false));
+    assert!(!can_save_again(&s, false, true));
+    s.settings.push(dcontroller_api::SceneSetting::default());
+    assert!(!can_save_again(&s, true, false));
+    assert!(can_save_again(&s, true, true));
+}
+
 /// "Save again…" chooses what is there now, by its name now.
 #[test]
 fn a_scene_saved_again_chooses_what_it_held_and_is_there() {

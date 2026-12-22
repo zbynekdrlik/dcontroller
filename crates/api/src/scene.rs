@@ -167,12 +167,13 @@ pub struct SceneApply {
     pub settings: Vec<SettingRow>,
 }
 
-/// One RX channel of a receiver.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// One RX channel of a receiver and the source a switch sets it to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RowKey {
     pub rx_device: String,
     pub rx_channel: u16,
+    pub source: Option<Source>,
 }
 
 impl PreviewRow {
@@ -180,6 +181,7 @@ impl PreviewRow {
         RowKey {
             rx_device: self.rx_device.clone(),
             rx_channel: self.rx_channel,
+            source: self.scene.clone(),
         }
     }
 }
