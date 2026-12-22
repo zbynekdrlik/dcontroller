@@ -42,6 +42,7 @@ def _never_the_live_lease_watch(tmp_path_factory, monkeypatch):
     base = tmp_path_factory.mktemp("lease-watch")
     monkeypatch.setenv("RIG_LEASE_WATCH_URL", "http://127.0.0.1:9/rig-lease.json")
     monkeypatch.setenv("RIG_LEASE_WATCH_STATE", str(base / "reported.json"))
+    monkeypatch.setenv("RIG_WATCH_PACE", str(base / "pace.json"))
     monkeypatch.setenv("RIG_PEER_CHANNEL", str(base / "no-peer-channel.py"))
     monkeypatch.setenv("RIG_DCONTROLLER_CHECKOUT", str(base / "no-checkout"))
 

@@ -83,6 +83,7 @@ class Rig:
 
     def __init__(self, tmp):
         self.lease, self.state, self.air = str(tmp / "lock"), tmp / "state" / "watch" / "reported.json", tmp / "air"
+        self.pace = tmp / "state" / "pace" / "pace.json"
         self.air.mkdir()
         (self.air / "peer_channel.py").write_text(PEER_STUB)
         (self.air / "airuleset.py").write_text(NOTIFY_STUB)
@@ -123,7 +124,7 @@ class Rig:
                        reason="a longer soak", now=at)
 
     def env(self):
-        return dict(RIG_LEASE_WATCH_URL=self.url, RIG_LEASE_WATCH_STATE=str(self.state),
+        return dict(RIG_LEASE_WATCH_URL=self.url, RIG_LEASE_WATCH_STATE=str(self.state), RIG_WATCH_PACE=str(self.pace),
                     RIG_PEER_CHANNEL=str(self.air / "peer_channel.py"), RIG_AIRULESET=str(self.air / "airuleset.py"),
                     RIG_DCONTROLLER_CHECKOUT="/a/checkout")
 
@@ -133,14 +134,16 @@ class Rig:
                               timeout=60, env=dict(env, RIG_LEASE_WATCH_URL=url or self.url))
 
     def later(self, minutes):
-        """MINUTES pass: every time in the state lies that much further back."""
+        """MINUTES pass: every time in the state and in the pace lies that much further back."""
         def back(v):
             if isinstance(v, dict):
                 return {k: back(x) for k, x in v.items()}
             if isinstance(v, list):
                 return [back(x) for x in v]
             return v - 60 * minutes if isinstance(v, int) else v
-        self.state.write_text(json.dumps(back(json.loads(self.state.read_text()))))
+        for f in (self.state, self.pace):
+            if f.exists():
+                f.write_text(json.dumps(back(json.loads(f.read_text()))))
 
     def _calls(self, name):
         calls = self.air / name
@@ -410,6 +413,20 @@ def test_many_asks_at_once_leave_half_of_the_receivers_limit(known):
     known.later(10)
     assert known.check().returncode == 0 and known.receivers()[6:] == ["camera-box"] * 2
     assert len(set(known.told())) == 8, "each ask once"
+
+
+def test_the_pace_is_one_for_every_watch_of_the_rig(known):
+    """The alarm watch sends to the same sessions: two paces of half the limit each would take all of it."""
+    now = int(time.time())
+    known.pace.parent.mkdir(parents=True, exist_ok=True)
+    known.pace.write_text(json.dumps({"camera-box": [now - 60] * 3, "dcontroller": [now - 60]}))
+    known.sessions("camera-box", "dcontroller")
+    known.ask()
+    r = known.check()
+    assert r.returncode == 0 and known.receivers() == ["dcontroller"]
+    assert ": taken by dcontroller (camera-box: tried 3 times in the last 10 minutes)" in r.stdout
+    left = json.loads(known.pace.read_text())
+    assert [len(left[to]) for to in ("camera-box", "dcontroller")] == [3, 2], "its own try counts for the others"
 
 
 def test_a_session_that_did_not_take_one_report_is_not_asked_for_the_next_in_the_same_check(known):
