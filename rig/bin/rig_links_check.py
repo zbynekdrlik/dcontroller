@@ -40,6 +40,7 @@ PIN_FILES = {"obs": ("obs-release.pin", r"^OBS_RELEASE_TAG=(\S+)"),
              "vcapture": ("capture-release.pin", r"^CAPTURE_RELEASE_TAG=(\S+)"),
              "intercom-cambox": ("cambox-intercom-release.pin", r"^INTERCOM_CAMBOX_RELEASE_TAG=(\S+)"),
              "intercom-hub": ("intercom-release.pin", r"^INTERCOM_RELEASE_TAG=(\S+)")}
+CAMERA_HOST = 60           # camN is .6N on the cameras' net
 FPS = 30
 MIN_FRAMES = 0.98          # of the expected pictures over the window (two reads are never exactly the window apart)
 CAPTURE_LOST_PER_MIN = 1   # a camera's single repeated frame is a note, more is a fault
@@ -121,8 +122,9 @@ def _versions(label, side, pins, want, fails):
             fails.append(f"{label} {app} {v}, pinned {pin}")
 
 
-def grade(a, b, minutes, pin, cameras):
-    """The verdict of the two reads: {"pass", "fails", "notes"}. Pure."""
+def grade(a, b, minutes, pin, cameras, intercom_off=()):
+    """The verdict of the two reads: {"pass", "fails", "notes"}. Pure. INTERCOM_OFF: the cameras whose intercom may
+    stand still (a rig in TEST)."""
     fails, notes = [], []
     for end, snap in (("start", a), ("end", b)):
         load = snap.get("load") or {}
@@ -149,7 +151,11 @@ def grade(a, b, minutes, pin, cameras):
                 fails.append(f"{cam}: capture_lost not published")
             elif lost:
                 (fails if lost > CAPTURE_LOST_PER_MIN * minutes else notes).append(f"{cam}: {lost} captured frames lost")
-        _versions(cam, y, pin, ("vcapture", "intercom-cambox", "dsync"), fails)
+        apps = ["vcapture", "intercom-cambox", "dsync"]
+        if cam in intercom_off and "intercom-cambox" in (y.get("stopped") or {}):
+            apps.remove("intercom-cambox")
+            notes.append(f"{cam} intercom-cambox: off on purpose (TEST)")
+        _versions(cam, y, pin, apps, fails)
     _link("JXS PGM src", ta.get("JXS PGM src"), tb.get("JXS PGM src"), minutes, True, fails, notes)
     _sound("strih", sa.get("dante-input"), sb.get("dante-input"), fails)
     _sound("stream", ta.get("dante-input"), tb.get("dante-input"), fails)
@@ -261,7 +267,7 @@ def snapshot(v, load):
     pool = ThreadPoolExecutor(max_workers=len(v["cameras"]) + 2)
     try:
         sides = {side: pool.submit(_side, v[side]) for side in ("strih", "stream")}
-        cams = {cam: pool.submit(_camera, f"{v['camera_net']}.{60 + int(cam[3:])}") for cam in v["cameras"]}
+        cams = {cam: pool.submit(_camera, f"{v['camera_net']}.{CAMERA_HOST + int(cam[3:])}") for cam in v["cameras"]}
         return {"load": load, "cams": {cam: d for cam, f in cams.items() if (d := f.result())},
                 **{side: f.result() for side, f in sides.items()}}
     finally:
@@ -290,6 +296,8 @@ def main(argv=None):
     p.add_argument("--venue", required=True, choices=("pp", "snv"))
     p.add_argument("--minutes", type=float, default=10)
     p.add_argument("--drive", action="store_true", help="start and stop the stream and the recording (off air only)")
+    p.add_argument("--intercom-off", action="append", default=[], metavar="CAMERA",
+                   help="this camera's intercom may stand still: the rig is in TEST")
     p.add_argument("--out", help="write the result JSON here")
     a = p.parse_args(argv)
     v, (pin, pins_are) = venue(a.venue), pins()
@@ -316,7 +324,7 @@ def main(argv=None):
                 Obs(v["stream"]).call(f"Stop{out}")
             except Exception as e:  # noqa: BLE001 - the other output still has to be stopped
                 print(f"rig-links-check: Stop{out} failed: {e}", file=sys.stderr)
-    r = grade(first, last, round(min(took, a.minutes + 1), 2), pin, v["cameras"])
+    r = grade(first, last, round(min(took, a.minutes + 1), 2), pin, v["cameras"], a.intercom_off)
     r["notes"].insert(0, pins_are)
     r.update(venue=a.venue, minutes=a.minutes, at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), start=first, end=last)
     if a.out:

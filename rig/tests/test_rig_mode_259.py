@@ -194,23 +194,28 @@ def test_a_venue_without_a_test_camera_has_no_mode_and_nobody_logs_in(tmp_path, 
 
 # --- an NDI camera input that a scene shows ---------------------------------------------------------------
 
+@pytest.fixture
+def plain(tmp_path, monkeypatch):
+    return Venue(tmp_path, monkeypatch)
+
+
 def _ndi(pp, name, sender, **scenes):
     pp.obs[STRIH]["inputs"][name] = ["ndi_source", {"ndi_source_name": sender}]
     pp.obs[STRIH].setdefault("scenes", {}).update(scenes)
 
 
 @pytest.mark.parametrize("name, sender", [("NDI cam6", "CAM6 (usb)"), ("Backup", "CAM6 (usb)"), ("NDI cam6", "X (y)")])
-def test_an_ndi_camera_input_a_scene_shows_is_named_and_left(pp, name, sender):
-    _ndi(pp, name, sender, **{"Cam 6": [[name, True]], "Off": [[name, False]], "Grid": [["[in a group", True]]})
-    pp.obs[STRIH]["groups"] = {"[in a group": [[name, True]]}
-    assert pp.faults() == {"OBS": [f"the strih's OBS: the NDI camera input {name} ({sender}) is shown in Cam 6, Grid"]}
+def test_an_ndi_camera_input_a_scene_shows_is_named_and_left(plain, name, sender):
+    _ndi(plain, name, sender, **{"Cam 6": [[name, True]], "Off": [[name, False]], "Grid": [["[in a group", True]]})
+    plain.obs[STRIH]["groups"] = {"[in a group": [[name, True]]}
+    assert plain.faults() == {"OBS": [f"the strih's OBS: the NDI camera input {name} ({sender}) is shown in Cam 6, Grid"]}
 
 
 @pytest.mark.parametrize("name, sender, shown", [
     ("NDI cam6", "CAM6 (usb)", False), ("NDI cam6", "", True), ("PGM", "STRIH-PP (2ME PGM)", True)])
-def test_an_ndi_input_not_shown_without_a_sender_or_of_no_camera_is_no_finding(pp, name, sender, shown):
-    _ndi(pp, name, sender, **{"Cam 6": [[name, shown]]})
-    assert pp.faults() == {}
+def test_an_ndi_input_not_shown_without_a_sender_or_of_no_camera_is_no_finding(plain, name, sender, shown):
+    _ndi(plain, name, sender, **{"Cam 6": [[name, shown]]})
+    assert plain.faults() == {}
 
 
 # --- the rig test -----------------------------------------------------------------------------------------

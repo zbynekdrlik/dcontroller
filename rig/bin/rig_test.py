@@ -8,6 +8,9 @@ report ci je vsetko pod zatazou ok alebo je nejaky problem a aky").
 
 A `check` (step 4, `RigCheck`) changes nothing on the rig, takes no lease and is done in about a minute: its steps are
 below the test's. The steps of the test, in order, each one entry of the report (rig_test_store.py holds its format):
+  mode         only at a venue with a test camera (venues.toml `test_camera`), first in the report: TEST or EVENT, read
+               from that camera's painter by camera-box's own rule (rig-mode-read.sh, the cameras' login). In TEST its
+               intercom off is no fault; an event live in TEST ends the run. Not read = said, judged as EVENT
   prepare      the pinned inputs (rig/pins.toml: mediabox's helper bundle, vstack's probe tools), the venue's box
                facts from the bundle, the login files (by name, never read here) and the tools the load and the
                grade run (bash, sshpass, ssh, scp, curl, timeout, setsid, Python's websocket for obs_phase2.py,
@@ -40,13 +43,15 @@ below the test's. The steps of the test, in order, each one entry of the report 
 The first step that fails ends the run, after the clean-up.
 
 The steps of a check, every one run whatever the others say (rig_check.py judges, every fault by machine):
+  mode            as the test reads it; in TEST the test camera's intercom and shading relay off and the test marker
+                  burned in are no faults, an event live is the first one
   prepare         the helper bundle, the venue's box facts, Python's websocket
   readiness       as the test reads it
   versions        every app against its pin: camera-box main's read live, else the helper bundle's (the report says
                   which; the test's grade has the same rule, rig_links_check.pins)
   cameras         each camera's input: the format rig/facts/venues.toml declares, pictures counting, not black
   strih inputs    each camera's JPEG XS input on the strih: on its declared camera, its pictures coming
-  OBS             no test marker burned into an input; a recording with no event live is a fault
+  OBS             no test marker burned into an input, no NDI camera input in a scene; a recording with no event live is a fault
   intercom        runs on each camera whose box facts name it
   shading relays  each camera's answers the strih's shading panel
 What was not read fails its step.
@@ -91,6 +96,7 @@ import rig_test_store as store  # noqa: E402
 
 LEASE_LIB = HERE.parent / "lib" / "rig-lease.sh"
 LOAD_SH = HERE / "rig-test-load.sh"
+MODE_READ = HERE / "rig-mode-read.sh"
 LINKS_CHECK = HERE / "rig_links_check.py"
 OBS_INPUTS = HERE / "obs_inputs.py"
 OBS_OUTPUTS = HERE / "obs_outputs.py"
@@ -109,6 +115,7 @@ READ_SETTLE_S = 20
 READ_BUDGET_S = 90
 READ_TIMEOUT_S = 5
 LEASE_TIMEOUT_S = 30
+MODE_TIMEOUT_S = 40       # rig-mode-read.sh's own ssh ends in 20 s
 LOAD_TIMEOUT_S = 600      # the lib's every ssh / scp has its own 60 s limit
 STOP_TIMEOUT_S = 300
 OBS_TIMEOUT_S = int(obs_outputs.DEADLINE_S) + 20  # obs_outputs.py ends by its own deadline, printing what it did
@@ -620,6 +627,7 @@ class RigTest:
         self.report = {"id": run_id, "venue": venue, "kind": self.kind, "minutes": minutes,
                        "started": store.utc(ports.now()),
                        "ended": None, "verdict": None, "steps": []}
+        self.test_camera = None  # the venue's test camera while the rig stands in TEST, else None
         self.boxes, self.scripts, self.probe, self.work = None, None, None, None
         self.lease, self.lease_held, self.beater = None, False, None
         self.abort = threading.Event()
@@ -636,8 +644,8 @@ class RigTest:
     def save(self) -> None:
         store.rlsc.write_json(self.out, self.report)
 
-    def add(self, step: Step) -> Step:
-        self.report["steps"].append(step.as_json())
+    def add(self, step: Step, first: bool = False) -> Step:
+        self.report["steps"].insert(0 if first else len(self.report["steps"]), step.as_json())
         try:
             self.save()
         except OSError as exc:
@@ -686,6 +694,38 @@ class RigTest:
         no_websocket = self._websocket_missing()
         return Step("prepare", ok and not no_websocket, lines + no_websocket)
 
+    def _login(self, name: str, var: str) -> list:
+        """The start of a command that gets the login NAME as VAR in its environment."""
+        return [sys.executable, _airuleset(), "secret", "exec", "--file", _secret_file(name), "--env", var, "--"]
+
+    def _mode(self, cam: str) -> tuple:
+        """-> ("TEST" | "EVENT" | None = not read, why None)."""
+        host = f"{self.boxes['camera_net']}.{rig_links_check.CAMERA_HOST + int(cam[3:])}"
+        try:
+            r = self.ports.run(self._login(self.facts["cam_login"], "CAM_PW") + ["bash", str(MODE_READ), host],
+                               dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), MODE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return None, f"no answer in {MODE_TIMEOUT_S} s"
+        except OSError as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+        said = r.out.strip()
+        if r.rc == 0 and said in ("TEST", "EVENT"):
+            return said, ""
+        return None, (_tail(r.err) or [f"rc {r.rc}"])[0]
+
+    def mode(self) -> Step | None:
+        """The report's first entry, once the venue's boxes are known; None at a venue without a test camera."""
+        cam = self.facts["test_camera"]
+        if cam is None:
+            return None
+        mode, why = self._mode(cam)
+        lines = [f"mode: {mode}" if mode else f"mode: not read ({why}), judged as EVENT"]
+        if mode == "TEST":
+            self.test_camera = cam
+            if self._event_live()[0] is True:
+                lines.append(f"FAIL: {RESTREAMER}: an event is live and the rig stands in TEST")
+        return self.add(Step("mode", len(lines) == 1, lines), first=True)
+
     def _load_env(self) -> dict:
         b = self.boxes
         return dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts), CAMERA_ACTIVE_SET=" ".join(b["cameras"]),
@@ -694,9 +734,7 @@ class RigTest:
 
     def _with_logins(self, cmd: list) -> list:
         """CMD under `airuleset.py secret exec` twice: the logins reach it only as CAM_PW and STREAM_PW."""
-        tool = [sys.executable, _airuleset(), "secret", "exec"]
-        return (tool + ["--file", _secret_file(self.facts["cam_login"]), "--env", "CAM_PW", "--"]
-                + tool + ["--file", _secret_file(self.facts["stream_login"]), "--env", "STREAM_PW", "--"] + cmd)
+        return self._login(self.facts["cam_login"], "CAM_PW") + self._login(self.facts["stream_login"], "STREAM_PW") + cmd
 
     def load(self) -> tuple:
         """-> (Step, error): error = an event may be live, or the load's wrapper refused (rc 2: an input or a login
@@ -824,7 +862,7 @@ class RigTest:
         self.obs_was_off = True  # from here on the clean-up checks OBS; grade_left_on until the grade ends by itself
         result = os.path.join(self.work, "links-check.json")
         cmd = [sys.executable, str(LINKS_CHECK), "--venue", self.venue, "--minutes", str(self.minutes), "--drive",
-               "--out", result]
+               "--out", result] + (["--intercom-off", self.test_camera] if self.test_camera else [])
         limit = self.minutes * 60 + GRADE_EXTRA_S
         watch = GradeWatch(self.abort, self._event_live, self.event_every)
         try:
@@ -930,6 +968,9 @@ class RigTest:
     def steps(self) -> None:
         """Every step in order; a failing one raises Failed."""
         self.need(self.prepare(), error=True)
+        mode = self.mode()
+        if mode is not None and not mode.ok:
+            raise Failed(mode, error=False)
         self.lease = Lease(self.ports, self.id, self.venue, self.facts["lease"], self.minutes * 60 + HOLD_EXTRA_S,
                            self.minutes)
         step = self.lease.acquire()
@@ -1059,13 +1100,13 @@ class RigCheck(RigTest):
         yield "versions", lambda: rig_check.versions(last, cams, *rig_links_check.pins())
         yield "cameras", lambda: rig_check.cameras(first, last, cams, self.facts["camera_input"])
         yield "strih inputs", lambda: rig_check.strih_inputs(first, last, obs["strih"], cams, self.declared["ports"])
-        yield "OBS", lambda: rig_check.outputs(obs, *self._event_live())
-        yield "intercom", lambda: rig_check.intercom(last, self.declared["intercom"])
-        yield "shading relays", lambda: rig_check.relays(*self._shading(), cams)
+        yield "OBS", lambda: rig_check.outputs(obs, *self._event_live(), test=self.test_camera is not None)
+        yield "intercom", lambda: rig_check.intercom(last, self.declared["intercom"], self.test_camera)
+        yield "shading relays", lambda: rig_check.relays(*self._shading(), cams, self.test_camera)
 
     def steps(self) -> None:
         self.need(self.prepare(), error=True)
-        done = [self.add(readiness(self.ports, self.url, address=self.address))]
+        done = [s for s in (self.mode(), self.add(readiness(self.ports, self.url, address=self.address))) if s]
         for name, judge in self._judged():
             try:
                 ok, lines = judge()

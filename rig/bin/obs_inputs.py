@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """dcontroller#259 step 4 -- what the rig check reads from the strih's and the stream PC's OBS, over their websockets:
-which outputs are on, which inputs burn the test's marker into the picture, and which camera each JPEG XS input is set
-to. Only reads (GetStreamStatus, GetRecordStatus, GetInputList, GetInputSettings, GetInputDefaultSettings).
+which outputs are on, which inputs burn the test's marker into the picture, which camera each JPEG XS input is set to,
+and which NDI camera inputs a scene shows. Only reads (GetStreamStatus, GetRecordStatus, GetInputList, GetInputSettings,
+GetInputDefaultSettings, GetSceneList, GetSceneItemList, GetGroupSceneItemList).
 
     obs_inputs.py --venue snv [--deadline 15]
 
@@ -10,10 +11,13 @@ RIG_MEDIABOX_SCRIPTS, as obs_outputs.py has them.
 
 An input burns when its own setting `genlock_burn` is on. The filter that draws it (`DistroAV QR Burn (latency probe)`)
 stands on every camera input all the time and draws nothing without that setting, so the filter alone is no fault.
+An NDI camera input is an NDI source with a sender, named `NDI camN` or receiving a cambox (`CAMN (...)`). The cameras
+arrive as JPEG XS; the NDI one is the operator's emergency source, shown = an enabled item of a scene, in a group too.
 
 Prints one JSON object on stdout (`parse()` reads it back), each box with its own answer or its own error:
     {"strih" | "stream": {"streaming": bool, "recording": bool, "burning": [input, ...],
-                          "jxs": {input: {"port": n | null, "camera": n | null}}} | {"error": "<why it was not read>"}}
+                          "jxs": {input: {"port": n | null, "camera": n | null}},
+                          "ndi_cameras": [{"input", "sender", "scenes": [scene, ...]}, ...]} | {"error": "<why>"}}
 Exit: 0 printed; 2 the venue's facts did not read (stderr), or usage.
 """
 from __future__ import annotations
@@ -21,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -32,6 +37,9 @@ import rig_links_check  # noqa: E402
 SIDES = ("strih", "stream")
 JXS_KIND = "camera_box_jxs_source"
 BURN = "genlock_burn"
+NDI_KIND = "ndi_source"
+NDI_CAMERA = re.compile(r"NDI cam\d+", re.IGNORECASE)
+CAMBOX_SENDER = re.compile(r"CAM\d+ \(", re.IGNORECASE)
 DEADLINE_S = 15.0  # for each box: its reads take ~0.1 s
 
 
@@ -42,6 +50,25 @@ def _whole(value) -> int | None:
     return int(value)
 
 
+def _shown(ask, names: set) -> dict:
+    """{input: the scenes that show it} of NAMES."""
+    def on(items: list) -> set:
+        found = set()
+        for item in items:
+            if not item["sceneItemEnabled"]:
+                continue
+            if item.get("isGroup"):  # a group holds no group
+                found |= on(ask("GetGroupSceneItemList", {"sceneName": item["sourceName"]})["sceneItems"])
+            else:
+                found.add(item["sourceName"])
+        return found
+    shown = {name: [] for name in names}
+    for scene in ask("GetSceneList")["scenes"]:
+        for name in names & on(ask("GetSceneItemList", {"sceneName": scene["sceneName"]})["sceneItems"]):
+            shown[name].append(scene["sceneName"])
+    return shown
+
+
 def read(host: str) -> dict:
     """One OBS. A request it does not answer raises: a box read in part would hide what was not read."""
     obs = rig_links_check.Obs(host)
@@ -49,8 +76,8 @@ def read(host: str) -> dict:
     def ask(request: str, data: dict | None = None) -> dict:
         return obs.o._rpc(obs.ws, request, data)
 
-    found = dict(obs.load(), burning=[], jxs={})
-    defaults = None
+    found = dict(obs.load(), burning=[], jxs={}, ndi_cameras=[])
+    defaults, ndi = None, {}
     inputs = ask("GetInputList")["inputs"]
     if not inputs:  # an empty or another scene collection: "no burn" would be said of nothing
         raise ValueError("it has no input")
@@ -64,6 +91,11 @@ def read(host: str) -> dict:
             found["burning"].append(name)
         if jxs:
             found["jxs"][name] = {"port": _whole(settings.get("jxs_port")), "camera": _whole(settings.get("jxs_camera"))}
+        sender = settings.get("ndi_source_name")
+        if item["inputKind"] == NDI_KIND and sender and (NDI_CAMERA.fullmatch(name) or CAMBOX_SENDER.match(sender)):
+            ndi[name] = sender
+    shown = _shown(ask, set(ndi)) if ndi else {}
+    found["ndi_cameras"] = [{"input": name, "sender": ndi[name], "scenes": shown[name]} for name in ndi if shown[name]]
     return found
 
 
@@ -73,7 +105,8 @@ def _is_box(box) -> bool:
     if isinstance(box.get("error"), str):
         return True
     return (all(isinstance(box.get(key), bool) for _, key in obs_outputs.OUTPUTS) and isinstance(box.get("burning"), list)
-            and isinstance(box.get("jxs"), dict) and all(isinstance(v, dict) for v in box["jxs"].values()))
+            and isinstance(box.get("jxs"), dict) and all(isinstance(v, dict) for v in box["jxs"].values())
+            and isinstance(box.get("ndi_cameras"), list) and all(isinstance(v, dict) for v in box["ndi_cameras"]))
 
 
 def parse(text: str) -> dict | None:

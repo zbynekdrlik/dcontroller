@@ -20,6 +20,9 @@ camera_input = "1920x1080@60"
 [snv]
 # snv-cams, strih-snv, stream-snv, imag, resolume-snv
 lease = "snv"
+# the camera whose monitor shows the painter's test picture while the rig stands in TEST (camera-box's rig-mode.sh);
+# its intercom and shading relay are off then. A venue without one (PP) has no TEST
+test_camera = "cam2"
 # SNV's box: its name resolves to it on dev1
 readiness_url = "https://dcontroller.newlevel.media/api/readiness"
 cam_login = "rig-cam-login"

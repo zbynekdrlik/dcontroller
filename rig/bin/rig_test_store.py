@@ -45,6 +45,7 @@ DIR_MODE_PRIVATE = 0o700
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
 KINDS = ("test", "check")
 CAMERA_INPUT = re.compile(r"([1-9]\d{2,4})x([1-9]\d{2,4})@([1-9]\d{0,2}(?:\.\d+)?)", re.ASCII)
+CAMERA = re.compile(r"cam[1-9]\d?", re.ASCII)
 VENUE = re.compile(r"[a-z][a-z0-9-]{0,15}", re.ASCII)
 VERDICTS = ("pass", "fail", "error")
 VENUE_KEYS = ("lease", "readiness_url", "cam_login", "stream_login", "camera_input")
@@ -68,8 +69,8 @@ def new_id(venue: str, now: datetime) -> str:
 
 
 def load_venues(path: Path = VENUES) -> dict[str, dict]:
-    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input}}; every key a non-empty
-    string, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
+    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input, test_camera}}; every key a non-empty
+    string, `test_camera` (`cam2`) None at a venue without one, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
     `readiness_address` None when not named (the URL is then dialled by its own host) and only with an https URL
     (the certificate proves one of our boxes answers there; every venue's box has the same name, so WHICH venue
     answers is this file's word alone)."""
@@ -94,6 +95,9 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
             raise StoreError(f"{path}: [{name}] camera_input must be like 1920x1080@60")
         venues[name]["camera_input"] = (int(size[1]), int(size[2]), float(size[3]))
         venues[name]["readiness_address"] = address.strip() if address else None
+        venues[name]["test_camera"] = test_camera = entry.get("test_camera")
+        if test_camera is not None and not (isinstance(test_camera, str) and CAMERA.fullmatch(test_camera)):
+            raise StoreError(f"{path}: [{name}] test_camera must be like cam2")
     return venues
 
 

@@ -22,6 +22,7 @@ INTERCOM = "intercom-cambox"
 SHADING_PORT = 8770     # the strih's shading panel: its status (contract v2) says for each camera whether its relay answers
 NO_RELAY = "relay-unreachable"
 RATE_OFF = 0.01         # how far a rate may be from the declared one: 59.94 is 60, 50 is not
+ON_PURPOSE = "off on purpose (TEST)"
 LINK_RATE_MIN = 0.9     # of a JPEG XS link's 30 pictures: it delivers (what it lost is the rig test's to grade)
 STRIH, STREAM = "the strih's OBS", "the stream PC's OBS"
 
@@ -151,8 +152,9 @@ def strih_inputs(first: dict, last: dict, obs: dict, cams: list, ports: dict) ->
     return _said(faults, facts)
 
 
-def outputs(obs: dict, live: bool | None, why: str) -> tuple:
-    """No test burn on any input of either OBS; the stream and the recording on or off are facts, a recording is a fault
+def outputs(obs: dict, live: bool | None, why: str, test: bool = False) -> tuple:
+    """No test burn on any input of either OBS (a fact when the rig stands in TEST) and no NDI camera input in a scene
+    (the cameras are JPEG XS; an operator's emergency source is named, never touched); the stream and the recording on or off are facts, a recording is a fault
     only when restreamer says no event is live (LIVE, None = it does not say: WHY)."""
     faults, facts = [], []
     for name, box in ((STRIH, obs["strih"]), (STREAM, obs["stream"])):
@@ -160,7 +162,13 @@ def outputs(obs: dict, live: bool | None, why: str) -> tuple:
             faults.append(f"{name}: not read ({box['error']})")
             continue
         if box["burning"]:
-            faults.append(f"{name}: the test marker is burned into {', '.join(box['burning'])}")
+            burned = f"{name}: the test marker is burned into {', '.join(box['burning'])}"
+            if test:
+                facts.append(f"{burned}, on purpose (TEST)")
+            else:
+                faults.append(burned)
+        faults += [f"{name}: the NDI camera input {x['input']} ({x['sender']}) is shown in {', '.join(x['scenes'])}"
+                   for x in box["ndi_cameras"]]
         if box["recording"] and live is False:
             faults.append(f"{name}: records and no event is live")
         on = [f"{what} {'on' if box[key] else 'off'}" for what, key in (("stream", "streaming"), ("recording", "recording"))]
@@ -172,26 +180,29 @@ def outputs(obs: dict, live: bool | None, why: str) -> tuple:
     return _said(faults, facts)
 
 
-def intercom(snap: dict, cams: list) -> tuple:
-    """The intercom of each camera whose box facts name it runs, by the box's own status."""
+def intercom(snap: dict, cams: list, test_camera: str | None = None) -> tuple:
+    """The intercom of each camera whose box facts name it runs, by the box's own status. TEST_CAMERA: the camera whose
+    intercom the rig's TEST turned off, None in EVENT."""
     if not cams:
         return _said([f"no camera's box facts name an intercom ({INTERCOM})"], [])
-    faults, runs = [], []
+    faults, runs, facts = [], [], []
     for cam in cams:
         box = snap["cams"].get(cam) or {}
         stopped = (box.get("stopped") or {}).get(INTERCOM)
-        if stopped:
+        if stopped and cam == test_camera:
+            facts.append(f"{cam}: {ON_PURPOSE}")
+        elif stopped:
             faults.append(f"{cam}: the intercom does not run ({stopped})")
         elif (box.get("versions") or {}).get(INTERCOM):
             runs.append(cam)
         else:
             faults.append(f"{cam}: the intercom: not read")
-    return _said(faults, [f"runs: {', '.join(runs)}"] if runs else [])
+    return _said(faults, ([f"runs: {', '.join(runs)}"] if runs else []) + facts)
 
 
-def relays(status, why: str, cams: list) -> tuple:
+def relays(status, why: str, cams: list, test_camera: str | None = None) -> tuple:
     """Each camera's shading relay answers the strih's shading panel (STATUS, its contract v2 status; None: WHY). What
-    the relay says of its camera (`no-camera-link`) is a fact: readiness judges the camera's control."""
+    the relay says of its camera (`no-camera-link`) is a fact: readiness judges the camera's control. TEST_CAMERA as `intercom` has it."""
     if status is None:
         return _said([f"the strih's shading panel: not read ({why})"], [])
     faults, facts = [], []
@@ -201,6 +212,8 @@ def relays(status, why: str, cams: list) -> tuple:
         control = entry.get("control") if isinstance(entry, dict) else None
         if not isinstance(control, str) or not control:
             faults.append(f"{cam}: the shading relay: not read")
+        elif control == NO_RELAY and cam == test_camera:
+            facts.append(f"{cam}: {ON_PURPOSE}")
         elif control == NO_RELAY:
             faults.append(f"{cam}: the shading relay does not answer")
         else:
