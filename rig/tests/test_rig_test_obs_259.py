@@ -24,7 +24,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_rig_test_259 import (  # noqa: E402  (the runner's stand-ins)
-    NO_EVENT, OBS, OBS_OFF, OBS_OUTPUTS, OFF, STREAM_ON, FakePorts, _bash_lease, _bundle, _lease_dir, _off, _run, _slow_grade,
+    NO_EVENT, OBS, OBS_OFF, OBS_OUTPUTS, OFF, STREAM_ON, FakePorts, _bash_lease, _bundle, _lease_dir, _run, _slow_grade,
     _steps, _when, obs_answer, rt)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lease"))
