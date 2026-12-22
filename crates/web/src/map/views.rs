@@ -361,6 +361,10 @@ fn troubles(n: &Node, firewall: bool) -> Vec<Trouble> {
     if n.past_hub {
         trouble.push((State::Warn, crate::mdnshub::PAST_HUB.to_owned()));
     }
+    // Its lost packets are not asked again (#164).
+    if let Some(m) = &n.resend_missing {
+        trouble.push((State::Warn, m.words.clone()));
+    }
     // Off the dstack the rig's pin names (#277).
     if let Some(w) = &n.dstack_off {
         trouble.push((State::Warn, w.clone()));

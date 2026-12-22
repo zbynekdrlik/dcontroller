@@ -491,7 +491,10 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         if sub { " sub" } else { "" },
         if n.off { " off" } else { "" },
         esc(&n.name),
-        esc(&crate::lamps::with_hover(n, hover.join(" · "))),
+        esc(&crate::lamps::with_hover(
+            n,
+            crate::resend::with_hover(n, hover.join(" · "))
+        )),
         r.x,
         r.y,
         r.w,

@@ -54,7 +54,8 @@ mod tests;
 /// How long a run waits for the receivers after re-subscribing them; the
 /// wait ends as soon as every row is there. Dante hardware resolves a
 /// renamed source in seconds; a dstack receiver asks for a name every 10 s
-/// and can miss a late answer (dstack #637): up to 46 s at SNV, 20.12.2026.
+/// and can miss a late answer up to v0.6.311 (dstack #637): up to 46 s at
+/// SNV, 20.12.2026.
 pub const WAITS: run::Waits = run::Waits {
     forward: Duration::from_secs(50),
     back: Duration::from_secs(20),

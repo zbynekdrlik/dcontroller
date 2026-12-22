@@ -234,9 +234,10 @@ pub(super) fn actions(d: Detail) -> AnyView {
     match sel {
         map::Sel::Link { from, to } => {
             let changes = format!("#changes/{}", map::encode(&to));
-            // Its resend switch (#219): only when the receiver answers.
+            // Its resend switch (#219): only when the receiver answers and
+            // the switch does something.
             let answers = d.m.links.with(|l| {
-                crate::resend::device_of(l.as_ref().and_then(|r| r.as_ref().ok()), &to).is_some()
+                crate::resend::switchable(l.as_ref().and_then(|r| r.as_ref().ok()), &from, &to)
             });
             let switch = answers.then(|| view! { <crate::resend::Switch from=from.clone() to=to.clone()/> });
             view! {
@@ -345,7 +346,8 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
     });
     let changes = format!("#changes/{}", map::encode(name));
     // Its resend links on from a source it has no line from now (#219):
-    // switched off here, the only place left for them.
+    // switched off here, the only place left for them (an automatic link
+    // goes with its flow).
     let orphans: Vec<String> = d.m.links.with(|l| {
         let l = l.as_ref().and_then(|r| r.as_ref().ok());
         if crate::resend::device_of(l, name).is_none() {
@@ -354,7 +356,7 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         l.map(|l| {
             l.resend
                 .iter()
-                .filter(|x| x.on && x.to.eq_ignore_ascii_case(name))
+                .filter(|x| x.on && !x.automatic && x.to.eq_ignore_ascii_case(name))
                 .filter(|x| {
                     let line = map::Sel::Link {
                         from: x.from.clone(),
