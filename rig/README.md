@@ -69,8 +69,8 @@ It starts with `systemctl --user enable --now rig-lease-watch.timer` after the i
 
 | What | Told to |
 |---|---|
-| each start and end of the venue's own alarms (`/api/alarms`) | the alarm's `project`, else `dcontroller`; the end to whoever took the start |
-| `box:<venue>`: the box does not answer although its last answer said a production runs, or that its judge does not judge; `judge:<venue>`: it answers and its judge stood still for 60 s or its history does not read (each after 90 s) | `dcontroller` |
+| each start and end of the venue's own alarms (`/api/alarms`) | the alarm's `project`, else `dcontroller`; the end to whoever took the start; `dsync`'s go to `dstack`, its only way |
+| `box:<venue>`: the box answers badly (its proxy without its server, a refused port, another shape), or cannot be reached although its last answer said a production runs, or that its judge does not judge; `judge:<venue>`: it answers and its judge stood still for 60 s or its history does not read (each after 90 s, over after 60 s of good answers) | `dcontroller` |
 | the mDNS meter's starts and ends among `/api/changes` | `dstack` |
 
 - **Once**: one look sends one receiver one message, however much it has to say; nothing while an alarm lasts. One that is over before anybody was told is one line. A rig switched off after an event is no alarm.

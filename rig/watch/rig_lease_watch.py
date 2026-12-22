@@ -84,7 +84,7 @@ def to_a_session(report, state: State, path: str, now: int, silent: dict) -> str
     asked = []
     for to, text in report.messages:
         if to not in silent:
-            why = common.send(to, text, now)
+            why = common.send(to, text)
             if not why:
                 state.taken.add(report.id)
                 state.since.pop(report.id, None)
@@ -101,7 +101,7 @@ def to_the_owner(line: str, state: State, path: str, now: int) -> str:
     if line == state.notice:
         return ""
     if line:
-        if not common.take_try(OWNER, now):
+        if not common.take_try(OWNER):
             return f"the owner's line was not put up: {common.TOO_OFTEN}"
         state.notice = None  # from here until notify has answered nobody knows whether it is up
         save(path, state)

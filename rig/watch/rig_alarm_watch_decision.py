@@ -6,8 +6,10 @@ An alarm is a `Record`, one per thing wrong from its start to its end, from thre
   - `box`: the alarms the venue's own judge keeps (GET /api/alarms), known by key and start;
   - `own`: this watch's, for dcontroller: `box:<venue>`, the venue's box does not answer, and `judge:<venue>`, it
     answers and its judge does not look (`judged_s`) or its history does not read (`error`). Each has to hold for
-    CONFIRM_S (a deploy restarts the box). A box that is silent is an alarm only when its last answer said a production
-    runs or had such a judge: a rig switched off after its event is normal;
+    CONFIRM_S (a deploy restarts the box) and is over only after WELL_S of good answers (one that starts again and
+    again answers now and then). A box that cannot be reached is an alarm only when its last answer said a production
+    runs or had such a judge: a rig switched off after its event is normal. One that answers badly (its proxy without
+    its server, a refused port, another shape) always is;
   - `mdns`: the starts and ends of dcontroller's mDNS meter among GET /api/changes, for dstack.
 
 Who is told (airuleset#1498): the alarm's project; when no session of it takes it, dcontroller. The end goes to whom
@@ -26,12 +28,15 @@ import rig_watch_common as common  # noqa: E402
 
 US, METER_PROJECT = common.US, "dstack"
 CONFIRM_S = 90
+WELL_S = 60
 JUDGED_S = 60     # the judge looks every 5 s; the page says it stopped from here on, too
 FRESH_S = 900     # a venue seen for the first time (or a lost state): what ended before that is not told
 GONE_S = 300      # an open alarm the box no longer lists (its history was lost) is over
 KEEP_S = 7 * 86400
 MOST_LINES = 12
 WORDS = 300
+# The judge's word -> the project dcontroller may write to: dsync is reached through dstack (airuleset's peer-links.json).
+ROUTE = {"dsync": "dstack"}
 # The meter's alarms in Changes and the dstack ticket each answers.
 METER = {"mdns": "dstack#286", "mdns-browser": "dstack#319", "network-floor": "dstack#321"}
 
@@ -78,6 +83,7 @@ class Venue:
     production: str | None = None               # as the last answer said it
     blind: bool = False                         # the last answer had a judge that did not judge
     wrong: dict = field(default_factory=dict)   # {own key: since when}, before it is an alarm
+    well: dict = field(default_factory=dict)    # {own key: since when it is good again}, before that is its end
     records: list = field(default_factory=list)
 
 
@@ -102,7 +108,7 @@ def restore(raw) -> Venue:
     """The venue `stored` wrote; ValueError, KeyError, TypeError or AttributeError when it does not read."""
     v = Venue(**dict(raw, cursor=cursor_of(raw["cursor"]), records=[Record(**r) for r in raw["records"]]))
     fine = (_is(v.since, int) and _is(v.production, str, None) and _is(v.blind, bool) and _is(v.wrong, dict)
-            and all(_is(t, int) for t in v.wrong.values())
+            and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
             and all(all(_is(x, str) for x in (r.source, r.key, r.words, r.last, r.project, r.reason))
                     and all(_is(x, int, None) for x in (r.start, r.end, r.gone))
                     and _is(r.to, str, None) and _is(r.done, bool) and _is(r.paged, bool) for r in v.records))
@@ -154,7 +160,9 @@ def answered(name: str, v: Venue, doc: dict, now: int) -> str:
         blind.append(f"its judge last looked {judged // 60} min ago")
     if doc["error"] is not None:
         blind.append(f"its history does not read: {doc['error']}")
-    v.production, v.blind = doc["production"], bool(blind)
+    if judged is None or doc["production"] is not None:  # a judge just started does not know it yet: the last word holds
+        v.production = doc["production"]
+    v.blind = bool(blind)
     _own(v, f"box:{name}", "", True, now)
     _own(v, f"judge:{name}", f"{name.upper()}'s dcontroller does not judge its alarms: {'; '.join(blind)}" if blind
          else "", True, now)
@@ -164,14 +172,16 @@ def answered(name: str, v: Venue, doc: dict, now: int) -> str:
     return f"{name}: production {v.production or 'not known yet'}, judged {judged} s ago, {still} open"
 
 
-def silent(name: str, v: Venue, why: str, now: int) -> tuple:
-    """The box did not answer; -> (its line for the journal, whether that is an error)."""
+def silent(name: str, v: Venue, why: str, unreachable: bool, now: int) -> tuple:
+    """The box did not answer, or not with its alarms; UNREACHABLE: as when its power is off. -> (its line for the
+    journal, whether that is an error)."""
     key = f"box:{name}"
-    due = v.production == "on" or v.blind
+    due = v.production == "on" or v.blind or not unreachable
     _own(v, key, f"{name.upper()}'s dcontroller box does not answer, nobody judges that venue: {why}", due, now)
     if due:
-        last = "a production" if v.production == "on" else "a judge that did not judge"
-        return f"{name}: no answer, its last one had {last}: {why}", True
+        last = ("its last one had a production" if v.production == "on" else "its last one had a judge that did not judge"
+                if v.blind else "but the box is there")
+        return f"{name}: no answer, {last}: {why}", True
     return f"{name}: no answer, no production in its last one (a rig that is off): {why}", False
 
 
@@ -180,10 +190,16 @@ def _own(v: Venue, key: str, why: str, due: bool, now: int) -> None:
     why = common.plain(why, WORDS)
     r = next((r for r in v.records if r.source == "own" and r.key == key and r.end is None), None)
     if not why:
-        v.wrong.pop(key, None)
-        if r:
-            r.end, r.reason = max(now, r.start), "over"
-    elif r:
+        if r or key in v.wrong:
+            v.well[key] = min(v.well.get(key, now), now)
+            if now - v.well[key] >= WELL_S:
+                v.wrong.pop(key, None)
+                since = v.well.pop(key)
+                if r:
+                    r.end, r.reason = max(since, r.start), "over"
+        return
+    v.well.pop(key, None)
+    if r:
         r.last = why
     elif due:
         v.wrong[key] = min(v.wrong.get(key, now), now)
@@ -248,7 +264,7 @@ def due(venues: dict) -> list:
 
 
 def receiver(r: Record) -> str:
-    return r.to or r.project
+    return r.to or ROUTE.get(r.project, r.project)
 
 
 def waits(r: Record) -> bool:

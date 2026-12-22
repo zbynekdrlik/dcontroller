@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -68,13 +69,18 @@ def recent(tries, now: int) -> list:
     return [t for t in tries if now - TRIES_WINDOW_S < t <= now]
 
 
-def take_try(to: str, now: int) -> bool:
+def clock() -> int:
+    return int(time.time())
+
+
+def take_try(to: str) -> bool:
     """Count one more try of TO in the shared pace; False when it has had its share. OSError when the pace cannot be
-    written: then nothing may be sent."""
+    written: then nothing may be sent. The time is read under the lock: a look runs for minutes, and one that brought
+    its own start would drop the tries another watch made since."""
     path = state_file("RIG_WATCH_PACE", "rig-watch", "pace.json")
     os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
     with rsc.locked(path):
-        pace = {}
+        now, pace = clock(), {}
         for who, times in (rsc.read_json(path, "rig watch pace") or {}).items():
             if isinstance(times, list) and (left := recent([t for t in times if type(t) is int], now)):
                 pace[who] = left
@@ -99,9 +105,9 @@ def run(args: list, timeout_s: int, text: str = "") -> tuple:
     return "", ((r.stderr.strip() or r.stdout.strip()).splitlines() or [f"exit {r.returncode}"])[-1][:200]
 
 
-def send(to: str, text: str, now: int) -> str:
+def send(to: str, text: str) -> str:
     """"" once a live session of TO took TEXT, else why none did (TOO_OFTEN: it was not asked)."""
-    if not take_try(to, now):
+    if not take_try(to):
         return TOO_OFTEN
     return run(["-I", path_of("RIG_PEER_CHANNEL", "devel", "airuleset", "peer_channel.py"), "send",
                 "--project", US, "--to", to], PEER_TIMEOUT_S, text)[1]

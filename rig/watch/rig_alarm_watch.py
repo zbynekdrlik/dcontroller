@@ -29,10 +29,12 @@ Environment (the defaults are dev1's; the tests set their own):
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +51,15 @@ READ_TIMEOUT_S = 10
 SEND_BUDGET_S = 180  # no send begins later in a look: hung sessions never keep the next look from the venues
 READINESS = "/api/readiness"
 NOT_READ = (OSError, ValueError, http.client.HTTPException)
+NO_WAY = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN)
+
+
+def unreachable(exc: BaseException) -> bool:
+    """Nothing answers at the box's address, as when its power is off; a refusal, a reset or a bad answer is a box that
+    runs."""
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
+        exc = exc.reason
+    return isinstance(exc, TimeoutError) or getattr(exc, "errno", None) in NO_WAY
 
 
 @dataclass(frozen=True)
@@ -125,7 +136,7 @@ class Look:
         try:
             line = decision.answered(name, v, decision.alarms_of(box.get("/api/alarms")), self.now)
         except NOT_READ as exc:
-            line, bad = decision.silent(name, v, f"{type(exc).__name__}: {exc}", self.now)
+            line, bad = decision.silent(name, v, f"{type(exc).__name__}: {exc}", unreachable(exc), self.now)
             if bad:
                 self.fail(line)
             else:
@@ -139,7 +150,7 @@ class Look:
 
     def send(self, to: str, items: list, why_not: dict) -> str:
         """"" once TO took ITEMS as one message, else why it did not."""
-        why = common.send(to, decision.message(to, items, why_not, self.links), self.now)
+        why = common.send(to, decision.message(to, items, why_not, self.links))
         if not why:
             for _, r in items:
                 decision.taken(r, to)
@@ -175,7 +186,7 @@ class Look:
                 if page is None or time.monotonic() >= self.until:
                     continue
                 check = f"{page.kind}-{name}"
-                if not common.take_try(f"the owner's phone: {check}", self.now):
+                if not common.take_try(f"the owner's phone: {check}"):
                     print(f"the page of {name} {r.key} waits: {common.TOO_OFTEN}", flush=True)
                     continue
                 word, why = common.notify("--body", decision.page_text(name, r, page, self.rig[name].page(name)),

@@ -298,8 +298,8 @@ def test_every_project_the_judge_names_is_one_a_message_can_reach():
 
 def test_hung_sessions_leave_the_rest_for_the_next_look(known, monkeypatch, capsys):
     known.sessions(obs="hang", vstack="hang", dcontroller="live")
-    known.start(alarm("a", "obs"))
-    known.start(alarm("b", "vstack"))
+    known.start(alarm("b", "vstack", ago=5))
+    known.start(alarm("a", "obs", ago=60))
     monkeypatch.setattr(common, "PEER_TIMEOUT_S", 1)
     monkeypatch.setattr(watch, "SEND_BUDGET_S", 0.5)
     for name, value in dict(RIG_ALARM_WATCH_VENUES=known.venues, RIG_ALARM_WATCH_STATE=known.state,
@@ -385,7 +385,7 @@ def test_a_box_silent_in_a_production_is_dcontrollers_alarm_and_so_is_its_end(kn
     assert known.receivers() == ["dcontroller"] * 2 and "- SNV ENDED " in known.told()[1][1]
 
 
-@pytest.mark.parametrize("production", ["off", "unknown", None])
+@pytest.mark.parametrize("production", ["off", "unknown"])
 def test_a_box_silent_with_no_production_is_a_rig_that_is_off(known, production):
     known.serve(production=production)
     known.look()
