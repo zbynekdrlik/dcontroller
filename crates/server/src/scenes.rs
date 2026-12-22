@@ -326,12 +326,20 @@ pub fn changed_keys(p: &api::ScenePreview) -> Vec<api::RowKey> {
         .collect()
 }
 
-/// The same rows, in any order, receiver names case aside.
+/// The same rows set to the same sources, in any order, device names case
+/// aside.
 pub fn same_keys(a: &[api::RowKey], b: &[api::RowKey]) -> bool {
     let norm = |v: &[api::RowKey]| {
-        let mut v: Vec<(String, u16)> = v
+        let mut v: Vec<_> = v
             .iter()
-            .map(|k| (k.rx_device.to_ascii_lowercase(), k.rx_channel))
+            .map(|k| {
+                let from = k.source.as_ref();
+                (
+                    k.rx_device.to_ascii_lowercase(),
+                    k.rx_channel,
+                    from.map(|s| (s.channel.clone(), s.device.to_ascii_lowercase())),
+                )
+            })
             .collect();
         v.sort();
         v
@@ -785,7 +793,7 @@ impl Scenes {
             "scene: switch preview, read live");
         if !same_keys(&changed_keys(&p), &req.rows) {
             let m = format!(
-                "the receivers changed since the preview ({} change(s) now, {} previewed): preview again",
+                "the receivers or the scene changed since the preview ({} change(s) now, {} previewed): preview again",
                 p.changes,
                 req.rows.len()
             );

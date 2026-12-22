@@ -209,7 +209,7 @@ impl Follow {
     pub fn drop_waiting(&mut self, names: &[String]) {
         for n in names {
             if self.waiting.remove(&n.to_ascii_lowercase()).is_some() {
-                info!(device = %n, "scene follow: renamed, no longer waited for under this name");
+                info!(device = %n, "scene follow: renamed or no longer in the scene, waits no more under this name");
             }
         }
     }

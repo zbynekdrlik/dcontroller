@@ -550,9 +550,24 @@ impl Settings {
             self.follow().pass(None, &[], |_| false, &[], false);
             return Ok(Due::default());
         };
-        let stored = store.settings_waiting(&name, at)?;
+        let settings = store.scene(&name)?.map(|s| s.settings).unwrap_or_default();
+        // Only a service of the scene as it is saved now waits.
+        let ours = |id: &String| settings.iter().any(|s| s.service.eq_ignore_ascii_case(id));
+        let mut stored = store.settings_waiting(&name, at)?;
+        let all = stored.len();
+        stored.retain(ours);
+        if stored.len() < all {
+            info!(%name, waiting = ?stored, "scene follow: saved again without a waiting service");
+            store.set_settings_waiting(&name, at, &stored)?;
+        }
         let target = Target { name, at };
         let mut follow = self.follow();
+        let gone: Vec<String> = follow
+            .waiting_names()
+            .into_iter()
+            .filter(|n| !ours(n))
+            .collect();
+        follow.drop_waiting(&gone);
         // The ones waiting in this run; after a start, the ones stored.
         let waiting = if follow.is_target(&target) {
             follow.waiting_names()
@@ -572,10 +587,7 @@ impl Settings {
         if due.is_empty() {
             return Ok(Due::default());
         }
-        let settings = store
-            .scene(&target.name)?
-            .map(|s| s.settings)
-            .unwrap_or_default()
+        let settings = settings
             .into_iter()
             .filter(|s| due.iter().any(|d| d.eq_ignore_ascii_case(&s.service)))
             .collect();
@@ -678,9 +690,9 @@ impl Scenes {
         Ok(())
     }
 
-    /// Sets the service `read` before the switch lock was taken, while
-    /// `target` is still the last switch; `false`: switched since, nothing
-    /// sent.
+    /// Sets the service `read` against `saved` before the switch lock was
+    /// taken, while `target` is still the last switch and its scene still
+    /// holds `saved`; `false`: switched since, nothing sent.
     pub(super) fn arrive_at(
         &self,
         store: &Store,
@@ -694,6 +706,12 @@ impl Scenes {
         if !still_target(store, target)? {
             info!(name = %target.name, "scene follow: switched since, the services are left to the new target");
             return Ok(false);
+        }
+        // Saved again since the read: the next pass reads what it holds now.
+        let scene = store.scene(&target.name)?;
+        if !scene.is_some_and(|s| s.settings.contains(saved)) {
+            info!(name = %target.name, service = %saved.service, "scene follow: the scene was saved again, read once more");
+            return Ok(true);
         }
         self.settings.arrive(store, changes, target, by, read);
         Ok(true)

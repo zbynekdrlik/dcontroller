@@ -251,6 +251,8 @@ struct Page {
     /// The services a scene can hold, and the ticked ones (#252).
     services: RwSignal<Vec<SceneService>>,
     ticked: RwSignal<Vec<String>>,
+    /// The services were read once.
+    services_read: RwSignal<bool>,
     draft: RwSignal<Option<Result<SceneDraft, String>>>,
     /// The last scene switched to and what differs from it now.
     last: RwSignal<Option<Result<Option<LastSwitch>, String>>>,
@@ -279,9 +281,12 @@ fn reload(p: Page) {
     spawn_local(async move { p.list.set(Some(pages::get_json("/api/scenes").await)) });
     spawn_local(async move {
         match pages::get_json("/api/scenes/services").await {
-            Ok(now) => p.services.update(|list| {
-                *list = p.ticked.with_untracked(|t| settings::offered(list, t, now));
-            }),
+            Ok(now) => {
+                p.services.update(|list| {
+                    *list = p.ticked.with_untracked(|t| settings::offered(list, t, now));
+                });
+                p.services_read.set(true);
+            }
             Err(e) => leptos::logging::log!("scene services: {e}"),
         }
     });
@@ -304,30 +309,30 @@ fn check_last(p: Page) {
 
 /// Asks for what a save of the form as it stands would hold.
 fn show_draft(p: Page) {
-    let req = SceneSave {
+    let form = move || SceneSave {
         name: p.name.get_untracked(),
         devices: p.chosen.get_untracked(),
         services: p.ticked.get_untracked(),
         ..SceneSave::default()
     };
+    let req = form();
     spawn_local(async move {
-        p.draft.set(Some(
-            post_json("/api/scenes/draft", &req).await.and_then(reply),
-        ));
+        let d = post_json("/api/scenes/draft", &req).await.and_then(reply);
+        if same_form(&req, &form()) {
+            p.draft.set(Some(d));
+        }
     });
 }
 
 /// The form `now` still asks what `asked` did.
 pub fn same_form(asked: &SceneSave, now: &SceneSave) -> bool {
-    let _ = (asked, now);
-    true
+    (&asked.name, &asked.devices, &asked.services) == (&now.name, &now.devices, &now.services)
 }
 
 /// `s` can be saved again: the device list is there, and the services when
 /// it holds some (one not read yet would be left out).
 pub fn can_save_again(s: &Scene, devices: bool, services: bool) -> bool {
-    let _ = (s, devices, services);
-    true
+    devices && (services || s.settings.is_empty())
 }
 
 /// The ones of `offered` that `held` names (case aside), as offered.
@@ -396,6 +401,7 @@ pub fn ScenesPage() -> impl IntoView {
         chosen: RwSignal::new(Vec::new()),
         services: RwSignal::new(Vec::new()),
         ticked: RwSignal::new(Vec::new()),
+        services_read: RwSignal::new(false),
         draft: RwSignal::new(None),
         last: RwSignal::new(None),
         last_seq: RwSignal::new(0),
@@ -539,6 +545,9 @@ fn ListPanel(p: Page) -> impl IntoView {
                 <tbody>
                 {v.into_iter().map(|s| {
                     let (n1, n2, again) = (s.name.clone(), s.name.clone(), s.clone());
+                    let held = s.clone();
+                    let ready = move || can_save_again(&held,
+                        ctl.devices.with(|d| matches!(d, Some(Ok(_)))), p.services_read.get());
                     view! {
                         <tr data-testid="scene-row" data-name=s.name.clone()>
                             <td class="strong">{s.name.clone()}</td>
@@ -550,7 +559,7 @@ fn ListPanel(p: Page) -> impl IntoView {
                                 .map(|x| format!("{} {}", x.app, x.service)).collect::<Vec<_>>().join(", ")}</td>
                             <td class="buttons">
                                 <button data-testid="scene-preview" on:click=move |_| show_preview(p, n1.clone())>"Preview"</button>
-                                <button data-testid="scene-again" on:click=move |_| save_again(p, ctl, &again)>"Save again…"</button>
+                                <button data-testid="scene-again" disabled=move || !ready() on:click=move |_| save_again(p, ctl, &again)>"Save again…"</button>
                                 <button data-testid="scene-delete" on:click=move |_| p.ask.set(Some(Ask::Delete(n2.clone())))>"Delete"</button>
                             </td>
                         </tr>
@@ -788,6 +797,12 @@ async fn run(p: Page, ctl: Ctl, a: Ask) {
                         .set(Some((true, format!("Saved scene “{}”", saved.name))));
                     p.draft.set(None);
                     p.name.set(String::new());
+                    // A preview of the scene it replaced shows another one.
+                    if p.preview
+                        .with_untracked(|x| matches!(x, Some(Ok(v)) if v.name == saved.name))
+                    {
+                        p.preview.set(None);
+                    }
                 }
                 Err(e) => p.line.set(Some((false, format!("Not saved: {e}")))),
             }
