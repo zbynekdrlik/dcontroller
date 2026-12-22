@@ -238,7 +238,10 @@ def test_a_strih_input_tied_to_another_cameras_sender_is_named(pp):
         "strih, JXS cam4 src: tied to cam7's sender; cam4's sender declared",
         "strih, JXS cam6 src: tied to sender 10.0.0.9; cam6's sender declared",
         "strih, JXS cam7 src: tied to no sender; cam7's sender declared"]}
-    assert pp.check()[1]["wrong_inputs"] == ["JXS cam4 src", "JXS cam6 src", "JXS cam7 src"]
+    wrong = pp.check()[1]["wrong_inputs"]
+    assert [(w["input"], w["from"], w["to"]) for w in wrong][:2] == [
+        ("JXS cam4 src", "cam4, port 7004, cam7's sender", "cam4, port 7004, cam4's sender"),
+        ("JXS cam6 src", "cam6, port 7006, sender 10.0.0.9", "cam6, port 7006, cam6's sender")] and len(wrong) == 3
 
 
 def test_a_venue_that_binds_no_sender_wants_none(pp):
@@ -396,13 +399,13 @@ def test_an_intercom_runs_only_where_the_box_facts_name_it(pp):
     assert faults["intercom"] == ["cam6: the intercom: not read"]
 
 
-def test_a_shading_relay_that_does_not_answer_is_named_and_a_camera_that_is_off_is_not(pp):
+def test_a_shading_relay_that_does_not_answer_or_has_no_camera_is_named(pp):
     pp.shading["cameras"] = {"cam1": {"control": "relay-unreachable"}, "cam4": {"control": "no-camera-link"},
                              "cam6": {"control": None}}
     rc, report, _ = pp.check()
     assert rc == 1 and report["steps"][-1]["lines"] == [
-        "FAIL: cam1: the shading relay does not answer", "FAIL: cam6: the shading relay: not read",
-        "FAIL: cam7: the shading relay: not read", "cam4: runs (no-camera-link)"]
+        "FAIL: cam1: the shading relay does not answer", "FAIL: cam4: the shading relay: no-camera-link",
+        "FAIL: cam6: the shading relay: not read", "FAIL: cam7: the shading relay: not read"]
 
 
 def test_a_shading_panel_that_does_not_answer_is_not_read(pp):

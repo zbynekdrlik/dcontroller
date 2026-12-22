@@ -104,6 +104,10 @@ class Server:
         return sorted(os.listdir(self.report_dir)) if os.path.isdir(self.report_dir) else []
 
 
+WRONG = {"input": "JXS cam4 src", "was": {"camera": 7, "port": 7007, "sender": "10.77.9.64"},
+         "from": "cam7, port 7007, cam4's sender", "to": "cam4, port 7004, cam4's sender"}
+
+
 # --- the start -------------------------------------------------------------------------------------------
 
 def test_a_start_writes_the_first_report_and_runs_the_runner_of_this_release(tmp_path):
@@ -250,6 +254,9 @@ def test_a_token_file_others_can_read_refuses_every_start(tmp_path):
     # a rig server from before the checks would run it as a test: a check that carries minutes is refused here too
     ({"venue": "pp", "kind": "check", "minutes": 5}, "a check takes no minutes"),
     ({"venue": "pp", "kind": "cameras", "minutes": 5}, "putting the cameras back takes no minutes"),
+    ({"venue": "pp", "kind": "cameras"}, "inputs must list the inputs to put back"),
+    ({"venue": "pp", "kind": "cameras", "inputs": []}, "inputs must list the inputs to put back"),
+    ({"venue": "pp", "kind": "cameras", "inputs": [dict(WRONG, to="$HOME")]}, "inputs must list the inputs to put back"),
 ])
 def test_a_bad_body_is_400_and_starts_nothing(tmp_path, body, error):
     with Server(tmp_path) as s:
@@ -277,11 +284,12 @@ def test_a_check_runs_the_runner_without_minutes_and_is_listed_by_its_kind(tmp_p
 
 def test_putting_the_cameras_back_runs_by_its_kind_and_a_dead_one_says_what_is_not_known(tmp_path):
     with Server(tmp_path) as s:
-        status, body = s.request("POST", rtr.START_PATH, {"venue": "pp", "kind": "cameras"})
+        status, body = s.request("POST", rtr.START_PATH, {"venue": "pp", "kind": "cameras", "inputs": [WRONG] * 7})
         assert status == 202, body
         run_id = body["id"]
         [line] = s.systemd.lines
-        assert line[line.index("--") + 3:line.index("--id")] == ["--venue", "pp", "--kind", "cameras"]
+        assert line[line.index("--") + 3:line.index("--id")] == ["--venue", "pp", "--kind", "cameras", "--inputs",
+                                                                     json.dumps([WRONG] * 7)]
         assert s.listing()["running"][0]["kind"] == "cameras"
         assert s.start()[1]["error"].startswith(f"a camera put-back of pp runs: {run_id} since ")
         report = store.read_report(store.report_path(s.report_dir, run_id))

@@ -73,7 +73,10 @@ class ReadsMode:
 
 
 class ModeCheckPorts(ReadsMode, CheckPorts):
-    pass
+    def run(self, cmd, env, timeout, abort=None):
+        if str(rt.OBS_OUTPUTS) in [str(c) for c in cmd] and "--stop" not in cmd:
+            return rt.Ports.run(self, cmd, env, timeout, abort)
+        return super().run(cmd, env, timeout, abort)
 
 
 class ModeTestPorts(ReadsMode, FakePorts):
@@ -160,17 +163,31 @@ def test_test_excuses_the_test_camera_only(pp):
     pp.stopped[6] = {"intercom-cambox": "inactive"}
     pp.shading["cameras"]["cam7"] = {"control": "relay-unreachable"}
     pp.shading["cameras"]["cam4"] = {}
-    pp.obs[STREAM]["recording"] = True
+    pp.obs[STRIH]["recording"] = True
     _, report, _ = pp.check()
     faults = [ln for s in report["steps"] for ln in s["lines"] if ln.startswith("FAIL")]
-    assert faults == ["FAIL: the stream PC's OBS: records and no event is live",
+    assert faults == ["FAIL: the strih's OBS: records and no event is live",
                       "FAIL: cam6: the intercom does not run (inactive)", "FAIL: cam4: the shading relay: not read",
                       "FAIL: cam7: the shading relay does not answer"]
 
 
-def test_a_relay_that_answers_in_test_is_not_said_to_be_off(pp):
+def test_a_relay_that_answers_without_a_camera_is_a_fault_in_test_too(pp):
     pp.shading["cameras"]["cam4"] = {"control": "no-camera-link"}
-    assert "cam4: runs (no-camera-link)" in _lines(pp.check()[1])["shading relays"]
+    assert "FAIL: cam4: the shading relay: no-camera-link" in _lines(pp.check()[1])["shading relays"]
+
+
+@pytest.mark.parametrize("on, event, fault", [
+    ("streaming", NO_EVENT, "the stream PC's OBS: the stream is on"),
+    ("recording", NO_EVENT, "the stream PC's OBS: the recording is on"),
+    (None, {"app": "restreamer"}, "restreamer on the stream PC: whether an event is live: not read (its status has no "
+                                  "event_live)"),
+])
+def test_a_stream_pc_in_use_or_not_read_in_test_is_the_first_fault(pp, on, event, fault):
+    if on:
+        pp.obs[STREAM][on] = True
+    pp.event = event
+    _, report, _ = pp.check()
+    assert report["steps"][0]["lines"] == ["mode: TEST", f"FAIL: {fault} and the rig stands in TEST"]
 
 
 def test_an_event_live_in_test_is_the_first_fault(pp):
@@ -267,15 +284,18 @@ def test_the_grade_leaves_out_only_the_stopped_intercom_it_was_told_of():
 
 # --- readiness in TEST ------------------------------------------------------------------------------------
 
-def _control(cam, state="idle", why='wanted "ok"'):
+def _control(cam, control="relay-unreachable"):
+    state, why = "idle", f'/cameras/{cam}/control is "{control}", wanted "ok"'
     return {"name": f"{cam} shading control", "state": state, "why": why,
             "read": {"kind": "service", "target": "10.77.8.202:8770", "pointer": f"/cameras/{cam}/control"}}
 
 
-@pytest.mark.parametrize("state, off, ok", [(TEST, "cam4", True), (EVENT, "cam4", False), (TEST, "cam6", False)])
-def test_readiness_excuses_the_test_cameras_shading_control_in_test_only(pp, painter, state, off, ok):
+@pytest.mark.parametrize("state, off, control, ok", [
+    (TEST, "cam4", "relay-unreachable", True), (EVENT, "cam4", "relay-unreachable", False),
+    (TEST, "cam6", "relay-unreachable", False), (TEST, "cam4", "no-camera-link", False)])
+def test_readiness_excuses_the_test_cameras_relay_that_is_off_in_test_only(pp, painter, state, off, control, ok):
     painter.write_text(state + "\n")
-    pp.reads = [{"items": [{"name": "resolume-pp", "state": "ok", "why": ""}, _control(off)]}]
+    pp.reads = [{"items": [{"name": "resolume-pp", "state": "ok", "why": ""}, _control(off, control)]}]
     _, report, _ = pp.check()
     [step] = [s for s in report["steps"] if s["step"] == "readiness"]
     assert step["ok"] is ok
@@ -283,4 +303,4 @@ def test_readiness_excuses_the_test_cameras_shading_control_in_test_only(pp, pai
         assert step["lines"][1:] == ["cam4 shading control: off on purpose (TEST)"]
         assert step["lines"][0].startswith("1 ready (") and step["lines"][0].endswith(": resolume-pp")
     else:
-        assert f'{off} shading control: idle (wanted "ok")' in step["lines"]
+        assert f'{off} shading control: idle (/cameras/{off}/control is "{control}", wanted "ok")' in step["lines"]
