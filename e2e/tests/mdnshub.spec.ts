@@ -7,10 +7,10 @@ import { INTERCOM, SERVICE, routed } from "../env";
 // A PC's mDNS hub (#307, dstack's `dmdns`, dstack#612). The rig service's
 // double is the PC's machine service and lists the hub, which answers with
 // resolume-snv's real status (`fixtures/dmdns-status.json`) on the test
-// device's address. The test device's `mdns_via` is set on the server's real
-// `/api/devices` answer, as in leg.spec.ts: dstack-dev on loopback has no
-// hub to miss (the server's read of the key is unit-tested). Then the hub
-// dies during a production: the PC's box says it, the judge has one alarm.
+// device's address. The test device is past it by itself: dstack-dev tries
+// no hub in the suite, so its ARC record says `dstack_mdns=process`. Then
+// the hub dies during a production: the PC's box says it, the judge has one
+// alarm.
 const HUB = `${routed.ip}:18712`;
 const KEY = `mdns-hub:${HUB}`;
 const WORDS = "mDNS not through the PC's hub: restart the application";
@@ -51,21 +51,13 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
   const device = row(SERVICE.device);
   const tile = page.getByTestId("map-tiles-top").getByTestId("tile-network");
 
-  // The server's real answer carries the field: nothing to say here.
+  // dstack-dev announces itself: its real ARC record says so.
   await expect
     .poll(async () => {
-      const all = (await (await page.request.get("/api/devices")).json()).devices as { name: string; mdns_via?: string | null }[];
-      const d = all.find((x) => x.name === SERVICE.device);
-      return d ? ("mdns_via" in d ? d.mdns_via : "missing") : "not listed";
+      const all = (await (await page.request.get("/api/devices")).json()).devices as { name: string; mdns_via: string | null }[];
+      return all.find((x) => x.name === SERVICE.device)?.mdns_via;
     }, { timeout: 60_000 })
-    .toBeNull();
-  await page.route("**/api/devices", async (route) => {
-    const response = await route.fetch();
-    const json = await response.json();
-    const d = json.devices.find((x: { name: string }) => x.name === SERVICE.device);
-    if (d) d.mdns_via = "process";
-    await route.fulfill({ response, json });
-  });
+    .toBe("process");
 
   let hub: Server | null = null;
   try {
@@ -81,7 +73,9 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
     // to do; the hub is a row that is ok.
     hub = await startHub();
     await says([own, entry("dmdns", "dmdns", HUB)]);
-    await expect(device.getByTestId("map-row-why").filter({ hasText: "mDNS not through the PC" })).toHaveClass(/\bwarn\b/, { timeout: 40_000 });
+    // The line under its row is cut to the frame (the stand-in's dsync is on
+    // it too), its hover whole.
+    await expect(device.getByTestId("map-row-why").filter({ hasText: "mDNS not" })).toHaveClass(/\bwarn\b/, { timeout: 40_000 });
     await expect(device.locator("title").first()).toContainText(WORDS);
     await expect(tile).toHaveClass(/\bwarn\b/);
     await expect(tile.locator(".tile-value")).toHaveText(WORDS);
@@ -110,7 +104,6 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
     await says([own]);
     await expect.poll(async () => (await hubs()).length, { timeout: 40_000 }).toBe(0);
     await page.request.post(`http://${SERVICE.at}/_test/reset`);
-    await page.unroute("**/api/devices");
   }
   // The production over: no alarm is left for the next spec.
   await expect.poll(async () => (await (await page.request.get("/api/alarms")).json()).open.length, { timeout: 120_000, intervals: [2_000] }).toBe(0);

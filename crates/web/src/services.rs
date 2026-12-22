@@ -430,6 +430,12 @@ pub fn with_services(
             with_legs(g, services, video, s, from);
         }
     }
+    // A device past its PC's mDNS hub (#307).
+    for name in crate::mdnshub::past(d, services) {
+        if let Some(i) = map::node_of(g, name) {
+            g.nodes[i].past_hub = true;
+        }
+    }
 }
 
 #[cfg(test)]

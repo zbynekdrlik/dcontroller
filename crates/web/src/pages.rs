@@ -205,7 +205,6 @@ pub(crate) fn device_tiles(
     dsync: Option<&dcontroller_api::Clocks>,
     services: &[dcontroller_api::service::Service],
 ) -> [Tile; 4] {
-    let _ = services;
     let read = d.devices.iter().filter(|x| x.channels.is_some()).count();
     let failing = d.devices.iter().filter(|x| x.error.is_some()).count();
     let subs: Vec<&RxChannel> = d
@@ -242,8 +241,9 @@ pub(crate) fn device_tiles(
     // A PC's Dante-leg filter open (#272): the tile's alarm, a link to
     // the first such device.
     let legs = crate::leg::open_devices(d);
-    // Devices off the dstack the rig's pin names (#277): amber, after an
-    // open leg.
+    // Devices past their PC's mDNS hub (#307): amber, after an open leg.
+    let past = crate::mdnshub::past(d, services);
+    // Devices off the dstack the rig's pin names (#277): amber, last.
     let old = crate::dstackver::off_pin(d);
     [
         Tile {
@@ -303,6 +303,8 @@ pub(crate) fn device_tiles(
             // hover), the devices named under it.
             value: if !legs.is_empty() {
                 crate::leg::tile_words(legs.len())
+            } else if !past.is_empty() {
+                crate::mdnshub::PAST_HUB.to_owned()
             } else if !old.is_empty() {
                 crate::dstackver::tile_words(old.len())
             } else {
@@ -314,32 +316,43 @@ pub(crate) fn device_tiles(
                 } else {
                     "every link at full speed".to_owned()
                 };
-                let off = (!old.is_empty()).then(|| {
-                    format!(
+                // The headline's devices by name alone, the rest with
+                // their words.
+                let mut named: Vec<String> = Vec::new();
+                for (names, words) in [
+                    (&legs, crate::leg::tile_words(legs.len())),
+                    (&past, crate::mdnshub::PAST_HUB.to_owned()),
+                ] {
+                    if !names.is_empty() {
+                        let all = names.join(", ");
+                        named.push(if named.is_empty() {
+                            all
+                        } else {
+                            format!("{words}: {all}")
+                        });
+                    }
+                }
+                if !old.is_empty() {
+                    named.push(format!(
                         "{}: {}",
                         crate::dstackver::tile_words(old.len()),
                         old.join(", ")
-                    )
-                });
-                let named = match (legs.is_empty(), off) {
-                    (true, None) => None,
-                    (true, Some(b)) => Some(b),
-                    (false, None) => Some(legs.join(", ")),
-                    (false, Some(b)) => Some(format!("{} · {b}", legs.join(", "))),
-                };
-                match named {
-                    None => links,
-                    Some(n) => format!("{n} · {nread} links, {links}"),
+                    ));
+                }
+                if named.is_empty() {
+                    links
+                } else {
+                    format!("{} · {nread} links, {links}", named.join(" · "))
                 }
             },
             class: if !legs.is_empty() {
                 "bad"
-            } else if nwarn || !old.is_empty() {
+            } else if nwarn || !past.is_empty() || !old.is_empty() {
                 "warn"
             } else {
                 "ok"
             },
-            href: legs.first().or(old.first()).map_or_else(
+            href: legs.first().or(past.first()).or(old.first()).map_or_else(
                 || "#network".to_owned(),
                 |name| {
                     map::Sel::Device {

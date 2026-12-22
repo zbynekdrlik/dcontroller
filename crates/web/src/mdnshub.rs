@@ -10,6 +10,15 @@ use dcontroller_api::service::{Service, past_hub};
 /// What its row and the strip say.
 pub const PAST_HUB: &str = "mDNS not through the PC's hub: restart the application";
 
+/// A box's hover `base` with [`PAST_HUB`] after it when it is `past`.
+pub fn with_hover(base: String, past: bool) -> String {
+    if past {
+        format!("{base} ({PAST_HUB})")
+    } else {
+        base
+    }
+}
+
 /// The listed devices past their PC's hub, by name, in the list's order.
 pub fn past<'a>(d: &'a Devices, services: &[Service]) -> Vec<&'a str> {
     d.devices

@@ -57,8 +57,10 @@ impl Service {
 /// is to be started again. A hub that is silent or bad is the trouble
 /// itself, and a restart would not help.
 pub fn past_hub(d: &Device, services: &[Service]) -> bool {
-    let _ = (d, services);
-    false
+    d.mdns_via.as_deref() == Some(OWN_PROCESS)
+        && services
+            .iter()
+            .any(|s| s.mdns_hub() && s.state().0 != "bad" && s.on_pc(&d.address))
 }
 
 #[cfg(test)]

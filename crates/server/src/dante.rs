@@ -833,7 +833,7 @@ impl State {
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
                     leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
-                    mdns_via: None,
+                    mdns_via: e.device.mdns_via().map(|v| v.word().to_owned()),
                     dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
                     // Filled by the server (`dstackver`).
                     dstack_pin: None,
@@ -1480,7 +1480,7 @@ fn write(s: &Shared) -> std::sync::RwLockWriteGuard<'_, State> {
 /// it has run and how long its thread has been silent.
 #[derive(Debug, Clone, Default)]
 pub struct Listed {
-    /// Its `devices` carry their names alone.
+    /// Its `devices` carry their names and addresses alone.
     pub devices: api::Devices,
     pub ran: Duration,
     pub silent: Duration,
@@ -1496,10 +1496,11 @@ pub fn listed(s: &Shared, now: Instant) -> Listed {
             interface: st.interface.clone(),
             error: st.error.clone(),
             devices: st
-                .names()
-                .into_iter()
-                .map(|name| api::Device {
-                    name,
+                .devices
+                .values()
+                .map(|e| api::Device {
+                    name: e.device.name.clone(),
+                    address: e.device.arc.to_string(),
                     ..api::Device::default()
                 })
                 .collect(),

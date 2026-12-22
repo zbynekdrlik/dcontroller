@@ -235,6 +235,7 @@ fn project(app: Option<&str>) -> String {
         "bkshading" => "shading",
         "dlisten" | "dsend" => "dstack",
         "machine" => "camera-box",
+        svc::HUB_APP => "dstack",
         own => own,
     }
     .to_owned()
@@ -386,6 +387,7 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
     readers(r, &mut look);
     let mut gone = boxes(r, &mut look);
     event(entries, r, &mut gone, &mut look);
+    hubs(entries, r, &gone, &mut look);
     let unstored = captures(r, &gone, &mut look) | lines(entries, r, &gone, &mut look);
     obs_trouble(r, &mut look);
     restarts(r, &mut look);
@@ -569,7 +571,7 @@ fn network(entries: &[Entry], r: &Reads, look: &mut Look) {
                     .nodes
                     .iter()
                     .any(|x| same(&x.name, n) && node_gone(x).is_some() && is(n)),
-                Some(("production", id)) => is(id),
+                Some(("production" | "mdns-hub", id)) => is(id),
                 Some(("event", name)) => entries
                     .iter()
                     .find(|e| e.name.trim() == name)
@@ -888,6 +890,85 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
     }
 }
 
+/// The PCs' mDNS hubs (#307): one that answered and no longer does, or
+/// reads bad, takes its PC's Dante devices off the network, so their
+/// entries are its parts. On a PC that is off as a whole (its video node,
+/// or every other service of it, silent too) the alarm that says so takes
+/// the hub and the PC's other entries; the hub's own stands when none does.
+fn hubs(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) {
+    for hub in r.services.iter().filter(|s| s.mdns_hub()) {
+        let key = format!("mdns-hub:{}", hub.id);
+        if hub.error.is_none() && secs(hub.age_s) > STUCK {
+            continue;
+        }
+        if hub.state().0 != "bad" {
+            look.insert(key, Verdict::Over(""));
+            continue;
+        }
+        let silent = hub.error.is_some();
+        let mut others = r
+            .services
+            .iter()
+            .filter(|s| s.id != hub.id && hub.same_pc(s))
+            .peekable();
+        let off = silent && others.peek().is_some() && others.all(svc::Service::unreachable);
+        let on_pc = |e: &Entry| {
+            let read = e.read();
+            match read.kind {
+                api::ReadKind::Service => {
+                    same(&read.target, &hub.id)
+                        || (off
+                            && r.services
+                                .iter()
+                                .any(|s| same(&s.id, &read.target) && hub.same_pc(s)))
+                }
+                api::ReadKind::Device => {
+                    let listed = &r.dante.devices.devices;
+                    !listed.iter().any(|d| same(&d.name, &read.target))
+                        && r.dante_at
+                            .get(&read.target.to_ascii_lowercase())
+                            .is_some_and(|a| hub.on_pc(a))
+                }
+                _ => false,
+            }
+        };
+        let said = |e: &&Entry| {
+            e.read().kind == api::ReadKind::Service
+                && on_pc(e)
+                && matches!(look.get(&event_key(e)), Some(Verdict::Wrong(_)))
+        };
+        let of = gone
+            .iter()
+            .find(|g| silent && g.service(hub))
+            .map(|g| g.key.clone())
+            .or_else(|| entries.iter().find(said).map(event_key))
+            .unwrap_or_else(|| key.clone());
+        let parts: Vec<String> = entries
+            .iter()
+            .filter(|e| on_pc(e))
+            .map(event_key)
+            .filter(|k| *k != of && matches!(look.get(k), Some(Verdict::Wrong(_))))
+            .collect();
+        for part in parts {
+            look.insert(part, Verdict::Part(of.clone()));
+        }
+        let v = if of == key {
+            let pc = hub.machine.as_ref().map_or(&hub.host, |m| &m.name);
+            let words = if silent {
+                format!("mDNS hub on {pc} does not answer")
+            } else {
+                format!("mDNS hub on {pc}: {}", hub.state().1)
+            };
+            let mut w = wrong(words, &project(hub.app.as_deref()), ENTRY);
+            w.read = at(api::ReadKind::Service, &hub.id);
+            Verdict::Wrong(w)
+        } else {
+            Verdict::Part(of)
+        };
+        look.insert(key, v);
+    }
+}
+
 /// An entry's alarm: its name, its state and why, as the Map's tile says
 /// it; who can act by what its read names.
 fn entry_wrong(i: &api::ReadyItem, r: &Reads) -> Wrong {
@@ -1154,6 +1235,8 @@ fn no_longer(key: &str, entries: &[Entry], r: &Reads) -> Option<&'static str> {
             (heard && !d.devices.devices.iter().any(|x| same(&x.name, name)))
                 .then_some("no longer on the network")
         }
+        "mdns-hub" => (r.ran >= START && !r.services.iter().any(|s| same(&s.id, name)))
+            .then_some("no longer asked"),
         "clock-service" => match r.clocks.services.iter().find(|n| n.node == name) {
             None => (r.ran >= START).then_some("no longer asked"),
             Some(n) => (n.may_be_off && n.error.as_deref().is_some_and(|e| e != svc::NOT_ASKED))
