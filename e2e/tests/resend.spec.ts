@@ -6,18 +6,19 @@ import { nav, newEntries, root, routed, run } from "../env";
 
 // Resend on the Map line (#219, dstack #524, mockup v2): two dstack-dev of
 // the `normal` profile, a source that serves resends (10.199.0.4) and a
-// receiver whose endpoint asks (10.199.0.3). The line's one action switches
-// the link on and off, confirmed and logged. The namespace loses nothing by
-// itself, so netem drops a share of the flow's packets to the receiver
-// (its RX flow ports): the receiver asks them again, the server reads what
-// it recovered, and the line, its tiles and its chart show it; dropping
-// the resends too leaves holes still missing, and the line turns red. With
-// no line from the source any more, the link still on is switched off on
-// the receiver's own panel. The test device (`low_latency`) refuses a
-// switch of its own line. dstack v0.6.278's receiver counts what it gave
-// up itself (#219: "still missing" is exact). The source renamed outside
-// dcontroller (#217): its receiver's link moves to the new name only with
-// the confirmed re-route, and back.
+// receiver whose endpoint asks (10.199.0.3). Since dstack v0.6.313 (#164)
+// the link is on by itself; the line's one action switches it off and on,
+// confirmed and logged. The namespace loses nothing by itself, so netem
+// drops a share of the flow's packets to the receiver (its RX flow ports):
+// the receiver asks them again, the server reads what it recovered, and the
+// line, its tiles and its chart show it; dropping the resends too leaves
+// holes still missing, the line turns red, and after 60 s without a lease
+// the receiver's own record says why, amber on its box. The source renamed
+// outside dcontroller (#217): a link switched off stays off under the new
+// name only with the confirmed re-route, and back. The test device
+// (`low_latency`) lists no link, so its line has no switch; a receiver
+// older than v0.6.313 (the real answer passed on as one) has one on every
+// line, and a refusal shows at it.
 const DEVICE = "dc-e2e-device";
 const SOURCE = "dc-e2e-resend-src";
 const RESEND = "dc-e2e-resend";
@@ -75,8 +76,8 @@ async function stop(child: ChildProcess) {
   }
 }
 
-test("a resend link is switched on only on a confirmed click, recovers what the network lost, shows what stays missing, follows a confirmed re-route, and a refusal shows at the button", async ({ page }) => {
-  test.setTimeout(720_000);
+test("a resend link is on by itself, recovers what the network lost, shows what stays missing and why, is switched only on a confirmed click, stays off through a confirmed re-route, and a refusal shows at the button", async ({ page }) => {
+  test.setTimeout(900_000);
   const msgs = watch(page);
   const json = async (path: string) => (await page.request.get(path)).json();
   const lineFrom = async (from: string) => ((await json("/api/links")).resend as any[]).find((l) => l.from === from && l.to === RESEND) ?? null;
@@ -105,17 +106,19 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
       data: { rx_device: RESEND, rx_channel: 1, source: { channel: "Out L", device: SOURCE } },
     });
     expect((await sub.json()).ok).toBe(true);
-    // The receivers answer their resend state (dstack v0.6.271) with their
-    // ability; the link is off by default.
+    // The receivers answer their resend state with their ability; the link
+    // is on by itself and works.
     await expect.poll(answers, { timeout: 30_000 }).toEqual(expect.arrayContaining([`${RESEND} asks`, `${DEVICE} low_latency`]));
-    expect((await line())?.on ?? false).toBe(false);
+    await expect.poll(async () => (await line())?.state, { timeout: 60_000 }).toBe("granted");
+    expect(await line()).toMatchObject({ on: true, automatic: true });
     const before = await logged();
 
     await page.goto(`/${LINE}`);
     const button = page.getByTestId("map-resend");
-    await expect(button).toHaveText("Resend: off", { timeout: 30_000 });
-    await expect(button).toHaveAttribute("aria-pressed", "false");
+    await expect(button).toHaveText("Resend: on", { timeout: 30_000 });
+    await expect(button).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("map-title")).toHaveText(`${SOURCE} → ${RESEND}`);
+    await expect(page.getByTestId("map-state")).toContainText("resend on", { timeout: 15_000 });
 
     // A dismissed confirm asks the server nothing.
     page.once("dialog", (d) => d.dismiss());
@@ -124,31 +127,39 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     expect(posts).toEqual([]);
     expect(newEntries(before, await logged())).toEqual([]);
 
-    // Switched on: the question names the line; the state read again.
-    let asked = "";
-    page.once("dialog", (d) => {
-      asked = d.message();
-      d.accept();
-    });
-    await button.click();
-    await expect(page.getByTestId("map-resend-note")).toHaveText("Resend on", { timeout: 15_000 });
-    // The links were read again before the answer shows: the button is
-    // free and says the new state at once.
-    await expect(button).toBeEnabled({ timeout: 1_000 });
-    await expect(button).toHaveText("Resend: on", { timeout: 1_000 });
-    expect(asked).toBe(`Switch resend on: ${RESEND} ← ${SOURCE}?\nLost packets from ${SOURCE} are asked again.`);
-    expect(posts.map((p) => JSON.parse(p))).toEqual([{ receiver: RESEND, source: SOURCE, on: true }]);
-    await expect(button).toHaveText("Resend: on", { timeout: 15_000 });
-    await expect(button).toHaveAttribute("aria-pressed", "true");
-    expect((await logged())[0]).toMatchObject({ user: "local", rx_device: RESEND, rx_label: SOURCE, name_before: "off", name_asked: "on", name_after: "on", ok: true, message: "switched on" });
+    // Switched off, then on: the question names the line; the state read
+    // again before the answer shows, so the button is free and says the
+    // new state at once.
+    const press = async (to: "on" | "off") => {
+      let asked = "";
+      page.once("dialog", (d) => {
+        asked = d.message();
+        d.accept();
+      });
+      await button.click();
+      await expect(page.getByTestId("map-resend-note")).toHaveText(`Resend ${to}`, { timeout: 15_000 });
+      await expect(button).toBeEnabled({ timeout: 1_000 });
+      await expect(button).toHaveText(`Resend: ${to}`, { timeout: 1_000 });
+      await expect(button).toHaveAttribute("aria-pressed", to === "on" ? "true" : "false");
+      expect(asked).toBe(
+        `Switch resend ${to}: ${RESEND} ← ${SOURCE}?\nLost packets from ${SOURCE} are ${to === "on" ? "asked again" : "no longer asked again"}.`,
+      );
+      expect(JSON.parse(posts[posts.length - 1])).toEqual({ receiver: RESEND, source: SOURCE, on: to === "on" });
+      const was = to === "on" ? "off" : "on";
+      expect((await logged())[0]).toMatchObject({ user: "local", rx_device: RESEND, rx_label: SOURCE, name_before: was, name_asked: to, name_after: to, ok: true, message: `switched ${to}` });
+    };
+    await press("off");
+    await expect(page.getByTestId("map-state")).toContainText("resend off", { timeout: 15_000 });
+    expect(await line()).toMatchObject({ on: false, state: "off" });
+    await press("on");
+    expect(posts.length).toBe(2);
     // The source answers: on and working.
     await expect.poll(async () => (await line())?.state, { timeout: 30_000 }).toBe("granted");
     await expect(page.getByTestId("map-state")).toContainText("resend on", { timeout: 15_000 });
     const hash = await page.evaluate(() => location.hash);
     const label = page.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
-    // Its recovered in the window next to the latency (0 on a first run;
-    // a run before this one within 5 min left its counts).
-    await expect(label).toContainText(/↻ \d/, { timeout: 15_000 });
+    // Its recovered in the window stands next to the latency once there is
+    // any (a run before this one within 5 min left its counts).
     const was = (await line()).recovered[0];
 
     // The network loses a tenth of the flow's packets: asked again and
@@ -193,8 +204,25 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     // said in the tile's hover.
     expect((await line()).exact).toBe(true);
     await expect(page.getByTestId("map-missing")).toHaveAttribute("title", /own count of packets given up/);
+    // No lease for 60 s: the receiver's own ARC record says why (dstack
+    // v0.6.313), amber on its box, the source in the hover.
+    const word = async () => ((await json("/api/devices")).devices as any[]).find((d) => d.name === RESEND)?.resend_missing ?? null;
+    await expect.poll(word, { timeout: 150_000, intervals: [2_000] }).toBe("silent");
+    await page.goto("/#map");
+    const box = page.locator(`g.node[data-node="${RESEND}"]:not(.row):not(.machine)`);
+    await expect(box.getByTestId("map-node-resend")).toHaveText("resend: no answer", { timeout: 30_000 });
+    await expect(box.getByTestId("map-node-resend")).toHaveClass(/\bwarn\b/);
+    await expect(box.locator(":scope > title")).toContainText(`lost packets are not asked again from ${SOURCE}`);
     tc("qdisc", "del", "dev", "lo", "root");
     shaped = false;
+    // The lease is back, and the word goes.
+    await expect.poll(word, { timeout: 90_000, intervals: [2_000] }).toBeNull();
+    await expect(box.getByTestId("map-node-resend")).toHaveCount(0, { timeout: 30_000 });
+
+    // Switched off before the source is renamed: somebody's choice.
+    await page.goto(`/${LINE}`);
+    await expect(button).toHaveText("Resend: on", { timeout: 30_000 });
+    await press("off");
 
     // #217: the source renamed over its ARC (as Dante Controller does). The
     // server knows it across the rename by its MAC on its ARC port, its
@@ -212,56 +240,57 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
       await page.goto(`/#map/device/${to}`);
       const card = page.getByTestId("map-dev-renamed");
       await expect(card).toBeVisible({ timeout: 120_000 });
-      // Nothing switched by itself: the link is still on the old name.
-      expect((await lineFrom(from))?.on).toBe(true);
-      expect((await lineFrom(to))?.on ?? false).toBe(false);
       const seen = await logged();
       page.once("dialog", (d) => d.accept());
       await card.getByTestId("renamed-reroute").click();
       // The answer says what the re-route did to the link.
       await expect(page.getByTestId("renamed-note")).toHaveText(`Re-routed 1 receiver to ${to} · resend links moved to ${to}: ${RESEND}`, { timeout: 30_000 });
-      // Its resend link moved with the confirmed re-route: off for the old
-      // name, on for the new one, read back, each in Changes.
-      await expect.poll(async () => (await lineFrom(to))?.on ?? false, { timeout: 30_000 }).toBe(true);
-      expect((await lineFrom(from))?.on ?? false).toBe(false);
+      // The link switched off moved with the confirmed re-route: the old
+      // name forgotten, the new one off, read back, each in Changes.
+      await expect.poll(async () => (await lineFrom(to))?.state ?? "", { timeout: 60_000 }).toBe("off");
       const why = `with the re-route of ${from} to ${to}`;
-      const [on, off] = await logged();
+      const [off, on] = await logged();
       expect(newEntries(seen, await logged()).length).toBe(2);
-      expect(off).toMatchObject({ user: "local", rx_device: RESEND, rx_label: from, name_before: "on", name_asked: "off", name_after: "off", ok: true, message: `switched off (${why})` });
-      expect(on).toMatchObject({ user: "local", rx_device: RESEND, rx_label: to, name_before: "off", name_asked: "on", name_after: "on", ok: true, message: `switched on (${why})` });
+      expect(on).toMatchObject({ user: "local", rx_device: RESEND, rx_label: from, name_before: "off", name_asked: "on", name_after: "on", ok: true, message: `switched on (${why})` });
+      expect(off).toMatchObject({ user: "local", rx_device: RESEND, rx_label: to, name_before: "on", name_asked: "off", name_after: "off", ok: true, message: `switched off (${why})` });
     };
     await known(SOURCE);
     await follows(SOURCE, RENAMED);
-    // The re-routed line offers its link on.
+    // The re-routed line's switch is still off.
     await page.goto(`/#map/link/${RENAMED}/${RESEND}`);
-    await expect(page.getByTestId("map-resend")).toHaveText("Resend: on", { timeout: 30_000 });
+    await expect(page.getByTestId("map-resend")).toHaveText("Resend: off", { timeout: 30_000 });
     // Renamed back: the link follows back on the confirmed re-route.
     await known(RENAMED);
     await follows(RENAMED, SOURCE);
 
-    // Unsubscribed: no line from the source now. The link is still on, so
-    // the receiver's own panel offers its switch, named by its source.
+    await page.goto(`/${LINE}`);
+    await expect(button).toHaveText("Resend: off", { timeout: 30_000 });
+    await press("on");
+    await expect.poll(async () => (await line())?.state, { timeout: 30_000 }).toBe("granted");
+
+    // Unsubscribed: no flow, so no link and nothing to switch, on the
+    // receiver's own panel either.
     const unsub = await page.request.post("/api/subscription", { data: { rx_device: RESEND, rx_channel: 1, source: null } });
     expect((await unsub.json()).ok).toBe(true);
-    await expect.poll(async () => (await line())?.state, { timeout: 30_000 }).toBe("no_slot");
+    await expect.poll(async () => (await line())?.on ?? false, { timeout: 30_000 }).toBe(false);
     await page.goto(`/#map/device/${RESEND}`);
-    const orphan = page.getByTestId("map-resend");
-    await expect(orphan).toHaveText(`Resend from ${SOURCE}: on`, { timeout: 30_000 });
-    await expect(orphan).toHaveAttribute("aria-pressed", "true");
-    page.once("dialog", (d) => {
-      asked = d.message();
-      d.accept();
-    });
-    await orphan.click();
-    // Off: the switch goes with the link.
-    await expect(orphan).toHaveCount(0, { timeout: 15_000 });
-    expect(asked).toBe(`Switch resend off: ${RESEND} ← ${SOURCE}?\nLost packets from ${SOURCE} are no longer asked again.`);
-    expect((await line())?.on ?? false).toBe(false);
-    expect((await logged())[0]).toMatchObject({ rx_device: RESEND, rx_label: SOURCE, name_before: "on", name_asked: "off", name_after: "off", ok: true, message: "switched off" });
+    await expect(page.getByTestId("map-changes")).toBeVisible({ timeout: 30_000 });
+    await expect(button).toHaveCount(0);
 
-    // The test device is `low_latency`: its own line's switch is refused
-    // by the device; the key stays at the button, its words in the hover.
+    // The test device is `low_latency`: it never asks and lists no link, so
+    // its own line has no switch.
     await page.goto(`/${SELF}`);
+    await expect(page.getByTestId("map-act-latency")).toBeVisible({ timeout: 30_000 });
+    await expect(button).toHaveCount(0);
+    // A receiver older than v0.6.313 has a switch on every line (the real
+    // answer passed on as one); the device's refusal is real: the key stays
+    // at the button, its words in the hover.
+    await page.route("**/api/links", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const d of body.resend_devices) d.automatic = false;
+      await route.fulfill({ response, json: body });
+    });
     await expect(button).toHaveText("Resend: off", { timeout: 30_000 });
     page.once("dialog", (d) => d.accept());
     await button.click();
@@ -271,14 +300,15 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
     await expect(note).toHaveAttribute("title", /^refused: low_latency \(/);
     await expect(button).toHaveText("Resend: off");
     expect((await logged())[0]).toMatchObject({ rx_device: DEVICE, rx_label: DEVICE, name_asked: "on", name_after: "off", ok: false });
+    await page.unroute("**/api/links");
 
     // Changes names each switch.
     await nav(page, "changes");
     const rows = page.locator('[data-testid="change-row"][data-kind="resend"]');
     await expect(rows.first()).toContainText(`resend @ ${DEVICE} ← ${DEVICE}`, { timeout: 15_000 });
-    // This run's seven (on, off and on again with each re-route, off, the
+    // This run's nine (off, on, off, the two of each re-route, on, the
     // refusal), whatever earlier runs left.
-    expect(newEntries(before, await logged()).length).toBe(7);
+    expect(newEntries(before, await logged()).length).toBe(9);
     await expect(rows.filter({ hasText: `resend @ ${RESEND} ← ${SOURCE}` }).nth(1)).toBeVisible();
   } finally {
     if (shaped) tc("qdisc", "del", "dev", "lo", "root");
@@ -287,10 +317,8 @@ test("a resend link is switched on only on a confirmed click, recovers what the 
         const arc = ((await json("/api/devices")).devices as any[]).find((d) => d.name === renamed)?.address;
         if (arc) execFileSync(ARC, [routed.ip, arc, "device", "0", SOURCE]);
       } catch {}
-      await page.request.post("/api/resend", { data: { receiver: RESEND, source: renamed, on: false } }).catch(() => {});
     }
-    // Off whatever happened above, then the devices go.
-    await page.request.post("/api/resend", { data: { receiver: RESEND, source: SOURCE, on: false } }).catch(() => {});
+    // The devices go; their state files are removed at the next start.
     await page.request.post("/api/subscription", { data: { rx_device: RESEND, rx_channel: 1, source: null } }).catch(() => {});
     for (const c of children) await stop(c);
     await expect

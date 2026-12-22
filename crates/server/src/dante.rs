@@ -704,6 +704,16 @@ impl State {
             .collect()
     }
 
+    /// The listed devices that are no dstack device (their ARC record
+    /// names no `dstack_vers`), by name.
+    pub fn hardware(&self) -> Vec<String> {
+        self.devices
+            .values()
+            .filter(|e| !e.device.txt.contains_key(dstack::announce::VERSION_KEY))
+            .map(|e| e.device.name.clone())
+            .collect()
+    }
+
     /// The listed devices at `ip`, sorted by name (case aside).
     pub fn names_at(&self, ip: Ipv4Addr) -> Vec<String> {
         let mut out: Vec<String> = self
@@ -833,6 +843,7 @@ impl State {
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
                     leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
+                    resend_missing: e.device.resend_missing().map(|m| m.word().to_owned()),
                     mdns_via: e.device.mdns_via().map(|v| v.word().to_owned()),
                     dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
                     // Filled by the server (`dstackver`).
@@ -1341,6 +1352,12 @@ fn run(
                         }
                         None => {}
                     }
+                }
+                // Why its lost packets are not asked again (#164).
+                if let Change::Added(d) | Change::Changed(d) = &change
+                    && let Some(m) = d.resend_missing()
+                {
+                    warn!(device = %d.name, arc = %d.arc, reason = m.word(), "dante: a source gives the device no resends (dstack_resend)")
                 }
                 write(state).apply(change);
                 continue; // take every queued change before reading
@@ -2472,5 +2489,36 @@ mod tests {
         };
         assert_eq!(of("ours").as_deref(), Some("0.6.280"));
         assert_eq!(of("theirs"), None);
+    }
+
+    #[test]
+    fn why_a_receiver_has_no_resends_comes_from_its_arc_record() {
+        // dstack v0.6.313 (#164): `dstack_resend` only while a linked
+        // source has given no lease for 60 s.
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let with = |name: &str, last: u8, word: Option<&str>| {
+            let mut d = dev(name, last);
+            if let Some(w) = word {
+                d.txt.insert(dstack::announce::RESEND_KEY.into(), w.into());
+            }
+            d
+        };
+        for (k, word) in ["silent", "no_flow", "too_wide", "no_record", "not_asked"]
+            .into_iter()
+            .enumerate()
+        {
+            s.apply(Change::Added(with(word, k as u8 + 1, Some(word))));
+        }
+        s.apply(Change::Added(with("fine", 10, None)));
+        s.apply(Change::Added(with("odd", 11, Some("granted"))));
+        for d in s.view().devices {
+            let want = (!["fine", "odd"].contains(&d.name.as_str())).then(|| d.name.clone());
+            assert_eq!(d.resend_missing, want, "{}", d.name);
+        }
+        // The lease is back: the key goes, and the word with it.
+        s.apply(Change::Changed(with("silent", 1, None)));
+        let devices = s.view().devices;
+        let back = devices.iter().find(|d| d.name == "silent").unwrap();
+        assert_eq!(back.resend_missing, None);
     }
 }

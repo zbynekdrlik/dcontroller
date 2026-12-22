@@ -316,6 +316,9 @@ pub struct Node {
     /// A Dante device that announces itself although its PC's mDNS hub runs
     /// (#307, `mdnshub`): an amber trouble of its own.
     pub past_hub: bool,
+    /// A dstack receiver whose lost packets are not asked again (#164,
+    /// `resend::missing`): an amber trouble of its own.
+    pub resend_missing: Option<crate::resend::Missing>,
     /// A dstack device's version (#277), and its words when it is behind
     /// the rig's pin: an amber trouble of its own (`dstackver::of`).
     pub dstack: Option<String>,
@@ -394,6 +397,7 @@ impl Node {
             lamp: None,
             leg_open: false,
             past_hub: false,
+            resend_missing: None,
             dstack: None,
             dstack_off: None,
             lead: None,
@@ -1236,6 +1240,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             tx,
             rx,
             leg_open: crate::leg::open(dev.leg_filter.as_deref()),
+            resend_missing: crate::resend::missing(dev.resend_missing.as_deref(), links, &dev.name),
             dstack,
             dstack_off,
             ..Node::new(

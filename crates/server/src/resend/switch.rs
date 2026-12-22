@@ -20,7 +20,7 @@ use dstack::info::client;
 use dstack::info::resend_links::{Outcome, ResendState, Switched};
 use tracing::{info, warn};
 
-use super::{Latest, WAIT, line_state};
+use super::{Latest, WAIT, automatic_links, listed};
 use crate::change::Changes;
 use crate::dante;
 use crate::history::unix_now;
@@ -47,6 +47,8 @@ pub struct Done {
     pub message: String,
     /// The state read after the switch, to show at once.
     pub read: Option<ResendState>,
+    /// The device says its link was so already: nothing changed.
+    pub unchanged: bool,
 }
 
 /// What an outcome says, and whether the link is as asked.
@@ -61,11 +63,18 @@ pub fn outcome(o: Outcome, on: bool) -> (bool, String) {
         ),
         Outcome::NoEndpoint => (
             false,
-            "refused: no_endpoint (no resend endpoint asks on the device; a restart with the link in its state brings it)".to_owned(),
+            "refused: no_endpoint (no resend endpoint asks on the device)".to_owned(),
         ),
         Outcome::TooMany => (
             false,
-            "refused: too_many (8 links are on already)".to_owned(),
+            // Up to dstack v0.6.312 the links on are kept, 8 at most; from
+            // v0.6.313 those switched off, 64 at most.
+            if on {
+                "refused: too_many (8 links are on already)"
+            } else {
+                "refused: too_many (64 links are switched off already)"
+            }
+            .to_owned(),
         ),
         Outcome::BadRequest => (
             false,
@@ -80,10 +89,11 @@ pub fn outcome(o: Outcome, on: bool) -> (bool, String) {
 
 /// Switches the link from `source` of the receiver behind `link` to `on`:
 /// read, switch, read again. A receiver that does not answer its state
-/// is not switched.
-pub fn switch_with(link: &mut impl Link, source: &str, on: bool) -> Done {
+/// is not switched. An `automatic` receiver lists a source only while a
+/// flow comes from it: else its answer says what the link was and is.
+pub fn switch_with(link: &mut impl Link, source: &str, on: bool, automatic: bool) -> Done {
     let before = match link.read() {
-        Ok(s) => line_state(&s, source).0,
+        Ok(s) => listed(&s, source, automatic),
         Err(e) => {
             return Done {
                 before: None,
@@ -93,6 +103,7 @@ pub fn switch_with(link: &mut impl Link, source: &str, on: bool) -> Done {
                     "refused: the receiver does not answer its resend state ({e}): nothing switched"
                 ),
                 read: None,
+                unchanged: false,
             };
         }
     };
@@ -100,7 +111,13 @@ pub fn switch_with(link: &mut impl Link, source: &str, on: bool) -> Done {
     // Read again whatever the switch answered: a switch that seemed to get
     // no answer may still have been taken.
     let read = link.read().ok();
-    let read_back = read.as_ref().map(|s| line_state(s, source).0);
+    let read_back = read.as_ref().and_then(|s| listed(s, source, automatic));
+    let before = before.or(match &sent {
+        Ok(sw) if sw.outcome == Outcome::Done => Some(!on),
+        Ok(sw) if sw.outcome == Outcome::Unchanged => Some(on),
+        _ => None,
+    });
+    let unchanged = matches!(&sent, Ok(sw) if sw.outcome == Outcome::Unchanged);
     let on_off = |b: bool| if b { "on" } else { "off" };
     let (ok, message, after) = match sent {
         Err(e) => (false, format!("no answer to the switch ({e})"), read_back),
@@ -109,7 +126,15 @@ pub fn switch_with(link: &mut impl Link, source: &str, on: bool) -> Done {
             // The fresh read; without one, what the switch's own answer
             // read back.
             let after = read_back.unwrap_or(sw.linked);
-            if taken && after != on {
+            if automatic && sw.outcome == Outcome::Unchanged && on && !after {
+                // Not among the links switched off, and listed off all the
+                // same: a slot with counts left of another source.
+                (
+                    false,
+                    "refused: no dstack source (it serves no resends)".to_owned(),
+                    Some(after),
+                )
+            } else if taken && after != on {
                 (
                     false,
                     format!("{words}, but it reads back {}", on_off(after)),
@@ -121,11 +146,12 @@ pub fn switch_with(link: &mut impl Link, source: &str, on: bool) -> Done {
         }
     };
     Done {
-        before: Some(before),
+        before,
         after,
         ok,
         message,
         read,
+        unchanged,
     }
 }
 
@@ -168,6 +194,15 @@ pub fn logged(message: &str, because: &str) -> String {
     }
 }
 
+/// Which switches go to Changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Log {
+    /// Every one: a user asked for it.
+    Every,
+    /// Not one that found the link as asked: it only asked how it is.
+    Changed,
+}
+
 /// The switches, one at a time.
 #[derive(Debug, Default)]
 pub struct Switcher {
@@ -199,11 +234,53 @@ impl Switcher {
         req: &api::ResendSwitch,
         because: &str,
     ) -> api::ResendReply {
+        let done = self.logged(dante, latest, changes, user, req, because, Log::Every);
+        if done.ok {
+            dapi::SceneReply {
+                ok: true,
+                message: done.message,
+                value: done.after,
+            }
+        } else {
+            Err(done.message).into()
+        }
+    }
+
+    /// Switches the link on as part of another confirmed change (a
+    /// re-route) and logs it only when it was off, or was not switched.
+    pub fn clear_off(
+        &self,
+        dante: &dante::Shared,
+        latest: &Latest,
+        changes: &Changes,
+        user: &str,
+        (receiver, source): (&str, &str),
+        because: &str,
+    ) -> Done {
+        let req = api::ResendSwitch {
+            receiver: receiver.to_owned(),
+            source: source.to_owned(),
+            on: true,
+        };
+        self.logged(dante, latest, changes, user, &req, because, Log::Changed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn logged(
+        &self,
+        dante: &dante::Shared,
+        latest: &Latest,
+        changes: &Changes,
+        user: &str,
+        req: &api::ResendSwitch,
+        because: &str,
+        log: Log,
+    ) -> Done {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let (receiver, source) = (req.receiver.trim(), req.source.trim());
         info!(%user, %receiver, %source, on = req.on, %because, "resend: switch asked");
         // The receiver as discovery names it (the log, the kept read).
-        let (done, receiver) = self.run(dante, receiver, source, req.on);
+        let (mut done, receiver, automatic) = self.run(dante, receiver, source, req.on);
         let receiver = receiver.as_str();
         let named = |b: Option<bool>| b.map(|on| if on { "on" } else { "off" }.to_owned());
         if done.ok {
@@ -211,7 +288,7 @@ impl Switcher {
         } else {
             warn!(%user, %receiver, %source, on = req.on, message = %done.message, "resend: not switched");
         }
-        changes.log_made(&dapi::ChangeEntry {
+        let entry = dapi::ChangeEntry {
             at: u64::try_from(unix_now()).unwrap_or(0),
             user: user.to_owned(),
             kind: "resend".to_owned(),
@@ -224,23 +301,26 @@ impl Switcher {
             ok: done.ok,
             message: logged(&done.message, because),
             ..dapi::ChangeEntry::default()
-        });
-        if let Some(s) = done.read {
+        };
+        if log == Log::Every || !done.unchanged {
+            changes.log_made(&entry);
+        }
+        if let Some(s) = done.read.take() {
             // The newest read: shown at once (and its change logged).
-            super::keep(latest, receiver, s, Instant::now());
+            super::keep(latest, receiver, s, automatic, Instant::now());
         }
-        if done.ok {
-            dapi::SceneReply {
-                ok: true,
-                message: done.message,
-                value: done.after,
-            }
-        } else {
-            Err(done.message).into()
-        }
+        done
     }
 
-    fn run(&self, dante: &dante::Shared, receiver: &str, source: &str, on: bool) -> (Done, String) {
+    /// The switch, the receiver as discovery names it, and whether its
+    /// links are automatic.
+    fn run(
+        &self,
+        dante: &dante::Shared,
+        receiver: &str,
+        source: &str,
+        on: bool,
+    ) -> (Done, String, bool) {
         let refused = |message: String| {
             (
                 Done {
@@ -249,8 +329,10 @@ impl Switcher {
                     ok: false,
                     message,
                     read: None,
+                    unchanged: false,
                 },
                 receiver.to_owned(),
+                false,
             )
         };
         for name in [receiver, source] {
@@ -279,7 +361,12 @@ impl Switcher {
             receiver: &dev.name,
             source,
         };
-        (switch_with(&mut live, source, on), dev.name.clone())
+        let automatic = automatic_links(&dev);
+        (
+            switch_with(&mut live, source, on, automatic),
+            dev.name.clone(),
+            automatic,
+        )
     }
 }
 

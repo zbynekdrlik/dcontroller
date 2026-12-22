@@ -791,9 +791,12 @@ async fn links(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Li
     tokio::task::spawn_blocking(move || {
         let mut l = s.history.links(now)?;
         // The resend links (#219): each line's state and windows.
-        let listed = s.dante.read().unwrap_or_else(|e| e.into_inner()).names();
+        let (listed, hardware) = {
+            let d = s.dante.read().unwrap_or_else(|e| e.into_inner());
+            (d.names(), d.hardware())
+        };
         // Its error never takes the Map's other figures with it.
-        match resend::links_part(&s.resend, &s.history, &listed, now) {
+        match resend::links_part(&s.resend, &s.history, &listed, &hardware, now) {
             Ok(part) => (l.resend, l.resend_devices) = part,
             Err(e) => tracing::error!(error = %e, "links: the resend part not read"),
         }

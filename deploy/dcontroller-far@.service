@@ -7,6 +7,9 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+# Approved on the Dante leg: dstack's leg filter lets only this slice send
+# there (#309); a service in no filter's reach loses nothing by it.
+Slice=dleg.slice
 User=dcontroller
 Group=dcontroller
 # Its own process, not the server's: a dcontroller deploy restarts the

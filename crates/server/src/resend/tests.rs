@@ -36,6 +36,30 @@ fn read(started: u64, links: &[&str], slots: Vec<SlotEntry>) -> ResendState {
     }
 }
 
+/// `device`'s read, of a dstack before v0.6.313 (its links switched on one
+/// by one).
+fn by_hand(device: &str, state: ResendState) -> Read {
+    Read {
+        device: device.into(),
+        state,
+        automatic: false,
+        at: Instant::now(),
+    }
+}
+
+/// `device`'s read, of a dstack from v0.6.313 (every dstack source linked
+/// by itself).
+fn automatic(device: &str, state: ResendState) -> Read {
+    Read {
+        automatic: true,
+        ..by_hand(device, state)
+    }
+}
+
+fn no_hardware(_: &str) -> bool {
+    false
+}
+
 fn c(lost: u64, recovered: u64) -> Counts {
     Counts {
         asked: lost,
@@ -190,19 +214,19 @@ fn a_line_says_whether_it_is_on_and_the_worst_of_its_slots() {
             slot(4, "dsg", SlotState::Off, counts(7, 0)),
         ],
     );
-    assert_eq!(line_state(&s, "mbc-snv"), (true, "silent"));
-    assert_eq!(line_state(&s, "FAR"), (true, "multicast"));
+    assert_eq!(line_state(&s, "mbc-snv", false), (true, "silent"));
+    assert_eq!(line_state(&s, "FAR", false), (true, "multicast"));
     // On, no flow from it now.
-    assert_eq!(line_state(&s, "gone"), (true, "no_slot"));
+    assert_eq!(line_state(&s, "gone", false), (true, "no_slot"));
     // Off, listed for its counts.
-    assert_eq!(line_state(&s, "dsg"), (false, "off"));
-    assert_eq!(line_state(&s, "other"), (false, "off"));
+    assert_eq!(line_state(&s, "dsg", false), (false, "off"));
+    assert_eq!(line_state(&s, "other", false), (false, "off"));
     let ok = read(
         1,
         &["a"],
         vec![slot(1, "a", SlotState::Granted, counts(0, 0))],
     );
-    assert_eq!(line_state(&ok, "a"), (true, "granted"));
+    assert_eq!(line_state(&ok, "a", false), (true, "granted"));
 }
 
 /// A line's windows: recovered and still missing, nothing filled late.
@@ -218,8 +242,8 @@ fn win(rx: &str, tx: &str, recovered: [u64; 4], missing: [u64; 4]) -> store::Win
 
 #[test]
 fn the_links_part_has_every_read_line_and_every_line_with_counts() {
-    let reads = vec![(
-        "stream-obs".to_owned(),
+    let reads = vec![by_hand(
+        "stream-obs",
         read(
             1,
             &["mbc-snv"],
@@ -234,7 +258,7 @@ fn the_links_part_has_every_read_line_and_every_line_with_counts() {
         win("old-rx", "dsg", [0, 0, 0, 9], [0, 0, 0, 2]),
     ];
     let listed = ["mbc-snv".to_owned(), "dsg".to_owned()];
-    let (lines, devices) = lines(&reads, &windows, |n| name_in(&listed, n));
+    let (lines, devices) = lines(&reads, &windows, |n| name_in(&listed, n), no_hardware);
     type Row<'a> = (&'a str, &'a str, bool, &'a str, [u64; 4], [u64; 4]);
     let got: Vec<Row> = lines
         .iter()
@@ -271,6 +295,7 @@ fn the_links_part_has_every_read_line_and_every_line_with_counts() {
             ability: "asks".into(),
             serves: false,
             links_on: 1,
+            automatic: false,
         }]
     );
 }
@@ -423,7 +448,7 @@ fn stand(before: bool, after: Option<bool>, answer: Result<Switched, String>) ->
 #[test]
 fn a_switch_reads_before_and_after_and_says_what_it_came_to() {
     let mut s = stand(false, Some(true), answered(Outcome::Done, true));
-    let d = switch_with(&mut s, "mbc-snv", true);
+    let d = switch_with(&mut s, "mbc-snv", true, false);
     assert_eq!(s.asked, [true]);
     assert_eq!(
         (d.before, d.after, d.ok, d.message.as_str()),
@@ -435,6 +460,7 @@ fn a_switch_reads_before_and_after_and_says_what_it_came_to() {
         &mut stand(true, Some(true), answered(Outcome::Unchanged, true)),
         "MBC-SNV",
         true,
+        false,
     );
     assert_eq!((d.ok, d.message.as_str()), (true, "already on"));
     // Refused: the reason, nothing changed.
@@ -442,6 +468,7 @@ fn a_switch_reads_before_and_after_and_says_what_it_came_to() {
         &mut stand(false, Some(false), answered(Outcome::LowLatency, false)),
         "mbc-snv",
         true,
+        false,
     );
     assert!(!d.ok);
     assert!(
@@ -464,6 +491,7 @@ fn a_switch_reads_before_and_after_and_says_what_it_came_to() {
         &mut stand(false, Some(false), answered(Outcome::Done, true)),
         "mbc-snv",
         true,
+        false,
     );
     assert_eq!(
         (d.ok, d.message.as_str(), d.after),
@@ -474,6 +502,7 @@ fn a_switch_reads_before_and_after_and_says_what_it_came_to() {
         &mut stand(true, None, answered(Outcome::Done, false)),
         "mbc-snv",
         false,
+        false,
     );
     assert_eq!((d.ok, d.after, d.read.is_none()), (true, Some(false), true));
     // No answer to the switch, but it was taken: shown as read.
@@ -481,6 +510,7 @@ fn a_switch_reads_before_and_after_and_says_what_it_came_to() {
         &mut stand(false, Some(true), Err("no reply".into())),
         "mbc-snv",
         true,
+        false,
     );
     assert_eq!((d.ok, d.after), (false, Some(true)));
     assert!(d.message.starts_with("no answer to the switch"));
@@ -493,7 +523,7 @@ fn a_receiver_that_does_not_answer_its_state_is_not_switched() {
         answer: answered(Outcome::Done, true),
         asked: Vec::new(),
     };
-    let d = switch_with(&mut s, "mbc-snv", true);
+    let d = switch_with(&mut s, "mbc-snv", true, false);
     assert!(s.asked.is_empty());
     assert_eq!((d.before, d.after, d.ok), (None, None, false));
     assert!(d.message.contains("does not answer its resend state"));
@@ -535,14 +565,14 @@ fn a_read_asked_before_a_newer_kept_one_does_not_replace_it() {
     // The reader asks; meanwhile a switch keeps its fresh read (link on).
     let asked = Instant::now();
     std::thread::sleep(Duration::from_millis(5));
-    keep(&latest, "stream-obs", on.clone(), Instant::now());
+    keep(&latest, "stream-obs", on.clone(), false, Instant::now());
     // The reader's older read (link still off) comes back: not kept.
-    keep(&latest, "stream-obs", off.clone(), asked);
+    keep(&latest, "stream-obs", off.clone(), false, asked);
     let kept = |l: &Latest| l.read().unwrap()["stream-obs"].state.links_total;
     assert_eq!(kept(&latest), 1);
     // A read asked after it is kept.
     std::thread::sleep(Duration::from_millis(5));
-    keep(&latest, "Stream-OBS", off, Instant::now());
+    keep(&latest, "Stream-OBS", off, false, Instant::now());
     assert_eq!(kept(&latest), 0);
     assert_eq!(latest.read().unwrap()["stream-obs"].device, "Stream-OBS");
 }
@@ -566,6 +596,11 @@ fn only_a_dstack_device_that_answers_the_resend_state_is_asked() {
     assert!(!answers_resend(&dev(&[(VERSION_KEY, "0.6.264")])));
     assert!(!answers_resend(&dev(&[("mf", "Audinate")])));
     assert!(!answers_resend(&dev(&[(VERSION_KEY, "new")])));
+    // From v0.6.313 its links are automatic.
+    assert!(automatic_links(&dev(&[(VERSION_KEY, "0.6.313")])));
+    assert!(automatic_links(&dev(&[(VERSION_KEY, "0.7.0")])));
+    assert!(!automatic_links(&dev(&[(VERSION_KEY, "0.6.312")])));
+    assert!(!automatic_links(&dev(&[("mf", "Audinate")])));
 }
 
 /// A version-2 read (dstack v0.6.278): each slot carries `given_up`.
@@ -658,16 +693,16 @@ fn a_version_1_read_keeps_the_estimate_and_fills_nothing() {
 #[test]
 fn a_line_says_whether_its_receiver_counts_still_missing_exactly_and_what_was_filled() {
     let reads = vec![
-        (
-            "new-rx".to_owned(),
+        by_hand(
+            "new-rx",
             read2(
                 1,
                 &["src"],
                 vec![slot(1, "src", SlotState::Granted, given(0, 0, 0))],
             ),
         ),
-        (
-            "old-rx".to_owned(),
+        by_hand(
+            "old-rx",
             read(
                 1,
                 &["src"],
@@ -683,7 +718,7 @@ fn a_line_says_whether_its_receiver_counts_still_missing_exactly_and_what_was_fi
         // Counts from a source it no longer lists, into a version-2 reader.
         win("new-rx", "gone", [0, 0, 0, 7], [0; 4]),
     ];
-    let (lines, _) = lines(&reads, &windows, str::to_owned);
+    let (lines, _) = lines(&reads, &windows, str::to_owned, no_hardware);
     let line = |to: &str, from: &str| {
         lines
             .iter()
@@ -749,5 +784,128 @@ fn a_switch_asked_by_a_re_route_says_so_in_the_log() {
     assert_eq!(
         switch::logged("switched off", "with the re-route of a to b"),
         "switched off (with the re-route of a to b)"
+    );
+}
+
+/// What a dstack from v0.6.313 lists: a slot only of a dstack source, or
+/// of one with counts left; its links are the sources linked now.
+#[test]
+fn an_automatic_receivers_line_is_known_only_while_it_lists_the_source() {
+    let s = read2(
+        1,
+        &["mics"],
+        vec![
+            slot(1, "Mics", SlotState::Granted, given(0, 0, 0)),
+            slot(2, "desk", SlotState::Off, given(0, 0, 0)),
+            // The ninth link and later are not named (8 names a page).
+            slot(3, "ninth", SlotState::Silent, given(0, 0, 0)),
+        ],
+    );
+    assert_eq!(line_state(&s, "mics", true), (true, "granted"));
+    assert_eq!(line_state(&s, "desk", true), (false, "off"));
+    assert_eq!(line_state(&s, "ninth", true), (true, "silent"));
+    // Dante hardware, a multicast of another maker, no flow now: not said.
+    assert_eq!(line_state(&s, "console", true), (false, ""));
+}
+
+#[test]
+fn an_automatic_receiver_says_nothing_of_a_hardware_source() {
+    let reads = vec![automatic(
+        "obs",
+        read2(
+            1,
+            &["mics"],
+            vec![
+                slot(1, "mics", SlotState::Granted, given(0, 0, 0)),
+                slot(2, "desk", SlotState::Off, given(0, 0, 0)),
+                // A slot keeps its counts when a hardware flow takes it:
+                // listed `off`, though nobody switched it off.
+                slot(3, "console", SlotState::Off, given(5, 5, 0)),
+            ],
+        ),
+    )];
+    // Counts of a source it has no flow from now.
+    let windows = vec![win("obs", "gone", [0, 3, 3, 3], [0; 4])];
+    let (lines, devices) = lines(&reads, &windows, str::to_owned, |n| n == "console");
+    let got: Vec<(&str, bool, &str, bool)> = lines
+        .iter()
+        .map(|l| (l.from.as_str(), l.on, l.state.as_str(), l.automatic))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("console", false, "", true),
+            ("desk", false, "off", true),
+            ("gone", false, "", true),
+            ("mics", true, "granted", true),
+        ]
+    );
+    assert!(devices[0].automatic);
+}
+
+#[test]
+fn a_switch_of_an_automatic_link_is_read_back_from_what_the_receiver_says() {
+    let lists = |state: Option<SlotState>| {
+        let on = state.is_some_and(|s| s != SlotState::Off);
+        read2(
+            1,
+            if on { &["mbc-snv"] } else { &[] },
+            state
+                .into_iter()
+                .map(|s| slot(1, "mbc-snv", s, given(0, 0, 0)))
+                .collect(),
+        )
+    };
+    let stand = |before, after, answer| Stand {
+        reads: VecDeque::from([Ok(lists(before)), Ok(lists(after))]),
+        answer,
+        asked: Vec::new(),
+    };
+    let run = |before, after, answer, on| {
+        let d = switch_with(&mut stand(before, after, answer), "mbc-snv", on, true);
+        (d.before, d.after, d.ok, d.message)
+    };
+    assert_eq!(
+        run(
+            Some(SlotState::Granted),
+            Some(SlotState::Off),
+            answered(Outcome::Done, false),
+            false
+        ),
+        (Some(true), Some(false), true, "switched off".to_owned())
+    );
+    // No flow from the source now, so the receiver lists nothing: its own
+    // answer says what the link was and is.
+    assert_eq!(
+        run(None, None, answered(Outcome::Done, true), true),
+        (Some(false), Some(true), true, "switched on".to_owned())
+    );
+    assert_eq!(
+        run(None, None, answered(Outcome::Unchanged, true), true),
+        (Some(true), Some(true), true, "already on".to_owned())
+    );
+    // Not switched off, and still listed off: a slot with counts left, now
+    // of a source that is no dstack device.
+    let (_, after, ok, message) = run(
+        Some(SlotState::Off),
+        Some(SlotState::Off),
+        answered(Outcome::Unchanged, true),
+        true,
+    );
+    assert_eq!((after, ok), (Some(false), false));
+    assert_eq!(message, "refused: no dstack source (it serves no resends)");
+}
+
+#[test]
+fn too_many_names_what_is_full() {
+    // Up to dstack v0.6.312 a receiver holds 8 links on; from v0.6.313 it
+    // keeps at most 64 switched off.
+    assert_eq!(
+        outcome(Outcome::TooMany, true).1,
+        "refused: too_many (8 links are on already)"
+    );
+    assert_eq!(
+        outcome(Outcome::TooMany, false).1,
+        "refused: too_many (64 links are switched off already)"
     );
 }

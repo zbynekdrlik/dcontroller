@@ -18,13 +18,16 @@ pub struct ResendDevice {
     pub device: String,
     /// `asks` (a `normal` device whose resend endpoint asks: a switch takes
     /// effect), `low_latency` (it never asks: a switch is refused) or
-    /// `no_endpoint` (no endpoint asks: a switch is refused, a restart
-    /// with the link in its state brings it).
+    /// `no_endpoint` (no endpoint asks: a switch is refused).
     pub ability: String,
     /// It serves resends of its own flows to dstack receivers.
     pub serves: bool,
     /// Its links on.
     pub links_on: u16,
+    /// Every dstack source is linked by itself and only the links switched
+    /// off are kept (dstack v0.6.313, #164); false for an older one, whose
+    /// links are switched on one by one.
+    pub automatic: bool,
 }
 
 /// One line receiver ← source device: its link on now, a slot the
@@ -42,8 +45,12 @@ pub struct ResendLine {
     /// `granted` (on and working), `asking` (on, not working yet),
     /// `silent` (on, not working), `multicast`, `no_dstack`, `no_flow`,
     /// `too_wide` (on, not supported), `no_slot` (on, no flow from the
-    /// source now); empty when the receiver does not answer now.
+    /// source now); empty when the receiver does not answer now, and when
+    /// an `automatic` one does not list the source (Dante hardware, no flow
+    /// from it now, or a `low_latency` receiver).
     pub state: String,
+    /// The receiver's links are automatic ([`ResendDevice::automatic`]).
+    pub automatic: bool,
     /// Packets lost on the wire, asked again and played in time, per
     /// window ([`WINDOWS`]).
     pub recovered: [u64; 4],
