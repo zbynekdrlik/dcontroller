@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import copy
 import functools
+import http.client
 import http.server
+import io
 import json
 import os
+import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -26,6 +30,7 @@ STRIH, STREAM = "strih-pp.remote.lan", "stream-pp.remote.lan"
 FAKE_OBS = '''"""A stand-in for mediabox's obs_phase2.py: each host's OBS from $FAKE_OBS_STATE."""
 import json
 import os
+import signal
 import time
 
 
@@ -55,6 +60,9 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
 
 def _jxs(name, source, **kw):
     return dict({"kind": "jxs", "direction": "in", "sink_input": name, "source": source, "jxs_frames": 1000, "fps": 29.99}, **kw)
+
+
+rlc_get = rlc._get
 
 
 class Venue:
@@ -226,6 +234,63 @@ def test_a_strih_input_that_is_missing_or_gets_no_pictures_is_named(pp):
         "strih, JXS cam6 src: its pictures come from cam1",
         "strih, JXS cam6 src: 12 pictures a second, 30 expected",
         "strih, JXS cam7 src: its pictures: not read"]}
+
+
+def test_an_input_that_does_not_say_whose_pictures_come_is_not_ok(pp):
+    pp.links[6].update(source=None)
+    assert pp.faults() == {"strih inputs": ["strih, JXS cam6 src: whose pictures come: not read"]}
+
+
+def test_an_obs_without_any_input_is_not_read_never_without_a_burn(pp):
+    pp.obs[STREAM]["inputs"] = {}
+    [said] = pp.faults()["OBS"]
+    assert said.startswith("the stream PC's OBS: not read (") and "no input" in said
+
+
+@pytest.mark.parametrize("answer", [["a list"], http.client.IncompleteRead(b"{")])
+def test_a_box_that_answers_nonsense_is_not_read_and_the_rest_is_judged(pp, monkeypatch, answer):
+    class Reply(io.BytesIO):
+        def read(self, *a):
+            if isinstance(answer, BaseException):
+                raise answer
+            return json.dumps(answer).encode()
+    real, stand = rlc_get, rlc._get
+    monkeypatch.setattr(rlc.urllib.request, "urlopen", lambda url, timeout: Reply())
+    monkeypatch.setattr(rlc, "_get", lambda url: real(url) if ".64:" in url else stand(url))
+    faults = pp.faults()
+    assert faults == {"versions": ["cam4: versions not read"], "cameras": ["cam4: not read"],
+                      "intercom": ["cam4: the intercom: not read"]}
+
+
+def test_no_intercom_in_any_cameras_facts_is_a_fault(pp):
+    for n in PORTS:
+        pp.box_facts(n, "vcapture dsync mediabox-status")
+    assert pp.faults() == {"intercom": ["no camera's box facts name an intercom (intercom-cambox)"]}
+
+
+def test_a_stop_does_not_wait_for_a_box_that_hangs(monkeypatch):
+    """The rig test's stop turns the stream off: a snapshot under way must let it go at once."""
+    hang = threading.Event()
+
+    def get(url):
+        if threading.current_thread() is not threading.main_thread():
+            hang.wait(20)
+        return {}
+
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(rlc, "_get", get)
+    old = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, 0.3)
+    start = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            rlc.snapshot({"strih": "a", "stream": "b", "cameras": ["cam1"], "camera_net": "10.0.0"}, None)
+        assert time.monotonic() - start < 3
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+        hang.set()
 
 
 def test_a_camera_without_a_declared_port_is_named(pp):
