@@ -570,4 +570,32 @@ mod tests {
             Some("resend links not moved: obs (no answer to the switch (timed out))")
         );
     }
+
+    #[test]
+    fn a_renamed_hardware_source_in_a_slot_with_counts_left_is_no_link_to_move() {
+        // The receiver lists the slot off for its counts of a flow before
+        // (dstack `state_of`), and says the link was on: nobody switched it
+        // off, so nothing moves and nothing is said.
+        struct Hardware;
+        impl Link for Hardware {
+            fn read(&mut self) -> Result<ResendState, String> {
+                let mut s = state(&[]);
+                s.slots.push(dstack::info::resend_links::SlotEntry {
+                    slot: 1,
+                    state: SlotState::Off,
+                    target: None,
+                    lease_left_ms: 0,
+                    source: Name::new("console"),
+                    counts: Default::default(),
+                });
+                Ok(s)
+            }
+            fn switch(&mut self, on: bool) -> Result<Switched, String> {
+                Auto(&mut Vec::new(), "console").switch(on)
+            }
+        }
+        let done = switch_with(&mut Hardware, "console", true, true);
+        assert!(!done.ok, "a user's own switch is refused");
+        assert_eq!(cleared(&done), None);
+    }
 }
