@@ -545,6 +545,7 @@ mod tests {
                 ability: "asks".into(),
                 serves: true,
                 links_on: 1,
+                automatic: false,
             }],
             ..Links::default()
         };
@@ -552,5 +553,186 @@ mod tests {
         assert!(line_of(Some(&links), "dsg", "stream-obs").is_none());
         assert!(device_of(Some(&links), "stream-obs").is_some());
         assert!(device_of(Some(&links), "dsg").is_none());
+    }
+
+    /// A line into a receiver whose links are automatic (dstack v0.6.313).
+    fn auto(on: bool, state: &str, recovered: [u64; 4], missing: [u64; 4]) -> ResendLine {
+        ResendLine {
+            automatic: true,
+            ..line(on, state, recovered, missing)
+        }
+    }
+
+    #[test]
+    fn an_automatic_link_is_on_its_line_only_for_what_it_did_or_when_switched_off() {
+        // On by itself and nothing lost: the label stays as it is, the
+        // panel's words say it.
+        let o = on_line(Some(&auto(true, "granted", [0; 4], [0; 4])), map::Span::H1).unwrap();
+        assert_eq!((o.label, o.trouble), (None, false));
+        assert_eq!(o.words, ["resend on"]);
+        let o = on_line(
+            Some(&auto(true, "granted", [0, 7, 7, 7], [0; 4])),
+            map::Span::H1,
+        )
+        .unwrap();
+        assert_eq!(o.label.as_deref(), Some("\u{21bb} 7"));
+        // Switched off is somebody's choice: said.
+        let o = on_line(Some(&auto(false, "off", [0; 4], [0; 4])), map::Span::H1).unwrap();
+        assert_eq!((o.label, o.trouble), (None, false));
+        assert_eq!(o.words, ["resend off"]);
+        // Not listed (a hardware source): nothing.
+        assert_eq!(
+            on_line(Some(&auto(false, "", [0; 4], [0; 4])), map::Span::H1),
+            None
+        );
+    }
+
+    #[test]
+    fn a_silent_source_of_an_automatic_link_leaves_its_line_its_own_colour() {
+        // Nobody asked for that link; its receiver's box says it (amber)
+        // once it lasts. What is missing is trouble as ever.
+        let o = on_line(Some(&auto(true, "silent", [0; 4], [0; 4])), map::Span::H1).unwrap();
+        assert!(!o.trouble);
+        assert_eq!(
+            o.words,
+            ["resend on · not working: the source does not answer"]
+        );
+        let o = on_line(
+            Some(&auto(true, "silent", [0; 4], [0, 2, 2, 2])),
+            map::Span::H1,
+        )
+        .unwrap();
+        assert!(o.trouble);
+    }
+
+    #[test]
+    fn a_line_is_switched_only_where_a_switch_does_something() {
+        let links = |automatic: bool, l: Option<ResendLine>| Links {
+            resend: l.into_iter().collect(),
+            resend_devices: vec![ResendDevice {
+                device: "stream-obs".into(),
+                ability: "asks".into(),
+                automatic,
+                ..ResendDevice::default()
+            }],
+            ..Links::default()
+        };
+        let can = |l: &Links| switchable(Some(l), "mbc-snv", "stream-obs");
+        // Older than v0.6.313: every line, a link is made by its switch.
+        assert!(can(&links(false, None)));
+        // Automatic: a source the receiver lists, on or off; a hardware
+        // source or a low_latency receiver has nothing to switch.
+        assert!(can(&links(
+            true,
+            Some(auto(true, "granted", [0; 4], [0; 4]))
+        )));
+        assert!(can(&links(true, Some(auto(false, "off", [0; 4], [0; 4])))));
+        assert!(!can(&links(true, None)));
+        assert!(!can(&links(
+            true,
+            Some(auto(false, "", [0, 1, 1, 1], [0; 4]))
+        )));
+        // A receiver that does not answer.
+        assert!(!switchable(
+            Some(&Links::default()),
+            "mbc-snv",
+            "stream-obs"
+        ));
+    }
+
+    #[test]
+    fn why_a_receivers_lost_packets_are_not_asked_again_is_short_and_names_the_sources() {
+        for (word, said) in [
+            ("silent", "resend: no answer"),
+            ("no_flow", "resend: no flow"),
+            ("too_wide", "resend: flow too wide"),
+            ("no_record", "resend: source not found"),
+            ("not_asked", "resend: not asking"),
+        ] {
+            let m = missing(Some(word), None, "stream-obs").unwrap();
+            assert_eq!(m.words, said);
+            assert!(m.words.chars().count() <= 32);
+        }
+        assert_eq!(missing(None, None, "stream-obs"), None);
+        // A word of a newer dstack this page does not know: still said.
+        assert_eq!(
+            missing(Some("other"), None, "x").unwrap().words,
+            "resend: other"
+        );
+        let from = |name: &str, state: &str| ResendLine {
+            from: name.into(),
+            ..auto(true, state, [0; 4], [0; 4])
+        };
+        let links = Links {
+            resend: vec![
+                from("desk", "silent"),
+                from("fine", "granted"),
+                from("many", "multicast"),
+                from("starting", "asking"),
+                from("mics", "no_flow"),
+            ],
+            ..Links::default()
+        };
+        assert_eq!(
+            missing(Some("silent"), Some(&links), "Stream-OBS")
+                .unwrap()
+                .hover,
+            "lost packets are not asked again from desk, mics"
+        );
+        assert_eq!(
+            missing(Some("silent"), None, "stream-obs").unwrap().hover,
+            "lost packets are not asked again"
+        );
+        // Its own endpoint does not run: every link only asks.
+        assert_eq!(
+            missing(Some("not_asked"), Some(&links), "stream-obs")
+                .unwrap()
+                .hover,
+            "lost packets are not asked again from desk, starting, mics"
+        );
+    }
+
+    #[test]
+    fn a_receiver_without_its_resends_is_amber_on_its_box_and_its_row() {
+        use map::testkit;
+        let mut rx = testkit::dev("stream-obs", 0, &[Some("mbc-snv")]);
+        rx.resend_missing = Some("silent".into());
+        let d = dcontroller_api::Devices {
+            devices: vec![testkit::dev("mbc-snv", 2, &[]), rx],
+            ..Default::default()
+        };
+        let links = Links {
+            resend: vec![auto(true, "silent", [0; 4], [0; 4])],
+            ..Links::default()
+        };
+        let g = map::build(&d, Some(&links), map::Span::H1);
+        let at = |n: &str| map::node_of(&g, n).unwrap();
+        assert_eq!(
+            map::node_state(&g, at("stream-obs")),
+            (map::State::Warn, "resend: no answer".to_owned())
+        );
+        assert_eq!(map::node_state(&g, at("mbc-snv")).0, map::State::Ok);
+        let s = map::svg(&g, &map::layout(&g), None);
+        assert!(
+            s.contains(r#"data-testid="map-node-resend""#)
+                && s.contains(">resend: no answer</text>"),
+            "{s}"
+        );
+        let hover = "lost packets are not asked again from mbc-snv";
+        assert!(s.contains(&format!("({hover})</title>")), "{s}");
+        // In a PC box: the amber line under its row, the row's hover whole.
+        let mut m = testkit::machine_rig();
+        let row = map::node_of(&m, "bridge").unwrap();
+        m.nodes[row].resend_missing = missing(Some("silent"), Some(&links), "stream-obs");
+        let a = map::only(&m, map::Layer::Audio);
+        let s = map::svg(&a, &map::layout(&a), None);
+        assert!(
+            s.contains(r#"<text class="why warn" data-testid="map-row-why""#),
+            "{s}"
+        );
+        assert!(
+            s.contains(&format!("resend: no answer ({hover})</title>")),
+            "{s}"
+        );
     }
 }

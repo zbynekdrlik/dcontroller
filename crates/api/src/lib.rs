@@ -1889,6 +1889,7 @@ mod tests {
                     netcfg::PortMode::Switched,
                 )),
                 leg_filter: Some("open".into()),
+                resend_missing: Some("silent".into()),
                 mdns_via: Some("process".into()),
                 dstack: Some("0.6.298".into()),
                 dstack_pin: Some("0.6.298".into()),

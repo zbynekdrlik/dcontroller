@@ -182,18 +182,34 @@ mod tests {
         }
     }
 
+    fn read(device: &str, automatic: bool, state: ResendState) -> Read {
+        Read {
+            device: device.into(),
+            state,
+            automatic,
+            at: std::time::Instant::now(),
+        }
+    }
+
+    fn due_(receiver: &str, automatic: bool) -> Due {
+        Due {
+            receiver: receiver.into(),
+            automatic,
+        }
+    }
+
     #[test]
     fn only_a_moved_receiver_with_its_link_on_from_the_old_name_moves() {
         let reads = vec![
-            ("OBS".to_owned(), state(&["nb-bridge", "mbc"])),
-            ("mics".to_owned(), state(&["mbc"])),
-            ("unmoved".to_owned(), state(&["nb-bridge"])),
+            read("OBS", false, state(&["nb-bridge", "mbc"])),
+            read("mics", false, state(&["mbc"])),
+            read("unmoved", false, state(&["nb-bridge"])),
         ];
         // Case aside on both names; a receiver that was not re-routed, one
         // whose link from the old name is off and one that does not answer
         // are left alone.
         let moved = ["obs".to_owned(), "mics".to_owned(), "silent".to_owned()];
-        assert_eq!(to_move(&reads, &moved, "NB-Bridge"), ["obs"]);
+        assert_eq!(to_move(&reads, &moved, "NB-Bridge"), [due_("obs", false)]);
         assert!(to_move(&reads, &moved, "nobody").is_empty());
         // A slot alone (its link off) is no link to move.
         let mut slotted = state(&[]);
@@ -205,11 +221,25 @@ mod tests {
             source: Name::new("nb-bridge"),
             counts: Default::default(),
         });
-        assert!(to_move(&[("obs".into(), slotted)], &moved, "nb-bridge").is_empty());
+        assert!(to_move(&[read("obs", false, slotted)], &moved, "nb-bridge").is_empty());
+    }
+
+    #[test]
+    fn an_automatic_receiver_that_asks_is_asked_whether_its_link_was_off() {
+        // dstack from v0.6.313 lists no link of a source it has no flow
+        // from now, so its read cannot say: the move asks it.
+        let low = ResendState {
+            ability: dstack::info::resend_links::Ability::LowLatency,
+            ..state(&[])
+        };
+        let reads = vec![read("obs", true, state(&[])), read("mics", true, low)];
+        let moved = ["obs".to_owned(), "mics".to_owned()];
+        assert_eq!(to_move(&reads, &moved, "nb-bridge"), [due_("obs", true)]);
     }
 
     use crate::resend::{Link, switch_with};
-    use dstack::info::resend_links::{Outcome, Switched};
+    use dstack::info::resend_links::{Ability, Outcome, SwitchAsk, Switched};
+    use dstack::resend::links::{Decision, decide};
 
     /// A stand-in for the receiving devices on the network: each one's
     /// links on (by source name; at most 8, as dstack keeps them) and the
@@ -220,6 +250,8 @@ mod tests {
     #[derive(Default)]
     struct Rig {
         links: std::collections::HashMap<String, Vec<String>>,
+        /// The links an automatic receiver has switched off.
+        offs: std::collections::HashMap<String, Vec<String>>,
         unsaved: Vec<String>,
         asked: Vec<(String, String, bool, String)>,
     }
@@ -265,6 +297,40 @@ mod tests {
         }
     }
 
+    /// An automatic receiver with no flow from the source, by dstack's own
+    /// rule of a switch ([`decide`]) over the links it has switched off.
+    struct Auto<'a>(&'a mut Vec<String>, &'a str);
+
+    impl Link for Auto<'_> {
+        fn read(&mut self) -> Result<ResendState, String> {
+            Ok(state(&[]))
+        }
+        fn switch(&mut self, on: bool) -> Result<Switched, String> {
+            let ask = SwitchAsk {
+                tag: 1,
+                on: u8::from(on),
+                receiver: Name::new("rx"),
+                source: Some(Name::new(self.1)),
+            };
+            let outcome = match decide(Ability::Asks, self.0, &ask) {
+                Decision::Keep(o) => o,
+                Decision::Change(off) => {
+                    *self.0 = off;
+                    Outcome::Done
+                }
+            };
+            Ok(Switched {
+                outcome,
+                on: u8::from(on),
+                sequence: 1,
+                tag: 1,
+                linked: !self.0.iter().any(|n| n == self.1),
+                links_total: 0,
+                source: Name::new(self.1),
+            })
+        }
+    }
+
     impl Switch for Rig {
         fn switch(
             &mut self,
@@ -275,14 +341,33 @@ mod tests {
         ) -> (bool, String) {
             self.asked
                 .push((receiver.into(), source.into(), on, because.into()));
+            if let Some(off) = self.offs.get_mut(receiver) {
+                let done = switch_with(&mut Auto(off, source), source, on, true);
+                return (done.ok, done.message);
+            }
             let unsaved = self.unsaved.iter().any(|f| f == receiver);
             let mut rx = Rx {
                 links: self.links.entry(receiver.to_owned()).or_default(),
                 unsaved,
                 source: source.to_ascii_lowercase(),
             };
-            let done = switch_with(&mut rx, source, on);
+            let done = switch_with(&mut rx, source, on, false);
             (done.ok, done.message)
+        }
+
+        fn clear_off(
+            &mut self,
+            receiver: &str,
+            source: &str,
+            because: &str,
+        ) -> Option<(bool, String)> {
+            let mut rx = Auto(self.offs.entry(receiver.to_owned()).or_default(), source);
+            let r = cleared(&switch_with(&mut rx, source, true, true));
+            if r.is_some() {
+                self.asked
+                    .push((receiver.into(), source.into(), true, because.into()));
+            }
+            r
         }
     }
 
@@ -332,7 +417,7 @@ mod tests {
         rig.unsaved.push("mics".into());
         let moves = move_with(
             &mut rig,
-            &["obs".into(), "mics".into()],
+            &[due_("obs", false), due_("mics", false)],
             "nb-bridge",
             "nb-studio",
         );
@@ -348,18 +433,18 @@ mod tests {
             ]
         );
         // obs: off for the old name, on for the new one, read back.
-        assert_eq!(moves[0].off, (true, "switched off".to_owned()));
-        assert_eq!(moves[0].on, (true, "switched on".to_owned()));
+        assert_eq!(moves[0].old, (true, "switched off".to_owned()));
+        assert_eq!(moves[0].new, (true, "switched on".to_owned()));
         assert_eq!(rig.links["obs"], ["nb-studio"]);
         // mics: its off refused (nothing saved), its on finds 8 links on;
         // both said with the device's words, its links as they were.
-        assert!(!moves[1].off.0);
+        assert!(!moves[1].old.0);
         assert!(
-            moves[1].off.1.starts_with("refused: not_saved"),
+            moves[1].old.1.starts_with("refused: not_saved"),
             "{}",
-            moves[1].off.1
+            moves[1].old.1
         );
-        assert!(!moves[1].on.0);
+        assert!(!moves[1].new.0);
         assert_eq!(rig.links["mics"], eight);
         assert_eq!(
             summary(&moves, "nb-studio").as_deref(),
@@ -368,5 +453,63 @@ mod tests {
             )
         );
         assert_eq!(summary(&[], "nb-studio"), None);
+    }
+
+    #[test]
+    fn an_automatic_receiver_keeps_off_what_was_switched_off_and_nothing_else_is_said() {
+        let mut rig = Rig::default();
+        rig.offs.insert("obs".into(), vec!["nb-bridge".into()]);
+        rig.offs.insert("mics".into(), Vec::new());
+        let moves = move_with(
+            &mut rig,
+            &[due_("obs", true), due_("mics", true)],
+            "nb-bridge",
+            "nb-studio",
+        );
+        // obs: the old name forgotten, the new one switched off. mics: on
+        // by itself for the new name, nothing switched, nothing said.
+        assert_eq!(rig.offs["obs"], ["nb-studio"]);
+        assert!(rig.offs["mics"].is_empty());
+        let why = "with the re-route of nb-bridge to nb-studio";
+        assert_eq!(
+            rig.asked,
+            [
+                ("obs".into(), "nb-bridge".into(), true, why.to_owned()),
+                ("obs".into(), "nb-studio".into(), false, why.to_owned()),
+            ]
+        );
+        assert_eq!(
+            moves,
+            [Moved {
+                receiver: "obs".into(),
+                old: (true, "switched on".into()),
+                new: (true, "switched off".into()),
+            }]
+        );
+        assert_eq!(
+            summary(&moves, "nb-studio").as_deref(),
+            Some("resend links moved to nb-studio: obs")
+        );
+    }
+
+    #[test]
+    fn an_automatic_receiver_that_does_not_answer_is_said_and_not_switched() {
+        struct Mute(u32);
+        impl Switch for Mute {
+            fn switch(&mut self, _: &str, _: &str, _: bool, _: &str) -> (bool, String) {
+                self.0 += 1;
+                (true, String::new())
+            }
+            fn clear_off(&mut self, _: &str, _: &str, _: &str) -> Option<(bool, String)> {
+                Some((false, "no answer to the switch (timed out)".into()))
+            }
+        }
+        let mut sw = Mute(0);
+        let moves = move_with(&mut sw, &[due_("obs", true)], "a", "b");
+        assert_eq!(sw.0, 0);
+        assert_eq!(
+            summary(&moves, "b").as_deref(),
+            Some("resend links not moved: obs (no answer to the switch (timed out))")
+        );
     }
 }
