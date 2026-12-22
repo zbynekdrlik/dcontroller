@@ -62,6 +62,17 @@ impl Service {
     }
 }
 
+/// The host a service is asked at names the machine `name`: `stream-snv.lan`
+/// is `stream-snv`'s (the case aside). An address names none. It tells whose
+/// a service is that never answered, so never said its machine.
+pub fn host_names(host: &str, name: &str) -> bool {
+    host.parse::<std::net::IpAddr>().is_err()
+        && host
+            .split('.')
+            .next()
+            .is_some_and(|h| !h.is_empty() && h.eq_ignore_ascii_case(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{NOT_ASKED, Shown};

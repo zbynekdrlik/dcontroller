@@ -318,6 +318,7 @@ impl Gone {
         }
         let here = |a: &str| self.host.as_deref().is_some_and(|h| same(h, a));
         here(&s.host)
+            || svc::host_names(&s.host, &self.name)
             || s.machine
                 .as_ref()
                 .is_some_and(|m| same(&m.name, &self.name) || m.addresses.iter().any(|a| here(a)))
@@ -822,13 +823,16 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
             program: None,
         };
         // The service on the node's own port is the camera's own.
-        let own = n.host.as_ref().zip(n.port).map(|(h, p)| format!("{h}:{p}"));
+        let own = |id: &str| {
+            let port = id.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+            port.is_some() && port == n.port
+        };
         let its = |(_, i): &(&Entry, &api::ReadyItem)| {
             off(i) && i.read.pointer.is_none() && camera.entry(&i.read, r)
         };
         let own = all()
             .filter(its)
-            .find(|(_, i)| own.as_deref().is_some_and(|o| same(o, &i.read.target)))
+            .find(|(_, i)| i.read.kind == api::ReadKind::Service && own(&i.read.target))
             .or_else(|| all().find(its));
         if let Some((e, _)) = own {
             camera.key = event_key(e);

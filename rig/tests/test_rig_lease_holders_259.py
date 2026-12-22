@@ -127,6 +127,26 @@ def test_two_holders_on_disjoint_resources_both_hold_the_lease(tmp_path):
     assert (lease / "heartbeat").is_file()
 
 
+def test_an_acquirers_short_stale_limit_never_drops_a_beating_holder(tmp_path):
+    """22.12.2026 11:48: an acquire of strih-pp with the stale limit 10 dropped camera-box's live hold of
+    resolume-snv, which beats every 30 s."""
+    for number, mine in enumerate(("strih-pp", "resolume-snv", None)):  # disjoint, the same one, the whole rig
+        lease = tmp_path / f"lock{number}"
+        _ok(_acquire(lease, CB, "1", "resolume-snv"))
+        _age(_member_beat(lease, "1"), 45)
+        _age(lease / "heartbeat", 45)
+        r = _bash(lease, 'rig_lease_acquire "$@"; echo "rc=$?"', RS, "2", "https://x/2", "job", "2099-01-01T00:00:00Z",
+                  "10", env={"RIG_LEASE_RESOURCES": mine} if mine else {})
+        assert "1" in _members(lease), (mine, r.stdout + r.stderr)
+        assert r.stdout.splitlines()[-1] == ("rc=0" if mine == "strih-pp" else "rc=1"), r.stdout + r.stderr
+    # A whole-rig holder of the old form, with no holders/ beside it.
+    lease = tmp_path / "old"
+    _ok(_acquire(lease, CB, "1"))
+    _age(lease / "heartbeat", 45)
+    r = _bash(lease, 'rig_lease_acquire "$@"; echo "rc=$?"', RS, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", "10")
+    assert r.stdout.splitlines()[-1] == "rc=1", r.stdout + r.stderr
+
+
 def test_a_third_disjoint_holder_joins_too_and_a_pp_holder_beside_snv(tmp_path):
     lease = tmp_path / "lock"
     _two_disjoint(lease)

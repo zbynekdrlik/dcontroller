@@ -627,6 +627,60 @@ fn a_camera_switched_off_is_one_alarm_with_its_line_and_its_shading() {
     );
 }
 
+/// The config names a machine's services by the machine's name
+/// (`stream-snv.lan:8910`), and the machine is off since before dcontroller
+/// started: no service of it ever said whose it is.
+#[test]
+fn a_machine_named_by_its_name_and_never_heard_is_one_alarm() {
+    let named = |r: &mut Reads, set: &mut Vec<Entry>, old: &str, new: &str| {
+        for s in r.services.iter_mut().filter(|s| s.host == old) {
+            let id = s.id.replace(old, new);
+            *s = svc::Service {
+                host: new.into(),
+                error: Some("timed out".into()),
+                id,
+                ..svc::Service::default()
+            };
+        }
+        for id in set.iter_mut().filter_map(|e| e.service.as_mut()) {
+            *id = id.replace(old, new);
+        }
+    };
+    let (mut r, mut set) = (well(), event_set());
+    node_down(&mut r, "stream-snv");
+    r.dante
+        .devices
+        .devices
+        .retain(|d| d.name != "stream-snv-obs");
+    named(&mut r, &mut set, STREAM, "stream-snv.lan");
+    let l = judge(&set, &r, &[]);
+    assert_eq!(keys(&l), ["silent:stream-snv"]);
+    assert_eq!(part(&l, "event:restreamer"), Some("silent:stream-snv"));
+
+    // A camera: the entry of the service at its own port says it, whatever
+    // other service of it the event names first.
+    let (mut r, mut set) = (well(), event_set());
+    node_down(&mut r, "cam3");
+    r.services.insert(
+        0,
+        service(&format!("{CAM3}:8793"), json!({"app": "intercom-cambox"})),
+    );
+    let mut first = set[1].clone();
+    first.name = "cam3 intercom".into();
+    first.service = Some(format!("{CAM3}:8793"));
+    set.insert(0, first);
+    named(&mut r, &mut set, CAM3, "cam3.lan");
+    let l = judge(&set, &r, &[]);
+    assert_eq!(keys(&l), ["event:cam3"]);
+    assert_eq!(part(&l, "event:cam3 intercom"), Some("event:cam3"));
+
+    // Another machine's name that only begins alike is not it.
+    let (mut r, mut set) = (well(), event_set());
+    node_down(&mut r, "stream-snv");
+    named(&mut r, &mut set, STREAM, "stream-snv2.lan");
+    assert_eq!(part(&judge(&set, &r, &[]), "event:restreamer"), None);
+}
+
 #[test]
 fn a_service_that_is_off_is_one_alarm_for_all_its_entries() {
     let mut r = well();
