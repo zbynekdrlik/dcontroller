@@ -183,7 +183,8 @@ fn input_of<'a>(problem: &str, node: &str, r: &'a Reads) -> Option<&'a api::Vide
 
 /// Most of the Dante devices vanishing within one minute, whenever that was
 /// (three or more, at least as many as are still listed), is the Dante side lost (the switch
-/// behind the box's card): one alarm, their event entries its parts.
+/// behind the box's card): one alarm, their event entries its parts. Those
+/// of a PC whose mDNS hub is bad or silent left with it (#307).
 fn dante(entries: &[Entry], r: &Reads, look: &mut Look) {
     let d = &r.dante;
     if !(d.devices.enabled && d.silent <= STUCK && d.ran >= SETTLE) {
@@ -191,9 +192,15 @@ fn dante(entries: &[Entry], r: &Reads, look: &mut Look) {
     }
     // The most that left within one minute: one more leaving later is not
     // the end of it.
+    let hubs = || r.services.iter().filter(|s| s.mdns_hub());
+    let with_hub = |name: &str| {
+        let at = r.dante_at.get(&name.to_ascii_lowercase());
+        at.is_some_and(|a| hubs().any(|h| h.state().0 == "bad" && h.on_pc(a)))
+    };
     let since = |from: Duration| {
         let minute = from..=from + Duration::from_secs(60);
-        let within = r.dante_gone.iter().filter(move |g| minute.contains(&g.1));
+        let within = r.dante_gone.iter();
+        let within = within.filter(|g| minute.contains(&g.1) && !with_hub(&g.0));
         within.map(|(name, _)| name.as_str()).collect::<Vec<_>>()
     };
     let gone = r.dante_gone.iter().map(|g| since(g.1));
@@ -387,7 +394,7 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
     readers(r, &mut look);
     let mut gone = boxes(r, &mut look);
     event(entries, r, &mut gone, &mut look);
-    hubs(entries, r, &gone, &mut look);
+    hubs(entries, r, &gone, open, &mut look);
     let unstored = captures(r, &gone, &mut look) | lines(entries, r, &gone, &mut look);
     obs_trouble(r, &mut look);
     restarts(r, &mut look);
@@ -828,20 +835,7 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
             gone.push(camera);
         }
     }
-    // What a node left out of the Map names (#182: not today): the node,
-    // what runs on it, what another status says of it.
-    let left_out: Vec<Gone> = r
-        .video
-        .nodes
-        .iter()
-        .filter(|n| r.video.left_out(&n.name))
-        .map(|n| Gone {
-            key: String::new(),
-            name: n.name.clone(),
-            host: n.host.clone(),
-            program: None,
-        })
-        .collect();
+    let left_out = left_out(r);
     for (e, i) in all() {
         let key = event_key(e);
         if left_out.iter().any(|g| g.entry(&i.read, r)) {
@@ -890,14 +884,37 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
     }
 }
 
+/// What a node left out of the Map names (#182: not today): the node, what
+/// runs on it, what another status says of it.
+fn left_out(r: &Reads) -> Vec<Gone> {
+    r.video
+        .nodes
+        .iter()
+        .filter(|n| r.video.left_out(&n.name))
+        .map(|n| Gone {
+            key: String::new(),
+            name: n.name.clone(),
+            host: n.host.clone(),
+            program: None,
+        })
+        .collect()
+}
+
 /// The PCs' mDNS hubs (#307): one that answered and no longer does, or
 /// reads bad, takes its PC's Dante devices off the network, so their
 /// entries are its parts. On a PC that is off as a whole (its video node,
 /// or every other service of it, silent too) the alarm that says so takes
-/// the hub and the PC's other entries; the hub's own stands when none does.
-fn hubs(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) {
+/// the hub and the PC's other entries; the hub's own stands when none does,
+/// unless the event needs nothing of that PC. A device whose own alarm was
+/// open before is not the hub's doing.
+fn hubs(entries: &[Entry], r: &Reads, gone: &[Gone], open: &[String], look: &mut Look) {
+    let left_out = left_out(r);
     for hub in r.services.iter().filter(|s| s.mdns_hub()) {
         let key = format!("mdns-hub:{}", hub.id);
+        if left_out.iter().any(|g| g.service(hub)) {
+            look.insert(key, Verdict::Over("left out of the Map"));
+            continue;
+        }
         if hub.error.is_none() && secs(hub.age_s) > STUCK {
             continue;
         }
@@ -948,13 +965,18 @@ fn hubs(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) {
             .filter(|e| on_pc(e))
             .map(event_key)
             .filter(|k| *k != of && matches!(look.get(k), Some(Verdict::Wrong(_))))
+            .filter(|k| !open.contains(k))
             .collect();
         for part in parts {
             look.insert(part, Verdict::Part(of.clone()));
         }
-        let v = if of == key {
+        let v = if of == key && off && !entries.iter().any(on_pc) {
+            Verdict::Over("")
+        } else if of == key {
             let pc = hub.machine.as_ref().map_or(&hub.host, |m| &m.name);
-            let words = if silent {
+            let words = if off {
+                format!("{pc} does not answer")
+            } else if silent {
                 format!("mDNS hub on {pc} does not answer")
             } else {
                 format!("mDNS hub on {pc}: {}", hub.state().1)

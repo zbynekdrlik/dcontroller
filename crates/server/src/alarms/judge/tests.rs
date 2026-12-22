@@ -1284,8 +1284,11 @@ fn a_device_already_said_off_does_not_join_a_hub_that_fails_later() {
     gfx_hub(&mut r).health = Some("bad".into());
     let mut entries = event_set();
     entries.push(toml::from_str(MUSIC).unwrap());
-    let l = judge(&entries, &r, &["event:music".into()]);
-    assert_eq!(keys(&l), ["event:music", GFX_HUB]);
+    // Also once the hub's own is open.
+    for open in [&["event:music"][..], &["event:music", GFX_HUB]] {
+        let open: Vec<String> = open.iter().map(|k| (*k).to_owned()).collect();
+        assert_eq!(keys(&judge(&entries, &r, &open)), ["event:music", GFX_HUB]);
+    }
 }
 
 #[test]
