@@ -330,6 +330,16 @@ def test_a_thing_not_ready_fails_the_test_by_name_and_the_load_still_runs(tmp_pa
     assert not _lease_dir().exists()
 
 
+def test_a_camera_that_is_not_ready_gets_no_load(tmp_path):
+    ports = FakePorts(tmp_path, reads=[_off("cam4", "no answer")] * 4)
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail"
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["CAMERA_ACTIVE_SET"] == "cam1 cam4 cam6 cam7" and env["PREFLIGHT_EXCLUDED_CAMS"] == "cam4"
+    load = next(s for s in report["steps"] if s["step"] == "load")
+    assert load["ok"] and load["lines"][0] == "not ready, so without load: cam4"
+
+
 def test_a_readiness_that_is_not_read_ends_the_run_with_nothing_loaded(tmp_path):
     for number, reads in enumerate(([OSError("no route")] * 9, [{"items": []}] * 9, [{"no": "items"}] * 9)):
         ports = FakePorts(tmp_path, reads=reads)
