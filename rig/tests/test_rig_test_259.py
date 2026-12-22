@@ -340,6 +340,25 @@ def test_a_camera_that_is_not_ready_gets_no_load(tmp_path):
     assert load["ok"] and load["lines"][0] == "not ready, so without load: cam4"
 
 
+def test_a_camera_not_ready_in_any_of_reads_that_disagree_gets_no_load(tmp_path):
+    ports = FakePorts(tmp_path, reads=[_off("cam4", "no answer") if i % 2 == 0 else READY for i in range(30)])
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail"
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["PREFLIGHT_EXCLUDED_CAMS"] == "cam4"
+
+
+def test_with_no_camera_ready_for_the_load_the_links_are_graded_without_it(tmp_path):
+    ports = FakePorts(tmp_path, reads=[_off("cam4", "no answer")] * 4,
+                      start=(1, "", "e2e-load: no strih camera to load\n"))
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail"
+    assert [s for s, _ in _steps(report)] == ["prepare", "lease", "readiness", "load", "grade", "clean-up"]
+    load = report["steps"][3]
+    assert not load["ok"] and load["lines"][0] == "not ready, so without load: cam4"
+    assert load["lines"][-1] == "no camera is ready for the load: the links are graded without it"
+
+
 def test_a_readiness_that_is_not_read_ends_the_run_with_nothing_loaded(tmp_path):
     for number, reads in enumerate(([OSError("no route")] * 9, [{"items": []}] * 9, [{"no": "items"}] * 9)):
         ports = FakePorts(tmp_path, reads=reads)
