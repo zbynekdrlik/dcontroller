@@ -176,6 +176,7 @@ mod tests {
 
     fn state(links: &[&str]) -> ResendState {
         ResendState {
+            ability: dstack::info::resend_links::Ability::Asks,
             links: links.iter().map(|n| Name::new(n)).collect(),
             links_total: u16::try_from(links.len()).unwrap(),
             ..ResendState::default()
