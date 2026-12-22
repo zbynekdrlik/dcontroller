@@ -348,6 +348,34 @@ def test_a_camera_not_ready_in_any_of_reads_that_disagree_gets_no_load(tmp_path)
     assert env["PREFLIGHT_EXCLUDED_CAMS"] == "cam4"
 
 
+def _screens(*cams, state="ok", **others):
+    """An answer whose event set names the cameramen's monitors on CAMS; OTHERS: a camera's own item by state."""
+    return {"items": [{"name": f"{c} cameraman screen", "state": state, "why": "", "read": {"kind": "screen", "target": c}}
+                      for c in cams] + [{"name": c, "state": s, "why": ""} for c, s in others.items()]}
+
+
+@pytest.mark.parametrize("answer,displays,phones", [
+    (_screens("cam6"), "cam6", "3"),
+    (_screens("cam6", "cam1"), "cam1 cam6", "2"),
+    (_screens("cam6", state="off"), "cam6", "3"),  # the monitor is off, its camera is on: the event has it
+    (_screens("cam6", cam6="off"), "none", "3"),  # its camera is off: no monitor, and nobody else gets one
+    (_screens("cam6", cam4="off"), "cam6", "3"),  # a phone pulls from the hub: its camera may be off
+    (_screens("cam9"), None, None),  # not a camera of this venue: the lib's own rule
+])
+def test_the_event_set_says_who_watches_on_a_monitor_and_everybody_else_has_a_phone(tmp_path, answer, displays, phones):
+    ports = FakePorts(tmp_path, reads=[answer] * 4)
+    _run(tmp_path, ports)
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert (env.get("E2E_LOAD_DISPLAY_CAMS"), env.get("E2E_LOAD_PHONES")) == (displays, phones)
+
+
+def test_a_monitor_only_one_of_disagreeing_reads_names_is_loaded(tmp_path):
+    ports = FakePorts(tmp_path, reads=[_screens("cam6") if i % 2 == 0 else READY for i in range(30)])
+    _run(tmp_path, ports)
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["E2E_LOAD_DISPLAY_CAMS"] == "cam6" and env["E2E_LOAD_PHONES"] == "3"
+
+
 def test_with_no_camera_ready_for_the_load_the_links_are_graded_without_it(tmp_path):
     ports = FakePorts(tmp_path, reads=[_off("cam4", "no answer")] * 4,
                       start=(1, "", "e2e-load: no strih camera to load\n"))
