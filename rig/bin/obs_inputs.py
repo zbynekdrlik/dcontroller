@@ -50,6 +50,11 @@ def _whole(value) -> int | None:
     return int(value)
 
 
+def pair(settings: dict) -> dict:
+    """The camera a JPEG XS input is set to and the port it comes on, from its settings over its kind's defaults."""
+    return {"port": _whole(settings.get("jxs_port")), "camera": _whole(settings.get("jxs_camera"))}
+
+
 def _shown(ask, names: set) -> dict:
     """{input: the scenes that show it} of NAMES."""
     def on(items: list) -> set:
@@ -90,7 +95,7 @@ def read(host: str) -> dict:
         if settings.get(BURN) is True:
             found["burning"].append(name)
         if jxs:
-            found["jxs"][name] = {"port": _whole(settings.get("jxs_port")), "camera": _whole(settings.get("jxs_camera"))}
+            found["jxs"][name] = pair(settings)
         sender = settings.get("ndi_source_name")
         if item["inputKind"] == NDI_KIND and sender and (NDI_CAMERA.fullmatch(name) or CAMBOX_SENDER.match(sender)):
             ndi[name] = sender

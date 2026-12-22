@@ -59,8 +59,9 @@ class CameraPorts(CheckPorts):
 
 
 def _holder():
-    [f] = (_lease_dir() / "holders").glob("*.json")
-    return json.loads(f.read_text())
+    all_of = [json.loads(f.read_text()) for f in (_lease_dir() / "holders").glob("*.json")]
+    [ours] = [h for h in all_of if h["run_id"] == "pp-test-1"]
+    return ours
 
 
 class Strih(Venue):
@@ -176,7 +177,8 @@ def test_somebody_who_holds_only_the_stream_pc_is_no_reason(pp):
     pp.move(4, 7)
     rc, report, _ = pp.put()
     assert rc == 0, report
-    assert [h.stem for h in (_lease_dir() / "holders").glob("*.json")], "theirs stays"
+    left = [json.loads(f.read_text())["run_id"] for f in (_lease_dir() / "holders").glob("*.json")]
+    assert left == ["77"], "theirs stays, ours is given back"
 
 
 def test_a_write_obs_refuses_half_way_says_where_each_input_is(pp):

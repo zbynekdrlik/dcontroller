@@ -4,8 +4,10 @@ server's routes (lease/rig_test_routes.py).
 
 A report is one JSON file `<dir>/<id>.json`:
   {id, venue, kind, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}
-`kind` is "test" (under the event's load) or "check" (nothing changed on the rig, `minutes` 0); a report without it,
-written before there were checks, is a test (`kind_of`). A check that passed says nothing about a rig under load.
+`kind` is "test" (under the event's load), "check" (nothing changed on the rig, `minutes` 0) or "cameras" (the strih's
+inputs put back on their cameras, `minutes` 0); a report without it, written before there were checks, is a test
+(`kind_of`). A check and a camera put-back that read the strih's OBS carry `wrong_inputs`: its inputs set to another
+camera than declared, [] = none. A check that passed says nothing about a rig under load.
 `started` / `ended` are UTC `YYYY-MM-DDTHH:MM:SSZ`; `verdict` is "pass" | "fail" | "error". While the test
 runs, `ended` and `verdict` are null and `steps` holds the steps done so far: the server writes the first
 version before it starts the runner, and the runner rewrites it after every step.
@@ -43,7 +45,8 @@ VENUES = HERE.parent / "facts" / "venues.toml"
 DIR_MODE_SHARED = 0o770
 DIR_MODE_PRIVATE = 0o700
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
-KINDS = ("test", "check")
+# what the rig server starts, each with its name in a sentence
+KINDS = {"test": "a rig test", "check": "a rig check", "cameras": "a camera put-back"}
 CAMERA_INPUT = re.compile(r"([1-9]\d{2,4})x([1-9]\d{2,4})@([1-9]\d{0,2}(?:\.\d+)?)", re.ASCII)
 CAMERA = re.compile(r"cam[1-9]\d?", re.ASCII)
 VENUE = re.compile(r"[a-z][a-z0-9-]{0,15}", re.ASCII)
@@ -102,7 +105,8 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
 
 
 def kind_of(report: dict) -> str:
-    return "check" if report.get("kind") == "check" else "test"
+    kind = report.get("kind")
+    return kind if isinstance(kind, str) and kind in KINDS else "test"
 
 
 def ensure_dir(path: str) -> None:
