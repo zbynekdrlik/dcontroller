@@ -69,7 +69,7 @@ A `cameras` run (step 4, `RigCameras`) puts the strih's JPEG XS inputs back on t
 
 Verdict and exit: pass 0; fail 1 (the rig: not ready, the load not running, a link or a version off, a clean-up
 problem); error 2 (the test could not judge: an input or a tool missing, the lease held by another holder or lost,
-the stream PC in use or not read, its test scene not on program, the grade refused or without a result, a stop).
+the stream PC in use or not read (also when the readiness named it), its test scene not on program, the grade refused or without a result, a stop).
 Every external call has a timeout; every failure is a named line of the report, never a traceback (a bug's traceback
 goes to stderr, the report names it). The runner holds
 `<report>.lock` for its whole run (rig_test_store.runner_lock): that is how the rig server tells it runs.
@@ -412,6 +412,7 @@ def read_readiness(ports: Ports, url: str, address: str | None = None, test_came
     return ("items", parsed)
 
 
+NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-production-load.sh)
 FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
 
 
@@ -429,9 +430,12 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
     """Read until two reads agree (all ok at once, else after READ_SETTLE_S), at most READ_BUDGET_S."""
     box = f"the venue's dcontroller ({url} at {address})" if address else f"the venue's dcontroller ({url})"
     t0, prev, reads, agreed = ports.monotonic(), None, 0, False
+    seen = []  # every name one of the reads found not ready
     while True:
         cur = read_readiness(ports, url, address, test_camera)
         reads += 1
+        if cur[0] == "items":
+            seen += [n for n, s, _ in cur[1] if s not in FINE and n not in seen]
         elapsed = ports.monotonic() - t0
         agreed = prev is not None and _agree_key(prev) == _agree_key(cur)
         if agreed and (_all_ok(cur) or elapsed >= READ_SETTLE_S):
@@ -458,7 +462,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
         how_many = f"{len(ok_names)}" if off else f"all {len(body)}"
         return Step("readiness", True, [f"{how_many} ready ({reads} reads): {', '.join(ok_names)}"] + off)
     return Step("readiness", False, lines + bad + off + ([f"ready: {', '.join(ok_names)}"] if ok_names else []),
-                unready=tuple(n for n, s, _ in body if s not in FINE) or ("the reads did not agree",))
+                unready=tuple(n for n, s, _ in body if s not in FINE) if agreed else (*seen, "the reads did not agree"))
 
 
 # ndi-recv-probe's `rate: 30.0 fps (150 frames / 5.01s)` (its last line when the stop ends it) or `TOTAL: … = 29.80 fps`
@@ -763,6 +767,10 @@ class RigTest:
         """The cameras that are not ready: off, or lent to another project's test, which the load would disturb."""
         return [c for c in self.boxes["cameras"] if c in self.unready]
 
+    def _left_out(self) -> list:
+        out = self._without_load()
+        return [f"not ready, so without load: {' '.join(out)}"] if out else []
+
     def _load_env(self) -> dict:
         b = self.boxes
         return dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts), CAMERA_ACTIVE_SET=" ".join(b["cameras"]),
@@ -790,12 +798,14 @@ class RigTest:
             return Step("load", False, [f"the load's start did not end in {LOAD_TIMEOUT_S} s"]), False
         if r.rc == 0:
             self.load_started = r.out
-            out = self._without_load()
-            return Step("load", True, ([f"not ready, so without load: {' '.join(out)}"] if out else []) + _tail(r.out, 40)), False
+            return Step("load", True, self._left_out() + _tail(r.out, 40)), False
         if r.rc == 2:
             return Step("load", False, _tail(r.out + r.err) + ["the load could not be started (rc 2: an input or a "
                                                               "login is missing)"]), True
-        return Step("load", False, _tail(r.out + r.err) + ["the event load is not running"]), False
+        if NO_CAMERA in r.err:
+            return Step("load", False, self._left_out() + ["no camera is ready for the load: the links are graded without it"],
+                        unready=("the load",)), False
+        return Step("load", False, self._left_out() + _tail(r.out + r.err) + ["the event load is not running"]), False
 
     def _obs_run(self, flag: str | None, abort: threading.Event | None = None) -> Result:
         """obs_outputs.py: FLAG None reads once, STOP stops what is on, READ reads until off."""
@@ -1036,7 +1046,8 @@ class RigTest:
         else:
             self.need(ready)
         step, error = self.load()
-        self.need(step, error=error)
+        self.unready += step.unready
+        self.add(step) if step.unready else self.need(step, error=error)
         step, error = self.grade()
         self.need(step, error=error)
 
