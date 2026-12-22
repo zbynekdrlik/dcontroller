@@ -9,17 +9,19 @@
 use serde::{Deserialize, Serialize};
 
 /// What runs: the venue's test under the event's load, or its check (step
-/// 4), which reads the venue in about a minute and changes nothing on it.
+/// 4), which reads the venue in about a minute and changes nothing on it, or
+/// the strih's JPEG XS inputs put back on their declared cameras.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     #[default]
     Test,
     Check,
+    Cameras,
 }
 
-/// `POST /api/rigtest/start`: run this box's venue's test for `minutes`, or
-/// its check (`minutes` left out).
+/// `POST /api/rigtest/start`: run this box's venue's test for `minutes`,
+/// its check, or put its cameras back (`minutes` left out for both).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Start {
@@ -114,6 +116,10 @@ pub struct Report {
     pub verdict: String,
     /// In the order the test ran them.
     pub steps: Vec<Step>,
+    /// The strih's inputs a check, or a camera put-back at its end, found on
+    /// another camera than declared; `None`: it did not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrong_inputs: Option<Vec<String>>,
 }
 
 /// One step of a run, each a part of the report.

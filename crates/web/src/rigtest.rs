@@ -6,7 +6,9 @@
 //! green, fail red, error amber), each step with its lines, a failed step
 //! first. Check (step 4) beside Start is its sibling that changes nothing:
 //! no minutes, no confirm (logged all the same), its report beside the
-//! tests'. The test runs on dev1's rig server; this box's server forwards
+//! tests'. "Put the cameras back…" (confirmed) shows only while the newest
+//! check found an input of the strih on another camera ([`to_put_back`]).
+//! The test runs on dev1's rig server; this box's server forwards
 //! the start and reads the runs (`POST /api/rigtest/start`, `GET
 //! /api/rigtest`, every answer a 200).
 //!
@@ -141,6 +143,25 @@ pub fn question(venue: &str, minutes: u32) -> String {
     format!("Start the rig test at {venue} for {minutes} min?")
 }
 
+/// The same before the cameras are put back.
+pub fn back_question(venue: &str) -> String {
+    format!("Put the cameras back at {venue}?")
+}
+
+/// The strih's inputs to put back on their cameras: those the newest check,
+/// or a camera put-back since, found wrong. Of `runs` newest first; a
+/// put-back that says nothing of them was refused and changed nothing.
+pub fn to_put_back(runs: &[Report]) -> Vec<String> {
+    runs.iter()
+        .find(|r| match r.kind {
+            Kind::Test => false,
+            Kind::Check => true,
+            Kind::Cameras => r.wrong_inputs.is_some(),
+        })
+        .and_then(|r| r.wrong_inputs.clone())
+        .unwrap_or_default()
+}
+
 /// The answer to a start, as its note says it: ok and the words.
 pub fn note_of(reply: &Result<Reply, String>) -> (bool, String) {
     match reply {
@@ -167,11 +188,12 @@ pub fn verdict_word(verdict: &str) -> String {
     }
 }
 
-/// A run's length as shown: a test's minutes, a check by its name.
+/// A run's length as shown: a test's minutes, another kind by its name.
 pub fn length(kind: Kind, minutes: u32) -> String {
     match kind {
         Kind::Test => format!("{minutes} min"),
         Kind::Check => "check".to_owned(),
+        Kind::Cameras => "cameras back".to_owned(),
     }
 }
 
@@ -186,7 +208,7 @@ pub fn summary(r: &Report) -> String {
         .map(|s| s.step.as_str())
         .collect();
     match (r.verdict.as_str(), failed.as_slice()) {
-        ("pass", []) if r.kind == Kind::Check => "all OK".to_owned(),
+        ("pass", []) if r.kind != Kind::Test => "all OK".to_owned(),
         ("pass", []) => "all OK under load".to_owned(),
         (_, []) => "no step failed".to_owned(),
         (_, [one]) => format!("problem in {one}"),
@@ -267,17 +289,11 @@ pub fn load(c: RtCtl) {
     });
 }
 
-/// The test's start: asks first.
-fn start(c: RtCtl, venue: &str) {
-    let minutes = c.minutes.get_untracked();
-    if !window()
-        .confirm_with_message(&question(venue, minutes))
-        .unwrap_or(false)
-    {
-        return;
+/// A start that changes the rig: asks `question` first.
+fn start(c: RtCtl, question: &str, what: Start) {
+    if window().confirm_with_message(question).unwrap_or(false) {
+        send(c, what);
     }
-    let kind = Kind::Test;
-    send(c, Start { kind, minutes });
 }
 
 /// `POST /api/rigtest/start`; its answer is the note, and the runs are read
@@ -324,6 +340,25 @@ fn StartPanel(venue: String) -> impl IntoView {
             }
         })
         .collect_view();
+    let wrong = Memo::new(move |_| {
+        let runs = c.good.with(|g| g.as_ref().map(|t| to_put_back(&t.runs)));
+        runs.unwrap_or_default()
+    });
+    let cameras = move || {
+        let wrong = wrong.get();
+        (!wrong.is_empty()).then(|| {
+            let what = Start {
+                kind: Kind::Cameras,
+                minutes: 0,
+            };
+            view! {
+                <button data-testid="rigtest-cameras" title=wrong.join(", ")
+                    disabled=move || c.busy.get()
+                    on:click=move |_| start(c, &back_question(&venue.get_value()), what.clone())>
+                    "Put the cameras back…"</button>
+            }
+        })
+    };
     let note = move || {
         c.note.get().map(|(ok, words)| {
             view! {
@@ -342,10 +377,14 @@ fn StartPanel(venue: String) -> impl IntoView {
                 <div class="seg-group">{minutes}</div>
                 <button class="primary" data-testid="rigtest-start" title=START_HOVER
                     disabled=move || c.busy.get()
-                    on:click=move |_| start(c, &venue.get_value())>"Start…"</button>
+                    on:click=move |_| {
+                        let minutes = c.minutes.get_untracked();
+                        start(c, &question(&venue.get_value(), minutes), Start { kind: Kind::Test, minutes });
+                    }>"Start…"</button>
                 <button data-testid="rigtest-check" title=CHECK_HOVER
                     disabled=move || c.busy.get()
                     on:click=move |_| send(c, Start { kind: Kind::Check, minutes: 0 })>"Check"</button>
+                {cameras}
                 {note}
             </div>
         </section>
