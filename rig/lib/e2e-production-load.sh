@@ -99,6 +99,15 @@ _e2e_load_check_text() {
     "${3-}" "${3-}" "$2" "$2"
 }
 
+# _e2e_load_rates_text LOG -> the box-side line that prints a monitor's last log line and, when the log has
+# ndi-recv-probe's `rate:` reads, how many there were, how many had no frame and when the first of those began.
+_e2e_load_rates_text() {
+  # shellcheck disable=SC2016  # awk's own fields
+  printf 'awk %q %q 2>/dev/null || true\n' '{ last = $0 }
+/^rate:/ { n++; f = $0; sub(/.*\(/, "", f); split(f, a, /[^0-9.]+/); if (a[1] + 0 == 0) { if (!e) at = int(s); e++ } s += a[2] }
+END { if (n) printf "%s windows=%d empty=%d first_empty_at=%s\n", last, n, e, (e ? at : "-"); else print last }' "$1"
+}
+
 # _e2e_load_cam_ip CAM -> its IP, resolved in a subshell: camera_resolve sets CAMERA_NAME / CAMERA_IP,
 # which recording-e2e.sh uses for the SOURCE camera.
 _e2e_load_cam_ip() {
@@ -187,8 +196,8 @@ e2e_production_load_stop() {
     case "$kind" in
       cam)
         out="$( { _e2e_load_kill_text "$cam_dir/e2e-load-display.pid"
-                  printf 'tail -n 1 %q 2>/dev/null; rm -f %q %q\n' \
-          "$cam_dir/e2e-load-display.log" "$cam_dir/e2e-load-display.pid" "$cam_dir/ndi-recv-probe"; } \
+                  _e2e_load_rates_text "$cam_dir/e2e-load-display.log"
+                  printf 'rm -f %q %q\n' "$cam_dir/e2e-load-display.pid" "$cam_dir/ndi-recv-probe"; } \
           | _e2e_load_ssh "${CAM_PW:-}" "root@${host}" 2>&1)" || out="(no answer)"
         printf '%s monitor: %s\n' "$name" "$out" >> "$report" ;;
       stream)

@@ -246,6 +246,19 @@ while true; do echo "5s window: 300 frames = 60.00 fps"; sleep 1; done
 """
 
 
+def test_the_stop_says_when_a_monitor_had_no_picture(tmp_path):
+    log = tmp_path / "e2e-load-display.log"
+    rates = [("30.0", 150), ("30.0", 150), ("0.0", 0), ("30.0", 151), ("0.0", 0)]
+    log.write_text("connected to 'X (interkom)' -- measuring 900s...\n"
+                   + "".join(f"rate: {r} fps ({n} frames / 5.00s)\n" for r, n in rates))
+    text = subprocess.run(["bash", "-c", f'set -euo pipefail; . "{LIB}"; _e2e_load_rates_text "$0"', str(log)],
+                          capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["bash", "-c", text], capture_output=True, text=True, check=True).stdout
+    assert out == "rate: 0.0 fps (0 frames / 5.00s) windows=5 empty=2 first_empty_at=10\n"
+    log.write_text("no such source\n")
+    assert subprocess.run(["bash", "-c", text], capture_output=True, text=True, check=True).stdout == "no such source\n"
+
+
 def _served():
     """A fake hub + panel for the stream-box loops (their preflight needs a picture and a preview)."""
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Panel)

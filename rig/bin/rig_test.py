@@ -467,6 +467,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
 
 # ndi-recv-probe's `rate: 30.0 fps (150 frames / 5.01s)` (its last line when the stop ends it) or `TOTAL: … = 29.80 fps`
 _FPS = re.compile(r"(?:=|rate:)\s*([0-9]+(?:\.[0-9]+)?)\s*fps")
+_WINDOWS = re.compile(r" windows=(\d+) empty=(\d+) first_empty_at=(\d+|-)$")  # the lib's _e2e_load_rates_text
 _BYTES = re.compile(r"^phones: viewer (\d+) connections=(\d+) bytes=(\d+)")
 _SHADING = re.compile(r"^shading: previews=(\d+) preview_errors=(\d+) steps=(\d+) step_errors=(\d+)")
 _NO_STEP = re.compile(r"^shading: no step on (\S+): (.+)")
@@ -482,7 +483,11 @@ def load_totals(text: str, monitors: list, phones: int) -> Step:
     for cam in monitors:
         line = next((ln for ln in lines if ln.startswith(f"{cam} monitor:")), None)
         m = _FPS.search(line or "")
-        if m is None or float(m.group(1)) <= 0:
+        w = _WINDOWS.search(line or "")
+        if m and w and int(w.group(2)):
+            fails.append(f"{cam} monitor: no picture in {w.group(2)} of {w.group(1)} reads of 5 s, the first after "
+                         f"{w.group(3)} s; at the stop {m.group(1)} fps")
+        elif m is None or float(m.group(1)) <= 0:
             fails.append(f"{cam} monitor received no frames: {line or 'no line in the totals'}")
         else:
             notes.append(f"{cam} monitor: {m.group(1)} fps")
