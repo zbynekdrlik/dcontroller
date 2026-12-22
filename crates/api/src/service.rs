@@ -13,6 +13,7 @@ use serde_json::Value;
 mod hub;
 mod lamp;
 mod program;
+pub mod schema;
 mod v2;
 pub use hub::*;
 use lamp::leg_entries;
