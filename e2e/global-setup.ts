@@ -26,9 +26,11 @@ function startPin(): Promise<Server> {
 // dev1's rig server (#259 step 3), as its contract says (`RIG` in env.ts):
 // a start with the box's token runs for `RIG.runMs`, then leaves its report
 // (verdict fail, its readiness step naming two machines off); one of a
-// venue at a time. Another venue's report and holder are always listed.
+// venue at a time. A check (`kind`, no minutes) runs the same way and leaves
+// a check's report. `/_test/old` makes it a rig server from before the
+// checks: it reads no kind. Another venue's report and holder are always listed.
 function startRig(): Promise<Server> {
-  type Run = { id: string; venue: string; minutes: number; started: string };
+  type Run = { id: string; venue: string; kind?: string; minutes: number; started: string };
   const other = {
     id: `${RIG.other}-1`,
     venue: RIG.other,
@@ -49,7 +51,18 @@ function startRig(): Promise<Server> {
   };
   let lease: object = held;
   let n = 0;
+  let old = false;
   const timers = new Set<NodeJS.Timeout>();
+  const checked = (r: Run) => ({
+    ...r,
+    ended: new Date().toISOString(),
+    verdict: "fail",
+    steps: [
+      { step: "readiness", ok: true, lines: ["all 2 ready (2 reads): resolume, stage display"] },
+      { step: "cameras", ok: true, lines: ["cam2: 1920x1080, 59.99 pictures a second, not black"] },
+      { step: "intercom", ok: false, lines: ["FAIL: cam2: the intercom does not run (inactive)", "runs: cam3"] },
+    ],
+  });
   const report = (r: Run) => ({
     ...r,
     ended: new Date().toISOString(),
@@ -73,26 +86,30 @@ function startRig(): Promise<Server> {
         const at = `${req.method} ${req.url}`;
         if (at === "POST /rig-test/start") {
           const auth = req.headers.authorization === `Bearer ${RIG.token}`;
-          let asked: { venue?: unknown; minutes?: unknown } = {};
+          let asked: { venue?: unknown; kind?: unknown; minutes?: unknown } = {};
           try {
             asked = JSON.parse(raw);
           } catch {
             asked = {};
           }
-          starts.push({ auth, venue: asked.venue ?? null, minutes: asked.minutes ?? null });
+          starts.push({ auth, venue: asked.venue ?? null, kind: asked.kind ?? null, minutes: asked.minutes ?? null });
           if (!auth) return send(401, { error: "no valid token" });
-          const { venue, minutes } = asked;
-          if (typeof venue !== "string" || typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1)
-            return send(400, { error: "a start names its venue and its minutes" });
+          const { venue } = asked;
+          const check = asked.kind === "check" && !old;
+          const minutes = check ? 0 : asked.minutes;
+          if (check && asked.minutes !== undefined) return send(400, { error: "a check takes no minutes" });
+          if (typeof venue !== "string") return send(400, { error: "venue must be one of: e2e" });
+          if (typeof minutes !== "number" || !Number.isInteger(minutes) || (!check && (minutes < 1 || minutes > 30)))
+            return send(400, { error: "minutes must be a whole number from 1 to 30" });
           const busy = running.find((r) => r.venue === venue);
           if (busy) return send(409, { error: `a rig test of ${venue} runs already (${busy.id})` });
           n += 1;
-          const r: Run = { id: `${venue}-${n}`, venue, minutes, started: new Date().toISOString() };
+          const r: Run = { id: `${venue}-${n}`, venue, ...(old ? {} : { kind: check ? "check" : "test" }), minutes, started: new Date().toISOString() };
           running.push(r);
           const t = setTimeout(() => {
             timers.delete(t);
             running = running.filter((x) => x !== r);
-            runs.unshift(report(r));
+            runs.unshift((check ? checked : report)(r));
           }, RIG.runMs);
           t.unref();
           timers.add(t);
@@ -107,6 +124,10 @@ function startRig(): Promise<Server> {
           lease = JSON.parse(raw) as object;
           send(200, {});
         }
+        else if (at === "POST /_test/old") {
+          old = true;
+          send(200, {});
+        }
         else if (at === "GET /_test/starts") send(200, starts);
         else if (at === "POST /_test/reset") {
           for (const t of timers) clearTimeout(t);
@@ -115,6 +136,7 @@ function startRig(): Promise<Server> {
           runs = [];
           starts = [];
           lease = held;
+          old = false;
           send(200, {});
         } else send(404, { error: "not found" });
       });

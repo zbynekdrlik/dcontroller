@@ -110,6 +110,40 @@ fn rig_server_with(leases: &'static str) -> (String, Heard) {
     (addr, heard)
 }
 
+/// A rig server that gives every start one answer; what the starts sent.
+fn rig_server_saying(code: u16, answer: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = Arc::clone(&heard);
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if line.trim_end().is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            kept.lock().unwrap().push(String::from_utf8(body).unwrap());
+            let _ = write!(
+                c,
+                "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (addr, heard)
+}
+
 /// An address nothing listens on: a port bound, then let go.
 fn nobody() -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -155,6 +189,12 @@ async fn start(shared: dcontroller::Shared, minutes: u32) -> rt::Reply {
         &format!(r#"{{"minutes": {minutes}}}"#),
     )
     .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+async fn check(shared: dcontroller::Shared) -> rt::Reply {
+    let (status, body) = post_as_op(shared, "/api/rigtest/start", r#"{"kind": "check"}"#).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).unwrap()
 }
@@ -350,6 +390,41 @@ async fn a_rig_server_that_does_not_say_the_lease_keeps_the_runs_and_is_never_fr
         assert_eq!((now.error, now.runs.len()), (None, 1));
         assert_eq!((now.lease, now.lease_error.as_deref()), (None, Some(why)));
     }
+}
+
+#[tokio::test]
+async fn a_check_is_sent_without_minutes_and_logged_as_one() {
+    let (url, heard) = rig_server_saying(202, r#"{"id": "pp-c1"}"#);
+    let dir = tempfile::tempdir().unwrap();
+    let shared = shared_for(&url, &token_file(&dir));
+    let r = check(shared.clone()).await;
+    assert_eq!((r.ok, r.message.as_str()), (true, "started pp-c1"));
+    let sent: serde_json::Value = serde_json::from_str(&heard.lock().unwrap()[0]).unwrap();
+    assert_eq!(sent, serde_json::json!({"venue": "pp", "kind": "check"}));
+    let logged = rig_entries(&shared);
+    assert_eq!(logged.len(), 1);
+    let e = &logged[0];
+    assert_eq!((e.what.as_str(), e.rx_device.as_str()), ("check", "pp"));
+    assert_eq!((e.ok, e.user.as_str()), (true, "op@example.com"));
+    assert_eq!(e.name_asked, None);
+    assert_eq!(e.name_after.as_deref(), Some("pp-c1"));
+}
+
+#[tokio::test]
+async fn a_rig_server_from_before_the_checks_starts_nothing_and_that_is_said() {
+    let (url, _) = rig_server_saying(
+        400,
+        r#"{"error": "minutes must be a whole number from 1 to 30"}"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let shared = shared_for(&url, &token_file(&dir));
+    let r = check(shared.clone()).await;
+    assert!(!r.ok);
+    assert_eq!(r.message, "not started: the rig server has no check yet");
+    // A test it refuses keeps the rig server's own words.
+    let t = start(shared.clone(), 40).await;
+    assert!(t.message.contains("HTTP 400: minutes must be"), "{t:?}");
+    assert_eq!(rig_entries(&shared).len(), 2);
 }
 
 #[tokio::test]

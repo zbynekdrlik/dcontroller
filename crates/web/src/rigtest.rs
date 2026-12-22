@@ -4,7 +4,9 @@
 //! (confirmed, logged by the server in Changes), who holds the venue's
 //! lease, the test running now, and this box's venue's last reports, newest first: the verdict big (pass
 //! green, fail red, error amber), each step with its lines, a failed step
-//! first. The test runs on dev1's rig server; this box's server forwards
+//! first. Check (step 4) beside Start is its sibling that changes nothing:
+//! no minutes, no confirm (logged all the same), its report beside the
+//! tests'. The test runs on dev1's rig server; this box's server forwards
 //! the start and reads the runs (`POST /api/rigtest/start`, `GET
 //! /api/rigtest`, every answer a 200).
 //!
@@ -14,7 +16,7 @@
 //! fails (the box's own, or the box's of the rig server) keeps the panels
 //! and the last good reports with its error above.
 
-use dcontroller_api::rigtest::{Holder, Reply, Report, Start, Step, Tests};
+use dcontroller_api::rigtest::{Holder, Kind, Reply, Report, Start, Step, Tests};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -28,6 +30,7 @@ pub const MINUTES: [u32; 4] = [5, 10, 20, 30];
 pub const DEFAULT_MINUTES: u32 = 10;
 
 const START_HOVER: &str = "Starts the venue's rig test on the rig server: it takes the venue's lease, checks that every machine of the event is on, puts the event's load on, turns stream and record on, grades every link for the minutes chosen, puts it all back and gives one report.";
+const CHECK_HOVER: &str = "Reads the venue in about a minute and changes nothing: every machine of the event on, versions, camera inputs, the strih's inputs on their cameras, no test marker, intercoms and shading relays.";
 const MINUTES_HOVER: &str = "How long the links are graded under the event's load.";
 const LEASE_HOVER: &str = "Who holds the venue's machines on the rig server.";
 const RUNNING_HOVER: &str = "Read again every 10 s; its report comes below when it ends.";
@@ -164,7 +167,16 @@ pub fn verdict_word(verdict: &str) -> String {
     }
 }
 
-/// What a report says under its verdict: all OK under load, else where
+/// A run's length as shown: a test's minutes, a check by its name.
+pub fn length(kind: Kind, minutes: u32) -> String {
+    match kind {
+        Kind::Test => format!("{minutes} min"),
+        Kind::Check => "check".to_owned(),
+    }
+}
+
+/// What a report says under its verdict: all OK (under load after a test),
+/// else where
 /// the problems are (the steps that failed, in their order).
 pub fn summary(r: &Report) -> String {
     let failed: Vec<&str> = r
@@ -174,6 +186,7 @@ pub fn summary(r: &Report) -> String {
         .map(|s| s.step.as_str())
         .collect();
     match (r.verdict.as_str(), failed.as_slice()) {
+        ("pass", []) if r.kind == Kind::Check => "all OK".to_owned(),
         ("pass", []) => "all OK under load".to_owned(),
         (_, []) => "no step failed".to_owned(),
         (_, [one]) => format!("problem in {one}"),
@@ -254,8 +267,7 @@ pub fn load(c: RtCtl) {
     });
 }
 
-/// The start: asks first, then `POST /api/rigtest/start`; its answer is
-/// the note, and the runs are read again.
+/// The test's start: asks first.
 fn start(c: RtCtl, venue: &str) {
     let minutes = c.minutes.get_untracked();
     if !window()
@@ -264,12 +276,17 @@ fn start(c: RtCtl, venue: &str) {
     {
         return;
     }
+    let kind = Kind::Test;
+    send(c, Start { kind, minutes });
+}
+
+/// `POST /api/rigtest/start`; its answer is the note, and the runs are read
+/// again.
+fn send(c: RtCtl, what: Start) {
     c.busy.set(true);
     c.note.set(None);
     spawn_local(async move {
-        let reply =
-            crate::scenes::post_json::<Start, Reply>("/api/rigtest/start", &Start { minutes })
-                .await;
+        let reply = crate::scenes::post_json::<Start, Reply>("/api/rigtest/start", &what).await;
         c.note.set(Some(note_of(&reply)));
         c.busy.set(false);
         load(c);
@@ -326,6 +343,9 @@ fn StartPanel(venue: String) -> impl IntoView {
                 <button class="primary" data-testid="rigtest-start" title=START_HOVER
                     disabled=move || c.busy.get()
                     on:click=move |_| start(c, &venue.get_value())>"Start…"</button>
+                <button data-testid="rigtest-check" title=CHECK_HOVER
+                    disabled=move || c.busy.get()
+                    on:click=move |_| send(c, Start { kind: Kind::Check, minutes: 0 })>"Check"</button>
                 {note}
             </div>
         </section>
@@ -411,7 +431,7 @@ fn RunningPanel() -> impl IntoView {
                         <div class="rt-running" data-testid="rigtest-running" data-id=r.id.clone()>
                             <span class="strong">{r.venue.clone()}</span>
                             <span>{format!("started {}", when(r.started))}</span>
-                            <span>{format!("{} min", r.minutes)}</span>
+                            <span>{length(r.kind, r.minutes)}</span>
                             <span class="muted mono">{r.id.clone()}</span>
                         </div>
                     }).collect_view()}
@@ -440,7 +460,7 @@ fn ReportsPanel() -> impl IntoView {
 fn report_view(r: Report) -> impl IntoView {
     let class = format!("rt-verdict {}", verdict_class(&r.verdict));
     let mut about = vec![r.venue.clone(), format!("started {}", when(r.started))];
-    about.push(format!("{} min", r.minutes));
+    about.push(length(r.kind, r.minutes));
     if let Some(t) = took(&r) {
         about.push(format!("took {t}"));
     }
@@ -495,6 +515,7 @@ mod tests {
         Report {
             id: "pp-1".into(),
             venue: "pp".into(),
+            kind: Kind::Test,
             minutes: 10,
             started: Some(1_797_613_200),
             ended: Some(1_797_613_830),
@@ -513,6 +534,11 @@ mod tests {
         assert_eq!(verdict_word(""), "NO VERDICT");
         let all = vec![step("lease", true), step("grade", true)];
         assert_eq!(summary(&report("pass", all)), "all OK under load");
+        let mut check = report("pass", vec![step("cameras", true)]);
+        check.kind = Kind::Check;
+        assert_eq!(summary(&check), "all OK", "a check puts no load on");
+        assert_eq!(length(Kind::Check, 0), "check");
+        assert_eq!(length(Kind::Test, 10), "10 min");
         let one = vec![step("lease", true), step("readiness", false)];
         assert_eq!(summary(&report("fail", one)), "problem in readiness");
         let two = vec![
