@@ -8,6 +8,7 @@ import collections
 import http.server
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -254,7 +255,11 @@ def test_the_stop_says_when_a_monitor_had_no_picture(tmp_path):
     text = subprocess.run(["bash", "-c", f'set -euo pipefail; . "{LIB}"; _e2e_load_rates_text "$0"', str(log)],
                           capture_output=True, text=True, check=True).stdout
     out = subprocess.run(["bash", "-c", text], capture_output=True, text=True, check=True).stdout
-    assert out == "rate: 0.0 fps (0 frames / 5.00s) windows=5 empty=2 first_empty_at=10\n"
+    assert re.fullmatch(r"rate: 0\.0 fps \(0 frames / 5\.00s\) windows=5 empty=2 first_empty_at=10 last_read_ago=[0-3]\n", out), out
+    old = time.time() - 285
+    os.utime(log, (old, old))
+    out = subprocess.run(["bash", "-c", text], capture_output=True, text=True, check=True).stdout
+    assert 285 <= int(out.rsplit("last_read_ago=", 1)[1]) <= 290, out
     log.write_text("no such source\n")
     assert subprocess.run(["bash", "-c", text], capture_output=True, text=True, check=True).stdout == "no such source\n"
 

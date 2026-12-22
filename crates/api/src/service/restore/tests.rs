@@ -241,3 +241,51 @@ fn a_key_stored_as_not_set_is_never_another_shape_nor_a_maps_item() {
         "additionalProperties": {"type": "object"}});
     assert_eq!(with_unset(&map, &json!({"B": {}})), json!({"B": {}}));
 }
+
+/// An item the service marks as its own by a read-only key keeps that
+/// key's settings wherever it stands in the list now.
+#[test]
+fn a_list_item_is_found_again_by_its_read_only_keys() {
+    let schema = json!({"type": "object", "properties": {"outs": {"title": "Outputs", "type": "array",
+        "items": {"type": "object", "properties": {
+            "serial": {"type": "string", "readOnly": true},
+            "mode": {"title": "Mode", "type": "string"}}}}}});
+    let saved = json!({"outs": [{"serial": "A", "mode": "a"}, {"serial": "B", "mode": "b"}]});
+    let now = json!({"outs": [{"serial": "B", "mode": "b"}, {"serial": "A", "mode": "x"}]});
+    let r = restore(&schema, &now, &saved).unwrap();
+    assert_eq!(r.config, saved);
+    // A read-only value nobody there has (it moves by itself): by place.
+    let now = json!({"outs": [{"serial": "C", "mode": "x"}, {"serial": "D", "mode": "y"}]});
+    let r = restore(&schema, &now, &saved).unwrap();
+    assert_eq!(
+        r.config,
+        json!({"outs": [{"serial": "C", "mode": "a"}, {"serial": "D", "mode": "b"}]})
+    );
+}
+
+/// The way back takes off a key set since that may be left out and may not
+/// be null.
+#[test]
+fn an_optional_key_set_since_is_taken_off_again() {
+    let before = with_unset(&camera(), &json!({"version": 1, "jxs": {"host": "a"}}));
+    let now = json!({"version": 1, "jxs": {"host": "a", "bpp_max": 3}});
+    let r = restore(&camera(), &now, &before).unwrap();
+    assert_eq!(r.config, json!({"version": 1, "jxs": {"host": "a"}}));
+    assert_eq!(paths(&diff(&now, &r.config)), ["jxs.bpp_max"]);
+    assert!(r.kept.is_empty());
+    // A key the service requires is never stored as not set.
+    let mut must = camera();
+    must["properties"]["jxs"]["required"] = json!(["bpp_max"]);
+    let v = with_unset(&must, &json!({"jxs": {"host": "a"}}));
+    assert!(v["jxs"].get("bpp_max").is_none());
+}
+
+/// A value goes through the page and back as it was: else a scene's save
+/// is refused as moved.
+#[test]
+fn a_number_reads_back_as_it_was_written() {
+    let v: Value = serde_json::from_str("2.2566299438476563").unwrap();
+    let back: Value = serde_json::from_str(&v.to_string()).unwrap();
+    assert_eq!(v, json!(2.256_629_943_847_656_3_f64));
+    assert_eq!(v, back);
+}
