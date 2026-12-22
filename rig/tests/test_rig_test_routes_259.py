@@ -245,10 +245,11 @@ def test_a_token_file_others_can_read_refuses_every_start(tmp_path):
     ({"venue": "pp", "minutes": True}, "minutes must be a whole number from 1 to 30"),
     ({"venue": "pp", "minutes": 10.5}, "minutes must be a whole number from 1 to 30"),
     ([1, 2], "the body is no JSON object"),
-    ({"venue": "pp", "kind": "soak"}, "kind must be one of: test, check"),
-    ({"venue": "pp", "kind": None, "minutes": 5}, "kind must be one of: test, check"),
+    ({"venue": "pp", "kind": "soak"}, "kind must be one of: test, check, cameras"),
+    ({"venue": "pp", "kind": None, "minutes": 5}, "kind must be one of: test, check, cameras"),
     # a rig server from before the checks would run it as a test: a check that carries minutes is refused here too
     ({"venue": "pp", "kind": "check", "minutes": 5}, "a check takes no minutes"),
+    ({"venue": "pp", "kind": "cameras", "minutes": 5}, "putting the cameras back takes no minutes"),
 ])
 def test_a_bad_body_is_400_and_starts_nothing(tmp_path, body, error):
     with Server(tmp_path) as s:
@@ -272,6 +273,25 @@ def test_a_check_runs_the_runner_without_minutes_and_is_listed_by_its_kind(tmp_p
                                            "started": report["started"]}]
         status, body = s.start()
         assert status == 409 and body["error"].startswith(f"a rig check of pp runs: {run_id} since ")
+
+
+def test_putting_the_cameras_back_runs_by_its_kind_and_a_dead_one_says_what_is_not_known(tmp_path):
+    with Server(tmp_path) as s:
+        status, body = s.request("POST", rtr.START_PATH, {"venue": "pp", "kind": "cameras"})
+        assert status == 202, body
+        run_id = body["id"]
+        [line] = s.systemd.lines
+        assert line[line.index("--") + 3:line.index("--id")] == ["--venue", "pp", "--kind", "cameras"]
+        assert s.listing()["running"][0]["kind"] == "cameras"
+        assert s.start()[1]["error"].startswith(f"a camera put-back of pp runs: {run_id} since ")
+        report = store.read_report(store.report_path(s.report_dir, run_id))
+        report["steps"] = [{"step": "lease", "ok": True, "lines": []}]
+        store.write_report(s.report_dir, report)
+        s.systemd.running.clear()
+        [run] = s.listing()["runs"]
+        assert run["kind"] == "cameras" and run["steps"][-1]["lines"][1] == (
+            "its clean-up did not run or did not finish: which camera each strih input is on is not known, and the lease "
+            "stays held until its beat is stale")
 
 
 def test_many_checks_never_push_a_test_out_of_the_listing(tmp_path):
