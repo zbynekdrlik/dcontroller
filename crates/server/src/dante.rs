@@ -704,6 +704,16 @@ impl State {
             .collect()
     }
 
+    /// The listed devices that are no dstack device (their ARC record
+    /// names no `dstack_vers`), by name.
+    pub fn hardware(&self) -> Vec<String> {
+        self.devices
+            .values()
+            .filter(|e| !e.device.txt.contains_key(dstack::announce::VERSION_KEY))
+            .map(|e| e.device.name.clone())
+            .collect()
+    }
+
     /// The listed devices at `ip`, sorted by name (case aside).
     pub fn names_at(&self, ip: Ipv4Addr) -> Vec<String> {
         let mut out: Vec<String> = self
@@ -833,6 +843,7 @@ impl State {
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
                     leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
+                    resend_missing: e.device.resend_missing().map(|m| m.word().to_owned()),
                     mdns_via: e.device.mdns_via().map(|v| v.word().to_owned()),
                     dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
                     // Filled by the server (`dstackver`).
@@ -1341,6 +1352,12 @@ fn run(
                         }
                         None => {}
                     }
+                }
+                // Why its lost packets are not asked again (#164).
+                if let Change::Added(d) | Change::Changed(d) = &change
+                    && let Some(m) = d.resend_missing()
+                {
+                    warn!(device = %d.name, arc = %d.arc, reason = m.word(), "dante: a source gives the device no resends (dstack_resend)")
                 }
                 write(state).apply(change);
                 continue; // take every queued change before reading

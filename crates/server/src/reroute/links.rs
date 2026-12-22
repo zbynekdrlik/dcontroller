@@ -9,26 +9,50 @@
 //! on for the new one, each through the one switch path
 //! ([`crate::resend::Switcher`]: read, `d5 b9`, read back, logged in
 //! Changes by the re-route's user).
+//!
+//! A receiver from dstack v0.6.313 (#164) links the new name by itself and
+//! keeps only the links switched off: there the switched-off link moves.
+//! Its read lists no link of a source it has no flow from now, so the old
+//! name is switched on: it was off when that changed something (and the
+//! receiver forgets a name that is gone), and only then the new one is
+//! switched off. A link that was on is no change and in no log.
 
-use dstack::info::resend_links::ResendState;
+use dstack::info::resend_links::Ability;
 use tracing::{info, warn};
 
-use crate::resend::{Switcher, fresh, line_state};
+use crate::resend::{Done, Read, Switcher, fresh, line_state};
 
 /// One link switch, as a re-route asks it: the receiver, the source, on
 /// or off, and why (the Changes line names the re-route). Whether it was
 /// taken, and its words.
 pub trait Switch {
     fn switch(&mut self, receiver: &str, source: &str, on: bool, because: &str) -> (bool, String);
+    /// Switches an automatic receiver's link on: [`cleared`] of it.
+    fn clear_off(&mut self, receiver: &str, source: &str, because: &str) -> Option<(bool, String)>;
+}
+
+/// What switching a link on that may have been off came to: `None` when it
+/// was on already, else whether it was taken, and its words.
+pub fn cleared(done: &Done) -> Option<(bool, String)> {
+    (!done.unchanged()).then(|| (done.ok, done.message.clone()))
+}
+
+/// A re-routed receiver whose link may have to move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    pub receiver: String,
+    /// Its links are automatic: only one switched off moves.
+    pub automatic: bool,
 }
 
 /// What the re-route did to one receiver's link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moved {
     pub receiver: String,
-    /// The switch off for the old name, then on for the new one.
-    pub off: (bool, String),
-    pub on: (bool, String),
+    /// The old name's switch, then the new one's: off, then on; of an
+    /// automatic receiver on (forgotten), then off.
+    pub old: (bool, String),
+    pub new: (bool, String),
 }
 
 /// The receiving devices whose links a run's outcome asks to move: those
@@ -67,31 +91,53 @@ pub fn spawn_if_due(
 
 /// The receiving devices among `moved` (those the run re-routed a channel
 /// of) whose read in `reads` has the link from `old` on, as `moved` names
-/// them.
-pub fn to_move(reads: &[(String, ResendState)], moved: &[String], old: &str) -> Vec<String> {
+/// them; every automatic one that asks (its read cannot say).
+pub fn to_move(reads: &[Read], moved: &[String], old: &str) -> Vec<Due> {
     moved
         .iter()
-        .filter(|rx| {
-            reads
-                .iter()
-                .any(|(d, s)| d.eq_ignore_ascii_case(rx) && line_state(s, old).0)
+        .filter_map(|rx| {
+            let r = reads.iter().find(|r| r.device.eq_ignore_ascii_case(rx))?;
+            let due = if r.automatic {
+                r.state.ability == Ability::Asks
+            } else {
+                line_state(&r.state, old, false).0
+            };
+            due.then(|| Due {
+                receiver: rx.clone(),
+                automatic: r.automatic,
+            })
         })
-        .cloned()
         .collect()
 }
 
 /// Moves each receiver's link from `old` to `new` on `sw`: off for the
 /// old name first (it frees one of the receiver's links), then on for the
 /// new one, also when the first was not taken (the old name is gone, the
-/// new line needs its link).
-pub fn move_with(sw: &mut impl Switch, receivers: &[String], old: &str, new: &str) -> Vec<Moved> {
+/// new line needs its link). An automatic receiver's only when the old
+/// name's was switched off; one that gave no answer to that is said, and
+/// nothing is switched off for the new name.
+pub fn move_with(sw: &mut impl Switch, receivers: &[Due], old: &str, new: &str) -> Vec<Moved> {
     let because = format!("with the re-route of {old} to {new}");
     receivers
         .iter()
-        .map(|rx| Moved {
-            receiver: rx.clone(),
-            off: sw.switch(rx, old, false, &because),
-            on: sw.switch(rx, new, true, &because),
+        .filter_map(|due| {
+            let rx = due.receiver.as_str();
+            let (old, new) = if due.automatic {
+                match sw.clear_off(rx, old, &because)? {
+                    (true, words) => ((true, words), sw.switch(rx, new, false, &because)),
+                    failed => (failed.clone(), failed),
+                }
+            } else {
+                (
+                    sw.switch(rx, old, false, &because),
+                    sw.switch(rx, new, true, &because),
+                )
+            };
+            Some(Moved {
+                receiver: rx.to_owned(),
+                old,
+                new,
+            })
         })
         .collect()
 }
@@ -102,7 +148,7 @@ pub fn summary(moves: &[Moved], new: &str) -> Option<String> {
     if moves.is_empty() {
         return None;
     }
-    let (done, not): (Vec<&Moved>, Vec<&Moved>) = moves.iter().partition(|m| m.on.0);
+    let (done, not): (Vec<&Moved>, Vec<&Moved>) = moves.iter().partition(|m| m.new.0);
     let mut parts = Vec::new();
     if !done.is_empty() {
         let names: Vec<&str> = done.iter().map(|m| m.receiver.as_str()).collect();
@@ -111,7 +157,7 @@ pub fn summary(moves: &[Moved], new: &str) -> Option<String> {
     if !not.is_empty() {
         let why: Vec<String> = not
             .iter()
-            .map(|m| format!("{} ({})", m.receiver, m.on.1))
+            .map(|m| format!("{} ({})", m.receiver, m.new.1))
             .collect();
         parts.push(format!("resend links not moved: {}", why.join(", ")));
     }
@@ -142,6 +188,17 @@ impl Switch for Live<'_> {
         );
         (r.ok, r.message)
     }
+
+    fn clear_off(&mut self, receiver: &str, source: &str, because: &str) -> Option<(bool, String)> {
+        cleared(&self.switcher.clear_off(
+            &self.s.dante,
+            &self.s.resend,
+            &self.s.changes,
+            self.user,
+            (receiver, source),
+            because,
+        ))
+    }
 }
 
 /// After the confirmed re-route of `old` to `new` by `user` that moved a
@@ -160,7 +217,7 @@ pub fn after(s: &crate::Shared, user: &str, old: &str, new: &str, moved: &[Strin
     };
     let moves = move_with(&mut live, &receivers, old, new);
     match summary(&moves, new) {
-        Some(words) if moves.iter().all(|m| m.on.0) => {
+        Some(words) if moves.iter().all(|m| m.new.0) => {
             info!(%user, %old, %new, %words, "reroute: resend links")
         }
         Some(words) => warn!(%user, %old, %new, %words, "reroute: resend links"),
@@ -172,7 +229,7 @@ pub fn after(s: &crate::Shared, user: &str, old: &str, new: &str, moved: &[Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dstack::info::resend_links::{Name, SlotState};
+    use dstack::info::resend_links::{Name, ResendState, SlotState};
 
     fn state(links: &[&str]) -> ResendState {
         ResendState {
@@ -239,7 +296,7 @@ mod tests {
     }
 
     use crate::resend::{Link, switch_with};
-    use dstack::info::resend_links::{Ability, Outcome, SwitchAsk, Switched};
+    use dstack::info::resend_links::{Outcome, SwitchAsk, Switched};
     use dstack::resend::links::{Decision, decide};
 
     /// A stand-in for the receiving devices on the network: each one's

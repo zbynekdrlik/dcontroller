@@ -3,7 +3,10 @@
 //! lost. Everything is on the line receiver ← source and in its panel:
 //! the label "13 ms · ↻ 1 280" while it is on, the state words, two tiles,
 //! two bar series in the line's chart, and one confirmed, logged switch.
-//! Off by default: nothing switches on without a user's confirmed click.
+//! A receiver older than dstack v0.6.313 asks only on a link switched on
+//! here; a newer one links every dstack source by itself (`automatic`,
+//! #164) and is switched off here. While a source gives it no resends its
+//! own box says why ([`missing`]).
 
 use super::*;
 use crate::mappage::{MapCtl, fetch_links};
@@ -27,6 +30,66 @@ pub fn device_of<'a>(links: Option<&'a Links>, to: &str) -> Option<&'a ResendDev
         .find(|d| d.device.eq_ignore_ascii_case(to))
 }
 
+/// Whether the line `from` → `to` has a switch: its receiver answers, and
+/// an automatic one lists the source (Dante hardware serves no resends, a
+/// `low_latency` receiver asks for none: a switch would do nothing).
+pub fn switchable(links: Option<&Links>, from: &str, to: &str) -> bool {
+    device_of(links, to).is_some_and(|d| {
+        !d.automatic || line_of(links, from, to).is_some_and(|l| !l.state.is_empty())
+    })
+}
+
+/// Why a receiver's lost packets are not asked again, on its box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    pub words: String,
+    /// The sources, for its hover.
+    pub hover: String,
+}
+
+/// What the receiver `to` says of its links (`/api/devices`
+/// `resend_missing`, the worst of them once it lasted 60 s), with the
+/// sources whose link does not work now.
+pub fn missing(word: Option<&str>, links: Option<&Links>, to: &str) -> Option<Missing> {
+    let word = word?;
+    let words = match word {
+        "silent" => "resend: no answer".to_owned(),
+        "no_flow" => "resend: no flow".to_owned(),
+        "too_wide" => "resend: flow too wide".to_owned(),
+        "no_record" => "resend: source not found".to_owned(),
+        "not_asked" => "resend: not asking".to_owned(),
+        other => format!("resend: {other}"),
+    };
+    let failing = |state: &str| match state {
+        "silent" | "no_flow" | "too_wide" | "no_dstack" => true,
+        "asking" => word == "not_asked",
+        _ => false,
+    };
+    let from: Vec<&str> = links
+        .map_or(&[][..], |l| &l.resend)
+        .iter()
+        .filter(|l| l.on && l.to.eq_ignore_ascii_case(to) && failing(&l.state))
+        .map(|l| l.from.as_str())
+        .collect();
+    let hover = "lost packets are not asked again".to_owned();
+    Some(Missing {
+        words,
+        hover: if from.is_empty() {
+            hover
+        } else {
+            format!("{hover} from {}", from.join(", "))
+        },
+    })
+}
+
+/// A box's hover `base` with what its missing resends mean after it.
+pub fn with_hover(n: &map::Node, base: String) -> String {
+    match &n.resend_missing {
+        Some(m) => format!("{base} ({})", m.hover),
+        None => base,
+    }
+}
+
 /// Recovered and still missing in the Map's window `span`.
 pub fn in_window(l: &ResendLine, span: map::Span) -> (u64, u64) {
     let k = window_of(span);
@@ -39,10 +102,10 @@ pub fn window_of(span: map::Span) -> usize {
 }
 
 /// What the link does, after the line's state (dstack#524's slot table):
-/// `None` while it is off.
+/// `None` while it is off, unless somebody switched an automatic one off.
 pub fn state_words(l: &ResendLine) -> Option<String> {
     if !l.on {
-        return None;
+        return (l.automatic && l.state == "off").then(|| "resend off".to_owned());
     }
     let why = match l.state.as_str() {
         "granted" => return Some("resend on".to_owned()),
@@ -58,15 +121,17 @@ pub fn state_words(l: &ResendLine) -> Option<String> {
     Some(format!("resend on · {why}"))
 }
 
-/// A link that is on and does not work: trouble.
+/// A link somebody switched on that does not work: trouble. An automatic
+/// one is said on its receiver's box once it lasts ([`missing`]).
 pub fn not_working(l: &ResendLine) -> bool {
-    l.on && l.state == "silent"
+    l.on && !l.automatic && l.state == "silent"
 }
 
 /// What the Map's line takes from its resend link in `span`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OnLine {
-    /// After the latency while the link is on: `↻ 1 280`.
+    /// After the latency while the link is on: `↻ 1 280` (an automatic
+    /// one's only when it recovered anything).
     pub label: Option<String>,
     /// What is wrong: `4 missing`.
     pub missing: Option<String>,
@@ -84,7 +149,8 @@ pub struct OnLine {
 pub fn on_line(l: Option<&ResendLine>, span: map::Span) -> Option<OnLine> {
     let l = l?;
     let (rec, miss) = in_window(l, span);
-    if !l.on && rec + miss == 0 {
+    let state = state_words(l);
+    if state.is_none() && rec + miss == 0 {
         return None;
     }
     let mut words: Vec<String> = Vec::new();
@@ -95,9 +161,9 @@ pub fn on_line(l: Option<&ResendLine>, span: map::Span) -> Option<OnLine> {
             span.words()
         ));
     }
-    words.extend(state_words(l));
+    words.extend(state);
     Some(OnLine {
-        label: l.on.then(|| format!("\u{21bb} {}", map::num(rec))),
+        label: (l.on && (rec > 0 || !l.automatic)).then(|| format!("\u{21bb} {}", map::num(rec))),
         missing: (miss > 0).then(|| format!("{} missing", map::num(miss))),
         trouble: miss > 0 || not_working(l),
         title: format!(
@@ -251,8 +317,8 @@ async fn send(req: &ResendSwitch) -> Result<bool, String> {
     reply.into_result()
 }
 
-/// The line's one action (#219): "Resend: on/off", on a line whose
-/// receiver answers its resend state. Confirmed, posted, then the links
+/// The line's one action (#219): "Resend: on/off", on a line that is
+/// [`switchable`]. Confirmed, posted, then the links
 /// are read again before the button shows the new state; the answer (a
 /// refusal's reason) stays at the button. `named`: on the receiver's own
 /// panel, for a link on from a source it has no line from now (the
