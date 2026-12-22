@@ -297,11 +297,14 @@ fn reload(p: Page) {
 /// the receivers live). Only on the page's opening, after an action and on
 /// a click: never on a timer, and it never switches anything.
 fn check_last(p: Page) {
-    let seq = p.last_seq.get_untracked() + 1;
+    // `None`: the page was left meanwhile, its signals are gone.
+    let Some(seq) = p.last_seq.try_get_untracked().map(|n| n + 1) else {
+        return;
+    };
     p.last_seq.set(seq);
     spawn_local(async move {
         let r = pages::get_json("/api/scenes/last").await;
-        if p.last_seq.get_untracked() == seq {
+        if p.last_seq.try_get_untracked() == Some(seq) {
             p.last.set(Some(r));
         }
     });
@@ -309,16 +312,21 @@ fn check_last(p: Page) {
 
 /// Asks for what a save of the form as it stands would hold.
 fn show_draft(p: Page) {
-    let form = move || SceneSave {
-        name: p.name.get_untracked(),
-        devices: p.chosen.get_untracked(),
-        services: p.ticked.get_untracked(),
-        ..SceneSave::default()
+    // `None`: the page was left meanwhile, its signals are gone.
+    let form = move || {
+        Some(SceneSave {
+            name: p.name.try_get_untracked()?,
+            devices: p.chosen.try_get_untracked()?,
+            services: p.ticked.try_get_untracked()?,
+            ..SceneSave::default()
+        })
     };
-    let req = form();
+    let Some(req) = form() else {
+        return;
+    };
     spawn_local(async move {
         let d = post_json("/api/scenes/draft", &req).await.and_then(reply);
-        if same_form(&req, &form()) {
+        if form().is_some_and(|now| same_form(&req, &now)) {
             p.draft.set(Some(d));
         }
     });
@@ -799,7 +807,8 @@ async fn run(p: Page, ctl: Ctl, a: Ask) {
                     p.name.set(String::new());
                     // A preview of the scene it replaced shows another one.
                     if p.preview
-                        .with_untracked(|x| matches!(x, Some(Ok(v)) if v.name == saved.name))
+                        .try_with_untracked(|x| matches!(x, Some(Ok(v)) if v.name == saved.name))
+                        == Some(true)
                     {
                         p.preview.set(None);
                     }
@@ -868,7 +877,8 @@ async fn run(p: Page, ctl: Ctl, a: Ask) {
                 Ok(()) => {
                     p.line.set(Some((true, format!("Deleted scene “{name}”"))));
                     if p.preview
-                        .with_untracked(|x| matches!(x, Some(Ok(v)) if v.name == name))
+                        .try_with_untracked(|x| matches!(x, Some(Ok(v)) if v.name == name))
+                        == Some(true)
                     {
                         p.preview.set(None);
                     }
