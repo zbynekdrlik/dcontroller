@@ -3,12 +3,13 @@
 page starts a venue's rig test and reads its reports through these (design: #259 comment "Design: the on-demand
 rig test"):
 
-  POST /rig-test/start  {venue, minutes} or {venue, kind: "check" | "cameras"}  with `Authorization: Bearer <token>`
+  POST /rig-test/start  {venue, minutes}, {venue, kind: "check"} or {venue, kind: "cameras", inputs}  with `Authorization: Bearer <token>`
        202 {id}       the runner (bin/rig-test of the server's own release) runs as the transient user unit
                       `rig-test-<id>` (`systemd-run --user --collect`); its report is `<report dir>/<id>.json`
        400 {error}    no JSON object, a venue rig/facts/venues.toml does not name, a kind other than "test" (the
                       default), "check" and "cameras", a test's minutes not a whole 1..30, another kind with minutes: a
-                      rig server from before the checks reads a start with minutes as a test, so they never carry them
+                      rig server from before the checks reads a start with minutes as a test, so they never carry them;
+                      "cameras" without `inputs`, the `wrong_inputs` of a report as the operator confirmed them
        401 {error}    no or a wrong bearer token, or no usable token file (every start is refused then)
        409 {error}    a run of that venue, whatever its kind, goes on
        503 {error}    the report dir cannot be used, or the unit could not be started
@@ -35,6 +36,7 @@ first version BEFORE it starts the unit, under the routes' lock, so a second sta
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -55,7 +57,7 @@ import rig_test_store as store  # noqa: E402
 
 START_PATH = "/rig-test/start"
 LIST_PATH = "/rig-test.json"
-MAX_BODY = 1024
+MAX_BODY = 8192  # a camera put-back lists its inputs
 MINUTES = range(1, 31)
 RUNS = 20
 UNIT_PREFIX = "rig-test-"
@@ -77,7 +79,8 @@ def unit_name(run_id: str) -> str:
     return f"{UNIT_PREFIX}{run_id}"
 
 
-def runner_command(run_id: str, venue: str, kind: str, minutes: int, out: str, env: dict) -> list:
+def runner_command(run_id: str, venue: str, kind: str, minutes: int, out: str, env: dict,
+                   inputs: list | None = None) -> list:
     """The systemd-run line of one test: the runner of THIS release (realpath, never through `current`), the
     lease dir and the report dir the server uses passed on (a transient unit gets the user manager's
     environment, not the server's)."""
@@ -87,7 +90,8 @@ def runner_command(run_id: str, venue: str, kind: str, minutes: int, out: str, e
            f"--description=dcontroller rig {kind} {run_id} ({venue}{f', {minutes} min' if kind == 'test' else ''}, #259)"]
     cmd += [f"--setenv={k}={v}" for k, v in sorted(env.items()) if v]
     return cmd + ["--", sys.executable, str(RELEASE / "bin" / "rig-test"), "--venue", venue,
-                  *(["--minutes", str(minutes)] if kind == "test" else ["--kind", kind]), "--id", run_id, "--out", out]
+                  *(["--minutes", str(minutes)] if kind == "test" else ["--kind", kind]),
+                  *(["--inputs", json.dumps(inputs)] if inputs else []), "--id", run_id, "--out", out]
 
 
 def spawn(cmd: list) -> None:
@@ -219,8 +223,11 @@ class Routes:
                 return rlw.Reply(400, {"error": f"the body must be a JSON object of at most {MAX_BODY} bytes"})
             body = rlw.parse_body(raw)
             venue, kind, minutes = self._validated(body)
+            inputs = store.asked_inputs(body.get("inputs")) if kind == "cameras" else None
+            if kind == "cameras" and inputs is None:
+                return rlw.Reply(400, {"error": "inputs must list the inputs to put back"})
             with self.lock:
-                return self._start(venue, kind, minutes)
+                return self._start(venue, kind, minutes, inputs)
         except rlw.Reply as reply:
             if reply.payload.get("error") == "bad_json":
                 return rlw.Reply(400, {"error": "the body is no JSON object"})
@@ -251,7 +258,7 @@ class Routes:
                                            f"{MINUTES.stop - 1}"})
         return venue, kind, minutes
 
-    def _start(self, venue: str, kind: str, minutes: int) -> rlw.Reply:
+    def _start(self, venue: str, kind: str, minutes: int, inputs: list | None) -> rlw.Reply:
         try:
             store.ensure_dir(self.report_dir)
         except store.StoreError as exc:
@@ -270,7 +277,7 @@ class Routes:
             return rlw.Reply(503, {"error": str(exc)})
         env = {"RIG_LEASE_DIR": self.lease_dir, "RIG_TEST_DIR": self.report_dir}
         try:
-            self.spawn(runner_command(run_id, venue, kind, minutes, path, env))
+            self.spawn(runner_command(run_id, venue, kind, minutes, path, env, inputs))
         except OSError as exc:
             report.update(ended=store.utc(self.now()), verdict="error",
                           steps=[{"step": "start", "ok": False, "lines": [f"the runner could not start: {exc}"]}])

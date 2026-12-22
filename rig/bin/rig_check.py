@@ -215,23 +215,37 @@ def strih_inputs(first: dict, last: dict, obs: dict, cams: list, facts_of: dict)
     return _said(faults, facts)
 
 
+def _wrong(name: str, has: dict, want: dict, cams: dict) -> dict:
+    """One of a report's `wrong_inputs`: what the page confirms and `--kind cameras --inputs` takes back."""
+    return {"input": name, "was": has, "from": _on(has, cams), "to": _on(want, cams)}
+
+
+def as_asked(asked: list, targets: dict, cams: dict) -> dict:
+    """{input: how it stood when it was confirmed} of ASKED (`wrong_inputs` sent back), None for one that is declared
+    otherwise by now."""
+    return {w["input"]: w["was"] if w["input"] in targets and _on(targets[w["input"]], cams) == w["to"] else None
+            for w in asked}
+
+
 def wrong_inputs(obs: dict, cams: list, facts: dict) -> list | None:
-    """The cameras' inputs of the strih whose camera, port or sender is not the declared one, None when OBS was not read:
-    what `--kind cameras` can put back (not an input that is not there, or whose declared sender is not known)."""
+    """The cameras' inputs of the strih whose camera, port or sender is not the declared one (_wrong), None when OBS was
+    not read: what `--kind cameras` can put back (not an input that is not there, or whose declared sender is not
+    known)."""
     if "error" in obs:
         return None
     wrong = []
     for cam in cams:
         has, port, sender = obs["jxs"].get(input_of(cam)), facts["ports"].get(cam), facts["senders"].get(cam)
-        if None not in (has, port, sender) and has != {"camera": int(cam[3:]), "port": port, "sender": sender}:
-            wrong.append(input_of(cam))
+        want = {"camera": int(cam[3:]), "port": port, "sender": sender}
+        if None not in (has, port, sender) and has != want:
+            wrong.append(_wrong(input_of(cam), has, want, facts["addresses"]))
     return wrong
 
 
 def put_back(inputs: dict, targets: dict, cams: dict, error: str | None = None) -> tuple:
     """-> (ok, lines, the inputs still wrong): where each input of TARGETS (to_put_back) is by INPUTS (obs_cameras.py's
     `inputs`), and what ended the writes (ERROR). CAMS: the cameras' addresses."""
-    faults, facts, wrong = [f"{STRIH}: {error}"] if error else [], [], []
+    faults, facts, wrong = [error] if error else [], [], []
     for name, want in targets.items():
         was, now, problem = (inputs[name][k] for k in ("before", "after", "problem"))
         if now == want:
@@ -241,8 +255,8 @@ def put_back(inputs: dict, targets: dict, cams: dict, error: str | None = None) 
         at = f"on {_on(now, cams)}" if now else f"was on {_on(was, cams)}, now not read" if was else "not read"
         declared_as = _on(want, None if want["sender"] is None else cams)
         faults.append(f"strih, {name}: {at}; {declared_as} declared" + (f": {problem}" if problem else ""))
-        if (was or now) and want["sender"] is not None:
-            wrong.append(name)
+        if now and want["sender"] is not None:
+            wrong.append(_wrong(name, now, want, cams))
     return *_said(faults, facts), wrong
 
 
@@ -295,8 +309,8 @@ def intercom(snap: dict, cams: list, test_camera: str | None = None) -> tuple:
 
 
 def relays(status, why: str, cams: list, test_camera: str | None = None) -> tuple:
-    """Each camera's shading relay answers the strih's shading panel (STATUS, its contract v2 status; None: WHY). What
-    the relay says of its camera (`no-camera-link`) is a fact: readiness judges the camera's control. TEST_CAMERA as `intercom` has it."""
+    """Each camera's shading relay answers the strih's shading panel (STATUS, its contract v2 status; None: WHY) and has
+    its camera. TEST_CAMERA as `intercom` has it: only its relay that does not answer is off on purpose."""
     if status is None:
         return _said([f"the strih's shading panel: not read ({why})"], [])
     faults, facts = [], []
@@ -310,6 +324,8 @@ def relays(status, why: str, cams: list, test_camera: str | None = None) -> tupl
             facts.append(f"{cam}: {ON_PURPOSE}")
         elif control == NO_RELAY:
             faults.append(f"{cam}: the shading relay does not answer")
+        elif control != "ok":
+            faults.append(f"{cam}: the shading relay: {control}")
         else:
-            facts.append(f"{cam}: runs" + ("" if control == "ok" else f" ({control})"))
+            facts.append(f"{cam}: runs")
     return _said(faults, facts)

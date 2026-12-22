@@ -7,7 +7,8 @@ A report is one JSON file `<dir>/<id>.json`:
 `kind` is "test" (under the event's load), "check" (nothing changed on the rig, `minutes` 0) or "cameras" (the strih's
 inputs put back on their cameras, `minutes` 0); a report without it, written before there were checks, is a test
 (`kind_of`). A check and a camera put-back that read the strih's OBS carry `wrong_inputs`: its inputs with
-another camera, port or sender than declared, [] = none. A check that passed says nothing about a rig under load.
+another camera, port or sender than declared, each {input, was: {camera, port, sender}, from, to} (`from` and `to` in
+words), [] = none. A check that passed says nothing about a rig under load.
 `started` / `ended` are UTC `YYYY-MM-DDTHH:MM:SSZ`; `verdict` is "pass" | "fail" | "error". While the test
 runs, `ended` and `verdict` are null and `steps` holds the steps done so far: the server writes the first
 version before it starts the runner, and the runner rewrites it after every step.
@@ -102,6 +103,33 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
         if test_camera is not None and not (isinstance(test_camera, str) and CAMERA.fullmatch(test_camera)):
             raise StoreError(f"{path}: [{name}] test_camera must be like cam2")
     return venues
+
+
+WRONG_INPUT = re.compile(r"JXS cam[1-9]\d? src", re.ASCII)
+WRONG_WORDS = re.compile(r"[\w ,.':-]{1,200}", re.ASCII)
+MAX_WRONG = 16
+
+
+def asked_inputs(value) -> list | None:
+    """VALUE as the inputs to put back, a list of a report's `wrong_inputs` entries sent back ({input, was: {camera,
+    port, sender}, from, to}); None when it is not that. Its words go into a command line: nothing but plain ones."""
+    def number(x) -> bool:
+        return x is None or (isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 65535)
+
+    def entry(w) -> bool:
+        if not isinstance(w, dict) or set(w) != {"input", "was", "from", "to"}:
+            return False
+        was = w["was"]
+        return (isinstance(was, dict) and set(was) == {"camera", "port", "sender"} and number(was["camera"])
+                and number(was["port"]) and (was["sender"] in (None, "") or _plain(was["sender"]))
+                and _plain(w["from"]) and _plain(w["to"])
+                and isinstance(w["input"], str) and WRONG_INPUT.fullmatch(w["input"]) is not None)
+
+    return value if isinstance(value, list) and 0 < len(value) <= MAX_WRONG and all(map(entry, value)) else None
+
+
+def _plain(text) -> bool:
+    return isinstance(text, str) and WRONG_WORDS.fullmatch(text) is not None
 
 
 def kind_of(report: dict) -> str:
