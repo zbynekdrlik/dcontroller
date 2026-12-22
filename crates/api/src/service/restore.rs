@@ -1,0 +1,196 @@
+//! Putting saved settings back into a rig service (#252): the config a
+//! service is sent so it holds what a scene saved, built over the config it
+//! holds now. The service's own schema says which keys are the operator's:
+//! a read-only or retired key keeps its value of now, a map holds the
+//! saved items and no other, a key the saved config does not know keeps
+//! its value. A saved config of another shape is refused, never written.
+
+use serde_json::{Map, Value};
+
+use super::schema::{hidden, one_value, text, unnull};
+use super::{Changed, same};
+
+/// The config that puts saved settings back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Restored {
+    pub config: Value,
+    /// The keys the service has a value for and the saved config does not
+    /// name: left as they are.
+    pub kept: Vec<Vec<String>>,
+}
+
+/// `saved` put back over `now` as `schema` describes the service's config;
+/// `Err`: the service has another config shape (a saved key it lacks, a
+/// list of keys where a value was, another config version), named by the
+/// field's title.
+pub fn restore(schema: &Value, now: &Value, saved: &Value) -> Result<Restored, String> {
+    let mut kept = Vec::new();
+    let mut at = Vec::new();
+    let config = over(
+        &Walk { schema },
+        Some(schema),
+        now,
+        saved,
+        &mut at,
+        &mut kept,
+    )?;
+    Ok(Restored { config, kept })
+}
+
+/// The walk's constant part.
+struct Walk<'a> {
+    schema: &'a Value,
+}
+
+impl Walk<'_> {
+    fn other_shape(&self, at: &[String], why: &str) -> String {
+        format!("another config shape: {} {why}", title_at(self.schema, at))
+    }
+}
+
+/// The schema of `key` in an object's `node`: its property, else (a map)
+/// its items'.
+fn child<'a>(node: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+    let node = node?;
+    node.get("properties")
+        .and_then(|p| p.get(key))
+        .or_else(|| items_of_map(node))
+}
+
+/// A map's item schema (`additionalProperties` that is a schema).
+fn items_of_map(node: &Value) -> Option<&Value> {
+    node.get("additionalProperties").filter(|a| a.is_object())
+}
+
+fn over(
+    w: &Walk<'_>,
+    node: Option<&Value>,
+    now: &Value,
+    saved: &Value,
+    at: &mut Vec<String>,
+    kept: &mut Vec<Vec<String>>,
+) -> Result<Value, String> {
+    let (node, nullable) = node.map_or((None, false), |n| {
+        let (n, null) = unnull(w.schema, n);
+        (Some(n), null)
+    });
+    // The config's version, or any value the service allows one of.
+    let fixed = !nullable && node.is_some_and(|n| one_value(n).is_some());
+    let version = matches!(at.as_slice(), [k] if k == "version");
+    if (fixed || version) && !same(now, saved) {
+        return Err(w.other_shape(
+            at,
+            &format!("is {} now, {} saved", super::text(now), super::text(saved)),
+        ));
+    }
+    match (now, saved) {
+        (Value::Object(n), Value::Object(s)) => objects(w, node, n, s, at, kept),
+        // Set or taken off as a whole.
+        (Value::Null, _) => Ok(without_hidden(w.schema, node, saved)),
+        (_, Value::Null) => Ok(Value::Null),
+        _ if now.is_object() != saved.is_object() || now.is_array() != saved.is_array() => {
+            Err(w.other_shape(at, "is of another kind now"))
+        }
+        // One value by two spellings (50, 50.0) stays as the service has it.
+        _ if same(now, saved) => Ok(now.clone()),
+        _ => Ok(saved.clone()),
+    }
+}
+
+fn objects(
+    w: &Walk<'_>,
+    node: Option<&Value>,
+    now: &Map<String, Value>,
+    saved: &Map<String, Value>,
+    at: &mut Vec<String>,
+    kept: &mut Vec<Vec<String>>,
+) -> Result<Value, String> {
+    let map = node.is_some_and(|n| items_of_map(n).is_some());
+    let mut out = Map::new();
+    for (k, n) in now {
+        let c = child(node, k);
+        at.push(k.clone());
+        match saved.get(k) {
+            _ if c.is_some_and(|c| hidden(w.schema, c)) => {
+                out.insert(k.clone(), n.clone());
+            }
+            Some(s) => {
+                out.insert(k.clone(), over(w, c, n, s, at, kept)?);
+            }
+            // An item the map did not have then.
+            None if map => {}
+            None => {
+                if !n.is_null() {
+                    kept.push(at.clone());
+                }
+                out.insert(k.clone(), n.clone());
+            }
+        }
+        at.pop();
+    }
+    for (k, s) in saved.iter().filter(|(k, _)| !now.contains_key(*k)) {
+        let c = child(node, k);
+        if s.is_null() || c.is_some_and(|c| hidden(w.schema, c)) {
+            continue;
+        }
+        at.push(k.clone());
+        if c.is_none() {
+            return Err(w.other_shape(at, "is not there now"));
+        }
+        out.insert(k.clone(), without_hidden(w.schema, c, s));
+        at.pop();
+    }
+    Ok(Value::Object(out))
+}
+
+/// `v` as a new value of `node`: a new item never carries a key the
+/// operator does not set (contract §1.3).
+fn without_hidden(root: &Value, node: Option<&Value>, v: &Value) -> Value {
+    let Value::Object(o) = v else {
+        return v.clone();
+    };
+    let node = node.map(|n| unnull(root, n).0);
+    Value::Object(
+        o.iter()
+            .filter(|(k, _)| !child(node, k).is_some_and(|c| hidden(root, c)))
+            .map(|(k, x)| (k.clone(), without_hidden(root, child(node, k), x)))
+            .collect(),
+    )
+}
+
+/// The field at `keys` named by `schema`'s titles, as the settings form
+/// names it: each title under its parents' (`Output › Mode`), one its
+/// parent already says said once, a map's item by its key, a list's item
+/// by its number from 1; a key the schema does not know by itself.
+pub fn title_at(schema: &Value, keys: &[String]) -> String {
+    let mut node = Some(unnull(schema, schema).0);
+    let mut said: Vec<String> = Vec::new();
+    for key in keys {
+        let list = node.and_then(|n| n.get("items"));
+        let raw = child(node, key);
+        let title = match (list, key.parse::<usize>()) {
+            (Some(_), Ok(i)) => (i + 1).to_string(),
+            _ if node.is_some_and(|n| items_of_map(n).is_some()) => key.clone(),
+            _ => raw
+                .and_then(|r| text(unnull(schema, r).0, "title").or_else(|| text(r, "title")))
+                .unwrap_or_else(|| key.clone()),
+        };
+        if said.last() != Some(&title) {
+            said.push(title);
+        }
+        node = raw.or(list).map(|n| unnull(schema, n).0);
+    }
+    if said.is_empty() {
+        "(all)".to_owned()
+    } else {
+        said.join(" › ")
+    }
+}
+
+/// The fields a config holds, each with its value (`Changed::after`).
+pub fn values(config: &Value) -> Vec<Changed> {
+    super::diff(&Value::Null, config)
+}
+
+#[cfg(test)]
+mod tests;

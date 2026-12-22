@@ -259,6 +259,9 @@ pub fn start(
                 if let Err(e) = scenes.follow_pass(&store, &changes, &dante, settled) {
                     warn!(error = %e, "scene follow: pass failed");
                 }
+                if let Err(e) = scenes.follow_settings(&store, &changes) {
+                    warn!(error = %e, "scene follow: services' pass failed");
+                }
                 let mut slept = Duration::ZERO;
                 while slept < EVERY && !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(500));

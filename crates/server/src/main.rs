@@ -133,9 +133,23 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&changes),
         Arc::clone(&stop),
     );
+    // The rig services under the common contract (#197); the config was
+    // checked when it was read. The tally drivers last seen (#246) are kept
+    // beside the history DB, across restarts.
+    let services = Arc::new(
+        dcontroller::services::Services::new(
+            &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
+        )
+        .keep_drivers_in(dcontroller::services::drivers::beside(&cfg.history_db))
+        // The bearer token each one's switch sends (#260), by its file.
+        .with_tokens(&dcontroller::services::token_files(&cfg.services)),
+    );
+    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
     // The receivers of the last scene switched to get their rows when they
-    // come online (#252).
-    let scenes = Arc::new(dcontroller::scenes::Scenes::default());
+    // come online, its services their settings when they answer (#252).
+    let scenes = Arc::new(dcontroller::scenes::Scenes::with_services(Arc::clone(
+        &services,
+    )));
     dcontroller::scenes::follow::start(
         Arc::clone(&scenes),
         Arc::clone(&history),
@@ -177,18 +191,6 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&far.watch),
         Arc::clone(&stop),
     );
-    // The rig services under the common contract (#197); the config was
-    // checked when it was read. The tally drivers last seen (#246) are kept
-    // beside the history DB, across restarts.
-    let services = Arc::new(
-        dcontroller::services::Services::new(
-            &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
-        )
-        .keep_drivers_in(dcontroller::services::drivers::beside(&cfg.history_db))
-        // The bearer token each one's switch sends (#260), by its file.
-        .with_tokens(&dcontroller::services::token_files(&cfg.services)),
-    );
-    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
     // The switch ports (#215): only with `[switches]` in the config.
     let switches = dcontroller::switches::Latest::default();
     dcontroller::switches::start(

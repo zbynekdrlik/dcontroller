@@ -63,12 +63,26 @@ pub(crate) async fn scene_list(
         .map_err(|e| scene_error("list", super::SceneError::Store(e)))
 }
 
+/// `GET /api/scenes/services`: the rig services whose settings a scene can
+/// hold (#252): the ones that serve settings, asked now.
+pub(crate) async fn scene_services(
+    State(s): State<Shared>,
+) -> Result<axum::Json<Vec<dcontroller_api::SceneService>>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || s.scenes.services())
+        .await
+        .map_err(|e| task_failed("services", e))
+        .map(axum::Json)
+}
+
 /// `POST /api/scenes/draft`: the rows a save of these receivers would
 /// hold now, to show before the operator confirms. Stores nothing.
 pub(crate) async fn scene_draft(
     State(s): State<Shared>,
     axum::Json(req): axum::Json<dcontroller_api::SceneSave>,
-) -> Result<axum::Json<dcontroller_api::SceneReply<dcontroller_api::Scene>>, (StatusCode, String)> {
+) -> Result<
+    axum::Json<dcontroller_api::SceneReply<dcontroller_api::SceneDraft>>,
+    (StatusCode, String),
+> {
     let r = tokio::task::spawn_blocking(move || s.scenes.draft(&s.history, &s.dante, &req))
         .await
         .map_err(|e| task_failed("draft", e))?;

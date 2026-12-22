@@ -652,7 +652,7 @@ impl Services {
     /// machine services. Then the services the machine services list
     /// (#260, contract v2 §4) and the venue's lists are taken in, in the
     /// slots' order.
-    fn read_all(&self) {
+    pub(crate) fn read_all(&self) {
         let venue = self.machines_due();
         let due = self.due(Instant::now());
         let read = at_once(&due, |id| {
@@ -679,7 +679,7 @@ impl Services {
 /// waits on silent services has them all asked within a fifth of a second.
 /// One id alone is asked on the calling thread. A thread that cannot be
 /// started is said in the log, and the calling thread asks itself.
-fn at_once<T: Send>(ids: &[String], ask: impl Fn(&str) -> T + Sync) -> Vec<(&str, T)> {
+pub(crate) fn at_once<T: Send>(ids: &[String], ask: impl Fn(&str) -> T + Sync) -> Vec<(&str, T)> {
     use std::sync::atomic::AtomicUsize;
     if let [id] = ids {
         return vec![(id.as_str(), ask(id))];
@@ -766,4 +766,4 @@ pub mod state;
 pub mod tally;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

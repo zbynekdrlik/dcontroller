@@ -4,6 +4,23 @@
 
 use super::*;
 
+/// How often a save that may wait only so long looks for its turn.
+const TURN_EVERY: Duration = Duration::from_millis(20);
+
+/// A service's settings as read now.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Settings {
+    Read {
+        config: Value,
+        etag: Option<String>,
+        schema: Value,
+    },
+    /// It serves none (#202); how it said so.
+    None(String),
+    /// Not read; why.
+    Unread(String),
+}
+
 impl Services {
     /// `GET /api/services/{id}/config`: the config with its ETag, the
     /// schema and the picker lists, read from the service now.
@@ -14,24 +31,14 @@ impl Services {
                 ..svc::ServiceForm::default()
             };
         };
-        let config = self.get(&id, "/api/config", CONFIG_WAIT);
-        let schema = self.get(&id, "/api/schema", CONFIG_WAIT);
-        // Neither is there (#202): the service serves no settings, which
-        // the contract allows; said once in the log, no error on the page.
-        if let (Some(c), Some(s)) = (absent(&config), absent(&schema)) {
-            let message = format!("serves no settings: config {c}; schema {s}");
-            if self.says_no_settings(&id, true) {
-                info!(service = %id, why = %message, "service: serves no settings");
-            }
+        let read = self.settings(&id);
+        if let Settings::None(message) = read {
             return svc::ServiceForm {
                 message,
                 none: true,
                 ..svc::ServiceForm::default()
             };
         }
-        self.says_no_settings(&id, false);
-        let config = json_of("config", config);
-        let schema = json_of("schema", schema);
         let sources = json_of("picker lists", self.get(&id, "/api/sources", SOURCES_WAIT));
         let (sources, sources_errors) = match sources {
             Ok((v, _)) => {
@@ -44,26 +51,62 @@ impl Services {
             }
             Err(e) => (Value::Null, vec![e]),
         };
-        match (config, schema) {
-            (Ok((config, etag)), Ok((schema, _))) => svc::ServiceForm {
-                ok: true,
-                message: String::new(),
+        let form = svc::ServiceForm {
+            sources,
+            sources_errors,
+            ..svc::ServiceForm::default()
+        };
+        match read {
+            Settings::Read {
                 config,
                 etag,
                 schema,
-                sources,
-                sources_errors,
-                none: false,
+            } => svc::ServiceForm {
+                ok: true,
+                config,
+                etag,
+                schema,
+                ..form
+            },
+            Settings::None(message) | Settings::Unread(message) => {
+                svc::ServiceForm { message, ..form }
+            }
+        }
+    }
+
+    /// `id`'s config and schema read now, without the picker lists: the
+    /// form's and the scenes' read (#252). One that does not answer the
+    /// first ask is not asked the second.
+    pub(crate) fn settings(&self, id: &str) -> Settings {
+        let config = self.get(id, "/api/config", CONFIG_WAIT);
+        if let Err(e) = &config {
+            self.says_no_settings(id, false);
+            let why = format!("config not read: {e}");
+            warn!(service = %id, %why, "service: settings not read");
+            return Settings::Unread(why);
+        }
+        let schema = self.get(id, "/api/schema", CONFIG_WAIT);
+        // Neither is there (#202): the service serves no settings, which
+        // the contract allows; said once in the log, no error on the page.
+        if let (Some(c), Some(s)) = (absent(&config), absent(&schema)) {
+            let message = format!("serves no settings: config {c}; schema {s}");
+            if self.says_no_settings(id, true) {
+                info!(service = %id, why = %message, "service: serves no settings");
+            }
+            return Settings::None(message);
+        }
+        self.says_no_settings(id, false);
+        match (json_of("config", config), json_of("schema", schema)) {
+            (Ok((config, etag)), Ok((schema, _))) => Settings::Read {
+                config,
+                etag,
+                schema,
             },
             (c, s) => {
                 let why: Vec<String> = [c.err(), s.err()].into_iter().flatten().collect();
-                warn!(service = %id, why = %why.join("; "), "service: settings not read");
-                svc::ServiceForm {
-                    message: why.join("; "),
-                    sources,
-                    sources_errors,
-                    ..svc::ServiceForm::default()
-                }
+                let why = why.join("; ");
+                warn!(service = %id, %why, "service: settings not read");
+                Settings::Unread(why)
             }
         }
     }
@@ -91,13 +134,32 @@ impl Services {
         user: &str,
         changes: &crate::change::Changes,
     ) -> svc::ServiceSaved {
+        self.save_by(id, req, user, changes, None)
+    }
+
+    /// [`Services::save`], given up unsent when another save still runs at
+    /// `by` (a scene switch's, #252: its request ends at a known time).
+    pub(crate) fn save_by(
+        &self,
+        id: &str,
+        req: &svc::ServiceSave,
+        user: &str,
+        changes: &crate::change::Changes,
+        by: Option<Instant>,
+    ) -> svc::ServiceSaved {
         let Some(id) = self.known(id) else {
             return svc::ServiceSaved {
                 message: format!("{id} is not a configured service"),
                 ..svc::ServiceSaved::default()
             };
         };
-        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(_one) = self.save_turn(by) else {
+            warn!(service = %id, %user, "service: save not sent, another one still runs");
+            return svc::ServiceSaved {
+                message: "not sent: another service's save still runs".to_owned(),
+                ..svc::ServiceSaved::default()
+            };
+        };
         let app = self
             .snapshot(Instant::now())
             .into_iter()
@@ -142,6 +204,34 @@ impl Services {
             ..api::ChangeEntry::default()
         });
         out
+    }
+
+    /// The save lock; `None` when it is still held at `by`.
+    fn save_turn(&self, by: Option<Instant>) -> Option<std::sync::MutexGuard<'_, ()>> {
+        use std::sync::TryLockError::{Poisoned, WouldBlock};
+        let Some(by) = by else {
+            return Some(self.saving.lock().unwrap_or_else(|e| e.into_inner()));
+        };
+        loop {
+            match self.saving.try_lock() {
+                Ok(held) => return Some(held),
+                Err(Poisoned(e)) => return Some(e.into_inner()),
+                Err(WouldBlock) if Instant::now() >= by => return None,
+                Err(WouldBlock) => std::thread::sleep(TURN_EVERY),
+            }
+        }
+    }
+
+    /// `s` for the eye beside others of its app: its app and the machine it
+    /// runs on, else its host.
+    pub(crate) fn label(&self, s: &svc::Service) -> String {
+        let machine = self.machine_of(s);
+        let on = if machine.is_empty() {
+            &s.host
+        } else {
+            &machine
+        };
+        format!("{} · {on}", s.name())
     }
 
     /// The save itself: the config before (read now, for the log), the

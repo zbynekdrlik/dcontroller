@@ -10,7 +10,9 @@
 //! receivers of the last one that come online after it get their rows set
 //! ([`follow`], #252). A row naming a device renamed outside dcontroller,
 //! or a source never on the network here, is held: never sent; the scene
-//! takes the new names only on a confirm ([`renames`], #251). Renames,
+//! takes the new names only on a confirm ([`renames`], #251). A scene also
+//! holds the settings of the rig services ticked at its save, set by the
+//! same switch ([`settings`], #252). Renames,
 //! latency, clock and multicast flows are never part of a scene.
 
 use std::sync::{Mutex, MutexGuard};
@@ -28,6 +30,7 @@ mod compare;
 pub mod follow;
 pub(crate) mod http;
 pub mod renames;
+pub mod settings;
 mod settle;
 mod store;
 #[cfg(test)]
@@ -464,6 +467,7 @@ pub fn live(dante: &Shared, names: &[String]) -> (api::Devices, Vec<String>) {
 pub struct Scenes {
     lock: Mutex<()>,
     follow: Mutex<follow::Follow>,
+    settings: settings::Settings,
 }
 
 /// The receivers of `scene` a switch could not set: not listed, or not
@@ -548,18 +552,23 @@ impl Scenes {
         store: &Store,
         dante: &Shared,
         req: &api::SceneSave,
-    ) -> Result<api::Scene, SceneError> {
+    ) -> Result<api::SceneDraft, SceneError> {
         let name = valid_name(&req.name).map_err(bad)?;
-        let names = device_names(&req.devices).map_err(bad)?;
+        let names = settings::receivers(&req.devices, req.services.len()).map_err(bad)?;
         if store.scene(&name).map_err(SceneError::Store)?.is_some() {
             return Err(SceneError::Refused(format!(
                 "a scene named {name:?} exists already"
             )));
         }
         let (now, _) = live(dante, &names);
-        let d = draft(&now, &name, &names).map_err(SceneError::Refused)?;
-        info!(%name, devices = ?names, rows = d.rows.len(), "scene: draft");
-        Ok(d)
+        let mut scene = draft(&now, &name, &names).map_err(SceneError::Refused)?;
+        let values;
+        (scene.settings, values) = self
+            .settings
+            .draft(&req.services)
+            .map_err(SceneError::Refused)?;
+        info!(%name, devices = ?names, rows = scene.rows.len(), services = ?req.services, "scene: draft");
+        Ok(api::SceneDraft { scene, values })
     }
 
     /// What a switch to `name` would change, against the live state.
@@ -582,6 +591,7 @@ impl Scenes {
                 format!("{u} did not answer the read: its rows will not be sent"),
             );
         }
+        p.settings = self.preview_settings(&scene);
         info!(name = %p.name, rows = p.rows.len(), changes = p.changes,
             held = p.rows.iter().filter(|r| r.held).count(),
             renames = %renames::renames_words(&p.renames), warnings = ?p.warnings, "scene: preview");
@@ -616,11 +626,20 @@ impl Scenes {
                 name: name.clone(),
                 at,
             });
-        match self.preview(store, dante, &name) {
+        let target = follow::Target { name, at };
+        let scene = store.scene(&target.name).map_err(SceneError::Store)?;
+        (out.settings_waiting, out.settings_arrivals) = self
+            .settings
+            .waiting(store, scene.as_ref(), &target)
+            .map_err(SceneError::Store)?;
+        match self.preview(store, dante, &target.name) {
             Ok(p) => {
                 out.differs = drift(&p);
                 out.held = p.rows.iter().filter(|r| r.held).count();
                 out.warnings = p.warnings;
+                out.settings = p.settings;
+                out.settings
+                    .retain(|s| !s.rows.is_empty() || !s.trouble.is_empty());
             }
             Err(SceneError::NotFound(_)) => out.gone = true,
             Err(e) => return Err(e),
@@ -647,7 +666,15 @@ impl Scenes {
             e
         };
         let name = valid_name(&req.name).map_err(bad).map_err(refuse)?;
-        let names = device_names(&req.devices).map_err(bad).map_err(refuse)?;
+        let names = settings::receivers(&req.devices, req.settings.len())
+            .map_err(bad)
+            .map_err(refuse)?;
+        asked
+            .in_time(
+                ONE_WRITE + settings::read_time(req.settings.len()),
+                "nothing saved, ask again",
+            )
+            .map_err(SceneError::Refused)?;
         let (now, _) = live(dante, &names);
         let mut scene = draft(&now, &name, &names)
             .map_err(SceneError::Refused)
@@ -657,11 +684,21 @@ impl Scenes {
                 "the receivers report another state than the one shown: look at it again".into(),
             )));
         }
+        scene.settings = self
+            .settings
+            .confirmed(&req.settings)
+            .map_err(SceneError::Refused)
+            .map_err(refuse)?;
         scene.saved_at = u64::try_from(unix_now()).unwrap_or(0);
         scene.saved_by = user.to_owned();
         let done = store.add_scene(&scene);
         let message = match &done {
-            Ok(()) => format!("saved: {} rows of {}", scene.rows.len(), names.join(", ")),
+            Ok(()) => format!(
+                "saved: {} rows of {}{}",
+                scene.rows.len(),
+                names.join(", "),
+                settings::saved_words(&scene.settings)
+            ),
             Err(e) => format!("not saved: {e}"),
         };
         info!(%user, %name, ok = done.is_ok(), %message, "scene: save");
@@ -718,7 +755,14 @@ impl Scenes {
                 // An answer the page shows (deleted in another tab), not an HTTP error.
                 SceneError::Refused(format!("no scene named {:?}: deleted since?", req.name))
             })?;
+        asked
+            .in_time(
+                SWITCH + settings::switch_time(scene.settings.len()),
+                "nothing sent, preview again",
+            )
+            .map_err(SceneError::Refused)?;
         let (now, unread) = live(dante, &scene.devices);
+        let services = self.settings.read(&scene.settings);
         // The remembered devices too, so the switch holds the rows its
         // preview held (#251).
         let (absent, fates) = renames::read(store, &scene, &now).map_err(SceneError::Store)?;
@@ -736,9 +780,15 @@ impl Scenes {
             warn!(%user, name = %scene.name, message = %m, "scene: switch refused");
             return Err(SceneError::Refused(m));
         }
+        if !settings::same_rows(&settings::rows(&services), &req.settings) {
+            let m = "the services' settings changed since the preview: preview again".to_owned();
+            warn!(%user, name = %scene.name, message = %m, "scene: switch refused");
+            return Err(SceneError::Refused(m));
+        }
         let steps = plan(&scene, &p);
         let mut before = String::new();
-        if needs_way_back(&steps) {
+        let back_settings = settings::way_back(&services);
+        if needs_way_back(&steps) || !back_settings.is_empty() {
             // The way back: the receivers as they answered just now.
             let (rows, addresses, missing) = rows_of(&now, &scene.devices);
             if !missing.is_empty() {
@@ -752,6 +802,7 @@ impl Scenes {
                 devices: scene.devices.clone(),
                 rows,
                 addresses,
+                settings: back_settings,
             };
             store.add_scene(&back).inspect_err(|e| {
                 warn!(name = %scene.name, error = %e, "scene: the way back not saved, nothing sent");
@@ -764,9 +815,10 @@ impl Scenes {
                 &back.name,
                 true,
                 format!(
-                    "saved before switching to {:?}: {} rows",
+                    "saved before switching to {:?}: {} rows{}",
                     scene.name,
-                    back.rows.len()
+                    back.rows.len(),
+                    settings::saved_words(&back.settings)
                 ),
             );
             before = back.name;
@@ -777,16 +829,15 @@ impl Scenes {
             Ok(()) => {
                 let waiting = not_set(&scene, &now, &fates);
                 info!(name = %scene.name, waiting = ?waiting, "scene: receivers waiting for their arrival");
+                let target = follow::Target {
+                    name: scene.name.clone(),
+                    at,
+                };
                 self.follow
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .switched(
-                        follow::Target {
-                            name: scene.name.clone(),
-                            at,
-                        },
-                        &waiting,
-                    );
+                    .switched(target.clone(), &waiting);
+                self.settings.switched(store, target, &services);
                 if let Err(e) = store.set_last_waiting(&scene.name, at, &waiting) {
                     warn!(name = %scene.name, error = %e, "scene: waiting receivers not stored (a restart forgets them)");
                 }
@@ -797,14 +848,16 @@ impl Scenes {
                 format!("; the last switch was not stored ({e}): its check shows an older one")
             }
         };
+        let set = self.settings.write(changes, user, &services);
         let rows = self.read_back(dante, &scene, &done);
         let t = totals(&rows);
         let message = format!(
-            "{} rows: {}; read back {} as the scene, {} not{}",
+            "{} rows: {}; read back {} as the scene, {} not{}{}",
             t.rows,
             t.counts(),
             t.ok,
             t.not_ok,
+            settings::result_words(&set),
             if before.is_empty() {
                 String::new()
             } else {
@@ -817,7 +870,7 @@ impl Scenes {
             user,
             "switch",
             &scene.name,
-            t.failed == 0 && t.not_ok == 0,
+            t.failed == 0 && t.not_ok == 0 && set.iter().all(|s| s.ok),
             message,
         );
         Ok(api::SceneResult {
@@ -825,6 +878,7 @@ impl Scenes {
             before,
             rows,
             totals: t,
+            settings: set,
         })
     }
 }

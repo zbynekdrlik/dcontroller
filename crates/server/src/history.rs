@@ -163,6 +163,9 @@ const MIGRATIONS: &[&str] = &[
     // 24: the venue's alarms (#259 step 5), a row each with its start and
     // its end (`alarms/store.rs`).
     crate::alarms::store::SCHEMA,
+    // 25: the rig services of the last switch still waiting to answer
+    // (#252, a JSON list of ids), so a restart keeps following them.
+    "ALTER TABLE scene_last ADD COLUMN services TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -2204,7 +2207,7 @@ mod bridge_tests {
                     .unwrap(),
             )
         };
-        assert_eq!(at, 24);
+        assert_eq!(at, 25);
         assert_eq!(pages, before + 3, "a page for the table and each index");
         let a = api::Alarm {
             key: "k".into(),
