@@ -63,6 +63,49 @@ fn child<'a>(node: Option<&'a Value>, key: &str) -> Option<&'a Value> {
         .or_else(|| items_of_map(node))
 }
 
+/// Whether an object of `node` must have `key`.
+fn required(node: &Value, key: &str) -> bool {
+    node.get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|r| r.iter().any(|k| k == key))
+}
+
+/// The item of `now` each item of `saved` is: the one with the same values
+/// of the keys the operator does not set (a serial), else the one at its
+/// place that no other is.
+fn found_again<'a>(
+    w: &Walk<'_>,
+    item: Option<&Value>,
+    now: &'a [Value],
+    saved: &[Value],
+) -> Vec<Option<&'a Value>> {
+    let item = item.map(|n| unnull(w.schema, n).0);
+    let is = |n: &Value, s: &Value| {
+        let mut own = s
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, v)| !v.is_null() && child(item, k).is_some_and(|c| hidden(w.schema, c)))
+            .peekable();
+        own.peek().is_some() && own.all(|(k, v)| n.get(k).is_some_and(|n| same(n, v)))
+    };
+    let mut taken = vec![false; now.len()];
+    let mut out = vec![None; saved.len()];
+    for (i, s) in saved.iter().enumerate() {
+        let at = std::iter::once(i)
+            .chain(0..now.len())
+            .find(|n| now.get(*n).is_some_and(|x| !taken[*n] && is(x, s)));
+        if let Some(n) = at {
+            taken[n] = true;
+            out[i] = now.get(n);
+        }
+    }
+    for (i, o) in out.iter_mut().enumerate().filter(|(_, o)| o.is_none()) {
+        *o = now.get(i).filter(|_| !taken[i]);
+    }
+    out
+}
+
 /// A map's item schema (`additionalProperties` that is a schema).
 fn items_of_map(node: &Value) -> Option<&Value> {
     node.get("additionalProperties").filter(|a| a.is_object())
@@ -122,6 +165,10 @@ fn objects(
             _ if c.is_some_and(|c| hidden(w.schema, c)) => {
                 out.insert(k.clone(), n.clone());
             }
+            // Stored as not set, and not a null the service would take.
+            Some(Value::Null)
+                if c.is_some_and(|c| !unnull(w.schema, c).1)
+                    && !node.is_some_and(|n| required(n, k)) => {}
             Some(s) => {
                 out.insert(k.clone(), over(w, c, n, s, at, kept)?);
             }
@@ -152,7 +199,7 @@ fn objects(
 }
 
 /// `saved` as a new value of `node`, taken whole: what is `now` there (a
-/// list's item by its number) gives only the keys the operator does not
+/// list's item as [`found_again`]) gives only the keys the operator does not
 /// set, and a new item never carries one (contract §1.3). A key its schema
 /// does not name is another shape here too, unless one of `peers` (the
 /// list's items now) has it.
@@ -170,9 +217,10 @@ fn fresh(
             let item = node.and_then(|n| n.get("items")).filter(|i| i.is_object());
             let peers = now.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             let mut out = Vec::with_capacity(list.len());
-            for (i, x) in list.iter().enumerate() {
+            let was = found_again(w, item, peers, list);
+            for (i, (x, was)) in list.iter().zip(was).enumerate() {
                 at.push(i.to_string());
-                out.push(fresh(w, item, peers.get(i), peers, x, at)?);
+                out.push(fresh(w, item, was, peers, x, at)?);
                 at.pop();
             }
             Ok(Value::Array(out))
@@ -218,8 +266,8 @@ fn fresh(
 }
 
 /// `config` as a scene stores it: a key the service leaves out while it is
-/// not set, and may hold null, is written as null, so putting the config
-/// back takes off what was set since.
+/// not set, and may hold null or be left out, is written as null, so
+/// putting the config back takes off what was set since.
 pub fn with_unset(schema: &Value, config: &Value) -> Value {
     unset_in(schema, schema, config)
 }
@@ -242,7 +290,9 @@ fn unset_in(root: &Value, node: &Value, v: &Value) -> Value {
         .filter(|_| items_of_map(node).is_none())
         .and_then(Value::as_object);
     for (k, c) in named.into_iter().flatten() {
-        if !o.contains_key(k) && unnull(root, c).1 && !hidden(root, c) {
+        let (at, nullable) = unnull(root, c);
+        let optional = !required(node, k) && one_value(at).is_none();
+        if !o.contains_key(k) && (nullable || optional) && !hidden(root, c) {
             out.insert(k.clone(), Value::Null);
         }
     }

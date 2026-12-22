@@ -100,12 +100,13 @@ _e2e_load_check_text() {
 }
 
 # _e2e_load_rates_text LOG -> the box-side line that prints a monitor's last log line and, when the log has
-# ndi-recv-probe's `rate:` reads, how many there were, how many had no frame and when the first of those began.
+# ndi-recv-probe's `rate:` reads, how many there were, how many had no frame, when the first of those began
+# and how old the log is (a probe that died or hung stopped writing it).
 _e2e_load_rates_text() {
   # shellcheck disable=SC2016  # awk's own fields
-  printf 'awk %q %q 2>/dev/null || true\n' '{ last = $0 }
+  printf 'awk -v ago="$(( $(date +%%s) - $(date -r %q +%%s 2>/dev/null || echo 0) ))" %q %q 2>/dev/null || true\n' "$1" '{ last = $0 }
 /^rate:/ { n++; f = $0; sub(/.*\(/, "", f); split(f, a, /[^0-9.]+/); if (a[1] + 0 == 0) { if (!e) at = int(s); e++ } s += a[2] }
-END { if (n) printf "%s windows=%d empty=%d first_empty_at=%s\n", last, n, e, (e ? at : "-"); else print last }' "$1"
+END { if (n) printf "%s windows=%d empty=%d first_empty_at=%s last_read_ago=%d\n", last, n, e, (e ? at : "-"), ago; else print last }' "$1"
 }
 
 # _e2e_load_cam_ip CAM -> its IP, resolved in a subshell: camera_resolve sets CAMERA_NAME / CAMERA_IP,
