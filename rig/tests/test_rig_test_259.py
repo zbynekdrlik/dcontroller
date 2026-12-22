@@ -319,15 +319,25 @@ def _off(name="stage display", why="no answer for 30 s"):
     return {"items": [dict(READY["items"][1]), {"name": name, "state": "off", "why": why}]}
 
 
-def test_readiness_fails_by_name_and_nothing_is_loaded(tmp_path):
+def test_a_thing_not_ready_fails_the_test_by_name_and_the_load_still_runs(tmp_path):
     ports = FakePorts(tmp_path, reads=[_off(), _off(), _off(), _off()])
     rc, report = _run(tmp_path, ports)
     assert rc == 1 and report["verdict"] == "fail"
-    assert _steps(report) == [("prepare", True), ("lease", True), ("readiness", False), ("clean-up", True)]
+    assert _steps(report) == [("prepare", True), ("lease", True), ("readiness", False), ("load", True),
+                              ("grade", True), ("clean-up", True), ("load totals", True)]
     lines = report["steps"][2]["lines"]
     assert "stage display: off (no answer for 30 s)" in lines and "ready: resolume-pp" in lines
-    assert "load-start" not in ports.kinds() and "grade" not in ports.kinds() and "load-stop" not in ports.kinds()
     assert not _lease_dir().exists()
+
+
+def test_a_readiness_that_is_not_read_ends_the_run_with_nothing_loaded(tmp_path):
+    for number, reads in enumerate(([OSError("no route")] * 9, [{"items": []}] * 9, [{"no": "items"}] * 9)):
+        ports = FakePorts(tmp_path, reads=reads)
+        rc, report = _run(tmp_path, ports)
+        assert rc == 1 and report["verdict"] == "fail", number
+        assert _steps(report) == [("prepare", True), ("lease", True), ("readiness", False), ("clean-up", True)], number
+        assert "load-start" not in ports.kinds() and "grade" not in ports.kinds()
+        assert not _lease_dir().exists()
 
 
 def test_a_line_idle_after_a_restart_is_read_again_until_two_reads_agree(tmp_path):
