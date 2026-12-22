@@ -38,6 +38,7 @@ mod tests {
         ("mapstrip.rs", include_str!("mapstrip.rs")),
         ("matrix.rs", include_str!("matrix.rs")),
         ("mdns.rs", include_str!("mdns.rs")),
+        ("mdnshub.rs", include_str!("mdnshub.rs")),
         ("menu.rs", include_str!("menu.rs")),
         ("mtr.rs", include_str!("mtr.rs")),
         ("net.rs", include_str!("net.rs")),

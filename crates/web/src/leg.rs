@@ -114,7 +114,7 @@ mod tests {
             devices: vec![dev("desk", None), dev("listen", Some("open"))],
             ..Devices::default()
         };
-        let [_, _, _, net] = crate::pages::device_tiles(&d, None);
+        let [_, _, _, net] = crate::pages::device_tiles(&d, None, &[]);
         // The headline says it (the sub shows only on hover), the sub names
         // the device.
         assert_eq!(net.class, "bad");
@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(net.href, "#map/device/listen");
         // Not known is no alarm.
         d.devices[1].leg_filter = Some("unknown".into());
-        let [_, _, _, net] = crate::pages::device_tiles(&d, None);
+        let [_, _, _, net] = crate::pages::device_tiles(&d, None, &[]);
         assert_eq!(net.class, "ok");
         assert!(net.value.ends_with(" links"), "{}", net.value);
         assert_eq!(net.href, "#network");

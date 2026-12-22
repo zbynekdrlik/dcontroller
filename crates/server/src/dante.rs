@@ -833,6 +833,7 @@ impl State {
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
                     leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
+                    mdns_via: e.device.mdns_via().map(|v| v.word().to_owned()),
                     dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
                     // Filled by the server (`dstackver`).
                     dstack_pin: None,
@@ -1479,7 +1480,7 @@ fn write(s: &Shared) -> std::sync::RwLockWriteGuard<'_, State> {
 /// it has run and how long its thread has been silent.
 #[derive(Debug, Clone, Default)]
 pub struct Listed {
-    /// Its `devices` carry their names alone.
+    /// Its `devices` carry their names and addresses alone.
     pub devices: api::Devices,
     pub ran: Duration,
     pub silent: Duration,
@@ -1495,10 +1496,11 @@ pub fn listed(s: &Shared, now: Instant) -> Listed {
             interface: st.interface.clone(),
             error: st.error.clone(),
             devices: st
-                .names()
-                .into_iter()
-                .map(|name| api::Device {
-                    name,
+                .devices
+                .values()
+                .map(|e| api::Device {
+                    name: e.device.name.clone(),
+                    address: e.device.arc.to_string(),
                     ..api::Device::default()
                 })
                 .collect(),
@@ -2416,6 +2418,38 @@ mod tests {
         // Filtered again: the key goes, and the word with it.
         s.apply(Change::Changed(with("open", 1, None)));
         assert_eq!(of(&s, "open"), None);
+    }
+
+    #[test]
+    fn where_a_devices_mdns_runs_comes_from_its_arc_record() {
+        // dstack v0.6.298 (#307, dstack#612): `dstack_mdns=process` only
+        // while its application announces itself.
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        for (name, last, word) in [
+            ("own", 1, Some("process")),
+            ("hub", 2, None),
+            ("odd", 3, Some("service")),
+        ] {
+            let mut d = dev(name, last);
+            if let Some(w) = word {
+                d.txt.insert(dstack::announce::MDNS_KEY.into(), w.into());
+            }
+            s.apply(Change::Added(d));
+        }
+        let said: Vec<_> = s
+            .view()
+            .devices
+            .into_iter()
+            .map(|d| (d.name, d.mdns_via))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("hub".to_owned(), None),
+                ("odd".to_owned(), None),
+                ("own".to_owned(), Some("process".to_owned()))
+            ]
+        );
     }
 
     #[test]

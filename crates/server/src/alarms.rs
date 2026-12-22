@@ -181,8 +181,9 @@ pub struct Judge {
     /// 10 minutes of each other (the newest's unix time, how many).
     runs: HashMap<String, String>,
     restarted: HashMap<String, (i64, u32)>,
-    /// The Dante devices listed in this run.
+    /// The Dante devices listed in this run, and where each was last.
     vanished: Vanished,
+    dante_at: HashMap<String, String>,
     /// Starts and ends the DB has not taken yet, oldest first.
     unstored: VecDeque<Step>,
     /// The DB's error as last said in the log, and whether this look met
@@ -205,6 +206,7 @@ impl Judge {
             runs: HashMap::new(),
             restarted: HashMap::new(),
             vanished: Vanished::default(),
+            dante_at: HashMap::new(),
             unstored: VecDeque::new(),
             failing: None,
             failed: false,
@@ -268,6 +270,10 @@ impl Judge {
             .map(|d| d.name.clone())
             .collect();
         let dante_gone = self.vanished.look(&names, up);
+        for d in &listed.devices.devices {
+            self.dante_at
+                .insert(d.name.to_ascii_lowercase(), d.address.clone());
+        }
         // While a "no" waits to end the production nothing new starts: the
         // crew switches the rig off after the event.
         tracker.set_starts(!watch.ending());
@@ -305,6 +311,7 @@ impl Judge {
                     unix,
                     restarts,
                     dante_gone,
+                    dante_at: self.dante_at.clone(),
                 };
                 let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
                 let look = judge::judge(&s.readiness.entries, &reads, &open);

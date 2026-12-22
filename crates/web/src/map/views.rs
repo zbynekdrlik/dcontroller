@@ -357,6 +357,10 @@ fn troubles(n: &Node, firewall: bool) -> Vec<Trouble> {
     if let Some(t) = n.lamp {
         trouble.push((State::Warn, t.words().to_owned()));
     }
+    // Past its PC's mDNS hub (#307).
+    if n.past_hub {
+        trouble.push((State::Warn, crate::mdnshub::PAST_HUB.to_owned()));
+    }
     // Off the dstack the rig's pin names (#277).
     if let Some(w) = &n.dstack_off {
         trouble.push((State::Warn, w.clone()));

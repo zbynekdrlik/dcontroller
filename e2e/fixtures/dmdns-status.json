@@ -1,0 +1,36 @@
+{
+    "addresses": [
+        "10.77.7.107"
+    ],
+    "app": "dmdns",
+    "apps": [
+        "dtray",
+        "MediaPlayer"
+    ],
+    "contract": 2,
+    "counts": {
+        "accept_failed": 0,
+        "links_refused": 0,
+        "no_daemon": 0,
+        "no_query_socket": 0,
+        "queries_refused": 0,
+        "relayed": 20322
+    },
+    "health": "ok",
+    "line": "2 device links (dtray, MediaPlayer)",
+    "links": 2,
+    "listening": "127.0.0.1:18699",
+    "machine": {
+        "addresses": [
+            "10.77.7.107",
+            "10.77.9.201"
+        ],
+        "name": "resolume-snv"
+    },
+    "problems": [],
+    "run_id": "22148-1a28995898b",
+    "state": "on",
+    "switchable": false,
+    "uptime_s": 292110,
+    "version": "0.6.308"
+}
