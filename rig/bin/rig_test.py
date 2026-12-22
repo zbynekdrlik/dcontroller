@@ -60,7 +60,7 @@ A `cameras` run (step 4, `RigCameras`) puts the strih's JPEG XS inputs back on t
   prepare       as the check
   lease         the strih alone; held by somebody else = an error, as the test
   event         restreamer says that no event is live, else an error
-  put back      obs_cameras.py: only the inputs on another camera are written, each before and after named; a strih that
+  put back      obs_cameras.py: only the inputs with another camera, port or sender are written, each before and after named; a strih that
                 streams or records = an error, nothing is changed
   strih inputs  as the check: on their cameras, their pictures coming
   clean-up      the lease released; before it, when the writes ended without saying where each input is, that read
@@ -356,7 +356,7 @@ def box_facts(scripts: Path, venue: str) -> dict:
     """The venue's boxes from mediabox's box facts (the helper bundle's `strih-boxes/*.env`): rig_links_check's own
     `venue()` (the cameras, the strih and the stream box as this machine dials them, the cameras' net), plus the
     strih's name (`strih_name`, also its lease's), its LAN address (the stream box's view of it, for the phone and shading loops), its NDI prefix, its
-    JPEG XS inputs (`jxs_cameras`, `STRIH_JXS_CAMERAS` as it stands) and what the stream box's test scene is made of
+    JPEG XS inputs (`jxs_cameras`, `STRIH_JXS_CAMERAS`, and `jxs_sender_bind`, as they stand) and what the stream box's test scene is made of
     (`dev_scene`: `clip` = no sound of the program). Raises ValueError naming what
     is missing."""
     rig_links_check.HERE = Path(scripts)  # the module reads its facts from HERE at call time
@@ -378,7 +378,8 @@ def box_facts(scripts: Path, venue: str) -> dict:
     if need or not v["cameras"]:
         raise ValueError(f"the strih of venue '{venue}' lacks {', '.join(need) or 'STRIH_CAMERAS'}")
     return dict(v, strih_name=strih_name, strih_lan=strih["STRIH_IP"].strip(), ndi_prefix=strih["STRIH_NDI_PREFIX"].strip(),
-                jxs_cameras=strih.get("STRIH_JXS_CAMERAS", "").strip(), dev_scene=dev_scene)
+                jxs_cameras=strih.get("STRIH_JXS_CAMERAS", "").strip(),
+                jxs_sender_bind=strih.get("STRIH_JXS_CAMERA_SENDER_BIND", "").strip(), dev_scene=dev_scene)
 
 
 def read_readiness(ports: Ports, url: str, address: str | None = None, test_camera: str | None = None) -> tuple:
@@ -1128,7 +1129,7 @@ class RigCheck(RigTest):
         return first, rig_links_check.snapshot(self.boxes, None), self._obs_boxes()
 
     def _strih_inputs(self, first: dict, last: dict, obs: dict) -> tuple:
-        of = obs, self.boxes["cameras"], self.declared["ports"]
+        of = obs, self.boxes["cameras"], self.declared
         wrong = rig_check.wrong_inputs(*of)
         if wrong is not None:
             self.report["wrong_inputs"] = wrong
@@ -1175,8 +1176,8 @@ class RigCameras(RigCheck):
         step = super().prepare()
         if step.ok:
             try:
-                self.targets = rig_check.to_put_back(self.scripts, self.boxes, self.declared["ports"])
-            except (OSError, ValueError) as exc:
+                self.targets = rig_check.to_put_back(self.boxes, self.declared)
+            except ValueError as exc:
                 return Step("prepare", False, [str(exc)])
         return step
 
@@ -1201,7 +1202,8 @@ class RigCameras(RigCheck):
         found = obs_cameras.parse(r.out) if r.rc in (0, 1) else None
         if found is None or set(found["inputs"]) != set(self.targets):
             return Step("put back", False, [f"the writes ended without a result (rc {r.rc})"] + _tail(r.err)), False
-        ok, lines, self.report["wrong_inputs"] = rig_check.put_back(found["inputs"], self.targets, found["error"])
+        ok, lines, self.report["wrong_inputs"] = rig_check.put_back(
+            found["inputs"], self.targets, self.declared["addresses"], found["error"])
         self.unsure = False
         return Step("put back", ok, lines), False
 
@@ -1212,7 +1214,7 @@ class RigCameras(RigCheck):
             return False, [f"FAIL: {rig_check.STRIH}: which camera each input is on: not read ({obs['error']})"]
         now = {name: {"before": on, "after": on, "problem": None} for name in self.targets
                for on in [obs["jxs"].get(name)]}
-        ok, lines, self.report["wrong_inputs"] = rig_check.put_back(now, self.targets)
+        ok, lines, self.report["wrong_inputs"] = rig_check.put_back(now, self.targets, self.declared["addresses"])
         return ok, lines
 
     def _clean_parts(self) -> list:

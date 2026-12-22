@@ -7,7 +7,7 @@
 //! first. Check (step 4) beside Start is its sibling that changes nothing:
 //! no minutes, no confirm (logged all the same), its report beside the
 //! tests'. "Put the cameras back…" (confirmed) shows only while the newest
-//! check found an input of the strih on another camera ([`to_put_back`]).
+//! check found an input of the strih wrong ([`to_put_back`]).
 //! The test runs on dev1's rig server; this box's server forwards
 //! the start and reads the runs (`POST /api/rigtest/start`, `GET
 //! /api/rigtest`, every answer a 200).

@@ -16,7 +16,7 @@ arrive as JPEG XS; the NDI one is the operator's emergency source, shown = an en
 
 Prints one JSON object on stdout (`parse()` reads it back), each box with its own answer or its own error:
     {"strih" | "stream": {"streaming": bool, "recording": bool, "burning": [input, ...],
-                          "jxs": {input: {"port": n | null, "camera": n | null}},
+                          "jxs": {input: {"port": n | null, "camera": n | null, "sender": "" | address | null}},
                           "ndi_cameras": [{"input", "sender", "scenes": [scene, ...]}, ...]} | {"error": "<why>"}}
 Exit: 0 printed; 2 the venue's facts did not read (stderr), or usage.
 """
@@ -50,9 +50,12 @@ def _whole(value) -> int | None:
     return int(value)
 
 
-def pair(settings: dict) -> dict:
-    """The camera a JPEG XS input is set to and the port it comes on, from its settings over its kind's defaults."""
-    return {"port": _whole(settings.get("jxs_port")), "camera": _whole(settings.get("jxs_camera"))}
+def mapping(settings: dict) -> dict:
+    """The camera a JPEG XS input is set to, the port it comes on and the one address it takes pictures from ("" = any),
+    from its settings over its kind's defaults."""
+    sender = settings.get("jxs_sender", "")
+    return {"port": _whole(settings.get("jxs_port")), "camera": _whole(settings.get("jxs_camera")),
+            "sender": sender if isinstance(sender, str) else None}
 
 
 def _shown(ask, names: set) -> dict:
@@ -95,7 +98,7 @@ def read(host: str) -> dict:
         if settings.get(BURN) is True:
             found["burning"].append(name)
         if jxs:
-            found["jxs"][name] = pair(settings)
+            found["jxs"][name] = mapping(settings)
         sender = settings.get("ndi_source_name")
         if item["inputKind"] == NDI_KIND and sender and (NDI_CAMERA.fullmatch(name) or CAMBOX_SENDER.match(sender)):
             ndi[name] = sender

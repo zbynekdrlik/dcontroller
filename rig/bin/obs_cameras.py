@@ -4,21 +4,22 @@ rig tools that writes an input's settings in OBS (rig_test.py --kind cameras run
 
     obs_cameras.py --venue snv --declared '{"JXS cam2 src": {"camera": 2, "port": 7002, "sender": "10.77.9.62"}, ...}'
 
-An operator picks the camera of such an input in its "Kamera" list, which writes `jxs_port` and `jxs_camera`; OBS then
+An operator picks the camera of such an input in its "Kamera" list, which writes `jxs_port`, `jxs_camera` and, since obs
+v0.4.86, `jxs_sender`: the one address the input takes pictures from ("" = any). All three go back, as mediabox's
+obs_jxs_inputs.py --enforce-mapping does it. OBS then
 reopens the receiver by itself (it retries a port still taken by another input every second). Every declared input is
-read first; only those on another camera or port are written, and only these two settings. Right before each write the
+read first; only the wrong ones are written, and of these three settings only those that differ. Right before each write the
 outputs and the input are read again: the strih on air = nothing more is written, an input right by now is left. Each
 write is read back.
 
-An input takes pictures from the sender named in its `jxs_sender` alone (any, when empty). One bound to another sender
-than its declared camera's is not written: camera and port alone would leave it black.
+An input whose declared sender is null (the caller could not derive it) is not written: it might stay black.
 
 A request OBS refuses or does not answer ends the writes; the inputs not known then are read once more over a
 connection of its own.
 
 Prints one JSON object on stdout (`parse()` reads it back):
     {"error": "<what ended the writes>" | null,
-     "inputs": {input: {"before": {"camera", "port"} | null, "after": {"camera", "port"} | null = not known,
+     "inputs": {input: {"before": {"camera", "port", "sender"} | null, "after": the same | null = not known,
                         "problem": "<why it is not as declared>" | null}}}
 Exit: 0 every input as declared; 1 not every one; 2 nothing was changed: the strih streams or records, OBS not read, or
 usage (stderr names why, no JSON).
@@ -38,6 +39,7 @@ import obs_outputs  # noqa: E402
 import obs_scene  # noqa: E402
 import rig_links_check  # noqa: E402
 
+KEYS = {"port": "jxs_port", "camera": "jxs_camera", "sender": "jxs_sender"}
 DEADLINE_S = 20.0  # all of it takes well under a second
 AGAIN_S = 5.0      # the second read after a failure
 
@@ -60,15 +62,12 @@ class Strih:
         if on:
             raise OnAir(obs_scene.are_on(on))
 
-    def settings(self, name: str) -> dict | None:
-        """NAME's settings; None when it is no JPEG XS input of this OBS."""
+    def on(self, name: str) -> dict | None:
+        """The camera, port and sender NAME is set to; None when it is no JPEG XS input of this OBS."""
         if self.kinds.get(name) != obs_inputs.JXS_KIND:
             return None
-        return {**self.defaults, **self.ask("GetInputSettings", {"inputName": name})["inputSettings"]}
-
-    def on(self, name: str) -> dict | None:
-        settings = self.settings(name)
-        return None if settings is None else obs_inputs.pair(settings)
+        set_by_hand = self.ask("GetInputSettings", {"inputName": name})["inputSettings"]
+        return obs_inputs.mapping({**self.defaults, **set_by_hand})
 
 
 def put_back(host: str, declared: dict, found: dict) -> None:
@@ -79,30 +78,28 @@ def put_back(host: str, declared: dict, found: dict) -> None:
         on = strih.on(name)
         found["inputs"][name] = {"before": on, "after": on, "problem": None if on else "no such JPEG XS input"}
     for name, want in declared.items():
-        entry, target = found["inputs"][name], {"camera": want["camera"], "port": want["port"]}
-        if entry["before"] in (None, target):
+        entry = found["inputs"][name]
+        if entry["before"] in (None, want):
+            continue
+        if want["sender"] is None:
+            entry["problem"] = "its declared sender: not read: not changed"
             continue
         strih.off_air()
-        settings = strih.settings(name)
-        entry["before"] = entry["after"] = obs_inputs.pair(settings)
-        if entry["before"] == target:
+        entry["before"] = entry["after"] = strih.on(name)
+        if entry["before"] == want:
             continue
-        sender = settings.get("jxs_sender")
-        if sender and sender != want["sender"]:
-            entry["problem"] = (f"it takes pictures from {sender} only, cam{want['camera']} sends from {want['sender']}: "
-                                "not changed")
-            continue
-        print(f"obs-cameras: {name}: {entry['before']} -> {target}", file=sys.stderr)
+        print(f"obs-cameras: {name}: {entry['before']} -> {want}", file=sys.stderr)
         entry["after"] = None
         strih.ask("SetInputSettings", {"inputName": name, "overlay": True,
-                                       "inputSettings": {"jxs_port": want["port"], "jxs_camera": want["camera"]}})
+                                       "inputSettings": {key: want[k] for k, key in KEYS.items()
+                                                         if want[k] != entry["before"][k]}})
         entry["after"] = strih.on(name)
-        if entry["after"] != target:
+        if entry["after"] != want:
             entry["problem"] = "the write did not change it"
 
 
 def _is_pair(value) -> bool:
-    return value is None or (isinstance(value, dict) and set(value) == {"camera", "port"})
+    return value is None or (isinstance(value, dict) and set(value) == set(KEYS))
 
 
 def parse(text: str) -> dict | None:
@@ -146,7 +143,7 @@ def main(argv=None) -> int:
             except (Exception, SystemExit) as again:  # noqa: BLE001 - said as not known
                 print(f"obs-cameras: not read again: {type(again).__name__}: {again}", file=sys.stderr)
     print(json.dumps(found))
-    done = all(found["inputs"][n]["after"] == {"camera": w["camera"], "port": w["port"]} for n, w in a.declared.items())
+    done = all(found["inputs"][n]["after"] == w for n, w in a.declared.items())
     return 0 if done and found["error"] is None else 1
 
 

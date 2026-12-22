@@ -6,8 +6,8 @@ A report is one JSON file `<dir>/<id>.json`:
   {id, venue, kind, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}
 `kind` is "test" (under the event's load), "check" (nothing changed on the rig, `minutes` 0) or "cameras" (the strih's
 inputs put back on their cameras, `minutes` 0); a report without it, written before there were checks, is a test
-(`kind_of`). A check and a camera put-back that read the strih's OBS carry `wrong_inputs`: its inputs set to another
-camera than declared, [] = none. A check that passed says nothing about a rig under load.
+(`kind_of`). A check and a camera put-back that read the strih's OBS carry `wrong_inputs`: its inputs with
+another camera, port or sender than declared, [] = none. A check that passed says nothing about a rig under load.
 `started` / `ended` are UTC `YYYY-MM-DDTHH:MM:SSZ`; `verdict` is "pass" | "fail" | "error". While the test
 runs, `ended` and `verdict` are null and `steps` holds the steps done so far: the server writes the first
 version before it starts the runner, and the runner rewrites it after every step.

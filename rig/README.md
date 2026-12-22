@@ -119,7 +119,7 @@ Verdict: `pass`; `fail` = the rig (not ready, the load not running, a link or a 
 
 The logins reach only the load's start and stop, through `airuleset.py secret exec` (`CAM_PW`, `STREAM_PW`; the secret names are in `facts/venues.toml`).
 
-**The report** (`bin/rig_test_store.py`), one JSON file `<report dir>/<id>.json`: `{id, venue, kind, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}`, `kind` `test` or `check` (below; a report without it is a test: a reader that waits for a rig that holds under load takes only those), times UTC `YYYY-MM-DDTHH:MM:SSZ`; while the test runs `ended` and `verdict` are null and `steps` holds the steps done. A check and a camera put-back that read the strih's OBS add `wrong_inputs`: its inputs set to another camera than declared (`[]` = none; absent = not read): the page offers the put-back by it. The report dir is `$RIG_TEST_DIR`, else `/var/lib/rig-test`: a shared parent like the lease's (root-owned, per-uid ACL, made by airuleset), written the lease's way (an O_EXCL temp created 0660, then a rename) and read only when `rig_lease_trust` trusts it.
+**The report** (`bin/rig_test_store.py`), one JSON file `<report dir>/<id>.json`: `{id, venue, kind, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}`, `kind` `test` or `check` (below; a report without it is a test: a reader that waits for a rig that holds under load takes only those), times UTC `YYYY-MM-DDTHH:MM:SSZ`; while the test runs `ended` and `verdict` are null and `steps` holds the steps done. A check and a camera put-back that read the strih's OBS add `wrong_inputs`: its inputs with another camera, port or sender than declared (`[]` = none; absent = not read): the page offers the put-back by it. The report dir is `$RIG_TEST_DIR`, else `/var/lib/rig-test`: a shared parent like the lease's (root-owned, per-uid ACL, made by airuleset), written the lease's way (an O_EXCL temp created 0660, then a rename) and read only when `rig_lease_trust` trusts it.
 
 **The routes** on the rig server (`lease/rig_test_routes.py`, :8890), the contract dcontroller's page uses:
 
@@ -143,7 +143,7 @@ The rig test's sibling without load: `bin/rig-test --venue snv --kind check` (`R
 | `readiness` | as the test reads it |
 | `versions` | the apps the grade judges, against their pins (below) |
 | `cameras` | each camera's `:8896/video.json` read twice, 12 s apart (the counters are published every 5 s): the input of `facts/venues.toml` `camera_input` (a rate within 1 %: 59.94 is 60), pictures counting, not black |
-| `strih inputs` | each camera's `JXS camN src` on the strih: port and camera as `STRIH_JXS_CAMERAS` declares (OBS), pictures of that camera coming at 27 a second or more (`:8899`). The cameras are the venue's `STRIH_CAMERAS`; an input of a camera of the other venue is not looked at |
+| `strih inputs` | each camera's `JXS camN src` on the strih: port and camera as `STRIH_JXS_CAMERAS` declares, the sender the camera's own (OBS; below, "The cameras put back"; else "tied to camX's sender"), pictures of that camera coming at 27 a second or more (`:8899`). The cameras are the venue's `STRIH_CAMERAS`; an input of a camera of the other venue is not looked at |
 | `OBS` | on the strih and the stream PC (`bin/obs_inputs.py`): no input with `genlock_burn` on (the filter that draws the marker stands on every camera input all the time, alone it draws nothing; in TEST a burn is on purpose), and no NDI camera input with a sender (`NDI camN`, or one that receives `CAMN (...)`) in a scene: the cameras are JPEG XS, an operator's emergency NDI source is named and never touched (owner 30.11.2026). Stream and recording on or off are facts; a recording is a fault only when restreamer says `event_live: false` |
 | `intercom` | runs on each camera whose `mediabox-boxes/camN.env` names `intercom-cambox`; the test camera's is off on purpose in TEST |
 | `shading relays` | the strih's shading panel (`:8770/api/status`) reaches each camera's relay (`relay-unreachable` = it does not; the test camera's is off on purpose in TEST). A camera that is off (`no-camera-link`) is readiness's |
@@ -154,18 +154,18 @@ The rig test's sibling without load: `bin/rig-test --venue snv --kind check` (`R
 
 ## The cameras put back (#259 step 4)
 
-`bin/rig-test --venue snv --kind cameras` (`RigCameras` in `bin/rig_test.py`; the page's "Put the cameras back…", offered while the newest check has `wrong_inputs`): the strih's JPEG XS inputs that stand on another camera go back to the one `STRIH_JXS_CAMERAS` declares. An operator picks another one in the input's "Kamera" list, which writes `jxs_port` and `jxs_camera`.
+`bin/rig-test --venue snv --kind cameras` (`RigCameras` in `bin/rig_test.py`; the page's "Put the cameras back…", offered while the newest check has `wrong_inputs`): the strih's JPEG XS inputs that stand on another camera go back to the one `STRIH_JXS_CAMERAS` declares. An operator picks another one in the input's "Kamera" list, which writes `jxs_port`, `jxs_camera` and, since obs v0.4.86, `jxs_sender`.
 
 | Step | What |
 |---|---|
-| `prepare` | as the check, plus each camera box's address (`MEDIABOX_LAN_IP`) |
+| `prepare` | as the check, and every camera has a declared port |
 | `lease` | the strih's own resource alone (`strih-snv`), for the half minute; held by another holder = `error`. Always given back in the clean-up |
 | `event` | restreamer says `event_live: false`; live or not read = `error`, nothing is changed |
-| `put back` | `bin/obs_cameras.py`, the only place that writes an input's settings: every input is read, only the wrong ones are written (port and camera, nothing else), each is read back and said with before and after. The strih streams or records = `error`, nothing is changed; it goes on air half way = no further write. A request OBS refuses or does not answer ends the writes, and the lines say where each input is |
+| `put back` | `bin/obs_cameras.py`, the only place that writes an input's settings: every input is read, only the wrong ones are written (of port, camera and sender those that differ, nothing else), each is read back and said with all three before and after. The strih streams or records = `error`, nothing is changed; it goes on air half way = no further write. A request OBS refuses or does not answer ends the writes, and the lines say where each input is |
 | `strih inputs` | as the check, 8 s later: OBS reopens the receivers by itself |
 | `clean-up` | when the writes ended without an answer (a stop, the lease lost, a kill), the inputs are read once more and said; the lease released |
 
-An input takes pictures only from the address in its `jxs_sender`. The operator's pick does not change that, but the next OBS start sets it to the picked camera's box (mediabox's `obs_jxs_inputs.py --bootstrap`). Such an input is a named fault and is not written: port and camera alone would leave it black.
+An input takes pictures only from the address in its `jxs_sender` (empty = any), so an input tied to another camera's sender is wrong like one on another port. The declared sender is derived as mediabox does it (`strih-jxs-sender.sh`): the camera's address by `camera_resolve` of the bundle's `camera-set.sh` while the strih's fact `STRIH_JXS_CAMERA_SENDER_BIND` is `on`, empty while it is `off`. When it cannot be derived the check says so (`its declared sender: not read`), and that input is not written.
 
 ## Boundaries
 
