@@ -3,7 +3,7 @@
 //! test and nothing said so): `tile-event` shows while anything the event
 //! needs is off or not doing its job (`mapstrip::shows`), red, its
 //! headline the counts, its sub each one by name with why, its link the
-//! first one's box on the Map; and each one's own box (its service, its
+//! first one's box on the Map (a wired link's: the Switch ports page); and each one's own box (its service, its
 //! Dante device, absent too, its video node) or video line is red with
 //! its words where it stands ([`with_readiness`]). Pure: the words come
 //! from `/api/readiness`, which the server judges.
@@ -25,20 +25,31 @@ fn word(state: ReadyState) -> &'static str {
 /// What a read names on the Map (an entry's, an alarm's): its service's box, a Dante device's or a
 /// video node's box (one choice for both, as a click on either box makes:
 /// a video node named like a Dante device is that device's box; a
-/// cameraman's screen is its camera's), or its video line.
+/// cameraman's screen is its camera's; a link's is the Dante device's it
+/// is declared by), or its video line.
 pub fn sel(read: &ReadyRead) -> Sel {
     let target = read.target.clone();
     match read.kind {
         ReadKind::Service => Sel::Service { id: target },
-        ReadKind::Device | ReadKind::Video | ReadKind::Screen => Sel::Device { name: target },
+        ReadKind::Device | ReadKind::Video | ReadKind::Screen | ReadKind::Link => {
+            Sel::Device { name: target }
+        }
         ReadKind::VideoLine => Sel::Video { id: target },
     }
 }
 
-/// Where a click on the tile goes: the first entry not ok, as its box or
-/// line on the Map.
+/// The link of a read (an entry's, an alarm's): its box or line on the Map; a
+/// wired link's port is on the Switch ports page.
+pub fn hash(read: &ReadyRead) -> String {
+    match read.kind {
+        ReadKind::Link => "#switches".to_owned(),
+        _ => sel(read).hash(),
+    }
+}
+
+/// Where a click on the tile goes: the first entry not ok.
 fn href(item: Option<&ReadyItem>) -> String {
-    item.map_or_else(|| "#map".to_owned(), |i| sel(&i.read).hash())
+    item.map_or_else(|| "#map".to_owned(), |i| hash(&i.read))
 }
 
 /// The strip's event tile: `None` while the box names no event set; `ok`
@@ -101,7 +112,8 @@ pub fn box_words(i: &ReadyItem) -> String {
 /// A video line on its line (`Sel::Video`), at least bad, the item's why
 /// its words while that makes its state (as `services::merge` does for a
 /// sender), its name and why in its hover. An entry the Map draws no box
-/// or line for changes nothing (the strip still says it); an entry ok
+/// or line for (a wired link named by an address or a port) changes
+/// nothing (the strip still says it); an entry ok
 /// changes nothing. A box keeps each entry's state word (`off`, `not
 /// working`): a PC row says it while nothing of its own is wrong.
 pub fn with_readiness(g: &mut Graph, r: &Readiness) {

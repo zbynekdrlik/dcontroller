@@ -49,7 +49,7 @@ impl Line {
 
 fn item(a: &Alarm) -> Item {
     let href = match &a.read {
-        Some(read) => crate::readiness::sel(read).hash(),
+        Some(read) => crate::readiness::hash(read),
         None if a.of_clock() => "#clock".to_owned(),
         None => "#map".to_owned(),
     };

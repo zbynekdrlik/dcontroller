@@ -7,7 +7,8 @@
 // ports, the Q-BRIDGE MAC table and the MikroTik neighbour table. The
 // counters grow with time; one port's FCS errors rise from its sixth
 // second on; one device can be moved to the other switch
-// (`POST /_test/move?to=sw2|sw1`, `POST /_test/reset`).
+// (`POST /_test/move?to=sw2|sw1`), and the speed of sw2's ether3 set
+// (`POST /_test/speed?mbit=10`); `POST /_test/reset` undoes both.
 import { createSocket, type Socket } from "node:dgram";
 import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
@@ -213,6 +214,9 @@ const first = (): Record<string, Place> => ({
 });
 let places = first();
 const UPLINK = 9;
+// The camera's port, as declared in the event set.
+const CAM_SPEED = 1000;
+const camPort = sw2.ifaces[1];
 
 function table(s: Sw, t: number): Array<[number[], Value]> {
   const rows: Array<[number[], Value]> = [];
@@ -370,8 +374,12 @@ export async function startSwitches(): Promise<() => Promise<void>> {
       const to = url.searchParams.get("to") === "sw1" ? { sw: "sw1" as const, port: 2 } : { sw: "sw2" as const, port: 2 };
       places[SWITCHES.mover] = to;
       res.writeHead(204).end();
+    } else if (req.method === "POST" && url.pathname === "/_test/speed") {
+      camPort.speed = Number(url.searchParams.get("mbit"));
+      res.writeHead(204).end();
     } else if (req.method === "POST" && url.pathname === "/_test/reset") {
       places = first();
+      camPort.speed = CAM_SPEED;
       res.writeHead(204).end();
     } else {
       res.writeHead(404).end();

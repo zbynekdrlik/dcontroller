@@ -30,6 +30,9 @@
 //!   is since the last read it answered. A node that counts none is judged
 //!   by its node's quality (bad: idle), then its JPEG XS window's fps, else
 //!   by being reported.
+//! - `link = "<address, Dante device or switch/port>"` with `mbit`:
+//!   ok while the switch port it is on runs at that speed or faster
+//!   ([`links`]).
 //!
 //! The reads are the readers' live state, never the history DB
 //! (`video::live`, `Services::snapshot`, `dante::snapshot`). A change of an
@@ -84,6 +87,13 @@ pub struct Entry {
     /// The cameraman's screen of a camera, by its video node's name.
     #[serde(default)]
     pub screen: Option<String>,
+    /// A wired link: the address or the Dante device on it, or the port
+    /// itself (`<switch>/<port>`).
+    #[serde(default)]
+    pub link: Option<String>,
+    /// The speed that link must run at, Mbit/s.
+    #[serde(default)]
+    pub mbit: Option<u32>,
 }
 
 impl Entry {
@@ -95,6 +105,7 @@ impl Entry {
             (ReadKind::Video, &self.video),
             (ReadKind::VideoLine, &self.video_line),
             (ReadKind::Screen, &self.screen),
+            (ReadKind::Link, &self.link),
         ]
         .into_iter()
         .find_map(|(k, t)| Some((k, t.as_ref()?.trim().to_owned())))
@@ -116,7 +127,8 @@ impl Entry {
 /// `services::check`): each entry a plain name (at most [`NAME_MAX`]
 /// characters, none twice, case aside) with exactly one read, a service
 /// one `[[services]]` names, a `pointer` (a JSON pointer to a field, `/…`)
-/// and `equals` only with a service, `equals` only with a `pointer`.
+/// and `equals` only with a service, `equals` only with a `pointer`, a
+/// `link` with its `mbit`.
 pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
     let mut names: Vec<&str> = Vec::new();
     for e in entries {
@@ -132,10 +144,17 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
             return Err(format!("event {name:?} is named twice in [[event]]"));
         }
         names.push(name);
-        let reads = [&e.service, &e.device, &e.video, &e.video_line, &e.screen];
+        let reads = [
+            &e.service,
+            &e.device,
+            &e.video,
+            &e.video_line,
+            &e.screen,
+            &e.link,
+        ];
         if reads.iter().filter(|r| r.is_some()).count() != 1 {
             return Err(format!(
-                "event {name:?}: names exactly one read: service, device, video, video_line or screen"
+                "event {name:?}: names exactly one read: service, device, video, video_line, screen or link"
             ));
         }
         if let Some(t) = reads.into_iter().flatten().next()
@@ -158,6 +177,16 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
         if e.equals.is_some() && e.pointer.is_none() {
             return Err(format!("event {name:?}: equals needs a pointer"));
         }
+        if e.link.is_some() != e.mbit.is_some_and(|m| m > 0)
+            || (e.link.is_none() && e.mbit.is_some())
+        {
+            return Err(format!(
+                "event {name:?}: a link and its mbit (over 0) go together"
+            ));
+        }
+        if let Some(Err(why)) = e.link.as_deref().map(|l| links::check(l.trim())) {
+            return Err(format!("event {name:?}: link: {why}"));
+        }
         // A field, never the whole status (`""` would compare all of it).
         if let Some(p) = &e.pointer
             && !(p.starts_with('/') && p.len() > 1)
@@ -172,12 +201,14 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
 
 /// Every entry judged by its read (pure, in the config's order): the rig
 /// services as last read, the Dante devices listed now, the video network
-/// as its reader last saw it ([`video_now`]).
+/// as its reader last saw it ([`video_now`]), the switches as last read
+/// ([`links::now`]).
 pub fn judge(
     entries: &[Entry],
     services: &[svc::Service],
     devices: &api::Devices,
     video: &api::VideoReport,
+    links: &links::Links,
 ) -> Vec<api::ReadyItem> {
     entries
         .iter()
@@ -194,6 +225,10 @@ pub fn judge(
                 ReadKind::Video => video_node(&read.target, video),
                 ReadKind::VideoLine => video_line(&read.target, video),
                 ReadKind::Screen => screen(&read.target, video),
+                ReadKind::Link => {
+                    let j = links::judge(&read.target, e.mbit.unwrap_or(u32::MAX), links);
+                    (j.state, j.why)
+                }
             };
             api::ReadyItem {
                 name: e.name.trim().to_owned(),
@@ -504,7 +539,8 @@ pub fn now(s: &crate::Shared) -> Vec<api::ReadyItem> {
     let video = video_now(&s.video);
     let devices = crate::dante::snapshot(&s.dante);
     let services = s.services.snapshot(std::time::Instant::now());
-    judge(entries, &services, &devices, &video)
+    let links = links::now(&s.switches);
+    judge(entries, &services, &devices, &video, &links)
 }
 
 /// `GET /api/readiness`: the event set judged now (#294); each change of
@@ -524,5 +560,6 @@ pub async fn route(
     })
 }
 
+pub mod links;
 #[cfg(test)]
 mod tests;

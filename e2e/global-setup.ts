@@ -1,9 +1,10 @@
+import type { FullConfig } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, INTERCOM, NOSETTINGS, PIN, QUALITY, RIG, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
+import { DSYNC, EVENT, INTERCOM, NOSETTINGS, PIN, QUALITY, RIG, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
 import { startSwitches } from "./fake-switch";
 
 // The rig's pin file (#277), in the shape of camera-box's `*-release.pin`.
@@ -958,7 +959,7 @@ function startDsync(at: string, schema: number | null): Promise<Server> {
 
 // A real Dante device (dstack's dstack-dev) on the routed address, so
 // the server discovers and reads it like any device on the Dante network.
-export default async function globalSetup() {
+export default async function globalSetup(config: FullConfig) {
   const bin = resolve(root, "target/debug/dstack-dev");
   const device = resolve(run, "device.toml");
   const state = resolve(run, "state.toml");
@@ -1022,6 +1023,7 @@ export default async function globalSetup() {
   const nosettings = await startNoSettings(NOSETTINGS.at);
   const rig = await startRig();
   const switches = await startSwitches();
+  await linkRead(config.projects[0].use.baseURL!);
   return async () => {
     await switches();
     for (const s of [...dsync, pin, ...video, service, intercom, vdisplay, nosettings, rig]) await new Promise((done) => s.close(done));
@@ -1035,6 +1037,21 @@ export default async function globalSetup() {
       if (code !== 0) throw new Error(`${what} stopped with ${code}`);
     }
   };
+}
+
+// The event set names the test device's wired link (`EVENT.deviceLink`), red
+// on its box until the server read the switches' MAC tables after its start:
+// every spec starts with that read done.
+async function linkRead(base: string): Promise<void> {
+  const from = Date.now();
+  for (;;) {
+    const items = ((await (await fetch(`${base}/api/readiness`)).json()).items ?? []) as { name: string; state: string; why: string }[];
+    const link = items.find((i) => i.name === EVENT.deviceLink);
+    if (link?.state === "ok") break;
+    if (Date.now() - from > 90_000) throw new Error(`the test device's link is not read in 90 s: ${link?.why ?? "not in the event set"}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  console.log(`the test device's link is read after ${Date.now() - from} ms`);
 }
 
 // The bridge test device (#108): a real dstack device holding bridge

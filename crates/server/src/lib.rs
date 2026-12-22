@@ -139,8 +139,8 @@ pub struct Config {
     #[serde(default)]
     pub tally_wifi: Vec<String>,
     /// The venue's event set (#294): every machine and screen an event
-    /// needs, `[[event]] name` with one read (`service`, `device`, `video`
-    /// or `video_line`), judged by `GET /api/readiness`. Site facts: in
+    /// needs, `[[event]] name` with one read (`service`, `device`, `video`,
+    /// `video_line`, `screen` or `link`), judged by `GET /api/readiness`. Site facts: in
     /// the box's config.
     #[serde(default)]
     pub event: Vec<readiness::Entry>,
@@ -179,6 +179,14 @@ impl Config {
         far::check(&cfg.far_bridges, &cfg.far_control).map_err(anyhow::Error::msg)?;
         let service_ids = services::check(&cfg.services).map_err(anyhow::Error::msg)?;
         readiness::check(&cfg.event, &service_ids).map_err(anyhow::Error::msg)?;
+        if let Some(e) = cfg.event.iter().find(|e| e.link.is_some())
+            && cfg.switches.is_none()
+        {
+            anyhow::bail!(
+                "event {:?}: a link is read from the switches, and there is no [switches]",
+                e.name
+            );
+        }
         if let Some(a) = &cfg.alarms {
             a.production
                 .check(&service_ids)

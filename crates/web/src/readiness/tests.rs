@@ -166,6 +166,8 @@ fn the_tile_links_the_first_one_as_its_box_on_the_map() {
         first(ReadKind::VideoLine, "ndi:strih-pp:CG-obs"),
         "#map/video/ndi%3Astrih-pp%3ACG-obs"
     );
+    // A wired link is read on its switch port.
+    assert_eq!(first(ReadKind::Link, "10.77.9.63"), "#switches");
     // Each hash is one the Map reads back as that box or line.
     assert_eq!(
         Sel::from_hash(&first(ReadKind::VideoLine, "ndi:strih-pp:CG-obs")),

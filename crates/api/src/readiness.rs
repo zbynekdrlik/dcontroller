@@ -69,7 +69,7 @@ impl ReadyState {
 pub struct ReadyRead {
     pub kind: ReadKind,
     /// The service's id, the device's or video node's name, the video
-    /// connection's id.
+    /// connection's id, the link's address, Dante device or port.
     pub target: String,
     /// A service's field that must hold (a JSON pointer into its status).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -91,6 +91,8 @@ pub enum ReadKind {
     VideoLine,
     /// A camera node's screen for the cameraman (`/api/video` nodes).
     Screen,
+    /// A wired link's speed on its switch port (`/api/switches`).
+    Link,
 }
 
 #[cfg(test)]

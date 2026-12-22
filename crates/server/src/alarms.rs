@@ -296,6 +296,7 @@ impl Judge {
                 let reads = judge::Reads {
                     ran: up,
                     services,
+                    links: readiness::links::now(&s.switches),
                     dante: listed,
                     video,
                     losses,
