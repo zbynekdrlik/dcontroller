@@ -539,8 +539,8 @@ def test_the_clean_up_leaves_obs_alone_when_the_grade_refused_or_never_ran(tmp_p
     clean = report["steps"][5]
     assert clean["step"] == "clean-up" and clean["ok"], clean
     assert f"{OBS}: not touched: the grade refused (exit 2), so it started nothing" in clean["lines"]
-    # never ran: the readiness or the load failed before it
-    for name, kw in (("not-ready", {"reads": [_off(), _off(), _off(), _off()]}),
+    # never ran: the readiness was not read, or the load failed before it
+    for name, kw in (("not-read", {"reads": [OSError("no route")] * 9}),
                      ("no-load", {"start": (1, "", "ERROR: the event load is NOT running\n")})):
         ports = FakePorts(tmp_path / name, **kw)
         _, report = _run(tmp_path / name, ports)
