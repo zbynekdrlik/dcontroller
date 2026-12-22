@@ -204,6 +204,7 @@ class Step:
     ok: bool
     lines: list
     unready: tuple = ()  # the names a readiness that was read found not ready: the load runs all the same
+    screens: tuple = ()  # the cameras whose cameraman has a monitor, as the event set names them
 
     def as_json(self) -> dict:
         return {"step": self.step, "ok": self.ok, "lines": [str(x) for x in self.lines]}
@@ -386,19 +387,20 @@ def box_facts(scripts: Path, venue: str) -> dict:
 
 
 def read_readiness(ports: Ports, url: str, address: str | None = None, test_camera: str | None = None) -> tuple:
-    """One read: ("items", [(name, state, why)]) | ("unreachable", reason) | ("bad", reason). TEST_CAMERA: the camera
+    """One read: ("items", [(name, state, why)], [camera of a `screen` item]) | ("unreachable", reason, []) | ("bad",
+    reason, []). TEST_CAMERA: the camera
     whose shading relay is off on purpose (the rig stands in TEST): that is its state while the relay does not answer; one
     that answers without a camera is a fault as ever."""
     try:
         data = ports.http_json(url, READ_TIMEOUT_S, address)
     except (OSError, http.client.HTTPException) as exc:  # before ValueError: a certificate error is both
-        return ("unreachable", f"{type(exc).__name__}: {exc}")
+        return ("unreachable", f"{type(exc).__name__}: {exc}", [])
     except ValueError as exc:
-        return ("bad", f"the answer is no JSON ({exc})")
+        return ("bad", f"the answer is no JSON ({exc})", [])
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
-        return ("bad", "the answer has no items list")
-    parsed = []
+        return ("bad", "the answer has no items list", [])
+    parsed, screens = [], []
     for it in items:
         it = it if isinstance(it, dict) else {}
         name = it.get("name") if isinstance(it.get("name"), str) and it.get("name") else "(unnamed)"
@@ -409,7 +411,9 @@ def read_readiness(ports: Ports, url: str, address: str | None = None, test_came
                 and f'"{rig_check.NO_RELAY}"' in why:
             state, why = rig_check.ON_PURPOSE, ""
         parsed.append((name, state, why))
-    return ("items", parsed)
+        if read.get("kind") == "screen" and isinstance(read.get("target"), str):
+            screens.append(read["target"])
+    return ("items", parsed, screens)
 
 
 NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-production-load.sh)
@@ -417,7 +421,7 @@ FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it shoul
 
 
 def _agree_key(read: tuple):
-    kind, body = read
+    kind, body, _ = read
     return (kind, tuple((n, s) for n, s, _ in body)) if kind == "items" else (kind,)
 
 
@@ -431,11 +435,13 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
     box = f"the venue's dcontroller ({url} at {address})" if address else f"the venue's dcontroller ({url})"
     t0, prev, reads, agreed = ports.monotonic(), None, 0, False
     seen = []  # every name one of the reads found not ready
+    screens = []  # every camera one of the reads named with a monitor
     while True:
         cur = read_readiness(ports, url, address, test_camera)
         reads += 1
         if cur[0] == "items":
             seen += [n for n, s, _ in cur[1] if s not in FINE and n not in seen]
+            screens += [c for c in cur[2] if c not in screens]
         elapsed = ports.monotonic() - t0
         agreed = prev is not None and _agree_key(prev) == _agree_key(cur)
         if agreed and (_all_ok(cur) or elapsed >= READ_SETTLE_S):
@@ -447,7 +453,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
         prev = cur
         ports.sleep(READ_INTERVAL_S)
     lines = [] if agreed else [f"the reads did not agree in {elapsed:.0f} s ({reads} reads); the last read:"]
-    kind, body = cur
+    kind, body, _ = cur
     if kind == "unreachable":
         return Step("readiness", False, lines + [f"{box} does not answer: {body}"])
     if kind == "bad":
@@ -460,9 +466,11 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
     ok_names = [n for n, s, _ in body if s == "ok"]
     if agreed and not bad:
         how_many = f"{len(ok_names)}" if off else f"all {len(body)}"
-        return Step("readiness", True, [f"{how_many} ready ({reads} reads): {', '.join(ok_names)}"] + off)
+        return Step("readiness", True, [f"{how_many} ready ({reads} reads): {', '.join(ok_names)}"] + off,
+                    screens=tuple(screens))
     return Step("readiness", False, lines + bad + off + ([f"ready: {', '.join(ok_names)}"] if ok_names else []),
-                unready=tuple(n for n, s, _ in body if s not in FINE) if agreed else (*seen, "the reads did not agree"))
+                unready=tuple(n for n, s, _ in body if s not in FINE) if agreed else (*seen, "the reads did not agree"),
+                screens=tuple(screens))
 
 
 # ndi-recv-probe's `rate: 30.0 fps (150 frames / 5.01s)` (its last line when the stop ends it) or `TOTAL: … = 29.80 fps`
@@ -677,6 +685,7 @@ class RigTest:
         self.lease, self.lease_held, self.beater = None, False, None
         self.abort = threading.Event()
         self.load_tried, self.load_started = False, ""
+        self.screens = ()  # the cameras whose cameraman has a monitor at the event
         self.unready = ()  # something the event needs was not ready: the verdict is fail, whatever the load gives
         # obs_was_off: OBS read both outputs off right before the grade, which then ran: the clean-up checks OBS.
         # grade_refused: it exited 2, so it started nothing. grade_left_on: it may have left an output on (it was
@@ -779,9 +788,20 @@ class RigTest:
         out = self._without_load()
         return [f"not ready, so without load: {' '.join(out)}"] if out else []
 
+    def _viewers(self) -> dict:
+        """The lib's knobs for who watches the intercom's picture: the event set's monitors on the cameras that get a
+        load, a phone for everybody else, whose camera may be off (a phone pulls from the hub). {} = the event set names
+        no monitor: the lib's rule."""
+        cams, out = self.boxes["cameras"], self._without_load()
+        monitors = [c for c in cams if c in self.screens]
+        if not monitors:
+            return {}
+        return {"E2E_LOAD_DISPLAY_CAMS": " ".join(c for c in monitors if c not in out) or "none",
+                "E2E_LOAD_PHONES": str(len(cams) - len(monitors))}
+
     def _load_env(self) -> dict:
         b = self.boxes
-        return dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts), CAMERA_ACTIVE_SET=" ".join(b["cameras"]),
+        return dict(os.environ, **self._viewers(), RIG_MEDIABOX_SCRIPTS=str(self.scripts), CAMERA_ACTIVE_SET=" ".join(b["cameras"]),
                     PREFLIGHT_EXCLUDED_CAMS=" ".join(self._without_load()), E2E_LOAD_INTERKOM_SOURCE=f"{b['ndi_prefix']} (interkom)",
                     RIG_TEST_CAMERA_NET=b["camera_net"])
 
@@ -1048,6 +1068,7 @@ class RigTest:
         self._take_lease(Lease(self.ports, self.id, self.venue, self.facts["lease"], self.minutes * 60 + HOLD_EXTRA_S,
                                f"dcontroller rig test of {self.venue}, {self.minutes} min under the event's load (#259)"))
         ready = readiness(self.ports, self.url, self.abort, self.address, self.test_camera)
+        self.screens = ready.screens
         if ready.unready:
             self.unready = ready.unready
             self.add(ready)

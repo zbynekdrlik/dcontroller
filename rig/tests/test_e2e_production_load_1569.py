@@ -54,6 +54,12 @@ def test_a_monitor_on_a_camera_outside_the_run_is_refused_by_name():
     assert r.returncode == 1 and "cam5" in r.stderr and r.stdout == ""
 
 
+def test_none_is_no_monitor_and_every_cameraman_has_a_phone():
+    r = _plan("cam2 cam3", "none")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == "displays=\nphones=2\n"
+
+
 def test_no_camera_is_refused():
     assert _plan("").returncode == 1
 
@@ -346,6 +352,21 @@ def test_start_runs_every_generator_and_stop_ends_them(tmp_path):
     rep = (out / "e2e-load.txt").read_text()
     assert "cam1 monitor: 5s window" in rep and "shading: previews=" in rep and "phones: viewer 1" in rep, rep
     assert not (cam / "ndi-recv-probe").exists() and not (out / "e2e-load.state").exists()
+
+
+def test_only_the_cameras_the_caller_names_are_left_out_of_the_load(tmp_path):
+    """dcontroller#259: in dcontroller's rig test cam2 films no QR, its cameraman watches like the others."""
+    env, probe_dir, _, _, out = _rig(tmp_path)
+    env.update(CAMERA_ACTIVE_SET="cam2 cam3 cam5", PREFLIGHT_EXCLUDED_CAMS="cam3", E2E_LOAD_DISPLAY_CAMS="none",
+               E2E_LOAD_PHONES="2")
+    try:
+        r = _bash(CALLER, str(CAMSET), str(LIB), str(out), str(probe_dir), env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "cambox monitors on none" in r.stdout and "2 phone(s)" in r.stdout, r.stdout
+        assert "active shading over: cam2 cam5 (panel" in r.stdout, r.stdout
+        assert (out / "e2e-load.state").read_text().splitlines() == ["stream 127.0.0.8"]
+    finally:
+        _bash('set -euo pipefail\n. "$1"\n. "$2"\ne2e_production_load_stop "$3"\n', str(CAMSET), str(LIB), str(out), env=env)
 
 
 def test_a_monitor_receiver_that_never_connects_fails_the_start(tmp_path):

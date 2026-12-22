@@ -11,7 +11,7 @@
 # recording; the run fails before StartRecord when the load cannot be proven running.
 #
 #   e2e_load_plan "CAMS" "DISPLAYS"  (pure) -> `displays=<cams>` + `phones=<n>`; DISPLAYS empty = the
-#       first two of CAMS. rc 1 (named) for a display camera outside CAMS or no camera at all.
+#       first two of CAMS, `none` = no monitor. rc 1 (named) for a display camera outside CAMS or no camera at all.
 #   e2e_production_load_start DIR STRIH STREAM PROBE_DIR SECS
 #       a cambox monitor = an `ndi-recv-probe` receiving `<STRIH_NDI_PREFIX> (interkom)` on that cambox
 #       (the same NDI receive the cambox HDMI preview runs); the phones = scripts/e2e-load/phones.sh, MJPEG
@@ -23,7 +23,7 @@
 #       (each generator's own totals) and prints it. Fail-open (rc 0) and idempotent.
 #
 # Knobs: E2E_PRODUCTION_LOAD (1; 0 = off, a loud line that the run does not model the event),
-# E2E_LOAD_DISPLAY_CAMS, E2E_LOAD_PHONES (default: cameras minus monitors), E2E_LOAD_SETTLE_S (15).
+# PREFLIGHT_EXCLUDED_CAMS (cameras left out; dcontroller#259: none by name), E2E_LOAD_DISPLAY_CAMS, E2E_LOAD_PHONES (default: cameras minus monitors), E2E_LOAD_SETTLE_S (15).
 # Credentials: CAM_PW (cambox root), STREAM_USER / STREAM_PW, always through SSHPASS (never an argv).
 # Test seams: E2E_LOAD_CAM_DIR (/dev/shm), E2E_LOAD_STREAM_DIR (/tmp) = where the boxes keep the files.
 
@@ -38,7 +38,7 @@ e2e_load_plan() {
       [ "$d" -lt 2 ] || break
       out="${out:+$out }$c"; d=$((d + 1))
     done
-  else
+  elif [ "$displays" != none ]; then
     for c in $displays; do
       case " $cams " in
         *" $c "*) ;;
@@ -131,7 +131,7 @@ e2e_production_load_start() {
   fi
   [[ "$secs" =~ ^[0123456789]{1,6}$ ]] || { echo "ERROR: [5/8 load] bad load duration '$secs'" >&2; return 1; }
   [[ "$settle" =~ ^[0123456789]{1,3}$ ]] || settle=15
-  cams="$(camera_active_excluding "cam2 ${PREFLIGHT_EXCLUDED_CAMS:-}")" || return 1
+  cams="$(camera_active_excluding "${PREFLIGHT_EXCLUDED_CAMS:-}")" || return 1
   plan="$(e2e_load_plan "$cams" "${E2E_LOAD_DISPLAY_CAMS:-}")" || return 1
   displays="$(sed -n 's/^displays=//p' <<<"$plan")"
   phones="${E2E_LOAD_PHONES:-$(sed -n 's/^phones=//p' <<<"$plan")}"
