@@ -11,10 +11,13 @@ import configparser
 import json
 import os
 import pathlib
+import re
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -83,6 +86,15 @@ class Rig:
     def changes(self, venue="snv", *entries):
         self.server.answers[f"/{venue}/api/changes"] = (200, json.dumps(entries).encode())
 
+    def off(self, venue="snv", host="255.255.255.255"):
+        """The venue's box cannot be reached (`Network is unreachable`), as with its power off."""
+        text = self.venues.read_text()
+        self.venues.write_text(text.replace(f"http://127.0.0.1:{self.server.server_address[1]}/{venue}/",
+                                            f"http://{host}:1/{venue}/"))
+
+    def on(self):
+        self.venues.write_text("".join(VENUE.format(name=n, port=self.server.server_address[1]) for n in ("pp", "snv")))
+
     def down(self, venue="snv"):
         self.server.answers[f"/{venue}/api/alarms"] = (502, b"")
 
@@ -109,7 +121,8 @@ class Rig:
         """SECONDS pass for the watch: its own waits and the pace lie that much further back."""
         state = json.loads(self.state.read_text())
         for v in state.values():
-            v["wrong"] = {k: t - seconds for k, t in v["wrong"].items()}
+            for own in ("wrong", "well"):
+                v[own] = {k: t - seconds for k, t in v.get(own, {}).items()}
             for r in v["records"]:
                 r["gone"] = r["gone"] and r["gone"] - seconds
         self.state.write_text(json.dumps(state))
@@ -256,19 +269,58 @@ def test_an_alarm_the_box_lost_is_over_after_a_while_never_at_once(known):
 def test_what_no_session_takes_goes_to_dcontroller_in_one_message_with_its_own(known):
     known.sessions("dcontroller")
     known.start(alarm("a", words="of obs"))
-    known.start(alarm("b", "dsync", words="of dsync"))
+    known.start(alarm("b", "vstack", words="of vstack"))
     own = alarm("network", "dcontroller", words="own")
     known.start(own)
     r = known.look()
-    assert r.returncode == 0 and sorted(known.receivers()) == ["dcontroller", "dsync", "obs"]
+    assert r.returncode == 0 and sorted(known.receivers()) == ["dcontroller", "obs", "vstack"]
     to, text = known.told()[-1]
-    assert to == "dcontroller" and all(w in text for w in ("of obs [for obs: obs has no live", "of dsync [for dsync: ", "own\n"))
+    assert to == "dcontroller" and all(w in text for w in ("of obs [for obs: obs has no live", "of vstack [for vstack: ", "own\n"))
     assert "Please act on what is marked \"for\"" in text
-    known.sessions("obs", "dsync", "dcontroller")
+    known.sessions("obs", "vstack", "dcontroller")
     for a in list(known.docs["snv"]["open"]):
         known.end(a)
     known.look()
     assert known.receivers()[3:] == ["dcontroller"], "the end goes to whom took the start"
+
+
+def test_every_project_the_judge_names_is_one_a_message_can_reach():
+    """The alarm's words come from the venue's judge, the receivers from airuleset's links (read 22.12.2026)."""
+    judge = (ROOT / "crates" / "server" / "src" / "alarms" / "judge.rs").read_text()
+    named = set(re.findall(r'^const [A-Z_]+: &str = "([a-z][a-z-]+)";', judge, re.M)) | set(
+        re.findall(r'=> "([a-z][a-z-]+)",', judge.split("fn project(")[1].split("\n}")[0]))
+    linked = {"airuleset", "camera-box", "dasio", "dstack", "fohmixer", "iemmixer", "intercom", "mikrotik-nlm", "obs",
+              "presenter", "restreamer", "shading", "songplayer", "tally", "vstack", "dcontroller"}
+    projects = named & {"obs", "vstack", "dsync", "dstack", "intercom", "tally", "shading", "camera-box", "dcontroller"}
+    assert {"obs", "vstack", "dsync"} <= projects
+    assert {decision.ROUTE.get(p, p) for p in projects} <= linked
+
+
+def test_hung_sessions_leave_the_rest_for_the_next_look(known, monkeypatch, capsys):
+    known.sessions(obs="hang", vstack="hang", dcontroller="live")
+    known.start(alarm("a", "obs"))
+    known.start(alarm("b", "vstack"))
+    monkeypatch.setattr(common, "PEER_TIMEOUT_S", 1)
+    monkeypatch.setattr(watch, "SEND_BUDGET_S", 0.5)
+    for name, value in dict(RIG_ALARM_WATCH_VENUES=known.venues, RIG_ALARM_WATCH_STATE=known.state,
+                            RIG_WATCH_PACE=known.pace, RIG_PEER_CHANNEL=known.air / "peer_channel.py").items():
+        monkeypatch.setenv(name, str(value))
+    start = time.monotonic()
+    assert watch.main() == 0 and time.monotonic() - start < 10
+    assert known.receivers() == ["obs", "dcontroller"], "the second hung one was not asked any more"
+    assert "[for vstack: no time left in this look]" in known.told()[1][1]
+
+
+def test_two_watches_never_ask_one_receiver_more_than_the_share(known, monkeypatch):
+    """A long look must not forget the tries the other watch made while it ran."""
+    monkeypatch.setenv("RIG_WATCH_PACE", str(known.pace))
+    now = [1000]
+    monkeypatch.setattr(common, "clock", lambda: now[0])
+    asked = []
+    for at in (1000, 1060, 1005, 1120, 1010, 1130):  # the clock of a look that began long ago is not asked
+        now[0] = max(now[0], at)
+        asked.append(common.take_try("obs"))
+    assert asked == [True, True, True, False, False, False]
 
 
 def test_an_end_its_receiver_does_not_take_goes_to_dcontroller(known):
@@ -326,6 +378,9 @@ def test_a_box_silent_in_a_production_is_dcontrollers_alarm_and_so_is_its_end(kn
     [(to, text)] = known.told()
     assert to == "dcontroller" and "SNV's dcontroller box does not answer, nobody judges that venue: HTTPError" in text
     known.serve()
+    known.look()
+    assert len(known.told()) == 1, "one answer is not its end yet: it may be starting again and again"
+    known.later(decision.WELL_S)
     assert known.look().returncode == 0
     assert known.receivers() == ["dcontroller"] * 2 and "- SNV ENDED " in known.told()[1][1]
 
@@ -334,12 +389,61 @@ def test_a_box_silent_in_a_production_is_dcontrollers_alarm_and_so_is_its_end(kn
 def test_a_box_silent_with_no_production_is_a_rig_that_is_off(known, production):
     known.serve(production=production)
     known.look()
-    known.down()
+    known.off()
     for _ in range(3):
         r = known.look()
         assert (r.returncode, r.stderr) == (0, "") and "a rig that is off" in r.stdout
         known.later(decision.CONFIRM_S)
     assert known.told() == []
+
+
+@pytest.mark.parametrize("bad", [(502, b""), (200, b"{}"), None])
+def test_a_box_that_answers_badly_is_never_a_rig_that_is_off(known, bad):
+    """Its proxy without its server, another shape, a port nobody listens on: the box runs, its dcontroller does not."""
+    known.serve(production="off")
+    known.look()
+    if bad is None:
+        known.off(host="127.0.0.1")
+    else:
+        known.server.answers["/snv/api/alarms"] = bad
+    assert known.look().returncode == 1
+    known.later(decision.CONFIRM_S)
+    known.look()
+    [(to, text)] = known.told()
+    assert to == "dcontroller" and "SNV's dcontroller box does not answer" in text
+
+
+def test_a_box_that_restarted_in_a_production_and_then_went_is_an_alarm(known):
+    known.look()
+    known.serve(production=None, judged_s=2)  # up to two minutes after its start it does not know
+    known.look()
+    known.off()
+    assert known.look().returncode == 1
+    known.later(decision.CONFIRM_S)
+    known.look()
+    assert known.receivers() == ["dcontroller"]
+
+
+def test_a_box_that_starts_again_and_again_is_an_alarm(known):
+    for _ in range(3):
+        known.down()
+        known.look()
+        known.later(40)
+        known.serve()
+        known.look()
+        known.later(5)
+    known.down()
+    known.look()
+    assert known.receivers() == ["dcontroller"] and "does not answer" in known.told()[0][1]
+
+
+@pytest.mark.parametrize("exc, off", [
+    (TimeoutError("timed out"), True), (OSError(113, "No route to host"), True), (OSError(101, "unreachable"), True),
+    (urllib.error.URLError(TimeoutError("timed out")), True), (ConnectionRefusedError(111, "refused"), False),
+    (ConnectionResetError(104, "reset"), False), (ssl.SSLError("certificate"), False),
+    (urllib.error.HTTPError("u", 502, "x", None, None), False), (ValueError("no list of alarms"), False)])
+def test_only_a_box_that_cannot_be_reached_may_be_off(exc, off):
+    assert watch.unreachable(exc) is off
 
 
 def test_a_box_silent_after_its_judge_said_an_error_is_an_alarm_without_a_production(known):
@@ -353,7 +457,7 @@ def test_a_box_silent_after_its_judge_said_an_error_is_an_alarm_without_a_produc
 
 
 def test_a_box_never_heard_is_no_alarm(rig):
-    rig.down()
+    rig.off()
     rig.look()
     if rig.state.exists():
         rig.later(decision.CONFIRM_S)
@@ -372,6 +476,8 @@ def test_a_blind_judge_is_an_alarm_and_so_is_its_end(known, keys, said):
     [(to, text)] = known.told()
     assert to == "dcontroller" and f"SNV's dcontroller does not judge its alarms: {said}" in text
     known.serve(judged_s=1, error=None)
+    known.look()
+    known.later(decision.WELL_S)
     known.look()
     assert len(known.told()) == 2 and "ENDED" in known.told()[1][1]
 
