@@ -210,7 +210,10 @@ fn a_stored_config_says_which_keys_are_not_set() {
         json!({"version": 1, "tags": null, "jxs": {"host": "a", "bpp_max": null, "hold": null}})
     );
     let map = with_unset(&items(), &json!({"screens": {"A": {"mode": "x"}}}));
-    assert_eq!(map, json!({"screens": {"A": {"mode": "x"}}, "extra": null}));
+    assert_eq!(
+        map,
+        json!({"screens": {"A": {"mode": "x"}}, "outs": null, "extra": null, "free": null})
+    );
     // And back: what was set since is taken off.
     let now = json!({"version": 1, "jxs": {"host": "a", "hold": 5}});
     let r = restore(&camera(), &now, &v).unwrap();
