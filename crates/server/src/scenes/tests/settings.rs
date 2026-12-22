@@ -668,7 +668,7 @@ fn a_scene_saved_again_keeps_being_the_one_switched_to() {
     );
     let new = site.store_draft(d.clone()).unwrap();
     assert_eq!(new.name, "snv", "the stored name stays as it is");
-    assert_eq!(site.store.scenes().unwrap(), [new.clone()]);
+    assert_eq!(site.store.scenes().unwrap(), vec![new.clone()]);
     assert_eq!(
         (new.settings.len(), &new.settings[0].config["fps"]),
         (1, &json!(30))

@@ -69,6 +69,23 @@ impl Store {
         Ok(())
     }
 
+    /// Stores `now` over the scene of its name, the one saved at `over` as
+    /// the operator confirmed; under its stored name, and the last switch
+    /// to it stays (#252): the box goes on following it. The replaced one.
+    pub fn save_over(&self, now: &mut api::Scene, over: u64) -> Result<api::Scene, SceneError> {
+        let was = self.scene(&now.name).map_err(SceneError::Store)?;
+        if let Some(was) = was {
+            now.name.clone_from(&was.name);
+            if was.saved_at == over && self.replace_scene(&was, now).map_err(SceneError::Store)? {
+                return Ok(was);
+            }
+        }
+        Err(SceneError::Refused(format!(
+            "the scene {:?} was saved again or deleted since: look at it again",
+            now.name
+        )))
+    }
+
     /// Stores `now` over the scene of its name (case aside) while it is
     /// still `was`, the scene as read before the confirmed new names (#251):
     /// a carried rename (#164) or a re-route (#217) that moved its names
@@ -96,8 +113,13 @@ impl Store {
         }
         let n = tx
             .execute(
-                "UPDATE scene SET body = ?2 WHERE name = ?1",
-                params![was.name, body],
+                "UPDATE scene SET body = ?2, saved_at = ?3, saved_by = ?4 WHERE name = ?1",
+                params![
+                    was.name,
+                    body,
+                    i64::try_from(now.saved_at).unwrap_or(0),
+                    now.saved_by
+                ],
             )
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;

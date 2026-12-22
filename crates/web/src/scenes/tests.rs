@@ -307,3 +307,13 @@ fn a_ticked_service_that_went_off_can_still_be_unticked() {
         [s("b")]
     );
 }
+
+/// "Save again…" chooses what is there now, by its name now.
+#[test]
+fn a_scene_saved_again_chooses_what_it_held_and_is_there() {
+    let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        held_of(&s(&["DSG", "mbc-snv"]), &s(&["dsg", "gone"])),
+        ["DSG"]
+    );
+}

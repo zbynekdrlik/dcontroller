@@ -188,8 +188,12 @@ async fn post_empty<Q: serde::Serialize>(url: &str, req: &Q) -> Result<(), Strin
 /// The end of a save's question when it replaces the scene saved `when`:
 /// the receivers and services only that one has are named.
 pub fn over_words(when: &str, gone: &[String]) -> String {
-    let _ = (when, gone);
-    String::new()
+    let gone = if gone.is_empty() {
+        String::new()
+    } else {
+        format!(" No longer in it: {}.", gone.join(", "))
+    };
+    format!(", over the one of {when}?{gone}")
 }
 
 /// A confirmation the operator is asked for.
@@ -209,8 +213,12 @@ impl Ask {
         match self {
             Ask::Save(d) => {
                 let names: Vec<String> = d.values.iter().map(|v| v.name.clone()).collect();
+                let end = d.over.as_ref().map_or_else(
+                    || "?".to_owned(),
+                    |o| over_words(&pages::time_text(o.saved_at as i64), &o.gone),
+                );
                 format!(
-                    "Save scene “{}” with {} rows of {}{}?",
+                    "Save scene “{}” with {} rows of {}{}{end}",
                     d.scene.name,
                     d.scene.rows.len(),
                     if d.scene.devices.is_empty() {
@@ -292,6 +300,51 @@ fn check_last(p: Page) {
             p.last.set(Some(r));
         }
     });
+}
+
+/// Asks for what a save of the form as it stands would hold.
+fn show_draft(p: Page) {
+    let req = SceneSave {
+        name: p.name.get_untracked(),
+        devices: p.chosen.get_untracked(),
+        services: p.ticked.get_untracked(),
+        ..SceneSave::default()
+    };
+    spawn_local(async move {
+        p.draft.set(Some(
+            post_json("/api/scenes/draft", &req).await.and_then(reply),
+        ));
+    });
+}
+
+/// The ones of `offered` that `held` names (case aside), as offered.
+pub fn held_of(offered: &[String], held: &[String]) -> Vec<String> {
+    offered
+        .iter()
+        .filter(|o| held.iter().any(|h| h.eq_ignore_ascii_case(o)))
+        .cloned()
+        .collect()
+}
+
+/// Fills the form with `s`'s receivers and services that are there now and
+/// shows what a save over it would hold.
+fn save_again(p: Page, ctl: Ctl, s: &Scene) {
+    let there = ctl.devices.with_untracked(|d| match d {
+        Some(Ok(d)) => receivers(d),
+        _ => Vec::new(),
+    });
+    let offered: Vec<String> = p
+        .services
+        .with_untracked(|v| v.iter().map(|x| x.service.clone()).collect());
+    let held: Vec<String> = s.settings.iter().map(|x| x.service.clone()).collect();
+    p.name.set(s.name.clone());
+    p.chosen.set(held_of(&there, &s.devices));
+    p.ticked.set(held_of(&offered, &held));
+    p.draft.set(None);
+    show_draft(p);
+    if let Some(e) = document().get_element_by_id("scene-save-panel") {
+        e.scroll_into_view();
+    }
 }
 
 fn show_preview(p: Page, name: String) {
@@ -459,6 +512,7 @@ fn LastPanel(p: Page) -> impl IntoView {
 
 #[component]
 fn ListPanel(p: Page) -> impl IntoView {
+    let ctl = expect_context::<Ctl>();
     let list_view = move || {
         match p.list.get() {
         None => view! { <p class="status">"Loading…"</p> }.into_any(),
@@ -471,7 +525,7 @@ fn ListPanel(p: Page) -> impl IntoView {
                 <thead><tr><th>"Scene"</th><th>"Saved"</th><th>"By"</th><th>"Receivers"</th><th>"Rows"</th><th>"Services"</th><th></th></tr></thead>
                 <tbody>
                 {v.into_iter().map(|s| {
-                    let (n1, n2) = (s.name.clone(), s.name.clone());
+                    let (n1, n2, again) = (s.name.clone(), s.name.clone(), s.clone());
                     view! {
                         <tr data-testid="scene-row" data-name=s.name.clone()>
                             <td class="strong">{s.name.clone()}</td>
@@ -483,6 +537,7 @@ fn ListPanel(p: Page) -> impl IntoView {
                                 .map(|x| format!("{} {}", x.app, x.service)).collect::<Vec<_>>().join(", ")}</td>
                             <td class="buttons">
                                 <button data-testid="scene-preview" on:click=move |_| show_preview(p, n1.clone())>"Preview"</button>
+                                <button data-testid="scene-again" on:click=move |_| save_again(p, ctl, &again)>"Save again…"</button>
                                 <button data-testid="scene-delete" on:click=move |_| p.ask.set(Some(Ask::Delete(n2.clone())))>"Delete"</button>
                             </td>
                         </tr>
@@ -504,19 +559,6 @@ fn ListPanel(p: Page) -> impl IntoView {
 #[component]
 fn SavePanel(p: Page) -> impl IntoView {
     let ctl = expect_context::<Ctl>();
-    let draft = move |_| {
-        let req = SceneSave {
-            name: p.name.get_untracked(),
-            devices: p.chosen.get_untracked(),
-            services: p.ticked.get_untracked(),
-            ..SceneSave::default()
-        };
-        spawn_local(async move {
-            p.draft.set(Some(
-                post_json("/api/scenes/draft", &req).await.and_then(reply),
-            ));
-        });
-    };
     let chooser = move || {
         let names = ctl.devices.with(|d| match d {
             Some(Ok(d)) => receivers(d),
@@ -571,14 +613,14 @@ fn SavePanel(p: Page) -> impl IntoView {
         })
     };
     view! {
-        <section class="panel" data-testid="scene-save-panel">
+        <section class="panel" id="scene-save-panel" data-testid="scene-save-panel">
             <div class="panel-head"><h2>"Save a scene"</h2></div>
             <p class="status" title="Every RX channel of each chosen receiver is saved with what it is subscribed to now. Renames, latency, clock and multicast flows are never part of a scene.">"Choose the receivers."</p>
             <div class="panel-head">
                 <input data-testid="scene-name" placeholder="Scene name" maxlength="80"
                     prop:value=move || p.name.get()
                     on:input=move |ev| { p.draft.set(None); p.name.set(event_target_value(&ev)); } />
-                <button data-testid="scene-draft" on:click=draft>"Show rows"</button>
+                <button data-testid="scene-draft" on:click=move |_| show_draft(p)>"Show rows"</button>
             </div>
             <div class="panel-head" data-testid="scene-devices">{chooser}</div>
             {settings::chooser(p.services, p.ticked, move || p.draft.set(None))}
@@ -721,6 +763,7 @@ async fn run(p: Page, ctl: Ctl, a: Ask) {
                 devices: d.scene.devices,
                 rows: d.scene.rows,
                 settings: d.scene.settings,
+                over: d.over.map_or(0, |o| o.saved_at),
                 ..SceneSave::default()
             };
             match post_json::<_, SceneReply<Scene>>("/api/scenes/save", &req)

@@ -191,6 +191,37 @@ pub fn way_back(read: &[ReadNow]) -> Vec<api::SceneSetting> {
         .collect()
 }
 
+/// The receivers and services `old` holds and `new` does not.
+pub fn gone(old: &api::Scene, new: &api::Scene) -> Vec<String> {
+    let devices = old
+        .devices
+        .iter()
+        .filter(|d| !new.devices.iter().any(|n| n.eq_ignore_ascii_case(d)))
+        .cloned();
+    let holds = |s: &api::SceneSetting| {
+        let mut held = new.settings.iter();
+        held.any(|n| n.service.eq_ignore_ascii_case(&s.service))
+    };
+    let services = old
+        .settings
+        .iter()
+        .filter(|s| !holds(s))
+        .map(|s| format!("{} {}", s.app, s.service));
+    devices.chain(services).collect()
+}
+
+/// ` over the one of lan:10.0.0.5 (264 rows, 5 services)` in a save's log.
+pub fn over_words(was: Option<&api::Scene>) -> String {
+    was.map_or_else(String::new, |w| {
+        format!(
+            " over the one of {} ({} rows, {} services)",
+            w.saved_by,
+            w.rows.len(),
+            w.settings.len()
+        )
+    })
+}
+
 /// `, settings of vcapture cam2:8896` after a save's rows, for the log.
 pub fn saved_words(settings: &[api::SceneSetting]) -> String {
     if settings.is_empty() {

@@ -120,6 +120,21 @@ test.describe("scenes", () => {
       // The last switch is shown, every row as the scene.
       await expect(page.getByTestId("last-panel")).toContainText(`Last switch: ${SCENE}`);
       await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
+      // Saved again over itself: one scene of the name, still the one switched to (#252).
+      const savedAt = async () =>
+        (await (await page.request.get("/api/scenes")).json()).filter((s: { name: string }) => s.name === SCENE).map((s: { saved_at: number }) => s.saved_at);
+      const [first] = await savedAt();
+      await expect.poll(() => Math.floor(Date.now() / 1000)).toBeGreaterThan(first);
+      await row.getByTestId("scene-again").click();
+      await expect(page.getByTestId("scene-name")).toHaveValue(SCENE);
+      await expect(page.locator('[data-testid="draft-row"]')).toHaveCount(4);
+      await page.getByTestId("scene-save").click();
+      await confirm(page, new RegExp(`^Save scene “${SCENE}” with 4 rows of ${DEVICE}, over the one of .+\\?$`));
+      await expect(page.getByTestId("scene-line")).toHaveText(`Saved scene “${SCENE}”`);
+      await expect.poll(savedAt).toEqual([expect.any(Number)]);
+      expect((await savedAt())[0]).toBeGreaterThan(first);
+      await expect(page.getByTestId("last-panel")).toContainText(`Last switch: ${SCENE}`);
+      await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
       // A subscription changes outside the scene (as an app restart would bring an old one back):
       // the check shows that row, and nothing is switched by itself.
       await subscribe(page, { channel: "Talkback", device: DEVICE });
