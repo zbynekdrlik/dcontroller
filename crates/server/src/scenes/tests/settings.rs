@@ -429,7 +429,7 @@ fn a_save_that_moved_since_it_was_read_is_the_services_412() {
     let set = Settings::new(Arc::clone(&site.services));
     let read = set.read(&saved.settings);
     by_hand(&fa, 31);
-    let r = set.write(&site.changes, "op", &read);
+    let r = set.write(&site.changes, "op", &read, start_by());
     assert_eq!(r[0].action, "failed");
     assert!(r[0].message.contains("HTTP 412"), "{}", r[0].message);
     assert_eq!(fps(&fa), json!(31));
@@ -588,4 +588,60 @@ fn a_silent_service_does_not_wait_when_the_switch_was_not_stored() {
         "{}",
         r.settings[0].message
     );
+}
+
+/// Past its time a switch starts no further save, and a save of a service
+/// whose other save still runs is given up at that time.
+#[test]
+fn no_save_starts_past_its_time() {
+    let (a, fa) = service(50);
+    let site = Site::new(&[&a]);
+    let saved = site.save("snv", &[&a]);
+    by_hand(&fa, 30);
+    let set = Settings::new(Arc::clone(&site.services));
+    let read = set.read(&saved.settings);
+    let r = set.write(&site.changes, "op", &read, Instant::now());
+    assert_eq!(
+        (r[0].action.as_str(), r[0].message.as_str()),
+        ("failed", "not sent: the services before it took too long")
+    );
+    assert_eq!(puts(&fa), 0);
+    let lock = site.services.save_lock(&a);
+    let held = lock.lock().unwrap();
+    let by = Instant::now() + std::time::Duration::from_millis(200);
+    let r = set.write(&site.changes, "op", &read, by);
+    assert_eq!(
+        r[0].message,
+        "not sent: another save of this service still runs"
+    );
+    assert_eq!(puts(&fa), 0);
+    drop(held);
+    assert!(set.write(&site.changes, "op", &read, start_by())[0].ok);
+}
+
+/// A switch made while an arrival still read its service: the arrival
+/// sends nothing.
+#[test]
+fn an_arrival_read_before_another_switch_sends_nothing() {
+    let (a, fa) = service(50);
+    let site = Site::new(&[&a]);
+    let saved = site.save("snv", &[&a]);
+    by_hand(&fa, 30);
+    site.save("other", &[&a]);
+    site.switch(&site.preview("snv")).unwrap();
+    by_hand(&fa, 30);
+    let (name, at, _) = site.store.last_switch().unwrap().unwrap();
+    let old = crate::scenes::follow::Target { name, at };
+    let set = Settings::new(Arc::clone(&site.services));
+    let read = || set.read(&saved.settings).remove(0);
+    let late = read();
+    site.switch(&site.preview("other")).unwrap();
+    let was = puts(&fa);
+    let arrive = |target| {
+        site.scenes
+            .arrive_at(&site.store, &site.changes, target, "op", late.clone())
+            .unwrap()
+    };
+    assert!(!arrive(&old));
+    assert_eq!((fps(&fa), puts(&fa)), (json!(30), was));
 }

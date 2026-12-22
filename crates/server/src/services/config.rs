@@ -137,7 +137,7 @@ impl Services {
         self.save_by(id, req, user, changes, None)
     }
 
-    /// [`Services::save`], given up unsent when another save still runs at
+    /// [`Services::save`], given up unsent when a save of `id` still runs at
     /// `by` (a scene switch's, #252: its request ends at a known time).
     pub(crate) fn save_by(
         &self,
@@ -153,10 +153,11 @@ impl Services {
                 ..svc::ServiceSaved::default()
             };
         };
-        let Some(_one) = self.save_turn(by) else {
-            warn!(service = %id, %user, "service: save not sent, another one still runs");
+        let lock = self.save_lock(&id);
+        let Some(_one) = save_turn(&lock, by) else {
+            warn!(service = %id, %user, "service: save not sent, another one of it still runs");
             return svc::ServiceSaved {
-                message: "not sent: another service's save still runs".to_owned(),
+                message: "not sent: another save of this service still runs".to_owned(),
                 ..svc::ServiceSaved::default()
             };
         };
@@ -206,20 +207,11 @@ impl Services {
         out
     }
 
-    /// The save lock; `None` when it is still held at `by`.
-    fn save_turn(&self, by: Option<Instant>) -> Option<std::sync::MutexGuard<'_, ()>> {
-        use std::sync::TryLockError::{Poisoned, WouldBlock};
-        let Some(by) = by else {
-            return Some(self.saving.lock().unwrap_or_else(|e| e.into_inner()));
-        };
-        loop {
-            match self.saving.try_lock() {
-                Ok(held) => return Some(held),
-                Err(Poisoned(e)) => return Some(e.into_inner()),
-                Err(WouldBlock) if Instant::now() >= by => return None,
-                Err(WouldBlock) => std::thread::sleep(TURN_EVERY),
-            }
-        }
+    /// The lock that runs `id`'s saves one at a time; another service's
+    /// save waits for none of them.
+    pub(crate) fn save_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(locks.entry(id.to_owned()).or_default())
     }
 
     /// `s` for the eye beside others of its app: its app and the machine it
@@ -323,5 +315,21 @@ impl Services {
             }
         };
         (out, Some(before))
+    }
+}
+
+/// A save lock's turn; `None` when it is still held at `by`.
+fn save_turn(lock: &Mutex<()>, by: Option<Instant>) -> Option<std::sync::MutexGuard<'_, ()>> {
+    use std::sync::TryLockError::{Poisoned, WouldBlock};
+    let Some(by) = by else {
+        return Some(lock.lock().unwrap_or_else(|e| e.into_inner()));
+    };
+    loop {
+        match lock.try_lock() {
+            Ok(held) => return Some(held),
+            Err(Poisoned(e)) => return Some(e.into_inner()),
+            Err(WouldBlock) if Instant::now() >= by => return None,
+            Err(WouldBlock) => std::thread::sleep(TURN_EVERY),
+        }
     }
 }

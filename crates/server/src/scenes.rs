@@ -730,11 +730,11 @@ impl Scenes {
         }
     }
 
-    /// Switches to a scene the operator confirmed after a preview of
-    /// `req.changes` changes: reads its receivers live, refuses when the
-    /// live state now gives another count (preview again), saves the
-    /// receivers' state first as the way back, sends each differing row,
-    /// reads every receiver back. Blocking (network); one switch at a time.
+    /// Switches to a scene the operator confirmed after a preview that
+    /// showed the changes `req.rows` and `req.settings`: reads its services
+    /// and receivers live, refuses when they now give other changes
+    /// (preview again), saves the state first as the way back, sends each
+    /// differing row and service, reads every receiver back. Blocking (network); one switch at a time.
     /// A manual change between two rows is allowed (each row is one change
     /// of its own); the read-back shows what the receivers hold at the end.
     pub fn apply(
@@ -761,8 +761,10 @@ impl Scenes {
                 "nothing sent, preview again",
             )
             .map_err(SceneError::Refused)?;
-        let (now, unread) = live(dante, &scene.devices);
+        // The services first: one that answers slowly must not make the
+        // receivers' read old, and its own ETag refuses a config that moved.
         let services = self.settings.read(&scene.settings);
+        let (now, unread) = live(dante, &scene.devices);
         // The remembered devices too, so the switch holds the rows its
         // preview held (#251).
         let (absent, fates) = renames::read(store, &scene, &now).map_err(SceneError::Store)?;
@@ -848,7 +850,12 @@ impl Scenes {
                 format!("; the last switch was not stored ({e}): its check shows an older one")
             }
         };
-        let set = self.settings.write(changes, user, &services);
+        let mut set = self
+            .settings
+            .write(changes, user, &services, settings::start_by());
+        if !last_note.is_empty() {
+            settings::none_waits(&mut set);
+        }
         let rows = self.read_back(dante, &scene, &done);
         let t = totals(&rows);
         let message = format!(

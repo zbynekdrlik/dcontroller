@@ -4,7 +4,8 @@
 //! the reader asks each one's `GET /api/status` every [`READ_EVERY`] and
 //! keeps the newest answer, as the dsync reader does (`dsync.rs`). The
 //! config, its schema and the picker lists are read only when the page asks
-//! (`GET /api/services/{id}/config`). A save (`PUT`) is one at a time, sent
+//! (`GET /api/services/{id}/config`). A save (`PUT`) is one at a time per
+//! service, sent
 //! with the ETag it was read with (`If-Match`), read back and logged as a
 //! `service` change with the fields before, asked for and after. A service
 //! whose status names `set_number` (strih-tally) also takes a tally light's
@@ -397,13 +398,13 @@ pub fn user_agent() -> String {
     format!("dcontroller/{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// The services, their newest reads, and the lock that runs saves one at
-/// a time.
+/// The services, their newest reads, and the locks that run each one's
+/// saves one at a time.
 pub struct Services {
     slots: RwLock<Vec<Slot>>,
     agent: ureq::Agent,
     names: Names,
-    saving: Mutex<()>,
+    saving: Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>>,
     /// Tally sets, one at a time (#246): their own lock, never a config
     /// save's.
     tallying: Mutex<()>,
@@ -457,7 +458,7 @@ impl Services {
                 .user_agent(&user_agent())
                 .build(),
             names,
-            saving: Mutex::new(()),
+            saving: Mutex::default(),
             tallying: Mutex::new(()),
             no_settings: Mutex::new(std::collections::BTreeSet::new()),
             odd_machine: Mutex::new(std::collections::BTreeSet::new()),

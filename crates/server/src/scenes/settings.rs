@@ -2,7 +2,7 @@
 //! config as it was read at the save. A switch reads every such service
 //! anew, builds the config that puts the saved settings back
 //! (`service::restore`, by the service's own schema), and sends each
-//! differing one once through the one save path ([`Services::save_by`]:
+//! differing one once, all at once, through the one save path ([`Services::save_by`]:
 //! `If-Match`, read back, logged). A service that did not answer at the
 //! switch waits, stored with the switch, and gets its settings once when
 //! it answers again; one that answered then is never set by itself, also
@@ -10,7 +10,7 @@
 //! nothing here knows a camera or an OBS.
 //!
 //! Locks: a switch and an arrival take the switch lock ([`Scenes::hold`])
-//! first and the services' save lock inside it; nothing that holds the
+//! first and a service's save lock inside it; nothing that holds a
 //! save lock waits for the switch lock. An arrival reads its service
 //! before it takes the switch lock, so one that answers slowly holds up no
 //! switch; the ETag read then refuses a config that moved since.
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use dcontroller_api as api;
 use dcontroller_api::service as svc;
-use dcontroller_api::service::restore::{restore, title_at, values};
+use dcontroller_api::service::restore::{restore, title_at, values, with_unset};
 use serde_json::Value;
 use tracing::{info, warn};
 
@@ -33,7 +33,8 @@ use crate::services::{ASKS_AT_ONCE, CONFIG_WAIT, Services, at_once};
 
 /// The most services one scene holds settings of.
 pub const SERVICES_MAX: usize = 32;
-/// How long after its first save a switch still starts another one.
+/// How long after its first save a switch still starts another one: they
+/// run [`ASKS_AT_ONCE`] at a time, so only that many silent ones reach it.
 const START_WITHIN: Duration = Duration::from_secs(10);
 /// What one save takes at most: the config read, sent, read back.
 const ONE_SAVE: Duration = Duration::from_secs(3 * CONFIG_WAIT.as_secs());
@@ -51,6 +52,11 @@ pub fn switch_time(n: usize) -> Duration {
     } else {
         read_time(n) + START_WITHIN + ONE_SAVE
     }
+}
+
+/// Until when a write that begins now still starts a save.
+pub fn start_by() -> Instant {
+    Instant::now() + START_WITHIN
 }
 
 /// The chosen receivers; none is fine for a scene of services only.
@@ -179,7 +185,7 @@ pub fn way_back(read: &[ReadNow]) -> Vec<api::SceneSetting> {
             Some(api::SceneSetting {
                 service: r.shown.service.clone(),
                 app: now.app.clone(),
-                config: now.config.clone(),
+                config: with_unset(&now.schema, &now.config),
             })
         })
         .collect()
@@ -195,6 +201,15 @@ pub fn saved_words(settings: &[api::SceneSetting]) -> String {
         .map(|s| format!("{} {}", s.app, s.service))
         .collect();
     format!(", settings of {}", list.join(", "))
+}
+
+/// The switch was not stored, so no arrival follows it: a silent service
+/// is not set, now or later.
+pub fn none_waits(results: &mut [api::SettingsResult]) {
+    for r in results.iter_mut().filter(|r| r.action == "waiting") {
+        r.action = "failed".to_owned();
+        r.message.push_str("; not waited for");
+    }
 }
 
 /// The services' part of a switch's log entry: the counts, then each one
@@ -337,7 +352,7 @@ impl Settings {
                     api::SceneSetting {
                         service: id.to_owned(),
                         app: h.app,
-                        config: h.config,
+                        config: with_unset(&h.schema, &h.config),
                     },
                     h.schema,
                 )),
@@ -401,18 +416,25 @@ impl Settings {
         Ok(now)
     }
 
-    /// Sends each service of `read` its settings, one after another; a
-    /// refusal stops no other. None is started after [`START_WITHIN`].
+    /// Sends each service of `read` its settings, all at once, so neither
+    /// a refusal nor a slow one stops another; the results are in the
+    /// order of `read`. None is started after `by`.
     pub fn write(
         &self,
         changes: &Changes,
         user: &str,
         read: &[ReadNow],
+        by: Instant,
     ) -> Vec<api::SettingsResult> {
-        let by = Instant::now() + START_WITHIN;
+        let nth: Vec<String> = (0..read.len()).map(|i| i.to_string()).collect();
+        let done = at_once(&nth, |i| {
+            let r = i.parse().ok().and_then(|i: usize| read.get(i))?;
+            Some(self.write_one(changes, user, r, by))
+        });
         read.iter()
-            .map(|r| {
-                let (action, ok, message) = self.write_one(changes, user, r, by);
+            .zip(done)
+            .filter_map(|(r, (_, done))| Some((r, done?)))
+            .map(|(r, (action, ok, message))| {
                 info!(%user, service = %r.shown.service, %action, ok, %message, "scene: service settings");
                 api::SettingsResult {
                     service: r.shown.service.clone(),
@@ -538,7 +560,7 @@ impl Settings {
     /// lock is held and `target` is still the last switch.
     fn arrive(&self, store: &Store, changes: &Changes, target: &Target, by: &str, read: ReadNow) {
         let user = arrival_user(&target.name, by);
-        for r in self.write(changes, &user, std::slice::from_ref(&read)) {
+        for r in self.write(changes, &user, std::slice::from_ref(&read), start_by()) {
             let failed = r.action == "failed";
             let mut message = format!("{} answers again: {}: {}", r.name, r.action, r.message);
             let (again, waiting) = {
@@ -610,16 +632,33 @@ impl Scenes {
             if read.shown.waits {
                 info!(name = %target.name, service = %read.shown.service, why = %read.shown.trouble,
                     "scene follow: service answers, its settings do not, tried again");
-                self.settings.follow().not_read(&read.shown.service);
+                self.settings.follow().unread(&read.shown.service);
                 continue;
             }
-            let _one = self.hold();
-            if !still_target(store, &target)? {
-                info!(name = %target.name, "scene follow: switched since, the services are left to the new target");
+            if !self.arrive_at(store, changes, &target, &due.by, read)? {
                 return Ok(());
             }
-            self.settings.arrive(store, changes, &target, &due.by, read);
         }
         Ok(())
+    }
+
+    /// Sets the service `read` before the switch lock was taken, while
+    /// `target` is still the last switch; `false`: switched since, nothing
+    /// sent.
+    pub(super) fn arrive_at(
+        &self,
+        store: &Store,
+        changes: &Changes,
+        target: &Target,
+        by: &str,
+        read: ReadNow,
+    ) -> Result<bool, String> {
+        let _one = self.hold();
+        if !still_target(store, target)? {
+            info!(name = %target.name, "scene follow: switched since, the services are left to the new target");
+            return Ok(false);
+        }
+        self.settings.arrive(store, changes, target, by, read);
+        Ok(true)
     }
 }

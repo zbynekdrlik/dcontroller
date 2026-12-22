@@ -24,16 +24,22 @@ pub struct Restored {
 /// list of keys where a value was, another config version), named by the
 /// field's title.
 pub fn restore(schema: &Value, now: &Value, saved: &Value) -> Result<Restored, String> {
+    let w = Walk { schema };
+    // The config's version is its shape (contract §1.2), whatever the
+    // schema says of the key; one that only one side has is another too.
+    let version = |c: &Value| c.get("version").filter(|v| !v.is_null()).cloned();
+    let (is, was) = (version(now), version(saved));
+    if !same(
+        is.as_ref().unwrap_or(&Value::Null),
+        was.as_ref().unwrap_or(&Value::Null),
+    ) {
+        let say = |v: Option<Value>| v.map_or_else(|| "none".to_owned(), |v| super::text(&v));
+        let why = format!("is {} now, {} saved", say(is), say(was));
+        return Err(w.other_shape(&["version".to_owned()], &why));
+    }
     let mut kept = Vec::new();
     let mut at = Vec::new();
-    let config = over(
-        &Walk { schema },
-        Some(schema),
-        now,
-        saved,
-        &mut at,
-        &mut kept,
-    )?;
+    let config = over(&w, Some(schema), now, saved, &mut at, &mut kept)?;
     Ok(Restored { config, kept })
 }
 
@@ -74,10 +80,9 @@ fn over(
         let (n, null) = unnull(w.schema, n);
         (Some(n), null)
     });
-    // The config's version, or any value the service allows one of.
+    // A value the service allows one of.
     let fixed = !nullable && node.is_some_and(|n| one_value(n).is_some());
-    let version = matches!(at.as_slice(), [k] if k == "version");
-    if (fixed || version) && !same(now, saved) {
+    if fixed && !same(now, saved) {
         return Err(w.other_shape(
             at,
             &format!("is {} now, {} saved", super::text(now), super::text(saved)),
@@ -86,14 +91,16 @@ fn over(
     match (now, saved) {
         (Value::Object(n), Value::Object(s)) => objects(w, node, n, s, at, kept),
         // Set or taken off as a whole.
-        (Value::Null, _) => Ok(without_hidden(w.schema, node, saved)),
+        (Value::Null, _) => fresh(w, node, None, saved, at),
         (_, Value::Null) => Ok(Value::Null),
         _ if now.is_object() != saved.is_object() || now.is_array() != saved.is_array() => {
             Err(w.other_shape(at, "is of another kind now"))
         }
         // One value by two spellings (50, 50.0) stays as the service has it.
-        _ if same(now, saved) => Ok(now.clone()),
-        _ => Ok(saved.clone()),
+        _ => {
+            let v = fresh(w, node, Some(now), saved, at)?;
+            Ok(if same(now, &v) { now.clone() } else { v })
+        }
     }
 }
 
@@ -137,25 +144,88 @@ fn objects(
         if c.is_none() {
             return Err(w.other_shape(at, "is not there now"));
         }
-        out.insert(k.clone(), without_hidden(w.schema, c, s));
+        out.insert(k.clone(), fresh(w, c, None, s, at)?);
         at.pop();
     }
     Ok(Value::Object(out))
 }
 
-/// `v` as a new value of `node`: a new item never carries a key the
-/// operator does not set (contract §1.3).
-fn without_hidden(root: &Value, node: Option<&Value>, v: &Value) -> Value {
+/// `saved` as a new value of `node`, taken whole: what is `now` there (a
+/// list's item by its number) gives only the keys the operator does not
+/// set, and a new item never carries one (contract §1.3). A key its schema
+/// does not name is another shape here too.
+fn fresh(
+    w: &Walk<'_>,
+    node: Option<&Value>,
+    now: Option<&Value>,
+    saved: &Value,
+    at: &mut Vec<String>,
+) -> Result<Value, String> {
+    let node = node.map(|n| unnull(w.schema, n).0);
+    match saved {
+        Value::Array(list) => {
+            let item = node.and_then(|n| n.get("items")).filter(|i| i.is_object());
+            let mut out = Vec::with_capacity(list.len());
+            for (i, x) in list.iter().enumerate() {
+                at.push(i.to_string());
+                out.push(fresh(w, item, now.and_then(|n| n.get(i)), x, at)?);
+                at.pop();
+            }
+            Ok(Value::Array(out))
+        }
+        Value::Object(o) => {
+            // Its schema lists its keys and lets no other in by a word.
+            let closed = node.is_some_and(|n| {
+                n.get("properties").is_some() && n.get("additionalProperties") != Some(&true.into())
+            });
+            let own = |k: &str| child(node, k).is_some_and(|c| hidden(w.schema, c));
+            let mut out = Map::new();
+            for (k, x) in o.iter().filter(|(k, _)| !own(k)) {
+                let c = child(node, k);
+                at.push(k.clone());
+                if closed && c.is_none() {
+                    return Err(w.other_shape(at, "is not there now"));
+                }
+                out.insert(k.clone(), fresh(w, c, now.and_then(|n| n.get(k)), x, at)?);
+                at.pop();
+            }
+            for (k, n) in now.and_then(Value::as_object).into_iter().flatten() {
+                if own(k) {
+                    out.insert(k.clone(), n.clone());
+                }
+            }
+            Ok(Value::Object(out))
+        }
+        _ => Ok(saved.clone()),
+    }
+}
+
+/// `config` as a scene stores it: a key the service leaves out while it is
+/// not set, and may hold null, is written as null, so putting the config
+/// back takes off what was set since.
+pub fn with_unset(schema: &Value, config: &Value) -> Value {
+    unset_in(schema, schema, config)
+}
+
+fn unset_in(root: &Value, node: &Value, v: &Value) -> Value {
     let Value::Object(o) = v else {
         return v.clone();
     };
-    let node = node.map(|n| unnull(root, n).0);
-    Value::Object(
-        o.iter()
-            .filter(|(k, _)| !child(node, k).is_some_and(|c| hidden(root, c)))
-            .map(|(k, x)| (k.clone(), without_hidden(root, child(node, k), x)))
-            .collect(),
-    )
+    let node = unnull(root, node).0;
+    let mut out: Map<String, Value> = o
+        .iter()
+        .map(|(k, x)| {
+            let x = child(Some(node), k).map_or_else(|| x.clone(), |c| unset_in(root, c, x));
+            (k.clone(), x)
+        })
+        .collect();
+    let named = node.get("properties").and_then(Value::as_object);
+    for (k, c) in named.into_iter().flatten() {
+        if !o.contains_key(k) && unnull(root, c).1 && !hidden(root, c) {
+            out.insert(k.clone(), Value::Null);
+        }
+    }
+    Value::Object(out)
 }
 
 /// The field at `keys` named by `schema`'s titles, as the settings form

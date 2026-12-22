@@ -321,7 +321,7 @@ pub struct SettingsResult {
     pub name: String,
     /// `changed` (the service took them), `kept` (already as the scene),
     /// `failed` (refused, or not sent), `held` (another app or config
-    /// shape) or `waiting` (no answer: set once it answers again).
+    /// shape, or it serves no settings) or `waiting` (no answer: set once it answers again).
     pub action: String,
     /// It reads back as the scene asks.
     pub ok: bool,

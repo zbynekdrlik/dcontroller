@@ -23,6 +23,8 @@ A reader ignores fields it does not know. A writer never changes the meaning of 
    - 412 when the `If-Match` is stale;
    - 400 `{"error": "<field> ..."}` when it refuses;
    - the applied config when it succeeds.
+
+   A top-level `version` in the config is its shape. A scene in dcontroller holds a service's config and puts it back only while the `version` is the one it was saved with (#252), so raise it only when the config's meaning changes, never per release.
 3. `GET /api/schema` is the JSON Schema of the config: title, unit, min/max, enum. A field with `x-options: "<key>"` takes its picker list from `GET /api/sources[key]`. A key marked `readOnly: true` or `deprecated: true` (a retired key the service only tolerates) is no field in dcontroller's form: the save sends its value back as read, and a new item of a map never carries it (#267).
 4. `GET /api/sources` answers the picker lists plus `errors[]`.
 5. Optional: `GET /api/ws` pushes the status.

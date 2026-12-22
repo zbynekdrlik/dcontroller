@@ -37,6 +37,10 @@ pub const ARRIVALS_MAX: usize = 32;
 /// How many times an arrival whose send failed is tried (a pass apart)
 /// before it is given up until the receiver goes off and on again.
 pub const ARRIVAL_TRIES: u32 = 3;
+/// Reads in a row without an answer before a service is read less often,
+/// and how many passes apart then (a minute).
+pub const UNREAD_FAST: u32 = 3;
+pub const UNREAD_EVERY: u32 = 12;
 /// How long after a start discovery lists the network: before it, a
 /// receiver not listed yet is not taken as off.
 pub const START_GRACE: Duration = Duration::from_secs(60);
@@ -55,12 +59,15 @@ pub struct Target {
 }
 
 /// One waiting receiver: its name as the scene writes it, the passes in a
-/// row it has been listed, and its arrivals that failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// row it has been listed, its arrivals that failed, its reads in a row
+/// that did not answer, and the passes it is left alone for that.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Wait {
     name: String,
     listed: u32,
     tries: u32,
+    unread: u32,
+    rest: u32,
 }
 
 /// The follow's state: the target, its waiting receivers (by lower-case
@@ -87,8 +94,7 @@ impl Follow {
                     n.to_ascii_lowercase(),
                     Wait {
                         name: n.clone(),
-                        listed: 0,
-                        tries: 0,
+                        ..Wait::default()
                     },
                 )
             })
@@ -146,14 +152,16 @@ impl Follow {
                     info!(device = %n, "scene follow: receiver off, waits for its arrival");
                     Wait {
                         name: n.clone(),
-                        listed: 0,
-                        tries: 0,
+                        ..Wait::default()
                     }
                 });
                 // Off again: its next arrival is a new one, with every try.
-                w.listed = 0;
-                w.tries = 0;
+                (w.listed, w.tries, w.unread, w.rest) = (0, 0, 0, 0);
             } else if let Some(w) = self.waiting.get_mut(&key) {
+                if w.rest > 0 {
+                    w.rest -= 1;
+                    continue;
+                }
                 w.listed += 1;
                 if w.listed >= SETTLE_PASSES {
                     due.push(w.name.clone());
@@ -214,6 +222,20 @@ impl Follow {
         }
     }
 
+    /// [`Follow::not_read`] for one that may stay so for long (a service
+    /// whose status answers and whose settings do not): after
+    /// [`UNREAD_FAST`] reads in a row it is read once in [`UNREAD_EVERY`]
+    /// passes, until it goes off or is read.
+    pub fn unread(&mut self, device: &str) {
+        self.not_read(device);
+        if let Some(w) = self.waiting.get_mut(&device.to_ascii_lowercase()) {
+            w.unread += 1;
+            if w.unread >= UNREAD_FAST {
+                w.rest = UNREAD_EVERY - 1;
+            }
+        }
+    }
+
     /// `target` is the one followed now.
     pub fn is_target(&self, target: &Target) -> bool {
         self.target.as_ref() == Some(target)
@@ -237,7 +259,9 @@ impl Follow {
     }
 }
 
-/// Follows the last scene switched to every [`EVERY`], until `stop`.
+/// Follows the last scene switched to every [`EVERY`], until `stop`: its
+/// receivers on one thread, its services on another, so a service that
+/// answers slowly holds up no receiver's arrival.
 pub fn start(
     scenes: Arc<super::Scenes>,
     store: Arc<Store>,
@@ -245,22 +269,40 @@ pub fn start(
     dante: Shared,
     stop: Arc<AtomicBool>,
 ) {
+    let services = (
+        Arc::clone(&scenes),
+        Arc::clone(&store),
+        Arc::clone(&changes),
+    );
+    let started = Instant::now();
+    passes("scene-follow", Arc::clone(&stop), move || {
+        let settled = started.elapsed() >= START_GRACE;
+        scenes.follow_pass(&store, &changes, &dante, settled)
+    });
+    let (scenes, store, changes) = services;
+    passes("scene-services", stop, move || {
+        scenes.follow_settings(&store, &changes)
+    });
+}
+
+/// Runs `pass` every [`EVERY`] on a thread of its own, until `stop`.
+fn passes(
+    name: &'static str,
+    stop: Arc<AtomicBool>,
+    pass: impl Fn() -> Result<(), String> + Send + 'static,
+) {
     std::thread::Builder::new()
-        .name("scene-follow".into())
+        .name(name.into())
         .spawn(move || {
             info!(
+                name,
                 every_s = EVERY.as_secs(),
                 grace_s = START_GRACE.as_secs(),
-                "scene follow: watching the receivers of the last switch"
+                "scene follow: watching the last switch"
             );
-            let started = Instant::now();
             while !stop.load(Ordering::Relaxed) {
-                let settled = started.elapsed() >= START_GRACE;
-                if let Err(e) = scenes.follow_pass(&store, &changes, &dante, settled) {
-                    warn!(error = %e, "scene follow: pass failed");
-                }
-                if let Err(e) = scenes.follow_settings(&store, &changes) {
-                    warn!(error = %e, "scene follow: services' pass failed");
+                if let Err(e) = pass() {
+                    warn!(name, error = %e, "scene follow: pass failed");
                 }
                 let mut slept = Duration::ZERO;
                 while slept < EVERY && !stop.load(Ordering::Relaxed) {
@@ -269,7 +311,7 @@ pub fn start(
                 }
             }
         })
-        .expect("spawn the scene-follow thread");
+        .expect("spawn a scene-follow thread");
 }
 
 /// The last switch is still `target`'s (not switched since, not deleted).
