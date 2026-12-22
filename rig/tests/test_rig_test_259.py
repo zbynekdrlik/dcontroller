@@ -129,6 +129,7 @@ class FakePorts(rt.Ports):
         logins.mkdir(exist_ok=True)
         (logins / "rig-cam-login").write_text("stand-in: the runner only checks that it is there\n")
         self.acquire_then = None
+        self.displays = {}  # a camera's address -> its video status' `display`s, one per read (the last one stays)
 
     def artifact(self, name):
         return {"mediabox-helpers": self.tmp / "mediabox-helpers", "probe-tools": self.tmp / "probe-tools"}[name]
@@ -140,6 +141,11 @@ class FakePorts(rt.Ports):
             if isinstance(got, BaseException):
                 raise got
             return got
+        if url.endswith(":8896/video.json"):
+            got = self.displays.get(url.split("/")[2].split(":")[0], [])
+            if not got:
+                raise OSError("no route")
+            return {"display": got.pop(0) if len(got) > 1 else got[0]}
         self.calls.append(("read", url, address))
         r = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
         if isinstance(r, BaseException):
@@ -360,13 +366,47 @@ def _screens(*cams, state="ok", **others):
     (_screens("cam6", state="off"), "cam6", "3"),  # the monitor is off, its camera is on: the event has it
     (_screens("cam6", cam6="off"), "none", "3"),  # its camera is off: no monitor, and nobody else gets one
     (_screens("cam6", cam4="off"), "cam6", "3"),  # a phone pulls from the hub: its camera may be off
-    (_screens("cam9"), None, None),  # not a camera of this venue: the lib's own rule
+    (_screens("cam9"), "cam1 cam4", "2"),  # not a camera of this venue: the first two have one
+    (_screens(cam1="off"), "cam4 cam6", "2"),  # none named: the first two that are ready
 ])
 def test_the_event_set_says_who_watches_on_a_monitor_and_everybody_else_has_a_phone(tmp_path, answer, displays, phones):
     ports = FakePorts(tmp_path, reads=[answer] * 4)
     _run(tmp_path, ports)
     _, _, env = next(c for c in ports.calls if c[0] == "load-start")
     assert (env.get("E2E_LOAD_DISPLAY_CAMS"), env.get("E2E_LOAD_PHONES")) == (displays, phones)
+
+
+def _shown(frames, state="receiving", **more):
+    return {"state": state, "frames_presented": frames, "source": "STRIH-PP (interkom)", **more}
+
+
+@pytest.mark.parametrize("displays,ok,line", [
+    ([_shown(100), _shown(18100)], True, "cam6 monitor (the cameraman's own): 30.0 fps"),
+    ([_shown(100), _shown(100)], False, "cam6 monitor (the cameraman's own) got no picture under load"),
+    ([_shown(100), _shown(9100, "connecting")], False, "cam6 monitor (the cameraman's own): connecting at the end of the load"),
+    ([_shown(100), _shown(50)], False, "cam6 monitor (the cameraman's own): its counter fell from 100 to 50, vcapture restarted"),
+    ([_shown(100), None], False, "cam6 monitor (the cameraman's own) was not read at the end of the load"),
+])
+def test_a_monitor_that_really_shows_the_intercom_is_the_load_and_gets_no_second_receiver(tmp_path, displays, ok, line):
+    """Two NDI receivers on one host share UDP 5960: the kernel gives the picture to one of them (cam5, 23.12.2026)."""
+    ports = FakePorts(tmp_path, reads=[_screens("cam6")] * 4,
+                      start=(0, "cambox monitors on none ('STRIH-PP (interkom)'), 2 phone(s)\n", ""))
+    ports.displays["10.76.9.66"] = displays
+    ports.during_grade = lambda *a: ports.sleep(600)
+    _, report = _run(tmp_path, ports)
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert (env["E2E_LOAD_DISPLAY_CAMS"], env["E2E_LOAD_PHONES"]) == ("none", "3")
+    totals = report["steps"][-1]
+    assert totals["step"] == "load totals" and totals["ok"] is ok and line in totals["lines"], totals
+    assert report["verdict"] == ("pass" if ok else "fail")
+
+
+def test_a_monitor_that_shows_nothing_gets_the_stand_in(tmp_path):
+    ports = FakePorts(tmp_path, reads=[_screens("cam6")] * 4)
+    ports.displays["10.76.9.66"] = [_shown(0, "searching")]
+    _run(tmp_path, ports)
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["E2E_LOAD_DISPLAY_CAMS"] == "cam6"
 
 
 def test_a_monitor_only_one_of_disagreeing_reads_names_is_loaded(tmp_path):
