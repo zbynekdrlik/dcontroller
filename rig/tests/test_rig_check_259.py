@@ -54,6 +54,12 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
         return {"inputSettings": ws["inputs"][rdata["inputName"]][1]}
     if rtype == "GetInputDefaultSettings":
         return {"defaultInputSettings": {"genlock_burn": False, "jxs_camera": 0, "jxs_port": 7000}}
+    if rtype == "GetSceneList":
+        return {"scenes": [{"sceneName": n} for n in ws.get("scenes", {})]}
+    if rtype in ("GetSceneItemList", "GetGroupSceneItemList"):
+        of = ws["scenes" if rtype == "GetSceneItemList" else "groups"][rdata["sceneName"]]
+        return {"sceneItems": [{"sourceName": n, "sceneItemEnabled": on, "isGroup": n in ws.get("groups", {})}
+                               for n, on in of]}
     raise AssertionError("the check sent " + rtype)
 '''
 
