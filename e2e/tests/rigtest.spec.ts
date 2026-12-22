@@ -242,7 +242,7 @@ test("the rig check: started by its own button, running, its report beside the t
 // found an input of the strih on another camera, confirmed, in Changes, and
 // gone once they are back.
 test("the cameras put back: offered by a check that found a wrong input, confirmed, reported, logged, then gone", async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(150_000);
   const msgs = watchConsole(page);
   const at = `http://${RIG.at}`;
   expect((await page.request.post(`${at}/_test/reset`)).ok()).toBe(true);
@@ -266,8 +266,21 @@ test("the cameras put back: offered by a check that found a wrong input, confirm
     await check();
     await expect(button).toHaveCount(0);
 
-    // One input on another camera: the button names it; a dismissed confirm sends nothing.
-    expect((await page.request.post(`${at}/_test/wrong`, { data: ["JXS cam3 src"] })).ok()).toBe(true);
+    // A check that ended more than ten minutes ago offers nothing.
+    const wrong = {
+      input: "JXS cam3 src",
+      was: { camera: 5, port: 7000, sender: "10.77.9.65" },
+      from: "cam5, port 7000, cam5's sender",
+      to: "cam3, port 7003, cam3's sender",
+    };
+    const say = async (agoS: number) => expect((await page.request.post(`${at}/_test/wrong`, { data: { inputs: [wrong], agoS } })).ok()).toBe(true);
+    await say(700);
+    await check();
+    await expect(button).toHaveCount(0);
+
+    // One input on another camera: the button names it, the confirm from
+    // where to where; dismissed it sends nothing.
+    await say(0);
     await check();
     await expect(button).toHaveText("Put the cameras back…");
     await expect(button).toHaveAttribute("title", "JXS cam3 src");
@@ -278,13 +291,13 @@ test("the cameras put back: offered by a check that found a wrong input, confirm
     });
     await button.click();
     await expect.poll(() => asked.length).toBe(1);
-    expect(asked).toEqual([`Put the cameras back at ${RIG.venue}?`]);
-    expect(await sent(page)).toHaveLength(2);
+    expect(asked).toEqual([`Put the cameras back at ${RIG.venue}?\nJXS cam3 src: cam5, port 7000, cam5's sender → cam3, port 7003, cam3's sender`]);
+    expect(await sent(page)).toHaveLength(3);
 
     page.once("dialog", (d) => void d.accept());
     await button.click();
-    await expect.poll(async () => (await sent(page)).length).toBe(3);
-    expect((await sent(page))[2]).toEqual({ auth: true, venue: RIG.venue, kind: "cameras", minutes: null });
+    await expect.poll(async () => (await sent(page)).length).toBe(4);
+    expect((await sent(page))[3]).toEqual({ auth: true, venue: RIG.venue, kind: "cameras", minutes: null, inputs: [wrong] });
     await expect(note).toHaveText(started);
     const id = (await note.textContent())!.replace("started ", "");
     const run = p.locator(`[data-testid="rigtest-running"][data-id="${id}"]`);
@@ -293,12 +306,13 @@ test("the cameras put back: offered by a check that found a wrong input, confirm
     const report = p.locator(`[data-testid="rigtest-report"][data-id="${id}"]`);
     await expect(report).toHaveAttribute("data-verdict", "pass", { timeout: RIG.runMs + 30_000 });
     await expect(report.getByTestId("rigtest-summary")).toHaveText("all OK");
-    await expect(report.locator('[data-step="put back"]').getByTestId("rigtest-line")).toHaveText(["JXS cam3 src: was on cam5, port 7000; now on cam3, port 7003"]);
+    await expect(report.locator('[data-step="put back"]').getByTestId("rigtest-line")).toHaveText(["JXS cam3 src: was on cam5, port 7000, cam5's sender; now on cam3, port 7003, cam3's sender"]);
     await expect(button).toHaveCount(0);
 
     const mine = newEntries(before, await changes(page)).filter((e) => e.kind === "rig-test");
     expect(mine.map((e) => [e.what, e.rx_device, e.ok, e.name_asked])).toEqual([
-      ["cameras", RIG.venue, true, null],
+      ["cameras", RIG.venue, true, `JXS cam3 src: ${wrong.from} → ${wrong.to}`],
+      ["check", RIG.venue, true, null],
       ["check", RIG.venue, true, null],
       ["check", RIG.venue, true, null],
     ]);

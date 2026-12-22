@@ -561,6 +561,7 @@ mod tests {
             verdict: verdict.into(),
             steps,
             wrong_inputs: None,
+            other_kind: None,
         }
     }
 
@@ -577,8 +578,8 @@ mod tests {
         let mut check = report("pass", vec![step("cameras", true)]);
         check.kind = Kind::Check;
         assert_eq!(summary(&check), "all OK", "a check puts no load on");
-        assert_eq!(length(Kind::Check, 0), "check");
-        assert_eq!(length(Kind::Test, 10), "10 min");
+        assert_eq!(length(Kind::Check, None, 0), "check");
+        assert_eq!(length(Kind::Test, None, 10), "10 min");
         let one = vec![step("lease", true), step("readiness", false)];
         assert_eq!(summary(&report("fail", one)), "problem in readiness");
         let two = vec![
@@ -602,11 +603,24 @@ mod tests {
 
     #[test]
     fn the_inputs_to_put_back_are_the_newest_checks_or_what_a_put_back_left() {
+        let input = |name: &str| WrongInput {
+            input: name.to_owned(),
+            from: "cam7, port 7007, cam7's sender".to_owned(),
+            to: "cam4, port 7004, cam4's sender".to_owned(),
+            ..WrongInput::default()
+        };
         let run = |kind, wrong: Option<&[&str]>| {
             let mut r = report("fail", vec![]);
             r.kind = kind;
-            r.wrong_inputs = wrong.map(|w| w.iter().map(|s| (*s).to_owned()).collect());
+            r.wrong_inputs = wrong.map(|w| w.iter().map(|s| input(s)).collect());
             r
+        };
+        let ended = report("fail", vec![]).ended.unwrap();
+        let to_put_back = |runs: &[Report]| -> Vec<String> {
+            super::to_put_back(runs, ended + 600)
+                .into_iter()
+                .map(|w| w.input)
+                .collect()
         };
         let bad = || run(Kind::Check, Some(&["JXS cam4 src"]));
         // Newest first.
@@ -630,8 +644,28 @@ mod tests {
         let mut ok = run(Kind::Cameras, Some(&[]));
         ok.verdict = "pass".into();
         assert_eq!(summary(&ok), "all OK", "no load on");
-        assert_eq!(length(Kind::Cameras, 0), "cameras back");
-        assert!(back_question(&"v".repeat(16)).chars().count() < 60);
+        assert_eq!(length(Kind::Cameras, None, 0), "cameras back");
+        // Ten minutes after it ended a check offers nothing; nor one whose
+        // end did not read.
+        assert!(super::to_put_back(&[bad()], ended + 601).is_empty());
+        let mut open = bad();
+        open.ended = None;
+        assert!(super::to_put_back(&[open], ended).is_empty());
+        assert_eq!(
+            back_question("pp", &[input("JXS cam4 src"), input("JXS cam6 src")]),
+            "Put the cameras back at pp?\n\
+             JXS cam4 src: cam7, port 7007, cam7's sender \u{2192} cam4, port 7004, cam4's sender\n\
+             JXS cam6 src: cam7, port 7007, cam7's sender \u{2192} cam4, port 7004, cam4's sender"
+        );
+    }
+
+    #[test]
+    fn a_run_of_a_kind_not_known_here_is_its_own_word_never_a_passed_test() {
+        let mut soak = report("pass", vec![step("grade", true)]);
+        soak.kind = Kind::Other;
+        soak.other_kind = Some("soak".into());
+        assert_eq!(summary(&soak), "all OK");
+        assert_eq!(length(soak.kind, soak.other_kind.as_deref(), 10), "soak");
     }
 
     #[test]

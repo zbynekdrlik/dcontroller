@@ -52,10 +52,12 @@ function startRig(): Promise<Server> {
   let lease: object = held;
   let n = 0;
   let old = false;
-  let wrong: string[] | undefined;
+  type Wrong = { input: string; from: string; to: string };
+  let wrong: Wrong[] | undefined;
+  let agoS = 0;
   const timers = new Set<NodeJS.Timeout>();
   const back = (r: Run) => {
-    const lines = (wrong ?? []).map((w) => `${w}: was on cam5, port 7000; now on cam3, port 7003`);
+    const lines = (wrong ?? []).map((w) => `${w.input}: was on ${w.from}; now on ${w.to}`);
     wrong = [];
     return {
       ...r,
@@ -71,7 +73,7 @@ function startRig(): Promise<Server> {
   const checked = (r: Run) => ({
     ...r,
     ...(wrong === undefined ? {} : { wrong_inputs: wrong }),
-    ended: new Date().toISOString(),
+    ended: new Date(Date.now() - agoS * 1000).toISOString(),
     verdict: "fail",
     steps: [
       { step: "readiness", ok: true, lines: ["all 2 ready (2 reads): resolume, stage display"] },
@@ -102,13 +104,13 @@ function startRig(): Promise<Server> {
         const at = `${req.method} ${req.url}`;
         if (at === "POST /rig-test/start") {
           const auth = req.headers.authorization === `Bearer ${RIG.token}`;
-          let asked: { venue?: unknown; kind?: unknown; minutes?: unknown } = {};
+          let asked: { venue?: unknown; kind?: unknown; minutes?: unknown; inputs?: unknown } = {};
           try {
             asked = JSON.parse(raw);
           } catch {
             asked = {};
           }
-          starts.push({ auth, venue: asked.venue ?? null, kind: asked.kind ?? null, minutes: asked.minutes ?? null });
+          starts.push({ auth, venue: asked.venue ?? null, kind: asked.kind ?? null, minutes: asked.minutes ?? null, ...(asked.inputs === undefined ? {} : { inputs: asked.inputs }) });
           if (!auth) return send(401, { error: "no valid token" });
           const { venue } = asked;
           const check = (asked.kind === "check" || asked.kind === "cameras") && !old;
@@ -145,7 +147,7 @@ function startRig(): Promise<Server> {
           send(200, {});
         }
         else if (at === "POST /_test/wrong") {
-          wrong = JSON.parse(raw) as string[];
+          ({ inputs: wrong, agoS } = JSON.parse(raw) as { inputs: Wrong[]; agoS: number });
           send(200, {});
         }
         else if (at === "GET /_test/starts") send(200, starts);
@@ -158,6 +160,7 @@ function startRig(): Promise<Server> {
           lease = held;
           old = false;
           wrong = undefined;
+          agoS = 0;
           send(200, {});
         } else send(404, { error: "not found" });
       });
