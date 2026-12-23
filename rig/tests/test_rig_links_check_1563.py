@@ -182,3 +182,15 @@ def test_what_vswitcher_does_not_say_is_not_published_never_a_pass():
     a, b = _cut(resendHoldMs=None)
     b["strih"]["connections"] = b["strih"]["connections"][:1]
     assert _grade(a, b)["fails"] == ["JXS cam6 src: resend_hold_ms not published", "strih sound: not read"]
+
+
+def test_a_strih_whose_obs_says_it_is_on_is_read_from_obs():
+    """dcontroller#329: a vswitcher tried beside the OBS that cuts takes nothing over."""
+    def cuts(obs, vsw="on"):
+        answers = {8780: {"app": "vswitcher", "state": vsw}, 8899: obs}
+        return rlc.vswitcher.cutting(lambda url, quiet=False: answers[int(url.split(":")[2].split("/")[0])], "s")
+
+    assert cuts({"app": "obs", "state": "on"}) is None
+    assert cuts({"app": "obs", "state": "off"})["app"] == "vswitcher"
+    assert cuts({})["app"] == "vswitcher"
+    assert cuts({}, "off") is None

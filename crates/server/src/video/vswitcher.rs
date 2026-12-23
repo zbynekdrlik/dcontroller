@@ -214,6 +214,31 @@ mod tests {
         assert_eq!(at(vswitcher("on"), &camera), None);
     }
 
+    #[test]
+    fn a_strih_whose_obs_says_it_is_on_is_obss() {
+        // Live 23.12.2026: vswitcher ended without a word, OBS cut again.
+        let obs = |state: &str, error: Option<&str>| Service {
+            id: "10.0.0.2:8899".into(),
+            app: Some("OBS".into()),
+            error: error.map(str::to_owned),
+            ..vswitcher(state)
+        };
+        let gone = Service {
+            error: Some("refused".into()),
+            ..vswitcher("on")
+        };
+        let at = |s: &[Service]| on(&strih(), s).is_some();
+        assert!(!at(&[gone.clone(), obs("on", None)]));
+        // A vswitcher tried beside an OBS that cuts.
+        assert!(!at(&[vswitcher("on"), obs("on", None)]));
+        // An OBS that is off, that stopped answering, or of another PC.
+        assert!(at(&[gone.clone(), obs("off", None)]));
+        assert!(at(&[vswitcher("on"), obs("on", Some("refused"))]));
+        let mut other = obs("on", None);
+        other.machine.as_mut().unwrap().name = "strih-b".into();
+        assert!(at(&[gone, other]));
+    }
+
     /// The answer of vswitcher's docs/API.md.
     const CAMERAS: &str = r#"[
         {"camera": "cam2", "way": "jpeg-xs", "address": "0.0.0.0:7002", "signal": "ok",
