@@ -249,12 +249,16 @@ fn the_services_part_reads_plainly() {
     // Over a stored one: what the new one no longer holds is named.
     let gone = ["mbc-snv".to_owned(), "vcapture 10.0.0.2:8896".to_owned()];
     assert_eq!(
-        over_words("20. 12. 2026", &[]),
+        over_words("20. 12. 2026", &[], &[]),
         ", over the one of 20. 12. 2026?"
     );
     assert_eq!(
-        over_words("20. 12. 2026", &gone),
+        over_words("20. 12. 2026", &gone, &[]),
         ", over the one of 20. 12. 2026? No longer in it: mbc-snv, vcapture 10.0.0.2:8896."
+    );
+    assert_eq!(
+        over_words("20. 12. 2026", &[], &["strih-snv-obs".to_owned()]),
+        ", over the one of 20. 12. 2026? Off the network, kept as saved: strih-snv-obs."
     );
 
     let mut l = LastSwitch {
@@ -339,4 +343,39 @@ fn a_scene_saved_again_chooses_what_it_held_and_is_there() {
         held_of(&s(&["DSG", "mbc-snv"]), &s(&["dsg", "gone"])),
         ["DSG"]
     );
+    // A receiver that is off stays chosen (#324).
+    assert_eq!(
+        again_of(&s(&["mbc-snv", "DSG"]), &s(&["off", "dsg"])),
+        ["off", "DSG"]
+    );
+}
+
+#[test]
+fn a_chosen_receiver_is_off_only_when_it_is_not_listed() {
+    let dev = |name: &str, read: bool| dcontroller_api::Device {
+        name: name.into(),
+        channels: read.then(|| dcontroller_api::Channels {
+            rx: vec![dcontroller_api::RxChannel::default()],
+            tx: vec![],
+        }),
+        ..Default::default()
+    };
+    let d = dcontroller_api::Devices {
+        devices: vec![dev("a", true), dev("unread", false)],
+        ..Default::default()
+    };
+    let chosen = ["gone".to_owned(), "unread".to_owned(), "a".to_owned()];
+    let of = |v: Vec<(String, bool)>| -> Vec<String> {
+        v.into_iter()
+            .map(|(n, off)| if off { format!("{n} off") } else { n })
+            .collect()
+    };
+    assert_eq!(
+        of(choices(Some(&Ok(d)), &chosen)),
+        ["a", "gone off", "unread"]
+    );
+    // Without a list nothing is known to be off.
+    let failed = Err("no answer".to_owned());
+    assert_eq!(of(choices(Some(&failed), &chosen)), chosen);
+    assert_eq!(of(choices(None, &chosen)), chosen);
 }

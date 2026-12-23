@@ -728,6 +728,36 @@ fn a_device_of_the_box_that_may_be_it_is_never_passed_over() {
     );
 }
 
+/// #324: a save keeps the rows of a receiver that is off, never of one
+/// that is there under a new name.
+#[test]
+fn a_renamed_receiver_is_never_kept_as_off() {
+    let now = renamed_rig();
+    let known = remembered(&now);
+    let fates = renames::resolve(&mixed(), &now, &known, &[]);
+    let e = renames::none_renamed(&mixed(), &fates, &["Strih-OBS".into()]).unwrap_err();
+    assert!(e.contains("strih-snv-obs"), "{e}");
+    // Off, with another app of its PC there: kept.
+    let mut off = now;
+    off.devices.retain(|d| d.name != "strih-snv-obs");
+    let known: Vec<_> = remembered(&off);
+    let fates = renames::resolve(&mixed(), &off, &known, &[]);
+    assert_eq!(
+        renames::none_renamed(&mixed(), &fates, &["strih-obs".into()]),
+        Ok(())
+    );
+    // Nor one whose source is there under a new name: the receivers that
+    // are on name the new one already.
+    let mut old = mixed();
+    old.rows[4].source = src("02", "songplayer");
+    let fates = renames::resolve(&old, &off, &known, &[]);
+    let e = renames::none_renamed(&old, &fates, &["strih-obs".into()]).unwrap_err();
+    assert!(
+        e.starts_with("songplayer is songplayer-snv now") && e.ends_with("or take strih-obs out"),
+        "{e}"
+    );
+}
+
 #[test]
 fn the_scene_takes_the_new_names_only_as_confirmed() {
     let now = renamed_rig();

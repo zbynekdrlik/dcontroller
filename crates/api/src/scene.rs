@@ -124,6 +124,8 @@ pub struct SceneOver {
     pub saved_at: u64,
     /// Its receivers and services the new one does not hold.
     pub gone: Vec<String>,
+    /// Its receivers off the network now, whose stored rows stay (#324).
+    pub kept: Vec<String>,
 }
 
 /// `POST /api/scenes/draft` (the rows to show before saving) and

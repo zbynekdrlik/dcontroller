@@ -693,7 +693,7 @@ fn a_scene_saved_again_keeps_being_the_one_switched_to() {
     let e = site.store_draft(d).unwrap_err();
     assert_eq!(
         e,
-        "the scene \"snv\" was saved again or deleted since: look at it again"
+        "the scene \"snv\" was changed or deleted since: look at it again"
     );
     // Without the confirm a name in use stays refused.
     let mut d = site.draft("snv", &[&a]).unwrap();
@@ -702,6 +702,62 @@ fn a_scene_saved_again_keeps_being_the_one_switched_to() {
     assert_eq!(e, "a scene named \"snv\" exists already");
     // A new name replaces nothing.
     assert_eq!(site.draft("other", &[&a]).unwrap().over, None);
+}
+
+/// #324: the save itself keeps the rows of a receiver that is off, says so
+/// in Changes, and never undoes names moved in the scene meanwhile.
+#[test]
+fn a_save_over_a_scene_keeps_the_receiver_that_is_off() {
+    let site = Site::new(&[]);
+    let was = api::Scene {
+        name: "snv".into(),
+        devices: vec!["strih-obs".into()],
+        rows: vec![row("strih-obs", 1, "Program L", src("Out 1", "dsg"))],
+        saved_at: 100,
+        saved_by: "op".into(),
+        ..api::Scene::default()
+    };
+    site.store.add_scene(&was).unwrap();
+    let mut ask = api::SceneSave {
+        name: "snv".into(),
+        devices: vec!["strih-obs".into()],
+        ..api::SceneSave::default()
+    };
+    let d = site
+        .scenes
+        .draft(&site.store, &site.dante, &ask)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    let over = d.over.unwrap();
+    assert_eq!((over.saved_at, over.kept), (100, was.devices.clone()));
+    ask.rows = d.scene.rows;
+    let save = |ask: &api::SceneSave| {
+        site.scenes
+            .save(&site.store, &site.changes, &site.dante, now_by("op"), ask)
+            .map_err(|e| e.to_string())
+    };
+    // Not confirmed as a replacement, it has no rows to keep.
+    assert!(save(&ask).unwrap_err().contains("strih-obs"));
+    ask.over = 100;
+    let new = save(&ask).unwrap();
+    assert_eq!((&new.rows, &new.devices), (&was.rows, &was.devices));
+    let log = &site.log("scene", "save")[0].message;
+    assert!(
+        log.contains("(off the network, rows as saved: strih-obs)"),
+        "{log}"
+    );
+    // A re-route moved its source after the save read it.
+    let read = site.store.scene("snv").unwrap().unwrap();
+    let mut moved = read.clone();
+    moved.rows[0].source = src("Out 1", "soundgrid");
+    assert!(site.store.replace_scene(&read, &moved).unwrap());
+    let mut late = read.clone();
+    assert!(
+        site.store
+            .save_over(&mut late, Some(&read), read.saved_at)
+            .is_err()
+    );
+    assert_eq!(site.store.scene("snv").unwrap(), Some(moved));
 }
 
 /// The scene saved again while a service of it still waits (#252): its

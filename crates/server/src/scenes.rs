@@ -181,23 +181,82 @@ pub fn rows_of(
     (rows, addrs, missing)
 }
 
-/// A scene to save from the live state of `names`: refused when one of
-/// them is not listed or not read yet (its rows would be missing).
-pub fn draft(devices: &api::Devices, name: &str, names: &[String]) -> Result<api::Scene, String> {
-    let (rows, addresses, missing) = rows_of(devices, names);
+/// [`draft`] as a save does it, over `old` as stored; a receiver renamed
+/// since is not kept as off.
+fn draft_over(
+    store: &Store,
+    now: &api::Devices,
+    name: &str,
+    names: &[String],
+    old: Option<&api::Scene>,
+) -> Result<(api::Scene, Vec<String>), SceneError> {
+    let (scene, kept) = draft(now, name, names, old).map_err(SceneError::Refused)?;
+    if let Some(old) = old.filter(|_| !kept.is_empty()) {
+        let (_, fates) = renames::read(store, old, now).map_err(SceneError::Store)?;
+        renames::none_renamed(old, &fates, &kept).map_err(SceneError::Refused)?;
+    }
+    Ok((scene, kept))
+}
+
+/// A scene to save from the live state of `names`, and its receivers that
+/// are off the network and keep their rows of `old`, the scene it is saved
+/// over (#324: of two programs of one strih one is always off). Refused
+/// when one has no rows: off and not in `old`, or there and not read,
+/// since its rows may have changed.
+pub fn draft(
+    devices: &api::Devices,
+    name: &str,
+    names: &[String],
+    old: Option<&api::Scene>,
+) -> Result<(api::Scene, Vec<String>), String> {
+    let (mut rows, mut addresses, mut missing) = rows_of(devices, names);
+    let mut names = names.to_vec();
+    let mut kept = Vec::new();
+    if let Some(old) = old {
+        missing.retain(|m| {
+            let held = old.devices.iter().find(|d| d.eq_ignore_ascii_case(m));
+            let Some(held) = held.filter(|_| listed(devices, m).is_none()) else {
+                return true;
+            };
+            let mut of = old.rows.clone();
+            of.retain(|r| r.rx_device.eq_ignore_ascii_case(held));
+            for a in &old.addresses {
+                let named = a.device.eq_ignore_ascii_case(held)
+                    || of.iter().any(|r| {
+                        let s = r.source.as_ref();
+                        s.is_some_and(|s| s.device.eq_ignore_ascii_case(&a.device))
+                    });
+                let known = |x: &api::SceneAddress| x.device.eq_ignore_ascii_case(&a.device);
+                if named && !addresses.iter().any(known) {
+                    addresses.push(a.clone());
+                }
+            }
+            rows.append(&mut of);
+            for n in names.iter_mut().filter(|n| n.eq_ignore_ascii_case(held)) {
+                n.clone_from(held);
+            }
+            kept.push(held.clone());
+            false
+        });
+        rows.sort_by_key(|r| {
+            let of = |n: &String| n.eq_ignore_ascii_case(&r.rx_device);
+            names.iter().position(of)
+        });
+    }
     if !missing.is_empty() {
         return Err(format!(
             "not listed or not read yet: {} (a scene is saved only from devices that answer)",
             missing.join(", ")
         ));
     }
-    Ok(api::Scene {
+    let scene = api::Scene {
         name: name.to_owned(),
-        devices: names.to_vec(),
+        devices: names,
         rows,
         addresses,
         ..api::Scene::default()
-    })
+    };
+    Ok((scene, kept))
 }
 
 /// The rows the operator saw are the rows the devices report now.
@@ -556,8 +615,8 @@ impl Scenes {
     }
 
     /// The rows a save of `req.devices` would hold, read live, and the
-    /// scene of that name it would replace. Refused when a receiver does
-    /// not answer.
+    /// scene of that name it would replace. Refused when a receiver has
+    /// none ([`draft`]).
     pub fn draft(
         &self,
         store: &Store,
@@ -568,7 +627,7 @@ impl Scenes {
         let names = settings::receivers(&req.devices, req.services.len()).map_err(bad)?;
         let old = store.scene(&name).map_err(SceneError::Store)?;
         let (now, _) = live(dante, &names);
-        let mut scene = draft(&now, &name, &names).map_err(SceneError::Refused)?;
+        let (mut scene, kept) = draft_over(store, &now, &name, &names, old.as_ref())?;
         let values;
         (scene.settings, values) = self
             .settings
@@ -577,6 +636,7 @@ impl Scenes {
         let over = old.map(|old| api::SceneOver {
             saved_at: old.saved_at,
             gone: settings::gone(&old, &scene),
+            kept,
         });
         info!(%name, devices = ?names, rows = scene.rows.len(), services = ?req.services, ?over, "scene: draft");
         Ok(api::SceneDraft {
@@ -690,10 +750,15 @@ impl Scenes {
                 "nothing saved, ask again",
             )
             .map_err(SceneError::Refused)?;
+        // The scene the operator confirmed as replaced; `save_over` refuses
+        // when it is no longer the stored one.
+        let old = match req.over {
+            0 => None,
+            _ => store.scene(&name).map_err(SceneError::Store)?,
+        };
         let (now, _) = live(dante, &names);
-        let mut scene = draft(&now, &name, &names)
-            .map_err(SceneError::Refused)
-            .map_err(refuse)?;
+        let (mut scene, kept) =
+            draft_over(store, &now, &name, &names, old.as_ref()).map_err(refuse)?;
         if !same_rows(&scene.rows, &req.rows) {
             return Err(refuse(SceneError::Refused(
                 "the receivers report another state than the one shown: look at it again".into(),
@@ -709,14 +774,17 @@ impl Scenes {
         let done = if req.over == 0 {
             store.add_scene(&scene).map(|()| None)
         } else {
-            store.save_over(&mut scene, req.over).map(Some)
+            store
+                .save_over(&mut scene, old.as_ref(), req.over)
+                .map(Some)
         };
         let message = match &done {
             Ok(was) => format!(
-                "saved{}: {} rows of {}{}",
+                "saved{}: {} rows of {}{}{}",
                 settings::over_words(was.as_ref()),
                 scene.rows.len(),
                 names.join(", "),
+                settings::kept_words(&kept),
                 settings::saved_words(&scene.settings)
             ),
             Err(e) => format!("not saved: {e}"),

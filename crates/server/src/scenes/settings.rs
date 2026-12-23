@@ -210,6 +210,14 @@ pub fn gone(old: &api::Scene, new: &api::Scene) -> Vec<String> {
     devices.chain(services).collect()
 }
 
+/// ` (off the network, rows as saved: strih-snv-obs)` in a save's log.
+pub fn kept_words(kept: &[String]) -> String {
+    if kept.is_empty() {
+        return String::new();
+    }
+    format!(" (off the network, rows as saved: {})", kept.join(", "))
+}
+
 /// ` over the one of lan:10.0.0.5 (264 rows, 5 services)` in a save's log.
 pub fn over_words(was: Option<&api::Scene>) -> String {
     was.map_or_else(String::new, |w| {

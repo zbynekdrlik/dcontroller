@@ -69,19 +69,24 @@ impl Store {
         Ok(())
     }
 
-    /// Stores `now` over the scene of its name, the one saved at `over` as
-    /// the operator confirmed; under its stored name, and the last switch
-    /// to it stays (#252): the box goes on following it. The replaced one.
-    pub fn save_over(&self, now: &mut api::Scene, over: u64) -> Result<api::Scene, SceneError> {
-        let was = self.scene(&now.name).map_err(SceneError::Store)?;
-        if let Some(was) = was {
+    /// Stores `now` over `read`, the scene of its name as the save read it,
+    /// the one saved at `over` as the operator confirmed; under its stored
+    /// name, and the last switch to it stays (#252): the box goes on
+    /// following it. The replaced one.
+    pub fn save_over(
+        &self,
+        now: &mut api::Scene,
+        read: Option<&api::Scene>,
+        over: u64,
+    ) -> Result<api::Scene, SceneError> {
+        if let Some(was) = read {
             now.name.clone_from(&was.name);
-            if was.saved_at == over && self.replace_scene(&was, now).map_err(SceneError::Store)? {
-                return Ok(was);
+            if was.saved_at == over && self.replace_scene(was, now).map_err(SceneError::Store)? {
+                return Ok(was.clone());
             }
         }
         Err(SceneError::Refused(format!(
-            "the scene {:?} was saved again or deleted since: look at it again",
+            "the scene {:?} was changed or deleted since: look at it again",
             now.name
         )))
     }

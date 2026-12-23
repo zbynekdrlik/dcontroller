@@ -457,6 +457,29 @@ pub fn read(
     Ok((absent, fates))
 }
 
+/// Refused when a receiver of `kept` (off the network, its rows of `old`
+/// kept by a save), or a source of its rows, is surely renamed: the old
+/// name would stay beside live rows that name the new one, and "Use new
+/// names" could not tell them apart any more (#324).
+pub fn none_renamed(old: &api::Scene, fates: &Fates, kept: &[String]) -> Result<(), String> {
+    for rx in kept {
+        let rows = old.rows.iter();
+        let sources = rows
+            .filter(|r| r.rx_device.eq_ignore_ascii_case(rx))
+            .filter_map(|r| r.source.as_ref())
+            .map(|s| s.device.as_str());
+        for name in std::iter::once(rx.as_str()).chain(sources) {
+            if let Some(Fate::Renamed { new, by }) = fates.of(name) {
+                return Err(format!(
+                    "{name} is {new} now (renamed outside dcontroller, {by}): preview the scene \
+                     and use the new names first, or take {rx} out"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The confirmed renames are the ones found now: the same pairs (old, new),
 /// in any order, case aside; none is nothing to confirm.
 pub fn same_renames(found: &[api::SceneRename], asked: &[api::SceneRename]) -> bool {
