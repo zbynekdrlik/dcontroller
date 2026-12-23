@@ -196,21 +196,26 @@ def test_a_strih_is_read_from_the_program_that_has_its_cameras(monkeypatch):
     """dcontroller#329: an OBS that crashed goes on saying `on`, so with both on its counts decide."""
     monkeypatch.setattr(rlc.vswitcher.time, "sleep", lambda s: None)
 
-    def cuts(obs, vsw="on", grows=0):
-        got = iter((100, 100 + grows))
+    def cuts(obs, reads=(), vsw="on"):
+        got = iter(reads)
 
         def get(url, quiet=False):
             if url.endswith("video-connections.json"):
-                n = next(got)
-                return {"connections": [{"direction": "in", "kind": "jxs", "source": "cam2", "frames_received": n},
-                                        {"direction": "in", "kind": "jxs", "source": "cam3", "frames_received": None},
-                                        {"direction": "in", "kind": "ndi", "source": None, "frames_received": n * 9}]}
+                counts = next(got)
+                return {} if counts is None else {"run_id": "r1", "connections": [
+                    {"id": i, "direction": "in", "source": cam, "frames_received": n}
+                    for i, (cam, n) in enumerate(zip(("cam2", "cam3", None), counts))]}
             return obs if ":8899/" in url else {"app": "vswitcher", "state": vsw}
         return (rlc.vswitcher.cutting(get, "s") or {}).get("app")
 
     on = {"app": "obs", "state": "on", "health": "warn"}
-    assert cuts(on, grows=150) is None
-    assert cuts(on) == "vswitcher"
+    assert cuts(on, [(100, None, 9), (250, None, 9)]) is None
+    assert cuts(on, [(100, None, 9), (100, None, 900)]) == "vswitcher"  # graphics are no camera
+    assert cuts(on, [(100, 900, 9), (5, 1050, 9)]) is None  # an input opened again counts anew
+    # a read that failed says nothing: asked once more
+    assert cuts(on, [None, (100, 1, 9), (100, 1, 9)]) == "vswitcher"
+    assert cuts(on, [(100, 1, 9), None, (250, 1, 9)]) is None
+    assert cuts(on, [None, None, None]) == "vswitcher"
     assert cuts({"app": "obs", "state": "off", "health": "ok"}) == "vswitcher"
     assert cuts({}) == "vswitcher"
-    assert cuts({}, "off") is None
+    assert cuts({}, vsw="off") is None

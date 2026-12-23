@@ -12,6 +12,8 @@
 //! `GET /api/v1/cameras` (vswitcher's docs/API.md): for each camera its
 //! `way`, its `signal` and counts since the start of vswitcher.
 
+use std::collections::HashMap;
+
 use dcontroller_api as api;
 use dcontroller_api::service::Service;
 use serde::Deserialize;
@@ -65,14 +67,28 @@ pub fn on<'a>(
     cuts.then_some(s)
 }
 
-/// The pictures of the venue's cameras that `read` counts.
-pub fn pictures(read: &NodeRead, cameras: &[&str]) -> u64 {
-    read.connections
+/// The pictures of the venue's cameras that `read` counts, by line.
+#[derive(Debug, PartialEq)]
+pub struct Pictures(String, HashMap<String, u64>);
+
+impl Pictures {
+    /// Whether they grew since `was`, `None` when `was` is another run's.
+    pub fn grew(&self, was: &Pictures) -> Option<bool> {
+        let sum = |p: &Pictures| p.1.values().sum::<u64>();
+        (self.0 == was.0).then(|| sum(self) > sum(was))
+    }
+}
+
+/// See [`Pictures`].
+pub fn pictures(read: &NodeRead, cameras: &[&str]) -> Pictures {
+    let lines = read
+        .connections
         .iter()
         .filter(|c| c.direction == "in")
         .filter(|c| cameras.iter().any(|x| x.eq_ignore_ascii_case(&c.source)))
-        .filter_map(|c| c.frames_received.as_u64())
-        .sum()
+        .filter_map(|c| Some((c.id.clone(), c.frames_received.as_u64()?)))
+        .collect();
+    Pictures(read.run_id.clone(), lines)
 }
 
 /// Where what comes from its cameras is read.
@@ -318,23 +334,34 @@ mod tests {
     #[test]
     fn the_pictures_obs_gets_are_those_of_the_venues_cameras() {
         let line = |source: &str, direction: &str, n: Value| ConnRead {
+            id: format!("{source}/{direction}"),
             source: source.into(),
             direction: direction.into(),
             frames_received: n,
             ..ConnRead::default()
         };
-        let r = NodeRead {
-            connections: vec![
-                line("cam2", "in", json!(5)),
-                line("CAM3", "in", json!(7)),
-                line("cam3", "out", json!(100)),
-                line("cam2", "in", Value::Null),
-                // Graphics come to an OBS that has no camera.
-                line("", "in", json!(1000)),
-            ],
-            ..NodeRead::default()
+        let read = |run: &str, two: Value, three: u64, graphics: u64| {
+            let r = NodeRead {
+                run_id: run.into(),
+                connections: vec![
+                    line("cam2", "in", two),
+                    line("CAM3", "in", json!(three)),
+                    line("cam3", "out", json!(graphics)),
+                    // Graphics come to an OBS that has no camera.
+                    line("", "in", json!(graphics)),
+                ],
+                ..NodeRead::default()
+            };
+            pictures(&r, &["cam2", "cam3"])
         };
-        assert_eq!(pictures(&r, &["cam2", "cam3"]), 12);
+        let was = read("r1", json!(900), 900, 900);
+        let grew = |now: Pictures| now.grew(&was);
+        assert_eq!(grew(read("r1", json!(900), 1050, 900)), Some(true));
+        assert_eq!(grew(read("r1", json!(900), 900, 1050)), Some(false));
+        assert_eq!(grew(read("r1", Value::Null, 900, 900)), Some(false));
+        // An input opened again counts anew; the other goes on.
+        assert_eq!(grew(read("r1", json!(5), 1050, 900)), Some(true));
+        assert_eq!(grew(read("r2", json!(5), 5, 5)), None);
     }
 
     #[test]

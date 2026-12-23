@@ -985,7 +985,7 @@ fn run(
     let mut arrivals: HashMap<String, Arrivals> = HashMap::new();
     // Each strih's OBS beside a vswitcher that is on: its run and the
     // pictures of the cameras it had got at the round before (#329).
-    let mut obs_pictures: HashMap<String, (String, u64)> = HashMap::new();
+    let mut obs_pictures: HashMap<String, vswitcher::Pictures> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         // An unread list is asked again on the next round, not a minute on.
         let unread = latest
@@ -1065,8 +1065,8 @@ fn run(
             let was = obs_pictures.remove(&l.name);
             let cuts = vswitcher::on(l, &known, held, || {
                 let r = ask(&agent, &l.url).and_then(|b| parse_node(&b)).ok()?;
-                let now = (r.run_id.clone(), vswitcher::pictures(&r, &cameras));
-                let grew = was.as_ref().filter(|w| w.0 == now.0).map(|w| now.1 > w.1);
+                let now = vswitcher::pictures(&r, &cameras);
+                let grew = was.as_ref().and_then(|w| now.grew(w));
                 obs_pictures.insert(l.name.clone(), now);
                 grew
             });
