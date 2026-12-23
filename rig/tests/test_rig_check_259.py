@@ -181,6 +181,7 @@ def test_a_venue_in_order_passes_and_nothing_of_it_is_changed(pp, capsys):
     assert rc == 0, report
     assert (report["kind"], report["minutes"], report["verdict"]) == ("check", 0, "pass")
     assert _steps(report) == [(s, True) for s in STEPS]
+    assert report["steps"][0]["lines"][0].startswith("rig tools: ")
     assert set(ports.kinds()) == {"read", "event", "obs-inputs"}, "no load, no grade, no scene, no stop"
     assert not _lease_dir().exists(), "no lease"
     assert ports.clock - 1000 <= 60, "about a minute"

@@ -96,6 +96,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(os.path.realpath(__file__)).parent
+# the release that made a report: the server starts the runs of the one it was started with (dcontroller#329)
+TOOLS_ARE = f"rig tools: {HERE.parent.name}"
 sys.path.insert(0, str(HERE))
 import rig_artifacts  # noqa: E402
 import obs_cameras  # noqa: E402
@@ -729,7 +731,7 @@ class RigTest:
             self.probe = self.ports.artifact("probe-tools")
         except (rig_artifacts.ArtifactError, KeyError) as exc:
             return Step("prepare", False, [f"a pinned input is missing: {exc}"])
-        lines += [f"mediabox helpers: {self.scripts}", f"probe tools: {self.probe}"]
+        lines += [TOOLS_ARE, f"mediabox helpers: {self.scripts}", f"probe tools: {self.probe}"]
         try:
             self.boxes = box_facts(self.scripts, self.venue)
         except (OSError, ValueError) as exc:
@@ -1210,6 +1212,7 @@ class RigCheck(RigTest):
             return Step("prepare", False, [str(exc)])
         b, no_websocket = self.boxes, self._websocket_missing()
         return Step("prepare", not no_websocket, no_websocket + [
+            TOOLS_ARE,
             f"mediabox helpers: {self.scripts}",
             f"{self.venue}: cameras {' '.join(b['cameras'])}, strih {b['strih']}, stream {b['stream']}"])
 
