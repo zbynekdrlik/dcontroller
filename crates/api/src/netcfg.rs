@@ -172,6 +172,9 @@ pub type PortsReply = crate::SceneReply<PortModes>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetLeader {
     pub device: String,
+    /// The clock id ([`crate::Clock::id`]) shown at the confirm: another
+    /// device under the name now is refused.
+    pub clock: String,
     pub on: bool,
 }
 

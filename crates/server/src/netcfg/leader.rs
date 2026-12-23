@@ -40,8 +40,11 @@ impl ClockDevice for Live<'_> {
         let (our, d) = self
             .target()
             .map_err(|e| format!("refused: {e}: nothing sent"))?;
-        info_client::set_preferred_leader(our, *d.arc.ip(), clock, on, SET_WAIT)
-            .map_err(|e| info_words(&e))
+        let done = info_client::set_preferred_leader(our, *d.arc.ip(), clock, on, SET_WAIT);
+        // A read begun before the write may hold the old setting: dropped.
+        let mut state = self.dante.write().unwrap_or_else(|e| e.into_inner());
+        state.own_change(&d);
+        done.map_err(|e| info_words(&e))
     }
 }
 
@@ -51,21 +54,24 @@ pub fn asked_words(on: bool) -> String {
 }
 
 /// A clock status in the log's words: the setting, the role, the
-/// grandmaster's clock id.
+/// grandmaster's clock id, the device's own.
 fn words(c: &ClockStatus) -> String {
     let v = dante::clock_view(c);
     let set = v
         .preferred
         .map_or_else(|| "no preferred leader setting".to_owned(), asked_words);
     let role = if v.leader { "leads" } else { "follows" };
-    format!("{set}, {role}, grandmaster {}", v.grandmaster_id)
+    format!(
+        "{set}, {role}, grandmaster {}, clock id {}",
+        v.grandmaster_id, v.id
+    )
 }
 
 /// Sets the setting of the device behind `dev` to `on`: its clock status
-/// read fresh, refused with nothing sent when it does not answer or has no
-/// such setting; no write when it is set so already; else dstack's write
+/// read fresh, refused with nothing sent when it does not answer, is not
+/// the one whose clock id was `confirmed`, or has no such setting; no write when it is set so already; else dstack's write
 /// and the status read back. Also what the setting is now, when it reads.
-pub fn set_with(dev: &mut impl ClockDevice, on: bool) -> (Done, Option<bool>) {
+pub fn set_with(dev: &mut impl ClockDevice, confirmed: &str, on: bool) -> (Done, Option<bool>) {
     let asked = asked_words(on);
     let done = |ok, message, before: Option<&ClockStatus>, after: Option<&ClockStatus>| {
         let d = Done {
@@ -86,6 +92,13 @@ pub fn set_with(dev: &mut impl ClockDevice, on: bool) -> (Done, Option<bool>) {
             return done(false, why, None, None);
         }
     };
+    let id = dante::clock_view(&before).id;
+    if id != confirmed {
+        let why = format!(
+            "refused: another device has this name now (clock id {id}, not {confirmed}): nothing sent"
+        );
+        return done(false, why, Some(&before), None);
+    }
     match before.preferred_leader {
         None => {
             let why = "refused: the device has no preferred leader setting: nothing sent";
@@ -99,11 +112,13 @@ pub fn set_with(dev: &mut impl ClockDevice, on: bool) -> (Done, Option<bool>) {
     }
     match dev.set_leader(before.device, on) {
         Ok(after) => done(true, format!("set: {asked}"), Some(&before), Some(&after)),
-        // A write not confirmed may still show later: the log's after is
-        // what the device says now.
+        // A write not confirmed may still show later: the device is asked
+        // once more, and its word counts.
         Err(e) => {
-            let after = dev.clock().ok();
-            done(false, e, Some(&before), after.as_ref())
+            let after = dev.clock().ok().filter(|c| c.device == before.device);
+            let late = after.as_ref().and_then(|c| c.preferred_leader) == Some(on);
+            let message = if late { format!("set: {asked}") } else { e };
+            done(late, message, Some(&before), after.as_ref())
         }
     }
 }
@@ -131,7 +146,7 @@ impl NetCfg {
             (refused, None)
         } else {
             let name = &device;
-            set_with(&mut Live { dante, name }, req.on)
+            set_with(&mut Live { dante, name }, &req.clock, req.on)
         };
         if done.ok {
             info!(%user, %device, message = %done.message, before = ?done.before, after = ?done.after, "clock: preferred leader set");

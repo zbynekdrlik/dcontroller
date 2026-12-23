@@ -12,7 +12,7 @@ async fn a_preferred_leader_set_of_a_device_not_listed_is_refused_in_words_and_l
     let (status, text) = post_as_op(
         shared.clone(),
         "/api/leader",
-        r#"{"device":"stage-rack","on":true}"#,
+        r#"{"device":"stage-rack","clock":"00:1d:c1:1a:44:30","on":true}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
