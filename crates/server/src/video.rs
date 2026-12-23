@@ -1057,7 +1057,7 @@ fn run(
                     .iter()
                     .any(|(n, _)| n.name == l.name && n.kind == api::VSWITCHER)
             };
-            let cuts = vswitcher::on(l, &known, held);
+            let cuts = vswitcher::on(l, &known, held, || None);
             let read = match cuts {
                 Some(s) => ask(&agent, &vswitcher::url(s))
                     .and_then(|b| vswitcher::read(&b, &l.name, s, &cameras, t)),

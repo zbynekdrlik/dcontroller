@@ -192,17 +192,25 @@ def test_losses_vswitcher_does_not_say_are_no_pass():
     assert _grade(a, b)["fails"] == ["JXS cam6 src: jxs_lost_frames not published"]
 
 
-def test_a_strih_is_read_from_the_program_that_has_its_cameras():
-    """dcontroller#329: a healthy OBS that is on has them; one that crashed goes on saying `on`."""
-    def cuts(obs, vsw="on", camera="ok"):
-        links = [{"id": "camera/cam2", "health": camera}, {"id": "program", "health": "ok"}]
-        answers = {8780: {"app": "vswitcher", "state": vsw, "links": links}, 8899: obs}
-        found = rlc.vswitcher.cutting(lambda url, quiet=False: answers[int(url.split(":")[2].split("/")[0])], "s")
-        return (found or {}).get("app")
+def test_a_strih_is_read_from_the_program_that_has_its_cameras(monkeypatch):
+    """dcontroller#329: an OBS that crashed goes on saying `on`, so with both on its counts decide."""
+    monkeypatch.setattr(rlc.vswitcher.time, "sleep", lambda s: None)
 
-    assert cuts({"app": "obs", "state": "on", "health": "ok"}) is None
-    assert cuts({"app": "obs", "state": "on", "health": "bad"}) == "vswitcher"
-    assert cuts({"app": "obs", "state": "on", "health": "bad"}, camera="warn") is None
+    def cuts(obs, vsw="on", grows=0):
+        got = iter((100, 100 + grows))
+
+        def get(url, quiet=False):
+            if url.endswith("video-connections.json"):
+                n = next(got)
+                return {"connections": [{"direction": "in", "kind": "jxs", "source": "cam2", "frames_received": n},
+                                        {"direction": "in", "kind": "jxs", "source": "cam3", "frames_received": None},
+                                        {"direction": "in", "kind": "ndi", "source": None, "frames_received": n * 9}]}
+            return obs if ":8899/" in url else {"app": "vswitcher", "state": vsw}
+        return (rlc.vswitcher.cutting(get, "s") or {}).get("app")
+
+    on = {"app": "obs", "state": "on", "health": "warn"}
+    assert cuts(on, grows=150) is None
+    assert cuts(on) == "vswitcher"
     assert cuts({"app": "obs", "state": "off", "health": "ok"}) == "vswitcher"
     assert cuts({}) == "vswitcher"
     assert cuts({}, "off") is None

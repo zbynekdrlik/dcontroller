@@ -8,6 +8,7 @@ GET is the caller's `get(url, quiet)` -> a JSON object or list, {} for no answer
 from __future__ import annotations
 
 import re
+import time  # noqa: F401
 
 APP = "vswitcher"
 PORT = 8780

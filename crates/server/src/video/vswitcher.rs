@@ -35,7 +35,12 @@ const CAMERAS: &str = "/api/v1/cameras";
 ///
 /// One that stopped answering keeps the strih it had, so its silence is
 /// said, and never takes one: it may have ended long ago.
-pub fn on<'a>(node: &Listed, services: &'a [Service], held: bool) -> Option<&'a Service> {
+pub fn on<'a>(
+    node: &Listed,
+    services: &'a [Service],
+    held: bool,
+    _obs_gets: impl FnOnce() -> Option<bool>,
+) -> Option<&'a Service> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if !same(&node.kind, api::OBS) {
         return None;
@@ -63,6 +68,12 @@ fn a_camera_comes(s: &Service) -> bool {
     s.links()
         .iter()
         .any(|l| l.id.starts_with("camera/") && l.health.as_deref() == Some("ok"))
+}
+
+/// The pictures of the venue's cameras that `read` counts.
+pub fn pictures(read: &NodeRead, cameras: &[&str]) -> u64 {
+    let _ = (read, cameras);
+    0
 }
 
 /// Where what comes from its cameras is read.
@@ -215,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_strih_is_read_from_the_vswitcher_that_is_on_there() {
-        let at = |s: Service, l: &Listed| on(l, &[s], true).map(url);
+        let at = |s: Service, l: &Listed| on(l, &[s], true, || panic!("no OBS is on")).map(url);
         assert_eq!(
             at(vswitcher("on"), &strih()).as_deref(),
             Some("http://10.0.0.2:8780/api/v1/cameras")
@@ -249,11 +260,10 @@ mod tests {
         assert_eq!(at(vswitcher("on"), &camera), None);
     }
 
-    fn obs(state: &str, health: &str, error: Option<&str>) -> Service {
+    fn obs(state: &str, error: Option<&str>) -> Service {
         Service {
             id: "10.0.0.2:8899".into(),
             app: Some("OBS".into()),
-            health: Some(health.into()),
             error: error.map(str::to_owned),
             ..vswitcher(state)
         }
@@ -267,55 +277,65 @@ mod tests {
         }
     }
 
-    /// One whose status says that a camera comes, or that none does.
-    fn getting(health: &str) -> Service {
-        Service {
-            status: json!({"links": [
-                {"id": "camera/cam2", "to": "cam2", "kind": "jpeg-xs", "health": health},
-                {"id": "program", "to": "stream-a", "kind": "jpeg-xs", "health": "ok"}]}),
-            ..vswitcher("on")
+    #[test]
+    fn a_strih_is_vswitchers_while_no_obs_there_says_it_is_on() {
+        let at = |s: &[Service], held| on(&strih(), s, held, || panic!("asked")).is_some();
+        let mut other = obs("on", None);
+        other.machine.as_mut().unwrap().name = "strih-b".into();
+        // Off, silent, of another PC.
+        for o in [obs("off", None), obs("on", Some("refused")), other] {
+            for held in [true, false] {
+                assert!(at(&[vswitcher("on"), o.clone()], held));
+            }
+            // A silent vswitcher keeps a strih, so its silence is said, and
+            // never takes one: it may have ended long ago.
+            assert!(at(&[gone(), o.clone()], true));
+            assert!(!at(&[gone(), o], false));
         }
     }
 
     #[test]
-    fn a_strih_whose_obs_says_it_is_on_is_obss() {
-        // Live 23.12.2026: vswitcher ended without a word, OBS cut again.
-        let at = |s: &[Service], held| on(&strih(), s, held).is_some();
+    fn with_both_on_the_strih_is_the_ones_whose_cameras_come() {
+        let at = |v: Service, held, gets| {
+            on(&strih(), &[v, obs("on", None)], held, move || gets).is_some()
+        };
         for held in [true, false] {
-            assert!(!at(&[gone(), obs("on", "ok", None)], held));
-            assert!(!at(&[gone(), obs("on", "warn", None)], held));
-            // A vswitcher tried beside an OBS that cuts, or beside one with
-            // a fault while no camera comes to vswitcher.
-            assert!(!at(&[getting("ok"), obs("on", "ok", None)], held));
-            // An OBS that is off, that stopped answering, or of another PC.
-            assert!(at(&[vswitcher("on"), obs("off", "ok", None)], held));
-            assert!(at(
-                &[vswitcher("on"), obs("on", "ok", Some("refused"))],
-                held
-            ));
-            let mut other = obs("on", "ok", None);
-            other.machine.as_mut().unwrap().name = "strih-b".into();
-            assert!(at(&[vswitcher("on"), other], held));
+            // OBS gets the cameras, whatever its health: a vswitcher tried
+            // beside it, or one it took over from.
+            assert!(!at(vswitcher("on"), held, Some(true)));
+            assert!(!at(gone(), held, Some(true)));
+            // OBS crashed (its status follows its log and says `on` still),
+            // or runs without its cameras (live 23.12.2026 16:20 CET).
+            assert!(at(vswitcher("on"), held, Some(false)));
+            // Not known yet: as it is.
+            assert_eq!(at(vswitcher("on"), held, None), held);
         }
-        assert!(!at(&[getting("warn"), obs("on", "bad", None)], false));
+        // Both dead: the one that cut last is said.
+        assert!(at(gone(), true, Some(false)));
+        // One that ended long ago is not asked after.
+        assert!(!at(gone(), false, Some(false)));
     }
 
     #[test]
-    fn an_obs_that_crashed_loses_the_strih_to_the_vswitcher_that_gets_a_camera() {
-        // Its status follows its log: after a crash it still says `on`.
-        let at = |s: &[Service], held| on(&strih(), s, held).is_some();
-        assert!(at(&[getting("ok"), obs("on", "bad", None)], false));
-        // Read from it, a camera that comes late does not give it back.
-        assert!(at(&[getting("warn"), obs("on", "bad", None)], true));
-    }
-
-    #[test]
-    fn a_silent_vswitcher_keeps_a_strih_and_never_takes_one() {
-        let at = |s: &[Service], held| on(&strih(), s, held).is_some();
-        for o in [obs("off", "ok", None), obs("on", "ok", Some("refused"))] {
-            assert!(at(&[gone(), o.clone()], true), "its silence is said");
-            assert!(!at(&[gone(), o], false), "it ended long ago");
-        }
+    fn the_pictures_obs_gets_are_those_of_the_venues_cameras() {
+        let line = |source: &str, direction: &str, n: Value| ConnRead {
+            source: source.into(),
+            direction: direction.into(),
+            frames_received: n,
+            ..ConnRead::default()
+        };
+        let r = NodeRead {
+            connections: vec![
+                line("cam2", "in", json!(5)),
+                line("CAM3", "in", json!(7)),
+                line("cam3", "out", json!(100)),
+                line("cam2", "in", Value::Null),
+                // Graphics come to an OBS that has no camera.
+                line("", "in", json!(1000)),
+            ],
+            ..NodeRead::default()
+        };
+        assert_eq!(pictures(&r, &["cam2", "cam3"]), 12);
     }
 
     #[test]
@@ -332,6 +352,8 @@ mod tests {
         // A line whose losses are not said never reads as a clean one.
         let ms: Vec<_> = r.connections.iter().map(|c| c.latency_ms).collect();
         assert_eq!(ms, [None, None, None, Some(70.0)]);
+        let ok = |i: usize| r.connections[i].quality_health == json!("ok");
+        assert_eq!((ok(1), ok(3)), (false, true));
     }
 
     /// The answer of vswitcher's docs/API.md.
