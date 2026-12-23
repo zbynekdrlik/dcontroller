@@ -342,6 +342,15 @@ pub struct Clock {
     pub preferred: Option<bool>,
 }
 
+impl Clock {
+    /// Whether it leads the Dante clock. One that follows on a port and
+    /// leads on another (a boundary clock: the FOH card gives the cameras'
+    /// network its clock, #334) is a follower.
+    pub fn leads(&self) -> bool {
+        self.leader && (self.grandmaster || !self.ports.iter().any(|p| p == "follower"))
+    }
+}
+
 /// One network interface of a device (UDP 8700 network info).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetPort {

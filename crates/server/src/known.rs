@@ -11,7 +11,9 @@ use tracing::{info, warn};
 
 use crate::dante;
 use crate::history::{Store, unix_now};
+use beside::Beside;
 
+pub mod beside;
 pub mod follow;
 
 /// How often the listed devices are written down.
@@ -116,12 +118,17 @@ pub(crate) fn renamed_as(gone: &api::Device, l: &api::Device) -> bool {
 /// [`renamed_to`], the identity the absent list already keys on) while
 /// listed receivers still subscribe to its old name: who lost their
 /// source. A rename with no receiver left on the old name is none.
-pub fn renames(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<api::Renamed> {
+/// Two apps that were listed side by side are none either (#337).
+pub fn renames(
+    known: &[(api::Device, i64)],
+    beside: &Beside,
+    listed: &[api::Device],
+) -> Vec<api::Renamed> {
     let mut out: Vec<api::Renamed> = known
         .iter()
         .filter(|(d, _)| !listed.iter().any(|l| l.name.eq_ignore_ascii_case(&d.name)))
         .filter_map(|(d, _)| {
-            let new = renamed_to(d, listed.iter())?;
+            let new = renamed_to(d, others(beside, d, listed.iter()))?;
             let receivers = crate::reroute::subscribed_to(listed, &d.name);
             (!receivers.is_empty()).then(|| api::Renamed {
                 old: d.name.clone(),
@@ -134,10 +141,24 @@ pub fn renames(known: &[(api::Device, i64)], listed: &[api::Device]) -> Vec<api:
     out
 }
 
+/// `devices` without those known to be another app than `d` (#337).
+fn others<'a>(
+    beside: &Beside,
+    d: &api::Device,
+    devices: impl Iterator<Item = &'a api::Device>,
+) -> impl Iterator<Item = &'a api::Device> {
+    devices.filter(|l| !beside.two_apps(&d.name, &l.name))
+}
+
+/// The remembered devices and which of them are two apps.
+fn read(store: &Store) -> Result<(Vec<(api::Device, i64)>, Beside), String> {
+    Ok((store.known()?, store.beside()?))
+}
+
 /// [`renames`] of the remembered devices in `store`.
 pub fn renamed(store: &Store, listed: &[api::Device]) -> Vec<api::Renamed> {
-    match store.known() {
-        Ok(k) => renames(&k, listed),
+    match read(store) {
+        Ok((k, b)) => renames(&k, &b, listed),
         Err(e) => {
             warn!(error = %e, "known devices: not read");
             Vec::new()
@@ -148,8 +169,8 @@ pub fn renamed(store: &Store, listed: &[api::Device]) -> Vec<api::Renamed> {
 /// The devices remembered that `listed` does not hold (case aside, and not
 /// renamed), the most recently seen first.
 pub fn absent(store: &Store, listed: &[api::Device], now: i64) -> Vec<api::Absent> {
-    match store.known() {
-        Ok(k) => absent_in(&k, listed, now),
+    match read(store) {
+        Ok((k, b)) => absent_in(&k, &b, listed, now),
         Err(e) => {
             warn!(error = %e, "known devices: not read");
             Vec::new()
@@ -164,8 +185,8 @@ pub fn absent_and_renamed(
     listed: &[api::Device],
     now: i64,
 ) -> (Vec<api::Absent>, Vec<api::Renamed>) {
-    match store.known() {
-        Ok(k) => (absent_in(&k, listed, now), renames(&k, listed)),
+    match read(store) {
+        Ok((k, b)) => (absent_in(&k, &b, listed, now), renames(&k, &b, listed)),
         Err(e) => {
             warn!(error = %e, "known devices: not read");
             (Vec::new(), Vec::new())
@@ -176,6 +197,7 @@ pub fn absent_and_renamed(
 /// [`absent`] of the remembered devices `known`.
 pub fn absent_in(
     known: &[(api::Device, i64)],
+    beside: &Beside,
     listed: &[api::Device],
     now: i64,
 ) -> Vec<api::Absent> {
@@ -184,17 +206,23 @@ pub fn absent_in(
     let renamed_later = |d: &api::Device, seen: i64| {
         renamed_to(
             d,
-            known
-                .iter()
-                .filter(|(_, other)| *other > seen)
-                .map(|(k, _)| k),
+            others(
+                beside,
+                d,
+                known
+                    .iter()
+                    .filter(|(_, other)| *other > seen)
+                    .map(|(k, _)| k),
+            ),
         )
     };
     let mut out: Vec<api::Absent> = known
         .iter()
         .filter(|(d, _)| !listed.iter().any(|l| l.name.eq_ignore_ascii_case(&d.name)))
         .filter(|(d, seen)| {
-            match renamed_to(d, listed.iter()).or_else(|| renamed_later(d, *seen)) {
+            match renamed_to(d, others(beside, d, listed.iter()))
+                .or_else(|| renamed_later(d, *seen))
+            {
                 Some(l) => {
                     tracing::debug!(
                         old = %d.name,
@@ -277,7 +305,7 @@ mod tests {
                 &[("nb-bridge", "L"), ("nb-bridge", "R"), ("pc-bridge", "L")],
             ),
         ];
-        let r = renames(&known, &listed);
+        let r = renames(&known, &Beside::default(), &listed);
         assert_eq!(r.len(), 1);
         assert_eq!(
             (r[0].old.as_str(), r[0].new.as_str()),
@@ -312,7 +340,7 @@ mod tests {
                 &[("e2e-nb-bridge", "L")],
             )),
         ];
-        let r = renames(&known, &listed);
+        let r = renames(&known, &Beside::default(), &listed);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].new, "e2e-nb-outside");
         // Another address of the same interface (its MAC), the same port:
@@ -326,7 +354,7 @@ mod tests {
                 &[("e2e-nb-bridge", "L")],
             )),
         ];
-        assert!(renames(&known, &elsewhere).is_empty());
+        assert!(renames(&known, &Beside::default(), &elsewhere).is_empty());
         // No clock id and no MAC read: nothing to know it by.
         let bare = |mut d: api::Device| {
             d.clock = None;
@@ -342,7 +370,7 @@ mod tests {
                 &[("e2e-nb-bridge", "L")],
             )),
         ];
-        assert!(renames(&known, &listed).is_empty());
+        assert!(renames(&known, &Beside::default(), &listed).is_empty());
     }
 
     #[test]
@@ -353,14 +381,14 @@ mod tests {
             dev("nb-studio", "192.0.2.13:4442", MAC, &[]),
             dev("mixer", "192.0.2.11:4440", "e0", &[("nb-studio", "L")]),
         ];
-        assert!(renames(&known, &rerouted).is_empty());
+        assert!(renames(&known, &Beside::default(), &rerouted).is_empty());
         // Gone, and another device (another port of the box) holds
         // receivers of nobody: no rename, the old name is just gone.
         let gone = [
             dev("listen", "192.0.2.13:4440", MAC, &[]),
             dev("mixer", "192.0.2.11:4440", "e0", &[("nb-bridge", "L")]),
         ];
-        assert!(renames(&known, &gone).is_empty());
+        assert!(renames(&known, &Beside::default(), &gone).is_empty());
         // Another box (another clock id) that took the port, whatever its MAC.
         let mut other = dev("nb-studio", "192.0.2.13:4442", "aa:bb:cc:dd:ee:ff", &[]);
         other.network = Some(vec![api::NetPort {
@@ -368,12 +396,12 @@ mod tests {
             ..api::NetPort::default()
         }]);
         let iem = dev("mixer", "192.0.2.11:4440", "e0", &[("nb-bridge", "L")]);
-        assert!(renames(&known, &[other, iem]).is_empty());
+        assert!(renames(&known, &Beside::default(), &[other, iem]).is_empty());
         // Still listed under its name: no rename.
         let same = [
             dev("nb-bridge", "192.0.2.13:4442", MAC, &[]),
             dev("mixer", "192.0.2.11:4440", "e0", &[("nb-bridge", "L")]),
         ];
-        assert!(renames(&known, &same).is_empty());
+        assert!(renames(&known, &Beside::default(), &same).is_empty());
     }
 }

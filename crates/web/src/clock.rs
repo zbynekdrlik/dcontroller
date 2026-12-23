@@ -21,15 +21,17 @@ pub struct Row {
 /// The role as Dante Controller names it, and `preferred` on a device set
 /// as preferred leader (#334).
 pub fn role(c: &Clock) -> String {
-    let role = match (c.leader, c.grandmaster) {
-        (true, true) => "Leader (grandmaster)",
-        (true, false) => "Leader",
-        (false, _) => "Follower",
+    let port = c.ports.iter().position(|p| p == "leader");
+    let role = match (c.leads(), c.grandmaster, port) {
+        (true, true, _) => "Leader (grandmaster)".to_owned(),
+        (true, false, _) => "Leader".to_owned(),
+        (false, _, Some(p)) => format!("Follower (leads port {})", p + 1),
+        (false, _, None) => "Follower".to_owned(),
     };
     if c.preferred == Some(true) {
         format!("{role} · preferred")
     } else {
-        role.to_owned()
+        role
     }
 }
 
@@ -55,7 +57,7 @@ pub fn rows(d: &Devices) -> Vec<Row> {
             let master = dev
                 .clock
                 .as_ref()
-                .filter(|c| !c.leader)
+                .filter(|c| !c.leads())
                 .map(|c| name_of(&c.master).unwrap_or_else(|| c.master.clone()));
             Row {
                 device: dev.name.clone(),
@@ -65,7 +67,7 @@ pub fn rows(d: &Devices) -> Vec<Row> {
                 warn: dev
                     .clock
                     .as_ref()
-                    .is_some_and(|c| !c.leader && c.sync != "synchronized"),
+                    .is_some_and(|c| !c.leads() && c.sync != "synchronized"),
             }
         })
         .collect()
@@ -74,7 +76,7 @@ pub fn rows(d: &Devices) -> Vec<Row> {
 /// The names of the leading devices.
 pub fn leaders(rows: &[Row]) -> Vec<&str> {
     rows.iter()
-        .filter(|r| r.clock.as_ref().is_some_and(|c| c.leader))
+        .filter(|r| r.clock.as_ref().is_some_and(Clock::leads))
         .map(|r| r.device.as_str())
         .collect()
 }
@@ -84,7 +86,7 @@ pub fn summary(rows: &[Row]) -> (String, bool) {
     let l = leaders(rows);
     let followers = rows
         .iter()
-        .filter(|r| r.clock.as_ref().is_some_and(|c| !c.leader))
+        .filter(|r| r.clock.as_ref().is_some_and(|c| !c.leads()))
         .count();
     let off = rows.iter().filter(|r| r.warn).count();
     match l.as_slice() {
@@ -434,6 +436,36 @@ mod tests {
         assert_eq!(role(&c), "Leader");
     }
 
+    /// #334: the FOH card follows on the Dante network and leads the
+    /// cameras' network on its second port.
+    #[test]
+    fn a_boundary_clock_is_a_follower_never_a_second_leader() {
+        let mut card = clock("fo", "st", true, "synchronized");
+        card.grandmaster = false;
+        card.ports = vec!["follower".into(), "leader".into()];
+        assert_eq!(role(&card), "Follower (leads port 2)");
+        let d = Devices {
+            devices: vec![
+                dev("stage", Some(clock("st", "st", true, "none")), None),
+                dev("foh", Some(card.clone()), None),
+            ],
+            ..Devices::default()
+        };
+        let r = rows(&d);
+        assert_eq!(r[1].master.as_deref(), Some("stage"));
+        assert_eq!(
+            summary(&r),
+            ("Leader: stage · 1 following".to_owned(), false)
+        );
+        // Out of sync it is a trouble as any follower.
+        card.sync = "none".into();
+        let d = Devices {
+            devices: vec![dev("foh", Some(card), None)],
+            ..Devices::default()
+        };
+        assert!(rows(&d)[0].warn);
+    }
+
     #[test]
     fn summary_names_the_leader_and_warns_on_none_several_or_drift() {
         let r = rows(&site());
@@ -453,7 +485,8 @@ mod tests {
             ("No clock leader answers".to_owned(), true)
         );
         let mut two = r.clone();
-        two[1].clock.as_mut().unwrap().leader = true;
+        let second = two[1].clock.as_mut().unwrap();
+        (second.leader, second.ports) = (true, vec!["leader".into()]);
         assert_eq!(
             summary(&two),
             ("Several leaders: card, desk".to_owned(), true)

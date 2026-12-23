@@ -166,6 +166,9 @@ const MIGRATIONS: &[&str] = &[
     // 25: the rig services of the last switch still waiting to answer
     // (#252, a JSON list of ids), so a restart keeps following them.
     "ALTER TABLE scene_last ADD COLUMN services TEXT NOT NULL DEFAULT '[]';",
+    // 26: which devices of one box were listed side by side, `a` < `b` in
+    // lower case, and over how many passes (#337, `known::beside`).
+    crate::known::beside::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -671,7 +674,13 @@ impl Store {
             }
             .map_err(|e| e.to_string())?;
         }
+        crate::known::beside::count(&tx, now, listed).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// The devices known to be two apps of one box (#337).
+    pub fn beside(&self) -> Result<crate::known::beside::Beside, String> {
+        crate::known::beside::read(&self.conn()).map_err(|e| e.to_string())
     }
 
     /// Every device remembered: its last record and when it was last listed.
@@ -743,6 +752,7 @@ impl Store {
         .map_err(|e| e.to_string())?;
         crate::mapshow::forget(&db, name).map_err(|e| e.to_string())?;
         crate::machine::forget(&db, name).map_err(|e| e.to_string())?;
+        crate::known::beside::forget(&db, name).map_err(|e| e.to_string())?;
         Ok(n > 0)
     }
 
@@ -2207,8 +2217,8 @@ mod bridge_tests {
                     .unwrap(),
             )
         };
-        assert_eq!(at, 25);
-        assert_eq!(pages, before + 3, "a page for the table and each index");
+        assert_eq!(at, 26);
+        assert_eq!(pages, before + 4, "a page for each new table and index");
         let a = api::Alarm {
             key: "k".into(),
             words: "w".into(),

@@ -257,6 +257,8 @@ def test_a_ready_rig_under_load_passes_with_every_step_in_order(tmp_path, capsys
     assert set(report) == {"id", "venue", "kind", "minutes", "started", "ended", "verdict", "steps"}
     assert report["id"] == "pp-test-1" and report["venue"] == "pp" and report["minutes"] == 10
     assert report["kind"] == "test"
+    release = Path(rt.__file__).resolve().parents[1].name  # an old server runs an old release (dcontroller#329)
+    assert report["steps"][0]["lines"][0] == f"rig tools: {release}"
     assert report["started"].endswith("Z") and report["ended"].endswith("Z") and report["ended"] >= report["started"]
     for s in report["steps"]:
         assert set(s) == {"step", "ok", "lines"} and all(isinstance(x, str) for x in s["lines"])

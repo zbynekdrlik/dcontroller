@@ -287,3 +287,4 @@ log "ran '$SYSTEMCTL --user daemon-reload' (no unit enabled, started or restarte
 printf '%s tag=%s commit=%s installed previous=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   "$TAG" "$COMMIT" "${OLD_CURRENT:-none}" >>"$PREFIX/install.log"
 log "done: $CURRENT -> $TAG ($COMMIT)"
+log "NEXT: a running service still has its old release, and rig-lease-server starts the rig tests of it: with the lease free, systemctl --user restart rig-lease-server"

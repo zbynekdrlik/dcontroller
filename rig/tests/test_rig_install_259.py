@@ -122,6 +122,9 @@ def test_current_points_at_the_tag_and_the_units_are_copied_and_reloaded_only(tm
     assert box.systemctl_calls() == ["--user daemon-reload"], "never enable, start or restart a unit"
     log = (box.live / "install.log").read_text()
     assert re.search(r"tag=v1 commit=[0-9a-f]{40} installed previous=none", log), log
+    # five installs in a day left the server, and with it the rig test, on the first one's code (dcontroller#329)
+    last = (r.stdout + r.stderr).strip().splitlines()[-1]
+    assert "NEXT:" in last and last.endswith("systemctl --user restart rig-lease-server"), last
 
 
 def test_the_release_is_read_only_and_keeps_the_exec_bit(tmp_path):
