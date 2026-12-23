@@ -24,27 +24,45 @@ pub const APP: &str = api::VSWITCHER;
 const CAMERAS: &str = "/api/v1/cameras";
 
 /// The vswitcher that cuts on the machine of `node`: one the services
-/// name there and that said `on` in its newest answer, while no OBS there
-/// says it is on: that one has the cameras (a vswitcher tried beside it,
-/// or one that ended without a word). One that stopped answering with no
-/// OBS on still counts, so its silence is said; one that is off gives the
-/// node back to its own URL.
-pub fn on<'a>(node: &Listed, services: &'a [Service], _held: bool) -> Option<&'a Service> {
+/// name there and that said `on` in its newest answer; `held`: the node is
+/// read from it now. Beside an OBS there that says it is on:
+///
+/// - a healthy one has the cameras (a vswitcher tried beside it, or one
+///   that ended without a word);
+/// - one with a fault may have crashed (its status follows its log and
+///   says `on` still): it loses the strih to a vswitcher that a camera
+///   comes to, and gets it back when it is healthy or vswitcher ends.
+///
+/// One that stopped answering keeps the strih it had, so its silence is
+/// said, and never takes one: it may have ended long ago.
+pub fn on<'a>(node: &Listed, services: &'a [Service], held: bool) -> Option<&'a Service> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if !same(&node.kind, api::OBS) {
         return None;
     }
-    let mut there = services.iter().filter(|s| {
-        s.state.as_deref() == Some("on")
-            && s.machine
-                .as_ref()
-                .is_some_and(|m| same(&m.name, &node.name))
-    });
-    let is = |s: &Service, app: &str| s.app.as_deref().is_some_and(|a| same(a, app));
-    if there.clone().any(|s| is(s, api::OBS) && s.error.is_none()) {
-        return None;
-    }
-    there.find(|s| is(s, APP))
+    let there = |app: &str| {
+        services.iter().find(|s| {
+            s.app.as_deref().is_some_and(|a| same(a, app))
+                && s.state.as_deref() == Some("on")
+                && s.machine
+                    .as_ref()
+                    .is_some_and(|m| same(&m.name, &node.name))
+        })
+    };
+    let s = there(APP)?;
+    let silent = s.error.is_some();
+    let cuts = match there(api::OBS).filter(|o| o.error.is_none()) {
+        Some(o) => !silent && o.health.as_deref() != Some("ok") && (held || a_camera_comes(s)),
+        None => !silent || held,
+    };
+    cuts.then_some(s)
+}
+
+/// Its status says one of its cameras' links is well (`camera/<name>`).
+fn a_camera_comes(s: &Service) -> bool {
+    s.links()
+        .iter()
+        .any(|l| l.id.starts_with("camera/") && l.health.as_deref() == Some("ok"))
 }
 
 /// Where what comes from its cameras is read.
@@ -52,15 +70,15 @@ pub fn url(s: &Service) -> String {
     format!("http://{}{CAMERAS}", s.id)
 }
 
-/// One camera as `/api/v1/cameras` gives it. Its numbers as read: one that
-/// is not there (NDI names no damaged or lost picture) or of another type
-/// never refuses the read.
+/// One camera as `/api/v1/cameras` gives it. As read: a field that is not
+/// there (NDI names no damaged or lost picture) or of another type never
+/// refuses the read.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Camera {
-    camera: String,
-    way: String,
-    signal: String,
+    camera: Value,
+    way: Value,
+    signal: Value,
     received: Value,
     damaged: Value,
     lost: Value,
@@ -68,7 +86,7 @@ struct Camera {
     repeated: Value,
     /// From the capture to the program (asked for in #329); a line without
     /// it is not measured.
-    latency_ms: Option<f64>,
+    latency_ms: Value,
     resend_hold_ms: Value,
     asked: Value,
     asked_slices: Value,
@@ -86,7 +104,7 @@ pub fn read(
     cameras: &[&str],
     now: i64,
 ) -> Result<NodeRead, String> {
-    let found: Vec<Camera> =
+    let found: Vec<Value> =
         serde_json::from_str(body).map_err(|e| format!("its cameras are not read: {e}"))?;
     let run_id = s.run_id.clone().unwrap_or_default();
     let began = s
@@ -101,8 +119,12 @@ pub fn read(
         });
     let connections = found
         .into_iter()
-        .filter(|c| cameras.iter().any(|x| x.eq_ignore_ascii_case(&c.camera)))
-        .map(|c| line(c, node, &run_id))
+        .filter_map(|v| serde_json::from_value::<Camera>(v).ok())
+        .filter_map(|c| {
+            let name = c.camera.as_str()?.to_owned();
+            let ours = cameras.iter().any(|x| x.eq_ignore_ascii_case(&name));
+            ours.then(|| line(name, c, node, &run_id))
+        })
         .collect();
     Ok(NodeRead {
         run_id,
@@ -112,15 +134,21 @@ pub fn read(
     })
 }
 
-fn line(c: Camera, node: &str, run_id: &str) -> ConnRead {
-    let ndi = c.way.eq_ignore_ascii_case("ndi");
+fn line(camera: String, c: Camera, node: &str, run_id: &str) -> ConnRead {
+    let ndi = c
+        .way
+        .as_str()
+        .is_some_and(|w| w.eq_ignore_ascii_case("ndi"));
     let (kind, input) = if ndi {
-        ("ndi", format!("NDI {}", c.camera))
+        ("ndi", format!("NDI {camera}"))
     } else {
-        ("jxs", format!("JXS {} src", c.camera))
+        ("jxs", format!("JXS {camera} src"))
     };
     let count = |v: &Value| v.as_u64().unwrap_or(0);
-    let (health, problem) = match c.signal.as_str() {
+    // A line whose losses are not said (NDI's never are) must not read as
+    // a clean one: it is not measured.
+    let measured = c.lost.is_u64() && c.damaged.is_u64();
+    let (health, problem) = match c.signal.as_str().unwrap_or("") {
         "ok" => ("ok", None),
         "late" => ("warn", Some("pictures come late")),
         "lost" => ("bad", Some("no picture for over half a second")),
@@ -130,12 +158,12 @@ fn line(c: Camera, node: &str, run_id: &str) -> ConnRead {
     let judged = !ndi && !health.is_empty();
     ConnRead {
         id: format!("{kind}:{node}:{input}"),
-        source: c.camera,
+        source: camera,
         sink: node.to_owned(),
         sink_input: input,
         kind: kind.to_owned(),
         direction: "in".to_owned(),
-        latency_ms: c.latency_ms.filter(|l| l.is_finite()),
+        latency_ms: c.latency_ms.as_f64().filter(|_| measured),
         frames_lost: count(&c.lost),
         slices_concealed: count(&c.damaged),
         frames_duplicated: count(&c.repeated),

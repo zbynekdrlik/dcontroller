@@ -319,9 +319,11 @@ struct Gone {
     /// node list itself, which names every node.
     name: String,
     host: Option<String>,
-    /// Only its OBS does not run (the box answers): the service id of that
-    /// program; then only what is OBS's own is its part.
+    /// Only the program that cuts does not run (the box answers): its
+    /// service's id (empty: none); then only its own is its part.
     program: Option<String>,
+    /// That program's Dante device, after the box's name.
+    device: &'static str,
 }
 
 impl Gone {
@@ -344,10 +346,10 @@ impl Gone {
     }
 
     /// The Dante device `name` is of it (`<box>` or `<box>-…`, the rig's
-    /// naming); of OBS alone, its own (`<box>-obs`).
+    /// naming); of the program alone, its own (`<box>-obs`).
     fn device(&self, name: &str) -> bool {
         let own = |rest: &str| match &self.program {
-            Some(_) => rest == "-obs",
+            Some(_) => rest == self.device,
             None => rest.is_empty() || rest.starts_with('-'),
         };
         name.to_ascii_lowercase()
@@ -711,7 +713,28 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
     for (n, app) in cutting(r) {
         let whose = project(Some(app));
         let key = format!("silent:{}", n.name);
-        if let Some(e) = node_gone(n) {
+        let device = if app == api::VSWITCHER {
+            "-vswitcher"
+        } else {
+            "-obs"
+        };
+        let down = match node_gone(n) {
+            Some(_) => vswitcher_alone(n, r),
+            None if node_heard(n) => obs_down(n, app, r),
+            None => None,
+        };
+        if let Some((words, program)) = down {
+            let mut w = wrong(words, &whose, SILENT);
+            w.read = at(api::ReadKind::Video, &n.name);
+            look.insert(key.clone(), Verdict::Wrong(w));
+            gone.push(Gone {
+                key,
+                name: n.name.clone(),
+                host: None,
+                program: Some(program),
+                device,
+            });
+        } else if let Some(e) = node_gone(n) {
             let mut w = wrong(format!("{}: no answer: {e}", n.name), &whose, SILENT);
             w.read = at(api::ReadKind::Video, &n.name);
             look.insert(key.clone(), Verdict::Wrong(w));
@@ -720,24 +743,10 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
                 name: n.name.clone(),
                 host: n.host.clone(),
                 program: None,
+                device: "",
             });
         } else if node_heard(n) {
-            match obs_down(n, app, r) {
-                Some((words, program)) => {
-                    let mut w = wrong(words, &whose, SILENT);
-                    w.read = at(api::ReadKind::Video, &n.name);
-                    look.insert(key.clone(), Verdict::Wrong(w));
-                    gone.push(Gone {
-                        key,
-                        name: n.name.clone(),
-                        host: None,
-                        program: Some(program),
-                    });
-                }
-                None => {
-                    look.insert(key, Verdict::Over(""));
-                }
-            }
+            look.insert(key, Verdict::Over(""));
         }
     }
     let unread = r.video.discovery_error.as_ref();
@@ -751,6 +760,7 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
                 name: String::new(),
                 host: r.list_host.clone(),
                 program: None,
+                device: "",
             });
         }
         None if !r.video.nodes.is_empty() => {
@@ -759,6 +769,28 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
         None => {}
     }
     gone
+}
+
+/// A strih read from its vswitcher (#329) falls silent with that program,
+/// where the follower of OBS's log answers on: while another service of
+/// that PC answers, the program alone is gone. As [`obs_down`].
+fn vswitcher_alone(n: &api::VideoNode, r: &Reads) -> Option<(String, String)> {
+    if n.cuts() != Some(api::VSWITCHER) {
+        return None;
+    }
+    let here = |s: &&svc::Service| {
+        n.host.as_deref().is_some_and(|h| same(h, &s.host))
+            || s.machine.as_ref().is_some_and(|m| same(&m.name, &n.name))
+    };
+    let own = |s: &&svc::Service| s.app.as_deref().is_some_and(|a| same(a, api::VSWITCHER));
+    let up = |s: &svc::Service| s.error.is_none() && secs(s.age_s) <= STUCK;
+    let there = || r.services.iter().filter(here);
+    there().any(|s| !own(&s) && up(s)).then(|| {
+        (
+            format!("{} on {} does not run", api::VSWITCHER, n.name),
+            there().find(own).map(|s| s.id.clone()).unwrap_or_default(),
+        )
+    })
 }
 
 /// OBS on an OBS box whose node answers (#259: the node's port is
@@ -859,6 +891,7 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
             name: n.name.clone(),
             host: n.host.clone(),
             program: None,
+            device: "",
         };
         // The service on the node's own port is the camera's own.
         let own = |id: &str| {
@@ -941,6 +974,7 @@ fn left_out(r: &Reads) -> Vec<Gone> {
             name: n.name.clone(),
             host: n.host.clone(),
             program: None,
+            device: "",
         })
         .collect()
 }

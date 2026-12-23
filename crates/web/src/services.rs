@@ -237,6 +237,19 @@ pub fn drawn(video: Option<&VideoReport>, services: &[Service], s: &Service, l: 
     let Some(v) = video else {
         return Drawn::Own;
     };
+    // A vswitcher beside the OBS that cuts on its strih (#329) says nothing
+    // of the lines OBS has.
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if s.app
+        .as_deref()
+        .is_some_and(|a| is(a, dcontroller_api::VSWITCHER))
+        && v.nodes.iter().any(|n| {
+            s.machine.as_ref().is_some_and(|m| is(&m.name, &n.name))
+                && n.cuts() != Some(dcontroller_api::VSWITCHER)
+        })
+    {
+        return Drawn::Nothing;
+    }
     let by_name = s.host.parse::<std::net::IpAddr>().is_err();
     let short = s.host.split('.').next().unwrap_or(&s.host);
     // Its camera at its host: the node at its own port (vcapture serves

@@ -83,7 +83,9 @@ def _link(label, a, b, minutes, program, fails, notes):
         elif d:
             fails.append(f"{label}: {d} {what}")
     lost = _delta(a, b, "jxs_lost_frames")  # vswitcher's: a picture that never came, or that the camera left out itself
-    if lost:
+    if lost is None and "jxs_lost_frames" in b:
+        fails.append(f"{label}: jxs_lost_frames not published")
+    elif lost:
         (fails if lost > CAPTURE_LOST_PER_MIN * minutes else notes).append(f"{label}: {lost} pictures lost")
     hold = b.get("resend_hold_ms")
     if not isinstance(hold, (int, float)):

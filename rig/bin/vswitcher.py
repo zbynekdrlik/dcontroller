@@ -1,6 +1,7 @@
 """dcontroller#329 -- vswitcher as the program that cuts on a strih in OBS's place: what the rig test and the rig check
 read of it, in the shapes they read of an OBS box. Only GETs on its port (its docs/API.md; the status is the rig's service
-contract v2). A strih is read from OBS while OBS says `state: on`, else from the vswitcher that says it.
+contract v2). A healthy OBS that says `state: on` has the strih; else the vswitcher that says it, beside an OBS with
+a fault (one that crashed goes on saying `on`) only when a camera comes to it.
 
 GET is the caller's `get(url, quiet)` -> a JSON object or list, {} for no answer.
 """
@@ -14,13 +15,21 @@ OBS_PORT = 8899
 
 
 def cutting(get, host: str) -> dict | None:
-    """The status of the vswitcher that cuts on HOST, None when none runs there, it is off, or OBS is on: that one cuts."""
+    """The status of the vswitcher that cuts on HOST, None when none runs there, it is off, or OBS cuts."""
     def on(port: int, app: str) -> dict | None:
         status = get(f"http://{host}:{port}/api/status", quiet=True)
         return status if isinstance(status, dict) and status.get("app") == app and status.get("state") == "on" else None
 
     found = on(PORT, APP)
-    return found if found and not on(OBS_PORT, "obs") else None
+    obs = on(OBS_PORT, "obs") if found else None
+    if obs and (obs.get("health") == "ok" or not _a_camera_comes(found)):
+        return None
+    return found
+
+
+def _a_camera_comes(status: dict) -> bool:
+    links = [x for x in status.get("links") or [] if isinstance(x, dict)]
+    return any(str(x.get("id")).startswith("camera/") and x.get("health") == "ok" for x in links)
 
 
 def _cameras(get, host: str) -> list:
@@ -47,7 +56,7 @@ def side(get, host: str, status: dict) -> dict:
     """What rig_links_check reads of a strih: its links and vswitcher's version. Its counts begin with its run."""
     since = {"counters_since": status.get("run_id"), "direction": "in"}
     # a picture that came and could not be read is one of `lost`
-    links = [dict(_kept(c, CAMERA), **since, kind="jxs", sink_input=f"JXS {c.get('camera')} src", source=c.get("camera"),
+    links = [dict({"jxs_lost_frames": None, **_kept(c, CAMERA)}, **since, kind="jxs", sink_input=f"JXS {c.get('camera')} src", source=c.get("camera"),
                   jxs_undecodable=0) for c in _cameras(get, host)]
     sound = _state(get, host).get("sound")
     if isinstance(sound, dict) and "packets" in sound:

@@ -1051,7 +1051,13 @@ fn run(
                 break;
             }
             // The strih that vswitcher cuts is read from it (#329).
-            let cuts = vswitcher::on(l, &known, true);
+            let held = {
+                let st = latest.read().unwrap_or_else(|e| e.into_inner());
+                st.nodes
+                    .iter()
+                    .any(|(n, _)| n.name == l.name && n.kind == api::VSWITCHER)
+            };
+            let cuts = vswitcher::on(l, &known, held);
             let read = match cuts {
                 Some(s) => ask(&agent, &vswitcher::url(s))
                     .and_then(|b| vswitcher::read(&b, &l.name, s, &cameras, t)),
@@ -1065,7 +1071,9 @@ fn run(
             if st.nodes[slot].0.kind != kind {
                 info!(node = %l.name, was = %st.nodes[slot].0.kind, now = %kind, from = %cuts.map_or(l.url.as_str(), |s| s.id.as_str()), "video: the node is read from another program");
                 st.nodes[slot].0.kind = kind.to_owned();
-                // What the other one counted before is no loss of now.
+                // The other one's run is not this one's, and what it
+                // counted before is no loss of now.
+                st.nodes[slot].0.run_id = None;
                 let of = |id: &String| st.conns.get(id).is_some_and(|c| c.node == l.name);
                 counters.retain(|id, _| !of(id));
                 arrivals.retain(|id, _| !of(id));
