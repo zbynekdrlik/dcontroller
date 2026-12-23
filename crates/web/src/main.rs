@@ -2155,7 +2155,7 @@ fn clock_rows(c: &dcontroller_api::Clock) -> Vec<(&'static str, String)> {
         ("Clock sync", c.sync.clone()),
         ("Frequency offset", clock::ppb(c.frequency_ppb)),
     ];
-    if !c.leader {
+    if !clock::leads(c) {
         rows.push(("Clock master", c.master.clone()));
     }
     rows
@@ -2599,7 +2599,7 @@ fn ptp_table(d: &Devices) -> AnyView {
             </tr></thead>
             <tbody>
                 {rows.into_iter().map(|r| {
-                    let class = if r.warn { "warn" } else if r.clock.as_ref().is_some_and(|c| c.leader) { "lead" } else { "" };
+                    let class = if r.warn { "warn" } else if r.clock.as_ref().is_some_and(clock::leads) { "lead" } else { "" };
                     let name = r.device.clone();
                     match r.clock {
                         Some(c) => view! {

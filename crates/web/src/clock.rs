@@ -18,18 +18,27 @@ pub struct Row {
     pub warn: bool,
 }
 
+/// Whether it leads the Dante clock. One that follows on a port and leads
+/// on another (a boundary clock: the FOH card gives the cameras' network
+/// its clock, #334) is a follower.
+pub fn leads(c: &Clock) -> bool {
+    c.leader && !c.ports.iter().any(|p| p == "follower")
+}
+
 /// The role as Dante Controller names it, and `preferred` on a device set
 /// as preferred leader (#334).
 pub fn role(c: &Clock) -> String {
-    let role = match (c.leader, c.grandmaster) {
-        (true, true) => "Leader (grandmaster)",
-        (true, false) => "Leader",
-        (false, _) => "Follower",
+    let port = c.ports.iter().position(|p| p == "leader");
+    let role = match (leads(c), c.grandmaster, port) {
+        (true, true, _) => "Leader (grandmaster)".to_owned(),
+        (true, false, _) => "Leader".to_owned(),
+        (false, _, Some(p)) => format!("Follower (leads port {})", p + 1),
+        (false, _, None) => "Follower".to_owned(),
     };
     if c.preferred == Some(true) {
         format!("{role} · preferred")
     } else {
-        role.to_owned()
+        role
     }
 }
 
@@ -55,7 +64,7 @@ pub fn rows(d: &Devices) -> Vec<Row> {
             let master = dev
                 .clock
                 .as_ref()
-                .filter(|c| !c.leader)
+                .filter(|c| !leads(c))
                 .map(|c| name_of(&c.master).unwrap_or_else(|| c.master.clone()));
             Row {
                 device: dev.name.clone(),
@@ -65,7 +74,7 @@ pub fn rows(d: &Devices) -> Vec<Row> {
                 warn: dev
                     .clock
                     .as_ref()
-                    .is_some_and(|c| !c.leader && c.sync != "synchronized"),
+                    .is_some_and(|c| !leads(c) && c.sync != "synchronized"),
             }
         })
         .collect()
@@ -74,7 +83,7 @@ pub fn rows(d: &Devices) -> Vec<Row> {
 /// The names of the leading devices.
 pub fn leaders(rows: &[Row]) -> Vec<&str> {
     rows.iter()
-        .filter(|r| r.clock.as_ref().is_some_and(|c| c.leader))
+        .filter(|r| r.clock.as_ref().is_some_and(leads))
         .map(|r| r.device.as_str())
         .collect()
 }
@@ -84,7 +93,7 @@ pub fn summary(rows: &[Row]) -> (String, bool) {
     let l = leaders(rows);
     let followers = rows
         .iter()
-        .filter(|r| r.clock.as_ref().is_some_and(|c| !c.leader))
+        .filter(|r| r.clock.as_ref().is_some_and(|c| !leads(c)))
         .count();
     let off = rows.iter().filter(|r| r.warn).count();
     match l.as_slice() {
