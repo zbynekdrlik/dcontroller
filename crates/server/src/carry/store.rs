@@ -203,6 +203,7 @@ impl Store {
             show: crate::mapshow::move_name(&tx, old, new).map_err(e)?,
             machine: crate::machine::move_name(&tx, old, new).map_err(e)?,
         };
+        crate::known::beside::forget(&tx, old).map_err(e)?;
         tx.commit().map_err(e)?;
         info!(%old, %new, moved = %moved.text(), "carry: the stored names moved");
         Ok(moved)

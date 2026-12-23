@@ -35,7 +35,7 @@ use crate::carry::store::rename_in_scene;
 use crate::change::Changes;
 use crate::dante::Shared;
 use crate::history::{Store, unix_now};
-use crate::known;
+use crate::known::{self, beside::Beside};
 pub use api::renames_words;
 
 /// What a name a scene uses is now, when it is not listed.
@@ -202,11 +202,12 @@ fn lead<'a>(
     scene: &api::Scene,
     devices: &'a api::Devices,
     known: &[(api::Device, i64)],
+    beside: &Beside,
     absent: &[api::Absent],
     old: &str,
 ) -> Lead<'a> {
     if let Some((rec, seen)) = known.iter().find(|(d, _)| d.name.eq_ignore_ascii_case(old)) {
-        return by_record(scene, devices, known, rec, *seen, old);
+        return by_record(scene, devices, known, beside, (rec, *seen), old);
     }
     if absent
         .iter()
@@ -304,7 +305,8 @@ fn relation(scene: &api::Scene, old: &str, dev: &api::Device) -> Rel {
 
 /// The lead of a remembered name (#217's identity): every listed device of
 /// its box under another name, on any port, that may be it (one sharing
-/// none of the scene's channels for it is another app). Exactly one, with
+/// none of the scene's channels for it is another app, and so is one that
+/// was listed `beside` it, #337). Exactly one, with
 /// all of them, is it; any other one, or several, is unsure. With none, a
 /// record of its box listed later that may be it (off now) is unsure; else
 /// it is off.
@@ -312,12 +314,16 @@ fn by_record<'a>(
     scene: &api::Scene,
     devices: &'a api::Devices,
     known: &[(api::Device, i64)],
-    rec: &api::Device,
-    seen: i64,
+    beside: &Beside,
+    (rec, seen): (&api::Device, i64),
     old: &str,
 ) -> Lead<'a> {
     let port = known::port(&rec.address).unwrap_or("?");
-    let of_box = |d: &api::Device| !d.name.eq_ignore_ascii_case(old) && known::same_box(rec, d);
+    let of_box = |d: &api::Device| {
+        !d.name.eq_ignore_ascii_case(old)
+            && known::same_box(rec, d)
+            && !beside.two_apps(old, &d.name)
+    };
     let may: Vec<(&api::Device, Rel)> = devices
         .devices
         .iter()
@@ -398,18 +404,29 @@ fn doubt(
 
 /// The fate of each name `scene` uses that `devices` does not list, from
 /// the remembered devices `known` and the absent ones (`known::absent_in`
-/// of them).
+/// of them), with no record of which were listed side by side.
 pub fn resolve(
     scene: &api::Scene,
     devices: &api::Devices,
     known: &[(api::Device, i64)],
     absent: &[api::Absent],
 ) -> Fates {
+    resolve_beside(scene, devices, known, &Beside::default(), absent)
+}
+
+/// [`resolve`] with the devices known to be two apps of one box.
+fn resolve_beside(
+    scene: &api::Scene,
+    devices: &api::Devices,
+    known: &[(api::Device, i64)],
+    beside: &Beside,
+    absent: &[api::Absent],
+) -> Fates {
     let used = used_names(scene);
     let leads: Vec<(String, Lead<'_>)> = used
         .iter()
         .filter(|n| listed(devices, n).is_none())
-        .map(|n| (n.clone(), lead(scene, devices, known, absent, n)))
+        .map(|n| (n.clone(), lead(scene, devices, known, beside, absent, n)))
         .collect();
     let mut out = BTreeMap::new();
     for (old, l) in &leads {
@@ -453,7 +470,7 @@ pub fn read(
 ) -> Result<(Vec<api::Absent>, Fates), String> {
     let known = store.known()?;
     let absent = known::absent_in(&known, &devices.devices, unix_now());
-    let fates = resolve(scene, devices, &known, &absent);
+    let fates = resolve_beside(scene, devices, &known, &store.beside()?, &absent);
     Ok((absent, fates))
 }
 

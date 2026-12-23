@@ -12,6 +12,7 @@ use tracing::{info, warn};
 use crate::dante;
 use crate::history::{Store, unix_now};
 
+pub mod beside;
 pub mod follow;
 
 /// How often the listed devices are written down.
