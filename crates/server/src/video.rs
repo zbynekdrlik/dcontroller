@@ -21,6 +21,7 @@ use serde::Deserialize;
 use tracing::{info, warn};
 
 mod received;
+mod vswitcher;
 pub use received::delta_received;
 
 /// How often every node is asked (and its connections stored).
@@ -947,6 +948,7 @@ fn ask(agent: &ureq::Agent, url: &str) -> Result<String, String> {
 pub fn start(
     url: Option<String>,
     latest: Latest,
+    services: Arc<crate::services::Services>,
     history: Arc<crate::history::Store>,
     stop: Arc<AtomicBool>,
 ) {
@@ -957,11 +959,17 @@ pub fn start(
     info!(url = %url, "video: reading the video nodes");
     std::thread::Builder::new()
         .name("video".into())
-        .spawn(move || run(&url, &latest, &history, &stop))
+        .spawn(move || run(&url, &latest, &services, &history, &stop))
         .expect("spawn the video reader");
 }
 
-fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &AtomicBool) {
+fn run(
+    url: &str,
+    latest: &Latest,
+    services: &crate::services::Services,
+    history: &crate::history::Store,
+    stop: &AtomicBool,
+) {
     let agent = ureq::AgentBuilder::new().timeout(WAIT).build();
     let mut listed: Vec<Listed> = Vec::new();
     let mut discovered: Option<Instant> = None;
@@ -1032,15 +1040,36 @@ fn run(url: &str, latest: &Latest, history: &crate::history::Store, stop: &Atomi
             }
         }
         let t = crate::history::unix_now();
+        let known = services.snapshot(Instant::now());
+        let cameras: Vec<&str> = listed
+            .iter()
+            .filter(|l| !l.kind.eq_ignore_ascii_case(api::OBS))
+            .map(|l| l.name.as_str())
+            .collect();
         for l in &listed {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let read = ask(&agent, &l.url).and_then(|b| parse_node(&b));
+            // The strih that vswitcher cuts is read from it (#329).
+            let cuts = vswitcher::on(l, &known);
+            let read = match cuts {
+                Some(s) => ask(&agent, &vswitcher::url(s))
+                    .and_then(|b| vswitcher::read(&b, &l.name, s, &cameras, t)),
+                None => ask(&agent, &l.url).and_then(|b| parse_node(&b)),
+            };
             let mut st = latest.write().unwrap_or_else(|e| e.into_inner());
             let Some(slot) = st.nodes.iter().position(|(n, _)| n.name == l.name) else {
                 continue;
             };
+            let kind = cuts.map_or(l.kind.as_str(), |_| api::VSWITCHER);
+            if st.nodes[slot].0.kind != kind {
+                info!(node = %l.name, was = %st.nodes[slot].0.kind, now = %kind, from = %cuts.map_or(l.url.as_str(), |s| s.id.as_str()), "video: the node is read from another program");
+                st.nodes[slot].0.kind = kind.to_owned();
+                // What the other one counted before is no loss of now.
+                let of = |id: &String| st.conns.get(id).is_some_and(|c| c.node == l.name);
+                counters.retain(|id, _| !of(id));
+                arrivals.retain(|id, _| !of(id));
+            }
             match read {
                 Ok(r) => {
                     let was = st.nodes[slot].0.error.take();

@@ -12,3 +12,4 @@ mod http_ports;
 mod http_readiness;
 mod http_rigtest;
 mod scene_stuck;
+mod vswitcher;

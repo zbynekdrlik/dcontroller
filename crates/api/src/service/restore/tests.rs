@@ -295,3 +295,24 @@ fn a_number_reads_back_as_it_was_written() {
     assert_eq!(v, json!(2.256_629_943_847_656_3_f64));
     assert_eq!(v, back);
 }
+
+#[test]
+fn a_scene_puts_vswitchers_settings_back_by_its_own_schema() {
+    // vswitcher 0.10.0 as its simulator answers (#329): a layout that sets
+    // the strih sets it through the same contract as any service.
+    let read = |t: &str| serde_json::from_str::<Value>(t).unwrap();
+    let schema = read(include_str!(
+        "../../../../../e2e/fixtures/vswitcher-0.10.0/schema.json"
+    ));
+    let saved = read(include_str!(
+        "../../../../../e2e/fixtures/vswitcher-0.10.0/config.json"
+    ));
+    let mut now = saved.clone();
+    now["fadeMs"] = json!(900);
+    now["moderatoriOver"] = json!("cam2");
+    now["names"]["cam2"] = json!("Pódium");
+    now["ndi"]["program"]["on"] = json!(true);
+    let r = restore(&schema, &now, &saved).unwrap();
+    assert_eq!(r.config, saved);
+    assert!(r.kept.is_empty(), "{:?}", r.kept);
+}

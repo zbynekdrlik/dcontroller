@@ -179,7 +179,7 @@ pub struct Judge {
     judged: Option<Duration>,
     /// Each OBS box's run as last read, and the restarts in a row within
     /// 10 minutes of each other (the newest's unix time, how many).
-    runs: HashMap<String, String>,
+    runs: HashMap<(String, &'static str), String>,
     restarted: HashMap<String, (i64, u32)>,
     /// The Dante devices listed in this run, and where each was last.
     vanished: Vanished,
@@ -410,13 +410,11 @@ impl Judge {
         unix: i64,
     ) -> Vec<(String, i64, u32)> {
         let mut out = Vec::new();
-        for n in video
-            .nodes
-            .iter()
-            .filter(|n| n.kind.eq_ignore_ascii_case("obs"))
-        {
+        for (n, app) in video.nodes.iter().filter_map(|n| Some((n, n.cuts()?))) {
             let Some(run) = &n.run_id else { continue };
-            let was = self.runs.insert(n.name.clone(), run.clone());
+            // Each program's own run: a strih that goes from OBS to
+            // vswitcher and back (#329) started neither again.
+            let was = self.runs.insert((n.name.clone(), app), run.clone());
             if was.is_none_or(|w| w == *run) || production != Some(api::Production::On) {
                 continue;
             }
@@ -425,7 +423,7 @@ impl Judge {
                 _ => 1,
             };
             self.restarted.insert(n.name.clone(), (unix, count));
-            info!(node = %n.name, run = %run, count, "alarms: OBS started again");
+            info!(node = %n.name, run = %run, count, app, "alarms: started again");
             out.push((n.name.clone(), unix, count));
         }
         out

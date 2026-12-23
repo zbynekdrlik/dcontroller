@@ -1,0 +1,93 @@
+[
+    {
+        "camera": "cam1",
+        "way": "jpeg-xs",
+        "address": "0.0.0.0:7001",
+        "signal": "ok",
+        "received": 0,
+        "damaged": 0,
+        "lost": 0,
+        "shown": 0,
+        "repeated": 0,
+        "dropped": 0,
+        "offClock": 0
+    },
+    {
+        "camera": "cam2",
+        "way": "jpeg-xs",
+        "address": "0.0.0.0:7002",
+        "signal": "ok",
+        "received": 0,
+        "damaged": 0,
+        "lost": 0,
+        "shown": 0,
+        "repeated": 0,
+        "dropped": 0,
+        "offClock": 0
+    },
+    {
+        "camera": "cam3",
+        "way": "jpeg-xs",
+        "address": "0.0.0.0:7003",
+        "signal": "ok",
+        "received": 0,
+        "damaged": 0,
+        "lost": 0,
+        "shown": 0,
+        "repeated": 0,
+        "dropped": 0,
+        "offClock": 0
+    },
+    {
+        "camera": "cam4",
+        "way": "jpeg-xs",
+        "address": "0.0.0.0:7004",
+        "signal": "ok",
+        "received": 0,
+        "damaged": 0,
+        "lost": 0,
+        "shown": 0,
+        "repeated": 0,
+        "dropped": 0,
+        "offClock": 0
+    },
+    {
+        "camera": "cam5",
+        "way": "jpeg-xs",
+        "address": "0.0.0.0:7005",
+        "signal": "ok",
+        "received": 0,
+        "damaged": 0,
+        "lost": 0,
+        "shown": 0,
+        "repeated": 0,
+        "dropped": 0,
+        "offClock": 0
+    },
+    {
+        "camera": "cam6",
+        "way": "jpeg-xs",
+        "address": "0.0.0.0:7006",
+        "signal": "ok",
+        "received": 0,
+        "damaged": 0,
+        "lost": 0,
+        "shown": 0,
+        "repeated": 0,
+        "dropped": 0,
+        "offClock": 0
+    },
+    {
+        "camera": "cam7",
+        "way": "jpeg-xs",
+        "address": "0.0.0.0:7007",
+        "signal": "ok",
+        "received": 0,
+        "damaged": 0,
+        "lost": 0,
+        "shown": 0,
+        "repeated": 0,
+        "dropped": 0,
+        "offClock": 0
+    }
+]

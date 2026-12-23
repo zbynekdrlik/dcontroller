@@ -1,0 +1,83 @@
+{
+    "version": 1,
+    "names": {
+        "ableset": "Ableset",
+        "bible": "Bible",
+        "cam1": "Cam 1",
+        "cam2": "Cam 2",
+        "cam3": "Cam 3",
+        "cam4": "Cam 4",
+        "cam5": "Cam 5",
+        "cam6": "Cam 6",
+        "cam7": "Cam 7",
+        "camera-info": "Camera info",
+        "moderatori": "Moderatori",
+        "moderatori-ndi": "Moderatori – NDI",
+        "moderatori-page": "Moderatori – stránka",
+        "presenter": "Presenter",
+        "sp-program": "SP-program"
+    },
+    "addresses": {
+        "ableset": {
+            "address": "http://ableset.example/",
+            "zoom": 100
+        },
+        "bible": {
+            "address": "http://bible.example/",
+            "zoom": 100
+        },
+        "camera-info": {
+            "address": "http://camera-info.example/",
+            "zoom": 100
+        },
+        "moderatori-ndi": {
+            "address": "RESOLUME (Moderatori – NDI)"
+        },
+        "moderatori-page": {
+            "address": "http://moderatori-page.example/",
+            "zoom": 100
+        },
+        "presenter": {
+            "address": "http://presenter.example/",
+            "zoom": 100
+        },
+        "sp-program": {
+            "address": "RESOLUME (SP-program)"
+        }
+    },
+    "moderatoriOver": "moderatori-page",
+    "fadeMs": 500,
+    "cgFadeMs": 500,
+    "programMbps": 20,
+    "cameraMbps": 100,
+    "recordWithProgram": [],
+    "soundDelayMs": 31,
+    "ndi": {
+        "crew": {
+            "name": "interkom",
+            "show": "crew",
+            "on": false
+        },
+        "grading": {
+            "name": "Grading",
+            "show": "grading",
+            "on": false
+        },
+        "multiview": {
+            "name": "MULTIVIEW",
+            "show": "multiview",
+            "on": false
+        },
+        "preview": {
+            "name": "2ME PVW",
+            "show": "preview",
+            "on": false
+        },
+        "program": {
+            "name": "2ME PGM",
+            "show": "program",
+            "on": false
+        }
+    },
+    "buttons": []
+}

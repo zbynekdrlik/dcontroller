@@ -170,6 +170,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     dcontroller::video::start(
         cfg.video_nodes_url.clone(),
         Arc::clone(&video),
+        Arc::clone(&services),
         Arc::clone(&history),
         Arc::clone(&stop),
     );
