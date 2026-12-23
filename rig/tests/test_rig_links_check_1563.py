@@ -129,7 +129,7 @@ def test_a_service_that_is_stopped_is_said_so_not_as_an_unread_version(monkeypat
     services = [{"id": "vcapture", "version": "1.9.15+g7af4f6b3c8", "active": "active"},
                 {"id": "intercom-cambox", "version": None, "active": "inactive"}, {"id": "dsync", "version": None},
                 {"id": "obs", "version": "v0.4.90", "active": "unknown"}]  # the box could not ask systemd in time
-    monkeypatch.setattr(rlc, "_get", lambda url: {"services": services} if url.endswith(":8893/api/status") else {
+    monkeypatch.setattr(rlc, "_get", lambda url, quiet=False: {"services": services} if url.endswith(":8893/api/status") else {
         "connections": [{"kind": "jxs", "counters_since": "x"}], "capture_frames": 1, "capture_lost": 0,
         "capture_dropped": 0, "capture_corrupted": 0})
     v = {"strih": "s", "stream": "t", "cameras": ["cam2"], "camera_net": "10.0.0"}
@@ -147,7 +147,38 @@ def test_an_app_that_says_it_is_on_runs_whatever_its_unit_says(monkeypatch, stat
     `active: inactive` of the unit beside `state: on`, the app's own word, and every check called them not running."""
     services = [{"id": "obs", "version": "v0.4.90", "active": "inactive", "state": state},
                 {"id": "dsync", "version": "1.35.26", "active": "active", "state": None}]
-    monkeypatch.setattr(rlc, "_get", lambda url: {"services": services})
+    monkeypatch.setattr(rlc, "_get", lambda url, quiet=False: {"services": services})
     found = []
     rlc._versions("stream", rlc._services("t"), PINS, ("obs", "dsync"), found)
     assert found == fails
+
+
+def _vswitcher(received, **kw):
+    """The strih's side as vswitcher gives it (dcontroller#329)."""
+    camera = dict({"camera": "cam6", "way": "jpeg-xs", "address": "0.0.0.0:7006", "received": received, "damaged": 0, "lost": 0,
+                   "resendHoldMs": 27, "asked": 0, "recovered": 0, "tooLate": 0}, **kw)
+    sound = {"packets": received * 10, "lost": 0, "gaps": 0, "underruns": 0}
+    answers = {"cameras": [camera, {"camera": "cam1", "way": "ndi"}], "state": {"sound": sound}}
+    side = rlc.vswitcher.side(lambda url, quiet=False: answers[url.rsplit("/", 1)[1]], "s", {"run_id": "r", "version": "0.10.0"})
+    return {**side, "versions": {**side["versions"], "dsync": "1.35.26"}, "stopped": {}}
+
+
+def _cut(**kw):
+    a, b = _clean()
+    a["strih"], b["strih"] = _vswitcher(1000), _vswitcher(19000, **kw)
+    return a, b
+
+
+def test_a_strih_that_vswitcher_cuts_is_graded_by_its_counts():
+    r = _grade(*_cut())
+    assert r["pass"], r["fails"]  # OBS's version is not asked for
+    assert _grade(*_cut(damaged=2))["fails"] == ["JXS cam6 src: 2 damaged pictures"]
+    assert _grade(*_cut(lost=11))["fails"] == ["JXS cam6 src: 11 pictures lost"]
+    r = _grade(*_cut(lost=10))  # one a minute is a camera's own
+    assert r["pass"] and "JXS cam6 src: 10 pictures lost" in r["notes"]
+
+
+def test_what_vswitcher_does_not_say_is_not_published_never_a_pass():
+    a, b = _cut(resendHoldMs=None)
+    b["strih"]["connections"] = b["strih"]["connections"][:1]
+    assert _grade(a, b)["fails"] == ["JXS cam6 src: resend_hold_ms not published", "strih sound: not read"]

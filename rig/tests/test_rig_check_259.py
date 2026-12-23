@@ -99,6 +99,7 @@ class Venue:
                     STREAM: {"streaming": False, "recording": False, "inputs": {
                         "JXS PGM src": ["camera_box_jxs_source", {"jxs_port": 7100, "jxs_camera": 100}]}}}
         self.shading = {"cameras": {f"cam{n}": {"control": "ok"} for n in PORTS}}
+        self.vswitcher = None
         self.reads, self.event = [READY, READY], NO_EVENT
         self.asked = {}
         monkeypatch.setenv("FAKE_OBS_STATE", str(self.state))
@@ -107,11 +108,19 @@ class Venue:
     def box_facts(self, n, services):
         (self.scripts / "mediabox-boxes" / f"cam{n}.env").write_text(f"MEDIABOX_NAME=cam{n}\nMEDIABOX_SERVICES={services}\n")
 
-    def get(self, url):
+    def get(self, url, quiet=False):
         host, rest = url.removeprefix("http://").split(":", 1)
         port, again = rest.split("/")[0], self.asked.get(url, 0)
         self.asked[url] = again + 1
         n = None if host in self.sides else int(host.rsplit(".", 1)[1]) - 60
+        if port == "8780":  # vswitcher, on the strih only
+            if host != STRIH or not self.vswitcher:
+                return {}
+            got = copy.deepcopy(self.vswitcher[rest.split("/", 1)[1]])
+            if isinstance(got, list):
+                for c in got:
+                    c["received"] += self.after[("link", int(c["camera"][3:]))] * again
+            return got
         if port == "8893":
             of = self.sides[host] if n is None else self.services[n]
             stopped = self.stopped.get(n, {})
@@ -297,7 +306,7 @@ def test_a_box_that_answers_nonsense_is_not_read_and_the_rest_is_judged(pp, monk
             return json.dumps(answer).encode()
     real, stand = rlc_get, rlc._get
     monkeypatch.setattr(rlc.urllib.request, "urlopen", lambda url, timeout: Reply())
-    monkeypatch.setattr(rlc, "_get", lambda url: real(url) if ".64:" in url else stand(url))
+    monkeypatch.setattr(rlc, "_get", lambda url, quiet=False: real(url) if ".64:" in url else stand(url, quiet))
     faults = pp.faults()
     assert faults == {"versions": ["cam4: versions not read"], "cameras": ["cam4: not read"],
                       "intercom": ["cam4: the intercom: not read"]}
@@ -313,7 +322,7 @@ def test_a_stop_does_not_wait_for_a_box_that_hangs(monkeypatch):
     """The rig test's stop turns the stream off: a snapshot under way must let it go at once."""
     hang = threading.Event()
 
-    def get(url):
+    def get(url, quiet=False):
         if threading.current_thread() is not threading.main_thread():
             hang.wait(20)
         return {}
@@ -498,3 +507,60 @@ def test_the_rig_tests_grade_uses_the_same_pins_and_says_which(pp, main_pins, mo
     got = json.loads(out.read_text())
     assert "stream obs v0.4.87, pinned v0.4.97" in got["fails"]
     assert got["notes"][0].startswith("pins of camera-box main, read at 20")
+
+
+def _cut_by_vswitcher(pp):
+    """vswitcher in place of the strih's OBS (dcontroller#329), as 0.10.0's simulator answers."""
+    pp.obs[STRIH] = None
+    pp.links = {}  # what camera-box's follower still says of OBS is not asked
+    pp.sides[STRIH]["obs"] = "v0.0.1"
+    pp.vswitcher = {
+        "api/status": {"app": "vswitcher", "version": "0.10.0", "run_id": "r1", "state": "on"},
+        "api/v1/state": {"recording": {"active": False}, "cameraRecordings": {}, "sound": {"signal": "ok", "delayMs": 31}},
+        "api/v1/cameras": [{"camera": f"cam{n}", "way": "jpeg-xs", "address": f"0.0.0.0:{p}", "signal": "ok", "received": 5000,
+                            "damaged": 0, "lost": 0, "shown": 5000, "repeated": 0, "dropped": 0, "offClock": 0}
+                           for n, p in PORTS.items()]}
+
+
+@pytest.fixture
+def cut(pp, monkeypatch):
+    _cut_by_vswitcher(pp)
+    # each read 11 s after the one before: what 300 pictures take, and the second that may be missing
+    clock = iter(range(0, 1100, 11))
+    monkeypatch.setattr(rlc.time, "monotonic", functools.partial(next, clock))
+    return pp
+
+
+def test_a_strih_that_vswitcher_cuts_is_judged_by_vswitcher_and_its_obs_is_not_asked(cut):
+    rc, report, _ = cut.check()
+    steps = {s["step"]: s for s in report["steps"]}
+    assert rc == 0, report
+    assert "JXS cam4 src: on cam4, 30 pictures a second" in steps["strih inputs"]["lines"]
+    assert "the strih's vswitcher: stream off, recording off" in steps["OBS"]["lines"]
+    assert report["wrong_inputs"] == []
+
+
+def test_what_vswitcher_does_not_get_or_does_wrong_is_named_and_nothing_is_offered_to_put_back(cut):
+    cams = cut.vswitcher["api/v1/cameras"]
+    cams[0]["address"] = "0.0.0.0:7009"
+    cut.after[("link", 4)] = 0
+    cut.after[("link", 6)] = 100
+    del cams[3]
+    cut.vswitcher["api/v1/state"]["recording"]["active"] = True
+    cut.vswitcher["api/status"]["version"] = None
+    faults = cut.faults()
+    assert faults["strih inputs"] == [
+        "strih, JXS cam1 src: set to cam1, port 7009; cam1, port 7001 declared",
+        "strih, JXS cam4 src: no new picture between the two reads",
+        "strih, JXS cam4 src: 0 pictures a second, 30 expected",
+        "strih, JXS cam6 src: 10 pictures a second, 30 expected",
+        "strih, JXS cam7 src: the strih's vswitcher has no such JPEG XS input",
+        "strih, JXS cam7 src: its pictures: not read"]
+    assert faults["OBS"] == ["the strih's vswitcher: records and no event is live"]
+    assert faults["versions"] == ["strih vswitcher: version not read"]
+
+
+def test_a_vswitcher_that_is_off_leaves_the_strih_to_obs(pp):
+    _cut_by_vswitcher(pp)
+    pp.vswitcher["api/status"]["state"] = "off"
+    assert "the strih's OBS: not read" in pp.faults()["OBS"][0]

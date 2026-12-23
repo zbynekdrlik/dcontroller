@@ -18,6 +18,7 @@ Prints one JSON object on stdout (`parse()` reads it back), each box with its ow
     {"strih" | "stream": {"streaming": bool, "recording": bool, "burning": [input, ...],
                           "jxs": {input: {"port": n | null, "camera": n | null, "sender": "" | address | null}},
                           "ndi_cameras": [{"input", "sender", "scenes": [scene, ...]}, ...]} | {"error": "<why>"}}
+`--side` reads one box alone: the strih's OBS does not run while vswitcher cuts there (dcontroller#329).
 Exit: 0 printed; 2 the venue's facts did not read (stderr), or usage.
 """
 from __future__ import annotations
@@ -117,18 +118,19 @@ def _is_box(box) -> bool:
             and isinstance(box.get("ndi_cameras"), list) and all(isinstance(v, dict) for v in box["ndi_cameras"]))
 
 
-def parse(text: str) -> dict | None:
-    """The JSON this script prints, None when TEXT is not that shape."""
+def parse(text: str, sides=SIDES) -> dict | None:
+    """The JSON this script prints for SIDES, None when TEXT is not that shape."""
     try:
         found = json.loads(text)
     except ValueError:
         return None
-    return found if isinstance(found, dict) and all(_is_box(found.get(side)) for side in SIDES) else None
+    return found if isinstance(found, dict) and all(_is_box(found.get(side)) for side in sides) else None
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--venue", required=True)
+    p.add_argument("--side", action="append", choices=SIDES, help="this box only (default: both)")
     p.add_argument("--deadline", type=obs_outputs.seconds, default=DEADLINE_S, help="seconds for each box")
     a = p.parse_args(argv)
     try:
@@ -137,7 +139,7 @@ def main(argv=None) -> int:
         print(f"obs-inputs: the facts of venue {a.venue} did not read: {exc}", file=sys.stderr)
         return 2
     found = {}
-    for side in SIDES:
+    for side in a.side or SIDES:
         try:
             with obs_outputs.limited(a.deadline):
                 found[side] = read(boxes[side])
