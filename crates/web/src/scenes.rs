@@ -187,7 +187,7 @@ async fn post_empty<Q: serde::Serialize>(url: &str, req: &Q) -> Result<(), Strin
 
 /// The end of a save's question when it replaces the scene saved `when`:
 /// the receivers and services only that one has are named.
-pub fn over_words(when: &str, gone: &[String]) -> String {
+pub fn over_words(when: &str, gone: &[String], _kept: &[String]) -> String {
     let gone = if gone.is_empty() {
         String::new()
     } else {
@@ -215,7 +215,7 @@ impl Ask {
                 let names: Vec<String> = d.values.iter().map(|v| v.name.clone()).collect();
                 let end = d.over.as_ref().map_or_else(
                     || "?".to_owned(),
-                    |o| over_words(&pages::time_text(o.saved_at as i64), &o.gone),
+                    |o| over_words(&pages::time_text(o.saved_at as i64), &o.gone, &o.kept),
                 );
                 format!(
                     "Save scene “{}” with {} rows of {}{}{end}",
@@ -352,6 +352,12 @@ pub fn held_of(offered: &[String], held: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The receivers a scene that holds `held` is saved again with: by the
+/// name they have in `there`.
+pub fn again_of(there: &[String], held: &[String]) -> Vec<String> {
+    held_of(there, held)
+}
+
 /// Fills the form with `s`'s receivers and services that are there now and
 /// shows what a save over it would hold.
 fn save_again(p: Page, ctl: Ctl, s: &Scene) {
@@ -364,7 +370,7 @@ fn save_again(p: Page, ctl: Ctl, s: &Scene) {
         .with_untracked(|v| v.iter().map(|x| x.service.clone()).collect());
     let held: Vec<String> = s.settings.iter().map(|x| x.service.clone()).collect();
     p.name.set(s.name.clone());
-    p.chosen.set(held_of(&there, &s.devices));
+    p.chosen.set(again_of(&there, &s.devices));
     p.ticked.set(held_of(&offered, &held));
     p.draft.set(None);
     show_draft(p);

@@ -249,12 +249,16 @@ fn the_services_part_reads_plainly() {
     // Over a stored one: what the new one no longer holds is named.
     let gone = ["mbc-snv".to_owned(), "vcapture 10.0.0.2:8896".to_owned()];
     assert_eq!(
-        over_words("20. 12. 2026", &[]),
+        over_words("20. 12. 2026", &[], &[]),
         ", over the one of 20. 12. 2026?"
     );
     assert_eq!(
-        over_words("20. 12. 2026", &gone),
+        over_words("20. 12. 2026", &gone, &[]),
         ", over the one of 20. 12. 2026? No longer in it: mbc-snv, vcapture 10.0.0.2:8896."
+    );
+    assert_eq!(
+        over_words("20. 12. 2026", &[], &["strih-snv-obs".to_owned()]),
+        ", over the one of 20. 12. 2026? Off the network, kept as saved: strih-snv-obs."
     );
 
     let mut l = LastSwitch {
@@ -338,5 +342,10 @@ fn a_scene_saved_again_chooses_what_it_held_and_is_there() {
     assert_eq!(
         held_of(&s(&["DSG", "mbc-snv"]), &s(&["dsg", "gone"])),
         ["DSG"]
+    );
+    // A receiver that is off stays chosen (#324).
+    assert_eq!(
+        again_of(&s(&["mbc-snv", "DSG"]), &s(&["off", "dsg"])),
+        ["off", "DSG"]
     );
 }

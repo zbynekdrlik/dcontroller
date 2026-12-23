@@ -405,6 +405,17 @@ test.describe("scenes", () => {
       await expect(page.getByTestId("last-waiting")).toHaveCount(0);
       expect((await json("/api/scenes/last")).waiting).toEqual([]);
 
+      // Saved again, it keeps the receiver that is off the network under its name (#324); taken out by hand, it goes.
+      await page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`).getByTestId("scene-again").click();
+      const off = page.locator(`[data-testid="scene-device"][data-name="${SONGS}"]`);
+      await expect(off).toHaveText(`${SONGS} · off`);
+      await expect(page.locator(`[data-testid="draft-row"][data-rx^="${SONGS}/"]`)).toHaveCount(2);
+      await page.getByTestId("scene-save").click();
+      await expect(page.getByTestId("scene-confirm-text")).toHaveText(new RegExp(`Off the network, kept as saved: ${SONGS}\\.$`));
+      await page.getByTestId("scene-cancel").click();
+      await off.click();
+      await expect(off).toHaveCount(0);
+
       // "Use new names", confirmed: the scene takes them, logged; no device is touched.
       await page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`).getByTestId("scene-preview").click();
       await page.getByTestId("scene-rename").click();

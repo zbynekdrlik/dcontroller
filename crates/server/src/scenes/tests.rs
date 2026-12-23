@@ -94,7 +94,7 @@ fn names_are_trimmed_and_checked() {
 
 #[test]
 fn a_draft_holds_every_rx_channel_by_number_and_the_addresses() {
-    let s = draft(&site(), "snv", &["RX-A".into()]).unwrap();
+    let s = draft(&site(), "snv", &["RX-A".into()], None).unwrap().0;
     assert_eq!(
         s.rows,
         vec![
@@ -109,12 +109,52 @@ fn a_draft_holds_every_rx_channel_by_number_and_the_addresses() {
             .collect::<Vec<_>>(),
         vec![("rx-a", "10.0.0.2:4440"), ("tx-a", "10.0.0.3:4440")]
     );
-    let err = draft(&site(), "snv", &["rx-a".into(), "gone".into()]).unwrap_err();
+    let err = draft(&site(), "snv", &["rx-a".into(), "gone".into()], None).unwrap_err();
     assert!(err.contains("gone"), "{err}");
     // A listed device not read yet has no rows to save.
     let mut d = site();
     d.devices[0].channels = None;
-    assert!(draft(&d, "snv", &["rx-a".into()]).is_err());
+    assert!(draft(&d, "snv", &["rx-a".into()], None).is_err());
+}
+
+/// #324: OBS and vswitcher never run at once on a strih, so one of a
+/// scene's receivers is always off the network.
+#[test]
+fn a_scene_saved_again_keeps_the_rows_of_a_receiver_that_is_off() {
+    let mut there = site();
+    there.devices.push(dev(
+        "rx-b",
+        "10.0.0.4:4440",
+        vec![rx(1, "PA L", src("Out 2", "tx-a"), Some("connected"))],
+    ));
+    let names: Vec<String> = vec!["rx-b".into(), "rx-a".into()];
+    let (old, kept) = draft(&there, "snv", &names, None).unwrap();
+    assert!(kept.is_empty());
+    // rx-b goes off, rx-a is patched anew.
+    let mut now = site();
+    now.devices[0].channels.as_mut().unwrap().rx[0].source = src("Out 2", "tx-a");
+    let again: Vec<String> = vec!["RX-B".into(), "rx-a".into()];
+    let (new, kept) = draft(&now, "snv", &again, Some(&old)).unwrap();
+    assert_eq!(kept, ["rx-b"]);
+    assert_eq!(new.devices, ["rx-b", "rx-a"]);
+    assert_eq!(
+        new.rows,
+        vec![
+            row("rx-b", 1, "PA L", src("Out 2", "tx-a")),
+            row("rx-a", 1, "L", src("Out 1", "tx-a")),
+            row("rx-a", 2, "R", src("Out 2", "tx-a")),
+        ]
+    );
+    let mut at: Vec<_> = new.addresses.iter().map(|a| a.device.as_str()).collect();
+    at.sort_unstable();
+    assert_eq!(at, ["rx-a", "rx-b", "tx-a"]);
+    // One the stored scene does not hold has no rows to keep.
+    let err = draft(&now, "snv", &["rx-a".into(), "rx-c".into()], Some(&old)).unwrap_err();
+    assert!(err.contains("rx-c"), "{err}");
+    // One that is there and was not read may have changed.
+    let mut unread = there;
+    unread.devices[2].channels = None;
+    assert!(draft(&unread, "snv", &names, Some(&old)).is_err());
 }
 
 #[test]

@@ -183,7 +183,12 @@ pub fn rows_of(
 
 /// A scene to save from the live state of `names`: refused when one of
 /// them is not listed or not read yet (its rows would be missing).
-pub fn draft(devices: &api::Devices, name: &str, names: &[String]) -> Result<api::Scene, String> {
+pub fn draft(
+    devices: &api::Devices,
+    name: &str,
+    names: &[String],
+    _old: Option<&api::Scene>,
+) -> Result<(api::Scene, Vec<String>), String> {
     let (rows, addresses, missing) = rows_of(devices, names);
     if !missing.is_empty() {
         return Err(format!(
@@ -191,13 +196,14 @@ pub fn draft(devices: &api::Devices, name: &str, names: &[String]) -> Result<api
             missing.join(", ")
         ));
     }
-    Ok(api::Scene {
+    let scene = api::Scene {
         name: name.to_owned(),
         devices: names.to_vec(),
         rows,
         addresses,
         ..api::Scene::default()
-    })
+    };
+    Ok((scene, Vec::new()))
 }
 
 /// The rows the operator saw are the rows the devices report now.
@@ -568,7 +574,8 @@ impl Scenes {
         let names = settings::receivers(&req.devices, req.services.len()).map_err(bad)?;
         let old = store.scene(&name).map_err(SceneError::Store)?;
         let (now, _) = live(dante, &names);
-        let mut scene = draft(&now, &name, &names).map_err(SceneError::Refused)?;
+        let (mut scene, kept) =
+            draft(&now, &name, &names, old.as_ref()).map_err(SceneError::Refused)?;
         let values;
         (scene.settings, values) = self
             .settings
@@ -577,6 +584,7 @@ impl Scenes {
         let over = old.map(|old| api::SceneOver {
             saved_at: old.saved_at,
             gone: settings::gone(&old, &scene),
+            kept,
         });
         info!(%name, devices = ?names, rows = scene.rows.len(), services = ?req.services, ?over, "scene: draft");
         Ok(api::SceneDraft {
@@ -691,7 +699,7 @@ impl Scenes {
             )
             .map_err(SceneError::Refused)?;
         let (now, _) = live(dante, &names);
-        let mut scene = draft(&now, &name, &names)
+        let (mut scene, _) = draft(&now, &name, &names, None)
             .map_err(SceneError::Refused)
             .map_err(refuse)?;
         if !same_rows(&scene.rows, &req.rows) {
