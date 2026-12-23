@@ -1,26 +1,49 @@
 """dcontroller#329 -- vswitcher as the program that cuts on a strih in OBS's place: what the rig test and the rig check
 read of it, in the shapes they read of an OBS box. Only GETs on its port (its docs/API.md; the status is the rig's service
-contract v2). A strih is read from OBS while OBS says `state: on`, else from the vswitcher that says it.
+contract v2). A strih is read from the vswitcher that says `state: on` unless OBS says it too and gets the cameras:
+an OBS that crashed goes on saying `on`.
 
 GET is the caller's `get(url, quiet)` -> a JSON object or list, {} for no answer.
 """
 from __future__ import annotations
 
 import re
+import time
 
 APP = "vswitcher"
 PORT = 8780
 OBS_PORT = 8899
+OBS_COUNTS_S = 7  # OBS's log gives its counts every 5 s
 
 
 def cutting(get, host: str) -> dict | None:
-    """The status of the vswitcher that cuts on HOST, None when none runs there, it is off, or OBS is on: that one cuts."""
+    """The status of the vswitcher that cuts on HOST, None when none runs there, it is off, or OBS cuts."""
     def on(port: int, app: str) -> dict | None:
         status = get(f"http://{host}:{port}/api/status", quiet=True)
         return status if isinstance(status, dict) and status.get("app") == app and status.get("state") == "on" else None
 
     found = on(PORT, APP)
-    return found if found and not on(OBS_PORT, "obs") else None
+    return None if found and on(OBS_PORT, "obs") and _obs_gets_cameras(get, host) else found
+
+
+def _obs_gets_cameras(get, host: str) -> bool:
+    """Whether OBS's pictures of a camera grow (the server's `vswitcher::on` decides by the same). A read that fails says
+    nothing and is asked once more; an OBS not read twice gets none."""
+    def pictures() -> dict | None:
+        read = get(f"http://{host}:{OBS_PORT}/video-connections.json")
+        lines = read.get("connections") if isinstance(read, dict) else None
+        return {(read.get("run_id"), c.get("id")): c["frames_received"] for c in lines if isinstance(c, dict)
+                and c.get("direction") == "in" and c.get("source") and isinstance(c.get("frames_received"), int)
+                } if isinstance(lines, list) else None
+
+    before = pictures()
+    for _ in range(2):
+        time.sleep(OBS_COUNTS_S)
+        now = pictures()
+        if before is not None and now is not None:
+            return any(n > before.get(line, n) for line, n in now.items())
+        before = before if now is None else now
+    return False
 
 
 def _cameras(get, host: str) -> list:
@@ -47,7 +70,7 @@ def side(get, host: str, status: dict) -> dict:
     """What rig_links_check reads of a strih: its links and vswitcher's version. Its counts begin with its run."""
     since = {"counters_since": status.get("run_id"), "direction": "in"}
     # a picture that came and could not be read is one of `lost`
-    links = [dict(_kept(c, CAMERA), **since, kind="jxs", sink_input=f"JXS {c.get('camera')} src", source=c.get("camera"),
+    links = [dict({"jxs_lost_frames": None, **_kept(c, CAMERA)}, **since, kind="jxs", sink_input=f"JXS {c.get('camera')} src", source=c.get("camera"),
                   jxs_undecodable=0) for c in _cameras(get, host)]
     sound = _state(get, host).get("sound")
     if isinstance(sound, dict) and "packets" in sound:

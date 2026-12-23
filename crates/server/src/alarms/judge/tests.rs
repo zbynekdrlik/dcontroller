@@ -931,6 +931,55 @@ fn a_strih_that_vswitcher_cuts_is_judged_as_an_obs_box_by_its_own_name() {
 }
 
 #[test]
+fn a_dead_vswitcher_is_not_its_whole_pc_while_another_service_there_answers() {
+    // #329: the node is read from vswitcher's own port, so it falls silent
+    // with it, where OBS's follower answers on.
+    let mut r = well();
+    let n = r.video.nodes.iter_mut().find(|n| n.name == "strih-snv");
+    n.unwrap().kind = "vswitcher".into();
+    let on = |port: u16, app: &str| {
+        service(
+            &format!("{STRIH}:{port}"),
+            json!({"app": app, "health": "ok",
+                "machine": {"name": "strih-snv", "addresses": [STRIH]}}),
+        )
+    };
+    r.services.push(on(8780, "vswitcher"));
+    let i = r.services.len() - 1;
+    r.services.push(on(8893, "machine"));
+    node_down(&mut r, "strih-snv");
+    down(&mut r.services[i]);
+    let said = |r: &Reads| match look(r).get("silent:strih-snv") {
+        Some(Verdict::Wrong(w)) => (w.words.clone(), w.project.clone()),
+        v => panic!("{v:?}"),
+    };
+    assert_eq!(
+        said(&r),
+        (
+            "vswitcher on strih-snv does not run".into(),
+            "vswitcher".into()
+        )
+    );
+    // Another program of that PC that fails then is said by itself.
+    let shading = format!("{STRIH}:8770");
+    let mut two = r.clone();
+    down(two.services.iter_mut().find(|s| s.id == shading).unwrap());
+    let l = look(&two);
+    assert!(
+        matches!(l.get("event:shading"), Some(Verdict::Wrong(_))),
+        "{:?}",
+        l.get("event:shading")
+    );
+    // With nothing on that PC answering, the PC is what is gone.
+    host_down(&mut r, STRIH);
+    assert!(
+        said(&r).0.starts_with("strih-snv: no answer"),
+        "{:?}",
+        said(&r)
+    );
+}
+
+#[test]
 fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
     // 20.12.2026 20:26:03-20:29:54 strih's OBS was down while camera-box's
     // log follower on its port answered: five alarms, none said OBS.

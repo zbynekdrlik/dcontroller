@@ -983,6 +983,9 @@ fn run(
     let mut qlog: HashMap<String, QualityLog> = HashMap::new();
     // Per connection: what its reads said of its frames (#259).
     let mut arrivals: HashMap<String, Arrivals> = HashMap::new();
+    // Each strih's OBS beside a vswitcher that is on: its run and the
+    // pictures of the cameras it had got at the round before (#329).
+    let mut obs_pictures: HashMap<String, vswitcher::Pictures> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         // An unread list is asked again on the next round, not a minute on.
         let unread = latest
@@ -1051,7 +1054,22 @@ fn run(
                 break;
             }
             // The strih that vswitcher cuts is read from it (#329).
-            let cuts = vswitcher::on(l, &known);
+            let held = {
+                let st = latest.read().unwrap_or_else(|e| e.into_inner());
+                st.nodes
+                    .iter()
+                    .any(|(n, _)| n.name == l.name && n.kind == api::VSWITCHER)
+            };
+            // Whether OBS gets the cameras' pictures, asked only while both
+            // programs say they are on: more than at the round before.
+            let was = obs_pictures.remove(&l.name);
+            let cuts = vswitcher::on(l, &known, held, || {
+                let r = ask(&agent, &l.url).and_then(|b| parse_node(&b)).ok()?;
+                let now = vswitcher::pictures(&r, &cameras);
+                let grew = was.as_ref().and_then(|w| now.grew(w));
+                obs_pictures.insert(l.name.clone(), now);
+                grew
+            });
             let read = match cuts {
                 Some(s) => ask(&agent, &vswitcher::url(s))
                     .and_then(|b| vswitcher::read(&b, &l.name, s, &cameras, t)),
@@ -1065,7 +1083,9 @@ fn run(
             if st.nodes[slot].0.kind != kind {
                 info!(node = %l.name, was = %st.nodes[slot].0.kind, now = %kind, from = %cuts.map_or(l.url.as_str(), |s| s.id.as_str()), "video: the node is read from another program");
                 st.nodes[slot].0.kind = kind.to_owned();
-                // What the other one counted before is no loss of now.
+                // The other one's run is not this one's, and what it
+                // counted before is no loss of now.
+                st.nodes[slot].0.run_id = None;
                 let of = |id: &String| st.conns.get(id).is_some_and(|c| c.node == l.name);
                 counters.retain(|id, _| !of(id));
                 arrivals.retain(|id, _| !of(id));

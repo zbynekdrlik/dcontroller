@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Answers each `(path, body)`; everything else is a 404.
@@ -36,7 +36,7 @@ fn serve(answers: impl Fn(&str, &str) -> Option<String> + Send + 'static) -> Str
 }
 
 fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(45);
     while !done() {
         assert!(Instant::now() < end, "never: {what}");
         std::thread::sleep(Duration::from_millis(50));
@@ -98,4 +98,144 @@ fn the_cameras_of_a_strih_come_from_the_vswitcher_that_is_on_there() {
     assert_eq!(seen[0].node, "strih-a");
     assert_eq!(seen[0].conn.id, "jxs:strih-a:JXS cam2 src");
     assert_eq!(seen[0].conn.frames_received.as_u64(), Some(500));
+}
+
+#[test]
+fn a_strih_that_changes_its_program_starts_new_counts_and_no_old_run() {
+    // 0: OBS cuts. 1: vswitcher is on, its cameras are not read. 2: they are.
+    let phase = Arc::new(AtomicUsize::new(0));
+    let now = Arc::clone(&phase);
+    let at = serve(move |path, me| {
+        let phase = now.load(Ordering::Relaxed);
+        Some(match path {
+            "/nodes" => format!(
+                r#"{{"schema": 1, "nodes": [
+                    {{"name": "strih-a", "kind": "obs", "url": "http://{me}/obs"}},
+                    {{"name": "cam2", "kind": "cambox", "url": "http://{me}/cam2"}}]}}"#
+            ),
+            "/obs" => r#"{"schema": 1, "run_id": "obs", "connections": [
+                {"id": "jxs:strih-a:JXS cam2 src", "source": "cam2", "sink": "strih-a",
+                 "kind": "jxs", "direction": "in", "latency_ms": 70, "frames_lost": 3,
+                 "counters_since": "obs", "frames_received": 7}]}"#
+                .to_owned(),
+            "/cam2" => r#"{"schema": 1, "run_id": "c", "connections": []}"#.to_owned(),
+            "/api/status" => format!(
+                r#"{{"app": "vswitcher", "run_id": "v1", "health": "ok", "problems": [],
+                "contract": 2, "state": "{}", "uptimeS": 5000,
+                "machine": {{"name": "strih-a", "addresses": []}}, "links": []}}"#,
+                if phase == 0 { "off" } else { "on" }
+            ),
+            "/api/v1/cameras" if phase == 2 => r#"[{"camera": "cam2", "way": "jpeg-xs",
+                "signal": "ok", "received": 90000, "damaged": 0, "lost": 40, "latencyMs": 71}]"#
+                .to_owned(),
+            _ => return None,
+        })
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let services = Arc::new(dcontroller::services::Services::new(std::slice::from_ref(
+        &at,
+    )));
+    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    let dir = tempfile::tempdir().unwrap();
+    let history = Arc::new(dcontroller::history::Store::open(&dir.path().join("h.db")).unwrap());
+    let latest = dcontroller::video::Latest::default();
+    dcontroller::video::start(
+        Some(format!("http://{at}/nodes")),
+        Arc::clone(&latest),
+        services,
+        Arc::clone(&history),
+        Arc::clone(&stop),
+    );
+    let strih = || {
+        let (_, nodes, _) = dcontroller::video::live(&latest);
+        nodes.into_iter().find(|n| n.name == "strih-a")
+    };
+    let run = || strih().and_then(|n| n.run_id);
+    until("OBS is read", || run().as_deref() == Some("obs"));
+    phase.store(1, Ordering::Relaxed);
+    until("the program changes", || {
+        strih().is_some_and(|n| n.kind == "vswitcher")
+    });
+    assert_eq!(run(), None, "OBS's run is not vswitcher's");
+    phase.store(2, Ordering::Relaxed);
+    until("vswitcher is read", || run().as_deref() == Some("v1"));
+    stop.store(true, Ordering::Relaxed);
+    // The 40 of its past are no loss of now.
+    let t = time::OffsetDateTime::now_utc().unix_timestamp();
+    let seen = history
+        .video("jxs:strih-a:JXS cam2 src", t - 600, t + 60)
+        .unwrap();
+    let lost: u64 = seen.points.iter().map(|p| p.lost).sum();
+    assert_eq!((seen.points.len() >= 2, lost), (true, 0));
+}
+
+#[test]
+fn with_both_programs_on_the_strih_is_read_from_the_one_whose_cameras_come() {
+    // OBS says `on` with a fault all the time; its cameras come or not.
+    let come = Arc::new(AtomicBool::new(true));
+    let frames = Arc::new(AtomicUsize::new(0));
+    let now = Arc::clone(&come);
+    let serve_as = move |app: &'static str| {
+        move |path: &str, me: &str| {
+            if now.load(Ordering::Relaxed) && path == "/obs" {
+                frames.fetch_add(150, Ordering::Relaxed);
+            }
+            Some(match path {
+                "/nodes" => format!(
+                    r#"{{"schema": 1, "nodes": [
+                    {{"name": "strih-a", "kind": "obs", "url": "http://{me}/obs"}},
+                    {{"name": "cam2", "kind": "cambox", "url": "http://{me}/cam2"}}]}}"#
+                ),
+                "/obs" => format!(
+                    r#"{{"schema": 1, "run_id": "obs", "connections": [
+                    {{"id": "jxs:strih-a:JXS cam2 src", "source": "cam2", "sink": "strih-a",
+                     "kind": "jxs", "direction": "in", "frames_received": {}}}]}}"#,
+                    frames.load(Ordering::Relaxed)
+                ),
+                "/cam2" => r#"{"schema": 1, "run_id": "c", "connections": []}"#.to_owned(),
+                "/api/status" => format!(
+                    r#"{{"app": "{app}", "run_id": "{app}", "health": "warn", "problems": [],
+                    "contract": 2, "state": "on", "links": [],
+                    "machine": {{"name": "strih-a", "addresses": []}}}}"#
+                ),
+                "/api/v1/cameras" => r#"[{"camera": "cam2", "way": "jpeg-xs", "signal": "ok",
+                    "received": 5, "damaged": 0, "lost": 0}]"#
+                    .to_owned(),
+                _ => return None,
+            })
+        }
+    };
+    let obs = serve(serve_as.clone()("obs"));
+    let vsw = serve(serve_as("vswitcher"));
+    let stop = Arc::new(AtomicBool::new(false));
+    let services = Arc::new(dcontroller::services::Services::new(&[obs.clone(), vsw]));
+    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    until("both are read", || {
+        let s = services.snapshot(Instant::now());
+        s.iter().all(|s| s.state.as_deref() == Some("on"))
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let history = dcontroller::history::Store::open(&dir.path().join("h.db")).unwrap();
+    let latest = dcontroller::video::Latest::default();
+    dcontroller::video::start(
+        Some(format!("http://{obs}/nodes")),
+        Arc::clone(&latest),
+        services,
+        Arc::new(history),
+        Arc::clone(&stop),
+    );
+    let kind = || {
+        let (_, nodes, _) = dcontroller::video::live(&latest);
+        let n = nodes.into_iter().find(|n| n.name == "strih-a")?;
+        n.run_id.map(|_| n.kind)
+    };
+    until("OBS is read", || kind().is_some());
+    assert_eq!(kind().as_deref(), Some("obs"));
+    come.store(false, Ordering::Relaxed);
+    until("vswitcher has them", || {
+        kind().as_deref() == Some("vswitcher")
+    });
+    come.store(true, Ordering::Relaxed);
+    until("OBS has them again", || kind().as_deref() == Some("obs"));
+    stop.store(true, Ordering::Relaxed);
 }

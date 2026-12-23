@@ -12,6 +12,8 @@
 //! `GET /api/v1/cameras` (vswitcher's docs/API.md): for each camera its
 //! `way`, its `signal` and counts since the start of vswitcher.
 
+use std::collections::HashMap;
+
 use dcontroller_api as api;
 use dcontroller_api::service::Service;
 use serde::Deserialize;
@@ -24,27 +26,69 @@ pub const APP: &str = api::VSWITCHER;
 const CAMERAS: &str = "/api/v1/cameras";
 
 /// The vswitcher that cuts on the machine of `node`: one the services
-/// name there and that said `on` in its newest answer, while no OBS there
-/// says it is on: that one has the cameras (a vswitcher tried beside it,
-/// or one that ended without a word). One that stopped answering with no
-/// OBS on still counts, so its silence is said; one that is off gives the
-/// node back to its own URL.
-pub fn on<'a>(node: &Listed, services: &'a [Service]) -> Option<&'a Service> {
+/// name there and that said `on` in its newest answer; `held`: the node is
+/// read from it now. Beside an OBS there that says it is on too,
+/// neither word can be trusted alone (OBS's status follows its log and says
+/// `on` after a crash; a vswitcher may end without a word), so the one the
+/// cameras come to has the strih. `obs_gets` says whether OBS's pictures
+/// of them grow, `None` while that is not known: then it stays as it is.
+///
+/// A vswitcher that stopped answering keeps the strih it had, so its
+/// silence is said, and never takes one: it may have ended long ago.
+pub fn on<'a>(
+    node: &Listed,
+    services: &'a [Service],
+    held: bool,
+    obs_gets: impl FnOnce() -> Option<bool>,
+) -> Option<&'a Service> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if !same(&node.kind, api::OBS) {
         return None;
     }
-    let mut there = services.iter().filter(|s| {
-        s.state.as_deref() == Some("on")
-            && s.machine
-                .as_ref()
-                .is_some_and(|m| same(&m.name, &node.name))
-    });
-    let is = |s: &Service, app: &str| s.app.as_deref().is_some_and(|a| same(a, app));
-    if there.clone().any(|s| is(s, api::OBS) && s.error.is_none()) {
-        return None;
+    let there = |app: &str| {
+        services.iter().find(|s| {
+            s.app.as_deref().is_some_and(|a| same(a, app))
+                && s.state.as_deref() == Some("on")
+                && s.machine
+                    .as_ref()
+                    .is_some_and(|m| same(&m.name, &node.name))
+        })
+    };
+    let s = there(APP)?;
+    let silent = s.error.is_some();
+    let obs_on = there(api::OBS).is_some_and(|o| o.error.is_none());
+    let cuts = if silent && !held {
+        false
+    } else if obs_on {
+        obs_gets().map_or(held, |gets| !gets)
+    } else {
+        true
+    };
+    cuts.then_some(s)
+}
+
+/// The pictures of the venue's cameras that `read` counts, by line.
+#[derive(Debug, PartialEq)]
+pub struct Pictures(String, HashMap<String, u64>);
+
+impl Pictures {
+    /// Whether a line's grew since `was`, `None` when `was` is another
+    /// run's. By line: one opened again counts anew.
+    pub fn grew(&self, was: &Pictures) -> Option<bool> {
+        let more = |(id, n): (&String, &u64)| was.1.get(id).is_some_and(|w| n > w);
+        (self.0 == was.0).then(|| self.1.iter().any(more))
     }
-    there.find(|s| is(s, APP))
+}
+
+pub fn pictures(read: &NodeRead, cameras: &[&str]) -> Pictures {
+    let lines = read
+        .connections
+        .iter()
+        .filter(|c| c.direction == "in")
+        .filter(|c| cameras.iter().any(|x| x.eq_ignore_ascii_case(&c.source)))
+        .filter_map(|c| Some((c.id.clone(), c.frames_received.as_u64()?)))
+        .collect();
+    Pictures(read.run_id.clone(), lines)
 }
 
 /// Where what comes from its cameras is read.
@@ -52,15 +96,15 @@ pub fn url(s: &Service) -> String {
     format!("http://{}{CAMERAS}", s.id)
 }
 
-/// One camera as `/api/v1/cameras` gives it. Its numbers as read: one that
-/// is not there (NDI names no damaged or lost picture) or of another type
-/// never refuses the read.
+/// One camera as `/api/v1/cameras` gives it. As read: a field that is not
+/// there (NDI names no damaged or lost picture) or of another type never
+/// refuses the read.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Camera {
-    camera: String,
-    way: String,
-    signal: String,
+    camera: Value,
+    way: Value,
+    signal: Value,
     received: Value,
     damaged: Value,
     lost: Value,
@@ -68,7 +112,7 @@ struct Camera {
     repeated: Value,
     /// From the capture to the program (asked for in #329); a line without
     /// it is not measured.
-    latency_ms: Option<f64>,
+    latency_ms: Value,
     resend_hold_ms: Value,
     asked: Value,
     asked_slices: Value,
@@ -86,7 +130,7 @@ pub fn read(
     cameras: &[&str],
     now: i64,
 ) -> Result<NodeRead, String> {
-    let found: Vec<Camera> =
+    let found: Vec<Value> =
         serde_json::from_str(body).map_err(|e| format!("its cameras are not read: {e}"))?;
     let run_id = s.run_id.clone().unwrap_or_default();
     let began = s
@@ -101,8 +145,12 @@ pub fn read(
         });
     let connections = found
         .into_iter()
-        .filter(|c| cameras.iter().any(|x| x.eq_ignore_ascii_case(&c.camera)))
-        .map(|c| line(c, node, &run_id))
+        .filter_map(|v| serde_json::from_value::<Camera>(v).ok())
+        .filter_map(|c| {
+            let name = c.camera.as_str()?.to_owned();
+            let ours = cameras.iter().any(|x| x.eq_ignore_ascii_case(&name));
+            ours.then(|| line(name, c, node, &run_id))
+        })
         .collect();
     Ok(NodeRead {
         run_id,
@@ -112,16 +160,22 @@ pub fn read(
     })
 }
 
-fn line(c: Camera, node: &str, run_id: &str) -> ConnRead {
-    let ndi = c.way.eq_ignore_ascii_case("ndi");
+fn line(camera: String, c: Camera, node: &str, run_id: &str) -> ConnRead {
+    let ndi = c
+        .way
+        .as_str()
+        .is_some_and(|w| w.eq_ignore_ascii_case("ndi"));
     let (kind, input) = if ndi {
-        ("ndi", format!("NDI {}", c.camera))
+        ("ndi", format!("NDI {camera}"))
     } else {
-        ("jxs", format!("JXS {} src", c.camera))
+        ("jxs", format!("JXS {camera} src"))
     };
     let count = |v: &Value| v.as_u64().unwrap_or(0);
-    let (health, problem) = match c.signal.as_str() {
-        "ok" => ("ok", None),
+    // A line whose losses are not said (NDI's never are) must not read as
+    // a clean one: it is not measured.
+    let measured = c.lost.is_u64() && c.damaged.is_u64();
+    let (health, problem) = match c.signal.as_str().unwrap_or("") {
+        "ok" if measured => ("ok", None),
         "late" => ("warn", Some("pictures come late")),
         "lost" => ("bad", Some("no picture for over half a second")),
         "off" => ("bad", Some("no picture yet")),
@@ -130,12 +184,12 @@ fn line(c: Camera, node: &str, run_id: &str) -> ConnRead {
     let judged = !ndi && !health.is_empty();
     ConnRead {
         id: format!("{kind}:{node}:{input}"),
-        source: c.camera,
+        source: camera,
         sink: node.to_owned(),
         sink_input: input,
         kind: kind.to_owned(),
         direction: "in".to_owned(),
-        latency_ms: c.latency_ms.filter(|l| l.is_finite()),
+        latency_ms: c.latency_ms.as_f64().filter(|_| measured),
         frames_lost: count(&c.lost),
         slices_concealed: count(&c.damaged),
         frames_duplicated: count(&c.repeated),
@@ -187,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_strih_is_read_from_the_vswitcher_that_is_on_there() {
-        let at = |s: Service, l: &Listed| on(l, &[s]).map(url);
+        let at = |s: Service, l: &Listed| on(l, &[s], true, || panic!("no OBS is on")).map(url);
         assert_eq!(
             at(vswitcher("on"), &strih()).as_deref(),
             Some("http://10.0.0.2:8780/api/v1/cameras")
@@ -221,29 +275,111 @@ mod tests {
         assert_eq!(at(vswitcher("on"), &camera), None);
     }
 
-    #[test]
-    fn a_strih_whose_obs_says_it_is_on_is_obss() {
-        // Live 23.12.2026: vswitcher ended without a word, OBS cut again.
-        let obs = |state: &str, error: Option<&str>| Service {
+    fn obs(state: &str, error: Option<&str>) -> Service {
+        Service {
             id: "10.0.0.2:8899".into(),
             app: Some("OBS".into()),
             error: error.map(str::to_owned),
             ..vswitcher(state)
-        };
-        let gone = Service {
+        }
+    }
+
+    /// One that said `on` and answers no more.
+    fn gone() -> Service {
+        Service {
             error: Some("refused".into()),
             ..vswitcher("on")
-        };
-        let at = |s: &[Service]| on(&strih(), s).is_some();
-        assert!(!at(&[gone.clone(), obs("on", None)]));
-        // A vswitcher tried beside an OBS that cuts.
-        assert!(!at(&[vswitcher("on"), obs("on", None)]));
-        // An OBS that is off, that stopped answering, or of another PC.
-        assert!(at(&[gone.clone(), obs("off", None)]));
-        assert!(at(&[vswitcher("on"), obs("on", Some("refused"))]));
+        }
+    }
+
+    #[test]
+    fn a_strih_is_vswitchers_while_no_obs_there_says_it_is_on() {
+        let at = |s: &[Service], held| on(&strih(), s, held, || panic!("asked")).is_some();
         let mut other = obs("on", None);
         other.machine.as_mut().unwrap().name = "strih-b".into();
-        assert!(at(&[gone, other]));
+        // Off, silent, of another PC.
+        for o in [obs("off", None), obs("on", Some("refused")), other] {
+            for held in [true, false] {
+                assert!(at(&[vswitcher("on"), o.clone()], held));
+            }
+            // A silent vswitcher keeps a strih, so its silence is said, and
+            // never takes one: it may have ended long ago.
+            assert!(at(&[gone(), o.clone()], true));
+            assert!(!at(&[gone(), o], false));
+        }
+    }
+
+    #[test]
+    fn with_both_on_the_strih_is_the_ones_whose_cameras_come() {
+        let at = |v: Service, held, gets| {
+            on(&strih(), &[v, obs("on", None)], held, move || gets).is_some()
+        };
+        for held in [true, false] {
+            // OBS gets the cameras, whatever its health: a vswitcher tried
+            // beside it, or one it took over from.
+            assert!(!at(vswitcher("on"), held, Some(true)));
+            assert!(!at(gone(), held, Some(true)));
+            // OBS crashed (its status follows its log and says `on` still),
+            // or runs without its cameras (live 23.12.2026 16:20 CET).
+            assert!(at(vswitcher("on"), held, Some(false)));
+            // Not known yet: as it is.
+            assert_eq!(at(vswitcher("on"), held, None), held);
+        }
+        // Both dead: the one that cut last is said.
+        assert!(at(gone(), true, Some(false)));
+        // One that ended long ago is not asked after.
+        assert!(!at(gone(), false, Some(false)));
+    }
+
+    #[test]
+    fn the_pictures_obs_gets_are_those_of_the_venues_cameras() {
+        let line = |source: &str, direction: &str, n: Value| ConnRead {
+            id: format!("{source}/{direction}"),
+            source: source.into(),
+            direction: direction.into(),
+            frames_received: n,
+            ..ConnRead::default()
+        };
+        let read = |run: &str, two: Value, three: u64, graphics: u64| {
+            let r = NodeRead {
+                run_id: run.into(),
+                connections: vec![
+                    line("cam2", "in", two),
+                    line("CAM3", "in", json!(three)),
+                    line("cam3", "out", json!(graphics)),
+                    // Graphics come to an OBS that has no camera.
+                    line("", "in", json!(graphics)),
+                ],
+                ..NodeRead::default()
+            };
+            pictures(&r, &["cam2", "cam3"])
+        };
+        let was = read("r1", json!(900), 900, 900);
+        let grew = |now: Pictures| now.grew(&was);
+        assert_eq!(grew(read("r1", json!(900), 1050, 900)), Some(true));
+        assert_eq!(grew(read("r1", json!(900), 900, 1050)), Some(false));
+        assert_eq!(grew(read("r1", Value::Null, 900, 900)), Some(false));
+        // An input opened again counts anew; the other goes on.
+        assert_eq!(grew(read("r1", json!(5), 1050, 900)), Some(true));
+        assert_eq!(grew(read("r2", json!(5), 5, 5)), None);
+    }
+
+    #[test]
+    fn an_odd_field_never_refuses_the_read_and_what_is_not_said_is_not_measured() {
+        let body = r#"[{"camera": "cam2", "way": "jpeg-xs", "signal": null, "received": 9,
+            "damaged": 0, "lost": 0, "latencyMs": "70"}, 7, {"way": "ndi"},
+            {"camera": "cam3", "way": "jpeg-xs", "signal": "ok", "received": 9,
+             "damaged": 0, "latencyMs": 70},
+            {"camera": "cam4", "way": "ndi", "signal": "ok", "received": 9, "latencyMs": 90},
+            {"camera": "cam5", "way": "jpeg-xs", "signal": "ok", "received": 9,
+             "damaged": 0, "lost": 0, "latencyMs": 70}]"#;
+        let cams = ["cam2", "cam3", "cam4", "cam5"];
+        let r = read(body, "strih-a", &vswitcher("on"), &cams, 0).unwrap();
+        // A line whose losses are not said never reads as a clean one.
+        let ms: Vec<_> = r.connections.iter().map(|c| c.latency_ms).collect();
+        assert_eq!(ms, [None, None, None, Some(70.0)]);
+        let ok = |i: usize| r.connections[i].quality_health == json!("ok");
+        assert_eq!((ok(1), ok(3)), (false, true));
     }
 
     /// The answer of vswitcher's docs/API.md.
@@ -289,7 +425,7 @@ mod tests {
     #[test]
     fn what_a_later_vswitcher_says_of_latency_and_resend_is_read() {
         let body = r#"[{"camera": "cam2", "way": "jpeg-xs", "signal": "lost", "received": 9,
-            "damaged": "?", "latencyMs": 70.5, "resendHoldMs": 27, "asked": 8,
+            "damaged": 0, "lost": 0, "asked": 8, "latencyMs": 70.5, "resendHoldMs": 27,
             "askedSlices": 5, "recovered": 4, "tooLate": 1}]"#;
         let r = read(body, "strih-a", &vswitcher("on"), &["cam2"], 0).unwrap();
         let c = &r.connections[0];
