@@ -460,7 +460,7 @@ pub fn read(
 /// Refused when a receiver of `kept` (off the network, its rows kept by a
 /// save) is surely renamed: its rows would stay under a name that does not
 /// come back, beside live rows that name the new one (#324).
-pub fn none_renamed(fates: &Fates, kept: &[String]) -> Result<(), String> {
+pub fn none_renamed(_old: &api::Scene, fates: &Fates, kept: &[String]) -> Result<(), String> {
     for name in kept {
         if let Some(Fate::Renamed { new, by }) = fates.of(name) {
             return Err(format!(

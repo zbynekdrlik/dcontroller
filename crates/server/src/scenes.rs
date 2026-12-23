@@ -193,7 +193,7 @@ fn draft_over(
     let (scene, kept) = draft(now, name, names, old).map_err(SceneError::Refused)?;
     if let Some(old) = old.filter(|_| !kept.is_empty()) {
         let (_, fates) = renames::read(store, old, now).map_err(SceneError::Store)?;
-        renames::none_renamed(&fates, &kept).map_err(SceneError::Refused)?;
+        renames::none_renamed(old, &fates, &kept).map_err(SceneError::Refused)?;
     }
     Ok((scene, kept))
 }
