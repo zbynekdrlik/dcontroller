@@ -377,7 +377,7 @@ pub fn LeaderNote(device: String) -> impl IntoView {
     move || {
         n.leader_note
             .get()
-            .filter(|(of, ..)| *of == device)
+            .filter(|(of, ..)| crate::hist::same_name(of, &device))
             .map(|(_, text, ok)| {
                 view! { <span class=if ok { "muted small" } else { "bad small" } data-testid="map-leader-note">{text}</span> }
             })
