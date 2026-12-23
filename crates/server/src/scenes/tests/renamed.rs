@@ -939,6 +939,25 @@ fn an_app_listed_beside_the_old_name_is_never_its_new_name() {
         st.remember(1000 + 30 * pass, &[dasio.clone(), wall_on.clone()])
             .unwrap();
     }
+    // The PC starts again without wall-songs and dasio takes its port: the
+    // rename alarm, its re-route and the absent list say off too.
+    let mut moved = dasio.clone();
+    moved.address = "10.0.0.126:4441".into();
+    moved.channels.as_mut().unwrap().rx[0].source = Some(api::Source {
+        device: wall.into(),
+        channel: "01".into(),
+    });
+    let on = std::slice::from_ref(&moved);
+    let (absent, moved_to) = crate::known::absent_and_renamed(&st, on, 1700);
+    assert_eq!(
+        absent
+            .iter()
+            .map(|a| a.device.name.as_str())
+            .collect::<Vec<_>>(),
+        [wall]
+    );
+    assert!(moved_to.is_empty(), "{moved_to:?}");
+    assert!(crate::known::renamed(&st, on).is_empty());
     // The next passes list dasio alone: that never undoes it.
     st.remember(1600, std::slice::from_ref(&dasio)).unwrap();
     assert_eq!(
@@ -954,7 +973,40 @@ fn an_app_listed_beside_the_old_name_is_never_its_new_name() {
     }
     assert!(renamed(fate(&st, std::slice::from_ref(&dasio))));
 
-    // A name forgotten, or carried to a new one, starts anew.
+    // Moments add up to nothing: only passes in a row count.
+    let st = Store::memory().unwrap();
+    for time in 0..5 {
+        for pass in 0..4 {
+            st.remember(
+                1000 + 3600 * time + 30 * pass,
+                &[dasio.clone(), wall_on.clone()],
+            )
+            .unwrap();
+        }
+    }
+    assert!(renamed(fate(&st, std::slice::from_ref(&dasio))));
+
+    // Two names of one port are one app, however long the old one lingers.
+    let mut old = wall_on.clone();
+    old.address = dasio.address.clone();
+    let st = Store::memory().unwrap();
+    for pass in 0..20 {
+        st.remember(1000 + 30 * pass, &[dasio.clone(), old.clone()])
+            .unwrap();
+    }
+    assert!(renamed(fate(&st, std::slice::from_ref(&dasio))));
+
+    // A name carried to a new one starts anew.
+    let st = Store::memory().unwrap();
+    for pass in 0..20 {
+        st.remember(1000 + 30 * pass, &[dasio.clone(), wall_on.clone()])
+            .unwrap();
+    }
+    st.carry_name(wall, "wall-new").unwrap();
+    st.remember(1600, std::slice::from_ref(&wall_on)).unwrap();
+    assert!(renamed(fate(&st, std::slice::from_ref(&dasio))));
+
+    // So does a name forgotten.
     let st = Store::memory().unwrap();
     for pass in 0..20 {
         st.remember(1000 + 30 * pass, &[dasio.clone(), wall_on.clone()])
