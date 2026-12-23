@@ -186,14 +186,21 @@ async fn post_empty<Q: serde::Serialize>(url: &str, req: &Q) -> Result<(), Strin
 }
 
 /// The end of a save's question when it replaces the scene saved `when`:
-/// the receivers and services only that one has are named.
-pub fn over_words(when: &str, gone: &[String], _kept: &[String]) -> String {
-    let gone = if gone.is_empty() {
-        String::new()
-    } else {
-        format!(" No longer in it: {}.", gone.join(", "))
+/// what only that one has is named, and the receivers that are off the
+/// network, whose saved rows stay (#324).
+pub fn over_words(when: &str, gone: &[String], kept: &[String]) -> String {
+    let named = |what: &str, names: &[String]| {
+        if names.is_empty() {
+            String::new()
+        } else {
+            format!(" {what}: {}.", names.join(", "))
+        }
     };
-    format!(", over the one of {when}?{gone}")
+    format!(
+        ", over the one of {when}?{}{}",
+        named("No longer in it", gone),
+        named("Off the network, kept as saved", kept)
+    )
 }
 
 /// A confirmation the operator is asked for.
@@ -353,12 +360,21 @@ pub fn held_of(offered: &[String], held: &[String]) -> Vec<String> {
 }
 
 /// The receivers a scene that holds `held` is saved again with: by the
-/// name they have in `there`.
+/// name they have in `there`, one that is off the network by its own
+/// (#324).
 pub fn again_of(there: &[String], held: &[String]) -> Vec<String> {
-    held_of(there, held)
+    held.iter()
+        .map(|h| {
+            there
+                .iter()
+                .find(|t| t.eq_ignore_ascii_case(h))
+                .unwrap_or(h)
+        })
+        .cloned()
+        .collect()
 }
 
-/// Fills the form with `s`'s receivers and services that are there now and
+/// Fills the form with `s`'s receivers and its services that are there and
 /// shows what a save over it would hold.
 fn save_again(p: Page, ctl: Ctl, s: &Scene) {
     let there = ctl.devices.with_untracked(|d| match d {
@@ -600,9 +616,13 @@ fn SavePanel(p: Page) -> impl IntoView {
             Some(Ok(d)) => receivers(d),
             _ => Vec::new(),
         });
-        names
-            .into_iter()
-            .map(|n| {
+        // A chosen one that is off the network can still be taken out.
+        let mut off = p.chosen.get();
+        off.retain(|c| !names.contains(c));
+        let there = names.into_iter().map(|n| (n.clone(), n));
+        there
+            .chain(off.into_iter().map(|n| (format!("{n} · off"), n)))
+            .map(|(text, n)| {
                 let (a, b) = (n.clone(), n.clone());
                 let on = move || p.chosen.with(|c| c.iter().any(|x| x == &a));
                 view! {
@@ -614,7 +634,7 @@ fn SavePanel(p: Page) -> impl IntoView {
                                 Some(i) => { c.remove(i); }
                                 None => c.push(b.clone()),
                             });
-                        }>{n.clone()}</button>
+                        }>{text}</button>
                 }
             })
             .collect_view()
