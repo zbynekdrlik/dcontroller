@@ -27,6 +27,8 @@ ON_PURPOSE = "off on purpose (TEST)"
 NO_SENDER = "its declared sender: not read"
 LINK_RATE_MIN = 0.9     # of a JPEG XS link's 30 pictures: it delivers (what it lost is the rig test's to grade)
 STRIH, STREAM = "the strih's OBS", "the stream PC's OBS"
+VSWITCHER = "the strih's vswitcher"  # in OBS's place (#329); it ties no camera to a sender and is set on its own page
+COUNTED_S = 1.0         # vswitcher counts anew once a second: a window of its reads may hold a second less
 
 
 def declared(scripts: Path, boxes: dict) -> dict:
@@ -126,7 +128,7 @@ def versions(snap: dict, cameras: list, pins: dict, pins_are: str) -> tuple:
             continue
         apps = ["vcapture", "dsync"] + ([] if INTERCOM in side["stopped"] else [INTERCOM])
         rig_links_check._versions(cam, side, pins, apps, faults)
-    for name, apps in (("strih", ("obs", "dsync", "intercom-hub")), ("stream", ("obs", "dsync"))):
+    for name, apps in (("strih", (rig_links_check.cuts(snap["strih"]), "dsync", "intercom-hub")), ("stream", ("obs", "dsync"))):
         rig_links_check._versions(name, snap[name], pins, apps, faults)
     return _said(faults, [pins_are])
 
@@ -176,9 +178,11 @@ def strih_inputs(first: dict, last: dict, obs: dict, cams: list, facts_of: dict)
     """Each camera's JPEG XS input of the strih: set to its declared camera, port and sender (OBS; FACTS_OF is
     declared()'s), its pictures coming (`:8899`)."""
     faults, facts = [], []
+    who, senders = (VSWITCHER, False) if obs.get("app") == "vswitcher" else (STRIH, True)
+    took = (last["strih"].get("read_at") or 0) - (first["strih"].get("read_at") or 0)
     a, b = (rig_links_check._by_name(s, "strih") for s in (first, last))
     if "error" in obs:
-        faults.append(f"{STRIH}: which camera each input is on: not read ({obs['error']})")
+        faults.append(f"{who}: which camera each input is on: not read ({obs['error']})")
     for cam in cams:
         name, bad = input_of(cam), []
         port, number, link = facts_of["ports"].get(cam), int(cam[3:]), b.get(name)
@@ -188,23 +192,28 @@ def strih_inputs(first: dict, last: dict, obs: dict, cams: list, facts_of: dict)
         elif "error" not in obs:
             has = obs["jxs"].get(name)
             if has is None:
-                bad.append(f"{STRIH} has no such JPEG XS input")
+                bad.append(f"{who} has no such JPEG XS input")
             elif (has["port"], has["camera"]) != (port, number):
                 bad.append(f"set to {_on(has)}; {cam}, port {port} declared")
             elif link and link.get("source") not in (None, cam):
                 bad.append(f"its pictures come from {link['source']}")
-            if sender is None:
+            if not senders:
+                pass
+            elif sender is None:
                 bad.append(NO_SENDER)
             elif has is not None and has["sender"] != sender:
                 tied, wanted = (_whose(x, facts_of["addresses"]) for x in (has["sender"], sender))
                 bad.append(f"tied to {tied}; {wanted} declared")
         rate = (link or {}).get("fps")
+        new = rig_links_check._delta(a.get(name), link, "jxs_frames")
+        if rate is None and new is not None and took > COUNTED_S:
+            rate = min(new / (took - COUNTED_S), float(rig_links_check.FPS))
         if link is None:
             bad.append("its pictures: not read")
         else:
             if not link.get("source"):
                 bad.append("whose pictures come: not read")
-            bad += _counting(rig_links_check._delta(a.get(name), link, "jxs_frames"))
+            bad += _counting(new)
             if not _number(rate):
                 bad.append("pictures a second not read")
             elif rate < rig_links_check.FPS * LINK_RATE_MIN:
@@ -233,6 +242,8 @@ def wrong_inputs(obs: dict, cams: list, facts: dict) -> list | None:
     known)."""
     if "error" in obs:
         return None
+    if obs.get("app") == "vswitcher":  # its cameras are set at its installation, nothing here writes them
+        return []
     wrong = []
     for cam in cams:
         has, port, sender = obs["jxs"].get(input_of(cam)), facts["ports"].get(cam), facts["senders"].get(cam)
@@ -265,7 +276,8 @@ def outputs(obs: dict, live: bool | None, why: str, test: bool = False) -> tuple
     (the cameras are JPEG XS; an operator's emergency source is named, never touched); the stream and the recording on or off are facts, a recording is a fault
     only when restreamer says no event is live (LIVE, None = it does not say: WHY)."""
     faults, facts = [], []
-    for name, box in ((STRIH, obs["strih"]), (STREAM, obs["stream"])):
+    strih = VSWITCHER if obs["strih"].get("app") == "vswitcher" else STRIH
+    for name, box in ((strih, obs["strih"]), (STREAM, obs["stream"])):
         if "error" in box:
             faults.append(f"{name}: not read ({box['error']})")
             continue

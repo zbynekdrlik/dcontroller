@@ -1,0 +1,82 @@
+{
+    "app": "vswitcher",
+    "version": "0.10.0",
+    "run_id": "18f3e20f691a7eab",
+    "health": "ok",
+    "problems": [],
+    "contract": 2,
+    "machine": {
+        "name": "strih-sim",
+        "addresses": []
+    },
+    "state": "on",
+    "switchable": false,
+    "links": [
+        {
+            "id": "camera/cam1",
+            "to": "cam1",
+            "kind": "jpeg-xs",
+            "direction": "up",
+            "health": "ok",
+            "problems": [],
+            "detail": "0.0.0.0:7001: snímky: prijaté 0, poškodené 0, stratené 0, nezobrazené 0, zopakované 0"
+        },
+        {
+            "id": "camera/cam2",
+            "to": "cam2",
+            "kind": "jpeg-xs",
+            "direction": "up",
+            "health": "ok",
+            "problems": [],
+            "detail": "0.0.0.0:7002: snímky: prijaté 0, poškodené 0, stratené 0, nezobrazené 0, zopakované 0"
+        },
+        {
+            "id": "camera/cam3",
+            "to": "cam3",
+            "kind": "jpeg-xs",
+            "direction": "up",
+            "health": "ok",
+            "problems": [],
+            "detail": "0.0.0.0:7003: snímky: prijaté 0, poškodené 0, stratené 0, nezobrazené 0, zopakované 0"
+        },
+        {
+            "id": "camera/cam4",
+            "to": "cam4",
+            "kind": "jpeg-xs",
+            "direction": "up",
+            "health": "ok",
+            "problems": [],
+            "detail": "0.0.0.0:7004: snímky: prijaté 0, poškodené 0, stratené 0, nezobrazené 0, zopakované 0"
+        },
+        {
+            "id": "camera/cam5",
+            "to": "cam5",
+            "kind": "jpeg-xs",
+            "direction": "up",
+            "health": "ok",
+            "problems": [],
+            "detail": "0.0.0.0:7005: snímky: prijaté 0, poškodené 0, stratené 0, nezobrazené 0, zopakované 0"
+        },
+        {
+            "id": "camera/cam6",
+            "to": "cam6",
+            "kind": "jpeg-xs",
+            "direction": "up",
+            "health": "ok",
+            "problems": [],
+            "detail": "0.0.0.0:7006: snímky: prijaté 0, poškodené 0, stratené 0, nezobrazené 0, zopakované 0"
+        },
+        {
+            "id": "camera/cam7",
+            "to": "cam7",
+            "kind": "jpeg-xs",
+            "direction": "up",
+            "health": "ok",
+            "problems": [],
+            "detail": "0.0.0.0:7007: snímky: prijaté 0, poškodené 0, stratené 0, nezobrazené 0, zopakované 0"
+        }
+    ],
+    "name": "vswitcher",
+    "box": "strih-sim",
+    "uptimeS": 1126
+}

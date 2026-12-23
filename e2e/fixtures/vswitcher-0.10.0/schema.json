@@ -1,0 +1,284 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "addresses": {
+            "properties": {
+                "ableset": {
+                    "properties": {
+                        "address": {
+                            "title": "Adresa stránky",
+                            "type": "string"
+                        },
+                        "zoom": {
+                            "maximum": 500,
+                            "minimum": 25,
+                            "title": "Veľkosť",
+                            "type": "integer",
+                            "unit": "%"
+                        }
+                    },
+                    "title": "Ableset",
+                    "type": "object"
+                },
+                "bible": {
+                    "properties": {
+                        "address": {
+                            "title": "Adresa stránky",
+                            "type": "string"
+                        },
+                        "zoom": {
+                            "maximum": 500,
+                            "minimum": 25,
+                            "title": "Veľkosť",
+                            "type": "integer",
+                            "unit": "%"
+                        }
+                    },
+                    "title": "Bible",
+                    "type": "object"
+                },
+                "camera-info": {
+                    "properties": {
+                        "address": {
+                            "title": "Adresa stránky",
+                            "type": "string"
+                        },
+                        "zoom": {
+                            "maximum": 500,
+                            "minimum": 25,
+                            "title": "Veľkosť",
+                            "type": "integer",
+                            "unit": "%"
+                        }
+                    },
+                    "title": "Camera info",
+                    "type": "object"
+                },
+                "moderatori-ndi": {
+                    "properties": {
+                        "address": {
+                            "title": "Meno NDI zdroja",
+                            "type": "string"
+                        }
+                    },
+                    "title": "Moderatori – NDI",
+                    "type": "object"
+                },
+                "moderatori-page": {
+                    "properties": {
+                        "address": {
+                            "title": "Adresa stránky",
+                            "type": "string"
+                        },
+                        "zoom": {
+                            "maximum": 500,
+                            "minimum": 25,
+                            "title": "Veľkosť",
+                            "type": "integer",
+                            "unit": "%"
+                        }
+                    },
+                    "title": "Moderatori – stránka",
+                    "type": "object"
+                },
+                "presenter": {
+                    "properties": {
+                        "address": {
+                            "title": "Adresa stránky",
+                            "type": "string"
+                        },
+                        "zoom": {
+                            "maximum": 500,
+                            "minimum": 25,
+                            "title": "Veľkosť",
+                            "type": "integer",
+                            "unit": "%"
+                        }
+                    },
+                    "title": "Presenter",
+                    "type": "object"
+                },
+                "sp-program": {
+                    "properties": {
+                        "address": {
+                            "title": "Meno NDI zdroja",
+                            "type": "string"
+                        }
+                    },
+                    "title": "SP-program",
+                    "type": "object"
+                }
+            },
+            "title": "Stránky a NDI zdroje",
+            "type": "object"
+        },
+        "buttons": {
+            "items": {
+                "type": "string"
+            },
+            "readOnly": true,
+            "type": "array"
+        },
+        "cameraMbps": {
+            "maximum": 120,
+            "minimum": 1,
+            "title": "Nahrávka kamery",
+            "type": "integer",
+            "unit": "Mb/s"
+        },
+        "cgFadeMs": {
+            "maximum": 10000,
+            "minimum": 0,
+            "title": "Prelínačka CG",
+            "type": "integer",
+            "unit": "ms"
+        },
+        "fadeMs": {
+            "maximum": 10000,
+            "minimum": 0,
+            "title": "Prelínačka zdrojov",
+            "type": "integer",
+            "unit": "ms"
+        },
+        "moderatoriOver": {
+            "title": "Cez kameru v Moderatori",
+            "type": "string",
+            "x-option-value": "id",
+            "x-options": "over"
+        },
+        "names": {
+            "properties": {
+                "ableset": {
+                    "title": "ableset",
+                    "type": "string"
+                },
+                "bible": {
+                    "title": "bible",
+                    "type": "string"
+                },
+                "cam1": {
+                    "title": "cam1",
+                    "type": "string"
+                },
+                "cam2": {
+                    "title": "cam2",
+                    "type": "string"
+                },
+                "cam3": {
+                    "title": "cam3",
+                    "type": "string"
+                },
+                "cam4": {
+                    "title": "cam4",
+                    "type": "string"
+                },
+                "cam5": {
+                    "title": "cam5",
+                    "type": "string"
+                },
+                "cam6": {
+                    "title": "cam6",
+                    "type": "string"
+                },
+                "cam7": {
+                    "title": "cam7",
+                    "type": "string"
+                },
+                "camera-info": {
+                    "title": "camera-info",
+                    "type": "string"
+                },
+                "moderatori": {
+                    "title": "moderatori",
+                    "type": "string"
+                },
+                "moderatori-ndi": {
+                    "title": "moderatori-ndi",
+                    "type": "string"
+                },
+                "moderatori-page": {
+                    "title": "moderatori-page",
+                    "type": "string"
+                },
+                "presenter": {
+                    "title": "presenter",
+                    "type": "string"
+                },
+                "sp-program": {
+                    "title": "sp-program",
+                    "type": "string"
+                }
+            },
+            "title": "Názvy zdrojov",
+            "type": "object"
+        },
+        "ndi": {
+            "additionalProperties": {
+                "properties": {
+                    "name": {
+                        "title": "Meno v sieti",
+                        "type": "string"
+                    },
+                    "on": {
+                        "default": false,
+                        "title": "Zapnutý",
+                        "type": "boolean"
+                    },
+                    "show": {
+                        "title": "Čo ukazuje",
+                        "type": "string",
+                        "x-option-value": "id",
+                        "x-options": "pictures"
+                    }
+                },
+                "required": [
+                    "name",
+                    "show",
+                    "on"
+                ],
+                "title": "Výstup",
+                "type": "object"
+            },
+            "title": "Výstupy cez NDI",
+            "type": "object"
+        },
+        "programMbps": {
+            "maximum": 120,
+            "minimum": 1,
+            "title": "Nahrávka programu",
+            "type": "integer",
+            "unit": "Mb/s"
+        },
+        "recordWithProgram": {
+            "items": {
+                "type": "string"
+            },
+            "readOnly": true,
+            "type": "array"
+        },
+        "soundDelayMs": {
+            "maximum": 1000,
+            "minimum": -500,
+            "title": "Oneskorenie zvuku",
+            "type": "integer",
+            "unit": "ms"
+        },
+        "version": {
+            "const": 1,
+            "readOnly": true,
+            "type": "integer"
+        }
+    },
+    "required": [
+        "version",
+        "names",
+        "addresses",
+        "fadeMs",
+        "cgFadeMs",
+        "ndi",
+        "recordWithProgram",
+        "buttons"
+    ],
+    "title": "vswitcher",
+    "type": "object"
+}

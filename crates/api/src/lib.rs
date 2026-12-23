@@ -874,7 +874,7 @@ pub struct LeaveOut {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoNode {
     pub name: String,
-    /// `cambox`, `obs`.
+    /// `cambox`, `obs`; `vswitcher` while a strih is read from it (#329).
     pub kind: String,
     /// Seconds since its last answer; `None`: never.
     pub age_s: Option<i64>,
@@ -903,6 +903,25 @@ pub struct VideoNode {
     /// starts again (#259).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+}
+
+/// The kinds of a node that cuts pictures: OBS, or vswitcher in its place
+/// on a strih (#329).
+pub const OBS: &str = "obs";
+pub const VSWITCHER: &str = "vswitcher";
+
+impl VideoNode {
+    /// The program that cuts on this node, as people call it; `None` for a
+    /// camera.
+    pub fn cuts(&self) -> Option<&'static str> {
+        if self.kind.eq_ignore_ascii_case(OBS) {
+            Some("OBS")
+        } else if self.kind.eq_ignore_ascii_case(VSWITCHER) {
+            Some("vswitcher")
+        } else {
+            None
+        }
+    }
 }
 
 /// A camera node's HDMI screen for the cameraman, as the node's `display`

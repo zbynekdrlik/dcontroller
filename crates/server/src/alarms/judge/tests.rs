@@ -892,6 +892,45 @@ fn most_of_what_answered_going_silent_at_once_is_one_network_alarm() {
 }
 
 #[test]
+fn a_strih_that_vswitcher_cuts_is_judged_as_an_obs_box_by_its_own_name() {
+    // #329: silent, it takes its lines' alarms, for vswitcher to act on.
+    let mut r = well();
+    let n = r.video.nodes.iter_mut().find(|n| n.name == "strih-snv");
+    n.unwrap().kind = "vswitcher".into();
+    r.services.push(service(
+        &format!("{STRIH}:8780"),
+        json!({"app": "vswitcher", "health": "ok",
+            "machine": {"name": "strih-snv", "addresses": [STRIH]}}),
+    ));
+    let i = r.services.len() - 1;
+    let mut still = r.clone();
+    down(&mut r.services[i]);
+    for id in [LINE2, LINE3] {
+        conn(&mut r, id).received = Some(0);
+    }
+    let l = look(&r);
+    assert_eq!(
+        l.get("silent:strih-snv").map(|v| match v {
+            Verdict::Wrong(w) => (w.words.as_str(), w.project.as_str()),
+            _ => ("", ""),
+        }),
+        Some(("vswitcher on strih-snv does not run", "vswitcher"))
+    );
+    assert_eq!(
+        part(&l, &format!("still:{LINE2}")),
+        Some("silent:strih-snv")
+    );
+    // One line that stands still is vswitcher's to look at too.
+    conn(&mut still, LINE2).received = Some(0);
+    let l = look(&still);
+    assert!(
+        wrongs(&l).iter().any(|w| w.2 == "vswitcher") && !wrongs(&l).iter().any(|w| w.2 == "obs"),
+        "{:?}",
+        wrongs(&l)
+    );
+}
+
+#[test]
 fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
     // 20.12.2026 20:26:03-20:29:54 strih's OBS was down while camera-box's
     // log follower on its port answered: five alarms, none said OBS.

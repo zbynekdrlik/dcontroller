@@ -107,7 +107,7 @@ pub fn local_hhmm(unix: i64) -> String {
 /// keeps the same row, with the count (#259: an OBS that crashed and was
 /// back within 30 s was said nowhere).
 fn restarts(r: &Reads, look: &mut Look) {
-    for n in nodes(r).filter(|n| same(&n.kind, "obs") && node_heard(n)) {
+    for (n, app) in cutting(r).filter(|(n, _)| node_heard(n)) {
         let key = format!("restart:{}", n.name);
         let v = match r.restarts.iter().find(|(node, ..)| same(node, &n.name)) {
             Some((_, at, count)) => {
@@ -117,11 +117,11 @@ fn restarts(r: &Reads, look: &mut Look) {
                     String::new()
                 };
                 let words = format!(
-                    "OBS on {} started again at {}{times}",
+                    "{app} on {} started again at {}{times}",
                     n.name,
                     local_hhmm(*at)
                 );
-                Verdict::Wrong(wrong(words, OBS, RESTART))
+                Verdict::Wrong(wrong(words, &project(Some(app)), RESTART))
             }
             None => Verdict::Over(""),
         };
@@ -158,7 +158,10 @@ fn obs_trouble(r: &Reads, look: &mut Look) {
             .find(|k| matches!(look.get(k), Some(Verdict::Wrong(_) | Verdict::Part(_))))
         });
         let v = said.map_or_else(
-            || Verdict::Wrong(wrong(format!("OBS on {node}: {why}"), OBS, SILENT)),
+            || {
+                let (app, whose) = cuts_on(node, r);
+                Verdict::Wrong(wrong(format!("{app} on {node}: {why}"), &whose, SILENT))
+            },
             Verdict::Part,
         );
         look.insert(key, v);
@@ -255,6 +258,20 @@ const OURS: &str = "dcontroller";
 const OBS: &str = "obs";
 const CAMERA: &str = "vstack";
 const CLOCK: &str = "dsync";
+
+/// The nodes that cut pictures, each with its program (OBS, or vswitcher in
+/// its place, #329).
+fn cutting(r: &Reads) -> impl Iterator<Item = (&api::VideoNode, &'static str)> {
+    nodes(r).filter_map(|n| Some((n, n.cuts()?)))
+}
+
+/// The program that cuts on `node`, and the project that can act on it;
+/// OBS where none is known.
+fn cuts_on(node: &str, r: &Reads) -> (&'static str, String) {
+    let n = r.video.nodes.iter().find(|n| same(&n.name, node));
+    let app = n.and_then(api::VideoNode::cuts).unwrap_or("OBS");
+    (app, project(Some(app)))
+}
 
 fn secs(age: Option<i64>) -> Duration {
     Duration::from_secs(age.map_or(0, |a| u64::try_from(a).unwrap_or(0)))
@@ -691,10 +708,11 @@ fn readers(r: &Reads, look: &mut Look) {
 /// nodes are not known then); the silent ones are given back.
 fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
     let mut gone = Vec::new();
-    for n in nodes(r).filter(|n| same(&n.kind, "obs")) {
+    for (n, app) in cutting(r) {
+        let whose = project(Some(app));
         let key = format!("silent:{}", n.name);
         if let Some(e) = node_gone(n) {
-            let mut w = wrong(format!("{}: no answer: {e}", n.name), OBS, SILENT);
+            let mut w = wrong(format!("{}: no answer: {e}", n.name), &whose, SILENT);
             w.read = at(api::ReadKind::Video, &n.name);
             look.insert(key.clone(), Verdict::Wrong(w));
             gone.push(Gone {
@@ -704,9 +722,9 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
                 program: None,
             });
         } else if node_heard(n) {
-            match obs_down(n, r) {
+            match obs_down(n, app, r) {
                 Some((words, program)) => {
-                    let mut w = wrong(words, OBS, SILENT);
+                    let mut w = wrong(words, &whose, SILENT);
                     w.read = at(api::ReadKind::Video, &n.name);
                     look.insert(key.clone(), Verdict::Wrong(w));
                     gone.push(Gone {
@@ -748,7 +766,7 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
 /// service (`app: obs`, `service::programs`) silent or bad, or, without
 /// one, every input of it that counts frames ([`STILL_INPUTS`] or more)
 /// standing still. Its words and its service's id (empty: none).
-fn obs_down(n: &api::VideoNode, r: &Reads) -> Option<(String, String)> {
+fn obs_down(n: &api::VideoNode, app: &str, r: &Reads) -> Option<(String, String)> {
     let program = api::service::programs(Some(&r.video), &r.services)
         .into_iter()
         .find(|(node, _)| same(node, &n.name))
@@ -757,7 +775,7 @@ fn obs_down(n: &api::VideoNode, r: &Reads) -> Option<(String, String)> {
         let id = s.id.clone();
         match s.error.as_deref() {
             Some(e) if e != svc::NOT_ASKED => {
-                return Some((format!("OBS on {} does not run", n.name), id));
+                return Some((format!("{app} on {} does not run", n.name), id));
             }
             // Any other trouble of its own is said apart and takes nothing
             // (`obs_trouble`, #259).
@@ -773,7 +791,7 @@ fn obs_down(n: &api::VideoNode, r: &Reads) -> Option<(String, String)> {
         .collect();
     (inputs.len() >= STILL_INPUTS && inputs.iter().all(|c| c.received == Some(0))).then(|| {
         (
-            format!("OBS on {}: no input receives frames", n.name),
+            format!("{app} on {}: no input receives frames", n.name),
             String::new(),
         )
     })
@@ -835,7 +853,7 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
     let items = readiness::judge(entries, &r.services, &r.dante.devices, &r.video, &r.links);
     let off = |i: &api::ReadyItem| i.state == api::ReadyState::Off && told(&i.read, r);
     let all = || entries.iter().zip(&items);
-    for n in nodes(r).filter(|n| !same(&n.kind, "obs") && node_gone(n).is_some()) {
+    for n in nodes(r).filter(|n| n.cuts().is_none() && node_gone(n).is_some()) {
         let mut camera = Gone {
             key: String::new(),
             name: n.name.clone(),
@@ -1036,7 +1054,10 @@ fn entry_wrong(i: &api::ReadyItem, r: &Reads) -> Wrong {
         api::ReadKind::Device | api::ReadKind::Link => OURS.to_owned(),
         api::ReadKind::Video => project(node.map(|n| n.kind.as_str())),
         api::ReadKind::Screen => CAMERA.to_owned(),
-        api::ReadKind::VideoLine => OBS.to_owned(),
+        api::ReadKind::VideoLine => {
+            let line = r.video.connections.iter().find(|c| c.id == t);
+            line.map_or_else(|| OBS.to_owned(), |c| cuts_on(&c.node, r).1)
+        }
     };
     let times = if i.read.kind == api::ReadKind::VideoLine {
         STILL
@@ -1089,7 +1110,7 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
                     cause = Some(still.clone());
                     Verdict::Wrong(Wrong {
                         read: read.clone(),
-                        ..wrong(format!("{name}: {why}"), OBS, STILL)
+                        ..wrong(format!("{name}: {why}"), &cuts_on(&c.node, r).1, STILL)
                     })
                 }
             };
@@ -1128,7 +1149,7 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
                     read,
                     ..wrong(
                         format!("{name}: {what} in {} min", WINDOW_S / 60),
-                        OBS,
+                        &cuts_on(&c.node, r).1,
                         LOST,
                     )
                 })

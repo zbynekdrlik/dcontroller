@@ -142,7 +142,13 @@ fn with_legs(
                     .iter_mut()
                     .find(|e| e.sel == Sel::Video { id: id.clone() })
                 {
-                    merge(e, s, state, weak, &l);
+                    let receives = video.is_some_and(|v| {
+                        v.connections
+                            .iter()
+                            .any(|c| c.id == id && c.from_name().eq_ignore_ascii_case(&l.to))
+                    });
+                    let who = if receives { "receiver" } else { "sender" };
+                    merge(e, s, state, weak, &l, who);
                 }
                 continue;
             }
@@ -209,7 +215,8 @@ pub enum Drawn {
 
 /// How a leg is drawn (#289, vstack#98): a camera's JPEG XS leg is the
 /// strih's receive record of the same link (the `jxs` video line from the
-/// camera to the leg's end), never a second line; with the camera or that
+/// camera to the leg's end), as is the leg of the strih's own program to
+/// that camera or to the stream PC (#329), never a second line; with the camera or that
 /// end left out of the Map (#182), or its service off or not answering,
 /// it draws nothing; any other leg, or one with no video read, is its own
 /// line. The camera is found by its names: the service's machine, its host
@@ -269,12 +276,16 @@ pub fn drawn(video: Option<&VideoReport>, services: &[Service], s: &Service, l: 
         .chain([s.host.as_str(), short].into_iter().filter(|_| by_name))
         .chain(by_port.copied().or(lone).map(|n| n.name.as_str()))
         .collect();
+    // The service sends to the leg's end (a camera, a strih its program),
+    // or receives from it (vswitcher its cameras, #329). Its `direction`
+    // does not tell: vcapture says `up` for what it sends.
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let record = |name: &str| {
         v.connections.iter().find(|c| {
             c.direction == "in"
                 && c.kind == "jxs"
-                && c.sink.eq_ignore_ascii_case(&l.to)
-                && c.from_name().eq_ignore_ascii_case(name)
+                && ((same(&c.sink, &l.to) && same(c.from_name(), name))
+                    || (same(&c.sink, name) && same(c.from_name(), &l.to)))
         })
     };
     match camera.iter().copied().find_map(record) {
@@ -317,7 +328,8 @@ pub fn leg_hash(
 /// it as a video line's quality (#245, `map::health`); a sender's ok never
 /// makes a line its receiver does not measure clean. Its hover says what
 /// the sender says.
-fn merge(e: &mut Edge, s: &Service, state: State, weak: Option<String>, l: &Link) {
+/// `who`: `sender`, or `receiver` for the program that takes it (#329).
+fn merge(e: &mut Edge, s: &Service, state: State, weak: Option<String>, l: &Link, who: &str) {
     e.senders.push(map::Sender {
         service: s.id.clone(),
         leg: l.id.clone(),
@@ -325,7 +337,7 @@ fn merge(e: &mut Edge, s: &Service, state: State, weak: Option<String>, l: &Link
         words: weak.clone(),
     });
     if state > e.state && (e.state != State::Unknown || state >= State::Warn) {
-        let words = weak.unwrap_or_else(|| format!("the sender says {}", l.state()));
+        let words = weak.unwrap_or_else(|| format!("the {who} says {}", l.state()));
         e.state = state;
         e.words = Some(words.clone());
         e.trouble = Some(words);
@@ -335,8 +347,7 @@ fn merge(e: &mut Edge, s: &Service, state: State, weak: Option<String>, l: &Link
         .filter(|t| !t.is_empty())
         .collect();
     if !said.is_empty() {
-        e.title
-            .push_str(&format!(" · sender: {}", said.join(" · ")));
+        e.title.push_str(&format!(" · {who}: {}", said.join(" · ")));
     }
 }
 
@@ -722,6 +733,55 @@ mod tests {
             State::Ok
         );
         assert_eq!(legs_of(&g, "10.77.9.65:8896"), 1);
+    }
+
+    #[test]
+    fn the_legs_of_a_strihs_own_vswitcher_are_the_lines_it_receives_and_sends() {
+        // #329: vswitcher 0.10.0's links, its cameras and its program.
+        let link = |id: &str, to: &str, way: &str, problems: &[&str]| {
+            serde_json::json!({"id": id, "to": to, "kind": "jpeg-xs", "direction": way,
+                "health": if problems.is_empty() { "ok" } else { "warn" },
+                "problems": problems, "detail": "0.0.0.0:7002"})
+        };
+        let mut s = svc("10.77.9.22:8780", "ok");
+        s.app = Some("vswitcher".into());
+        s.machine = Some(dcontroller_api::service::ServiceMachine {
+            name: "strih-snv".into(),
+            addresses: vec![],
+        });
+        s.status = serde_json::json!({"app": "vswitcher", "links": [
+            link("camera/cam2", "cam2", "up", &[]),
+            link("camera/cam3", "cam3", "up", &["bez obrazu"]),
+            link("program", "stream-snv", "down", &[]),
+        ]});
+        let mut v = strih_video();
+        v.nodes[4].kind = "vswitcher".into();
+        const PGM: &str = "jxs:stream-snv:JXS PGM src";
+        v.connections.push(dcontroller_api::VideoConn {
+            id: PGM.into(),
+            node: "stream-snv".into(),
+            sink: "stream-snv".into(),
+            source: "strih-snv".into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            latency_ms: Some(893.0),
+            ..dcontroller_api::VideoConn::default()
+        });
+        let g = video_rig(&v, &[s]);
+        assert_eq!(legs_of(&g, "10.77.9.22:8780"), 0, "no second line");
+        let cam2 = video_line(&g, CAM2);
+        assert_eq!(cam2.state, State::Ok);
+        assert!(
+            cam2.title.ends_with(" · receiver: 0.0.0.0:7002"),
+            "{}",
+            cam2.title
+        );
+        let cam3 = video_line(&g, "jxs:strih-snv:JXS cam3 src");
+        assert_eq!(
+            (cam3.state, cam3.words.as_deref()),
+            (State::Warn, Some("bez obrazu"))
+        );
+        assert!(video_line(&g, PGM).title.contains(" · sender: "));
     }
 
     #[test]

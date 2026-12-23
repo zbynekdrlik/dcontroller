@@ -48,6 +48,7 @@ The steps of a check, every one run whatever the others say (rig_check.py judges
                   burned in are no faults, a stream PC in use (as above) is the first one
   prepare         the helper bundle, the venue's box facts, Python's websocket
   readiness       as the test reads it
+  (a strih that vswitcher cuts, #329, is read from vswitcher, :8780, in the place of its OBS in every step)
   versions        every app against its pin: camera-box main's read live, else the helper bundle's (the report says
                   which; the test's grade has the same rule, rig_links_check.pins)
   cameras         each camera's input: the format rig/facts/venues.toml declares, pictures counting, not black
@@ -104,6 +105,7 @@ import obs_scene  # noqa: E402
 import rig_check  # noqa: E402
 import rig_http  # noqa: E402
 import rig_links_check  # noqa: E402
+import vswitcher  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
 LEASE_LIB = HERE.parent / "lib" / "rig-lease.sh"
@@ -1211,19 +1213,32 @@ class RigCheck(RigTest):
             f"mediabox helpers: {self.scripts}",
             f"{self.venue}: cameras {' '.join(b['cameras'])}, strih {b['strih']}, stream {b['stream']}"])
 
-    def _obs_boxes(self) -> dict:
-        """obs_inputs.py's answer; one that gave none is the error of both boxes."""
+    def _obs_boxes(self, sides: tuple = obs_inputs.SIDES) -> dict:
+        """obs_inputs.py's answer for SIDES; one that gave none is the error of each."""
         cmd = [sys.executable, str(OBS_INPUTS), "--venue", self.venue]
+        if sides != obs_inputs.SIDES:
+            cmd += [x for side in sides for x in ("--side", side)]
         try:
             r = self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), INPUTS_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             why = f"no answer in {INPUTS_TIMEOUT_S} s"
         else:
-            found = obs_inputs.parse(r.out) if r.rc == 0 else None
+            found = obs_inputs.parse(r.out, sides) if r.rc == 0 else None
             if found is not None:
                 return found
             why = " / ".join([f"rc {r.rc}"] + _tail(r.err, 1))
-        return {side: {"error": why} for side in obs_inputs.SIDES}
+        return {side: {"error": why} for side in sides}
+
+    def _boxes(self, strih: dict) -> dict:
+        """What cuts on both boxes: OBS, or on the strih vswitcher in its place, by STRIH, its side of the newest read
+        (dcontroller#329)."""
+        if strih.get("app") != vswitcher.APP:
+            return self._obs_boxes()
+        try:
+            of = vswitcher.inputs(rig_links_check._get, self.boxes["strih"])
+        except (ValueError, TypeError, AttributeError) as exc:
+            of = {"app": vswitcher.APP, "error": f"{type(exc).__name__}: {exc}"}
+        return {"strih": of, **self._obs_boxes(("stream",))}
 
     def _shading(self) -> tuple:
         url = f"http://{self.boxes['strih']}:{rig_check.SHADING_PORT}/api/status"
@@ -1235,7 +1250,8 @@ class RigCheck(RigTest):
     def _two_reads(self) -> tuple:
         first = rig_links_check.snapshot(self.boxes, None)
         self.ports.sleep(CHECK_WINDOW_S)
-        return first, rig_links_check.snapshot(self.boxes, None), self._obs_boxes()
+        last = rig_links_check.snapshot(self.boxes, None)
+        return first, last, self._boxes(last["strih"])
 
     def _strih_inputs(self, first: dict, last: dict, obs: dict) -> tuple:
         of = obs, self.boxes["cameras"], self.declared

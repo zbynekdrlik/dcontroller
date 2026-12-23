@@ -29,6 +29,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vswitcher  # noqa: E402
+
 # dcontroller#259: the pin files, the box facts (strih-boxes/*.env) and obs_phase2.py are mediabox's, read from its pinned
 # helper bundle's scripts/ (rig/bin/rig_artifacts.py), never copied here.
 HERE = Path(os.environ.get("RIG_MEDIABOX_SCRIPTS") or Path(__file__).resolve().parent).resolve()
@@ -79,6 +82,9 @@ def _link(label, a, b, minutes, program, fails, notes):
             fails.append(f"{label}: {key} not published")
         elif d:
             fails.append(f"{label}: {d} {what}")
+    lost = _delta(a, b, "jxs_lost_frames")  # vswitcher's: a picture that never came, or that the camera left out itself
+    if lost:
+        (fails if lost > CAPTURE_LOST_PER_MIN * minutes else notes).append(f"{label}: {lost} pictures lost")
     hold = b.get("resend_hold_ms")
     if not isinstance(hold, (int, float)):
         fails.append(f"{label}: resend_hold_ms not published")
@@ -122,6 +128,11 @@ def _versions(label, side, pins, want, fails):
             fails.append(f"{label} {app} {v}, pinned {pin}")
 
 
+def cuts(side):
+    """The program that cuts on a SIDE of a snapshot, by its name in the versions."""
+    return (side or {}).get("app") or "obs"
+
+
 def grade(a, b, minutes, pin, cameras, intercom_off=()):
     """The verdict of the two reads: {"pass", "fails", "notes"}. Pure. INTERCOM_OFF: the cameras whose intercom may
     stand still (a rig in TEST)."""
@@ -160,7 +171,7 @@ def grade(a, b, minutes, pin, cameras, intercom_off=()):
     _sound("strih", sa.get("dante-input"), sb.get("dante-input"), fails)
     _sound("stream", ta.get("dante-input"), tb.get("dante-input"), fails)
     for side in ("strih", "stream"):
-        want = ("obs", "dsync") + (("intercom-hub",) if side == "strih" and "intercom-hub" in pin else ())
+        want = (cuts(b.get(side)), "dsync") + (("intercom-hub",) if side == "strih" and "intercom-hub" in pin else ())
         _versions(side, b.get(side) or {}, pin, want, fails)
     return {"pass": not fails, "fails": fails, "notes": notes}
 
@@ -221,16 +232,26 @@ def venue(name):
     return v
 
 
-def _get(url):
+def _get(url, quiet=False):
+    """QUIET: a program that may not be there (vswitcher beside an OBS): asked shortly, its silence is not said."""
     try:
-        with urllib.request.urlopen(url, timeout=10) as r:
+        with urllib.request.urlopen(url, timeout=3 if quiet else 10) as r:
             answer = json.loads(r.read())
-        if not isinstance(answer, dict):
-            raise ValueError("its answer is no JSON object")
+        if not isinstance(answer, (dict, list)):
+            raise ValueError("its answer is no JSON object or list")
         return answer
     except (OSError, ValueError, http.client.HTTPException) as e:
-        print(f"  could not read {url}: {e}", file=sys.stderr)
+        if not quiet:
+            print(f"  could not read {url}: {e}", file=sys.stderr)
         return {}
+
+
+def _object(url):
+    answer = _get(url)
+    if isinstance(answer, dict):
+        return answer
+    print(f"  could not read {url}: its answer is no JSON object", file=sys.stderr)
+    return {}
 
 
 # a unit in one of these does not run; `unknown` (the box could not ask systemd in time), `activating` and `reloading`
@@ -241,14 +262,19 @@ STOPPED = ("inactive", "failed", "deactivating")
 def _services(host):
     """The box's own status: {"versions": {service: version}, "stopped": {service: its unit's state}}. An app whose own
     status says `state: on` runs, also when it was started outside its unit (both OBS at SNV, 22.12.2026)."""
-    services = _get(f"http://{host}:8893/api/status").get("services", [])
+    services = _object(f"http://{host}:8893/api/status").get("services", [])
     return {"versions": {s.get("id"): s.get("version") for s in services},
             "stopped": {s.get("id"): s["active"] for s in services
                         if s.get("active") in STOPPED and s.get("state") != "on"}}
 
 
-def _side(host):
-    return {"connections": _get(f"http://{host}:8899/video-connections.json").get("connections", []), **_services(host)}
+def _side(host, side):
+    cuts = vswitcher.cutting(_get, host) if side == "strih" else None
+    if cuts:
+        found, own = _services(host), vswitcher.side(_get, host, cuts)
+        return {**own, "versions": {**found["versions"], **own["versions"]}, "stopped": found["stopped"],
+                "read_at": time.monotonic()}
+    return {"connections": _object(f"http://{host}:8899/video-connections.json").get("connections", []), **_services(host)}
 
 
 CAMERA_KEYS = ("capture_frames", "capture_lost", "capture_dropped", "capture_corrupted", "capture_format", "capture_fps",
@@ -256,7 +282,7 @@ CAMERA_KEYS = ("capture_frames", "capture_lost", "capture_dropped", "capture_cor
 
 
 def _camera(host):
-    d = _get(f"http://{host}:8896/video.json")
+    d = _object(f"http://{host}:8896/video.json")
     if not d:
         return None
     since = next((c.get("counters_since") for c in d.get("connections", []) if c.get("kind") == "jxs"), None)
@@ -268,7 +294,7 @@ def snapshot(v, load):
     (SIGINT, the lease lost) leaves at once, never after a hung read: the clean-up turns the stream off."""
     pool = ThreadPoolExecutor(max_workers=len(v["cameras"]) + 2)
     try:
-        sides = {side: pool.submit(_side, v[side]) for side in ("strih", "stream")}
+        sides = {side: pool.submit(_side, v[side], side) for side in ("strih", "stream")}
         cams = {cam: pool.submit(_camera, f"{v['camera_net']}.{CAMERA_HOST + int(cam[3:])}") for cam in v["cameras"]}
         return {"load": load, "cams": {cam: d for cam, f in cams.items() if (d := f.result())},
                 **{side: f.result() for side, f in sides.items()}}
