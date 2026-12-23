@@ -2218,7 +2218,7 @@ mod bridge_tests {
             )
         };
         assert_eq!(at, 26);
-        assert_eq!(pages, before + 3, "a page for the table and each index");
+        assert_eq!(pages, before + 4, "a page for each new table and index");
         let a = api::Alarm {
             key: "k".into(),
             words: "w".into(),
