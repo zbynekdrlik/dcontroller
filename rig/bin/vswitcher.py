@@ -72,7 +72,8 @@ def side(get, host: str, status: dict) -> dict:
     # a picture that came and could not be read is one of `lost`
     links = [dict({"jxs_lost_frames": None, **_kept(c, CAMERA)}, **since, kind="jxs", sink_input=f"JXS {c.get('camera')} src", source=c.get("camera"),
                   jxs_undecodable=0) for c in _cameras(get, host)]
-    sound = _state(get, host).get("sound")
+    # its counts are left out while nobody counts: then the sound is not read
+    sound = get(f"http://{host}:{PORT}/api/v1/sound")
     if isinstance(sound, dict) and "packets" in sound:
         links.append(dict(_kept(sound, SOUND), **since, kind="dante", sink_input="dante-input"))
     return {"app": APP, "connections": links, "versions": {APP: status.get("version")}}

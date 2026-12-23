@@ -510,13 +510,14 @@ def test_the_rig_tests_grade_uses_the_same_pins_and_says_which(pp, main_pins, mo
 
 
 def _cut_by_vswitcher(pp):
-    """vswitcher in place of the strih's OBS (dcontroller#329), as 0.10.0's simulator answers."""
+    """vswitcher in place of the strih's OBS (dcontroller#329), as 0.12.0's simulator answers."""
     pp.obs[STRIH] = None
     pp.links = {}  # what camera-box's follower still says of OBS is not asked
     pp.sides[STRIH]["obs"] = "v0.0.1"
     pp.vswitcher = {
-        "api/status": {"app": "vswitcher", "version": "0.10.0", "run_id": "r1", "state": "on"},
+        "api/status": {"app": "vswitcher", "version": "0.12.0", "run_id": "r1", "state": "on"},
         "api/v1/state": {"recording": {"active": False}, "cameraRecordings": {}, "sound": {"signal": "ok", "delayMs": 31}},
+        "api/v1/sound": {"signal": "ok", "delayMs": 31, "packets": 0, "lost": 0, "gaps": 0, "underruns": 0},
         "api/v1/cameras": [{"camera": f"cam{n}", "way": "jpeg-xs", "address": f"0.0.0.0:{p}", "signal": "ok", "received": 5000,
                             "damaged": 0, "lost": 0, "shown": 5000, "repeated": 0, "dropped": 0, "offClock": 0}
                            for n, p in PORTS.items()]}
