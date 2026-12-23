@@ -24,6 +24,13 @@ pub struct Card {
     pub rx: Vec<(String, Option<(String, String)>)>,
     /// It keeps a label that only changes its case.
     pub case_blind: bool,
+    /// RX channels (from 1) on "Unexpected system failure" (#325): sent the
+    /// same source again they stay so, a removal ends it.
+    pub stuck: Vec<usize>,
+    /// A removal does not end it either.
+    pub incurable: bool,
+    /// It answers OK to this many subscriptions and does not take them.
+    pub drops: usize,
     pub sent: Vec<String>,
 }
 
@@ -98,7 +105,7 @@ impl Site {
             }
             op::TX_CHANNELS => (STATUS_OK, tx_channels(card.tx.len())),
             op::TX_NAMES => (STATUS_OK, tx_names(&card.tx)),
-            op::RX_CHANNELS => (STATUS_OK, rx_channels(&card.rx, &states)),
+            op::RX_CHANNELS => (STATUS_OK, rx_channels(card, &states)),
             op::TX_RENAME => {
                 let (n, to) = (channel(4), asked(14));
                 card.sent.push(format!("tx {} {to}", n + 1));
@@ -111,11 +118,24 @@ impl Site {
                 relabel(&mut card.rx[n].0, to, card.case_blind);
                 (STATUS_OK, Vec::new())
             }
+            op::RX_UNSUBSCRIBE => {
+                let n = channel(4);
+                card.sent.push(format!("rx {} removed", n + 1));
+                card.rx[n].1 = None;
+                if !card.incurable {
+                    card.stuck.retain(|s| *s != n + 1);
+                }
+                (STATUS_OK, Vec::new())
+            }
             op::RX_SUBSCRIBE => {
                 let name = |at: usize| string_at(body, read_u16(body, at).unwrap()).unwrap();
                 let (n, label, device) = (channel(2), name(4), name(6));
                 card.sent.push(format!("rx {} <- {label}@{device}", n + 1));
-                card.rx[n].1 = Some((label.to_owned(), device.to_owned()));
+                if card.drops > 0 {
+                    card.drops -= 1;
+                } else {
+                    card.rx[n].1 = Some((label.to_owned(), device.to_owned()));
+                }
                 (STATUS_OK, Vec::new())
             }
             // Its settings and the like: it has none.
@@ -184,7 +204,8 @@ fn tx_names(labels: &[String]) -> Vec<u8> {
     b.into_vec()
 }
 
-fn rx_channels(rx: &[(String, Option<(String, String)>)], up: &[bool]) -> Vec<u8> {
+fn rx_channels(card: &Card, up: &[bool]) -> Vec<u8> {
+    let rx = &card.rx;
     let mut b = page(rx.len());
     let items = b.offset();
     b.zeros(20 * rx.len());
@@ -198,8 +219,13 @@ fn rx_channels(rx: &[(String, Option<(String, String)>)], up: &[bool]) -> Vec<u8
             b.set_u16(at + 6, tx);
             let device = b.cstr(device);
             b.set_u16(at + 8, device);
-            // Subscribed (unicast), connected; or Unresolved.
-            let status: u32 = if *up { 0x0101_0009 } else { 1 };
+            // Unexpected system failure; subscribed (unicast), connected;
+            // or Unresolved.
+            let status: u32 = match up {
+                _ if card.stuck.contains(&usize::from(id)) => 255,
+                true => 0x0101_0009,
+                false => 1,
+            };
             b.set_bytes(at + 12, &status.to_be_bytes());
         }
     }

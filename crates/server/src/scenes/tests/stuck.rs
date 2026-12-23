@@ -1,10 +1,9 @@
 //! #325: a channel that stays on "Unexpected system failure" is removed and
 //! set again, a few times, and only while it is the scene's.
-use std::cell::RefCell;
-
 use super::*;
+use crate::change::renew::Renewed;
 use crate::scenes::follow::Target;
-use crate::scenes::stuck::{Due, Repair, STUCK_PASSES, STUCK_TRIES, Stuck, is_stuck, repair};
+use crate::scenes::stuck::{Due, STUCK_PASSES, STUCK_TRIES, Stuck};
 
 const FAILED: &str = "Unexpected system failure";
 
@@ -70,12 +69,24 @@ fn stuck_net() -> api::Devices {
     net("PA R", FAILED, "error", true)
 }
 
-/// `n` passes over `devices`: everything due in them.
+/// `n` passes over `devices`, each renewal due ending in `end`: everything
+/// due in them.
+fn passes_ending(s: &mut Stuck, n: u32, devices: &api::Devices, end: &Renewed) -> Vec<(u16, Due)> {
+    let mut all = Vec::new();
+    for _ in 0..n {
+        for (r, d) in s.pass(&target(1), &scene(), devices) {
+            if d != Due::GivenUp {
+                s.renewed(&r, end);
+            }
+            all.push((r.rx_channel, d));
+        }
+    }
+    all
+}
+
+/// [`passes_ending`] in a new subscription.
 fn passes(s: &mut Stuck, n: u32, devices: &api::Devices) -> Vec<(u16, Due)> {
-    (0..n)
-        .flat_map(|_| s.pass(&target(1), &scene(), devices))
-        .map(|(r, d)| (r.rx_channel, d))
-        .collect()
+    passes_ending(s, n, devices, &Renewed::Set)
 }
 
 #[test]
@@ -145,129 +156,54 @@ fn another_switch_starts_with_every_try() {
 
 #[test]
 fn only_the_scenes_source_that_is_on_the_network_and_this_one_failure_count() {
-    let r = row(2, "PA R");
-    assert!(is_stuck(&r, &stuck_net()));
+    let due = |devices: api::Devices| passes(&mut Stuck::default(), 3 * STUCK_PASSES, &devices);
+    assert!(!due(stuck_net()).is_empty());
     // Patched to another source by hand: not ours to touch.
-    assert!(!is_stuck(&r, &net("Talkback", FAILED, "error", true)));
+    assert_eq!(due(net("Talkback", FAILED, "error", true)), vec![]);
     // Its source is off: nothing to subscribe to.
-    assert!(!is_stuck(&r, &net("PA R", FAILED, "error", false)));
+    assert_eq!(due(net("PA R", FAILED, "error", false)), vec![]);
     // Another error does not go away by subscribing again.
-    assert!(!is_stuck(
-        &r,
-        &net("PA R", "No more flows (TX)", "error", true)
-    ));
+    assert_eq!(
+        due(net("PA R", "No more flows (TX)", "error", true)),
+        vec![]
+    );
     // The scene asks for no subscription here.
-    let none = api::SceneRow { source: None, ..r };
-    assert!(!is_stuck(&none, &stuck_net()));
-}
-
-fn result(ok: bool, message: &str) -> api::ChangeResult {
-    api::ChangeResult {
-        ok,
-        message: message.into(),
-        channel: None,
+    let mut none = scene();
+    none.rows[1].source = None;
+    let mut s = Stuck::default();
+    for _ in 0..3 * STUCK_PASSES {
+        assert_eq!(s.pass(&target(1), &none, &stuck_net()), vec![]);
     }
 }
 
-/// Runs a repair with these answers: how it ended, and what was asked.
-fn run(
-    remove: api::ChangeResult,
-    read: Result<Option<api::Source>, String>,
-    set: api::ChangeResult,
-) -> (Repair, Vec<&'static str>) {
-    let asked = RefCell::new(Vec::new());
-    let end = repair(
-        || {
-            asked.borrow_mut().push("remove");
-            remove
-        },
-        || {
-            asked.borrow_mut().push("read");
-            read
-        },
-        || {
-            asked.borrow_mut().push("set");
-            set
-        },
-    );
-    (end, asked.into_inner())
-}
-
 #[test]
-fn a_repair_removes_then_sets() {
+fn a_renewal_that_sent_nothing_is_no_try() {
+    let mut s = Stuck::default();
+    let left = Renewed::Left("not read".into());
     assert_eq!(
-        run(result(true, "done"), Ok(None), result(true, "done")),
-        (Repair::Set, vec!["remove", "set"])
+        passes_ending(&mut s, 5 * STUCK_PASSES, &stuck_net(), &left),
+        vec![(2, Due::Again(1)); 5]
     );
 }
 
 #[test]
-fn a_refused_removal_changes_nothing() {
+fn a_channel_left_empty_is_set_until_it_has_its_source_and_keeps_its_tries() {
+    let mut s = Stuck::default();
+    let empty = Renewed::Empty("no reply".into());
+    passes_ending(&mut s, STUCK_PASSES, &stuck_net(), &empty);
+    // The list shows it without a subscription now, or as it was.
+    let mut gone = stuck_net();
+    gone.devices[0].channels.as_mut().unwrap().rx[1].source = None;
+    for devices in [&gone, &stuck_net()] {
+        assert_eq!(
+            passes_ending(&mut s, 5 * STUCK_PASSES, devices, &empty),
+            vec![(2, Due::Owed); 5]
+        );
+    }
+    assert_eq!(passes(&mut s, STUCK_PASSES, &gone), vec![(2, Due::Owed)]);
+    // Stuck again after all: the second try, not the first.
     assert_eq!(
-        run(
-            result(false, "another source now"),
-            Ok(src("Talkback", "card")),
-            result(true, "done")
-        ),
-        (
-            Repair::Left("another source now".into()),
-            vec!["remove", "read"]
-        )
+        passes(&mut s, STUCK_PASSES, &stuck_net()),
+        vec![(2, Due::Again(2))]
     );
-}
-
-#[test]
-fn a_removal_whose_answer_was_lost_is_still_set_again() {
-    assert_eq!(
-        run(
-            result(false, "read back: no reply"),
-            Ok(None),
-            result(true, "done")
-        ),
-        (Repair::Set, vec!["remove", "read", "set"])
-    );
-}
-
-#[test]
-fn a_channel_that_may_be_left_without_its_subscription_says_so() {
-    let (end, asked) = run(
-        result(false, "read back: no reply"),
-        Err("no reply".into()),
-        result(true, "done"),
-    );
-    assert!(matches!(end, Repair::Unset(_)), "{end:?}");
-    assert_eq!(asked, vec!["remove", "read"]);
-    assert_eq!(
-        run(result(true, "done"), Ok(None), result(false, "no reply")).0,
-        Repair::Unset("no reply".into())
-    );
-}
-
-#[test]
-fn a_receiver_waits_for_its_arrival_only_while_its_channel_is_removed() {
-    let st = Store::memory().unwrap();
-    st.add_scene(&scene()).unwrap();
-    st.set_last_switch("snv", 1, "op").unwrap();
-    let scenes = Scenes::default();
-    let target = target(1);
-    // Not followed yet: nothing is removed.
-    assert!(!scenes.wait_for(&st, &target, "speakers").unwrap());
-    let step = |scenes: &Scenes| {
-        let mut f = scenes.follow.lock().unwrap();
-        follow_step(&st, &mut f, &stuck_net(), true).unwrap().due
-    };
-    assert!(step(&scenes).is_empty());
-    assert!(scenes.wait_for(&st, &target, "speakers").unwrap());
-    assert_eq!(st.last_waiting().unwrap(), vec!["speakers".to_string()]);
-    // An arrival on its way sets the row: no second hand on it.
-    assert!(!scenes.wait_for(&st, &target, "Speakers").unwrap());
-    // A server that ends here sets it on its next start.
-    let next = Scenes::default();
-    assert!(step(&next).is_empty());
-    assert_eq!(step(&next), vec!["speakers".to_string()]);
-    // Set again: it waits no more, and no arrival touches its other rows.
-    scenes.waits_no_more(&st, &target, "speakers").unwrap();
-    assert!(st.last_waiting().unwrap().is_empty());
-    assert!(step(&scenes).is_empty());
-    assert!(step(&scenes).is_empty());
 }

@@ -215,28 +215,6 @@ impl Follow {
         }
     }
 
-    /// `device` waits for an arrival though it is listed (#325); `false`:
-    /// it waits already.
-    fn wait_for(&mut self, device: &str) -> bool {
-        let key = device.to_ascii_lowercase();
-        if self.waiting.contains_key(&key) {
-            return false;
-        }
-        let name = device.to_owned();
-        self.waiting.insert(
-            key,
-            Wait {
-                name,
-                ..Wait::default()
-            },
-        );
-        true
-    }
-
-    fn waits_no_more(&mut self, device: &str) {
-        self.waiting.remove(&device.to_ascii_lowercase());
-    }
-
     /// `device` did not answer its live read: it is tried again on the
     /// next pass while it stays listed.
     pub fn not_read(&mut self, device: &str) {
@@ -474,35 +452,6 @@ impl super::Scenes {
             self.arrival(store, changes, dante, scene, &target, device, &by);
         })?;
         self.stuck_pass(store, changes, dante, &target, &by)
-    }
-
-    /// `device`, listed and about to lose a subscription for a moment
-    /// (#325), waits for an arrival, stored. `false`: it waits already, or
-    /// `target` is not the one followed.
-    pub fn wait_for(&self, store: &Store, target: &Target, device: &str) -> Result<bool, String> {
-        let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
-        if !f.is_target(target) || !f.wait_for(device) {
-            return Ok(false);
-        }
-        match store.set_last_waiting(&target.name, target.at, &f.waiting_names()) {
-            Ok(true) => Ok(true),
-            r => {
-                f.waits_no_more(device);
-                r
-            }
-        }
-    }
-
-    /// The subscription of `device` is set again: it waits no more, stored.
-    pub fn waits_no_more(
-        &self,
-        store: &Store,
-        target: &Target,
-        device: &str,
-    ) -> Result<bool, String> {
-        let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
-        f.waits_no_more(device);
-        store.set_last_waiting(&target.name, target.at, &f.waiting_names())
     }
 
     /// Runs `arrive` for each receiver of `due` in turn, each with the
