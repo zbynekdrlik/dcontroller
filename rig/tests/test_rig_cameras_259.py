@@ -21,8 +21,6 @@ from test_rig_test_259 import NO_EVENT, _bash_lease, _lease_dir, _run, _steps, r
 
 # What a write does here: `on_set` of the host's state names one input and what goes wrong with it
 WRITES = '''    if rtype == "SetInputSettings":
-        with open(os.environ["FAKE_OBS_STATE"] + ".writes", "a") as f:
-            f.write(json.dumps([sorted(rdata), rdata["inputName"], rdata["inputSettings"], rdata["overlay"]]) + "\\n")
         path = os.environ["FAKE_OBS_STATE"]
         state = json.load(open(path))
         name, bad = rdata["inputName"], ws.get("on_set", {}).get(rdata["inputName"])
@@ -33,7 +31,12 @@ WRITES = '''    if rtype == "SetInputSettings":
         for then, host in (("then on air", "strih"), ("then the stream PC records", "stream")):
             if bad == then:
                 state[host + "-pp.remote.lan"]["streaming" if host == "strih" else "recording"] = True
-        json.dump(state, open(path, "w"))
+        # whole at once, and before the write is told: a test stops the runner as soon as it sees one (CI run 51203714361)
+        with open(path + ".new", "w") as f:
+            json.dump(state, f)
+        os.replace(path + ".new", path)
+        with open(path + ".writes", "a") as f:
+            f.write(json.dumps([sorted(rdata), rdata["inputName"], rdata["inputSettings"], rdata["overlay"]]) + "\\n")
         if bad == "refused":
             raise RuntimeError("SetInputSettings failed: 600")
         if bad == "then hangs":
