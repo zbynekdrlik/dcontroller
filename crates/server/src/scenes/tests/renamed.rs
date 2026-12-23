@@ -904,3 +904,63 @@ fn a_name_the_scene_holds_no_more_is_not_waited_for() {
     assert_eq!(f.state_of(&target).0, ["dsg"]);
     assert_eq!(st.last_waiting().unwrap(), ["dsg"]);
 }
+
+// #337, seen at SNV on 23.12.2026: wall-songs and dasio run on the songs PC
+// side by side, their inputs named the same. wall-songs switched off is off,
+// not renamed to dasio's device.
+#[test]
+fn an_app_listed_beside_the_old_name_is_never_its_new_name() {
+    let (ears, wall) = (["FFT RESOLUME L", "FFT RESOLUME R"], "wall-songs-snv");
+    let dasio = boxed("songs-snv", "10.0.0.126:4440", "songs-pc", &ears, &[]);
+    let wall_on = boxed(wall, "10.0.0.126:4441", "songs-pc", &ears, &[]);
+    let scene = api::Scene {
+        name: "snv".into(),
+        devices: vec![wall.into()],
+        rows: vec![api::SceneRow {
+            rx_device: wall.into(),
+            rx_channel: 1,
+            rx_label: ears[0].into(),
+            ..api::SceneRow::default()
+        }],
+        ..api::Scene::default()
+    };
+    let fate = |st: &Store, listed: &[api::Device]| {
+        let now = api::Devices {
+            devices: listed.to_vec(),
+            ..api::Devices::default()
+        };
+        let (_, fates) = renames::read(st, &scene, &now).unwrap();
+        fates.of(wall).cloned()
+    };
+    let renamed = |f: Option<renames::Fate>| matches!(f, Some(renames::Fate::Renamed { .. }));
+
+    let st = Store::memory().unwrap();
+    for pass in 0..20 {
+        st.remember(1000 + 30 * pass, &[dasio.clone(), wall_on.clone()])
+            .unwrap();
+    }
+    // The next passes list dasio alone: that never undoes it.
+    st.remember(1600, std::slice::from_ref(&dasio)).unwrap();
+    assert_eq!(
+        fate(&st, std::slice::from_ref(&dasio)),
+        Some(renames::Fate::Offline)
+    );
+
+    // An old name still listed for a moment beside the new one is a rename.
+    let st = Store::memory().unwrap();
+    for pass in 0..3 {
+        st.remember(1000 + 30 * pass, &[dasio.clone(), wall_on.clone()])
+            .unwrap();
+    }
+    assert!(renamed(fate(&st, std::slice::from_ref(&dasio))));
+
+    // A name forgotten, or carried to a new one, starts anew.
+    let st = Store::memory().unwrap();
+    for pass in 0..20 {
+        st.remember(1000 + 30 * pass, &[dasio.clone(), wall_on.clone()])
+            .unwrap();
+    }
+    st.forget(wall).unwrap();
+    st.remember(1600, std::slice::from_ref(&wall_on)).unwrap();
+    assert!(renamed(fate(&st, std::slice::from_ref(&dasio))));
+}
