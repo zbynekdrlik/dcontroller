@@ -123,6 +123,9 @@ RESTREAMER = "restreamer on the stream PC"
 EVENT_IS_LIVE = f"{RESTREAMER} has an event live: the test's stream would go out: "
 RESTREAMER_PORT = 8910    # its rig-service status (contract v2), on every stream PC
 VCAPTURE_PORT = 8896  # a camera's video service
+# The states of vcapture's monitor that receive the intercom's picture: the whole of it, or its four tiles under the
+# camera's own (the third layout, vstack#119).
+INTERCOM_SHOWN = ("receiving", "camera_info")
 REPO = "zbynekdrlik/dcontroller"
 TOOLS = ("bash", "sshpass", "ssh", "scp", "curl", "timeout", "setsid")
 MINUTES = range(1, 31)
@@ -809,14 +812,15 @@ class RigTest:
         """The lib's knobs for who watches the intercom's picture: the event set's monitors on the cameras that get a
         load (none named: the first two), a phone for everybody else, whose camera may be off (a phone pulls from the
         hub). A monitor that receives the picture is its own load and gets no stand-in: two NDI receivers on one host
-        share UDP 5960 and only one of them gets the picture (cam5, 23.12.2026)."""
+        share UDP 5960 and only one of them gets the picture (cam5, 23.12.2026), which may leave the cameraman without
+        one (24.12.2026, zbynekdrlik/vswitcher#35)."""
         cams = self.boxes["cameras"]
         ready = [c for c in cams if c not in self._without_load()]
         monitors = [c for c in cams if c in self.screens] or ready[:2]
         stand_ins = []
         for cam in (c for c in monitors if c in ready):
             shown = self._screen(cam)
-            if shown is not None and shown.get("state") == "receiving":
+            if shown is not None and shown.get("state") in INTERCOM_SHOWN:
                 self.watching[cam] = (shown["frames_presented"], self.ports.monotonic())
             else:
                 stand_ins.append(cam)
@@ -829,7 +833,7 @@ class RigTest:
             who, shown = f"{cam} monitor (the cameraman's own)", self._screen(cam)
             if shown is None:
                 fails.append(f"{who} was not read at the end of the load")
-            elif shown.get("state") != "receiving":
+            elif shown.get("state") not in INTERCOM_SHOWN:
                 fails.append(f"{who}: {shown.get('state')} at the end of the load")
             elif shown["frames_presented"] < before:
                 fails.append(f"{who}: its counter fell from {before} to {shown['frames_presented']}, vcapture restarted")
