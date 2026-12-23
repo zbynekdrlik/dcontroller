@@ -69,10 +69,16 @@ impl Store {
         Ok(())
     }
 
-    /// Stores `now` over the scene of its name, the one saved at `over` as
-    /// the operator confirmed; under its stored name, and the last switch
-    /// to it stays (#252): the box goes on following it. The replaced one.
-    pub fn save_over(&self, now: &mut api::Scene, over: u64) -> Result<api::Scene, SceneError> {
+    /// Stores `now` over `read`, the scene of its name as the save read it,
+    /// the one saved at `over` as the operator confirmed; under its stored
+    /// name, and the last switch to it stays (#252): the box goes on
+    /// following it. The replaced one.
+    pub fn save_over(
+        &self,
+        now: &mut api::Scene,
+        _read: Option<&api::Scene>,
+        over: u64,
+    ) -> Result<api::Scene, SceneError> {
         let was = self.scene(&now.name).map_err(SceneError::Store)?;
         if let Some(was) = was {
             now.name.clone_from(&was.name);

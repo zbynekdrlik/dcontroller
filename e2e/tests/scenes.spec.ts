@@ -327,8 +327,8 @@ test.describe("scenes", () => {
 
   test("a device renamed outside dcontroller is matched, never sent to, and renamed in the scene on a confirm", async ({ page }) => {
     // #251 (SNV 12.12.2026: `mixed` named songplayer, now songplayer-snv).
-    // Its waits add up to ~4 min at the worst (start, MAC, the known write, the rename, forget).
-    test.setTimeout(420_000);
+    // Its waits add up to ~6 min at the worst (start, MAC, the known write, the rename, switched off, forget).
+    test.setTimeout(540_000);
     const SONGS = "dc-e2e-songs";
     const RENAMED = "dc-e2e-songs-snv";
     const NAME = "e2e renamed";
@@ -405,16 +405,14 @@ test.describe("scenes", () => {
       await expect(page.getByTestId("last-waiting")).toHaveCount(0);
       expect((await json("/api/scenes/last")).waiting).toEqual([]);
 
-      // Saved again, it keeps the receiver that is off the network under its name (#324); taken out by hand, it goes.
-      await page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`).getByTestId("scene-again").click();
-      const off = page.locator(`[data-testid="scene-device"][data-name="${SONGS}"]`);
-      await expect(off).toHaveText(`${SONGS} · off`);
-      await expect(page.locator(`[data-testid="draft-row"][data-rx^="${SONGS}/"]`)).toHaveCount(2);
-      await page.getByTestId("scene-save").click();
-      await expect(page.getByTestId("scene-confirm-text")).toHaveText(new RegExp(`Off the network, kept as saved: ${SONGS}\\.$`));
-      await page.getByTestId("scene-cancel").click();
-      await off.click();
-      await expect(off).toHaveCount(0);
+      // Saved again under the old name, the scene could not take the new one any more: refused, and the old name goes by hand (#324).
+      const row = page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`);
+      const chip = (name: string) => page.locator(`[data-testid="scene-device"][data-name="${name}"]`);
+      await row.getByTestId("scene-again").click();
+      await expect(page.getByTestId("scene-draft-error")).toContainText(`${SONGS} is ${RENAMED} now`);
+      await expect(chip(SONGS)).toHaveText(`${SONGS} · off`);
+      await chip(SONGS).click();
+      await expect(chip(SONGS)).toHaveCount(0);
 
       // "Use new names", confirmed: the scene takes them, logged; no device is touched.
       await page.locator(`[data-testid="scene-row"][data-name="${NAME}"]`).getByTestId("scene-preview").click();
@@ -426,7 +424,7 @@ test.describe("scenes", () => {
       await expect(stageR).toHaveAttribute("data-held", "false");
       await expect(stageR).toContainText("unchanged");
       await expect(page.locator(`[data-testid="preview-row"][data-rx="${RENAMED}/In L"]`)).toHaveAttribute("data-held", "false");
-      const scene = ((await json("/api/scenes")) as { name: string; devices: string[]; rows: any[]; addresses: any[] }[]).find((s) => s.name === NAME)!;
+      const scene = ((await json("/api/scenes")) as { name: string; devices: string[]; rows: any[]; addresses: any[]; saved_at: number }[]).find((s) => s.name === NAME)!;
       expect(scene.devices).toEqual([DEVICE, RENAMED]);
       expect(scene.rows.find((r) => r.rx_device === DEVICE && r.rx_channel === 2).source).toEqual({ channel: "Out L", device: RENAMED });
       expect(scene.rows.filter((r) => r.rx_device === SONGS || r.source?.device === SONGS)).toEqual([]);
@@ -441,6 +439,19 @@ test.describe("scenes", () => {
       // The last switch is checked under the new names: every row as the scene.
       await page.getByTestId("last-check").click();
       await expect(page.getByTestId("last-state")).toHaveText("every row is as the scene");
+
+      // Switched off, it keeps its rows when the scene is saved again (#324).
+      child.kill("SIGTERM");
+      await expect.poll(async () => (await find(RENAMED)) === undefined, { timeout: 120_000 }).toBe(true);
+      await expect(chip(RENAMED)).toHaveCount(0);
+      await row.getByTestId("scene-again").click();
+      await expect(chip(RENAMED)).toHaveText(`${RENAMED} · off`);
+      await expect(page.locator(`[data-testid="draft-row"][data-rx^="${RENAMED}/"]`)).toHaveCount(2);
+      await page.getByTestId("scene-save").click();
+      await confirm(page, new RegExp(`Off the network, kept as saved: ${RENAMED}\\.$`));
+      const stored = async () => ((await json("/api/scenes")) as typeof scene[]).find((s) => s.name === NAME)!;
+      await expect.poll(async () => (await stored()).saved_at).not.toBe(scene.saved_at);
+      expect((await stored()).rows).toEqual(scene.rows);
       expect(console_msgs).toEqual([]);
     } finally {
       if (renamed) {

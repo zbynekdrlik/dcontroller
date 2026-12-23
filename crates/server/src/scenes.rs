@@ -759,7 +759,9 @@ impl Scenes {
         let done = if req.over == 0 {
             store.add_scene(&scene).map(|()| None)
         } else {
-            store.save_over(&mut scene, req.over).map(Some)
+            store
+                .save_over(&mut scene, old.as_ref(), req.over)
+                .map(Some)
         };
         let message = match &done {
             Ok(was) => format!(

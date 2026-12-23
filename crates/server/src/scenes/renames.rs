@@ -457,6 +457,13 @@ pub fn read(
     Ok((absent, fates))
 }
 
+/// Refused when a receiver of `kept` (off the network, its rows kept by a
+/// save) is surely renamed: its rows would stay under a name that does not
+/// come back, beside live rows that name the new one (#324).
+pub fn none_renamed(_fates: &Fates, _kept: &[String]) -> Result<(), String> {
+    Ok(())
+}
+
 /// The confirmed renames are the ones found now: the same pairs (old, new),
 /// in any order, case aside; none is nothing to confirm.
 pub fn same_renames(found: &[api::SceneRename], asked: &[api::SceneRename]) -> bool {

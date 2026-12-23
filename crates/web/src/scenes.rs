@@ -374,6 +374,22 @@ pub fn again_of(there: &[String], held: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The receivers to choose from: the ones there, then the chosen ones that
+/// are not, so they can be taken out; each with whether it is off.
+pub fn choices(
+    d: Option<&Result<dcontroller_api::Devices, String>>,
+    chosen: &[String],
+) -> Vec<(String, bool)> {
+    let there = match d {
+        Some(Ok(d)) => receivers(d),
+        _ => Vec::new(),
+    };
+    let mut off = chosen.to_vec();
+    off.retain(|c| !there.contains(c));
+    let there = there.into_iter().map(|n| (n, false));
+    there.chain(off.into_iter().map(|n| (n, true))).collect()
+}
+
 /// Fills the form with `s`'s receivers and its services that are there and
 /// shows what a save over it would hold.
 fn save_again(p: Page, ctl: Ctl, s: &Scene) {
@@ -612,17 +628,15 @@ fn ListPanel(p: Page) -> impl IntoView {
 fn SavePanel(p: Page) -> impl IntoView {
     let ctl = expect_context::<Ctl>();
     let chooser = move || {
-        let names = ctl.devices.with(|d| match d {
-            Some(Ok(d)) => receivers(d),
-            _ => Vec::new(),
-        });
-        // A chosen one that is off the network can still be taken out.
-        let mut off = p.chosen.get();
-        off.retain(|c| !names.contains(c));
-        let there = names.into_iter().map(|n| (n.clone(), n));
-        there
-            .chain(off.into_iter().map(|n| (format!("{n} · off"), n)))
-            .map(|(text, n)| {
+        ctl.devices
+            .with(|d| choices(d.as_ref(), &p.chosen.get()))
+            .into_iter()
+            .map(|(n, off)| {
+                let text = if off {
+                    format!("{n} · off")
+                } else {
+                    n.clone()
+                };
                 let (a, b) = (n.clone(), n.clone());
                 let on = move || p.chosen.with(|c| c.iter().any(|x| x == &a));
                 view! {
