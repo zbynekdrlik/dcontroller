@@ -168,6 +168,17 @@ pub(super) fn what(d: Detail) -> Option<String> {
                     .and_then(|v| crate::netcfg::what(v.network.as_deref()?, v.port_mode.as_ref())),
                 _ => None,
             });
+            // Set as preferred leader (#334).
+            let preferred = d.ctl.devices.with(|x| match x {
+                Some(Ok(x)) => x
+                    .devices
+                    .iter()
+                    .find(|v| hist::same_name(&v.name, &name))
+                    .and_then(|v| v.clock.as_ref()?.preferred)
+                    .filter(|on| *on)
+                    .map(|_| "preferred leader"),
+                _ => None,
+            });
             // Its PC's Dante-leg filter, open or not known (#272).
             let leg = d.ctl.devices.with(|x| match x {
                 Some(Ok(x)) => x
@@ -192,6 +203,7 @@ pub(super) fn what(d: Detail) -> Option<String> {
                             Some(node.lines[1].as_str()),
                             dstack.as_deref(),
                             node.badge.as_ref().map(|b| b.0.as_str()),
+                            preferred,
                             node.dsync.as_ref().map(|b| b.0.as_str()),
                             node.capture.as_ref().map(|b| b.0.as_str()),
                             node.out.as_ref().map(|b| b.0.as_str()),

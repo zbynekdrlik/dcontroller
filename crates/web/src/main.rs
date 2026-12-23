@@ -2151,7 +2151,7 @@ fn settings_rows(s: &Settings, i: Option<&Info>) -> Vec<(&'static str, String)> 
 /// The clock rows of the device table.
 fn clock_rows(c: &dcontroller_api::Clock) -> Vec<(&'static str, String)> {
     let mut rows = vec![
-        ("Clock role", clock::role(c).to_owned()),
+        ("Clock role", clock::role(c)),
         ("Clock sync", c.sync.clone()),
         ("Frequency offset", clock::ppb(c.frequency_ppb)),
     ];

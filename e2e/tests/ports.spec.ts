@@ -20,7 +20,7 @@ import { nav, root, run } from "../env";
 const PORTS = "dc-e2e-ports";
 const DEVICE = "dc-e2e-device";
 
-test("a device's port mode shows in its panel; Set ports… sets the other, Reboot runs it, read back; each in Changes", async ({ page }) => {
+test("a device's preferred leader and port mode show in its panel; Set ports… sets the other, Reboot runs it, read back; each in Changes", async ({ page }) => {
   test.setTimeout(300_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
@@ -71,6 +71,36 @@ test("a device's port mode shows in its panel; Set ports… sets the other, Rebo
     const set = page.getByTestId("map-set-ports");
     await expect(set).toHaveText("Set ports…");
     await expect(set).toHaveAttribute("data-value", "switched");
+
+    // Its preferred leader setting (#334): none on the test device; here
+    // off, set on after a confirm that says what it can do, read back.
+    await expect.poll(async () => (await device())?.clock?.preferred ?? null, { timeout: 90_000 }).toBe(false);
+    const leader = page.getByTestId("map-set-leader");
+    await expect(leader).toHaveText("Preferred leader on…", { timeout: 30_000 });
+    await expect(what).not.toContainText("preferred leader");
+    page.once("dialog", (d) => d.dismiss());
+    await leader.click();
+    await expect(leader).toBeEnabled();
+    for (const on of ["on", "off"]) {
+      let asked = "";
+      page.once("dialog", (d) => {
+        asked = d.message();
+        d.accept();
+      });
+      await leader.click();
+      await expect(page.getByTestId("map-leader-note")).toHaveText(`set: preferred leader ${on}`, { timeout: 15_000 });
+      expect(asked).toMatch(new RegExp(`^Set preferred leader of ${PORTS} ${on}\\?\\nThe clock may move`));
+      await expect(leader).toHaveText(`Preferred leader ${on === "on" ? "off" : "on"}…`, { timeout: 30_000 });
+      if (on === "on") await expect(what).toContainText("preferred leader");
+      else await expect(what).not.toContainText("preferred leader");
+      expect((await device()).clock.preferred).toBe(on === "on");
+      const entry = (await logged()).find((e) => e.what === "leader");
+      expect(entry).toMatchObject({ user: "local", ok: true, name_asked: `preferred leader ${on}` });
+      expect(entry.name_before).toMatch(new RegExp(`^preferred leader ${on === "on" ? "off" : "on"}, follows, grandmaster `));
+      expect(entry.name_after).toMatch(new RegExp(`^preferred leader ${on}, follows, grandmaster `));
+    }
+    expect((await devices()).find((d) => d.name === DEVICE).clock?.preferred ?? null).toBeNull();
+    expect(readFileSync(resolve(run, "ports-device.log"), "utf8").match(/preferred-leader write from/g)?.length).toBe(2);
 
     // A dismissed confirm sends nothing.
     page.once("dialog", (d) => d.dismiss());
@@ -181,6 +211,7 @@ test("a device's port mode shows in its panel; Set ports… sets the other, Rebo
     await nav(page, "changes");
     const rows = page.locator('[data-testid="change-row"][data-kind="addressing"]');
     await expect(rows.filter({ hasText: `set ports @ ${PORTS}` }).first()).toBeVisible({ timeout: 15_000 });
+    await expect(rows.filter({ hasText: `set preferred leader @ ${PORTS}` }).first()).toBeVisible();
     await expect(rows.filter({ hasText: `back after the reboot @ ${PORTS}` }).first()).toBeVisible();
   } finally {
     if (child.exitCode === null && child.pid !== undefined) {

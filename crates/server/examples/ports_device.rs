@@ -23,6 +23,11 @@
 //! - the reboot (`07 3e 00 90`): the info port goes silent for
 //!   [`SILENT`], then the configured mode runs.
 //!
+//! It also answers the clock status (dstack's own device gives none without
+//! PTP) as a follower that has the preferred leader setting (#334, dstack
+//! issue 668), and takes its write (`07 3a 00 21 .. 64`, on at once, not
+//! answered). It starts with the setting off.
+//!
 //! It starts redundant. Usage: ports_device <config.toml> <ip> <control
 //! socket>. Runs until SIGTERM; exits non-zero when the device does not
 //! start or a socket fails.
@@ -36,7 +41,8 @@ use dstack::daemon::{Options, Place};
 use dstack::host::{self, ClockSource, Signals};
 use dstack::info::share::{Dest, Msg, is_own_request, share_port};
 use dstack::info::{
-    HEADER_LEN, HEARTBEAT_GROUP, HEARTBEAT_PORT, INFO_GROUP, INFO_PORT, REQUEST_PORT, op,
+    Follower, HEADER_LEN, HEARTBEAT_GROUP, HEARTBEAT_PORT, INFO_GROUP, INFO_PORT, REQUEST_PORT,
+    clock_stats_body, op,
 };
 
 /// How long the info port stays silent after a reboot request: dstack's
@@ -45,6 +51,15 @@ const SILENT: Duration = Duration::from_secs(6);
 /// The port-mode write's opcode and body length (dstack issue 607).
 const MODE_WRITE: [u8; 8] = [0x07, 0x3a, 0x00, 0x13, 0x00, 0x00, 0x00, 0x64];
 const MODE_WRITE_LEN: usize = 8;
+/// The clock request's code and the group bytes of a read and of a write;
+/// the write's body length (dstack issue 668).
+const CLOCK_CODE: [u8; 6] = [0x00, 0x21, 0x00, 0x00, 0x00, 0x64];
+const CLOCK_WRITE_GROUP: u8 = 0x3a;
+const CLOCK_WRITE_LEN: usize = 60;
+/// The setting's byte in the clock status, and its capabilities' byte whose
+/// bit 0 says "no such setting" (a one-port status).
+const PREFERRED: usize = 0x06;
+const CLOCK_CAPABILITIES: usize = 0x2c;
 /// A network-info body with two interfaces as the TEAC's: two records of
 /// 28 bytes from 0x04, the descriptor (size 24, pointer 0x4c) at 0x3c, the
 /// mode word at 0x40, then the configured records (none).
@@ -87,6 +102,11 @@ struct State {
     modes: Modes,
     /// Rebooting: silent until then.
     silent_until: Option<Instant>,
+    /// The device's last network-info reply: its header and MAC make the
+    /// clock status.
+    network: Option<Vec<u8>>,
+    /// The preferred leader setting.
+    preferred: bool,
 }
 
 impl State {
@@ -106,6 +126,29 @@ impl State {
             None => false,
         }
     }
+}
+
+/// The clock status of a follower whose preferred leader setting is
+/// `preferred`, framed as the device's own reply `network` is.
+fn clock_status(network: &[u8], preferred: bool) -> Option<Vec<u8>> {
+    let (head, body) = network.split_first_chunk::<HEADER_LEN>()?;
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(body.get(RECORD + 6..RECORD + 12)?);
+    let leader = [0x02, 0, 0, 0, 0, 0x01];
+    let follower = Follower {
+        grandmaster: leader,
+        master: leader,
+        freq_ppb: 0,
+    };
+    let mut clock = clock_stats_body(mac, &follower);
+    clock[PREFERRED] = u8::from(preferred);
+    clock[CLOCK_CAPABILITIES] &= !0x01;
+    let mut reply = head.to_vec();
+    let len = u16::try_from(HEADER_LEN + clock.len()).ok()?;
+    reply[2..4].copy_from_slice(&len.to_be_bytes());
+    reply[24..32].copy_from_slice(&op::CLOCK_STATS);
+    reply.extend_from_slice(&clock);
+    Some(reply)
 }
 
 /// The device's reply as the fake shows it: its network info with the
@@ -207,6 +250,28 @@ fn serve_requests(info: UdpSocket, share: UdpSocket, state: Arc<Mutex<State>>) {
             }
             continue;
         }
+        if opcode[0] == 0x07 && opcode[2..] == CLOCK_CODE {
+            if opcode[1] == CLOCK_WRITE_GROUP {
+                let body = &d[HEADER_LEN..];
+                if body.len() == CLOCK_WRITE_LEN && body[..2] == [0x00, 0x02] && body[4] <= 1 {
+                    s.preferred = body[4] == 1;
+                    println!(
+                        "ports_device: preferred-leader write from {from}: {}",
+                        s.preferred
+                    );
+                } else {
+                    println!("ports_device: a clock write that does not read: {body:02x?}");
+                }
+            } else if let Some(reply) = s
+                .network
+                .as_deref()
+                .and_then(|n| clock_status(n, s.preferred))
+                && let Err(e) = info.send_to(&reply, SocketAddrV4::new(INFO_GROUP, INFO_PORT))
+            {
+                fatal("send the clock status", e);
+            }
+            continue;
+        }
         if opcode[..4] == [0x07, 0x3e, 0x00, 0x90] {
             s.silent_until = Some(Instant::now() + SILENT);
             println!("ports_device: reboot from {from}: silent for {SILENT:?}");
@@ -240,6 +305,11 @@ fn serve_member(share: UdpSocket, info: UdpSocket, state: Arc<Mutex<State>>) {
             continue;
         };
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Msg::Send(Dest::Info, p) | Msg::SendTo(_, p) = &msg
+            && p.get(24..32) == Some(&op::NETWORK_INFO[..])
+        {
+            s.network = Some(p.clone());
+        }
         let (to, packet) = match msg {
             Msg::Register(_) => {
                 if s.member != Some(from) {
@@ -280,6 +350,8 @@ fn main() -> anyhow::Result<()> {
             configured: true,
         },
         silent_until: None,
+        network: None,
+        preferred: false,
     }));
     {
         let (info, share, state) = (info.try_clone()?, share.try_clone()?, Arc::clone(&state));

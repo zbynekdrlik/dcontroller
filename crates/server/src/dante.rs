@@ -987,6 +987,7 @@ pub fn clock_view(c: &ClockStatus) -> api::Clock {
             3 => "valid".to_owned(),
             n => format!("state {n}"),
         }),
+        preferred: c.preferred_leader,
     }
 }
 
@@ -1838,6 +1839,7 @@ mod tests {
             clock_state: 3,
             servo_state: 3,
             stratum: 2,
+            preferred_leader: Some(true),
             frequency_ppb: -1200,
             device: [0, 0x1d, 0xc1, 0, 0, 1],
             master: [0, 0x1d, 0xc1, 0, 0, 9],
@@ -1861,6 +1863,7 @@ mod tests {
         assert_eq!(f.master, "00:1d:c1:00:00:09");
         assert_eq!(f.frequency_ppb, -1200);
         assert_eq!(f.word_clock.as_deref(), Some("none"));
+        assert_eq!(f.preferred, Some(true));
         let mut c = status(vec![6, 4], [0, 0x1d, 0xc1, 0, 0, 1]);
         c.clock_state = 2;
         c.servo_state = 5;

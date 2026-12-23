@@ -7,6 +7,7 @@ mod http;
 mod http_alarms;
 mod http_carry;
 mod http_channel;
+mod http_leader;
 mod http_machine;
 mod http_ports;
 mod http_readiness;

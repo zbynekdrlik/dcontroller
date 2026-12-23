@@ -167,6 +167,22 @@ pub struct SetPortMode {
 /// none reads), or the refusal's words (`ok: false`, a `200`).
 pub type PortsReply = crate::SceneReply<PortModes>;
 
+/// `POST /api/leader`: set a device's "preferred leader" on or off (#334),
+/// confirmed by the user. It runs at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetLeader {
+    pub device: String,
+    /// The clock id ([`crate::Clock::id`]) shown at the confirm: another
+    /// device under the name now is refused.
+    pub clock: String,
+    pub on: bool,
+}
+
+/// The answer to a preferred-leader set: the setting read back (`value`,
+/// `null` when it does not read), or the refusal's words (`ok: false`, a
+/// `200`).
+pub type LeaderReply = crate::SceneReply<bool>;
+
 #[cfg(test)]
 mod tests {
     use super::*;

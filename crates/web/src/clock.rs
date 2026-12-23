@@ -18,13 +18,27 @@ pub struct Row {
     pub warn: bool,
 }
 
-/// The role as Dante Controller names it.
-pub fn role(c: &Clock) -> &'static str {
-    match (c.leader, c.grandmaster) {
+/// The role as Dante Controller names it, and `preferred` on a device set
+/// as preferred leader (#334).
+pub fn role(c: &Clock) -> String {
+    let role = match (c.leader, c.grandmaster) {
         (true, true) => "Leader (grandmaster)",
         (true, false) => "Leader",
         (false, _) => "Follower",
+    };
+    if c.preferred == Some(true) {
+        format!("{role} · preferred")
+    } else {
+        role.to_owned()
     }
+}
+
+/// The question before a device's preferred leader setting is set.
+pub fn leader_question(device: &str, on: bool) -> String {
+    let word = if on { "on" } else { "off" };
+    format!(
+        "Set preferred leader of {device} {word}?\nThe clock may move to another device: receivers can be silent for some seconds."
+    )
 }
 
 /// The rows, in the server's order.
@@ -411,6 +425,11 @@ mod tests {
         assert_eq!(role(r[0].clock.as_ref().unwrap()), "Leader (grandmaster)");
         assert_eq!(role(r[1].clock.as_ref().unwrap()), "Follower");
         let mut c = clock("x", "y", true, "none");
+        c.preferred = Some(false);
+        assert_eq!(role(&c), "Leader (grandmaster)");
+        c.preferred = Some(true);
+        assert_eq!(role(&c), "Leader (grandmaster) · preferred");
+        c.preferred = None;
         c.grandmaster = false;
         assert_eq!(role(&c), "Leader");
     }

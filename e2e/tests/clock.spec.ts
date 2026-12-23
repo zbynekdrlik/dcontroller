@@ -29,7 +29,7 @@ test("the clock tab lists every device's clock status as the server read it", as
   for (const d of api.devices.filter((d: { clock: unknown }) => d.clock)) {
     const r = page.locator(`[data-testid="clock-row"][data-name="${d.name}"]`);
     const role = d.clock.leader ? (d.clock.grandmaster ? "Leader (grandmaster)" : "Leader") : "Follower";
-    await expect(r.getByTestId("clock-role")).toHaveText(role);
+    await expect(r.getByTestId("clock-role")).toHaveText(d.clock.preferred ? `${role} · preferred` : role);
     await expect(r.getByTestId("clock-sync")).toHaveText(d.clock.sync);
   }
 
