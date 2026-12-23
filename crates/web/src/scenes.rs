@@ -380,14 +380,17 @@ pub fn choices(
     d: Option<&Result<dcontroller_api::Devices, String>>,
     chosen: &[String],
 ) -> Vec<(String, bool)> {
-    let there = match d {
-        Some(Ok(d)) => receivers(d),
-        _ => Vec::new(),
-    };
-    let mut off = chosen.to_vec();
-    off.retain(|c| !there.contains(c));
+    let d = d.and_then(|d| d.as_ref().ok());
+    let there = d.map(receivers).unwrap_or_default();
+    // Listed but not read yet, or no list at all, is not off.
+    let off =
+        |c: &str| d.is_some_and(|d| !d.devices.iter().any(|x| x.name.eq_ignore_ascii_case(c)));
+    let mut rest = chosen.to_vec();
+    rest.retain(|c| !there.contains(c));
     let there = there.into_iter().map(|n| (n, false));
-    there.chain(off.into_iter().map(|n| (n, true))).collect()
+    there
+        .chain(rest.into_iter().map(|n| (n.clone(), off(&n))))
+        .collect()
 }
 
 /// Fills the form with `s`'s receivers and its services that are there and

@@ -76,18 +76,17 @@ impl Store {
     pub fn save_over(
         &self,
         now: &mut api::Scene,
-        _read: Option<&api::Scene>,
+        read: Option<&api::Scene>,
         over: u64,
     ) -> Result<api::Scene, SceneError> {
-        let was = self.scene(&now.name).map_err(SceneError::Store)?;
-        if let Some(was) = was {
+        if let Some(was) = read {
             now.name.clone_from(&was.name);
-            if was.saved_at == over && self.replace_scene(&was, now).map_err(SceneError::Store)? {
-                return Ok(was);
+            if was.saved_at == over && self.replace_scene(was, now).map_err(SceneError::Store)? {
+                return Ok(was.clone());
             }
         }
         Err(SceneError::Refused(format!(
-            "the scene {:?} was saved again or deleted since: look at it again",
+            "the scene {:?} was changed or deleted since: look at it again",
             now.name
         )))
     }

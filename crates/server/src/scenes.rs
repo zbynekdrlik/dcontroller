@@ -181,6 +181,23 @@ pub fn rows_of(
     (rows, addrs, missing)
 }
 
+/// [`draft`] as a save does it, over `old` as stored; a receiver renamed
+/// since is not kept as off.
+fn draft_over(
+    store: &Store,
+    now: &api::Devices,
+    name: &str,
+    names: &[String],
+    old: Option<&api::Scene>,
+) -> Result<(api::Scene, Vec<String>), SceneError> {
+    let (scene, kept) = draft(now, name, names, old).map_err(SceneError::Refused)?;
+    if let Some(old) = old.filter(|_| !kept.is_empty()) {
+        let (_, fates) = renames::read(store, old, now).map_err(SceneError::Store)?;
+        renames::none_renamed(&fates, &kept).map_err(SceneError::Refused)?;
+    }
+    Ok((scene, kept))
+}
+
 /// A scene to save from the live state of `names`, and its receivers that
 /// are off the network and keep their rows of `old`, the scene it is saved
 /// over (#324: of two programs of one strih one is always off). Refused
@@ -610,8 +627,7 @@ impl Scenes {
         let names = settings::receivers(&req.devices, req.services.len()).map_err(bad)?;
         let old = store.scene(&name).map_err(SceneError::Store)?;
         let (now, _) = live(dante, &names);
-        let (mut scene, kept) =
-            draft(&now, &name, &names, old.as_ref()).map_err(SceneError::Refused)?;
+        let (mut scene, kept) = draft_over(store, &now, &name, &names, old.as_ref())?;
         let values;
         (scene.settings, values) = self
             .settings
@@ -741,9 +757,8 @@ impl Scenes {
             _ => store.scene(&name).map_err(SceneError::Store)?,
         };
         let (now, _) = live(dante, &names);
-        let (mut scene, kept) = draft(&now, &name, &names, old.as_ref())
-            .map_err(SceneError::Refused)
-            .map_err(refuse)?;
+        let (mut scene, kept) =
+            draft_over(store, &now, &name, &names, old.as_ref()).map_err(refuse)?;
         if !same_rows(&scene.rows, &req.rows) {
             return Err(refuse(SceneError::Refused(
                 "the receivers report another state than the one shown: look at it again".into(),

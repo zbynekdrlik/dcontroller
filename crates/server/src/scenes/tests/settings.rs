@@ -693,7 +693,7 @@ fn a_scene_saved_again_keeps_being_the_one_switched_to() {
     let e = site.store_draft(d).unwrap_err();
     assert_eq!(
         e,
-        "the scene \"snv\" was saved again or deleted since: look at it again"
+        "the scene \"snv\" was changed or deleted since: look at it again"
     );
     // Without the confirm a name in use stays refused.
     let mut d = site.draft("snv", &[&a]).unwrap();
