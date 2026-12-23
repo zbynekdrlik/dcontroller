@@ -483,7 +483,8 @@ mod tests {
             ("No clock leader answers".to_owned(), true)
         );
         let mut two = r.clone();
-        two[1].clock.as_mut().unwrap().leader = true;
+        let second = two[1].clock.as_mut().unwrap();
+        (second.leader, second.ports) = (true, vec!["leader".into()]);
         assert_eq!(
             summary(&two),
             ("Several leaders: card, desk".to_owned(), true)
