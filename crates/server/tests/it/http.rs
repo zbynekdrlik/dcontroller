@@ -4,8 +4,7 @@ use dcontroller::{Config, Health, VERSION, app};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-mod common;
-use common::{off, post_as_op, web};
+use crate::common::{off, post_as_op, web};
 
 async fn get(dir: &std::path::Path, uri: &str) -> (StatusCode, String, Option<String>) {
     let res = app(dir, off())

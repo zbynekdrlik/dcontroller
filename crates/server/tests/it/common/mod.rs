@@ -1,6 +1,8 @@
 //! What the http test files share: a server with nothing on, a web
 //! directory, and a JSON POST by the operator.
 
+pub mod card;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use dcontroller::app;

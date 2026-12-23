@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader};
 use std::sync::Mutex as StdMutex;
 
 /// The contract's test double, shared with the integration tests.
-#[path = "../../tests/common/service.rs"]
+#[path = "../../tests/it/common/service.rs"]
 pub(crate) mod fake;
 use fake::{STATUS, reply, serve};
 

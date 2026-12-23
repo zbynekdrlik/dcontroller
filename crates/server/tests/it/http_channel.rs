@@ -5,8 +5,7 @@
 use axum::http::StatusCode;
 use dcontroller_api::{ChangeResult, ChannelPlan, RenameReply, RenameResult};
 
-mod common;
-use common::{off, post_as_op};
+use crate::common::{off, post_as_op};
 
 #[tokio::test]
 async fn a_channel_rename_of_a_device_not_listed_is_refused_in_words() {

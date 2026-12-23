@@ -4,8 +4,7 @@
 
 use axum::http::StatusCode;
 
-mod common;
-use common::{off, post_as_op};
+use crate::common::{off, post_as_op};
 
 #[tokio::test]
 async fn a_port_mode_set_of_a_device_not_listed_is_refused_in_words_and_logged() {

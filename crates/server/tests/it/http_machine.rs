@@ -7,8 +7,7 @@ use dcontroller::app;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-mod common;
-use common::{off, post_as_op, web};
+use crate::common::{off, post_as_op, web};
 
 #[tokio::test]
 async fn a_machine_join_is_stored_answered_with_the_places_and_logged_per_part() {

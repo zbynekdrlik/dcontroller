@@ -12,12 +12,7 @@ use dcontroller::scenes::Scenes;
 use dcontroller::scenes::stuck::{STUCK_PASSES, STUCK_TRIES};
 use dcontroller_api as api;
 
-// Its label renames are the carried rename's tests'.
-#[allow(dead_code)]
-#[path = "common/card.rs"]
-mod card;
-
-use card::{Card, Site};
+use crate::common::card::{Card, Site};
 
 const SPEAKERS: usize = 0;
 const RENEWED: [&str; 2] = ["rx 2 removed", "rx 2 <- PA R@card"];

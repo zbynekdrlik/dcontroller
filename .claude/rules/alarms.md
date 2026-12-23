@@ -2,7 +2,7 @@
 paths:
   - "crates/server/src/alarms.rs"
   - "crates/server/src/alarms/**"
-  - "crates/server/tests/http_alarms.rs"
+  - "crates/server/tests/it/http_alarms.rs"
   - "crates/server/src/video.rs"
   - "crates/api/src/alarms.rs"
   - "crates/api/src/rules.rs"
