@@ -72,14 +72,14 @@ pub fn on<'a>(
 pub struct Pictures(String, HashMap<String, u64>);
 
 impl Pictures {
-    /// Whether they grew since `was`, `None` when `was` is another run's.
+    /// Whether a line's grew since `was`, `None` when `was` is another
+    /// run's. By line: one opened again counts anew.
     pub fn grew(&self, was: &Pictures) -> Option<bool> {
-        let sum = |p: &Pictures| p.1.values().sum::<u64>();
-        (self.0 == was.0).then(|| sum(self) > sum(was))
+        let more = |(id, n): (&String, &u64)| was.1.get(id).is_some_and(|w| n > w);
+        (self.0 == was.0).then(|| self.1.iter().any(more))
     }
 }
 
-/// See [`Pictures`].
 pub fn pictures(read: &NodeRead, cameras: &[&str]) -> Pictures {
     let lines = read
         .connections

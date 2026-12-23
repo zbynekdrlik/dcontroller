@@ -27,16 +27,23 @@ def cutting(get, host: str) -> dict | None:
 
 
 def _obs_gets_cameras(get, host: str) -> bool:
-    """Whether OBS's pictures of the cameras grow (the server's `vswitcher::on` decides by the same)."""
-    def pictures() -> int:
+    """Whether OBS's pictures of a camera grow (the server's `vswitcher::on` decides by the same). A read that fails says
+    nothing and is asked once more; an OBS not read twice gets none."""
+    def pictures() -> dict | None:
         read = get(f"http://{host}:{OBS_PORT}/video-connections.json")
         lines = read.get("connections") if isinstance(read, dict) else None
-        return sum(c["frames_received"] for c in lines or [] if isinstance(c, dict) and c.get("direction") == "in"
-                   and c.get("source") and isinstance(c.get("frames_received"), int))
+        return {(read.get("run_id"), c.get("id")): c["frames_received"] for c in lines if isinstance(c, dict)
+                and c.get("direction") == "in" and c.get("source") and isinstance(c.get("frames_received"), int)
+                } if isinstance(lines, list) else None
 
     before = pictures()
-    time.sleep(OBS_COUNTS_S)
-    return pictures() > before
+    for _ in range(2):
+        time.sleep(OBS_COUNTS_S)
+        now = pictures()
+        if before is not None and now is not None:
+            return any(n > before.get(line, n) for line, n in now.items())
+        before = before if now is None else now
+    return False
 
 
 def _cameras(get, host: str) -> list:
