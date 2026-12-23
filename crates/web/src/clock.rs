@@ -434,6 +434,36 @@ mod tests {
         assert_eq!(role(&c), "Leader");
     }
 
+    /// #334: the FOH card follows on the Dante network and leads the
+    /// cameras' network on its second port.
+    #[test]
+    fn a_boundary_clock_is_a_follower_never_a_second_leader() {
+        let mut card = clock("fo", "st", true, "synchronized");
+        card.grandmaster = false;
+        card.ports = vec!["follower".into(), "leader".into()];
+        assert_eq!(role(&card), "Follower (leads port 2)");
+        let d = Devices {
+            devices: vec![
+                dev("stage", Some(clock("st", "st", true, "none")), None),
+                dev("foh", Some(card.clone()), None),
+            ],
+            ..Devices::default()
+        };
+        let r = rows(&d);
+        assert_eq!(r[1].master.as_deref(), Some("stage"));
+        assert_eq!(
+            summary(&r),
+            ("Leader: stage · 1 following".to_owned(), false)
+        );
+        // Out of sync it is a trouble as any follower.
+        card.sync = "none".into();
+        let d = Devices {
+            devices: vec![dev("foh", Some(card), None)],
+            ..Devices::default()
+        };
+        assert!(rows(&d)[0].warn);
+    }
+
     #[test]
     fn summary_names_the_leader_and_warns_on_none_several_or_drift() {
         let r = rows(&site());
