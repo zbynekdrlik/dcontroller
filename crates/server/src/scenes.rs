@@ -33,6 +33,7 @@ pub mod renames;
 pub mod settings;
 mod settle;
 mod store;
+pub mod stuck;
 #[cfg(test)]
 mod tests;
 
