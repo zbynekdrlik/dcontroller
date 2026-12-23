@@ -5,8 +5,9 @@
 //! or that goes off later, waits; once it is listed again in
 //! [`SETTLE_PASSES`] passes in a row its rows that differ from the scene
 //! are set through the one subscription path, read back and logged. A
-//! receiver that stays on is never touched: a change made by hand while it
-//! is on stays until it goes off and on again, or the next switch. The
+//! receiver that stays on is not touched, but for a channel stuck on the
+//! scene's own source (#325, `stuck.rs`): a change made by hand while it is
+//! on stays until it goes off and on again, or the next switch. The
 //! waiting receivers are stored with the last switch, so they still wait
 //! after a restart; right after a start nothing is listed yet, so an
 //! absence counts only once discovery has had [`START_GRACE`], or for a
@@ -212,6 +213,28 @@ impl Follow {
                 info!(device = %n, "scene follow: renamed or no longer in the scene, waits no more under this name");
             }
         }
+    }
+
+    /// `device` waits for an arrival though it is listed (#325); `false`:
+    /// it waits already.
+    fn wait_for(&mut self, device: &str) -> bool {
+        let key = device.to_ascii_lowercase();
+        if self.waiting.contains_key(&key) {
+            return false;
+        }
+        let name = device.to_owned();
+        self.waiting.insert(
+            key,
+            Wait {
+                name,
+                ..Wait::default()
+            },
+        );
+        true
+    }
+
+    fn waits_no_more(&mut self, device: &str) {
+        self.waiting.remove(&device.to_ascii_lowercase());
     }
 
     /// `device` did not answer its live read: it is tried again on the
@@ -449,7 +472,37 @@ impl super::Scenes {
         };
         self.arrivals(store, &target, &due, |scene, device| {
             self.arrival(store, changes, dante, scene, &target, device, &by);
-        })
+        })?;
+        self.stuck_pass(store, changes, dante, &target, &by)
+    }
+
+    /// `device`, listed and about to lose a subscription for a moment
+    /// (#325), waits for an arrival, stored. `false`: it waits already, or
+    /// `target` is not the one followed.
+    pub fn wait_for(&self, store: &Store, target: &Target, device: &str) -> Result<bool, String> {
+        let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
+        if !f.is_target(target) || !f.wait_for(device) {
+            return Ok(false);
+        }
+        match store.set_last_waiting(&target.name, target.at, &f.waiting_names()) {
+            Ok(true) => Ok(true),
+            r => {
+                f.waits_no_more(device);
+                r
+            }
+        }
+    }
+
+    /// The subscription of `device` is set again: it waits no more, stored.
+    pub fn waits_no_more(
+        &self,
+        store: &Store,
+        target: &Target,
+        device: &str,
+    ) -> Result<bool, String> {
+        let mut f = self.follow.lock().unwrap_or_else(|e| e.into_inner());
+        f.waits_no_more(device);
+        store.set_last_waiting(&target.name, target.at, &f.waiting_names())
     }
 
     /// Runs `arrive` for each receiver of `due` in turn, each with the

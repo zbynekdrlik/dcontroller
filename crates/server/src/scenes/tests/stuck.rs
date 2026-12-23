@@ -242,3 +242,32 @@ fn a_channel_that_may_be_left_without_its_subscription_says_so() {
         Repair::Unset("no reply".into())
     );
 }
+
+#[test]
+fn a_receiver_waits_for_its_arrival_only_while_its_channel_is_removed() {
+    let st = Store::memory().unwrap();
+    st.add_scene(&scene()).unwrap();
+    st.set_last_switch("snv", 1, "op").unwrap();
+    let scenes = Scenes::default();
+    let target = target(1);
+    // Not followed yet: nothing is removed.
+    assert!(!scenes.wait_for(&st, &target, "speakers").unwrap());
+    let step = |scenes: &Scenes| {
+        let mut f = scenes.follow.lock().unwrap();
+        follow_step(&st, &mut f, &stuck_net(), true).unwrap().due
+    };
+    assert!(step(&scenes).is_empty());
+    assert!(scenes.wait_for(&st, &target, "speakers").unwrap());
+    assert_eq!(st.last_waiting().unwrap(), vec!["speakers".to_string()]);
+    // An arrival on its way sets the row: no second hand on it.
+    assert!(!scenes.wait_for(&st, &target, "Speakers").unwrap());
+    // A server that ends here sets it on its next start.
+    let next = Scenes::default();
+    assert!(step(&next).is_empty());
+    assert_eq!(step(&next), vec!["speakers".to_string()]);
+    // Set again: it waits no more, and no arrival touches its other rows.
+    scenes.waits_no_more(&st, &target, "speakers").unwrap();
+    assert!(st.last_waiting().unwrap().is_empty());
+    assert!(step(&scenes).is_empty());
+    assert!(step(&scenes).is_empty());
+}
