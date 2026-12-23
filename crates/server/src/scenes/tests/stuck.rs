@@ -215,3 +215,31 @@ fn a_channel_left_empty_is_set_until_it_has_its_source_and_keeps_its_tries() {
         vec![(2, Due::Again(2))]
     );
 }
+
+#[test]
+fn many_stuck_channels_are_renewed_one_a_pass_and_each_has_its_turn() {
+    let mut scene = scene();
+    scene.rows = (1..=20).map(|n| row(n, "PA R")).collect();
+    let mut devices = stuck_net();
+    let rx = &mut devices.devices[0].channels.as_mut().unwrap().rx;
+    let one = rx[1].clone();
+    *rx = (1..=20)
+        .map(|channel| api::RxChannel {
+            channel,
+            ..one.clone()
+        })
+        .collect();
+    let mut s = Stuck::default();
+    let mut turns = Vec::new();
+    for _ in 0..STUCK_PASSES - 1 + 20 {
+        let due = s.pass(&target(1), &scene, &devices);
+        assert!(due.len() <= 1, "{due:?}");
+        for (r, _) in due {
+            // They never answer: no try is used up, and still none waits
+            // behind the first ones.
+            s.renewed(&r, &Renewed::Unread("no reply".into()));
+            turns.push(r.rx_channel);
+        }
+    }
+    assert_eq!(turns, (1..=20).collect::<Vec<u16>>());
+}

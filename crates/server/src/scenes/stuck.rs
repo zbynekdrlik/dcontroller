@@ -101,6 +101,9 @@ fn key(row: &api::SceneRow) -> (String, u16) {
 
 impl Stuck {
     /// One pass over the rows of `scene`, the one of `target`: the rows due.
+    /// At most one of them is a renewal, the one that waits longest: it
+    /// takes seconds under the switch lock, and a source that restarts can
+    /// leave many channels stuck just when somebody switches or patches.
     pub fn pass(
         &mut self,
         target: &Target,
@@ -113,6 +116,7 @@ impl Stuck {
         }
         let mut before = std::mem::take(&mut self.faults);
         let mut due = Vec::new();
+        let mut next: Option<(u32, &api::SceneRow)> = None;
         for row in &scene.rows {
             let known = before.remove(&key(row));
             let mut fault = match (known, stands(row, devices)) {
@@ -140,18 +144,28 @@ impl Stuck {
                     f
                 }
             };
-            if fault.passes >= STUCK_PASSES {
+            if fault.passes >= STUCK_PASSES && !fault.owed && fault.tries >= STUCK_TRIES {
                 fault.passes = 0;
-                if fault.owed {
-                    due.push((row.clone(), Due::Owed));
-                } else if fault.tries < STUCK_TRIES {
-                    due.push((row.clone(), Due::Again(fault.tries + 1)));
-                } else if !fault.told {
+                if !fault.told {
                     fault.told = true;
                     due.push((row.clone(), Due::GivenUp));
                 }
             }
+            if fault.passes >= STUCK_PASSES && next.is_none_or(|(p, _)| fault.passes > p) {
+                next = Some((fault.passes, row));
+            }
             self.faults.insert(key(row), fault);
+        }
+        if let Some((_, row)) = next
+            && let Some(f) = self.faults.get_mut(&key(row))
+        {
+            f.passes = 0;
+            let what = if f.owed {
+                Due::Owed
+            } else {
+                Due::Again(f.tries + 1)
+            };
+            due.push((row.clone(), what));
         }
         due
     }
@@ -194,14 +208,8 @@ impl super::Scenes {
         };
         let mut stuck = self.stuck.lock().unwrap_or_else(|e| e.into_inner());
         let user = arrival_user(&scene.name, by);
-        // One read without an answer is enough of a receiver in a pass: a
-        // switch waits for this lock.
-        let mut silent: Option<String> = None;
         for (row, due) in stuck.pass(target, &scene, &dante::snapshot(dante)) {
             let Some(want) = &row.source else { continue };
-            if due != Due::GivenUp && silent.as_ref() == Some(&row.rx_device) {
-                continue;
-            }
             let label = SubStatus::SystemFail.label();
             let (owed, why) = match due {
                 Due::Again(n) => (
@@ -226,9 +234,6 @@ impl super::Scenes {
             );
             let end = changes.renew(dante, &user, at, want, owed, &why);
             stuck.renewed(&row, &end);
-            if matches!(end, Renewed::Unread(_)) {
-                silent = Some(row.rx_device.clone());
-            }
         }
         Ok(())
     }
