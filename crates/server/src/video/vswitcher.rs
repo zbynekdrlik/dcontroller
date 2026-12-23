@@ -2,7 +2,8 @@
 //! node of the video node list, whose URL is a follower of OBS's log; the
 //! PC may cut with vswitcher instead, never with both. While a service of
 //! the box's config (`[[services]]`) says `app: vswitcher` and `state: on`
-//! on the node's machine, the reader asks that service what comes from the
+//! on the node's machine and no OBS service there says it is on, the
+//! reader asks that service what comes from the
 //! cameras and turns it here into the read it knows ([`NodeRead`]), with
 //! the line ids OBS's follower gives: the history, the alarms, the event
 //! rows and the Map go on by them. Nothing else in the server knows this
@@ -23,21 +24,27 @@ pub const APP: &str = api::VSWITCHER;
 const CAMERAS: &str = "/api/v1/cameras";
 
 /// The vswitcher that cuts on the machine of `node`: one the services
-/// name there and that said `on` in its newest answer. One that stopped
-/// answering after that still counts, so its silence is said; one that is
-/// off gives the node back to its own URL.
+/// name there and that said `on` in its newest answer, while no OBS there
+/// says it is on: that one has the cameras (a vswitcher tried beside it,
+/// or one that ended without a word). One that stopped answering with no
+/// OBS on still counts, so its silence is said; one that is off gives the
+/// node back to its own URL.
 pub fn on<'a>(node: &Listed, services: &'a [Service]) -> Option<&'a Service> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if !same(&node.kind, api::OBS) {
         return None;
     }
-    services.iter().find(|s| {
-        s.app.as_deref().is_some_and(|a| same(a, APP))
-            && s.state.as_deref() == Some("on")
+    let mut there = services.iter().filter(|s| {
+        s.state.as_deref() == Some("on")
             && s.machine
                 .as_ref()
                 .is_some_and(|m| same(&m.name, &node.name))
-    })
+    });
+    let is = |s: &Service, app: &str| s.app.as_deref().is_some_and(|a| same(a, app));
+    if there.clone().any(|s| is(s, api::OBS) && s.error.is_none()) {
+        return None;
+    }
+    there.find(|s| is(s, APP))
 }
 
 /// Where what comes from its cameras is read.
