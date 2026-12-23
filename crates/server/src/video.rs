@@ -983,6 +983,9 @@ fn run(
     let mut qlog: HashMap<String, QualityLog> = HashMap::new();
     // Per connection: what its reads said of its frames (#259).
     let mut arrivals: HashMap<String, Arrivals> = HashMap::new();
+    // Each strih's OBS beside a vswitcher that is on: its run and the
+    // pictures of the cameras it had got at the round before (#329).
+    let mut obs_pictures: HashMap<String, (String, u64)> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         // An unread list is asked again on the next round, not a minute on.
         let unread = latest
@@ -1057,7 +1060,16 @@ fn run(
                     .iter()
                     .any(|(n, _)| n.name == l.name && n.kind == api::VSWITCHER)
             };
-            let cuts = vswitcher::on(l, &known, held, || None);
+            // Whether OBS gets the cameras' pictures, asked only while both
+            // programs say they are on: more than at the round before.
+            let was = obs_pictures.remove(&l.name);
+            let cuts = vswitcher::on(l, &known, held, || {
+                let r = ask(&agent, &l.url).and_then(|b| parse_node(&b)).ok()?;
+                let now = (r.run_id.clone(), vswitcher::pictures(&r, &cameras));
+                let grew = was.as_ref().filter(|w| w.0 == now.0).map(|w| now.1 > w.1);
+                obs_pictures.insert(l.name.clone(), now);
+                grew
+            });
             let read = match cuts {
                 Some(s) => ask(&agent, &vswitcher::url(s))
                     .and_then(|b| vswitcher::read(&b, &l.name, s, &cameras, t)),

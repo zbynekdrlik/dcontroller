@@ -1,18 +1,19 @@
 """dcontroller#329 -- vswitcher as the program that cuts on a strih in OBS's place: what the rig test and the rig check
 read of it, in the shapes they read of an OBS box. Only GETs on its port (its docs/API.md; the status is the rig's service
-contract v2). A healthy OBS that says `state: on` has the strih; else the vswitcher that says it, beside an OBS with
-a fault (one that crashed goes on saying `on`) only when a camera comes to it.
+contract v2). A strih is read from the vswitcher that says `state: on` unless OBS says it too and gets the cameras:
+an OBS that crashed goes on saying `on`.
 
 GET is the caller's `get(url, quiet)` -> a JSON object or list, {} for no answer.
 """
 from __future__ import annotations
 
 import re
-import time  # noqa: F401
+import time
 
 APP = "vswitcher"
 PORT = 8780
 OBS_PORT = 8899
+OBS_COUNTS_S = 7  # OBS's log gives its counts every 5 s
 
 
 def cutting(get, host: str) -> dict | None:
@@ -22,15 +23,20 @@ def cutting(get, host: str) -> dict | None:
         return status if isinstance(status, dict) and status.get("app") == app and status.get("state") == "on" else None
 
     found = on(PORT, APP)
-    obs = on(OBS_PORT, "obs") if found else None
-    if obs and (obs.get("health") == "ok" or not _a_camera_comes(found)):
-        return None
-    return found
+    return None if found and on(OBS_PORT, "obs") and _obs_gets_cameras(get, host) else found
 
 
-def _a_camera_comes(status: dict) -> bool:
-    links = [x for x in status.get("links") or [] if isinstance(x, dict)]
-    return any(str(x.get("id")).startswith("camera/") and x.get("health") == "ok" for x in links)
+def _obs_gets_cameras(get, host: str) -> bool:
+    """Whether OBS's pictures of the cameras grow (the server's `vswitcher::on` decides by the same)."""
+    def pictures() -> int:
+        read = get(f"http://{host}:{OBS_PORT}/video-connections.json")
+        lines = read.get("connections") if isinstance(read, dict) else None
+        return sum(c["frames_received"] for c in lines or [] if isinstance(c, dict) and c.get("direction") == "in"
+                   and c.get("source") and isinstance(c.get("frames_received"), int))
+
+    before = pictures()
+    time.sleep(OBS_COUNTS_S)
+    return pictures() > before
 
 
 def _cameras(get, host: str) -> list:

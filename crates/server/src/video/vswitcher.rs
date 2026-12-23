@@ -25,21 +25,19 @@ const CAMERAS: &str = "/api/v1/cameras";
 
 /// The vswitcher that cuts on the machine of `node`: one the services
 /// name there and that said `on` in its newest answer; `held`: the node is
-/// read from it now. Beside an OBS there that says it is on:
+/// read from it now. Beside an OBS there that says it is on too,
+/// neither word can be trusted alone (OBS's status follows its log and says
+/// `on` after a crash; a vswitcher may end without a word), so the one the
+/// cameras come to has the strih. `obs_gets` says whether OBS's pictures
+/// of them grow, `None` while that is not known: then it stays as it is.
 ///
-/// - a healthy one has the cameras (a vswitcher tried beside it, or one
-///   that ended without a word);
-/// - one with a fault may have crashed (its status follows its log and
-///   says `on` still): it loses the strih to a vswitcher that a camera
-///   comes to, and gets it back when it is healthy or vswitcher ends.
-///
-/// One that stopped answering keeps the strih it had, so its silence is
-/// said, and never takes one: it may have ended long ago.
+/// A vswitcher that stopped answering keeps the strih it had, so its
+/// silence is said, and never takes one: it may have ended long ago.
 pub fn on<'a>(
     node: &Listed,
     services: &'a [Service],
     held: bool,
-    _obs_gets: impl FnOnce() -> Option<bool>,
+    obs_gets: impl FnOnce() -> Option<bool>,
 ) -> Option<&'a Service> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if !same(&node.kind, api::OBS) {
@@ -56,24 +54,25 @@ pub fn on<'a>(
     };
     let s = there(APP)?;
     let silent = s.error.is_some();
-    let cuts = match there(api::OBS).filter(|o| o.error.is_none()) {
-        Some(o) => !silent && o.health.as_deref() != Some("ok") && (held || a_camera_comes(s)),
-        None => !silent || held,
+    let obs_on = there(api::OBS).is_some_and(|o| o.error.is_none());
+    let cuts = if silent && !held {
+        false
+    } else if obs_on {
+        obs_gets().map_or(held, |gets| !gets)
+    } else {
+        true
     };
     cuts.then_some(s)
 }
 
-/// Its status says one of its cameras' links is well (`camera/<name>`).
-fn a_camera_comes(s: &Service) -> bool {
-    s.links()
-        .iter()
-        .any(|l| l.id.starts_with("camera/") && l.health.as_deref() == Some("ok"))
-}
-
 /// The pictures of the venue's cameras that `read` counts.
 pub fn pictures(read: &NodeRead, cameras: &[&str]) -> u64 {
-    let _ = (read, cameras);
-    0
+    read.connections
+        .iter()
+        .filter(|c| c.direction == "in")
+        .filter(|c| cameras.iter().any(|x| x.eq_ignore_ascii_case(&c.source)))
+        .filter_map(|c| c.frames_received.as_u64())
+        .sum()
 }
 
 /// Where what comes from its cameras is read.
@@ -160,7 +159,7 @@ fn line(camera: String, c: Camera, node: &str, run_id: &str) -> ConnRead {
     // a clean one: it is not measured.
     let measured = c.lost.is_u64() && c.damaged.is_u64();
     let (health, problem) = match c.signal.as_str().unwrap_or("") {
-        "ok" => ("ok", None),
+        "ok" if measured => ("ok", None),
         "late" => ("warn", Some("pictures come late")),
         "lost" => ("bad", Some("no picture for over half a second")),
         "off" => ("bad", Some("no picture yet")),
