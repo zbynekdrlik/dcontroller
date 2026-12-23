@@ -116,7 +116,12 @@ impl Stuck {
         for row in &scene.rows {
             let known = before.remove(&key(row));
             let mut fault = match (known, stands(row, devices)) {
-                // A receiver that goes off is set by its arrival.
+                // Off for a moment, it may have no arrival: the next renewal
+                // tells whether one set it.
+                (Some(mut f), Stands::Off) if f.owed => {
+                    f.passes = 0;
+                    f
+                }
                 (_, Stands::Off) => continue,
                 // Whatever the list says of an empty channel: the renewal
                 // reads it itself.
@@ -156,10 +161,16 @@ impl Stuck {
         let Some(f) = self.faults.get_mut(&key(row)) else {
             return;
         };
-        if !f.owed && !matches!(end, Renewed::Left(_)) {
-            f.tries += 1;
+        match end {
+            Renewed::Unread(_) => {}
+            Renewed::Left(_) => f.owed = false,
+            Renewed::Set | Renewed::Kept(_) | Renewed::Empty(_) => {
+                if !f.owed {
+                    f.tries += 1;
+                }
+                f.owed = matches!(end, Renewed::Empty(_));
+            }
         }
-        f.owed = matches!(end, Renewed::Empty(_));
     }
 }
 
@@ -183,8 +194,14 @@ impl super::Scenes {
         };
         let mut stuck = self.stuck.lock().unwrap_or_else(|e| e.into_inner());
         let user = arrival_user(&scene.name, by);
+        // One read without an answer is enough of a receiver in a pass: a
+        // switch waits for this lock.
+        let mut silent: Option<String> = None;
         for (row, due) in stuck.pass(target, &scene, &dante::snapshot(dante)) {
             let Some(want) = &row.source else { continue };
+            if due != Due::GivenUp && silent.as_ref() == Some(&row.rx_device) {
+                continue;
+            }
             let label = SubStatus::SystemFail.label();
             let (owed, why) = match due {
                 Due::Again(n) => (
@@ -209,6 +226,9 @@ impl super::Scenes {
             );
             let end = changes.renew(dante, &user, at, want, owed, &why);
             stuck.renewed(&row, &end);
+            if matches!(end, Renewed::Unread(_)) {
+                silent = Some(row.rx_device.clone());
+            }
         }
         Ok(())
     }

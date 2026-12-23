@@ -179,11 +179,12 @@ fn only_the_scenes_source_that_is_on_the_network_and_this_one_failure_count() {
 #[test]
 fn a_renewal_that_sent_nothing_is_no_try() {
     let mut s = Stuck::default();
-    let left = Renewed::Left("not read".into());
-    assert_eq!(
-        passes_ending(&mut s, 5 * STUCK_PASSES, &stuck_net(), &left),
-        vec![(2, Due::Again(1)); 5]
-    );
+    for end in [Renewed::Left("".into()), Renewed::Unread("".into())] {
+        assert_eq!(
+            passes_ending(&mut s, 5 * STUCK_PASSES, &stuck_net(), &end),
+            vec![(2, Due::Again(1)); 5]
+        );
+    }
 }
 
 #[test]
@@ -200,6 +201,13 @@ fn a_channel_left_empty_is_set_until_it_has_its_source_and_keeps_its_tries() {
             vec![(2, Due::Owed); 5]
         );
     }
+    // Off for a moment, or silent: it is owed still.
+    passes(&mut s, 1, &api::Devices::default());
+    let silent = Renewed::Unread("no reply".into());
+    assert_eq!(
+        passes_ending(&mut s, STUCK_PASSES, &gone, &silent),
+        vec![(2, Due::Owed)]
+    );
     assert_eq!(passes(&mut s, STUCK_PASSES, &gone), vec![(2, Due::Owed)]);
     // Stuck again after all: the second try, not the first.
     assert_eq!(

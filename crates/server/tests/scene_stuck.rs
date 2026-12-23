@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use dcontroller::change::Changes;
-use dcontroller::change::renew::SETS;
+use dcontroller::change::renew::SENDS;
 use dcontroller::dante::{self, Read, Shared};
 use dcontroller::history::Store;
 use dcontroller::scenes::Scenes;
@@ -144,13 +144,18 @@ fn a_change_by_hand_since_the_last_read_stands() {
         assert!(rig.sent().is_empty(), "{:?}", rig.sent());
         assert_eq!(rig.site.cards()[SPEAKERS].rx[1].1, by_hand);
         assert!(rig.log().is_empty());
+        // The periodic read still finds that change, to log it.
+        let shown = dante::snapshot(&rig.dante);
+        let speakers = shown.devices.iter().find(|d| d.name == "speakers").unwrap();
+        let rx = &speakers.channels.as_ref().unwrap().rx;
+        assert_eq!(rx[1].source, src("PA R"));
     }
 }
 
 #[test]
 fn a_channel_left_empty_is_set_later_and_the_one_beside_it_is_not_touched() {
     let rig = Rig::new(Card {
-        drops: 2 * usize::try_from(SETS).unwrap(),
+        drops: 2 * usize::try_from(SENDS).unwrap(),
         ..Card::default()
     });
     // Patched by hand while the receiver is on.
@@ -196,7 +201,7 @@ fn a_channel_that_stays_stuck_is_given_up_and_said_once() {
 #[test]
 fn a_channel_left_empty_and_then_patched_by_hand_keeps_that_patch() {
     let rig = Rig::new(Card {
-        drops: usize::try_from(SETS).unwrap(),
+        drops: usize::try_from(SENDS).unwrap(),
         ..Card::default()
     });
     rig.passes(STUCK_PASSES);
@@ -205,5 +210,42 @@ fn a_channel_left_empty_and_then_patched_by_hand_keeps_that_patch() {
     let sent = rig.sent().len();
     rig.passes(3 * STUCK_PASSES);
     assert_eq!(rig.sent().len(), sent);
+    assert_eq!(rig.site.cards()[SPEAKERS].rx[1].1, talkback);
+}
+
+#[test]
+fn a_lost_removal_is_sent_again_and_one_never_taken_is_no_success() {
+    let sends = usize::try_from(SENDS).unwrap();
+    let rig = Rig::new(Card {
+        keeps: sends - 1,
+        ..Card::default()
+    });
+    rig.passes(STUCK_PASSES);
+    assert_eq!(rig.sent().len(), sends + 1);
+    assert_eq!(rig.sent()[sends], RENEWED[1]);
+    assert!(rig.log()[0].0);
+
+    let rig = Rig::new(Card {
+        keeps: usize::MAX,
+        ..Card::default()
+    });
+    rig.passes(10 * STUCK_PASSES);
+    // It has its subscription still: nothing to set.
+    assert!(rig.sent().iter().all(|s| s == RENEWED[0]));
+    let log = rig.log();
+    assert_eq!(log.len(), usize::try_from(STUCK_TRIES).unwrap() + 1);
+    assert!(log.iter().all(|(ok, _)| !ok), "{log:?}");
+}
+
+#[test]
+fn a_patch_made_elsewhere_between_two_sends_stands() {
+    let talkback = Some(("Talkback".to_owned(), "card".to_owned()));
+    let rig = Rig::new(Card {
+        drops: 1,
+        patch: talkback.clone(),
+        ..Card::default()
+    });
+    rig.passes(3 * STUCK_PASSES);
+    assert_eq!(rig.sent(), RENEWED);
     assert_eq!(rig.site.cards()[SPEAKERS].rx[1].1, talkback);
 }

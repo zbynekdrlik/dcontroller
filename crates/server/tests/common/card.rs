@@ -31,6 +31,11 @@ pub struct Card {
     pub incurable: bool,
     /// It answers OK to this many subscriptions and does not take them.
     pub drops: usize,
+    /// The same for this many removals.
+    pub keeps: usize,
+    /// Somebody else subscribes RX2 to this when the next subscription is
+    /// dropped.
+    pub patch: Option<(String, String)>,
     pub sent: Vec<String>,
 }
 
@@ -121,9 +126,13 @@ impl Site {
             op::RX_UNSUBSCRIBE => {
                 let n = channel(4);
                 card.sent.push(format!("rx {} removed", n + 1));
-                card.rx[n].1 = None;
-                if !card.incurable {
-                    card.stuck.retain(|s| *s != n + 1);
+                if card.keeps > 0 {
+                    card.keeps -= 1;
+                } else {
+                    card.rx[n].1 = None;
+                    if !card.incurable {
+                        card.stuck.retain(|s| *s != n + 1);
+                    }
                 }
                 (STATUS_OK, Vec::new())
             }
@@ -133,6 +142,9 @@ impl Site {
                 card.sent.push(format!("rx {} <- {label}@{device}", n + 1));
                 if card.drops > 0 {
                     card.drops -= 1;
+                    if let Some(by) = card.patch.take() {
+                        card.rx[1].1 = Some(by);
+                    }
                 } else {
                     card.rx[n].1 = Some((label.to_owned(), device.to_owned()));
                 }
