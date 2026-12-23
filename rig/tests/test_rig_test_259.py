@@ -384,6 +384,8 @@ def _shown(frames, state="receiving", **more):
 
 @pytest.mark.parametrize("displays,ok,line", [
     ([_shown(100), _shown(18100)], True, "cam6 monitor (the cameraman's own): 30.0 fps"),
+    ([_shown(100, "camera_info"), _shown(18100, "camera_info")], True, "cam6 monitor (the cameraman's own): 30.0 fps"),
+    ([_shown(100, "camera_info"), _shown(18100)], True, "cam6 monitor (the cameraman's own): 30.0 fps"),
     ([_shown(100), _shown(100)], False, "cam6 monitor (the cameraman's own) got no picture under load"),
     ([_shown(100), _shown(9100, "connecting")], False, "cam6 monitor (the cameraman's own): connecting at the end of the load"),
     ([_shown(100), _shown(50)], False, "cam6 monitor (the cameraman's own): its counter fell from 100 to 50, vcapture restarted"),
