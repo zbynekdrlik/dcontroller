@@ -1,5 +1,6 @@
 //! #251: rows of a scene naming a device renamed outside dcontroller.
 use super::*;
+use crate::known::beside::Beside;
 
 // #251: a device a scene names was renamed outside dcontroller (Dante
 // Controller), as at SNV on 12.12.2026: `mixed` still names `songplayer`,
@@ -153,7 +154,7 @@ fn rename(old: &str, new: &str, by: &str) -> api::SceneRename {
 fn a_device_renamed_outside_is_matched_by_its_box_and_its_rows_are_never_sent() {
     let now = renamed_rig();
     let known = remembered(&now);
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     assert!(absent.is_empty(), "{absent:?}");
     let scene = mixed();
     let fates = renames::resolve(&scene, &now, &known, &absent);
@@ -247,7 +248,7 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
         };
     }
     let known = remembered(&now);
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     let scene = mixed();
     let fates = renames::resolve(&scene, &now, &known, &absent);
     assert_eq!(
@@ -276,7 +277,7 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
         .cloned()
         .collect());
     let known = remembered(&off);
-    let absent = crate::known::absent_in(&known, &off.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &off.devices, 300);
     let mut from_obs = mixed();
     from_obs.rows[2].source = src("Program L", "strih-obs");
     let fates = renames::resolve(&from_obs, &off, &known, &absent);
@@ -295,7 +296,7 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
         .filter(|d| d.name == "strih-snv-intercom")
         .for_each(|d| d.channels.as_mut().unwrap().rx[0].label = "Program L".into());
     let known = remembered(&shared);
-    let absent = crate::known::absent_in(&known, &shared.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &shared.devices, 300);
     let fates = renames::resolve(&from_obs, &shared, &known, &absent);
     let p = preview_with(&from_obs, &shared, &absent, &fates);
     assert!(
@@ -321,7 +322,7 @@ fn two_apps_of_one_pc_are_told_apart_by_their_channels() {
         &[],
     ));
     let known = remembered(&twice);
-    let absent = crate::known::absent_in(&known, &twice.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &twice.devices, 300);
     let fates = renames::resolve(&scene, &twice, &known, &absent);
     assert_eq!(
         fates.renames(),
@@ -452,7 +453,7 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
     let mut now = renamed_rig();
     let dsg = now.devices.remove(0);
     let known = vec![(dsg, 100), (now.devices[0].clone(), 200)];
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     assert_eq!(absent.len(), 1);
     let scene = api::Scene {
         name: "snv".into(),
@@ -501,7 +502,7 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
             200,
         ),
     ];
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     let scene = api::Scene {
         name: "mixed".into(),
         devices: vec!["dsg".into()],
@@ -528,7 +529,7 @@ fn an_offline_device_is_still_sent_and_waited_for_as_before() {
             200,
         ),
     ];
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     let fates = renames::resolve(&scene, &now, &known, &absent);
     assert_eq!(fates.of("songplayer"), Some(&renames::Fate::Offline));
     let p = preview_with(&scene, &now, &absent, &fates);
@@ -554,7 +555,7 @@ fn a_label_changed_with_the_rename_is_held_never_sent() {
         ),
         100,
     ));
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     let scene = api::Scene {
         devices: vec!["dsg".into(), "strih-snv-obs".into()],
         rows: vec![
@@ -590,7 +591,7 @@ fn identical_apps_on_two_ports_are_not_told_apart() {
         &[],
     ));
     let known = remembered(&now);
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     let fates = renames::resolve(&mixed(), &now, &known, &absent);
     assert_eq!(
         fates.renames(),
@@ -617,7 +618,7 @@ fn a_renamed_app_on_another_port_is_matched_though_its_old_port_is_empty() {
         .filter(|d| d.name == "strih-snv-obs")
         .for_each(|d| d.address = "10.0.0.115:4441".into());
     let known: Vec<(api::Device, i64)> = remembered(&now);
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     assert!(absent.iter().any(|a| a.device.name == "strih-obs"));
     let fates = renames::resolve(&mixed(), &now, &known, &absent);
     assert_eq!(
@@ -634,7 +635,7 @@ fn a_renamed_app_on_another_port_is_matched_though_its_old_port_is_empty() {
     scene.devices.push("ghost".into());
     let mut known = known;
     known.push((boxed("ghost", "10.0.0.115:4443", "strih-pc", &[], &[]), 100));
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     let fates = renames::resolve(&scene, &now, &known, &absent);
     assert_eq!(
         fates.of("ghost"),
@@ -649,7 +650,7 @@ fn strih_obs_in(f: impl FnOnce(&mut Vec<api::Device>)) -> (renames::Fates, api::
     let mut now = renamed_rig();
     f(&mut now.devices);
     let known = remembered(&now);
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     (renames::resolve(&mixed(), &now, &known, &absent), now)
 }
 
@@ -762,7 +763,7 @@ fn a_renamed_receiver_is_never_kept_as_off() {
 fn the_scene_takes_the_new_names_only_as_confirmed() {
     let now = renamed_rig();
     let known = remembered(&now);
-    let absent = crate::known::absent_in(&known, &now.devices, 300);
+    let absent = crate::known::absent_in(&known, &Beside::default(), &now.devices, 300);
     let scene = mixed();
     let found = renames::resolve(&scene, &now, &known, &absent).renames();
     // The operator's confirm names the same renames, in any order, case

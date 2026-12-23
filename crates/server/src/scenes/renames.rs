@@ -469,8 +469,9 @@ pub fn read(
     devices: &api::Devices,
 ) -> Result<(Vec<api::Absent>, Fates), String> {
     let known = store.known()?;
-    let absent = known::absent_in(&known, &devices.devices, unix_now());
-    let fates = resolve_beside(scene, devices, &known, &store.beside()?, &absent);
+    let beside = store.beside()?;
+    let absent = known::absent_in(&known, &beside, &devices.devices, unix_now());
+    let fates = resolve_beside(scene, devices, &known, &beside, &absent);
     Ok((absent, fates))
 }
 

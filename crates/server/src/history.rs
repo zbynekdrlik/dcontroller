@@ -674,7 +674,7 @@ impl Store {
             }
             .map_err(|e| e.to_string())?;
         }
-        crate::known::beside::count(&tx, listed).map_err(|e| e.to_string())?;
+        crate::known::beside::count(&tx, now, listed).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
 

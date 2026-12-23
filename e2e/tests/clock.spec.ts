@@ -28,7 +28,10 @@ test("the clock tab lists every device's clock status as the server read it", as
   await expect(page.getByTestId("clock-row")).toHaveCount(api.devices.length);
   for (const d of api.devices.filter((d: { clock: unknown }) => d.clock)) {
     const r = page.locator(`[data-testid="clock-row"][data-name="${d.name}"]`);
-    const role = d.clock.leader ? (d.clock.grandmaster ? "Leader (grandmaster)" : "Leader") : "Follower";
+    // A device that follows on one port is a follower; it may lead another (#334).
+    const leadPort = d.clock.ports.indexOf("leader") + 1;
+    const leads = d.clock.leader && (d.clock.grandmaster || !d.clock.ports.includes("follower"));
+    const role = leads ? (d.clock.grandmaster ? "Leader (grandmaster)" : "Leader") : leadPort ? `Follower (leads port ${leadPort})` : "Follower";
     await expect(r.getByTestId("clock-role")).toHaveText(d.clock.preferred ? `${role} · preferred` : role);
     await expect(r.getByTestId("clock-sync")).toHaveText(d.clock.sync);
   }

@@ -60,7 +60,7 @@ fn words(c: &ClockStatus) -> String {
     let set = v
         .preferred
         .map_or_else(|| "no preferred leader setting".to_owned(), asked_words);
-    let role = if v.leader { "leads" } else { "follows" };
+    let role = if v.leads() { "leads" } else { "follows" };
     format!(
         "{set}, {role}, grandmaster {}, clock id {}",
         v.grandmaster_id, v.id
