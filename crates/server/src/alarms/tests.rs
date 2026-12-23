@@ -48,6 +48,7 @@ struct Venue {
     locked: bool,
     /// strih's OBS's run.
     run: &'static str,
+    cuts: &'static str,
 }
 
 impl Venue {
@@ -65,6 +66,7 @@ impl Venue {
             production: None,
             locked: true,
             run: "r1",
+            cuts: "obs",
         }
     }
 
@@ -82,8 +84,8 @@ impl Venue {
             self.s.video.write().unwrap().nodes = vec![(
                 api::VideoNode {
                     name: "strih-snv".into(),
-                    kind: "obs".into(),
-                    run_id: Some(self.run.into()),
+                    kind: self.cuts.into(),
+                    run_id: (!self.run.is_empty()).then(|| self.run.into()),
                     ..api::VideoNode::default()
                 },
                 Some(now),
@@ -306,6 +308,41 @@ fn obs_started_again_during_a_production_is_one_row_however_often_within_ten_min
     v.looks(10);
     assert_eq!(v.open(), NONE);
     assert_eq!(db.ended_alarms(0, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_strih_that_goes_to_vswitcher_and_back_started_nothing_again() {
+    // #329: OBS comes back with a new run, and so does vswitcher.
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.production = Some(true);
+    v.looks(30);
+    for (cuts, run) in [
+        ("vswitcher", "v1"),
+        ("obs", "r2"),
+        ("vswitcher", "v2"),
+        ("obs", "r3"),
+    ] {
+        (v.cuts, v.run) = (cuts, run);
+        v.looks(30);
+        assert_eq!(v.open(), NONE, "{cuts} {run}");
+    }
+    // One that does start again is said, and once.
+    v.run = "r4";
+    v.looks(5);
+    let open = v.answer().open;
+    assert_eq!(open.len(), 1);
+    assert!(!open[0].last.contains("times"), "{}", open[0].last);
+    // The other one is no second time of it.
+    (v.cuts, v.run) = ("vswitcher", "v3");
+    v.looks(30);
+    v.run = "v4";
+    v.looks(5);
+    let last = &v.answer().open[0].last;
+    assert!(
+        last.starts_with("vswitcher") && !last.contains("times"),
+        "{last}"
+    );
 }
 
 #[test]

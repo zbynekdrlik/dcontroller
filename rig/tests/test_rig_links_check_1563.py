@@ -184,13 +184,25 @@ def test_what_vswitcher_does_not_say_is_not_published_never_a_pass():
     assert _grade(a, b)["fails"] == ["JXS cam6 src: resend_hold_ms not published", "strih sound: not read"]
 
 
-def test_a_strih_whose_obs_says_it_is_on_is_read_from_obs():
-    """dcontroller#329: a vswitcher tried beside the OBS that cuts takes nothing over."""
-    def cuts(obs, vsw="on"):
-        answers = {8780: {"app": "vswitcher", "state": vsw}, 8899: obs}
-        return rlc.vswitcher.cutting(lambda url, quiet=False: answers[int(url.split(":")[2].split("/")[0])], "s")
+def test_losses_vswitcher_does_not_say_are_no_pass():
+    a, b = _cut()
+    for side in (a, b):
+        del side["strih"]["connections"][0]["jxs_lost_frames"]
+    a["strih"], b["strih"] = _vswitcher(1000, lost=None), _vswitcher(19000, lost=None)
+    assert _grade(a, b)["fails"] == ["JXS cam6 src: jxs_lost_frames not published"]
 
-    assert cuts({"app": "obs", "state": "on"}) is None
-    assert cuts({"app": "obs", "state": "off"})["app"] == "vswitcher"
-    assert cuts({})["app"] == "vswitcher"
+
+def test_a_strih_is_read_from_the_program_that_has_its_cameras():
+    """dcontroller#329: a healthy OBS that is on has them; one that crashed goes on saying `on`."""
+    def cuts(obs, vsw="on", camera="ok"):
+        links = [{"id": "camera/cam2", "health": camera}, {"id": "program", "health": "ok"}]
+        answers = {8780: {"app": "vswitcher", "state": vsw, "links": links}, 8899: obs}
+        found = rlc.vswitcher.cutting(lambda url, quiet=False: answers[int(url.split(":")[2].split("/")[0])], "s")
+        return (found or {}).get("app")
+
+    assert cuts({"app": "obs", "state": "on", "health": "ok"}) is None
+    assert cuts({"app": "obs", "state": "on", "health": "bad"}) == "vswitcher"
+    assert cuts({"app": "obs", "state": "on", "health": "bad"}, camera="warn") is None
+    assert cuts({"app": "obs", "state": "off", "health": "ok"}) == "vswitcher"
+    assert cuts({}) == "vswitcher"
     assert cuts({}, "off") is None

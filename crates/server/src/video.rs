@@ -1051,7 +1051,7 @@ fn run(
                 break;
             }
             // The strih that vswitcher cuts is read from it (#329).
-            let cuts = vswitcher::on(l, &known);
+            let cuts = vswitcher::on(l, &known, true);
             let read = match cuts {
                 Some(s) => ask(&agent, &vswitcher::url(s))
                     .and_then(|b| vswitcher::read(&b, &l.name, s, &cameras, t)),

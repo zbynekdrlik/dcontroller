@@ -29,7 +29,7 @@ const CAMERAS: &str = "/api/v1/cameras";
 /// or one that ended without a word). One that stopped answering with no
 /// OBS on still counts, so its silence is said; one that is off gives the
 /// node back to its own URL.
-pub fn on<'a>(node: &Listed, services: &'a [Service]) -> Option<&'a Service> {
+pub fn on<'a>(node: &Listed, services: &'a [Service], _held: bool) -> Option<&'a Service> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if !same(&node.kind, api::OBS) {
         return None;
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_strih_is_read_from_the_vswitcher_that_is_on_there() {
-        let at = |s: Service, l: &Listed| on(l, &[s]).map(url);
+        let at = |s: Service, l: &Listed| on(l, &[s], true).map(url);
         assert_eq!(
             at(vswitcher("on"), &strih()).as_deref(),
             Some("http://10.0.0.2:8780/api/v1/cameras")
@@ -221,29 +221,89 @@ mod tests {
         assert_eq!(at(vswitcher("on"), &camera), None);
     }
 
+    fn obs(state: &str, health: &str, error: Option<&str>) -> Service {
+        Service {
+            id: "10.0.0.2:8899".into(),
+            app: Some("OBS".into()),
+            health: Some(health.into()),
+            error: error.map(str::to_owned),
+            ..vswitcher(state)
+        }
+    }
+
+    /// One that said `on` and answers no more.
+    fn gone() -> Service {
+        Service {
+            error: Some("refused".into()),
+            ..vswitcher("on")
+        }
+    }
+
+    /// One whose status says that a camera comes, or that none does.
+    fn getting(health: &str) -> Service {
+        Service {
+            status: json!({"links": [
+                {"id": "camera/cam2", "to": "cam2", "kind": "jpeg-xs", "health": health},
+                {"id": "program", "to": "stream-a", "kind": "jpeg-xs", "health": "ok"}]}),
+            ..vswitcher("on")
+        }
+    }
+
     #[test]
     fn a_strih_whose_obs_says_it_is_on_is_obss() {
         // Live 23.12.2026: vswitcher ended without a word, OBS cut again.
-        let obs = |state: &str, error: Option<&str>| Service {
-            id: "10.0.0.2:8899".into(),
-            app: Some("OBS".into()),
-            error: error.map(str::to_owned),
-            ..vswitcher(state)
-        };
-        let gone = Service {
-            error: Some("refused".into()),
-            ..vswitcher("on")
-        };
-        let at = |s: &[Service]| on(&strih(), s).is_some();
-        assert!(!at(&[gone.clone(), obs("on", None)]));
-        // A vswitcher tried beside an OBS that cuts.
-        assert!(!at(&[vswitcher("on"), obs("on", None)]));
-        // An OBS that is off, that stopped answering, or of another PC.
-        assert!(at(&[gone.clone(), obs("off", None)]));
-        assert!(at(&[vswitcher("on"), obs("on", Some("refused"))]));
-        let mut other = obs("on", None);
-        other.machine.as_mut().unwrap().name = "strih-b".into();
-        assert!(at(&[gone, other]));
+        let at = |s: &[Service], held| on(&strih(), s, held).is_some();
+        for held in [true, false] {
+            assert!(!at(&[gone(), obs("on", "ok", None)], held));
+            assert!(!at(&[gone(), obs("on", "warn", None)], held));
+            // A vswitcher tried beside an OBS that cuts, or beside one with
+            // a fault while no camera comes to vswitcher.
+            assert!(!at(&[getting("ok"), obs("on", "ok", None)], held));
+            // An OBS that is off, that stopped answering, or of another PC.
+            assert!(at(&[vswitcher("on"), obs("off", "ok", None)], held));
+            assert!(at(
+                &[vswitcher("on"), obs("on", "ok", Some("refused"))],
+                held
+            ));
+            let mut other = obs("on", "ok", None);
+            other.machine.as_mut().unwrap().name = "strih-b".into();
+            assert!(at(&[vswitcher("on"), other], held));
+        }
+        assert!(!at(&[getting("warn"), obs("on", "bad", None)], false));
+    }
+
+    #[test]
+    fn an_obs_that_crashed_loses_the_strih_to_the_vswitcher_that_gets_a_camera() {
+        // Its status follows its log: after a crash it still says `on`.
+        let at = |s: &[Service], held| on(&strih(), s, held).is_some();
+        assert!(at(&[getting("ok"), obs("on", "bad", None)], false));
+        // Read from it, a camera that comes late does not give it back.
+        assert!(at(&[getting("warn"), obs("on", "bad", None)], true));
+    }
+
+    #[test]
+    fn a_silent_vswitcher_keeps_a_strih_and_never_takes_one() {
+        let at = |s: &[Service], held| on(&strih(), s, held).is_some();
+        for o in [obs("off", "ok", None), obs("on", "ok", Some("refused"))] {
+            assert!(at(&[gone(), o.clone()], true), "its silence is said");
+            assert!(!at(&[gone(), o], false), "it ended long ago");
+        }
+    }
+
+    #[test]
+    fn an_odd_field_never_refuses_the_read_and_what_is_not_said_is_not_measured() {
+        let body = r#"[{"camera": "cam2", "way": "jpeg-xs", "signal": null, "received": 9,
+            "damaged": 0, "lost": 0, "latencyMs": "70"}, 7, {"way": "ndi"},
+            {"camera": "cam3", "way": "jpeg-xs", "signal": "ok", "received": 9,
+             "damaged": 0, "latencyMs": 70},
+            {"camera": "cam4", "way": "ndi", "signal": "ok", "received": 9, "latencyMs": 90},
+            {"camera": "cam5", "way": "jpeg-xs", "signal": "ok", "received": 9,
+             "damaged": 0, "lost": 0, "latencyMs": 70}]"#;
+        let cams = ["cam2", "cam3", "cam4", "cam5"];
+        let r = read(body, "strih-a", &vswitcher("on"), &cams, 0).unwrap();
+        // A line whose losses are not said never reads as a clean one.
+        let ms: Vec<_> = r.connections.iter().map(|c| c.latency_ms).collect();
+        assert_eq!(ms, [None, None, None, Some(70.0)]);
     }
 
     /// The answer of vswitcher's docs/API.md.
@@ -289,7 +349,7 @@ mod tests {
     #[test]
     fn what_a_later_vswitcher_says_of_latency_and_resend_is_read() {
         let body = r#"[{"camera": "cam2", "way": "jpeg-xs", "signal": "lost", "received": 9,
-            "damaged": "?", "latencyMs": 70.5, "resendHoldMs": 27, "asked": 8,
+            "damaged": 0, "lost": 0, "asked": 8, "latencyMs": 70.5, "resendHoldMs": 27,
             "askedSlices": 5, "recovered": 4, "tooLate": 1}]"#;
         let r = read(body, "strih-a", &vswitcher("on"), &["cam2"], 0).unwrap();
         let c = &r.connections[0];

@@ -767,7 +767,7 @@ mod tests {
             latency_ms: Some(893.0),
             ..dcontroller_api::VideoConn::default()
         });
-        let g = video_rig(&v, &[s]);
+        let g = video_rig(&v, std::slice::from_ref(&s));
         assert_eq!(legs_of(&g, "10.77.9.22:8780"), 0, "no second line");
         let cam2 = video_line(&g, CAM2);
         assert_eq!(cam2.state, State::Ok);
@@ -782,6 +782,13 @@ mod tests {
             (State::Warn, Some("bez obrazu"))
         );
         assert!(video_line(&g, PGM).title.contains(" · sender: "));
+        // Tried beside the OBS that cuts, it says nothing of OBS's lines.
+        v.nodes[4].kind = "obs".into();
+        let g = video_rig(&v, &[s]);
+        assert_eq!(legs_of(&g, "10.77.9.22:8780"), 0, "no line of its own");
+        let cam3 = video_line(&g, "jxs:strih-snv:JXS cam3 src");
+        assert_eq!((cam3.state, cam3.words.as_deref()), (State::Ok, None));
+        assert!(!cam3.title.contains("receiver"), "{}", cam3.title);
     }
 
     #[test]
