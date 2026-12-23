@@ -25,6 +25,7 @@ use crate::dante::{self, Shared};
 
 mod multicast;
 pub mod recase;
+pub mod renew;
 
 /// How many entries of each kind (status, and everything else)
 /// `GET /api/changes` lists.

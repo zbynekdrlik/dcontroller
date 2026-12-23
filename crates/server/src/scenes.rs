@@ -33,6 +33,7 @@ pub mod renames;
 pub mod settings;
 mod settle;
 mod store;
+pub mod stuck;
 #[cfg(test)]
 mod tests;
 
@@ -475,6 +476,7 @@ pub fn live(dante: &Shared, names: &[String]) -> (api::Devices, Vec<String>) {
 pub struct Scenes {
     lock: Mutex<()>,
     follow: Mutex<follow::Follow>,
+    stuck: Mutex<stuck::Stuck>,
     settings: settings::Settings,
 }
 

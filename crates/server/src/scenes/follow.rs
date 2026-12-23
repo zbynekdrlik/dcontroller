@@ -5,8 +5,9 @@
 //! or that goes off later, waits; once it is listed again in
 //! [`SETTLE_PASSES`] passes in a row its rows that differ from the scene
 //! are set through the one subscription path, read back and logged. A
-//! receiver that stays on is never touched: a change made by hand while it
-//! is on stays until it goes off and on again, or the next switch. The
+//! receiver that stays on is not touched, but for a channel stuck on the
+//! scene's own source (#325, `stuck.rs`): a change made by hand while it is
+//! on stays until it goes off and on again, or the next switch. The
 //! waiting receivers are stored with the last switch, so they still wait
 //! after a restart; right after a start nothing is listed yet, so an
 //! absence counts only once discovery has had [`START_GRACE`], or for a
@@ -449,7 +450,8 @@ impl super::Scenes {
         };
         self.arrivals(store, &target, &due, |scene, device| {
             self.arrival(store, changes, dante, scene, &target, device, &by);
-        })
+        })?;
+        self.stuck_pass(store, changes, dante, &target, &by)
     }
 
     /// Runs `arrive` for each receiver of `due` in turn, each with the
