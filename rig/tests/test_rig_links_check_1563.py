@@ -153,13 +153,15 @@ def test_an_app_that_says_it_is_on_runs_whatever_its_unit_says(monkeypatch, stat
     assert found == fails
 
 
-def _vswitcher(received, **kw):
-    """The strih's side as vswitcher gives it (dcontroller#329)."""
+def _vswitcher(received, sound=True, **kw):
+    """The strih's side as vswitcher 0.12.0 gives it (dcontroller#329); SOUND: what is counted of the sound."""
     camera = dict({"camera": "cam6", "way": "jpeg-xs", "address": "0.0.0.0:7006", "received": received, "damaged": 0, "lost": 0,
                    "resendHoldMs": 27, "asked": 0, "recovered": 0, "tooLate": 0}, **kw)
-    sound = {"packets": received * 10, "lost": 0, "gaps": 0, "underruns": 0}
-    answers = {"cameras": [camera, {"camera": "cam1", "way": "ndi"}], "state": {"sound": sound}}
-    side = rlc.vswitcher.side(lambda url, quiet=False: answers[url.rsplit("/", 1)[1]], "s", {"run_id": "r", "version": "0.10.0"})
+    said = {"signal": "ok", "delayMs": 31}
+    counted = {"packets": received * 10, "lost": 0, "gaps": 0, "underruns": 0} if sound else {}
+    answers = {"cameras": [camera, {"camera": "cam1", "way": "ndi"}], "state": {"sound": said},
+               "sound": {**said, **counted}}
+    side = rlc.vswitcher.side(lambda url, quiet=False: answers[url.rsplit("/", 1)[1]], "s", {"run_id": "r", "version": "0.12.0"})
     return {**side, "versions": {**side["versions"], "dsync": "1.35.26"}, "stopped": {}}
 
 
@@ -179,8 +181,7 @@ def test_a_strih_that_vswitcher_cuts_is_graded_by_its_counts():
 
 
 def test_what_vswitcher_does_not_say_is_not_published_never_a_pass():
-    a, b = _cut(resendHoldMs=None)
-    b["strih"]["connections"] = b["strih"]["connections"][:1]
+    a, b = _cut(resendHoldMs=None, sound=False)
     assert _grade(a, b)["fails"] == ["JXS cam6 src: resend_hold_ms not published", "strih sound: not read"]
 
 
