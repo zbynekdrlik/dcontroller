@@ -337,6 +337,9 @@ pub struct Clock {
     pub ports: Vec<String>,
     /// `none`, `valid`, `unknown`; `None` when the device does not say.
     pub word_clock: Option<String>,
+    /// Its "preferred leader" setting (#334); `None`: it has none.
+    #[serde(default)]
+    pub preferred: Option<bool>,
 }
 
 /// One network interface of a device (UDP 8700 network info).

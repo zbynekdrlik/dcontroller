@@ -18,8 +18,8 @@
 
 use dcontroller_api::NetPort;
 use dcontroller_api::netcfg::{
-    Addressing, NetReply, PortMode, PortModes, PortsReply, Reboot, SetAddressing, SetPortMode,
-    port_name,
+    Addressing, LeaderReply, NetReply, PortMode, PortModes, PortsReply, Reboot, SetAddressing,
+    SetPortMode, port_name,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -232,6 +232,7 @@ pub struct NetCtl {
     pub busy: RwSignal<bool>,
     pub reboot_note: RwSignal<Option<(String, String, bool)>>,
     pub ports_note: RwSignal<Option<(String, String, bool)>>,
+    pub leader_note: RwSignal<Option<(String, String, bool)>>,
 }
 
 impl NetCtl {
@@ -243,6 +244,7 @@ impl NetCtl {
             busy: RwSignal::new(false),
             reboot_note: RwSignal::new(None),
             ports_note: RwSignal::new(None),
+            leader_note: RwSignal::new(None),
         }
     }
 }
@@ -317,6 +319,55 @@ pub fn SetPorts(device: String, modes: PortModes) -> impl IntoView {
         <button class="act" data-testid="map-set-ports" data-value=mode.word()
             prop:disabled=move || n.busy.get() on:click=go
             title="Sets the device's port mode: redundant (the secondary port is a network of its own) or switched (one more port of the primary's network). It runs after the device's reboot.">"Set ports…"</button>
+        {note}
+    }
+}
+
+/// The panel's "Preferred leader on…" / "off…" of `device`, whose setting
+/// is `on` (#334): it offers the other one.
+#[component]
+pub fn SetLeader(device: String, on: bool) -> impl IntoView {
+    let n = expect_context::<NetCtl>();
+    let ctl = expect_context::<Ctl>();
+    let name = StoredValue::new(device);
+    let to = !on;
+    let go = move |_| {
+        if n.busy.get_untracked() {
+            return;
+        }
+        let device = name.get_value();
+        if !window()
+            .confirm_with_message(&crate::clock::leader_question(&device, to))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        n.busy.set(true);
+        spawn_local(async move {
+            let ask = dcontroller_api::netcfg::SetLeader {
+                device: device.clone(),
+                on: to,
+            };
+            let r = crate::scenes::post_json::<_, LeaderReply>("/api/leader", &ask).await;
+            let (text, ok) = said(r);
+            n.leader_note.set(Some((device, text, ok)));
+            ctl.devices.set(Some(fetch_devices().await));
+            n.busy.set(false);
+        });
+    };
+    let note = move || {
+        n.leader_note
+            .get()
+            .filter(|(of, ..)| *of == name.get_value())
+            .map(|(_, text, ok)| {
+                view! { <span class=if ok { "muted small" } else { "bad small" } data-testid="map-leader-note">{text}</span> }
+            })
+    };
+    view! {
+        <button class="act" data-testid="map-set-leader" data-value=if to { "on" } else { "off" }
+            prop:disabled=move || n.busy.get() on:click=go>
+            {if to { "Preferred leader on…" } else { "Preferred leader off…" }}
+        </button>
         {note}
     }
 }

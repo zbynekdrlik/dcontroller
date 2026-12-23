@@ -390,6 +390,11 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
                 {pending.then(|| view! { <crate::netcfg::RebootButton device=device ports=ports modes=modes/> })}
             }
         });
+    // Its preferred leader setting (#334), when it has one.
+    let leader = found
+        .as_ref()
+        .and_then(|v| Some((v.name.clone(), v.clock.as_ref()?.preferred?)))
+        .map(|(device, on)| view! { <crate::netcfg::SetLeader device=device on=on/> });
     let body = match (found, absent) {
         (Some(dev), _) => view! {
             <div class="device map-device" data-testid="map-device-body"><DeviceBody dev=dev/></div>
@@ -417,6 +422,7 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {crate::renamed::note(&name)}
         {(!video_box).then(|| view! { <a class="act" href=changes data-testid="map-changes">{format!("Changes of {name}")}</a> })}
         {net}
+        {leader}
         {orphans.into_iter().map(|from| view! { <crate::resend::Switch from=from to=name.clone() named=true/> }).collect_view()}
         {program.map(|id| view! { <a class="act" href=map::Sel::Service { id }.hash() data-testid="map-act-service">"Its service and settings"</a> })}
         {place}

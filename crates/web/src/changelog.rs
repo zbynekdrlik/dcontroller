@@ -101,6 +101,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("addressing", "set") => format!("set IP of {} @ {}", e.rx_label, e.rx_device),
         // Its port mode (#268).
         ("addressing", "ports") => format!("set ports @ {}", e.rx_device),
+        // Its preferred leader setting (#334).
+        ("addressing", "leader") => format!("set preferred leader @ {}", e.rx_device),
         ("addressing", "reboot") => format!("reboot @ {}", e.rx_device),
         ("addressing", _) => format!("back after the reboot @ {}", e.rx_device),
         ("status", "mdns") => format!("mDNS sender {} ({})", e.rx_label, e.rx_device),
