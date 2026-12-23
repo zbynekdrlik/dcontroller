@@ -11,8 +11,7 @@ use dcontroller::{Config, app};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-mod common;
-use common::{off, post_as_op, web};
+use crate::common::{off, post_as_op, web};
 
 /// A rig service under contract v2 on loopback (an external network
 /// service: a test double is allowed), healthy and on.

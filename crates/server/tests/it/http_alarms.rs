@@ -14,8 +14,7 @@ use dcontroller_api as api;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-mod common;
-use common::{off, post_as_op, web};
+use crate::common::{off, post_as_op, web};
 
 /// A rig service on loopback (an external network service: a test double is
 /// allowed) that says a production runs.

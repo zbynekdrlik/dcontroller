@@ -2,7 +2,7 @@
 paths:
   - "crates/server/src/rigtest.rs"
   - "crates/server/src/rigtest/**"
-  - "crates/server/tests/http_rigtest.rs"
+  - "crates/server/tests/it/http_rigtest.rs"
   - "crates/api/src/rigtest.rs"
   - "crates/web/src/rigtest.rs"
   - "e2e/tests/rigtest.spec.ts"

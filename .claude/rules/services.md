@@ -2,7 +2,7 @@
 paths:
   - "crates/server/src/services.rs"
   - "crates/server/src/services/**"
-  - "crates/server/tests/http_machine.rs"
+  - "crates/server/tests/it/http_machine.rs"
   - "crates/api/src/service.rs"
   - "crates/api/src/service/**"
   - "crates/api/src/machines.rs"

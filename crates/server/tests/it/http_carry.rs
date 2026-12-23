@@ -11,12 +11,8 @@ use dcontroller::scenes::SceneError;
 use dcontroller_api as api;
 use serde::de::DeserializeOwned;
 
-#[path = "common/card.rs"]
-mod card;
-mod common;
-
-use card::{Card, Site};
-use common::{off, post_as_op};
+use crate::common::card::{Card, Site};
+use crate::common::{off, post_as_op};
 
 /// `mics` sends two channels, `band` hears the first.
 fn mics_and_band(case_blind: bool) -> Vec<Card> {

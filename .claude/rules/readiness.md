@@ -3,7 +3,7 @@ paths:
   - "crates/server/src/readiness.rs"
   - "crates/server/src/readiness/**"
   - "crates/server/src/video/received.rs"
-  - "crates/server/tests/http_readiness.rs"
+  - "crates/server/tests/it/http_readiness.rs"
   - "crates/api/src/readiness.rs"
   - "crates/web/src/readiness.rs"
   - "crates/web/src/readiness/**"

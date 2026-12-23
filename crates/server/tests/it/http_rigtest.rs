@@ -12,8 +12,7 @@ use dcontroller_api::rigtest as rt;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-mod common;
-use common::{off, post_as_op, web};
+use crate::common::{off, post_as_op, web};
 
 const TOKEN: &str = "rig-test-token-of-the-box";
 
