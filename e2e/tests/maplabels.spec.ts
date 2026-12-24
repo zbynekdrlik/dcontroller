@@ -41,12 +41,13 @@ async function lines(page: Page): Promise<{ from: string; to: string; label: boo
     .locator("svg.map")
     .evaluate((svg) => {
       const kept = new Set([...svg.querySelectorAll('[data-testid="map-label"]')].map((l) => l.getAttribute("data-edge")));
+      const group = (e: Element) => e.querySelector("path.hit")!.getAttribute("data-group");
       const edges = [...svg.querySelectorAll('[data-testid="map-edge"]')];
-      const said = new Set(edges.filter((e) => kept.has(e.getAttribute("data-edge"))).map((e) => e.getAttribute("data-group")));
+      const said = new Set(edges.filter((e) => kept.has(e.getAttribute("data-edge"))).map(group));
       return edges.map((e) => ({
         from: e.getAttribute("data-from") ?? "",
         to: e.getAttribute("data-to") ?? "",
-        label: said.has(e.getAttribute("data-group")),
+        label: said.has(group(e)),
       }));
     });
 }

@@ -2730,12 +2730,12 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         let (leg, leg_attrs, arrows) = marks(e);
         // Every kind of line drawn alike (#213): its state is its look.
         s.push_str(&format!(
-            r#"<g class="edge {look}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs} data-group="{}"><path class="line" d="{}"{arrows}/><path class="hit" d="{}"><title>{}</title></path></g>"#,
+            r#"<g class="edge {look}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/><path class="hit" data-group="{}" d="{}"><title>{}</title></path></g>"#,
             hash,
             esc(from),
             esc(to),
-            geo.bundle,
             geo.d,
+            geo.bundle,
             geo.d,
             esc(&e.title),
         ));
