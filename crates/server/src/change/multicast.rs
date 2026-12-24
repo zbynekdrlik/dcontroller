@@ -67,7 +67,7 @@ fn list_back(c: &mut impl Call, silent: Option<&ReadError>) -> Result<flows::Flo
             listed = flows::list_tx_flows(c);
         }
         return listed.map_err(|l| {
-            format!("not known whether it was done: the device answers nothing: {e}; {l}")
+            format!("not confirmed: the device answers nothing, it may have done it: {e}; {l}")
         });
     }
     listed.map_err(|e| format!("the device accepted, but the list back failed: {e}"))
@@ -348,7 +348,7 @@ mod tests {
             ..Card::default()
         };
         let why = create(&mut card, "card", &[1, 2]).unwrap_err();
-        assert!(why.starts_with("not known"), "{why}");
+        assert!(why.starts_with("not confirmed"), "{why}");
         assert_eq!(sent(&card, flows::CREATE), 1);
         assert_eq!(sent(&card, flows::LIST), 1 + 3);
     }
@@ -373,6 +373,10 @@ mod tests {
             asked: vec![flows::LIST],
             ..Card::default()
         };
-        assert!(delete(&mut card, 1).unwrap_err().starts_with("not known"));
+        assert!(
+            delete(&mut card, 1)
+                .unwrap_err()
+                .starts_with("not confirmed")
+        );
     }
 }
