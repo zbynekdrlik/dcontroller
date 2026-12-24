@@ -1912,7 +1912,7 @@ fn label_width(e: &Edge, chosen: bool) -> f64 {
 /// whose label says one thing only.
 fn short_width(e: &Edge) -> Option<f64> {
     let shown = e.shown(false).chars().count();
-    (shown > 0 && e.wrong().is_some()).then(|| shown as f64 * text::SMALL_PX + 16.0)
+    (shown > 0 && e.wrong().is_some()).then_some(shown as f64 * text::SMALL_PX + 16.0)
 }
 
 /// Which lines end in one arrow at a receiver (#345), per line the first
