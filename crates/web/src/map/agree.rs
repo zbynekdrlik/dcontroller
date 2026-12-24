@@ -108,8 +108,8 @@ fn whatever_is_coloured_is_listed_and_whatever_is_listed_is_coloured() {
                 let service = kind == NodeKind::Service || kind == NodeKind::Leg;
                 let own = match what {
                     "its program is bad and says nothing" => kind == NodeKind::Video,
-                    "unreachable"
-                    | "warns and says why"
+                    "unreachable" => kind == NodeKind::Service,
+                    "warns and says why"
                     | "bad and says nothing"
                     | "switched off with a warning" => service,
                     "its PC is off, a light was on WiFi" => service || kind == NodeKind::Video,
