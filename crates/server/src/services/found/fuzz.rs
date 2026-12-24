@@ -148,6 +148,8 @@ struct Seen {
     /// it said of one running outside its disabled unit whose status it
     /// could not read).
     listed_off: bool,
+    /// Whether it said then that it stands aside.
+    listed_aside: bool,
 }
 
 struct Rig {
@@ -384,6 +386,7 @@ impl Rig {
             let seen = &mut self.seen[k];
             if listed {
                 seen.listed_off = s.said_off;
+                seen.listed_aside = s.does == Does::Aside;
             }
             let at = format!(
                 "read {r}: {} {:?} {} {:?}, row {row:?}",
@@ -400,7 +403,10 @@ impl Rig {
             if self.listed_once && !s.answers && !s.off() && !excused {
                 let voice = row == Some("bad") || named;
                 seen.quiet = if voice { 0 } else { seen.quiet + 1 };
-                if seen.quiet >= MISSES {
+                // One its machine last said stands aside has no slot any
+                // more: made once the machine is silent, asked a read later.
+                let due = MISSES + u32::from(!listed && seen.listed_aside);
+                if seen.quiet >= due {
                     wrong.push("a dead service has no voice");
                 }
             } else {
@@ -410,7 +416,7 @@ impl Rig {
             // machine listed it so.
             if s.off() {
                 seen.off_listed |= listed;
-                let said = listed || s.does != Does::Aside;
+                let said = listed || seen.listed_off;
                 if seen.off_listed && said && row == Some("bad") {
                     wrong.push("switched off on purpose, red");
                 }

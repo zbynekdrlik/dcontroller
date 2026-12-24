@@ -4,7 +4,7 @@
 //! under it stays mounted, so its chart keeps its zoom.
 
 use super::*;
-use crate::mapdetail::{Row, chip, kind_of, links_head, row_marked, row_of};
+use crate::mapdetail::{Row, links_head, row_marked, row_of, worst_chip};
 use dcontroller_api::Links;
 use pages::Hist;
 use wasm_bindgen::JsCast;
@@ -676,17 +676,20 @@ pub fn MapPage() -> impl IntoView {
                 // Its connections: how many, and the worst one's state. The
                 // rig's connections, as its tile counts them: a service's leg
                 // (#198) is its service's, not a Dante device's connection.
+                let span = m.span.get_untracked();
+                let late = |e: &map::Edge| match &e.sel {
+                    map::Sel::Link { from, to } => m.links.with_untracked(|l| {
+                        map::summary_of(l.as_ref().and_then(|r| r.as_ref().ok()), from, to).map_or(0, |s| span.late(s))
+                    }),
+                    _ => 0,
+                };
                 let (count, worst) = all.with(|g| {
                     map::node_of(g, &dev.name).map_or((0, None), |n| {
                         let all: Vec<&map::Edge> = map::edges_of(g, n).into_iter().flatten().filter(|e| e.leg.is_none()).collect();
-                        let worst = all.iter().map(|e| (e.state, kind_of(&e.sel))).max();
-                        (all.len(), worst)
+                        (all.len(), worst_chip(&all, late, span))
                     })
                 });
-                let state = worst.map(|(st, kind)| {
-                    let (class, text) = chip(st, kind);
-                    view! { <span class=class>{text}</span> }
-                });
+                let state = worst.map(|(class, text)| view! { <span class=class>{text}</span> });
                 let what = [dev.manufacturer.clone(), dev.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ");
                 let counts = dev.channels.as_ref().map_or_else(|| "not read yet".to_owned(), |c| format!("{} TX · {} RX", c.tx.len(), c.rx.len()));
                 let settings = settings_line(&dev.settings.clone().unwrap_or_default(), dev.info.as_ref()).unwrap_or_default();

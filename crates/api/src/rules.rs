@@ -11,11 +11,12 @@ pub enum State {
     /// Nothing recorded for it.
     Unknown,
     Ok,
-    /// Trouble not yet lost: more than one frame a minute duplicated or skipped (video), or a
-    /// rig service's own warning. A Dante link has none (#206).
+    /// Trouble not yet lost: more than one frame a minute duplicated or
+    /// skipped (video), more than one late packet a minute (Dante, #345),
+    /// or a rig service's own warning.
     Warn,
-    /// Late packets (underruns for a bridge, frames lost for video) in
-    /// the window.
+    /// Three late packets a minute and more (Dante, #345), underruns for a
+    /// bridge, frames lost for video in the window.
     Bad,
 }
 

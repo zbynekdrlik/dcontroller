@@ -755,12 +755,14 @@ pub fn link_state(l: &LinkSummary, span: Span) -> State {
 }
 
 /// The state of `late` packets in `secs` ([`link_state`]), wherever their
-/// count stands: a line, a table, a figure of its panel.
+/// count stands: a line, a table, a figure of its panel. At least a minute,
+/// so one packet in a chart zoomed to seconds is no colour. A chart's red
+/// bars are no state: they are the late packets themselves, any of them.
 pub fn late_state(late: u64, accepted: bool, secs: i64) -> State {
     if accepted {
         return State::Ok;
     }
-    dcontroller_api::capture_state(late, 0, secs.unsigned_abs())
+    dcontroller_api::capture_state(late, 0, secs.unsigned_abs().max(60))
 }
 
 /// A window's peak as a share of its latency, per mille.
