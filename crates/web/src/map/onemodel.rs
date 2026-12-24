@@ -526,7 +526,7 @@ fn a_machine_and_each_of_its_rows_is_dragged_and_chosen_like_every_box() {
             assert_eq!(Sel::from_hash(&sel.hash()), Some(sel.clone()));
             if n.kind != NodeKind::Leg {
                 assert_eq!(chosen_box(&v, Some(&sel)), Some(i), "{layer:?} {}", n.name);
-                // Every row stands in every view, as the view's own (#280).
+                // Every row is the view's own.
                 assert!(has(&v, &sel), "{layer:?} {}", n.name);
                 assert!(bright(&v, &sel), "{layer:?} {}", n.name);
             }
@@ -582,7 +582,9 @@ fn a_machine_and_each_of_its_rows_is_dragged_and_chosen_like_every_box() {
     );
     assert!(head.contains(r#" data-machine="strih""#), "{head}");
     assert!(head.contains(" data-top"), "{head}");
-    let row = tag_of(&tags, "strih", "row");
+    let v = only(&g, Layer::Video);
+    let video = svg(&v, &layout(&v), None);
+    let row = tag_of(&node_tags(&video), "strih", "row").to_owned();
     assert!(row.contains(r##" data-sel="#map/device/strih""##), "{row}");
     assert!(row.contains(r#" data-drag="strih""#), "{row}");
     assert!(!row.contains(" data-top"), "{row}");
@@ -602,63 +604,119 @@ fn a_machine_and_each_of_its_rows_is_dragged_and_chosen_like_every_box() {
 }
 
 #[test]
-fn a_machine_stands_whole_in_every_view_and_a_view_changes_only_its_lines() {
-    // #280 (owner 17.12.2026): the same frame and rows in every view,
-    // nothing dimmed; `daw` (Dante devices only) too.
+fn a_view_shows_of_a_machine_only_the_parts_of_its_own_network() {
+    // Owner, 24.12.2026 (#345): "v pc boxoch ukazuje aj riadky servicov
+    // ktore sa netykaju audia aj ked mam zaskrtnute audio". (Until then
+    // every view drew the whole machine, #280.)
     let g = super::testkit::machine_rig();
-    for layer in Layer::ALL {
-        assert_eq!(
-            rows_in(&g, layer, "strih").unwrap(),
-            ["strih", "desk", "10.0.7.21:9000", "10.9.9.9:8790"],
-            "{layer:?}"
-        );
-        assert_eq!(
-            rows_in(&g, layer, "daw").unwrap(),
-            ["bridge", "player"],
-            "{layer:?}"
-        );
-    }
-    // The boxes of a service's own legs stand in its frame in every view;
-    // an ASIO side only where its bridge's ways are drawn.
+    let rows = |layer, machine: &str| rows_in(&g, layer, machine);
+    let named = |v: &[&str]| Some(v.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>());
+    assert_eq!(rows(Layer::Audio, "strih"), named(&["desk"]));
+    assert_eq!(
+        rows(Layer::Video, "strih"),
+        named(&["strih", "10.0.7.21:9000"])
+    );
+    // (The hub has a leg to the vdisplay: the line's other end too.)
+    assert_eq!(
+        rows(Layer::Intercom, "strih"),
+        named(&["10.0.7.21:9000", "10.9.9.9:8790"])
+    );
+    // `daw` holds Dante devices only: no box where it has nothing.
+    assert_eq!(rows(Layer::Audio, "daw"), named(&["bridge", "player"]));
+    assert_eq!(rows(Layer::Video, "daw"), None);
+    assert_eq!(rows(Layer::Intercom, "daw"), None);
+    // The box of a service's own leg stands where its service does; an
+    // ASIO side where its bridge does.
     let there = |layer: Layer, name: &str| only(&g, layer).nodes.iter().any(|n| n.name == name);
     for (name, layers) in [
         ("SoundGrid", [true, false, false]),
-        ("screen-1", [true, true, true]),
-        ("phone-ana", [true, true, true]),
+        ("screen-1", [false, true, true]),
+        ("phone-ana", [false, false, true]),
     ] {
         for (layer, want) in Layer::ALL.into_iter().zip(layers) {
             assert_eq!(there(layer, name), want, "{layer:?} {name}");
         }
     }
-    // A part is the view's own wherever it stands; a line is the view's
-    // that draws it.
+    // A choice is bright in the view that has it.
+    let on = |sel: &Sel| Layer::ALL.map(|l| bright(&only(&g, l), sel));
     let hub = Sel::Service {
         id: "10.9.9.9:8790".into(),
     };
-    assert_eq!(Layer::ALL.map(|l| bright(&only(&g, l), &hub)), [true; 3]);
-    let daw = Sel::Machine { name: "daw".into() };
-    assert_eq!(Layer::ALL.map(|l| bright(&only(&g, l), &daw)), [true; 3]);
-    let line = Sel::Link {
-        from: "player".into(),
-        to: "desk".into(),
-    };
+    assert_eq!(on(&hub), [false, false, true]);
     assert_eq!(
-        Layer::ALL.map(|l| bright(&only(&g, l), &line)),
+        on(&Sel::Machine {
+            name: "strih".into()
+        }),
+        [true; 3]
+    );
+    assert_eq!(
+        on(&Sel::Link {
+            from: "player".into(),
+            to: "desk".into(),
+        }),
         [true, false, false]
     );
 }
 
 #[test]
-fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
-    // Nothing wrong: no colour word, on the frame or on a row. (The rig's
-    // hub has a leg in trouble, cam1: put right here. A frame reads its
-    // legs on the whole graph, #280, so that leg is its trouble in every
-    // view.)
+fn what_keeps_a_pc_running_is_no_row_until_it_is_in_trouble() {
+    // #345: a PC's clock service, its mDNS hub, its listener and its own
+    // status service carry no signal: said in the view they matter to, and
+    // only while something is wrong.
     let mut g = super::testkit::machine_rig();
-    assert!(in_trouble(
-        &only(&g, Layer::Audio),
-        machine_node_of(&g, "strih").unwrap()
-    ));
+    let (desk, vdisplay) = (
+        node_of(&g, "desk").unwrap(),
+        service_node_of(&g, "10.0.7.21:9000").unwrap(),
+    );
+    let strih = machine_of(&g, vdisplay).unwrap();
+    assert_eq!(machine_of(&g, desk), Some(strih));
+    let mut add = |name: &str, app: &str| {
+        let mut n = g.nodes[vdisplay].clone();
+        n.name = name.into();
+        n.app = Some(app.into());
+        n.lines = [format!("{app} 1.0"), "ok".into()];
+        n.leg_lines.clear();
+        g.nodes.push(n);
+        g.nodes.len() - 1
+    };
+    let (dsync, status) = (
+        add("10.9.9.9:8898", "dsync"),
+        add("10.9.9.9:8893", "machine"),
+    );
+    let there =
+        |g: &Graph, name: &str| Layer::ALL.map(|l| only(g, l).nodes.iter().any(|n| n.name == name));
+    for name in ["10.9.9.9:8898", "10.9.9.9:8893"] {
+        assert_eq!(there(&g, name), [false; 3], "{name}");
+    }
+    g.nodes[dsync].health = Some(State::Bad);
+    assert_eq!(there(&g, "10.9.9.9:8898"), [true, false, false]);
+    // The PC's own trouble stands with whatever part of it a view shows.
+    g.nodes[status].health = Some(State::Bad);
+    g.nodes[status].lines[1] = "the disk is 98 % full".into();
+    assert_eq!(there(&g, "10.9.9.9:8893"), [true; 3]);
+    // What it says of one service is that service's view's.
+    for (about, want) in [
+        ("intercom-cambox: not running", [false, false, true]),
+        ("dsync: not running", [true, false, false]),
+    ] {
+        g.nodes[status].lines[1] = about.into();
+        assert_eq!(there(&g, "10.9.9.9:8893"), want, "{about}");
+    }
+}
+
+#[test]
+fn a_machines_frame_takes_the_colour_of_its_worst_row_in_the_view() {
+    // Nothing wrong: no colour word, on the frame or on a row. (The rig's
+    // hub has a leg in trouble, cam1: put right here; it is `strih`'s
+    // trouble in the Intercom view, no other's.)
+    let mut g = super::testkit::machine_rig();
+    assert_eq!(
+        Layer::ALL.map(|l| {
+            let v = only(&g, l);
+            in_trouble(&v, machine_node_of(&v, "strih").unwrap())
+        }),
+        [false, false, true]
+    );
     for e in g.edges.iter_mut().filter(|e| e.leg.is_some()) {
         e.state = State::Ok;
         e.trouble = None;
@@ -697,49 +755,63 @@ fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
     );
 
     // The hub warns: its row says so and the frame is amber, on its own
-    // view and on those where its row is dimmed (a fault leads to the
-    // machine).
+    // view; the others, which do not show it, stay calm.
     let mut g = super::testkit::machine_rig();
+    for e in g.edges.iter_mut().filter(|e| e.leg.is_some()) {
+        e.state = State::Ok;
+        e.trouble = None;
+    }
+    super::machines::rows::settle(&mut g);
     let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
     g.nodes[hub].health = Some(State::Warn);
+    g.nodes[hub].lines[1] = "warn".into();
     for layer in Layer::ALL {
         let v = only(&g, layer);
         let s = svg(&v, &layout(&v), None);
         let tags = node_tags(&s);
         let head = tag_of(&tags, "strih", "machine");
+        let m = machine_node_of(&v, "strih").unwrap();
+        if layer != Layer::Intercom {
+            assert!(head.starts_with(r#"<g class="node machine" "#), "{head}");
+            assert!(!in_trouble(&v, m), "{layer:?}");
+            continue;
+        }
         assert!(
             head.starts_with(r#"<g class="node machine warn""#),
-            "{layer:?} {head}"
+            "{head}"
         );
         let row = tag_of(&tags, "10.9.9.9:8790", "row");
         assert!(
             row.starts_with(r#"<g class="node service row warn"#),
-            "{layer:?} {row}"
+            "{row}"
         );
-        assert!(!row.contains(" dim"), "{layer:?} {row}");
-        let m = machine_node_of(&v, "strih").unwrap();
         assert_eq!(
             node_state(&v, m),
             (State::Warn, "intercom-hub 1.0: warn".to_owned())
         );
         assert!(in_trouble(&v, m));
-        // Its words on the row, in its colour.
+        // Its word on the row, in its colour.
         assert!(
             s.contains(r#"<text class="badge warn" data-testid="map-row-words""#),
-            "{layer:?}"
+            "{s}"
         );
     }
     // A worse row wins; each row in trouble is named, in the rows' order.
     let desk = node_of(&g, "desk").unwrap();
     g.nodes[desk].badge = Some(("clock unlocked".into(), false));
-    let a = only(&g, Layer::Audio);
-    let m = machine_node_of(&a, "strih").unwrap();
+    let m = machine_node_of(&g, "strih").unwrap();
     assert_eq!(
-        node_state(&a, m),
+        node_state(&g, m),
         (
             State::Bad,
             "desk: clock unlocked · intercom-hub 1.0: warn".to_owned()
         )
+    );
+    let a = only(&g, Layer::Audio);
+    let m = machine_node_of(&a, "strih").unwrap();
+    assert_eq!(
+        node_state(&a, m),
+        (State::Bad, "desk: clock unlocked".to_owned())
     );
     let show = Show {
         problems: true,
@@ -753,10 +825,9 @@ fn a_machines_frame_takes_the_colour_of_its_worst_row_in_every_view() {
         tag_of(&tags, "strih", "machine")
     );
     // "Problems only": the machine with no trouble steps back, frame and
-    // rows; a row with none in a machine that has some too.
+    // rows.
     assert!(tag_of(&tags, "daw", "machine").contains(" calm"));
     assert!(tag_of(&tags, "bridge", "row").contains(" calm"));
-    assert!(tag_of(&tags, "strih", "row").contains(" calm"));
     assert!(!tag_of(&tags, "desk", "row").contains(" calm"));
     // A row's line in trouble is its machine's trouble too.
     let mut g = super::testkit::machine_rig();
@@ -850,11 +921,11 @@ fn a_chosen_or_pointed_machine_brings_its_rows_lines_forward() {
     assert_eq!(focused("#map/machine/daw"), (4, true));
     // A row pointed at: its own lines only.
     assert_eq!(focused("bridge"), (3, true));
-    // A row that carries its machine's name (`strih`, the video node) is
-    // pointed at as itself: it has no line on this view, so none comes
-    // forward, though its machine's desk has two. The head: the desk's.
-    assert_eq!(focused("strih"), (0, true));
+    // The head: its row's, the desk's.
     assert_eq!(focused("#map/machine/strih"), (2, true));
+    // A row that carries its machine's name (`strih`, the video node) is
+    // pointed at as itself; in this view it has no row, so nothing is.
+    assert_eq!(focused("strih"), (0, false));
     // A name no box has: nothing pointed at.
     assert_eq!(focused("#map/machine/nobody"), (0, false));
     assert_eq!(pointed(&a, "daw"), Vec::<usize>::new());
@@ -958,10 +1029,10 @@ fn a_machine_takes_its_own_place_else_its_first_parts_and_its_rows_stand_with_it
     assert_eq!(place_of(&a, gone), Some("Attic"));
     assert_eq!(titles(&cased, Layer::Audio), ["Attic", NO_PLACE]);
     // `strih` in a place: on every view it stands there, whichever of its
-    // parts the view shows.
+    // parts the view shows; `daw`'s "Stage" is a place of Audio alone.
     g.places.push(("strih".into(), "Regie".into()));
-    // Every machine stands in every view (#280): `daw` keeps "Stage".
-    for layer in Layer::ALL {
-        assert_eq!(titles(&g, layer), ["Stage", "Regie", NO_PLACE], "{layer:?}");
+    assert_eq!(titles(&g, Layer::Audio), ["Stage", "Regie", NO_PLACE]);
+    for layer in [Layer::Video, Layer::Intercom] {
+        assert_eq!(titles(&g, layer), ["Regie", NO_PLACE], "{layer:?}");
     }
 }

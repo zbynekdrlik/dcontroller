@@ -181,3 +181,50 @@ pub fn machine_rig_with(before: impl FnOnce(&mut super::Graph)) -> super::Graph 
     ];
     super::machines::with_machines(&g, &d, Some(&v), &services, &joins)
 }
+
+/// What a graph's list of problems says ([`super::problems`]): each one's
+/// name, words and state.
+pub(crate) fn wrong(g: &super::Graph) -> Vec<(String, String, super::State)> {
+    super::problems::problems(g)
+        .into_iter()
+        .map(|p| (p.name, p.words, p.state))
+        .collect()
+}
+
+/// What a drawing (or a part of it) says: the words of each of its texts,
+/// whole, whatever lines they take (`text::wrap`), hovers aside.
+pub(crate) fn texts(svg: &str) -> Vec<String> {
+    svg.split("<text ")
+        .skip(1)
+        .filter_map(|t| t.split("</text>").next())
+        .filter_map(|t| t.split_once('>').map(|(_, inner)| inner))
+        .map(|inner| {
+            let inner = inner.split_once("</title>").map_or(inner, |(_, w)| w);
+            let mut words = String::new();
+            let mut tag = false;
+            for c in inner.chars() {
+                match c {
+                    '<' => tag = true,
+                    '>' if tag => tag = false,
+                    c if !tag => words.push(c),
+                    _ => {}
+                }
+            }
+            words
+        })
+        .collect()
+}
+
+/// An event set's entry on a box, saying `words`.
+pub(crate) fn need(word: &'static str, words: &str) -> crate::readiness::Need {
+    crate::readiness::Need {
+        word,
+        says: words.to_owned(),
+        whole: words.to_owned(),
+    }
+}
+
+/// Whether a drawing has a text saying exactly `words`.
+pub(crate) fn says(svg: &str, words: &str) -> bool {
+    texts(svg).iter().any(|t| t == words)
+}

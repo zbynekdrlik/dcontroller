@@ -6,6 +6,7 @@ use dcontroller_api::service::{Service, ServiceMachine};
 use dcontroller_api::{Devices, VideoConn, VideoNode, VideoReport};
 use serde_json::Value;
 
+use super::super::testkit;
 use super::super::{
     Graph, Layer, NodeKind, Sel, Span, State, build, chosen_box, has, layout, machine_node_of,
     node_sel, node_state, only, rows_of, svg, with_video,
@@ -178,13 +179,11 @@ fn an_obs_box_has_one_row_for_its_video_node_and_its_obs_service() {
         ]
     );
     assert_eq!(summary(&g, "strih-snv"), ("ok".to_owned(), "ok"));
-    // What it showed, and the service's version; the page finds it by the
-    // service's id too.
+    // What it is, the service's version in its hover; the page finds it by
+    // the service's id too.
     let r = drawn(&g, "strih-snv");
-    assert!(
-        r.contains(r#">obs<tspan class="ver"> v0.4.90</tspan>"#),
-        "{r}"
-    );
+    assert!(testkit::says(&r, "obs"), "{r}");
+    assert!(r.contains("v0.4.90</title>"), "{r}");
     assert!(r.contains(r#" data-service="10.77.9.22:8899""#), "{r}");
     assert!(r.contains(r##" data-sel="#map/device/strih-snv""##), "{r}");
     // Every line still ends at it.
@@ -194,32 +193,26 @@ fn an_obs_box_has_one_row_for_its_video_node_and_its_obs_service() {
         .position(|n| n.name == "strih-snv" && n.kind == NodeKind::Video)
         .unwrap();
     assert!(g.edges.iter().any(|e| e.to == i) && g.edges.iter().any(|e| e.from == i));
-    // Its links, the node's and the service's, choose the one row; the
-    // Dante device's and the line's are there.
+    // Its links, the node's and the service's, choose the one row, in the
+    // Video view; its Dante device is Audio's (#345).
     let service = Sel::Service { id: OBS.into() };
     let node = Sel::Device {
         name: "strih-snv".into(),
     };
-    for layer in Layer::ALL {
-        let v = only(&g, layer);
-        let k = chosen_box(&v, Some(&node)).unwrap();
-        assert_eq!(chosen_box(&v, Some(&service)), Some(k), "{layer:?}");
-        assert_eq!(node_sel(&v, k), Some(node.clone()));
-        for sel in [
-            &service,
-            &node,
-            &Sel::Device {
-                name: "strih-snv-obs".into(),
-            },
-        ] {
-            assert!(has(&v, sel), "{layer:?} {sel:?}");
-        }
-        let p = layout(&v);
-        assert!(
-            svg(&v, &p, Some(&service))
-                .contains(r#" sel" data-testid="map-node" data-node="strih-snv" data-service="#)
-        );
-    }
+    let dante = Sel::Device {
+        name: "strih-snv-obs".into(),
+    };
+    let v = only(&g, Layer::Video);
+    let k = chosen_box(&v, Some(&node)).unwrap();
+    assert_eq!(chosen_box(&v, Some(&service)), Some(k));
+    assert_eq!(node_sel(&v, k), Some(node.clone()));
+    assert!(has(&v, &service) && has(&v, &node) && !has(&v, &dante));
+    assert!(
+        svg(&v, &layout(&v), Some(&service))
+            .contains(r#" sel" data-testid="map-node" data-node="strih-snv" data-service="#)
+    );
+    let a = only(&g, Layer::Audio);
+    assert!(has(&a, &dante) && !has(&a, &service));
     assert!(has(&g, &Sel::Video { id: "v1".into() }));
 }
 
@@ -354,7 +347,7 @@ fn the_event_sets_words_lead_an_obs_rows_lines_and_say_nothing_twice() {
         let i = chosen_box(&g, Some(&Sel::Service { id: OBS.into() })).unwrap();
         g.nodes[i].ready = ready
             .iter()
-            .map(|w| ("not working", (*w).to_owned()))
+            .map(|w| testkit::need("not working", w))
             .collect();
         rows(&with_machines(&g, &d, Some(&v), &s, &[]), "strih-snv")
             .remove(0)
@@ -401,14 +394,14 @@ fn an_obs_box_whose_service_names_no_machine_is_one_box() {
     let b = map(&s);
     assert!(b.starts_with(r#"class="node video warn"#), "{b}");
     assert!(b.contains(r#" data-service="10.77.9.22:8899""#), "{b}");
-    assert!(b.contains(">video · obs v0.4.90</text>"), "{b}");
-    assert!(b.contains(">the recording disk is full</text>"), "{b}");
+    assert!(testkit::says(&b, "video · obs v0.4.90"), "{b}");
+    assert!(testkit::says(&b, "the recording disk is full"), "{b}");
     s[0].health = Some("ok".into());
     s[0].problems.clear();
     s[0].state = Some("off".into());
     let b = map(&s);
     assert!(b.starts_with(r#"class="node video off"#), "{b}");
-    assert!(b.contains(">off</text>"), "{b}");
+    assert!(testkit::says(&b, "off"), "{b}");
 }
 
 #[test]
@@ -470,7 +463,7 @@ fn a_machine_service_that_does_not_answer_says_only_that() {
         let i = chosen_box(&g, Some(&Sel::Service { id: CAM2.into() })).unwrap();
         g.nodes[i].ready = ready
             .iter()
-            .map(|w| ("not working", (*w).to_owned()))
+            .map(|w| testkit::need("not working", w))
             .collect();
         rows(&with_machines(&g, &d, Some(&v), s, &[]), "cam2").remove(1)
     };

@@ -3,8 +3,6 @@
 //! and so its machine's) and the Network tile's; a check that could not be
 //! made is said in its panel only. Pure.
 
-use dcontroller_api::Devices;
-
 /// A box's words for an open leg (≤ 20 characters, `machines::said`).
 pub const OPEN: &str = "Dante firewall off";
 
@@ -38,27 +36,10 @@ pub fn with_hover(base: String, open: bool) -> String {
     }
 }
 
-/// The devices whose leg is open, by name, in the list's order.
-pub fn open_devices(d: &Devices) -> Vec<&str> {
-    d.devices
-        .iter()
-        .filter(|x| open(x.leg_filter.as_deref()))
-        .map(|x| x.name.as_str())
-        .collect()
-}
-
-/// The Network tile's words for `n` open legs (`n` > 0).
-pub fn tile_words(n: usize) -> String {
-    match n {
-        1 => "1 Dante firewall off".to_owned(),
-        n => format!("{n} Dante firewalls off"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::Device;
+    use dcontroller_api::{Device, Devices};
 
     fn dev(name: &str, leg: Option<&str>) -> Device {
         Device {
@@ -93,39 +74,30 @@ mod tests {
     }
 
     #[test]
-    fn the_open_devices_and_their_count() {
-        let d = Devices {
-            devices: vec![
-                dev("a", Some("open")),
-                dev("b", Some("unknown")),
-                dev("c", None),
-                dev("d", Some("open")),
-            ],
-            ..Devices::default()
+    fn an_open_leg_is_one_of_the_maps_problems_by_its_device() {
+        use crate::map::{self, Layer, Span, State, problems::problems};
+        let at = |leg: &str| {
+            let d = Devices {
+                devices: vec![dev("desk", None), dev("listen", Some(leg))],
+                ..Devices::default()
+            };
+            problems(&map::only(
+                &map::build(&d, None, Span::default()),
+                Layer::Audio,
+            ))
         };
-        assert_eq!(open_devices(&d), ["a", "d"]);
-        assert_eq!(tile_words(1), "1 Dante firewall off");
-        assert_eq!(tile_words(2), "2 Dante firewalls off");
-    }
-
-    #[test]
-    fn an_open_leg_makes_the_network_tile_bad_and_links_to_the_device() {
-        let mut d = Devices {
-            devices: vec![dev("desk", None), dev("listen", Some("open"))],
-            ..Devices::default()
-        };
-        let [_, _, _, net] = crate::pages::device_tiles(&d, None, &[]);
-        // The headline says it (the sub shows only on hover), the sub names
-        // the device.
-        assert_eq!(net.class, "bad");
-        assert_eq!(net.value, "1 Dante firewall off");
-        assert!(net.sub.starts_with("listen · "), "{}", net.sub);
-        assert_eq!(net.href, "#map/device/listen");
+        let found = at("open");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            (
+                found[0].state,
+                found[0].name.as_str(),
+                found[0].hash.as_str()
+            ),
+            (State::Bad, "listen", "#map/device/listen")
+        );
+        assert_eq!(found[0].words, OPEN);
         // Not known is no alarm.
-        d.devices[1].leg_filter = Some("unknown".into());
-        let [_, _, _, net] = crate::pages::device_tiles(&d, None, &[]);
-        assert_eq!(net.class, "ok");
-        assert!(net.value.ends_with(" links"), "{}", net.value);
-        assert_eq!(net.href, "#network");
+        assert_eq!(at("unknown"), []);
     }
 }

@@ -7,11 +7,8 @@
 //! the owner's single column and order. Pure: [`super::layout`] calls it.
 
 use super::views::machine_of;
-use super::{BOX_W, Edge, Graph, Sel};
+use super::{Edge, Graph, Sel};
 
-/// From one sub-column to the next: room for a line and its label (a
-/// place's column keeps more, for its area's frame).
-pub const SUB_PITCH: f64 = BOX_W + 150.0;
 /// A gap's height in a column's stack: the line passing it.
 pub const GAP_H: f64 = 10.0;
 
@@ -55,8 +52,8 @@ pub struct Grid {
     /// Each box's column in the layout: its place's plus its sub-column
     /// ("no place set" is the last place, its sub-columns follow it).
     pub cols: Vec<usize>,
-    /// Where each column of the layout starts.
-    pub xs: Vec<f64>,
+    /// How many columns the layout has.
+    pub count: usize,
     /// "no place set"'s place, its first column.
     pub none: Option<usize>,
     /// Its sub-columns past the first.
@@ -68,15 +65,11 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// `cols`, `xs`: each box's place and where each place's column starts.
-    pub fn of(g: &Graph, cols: &[usize], xs: &[f64], none: Option<usize>) -> Grid {
+    /// `cols`: each box's place, of `places`.
+    pub fn of(g: &Graph, cols: &[usize], places: usize, none: Option<usize>) -> Grid {
         let sub = of(g, cols, none);
         let lcols: Vec<usize> = cols.iter().zip(&sub.depth).map(|(c, d)| c + d).collect();
         let deepest = sub.depth.iter().copied().max().unwrap_or(0);
-        let mut lxs = xs.to_vec();
-        if let Some(c) = none {
-            lxs.extend((1..=deepest).map(|d| xs[c] + d as f64 * SUB_PITCH));
-        }
         let gaps = g
             .edges
             .iter()
@@ -92,20 +85,10 @@ impl Grid {
         Grid {
             sub,
             cols: lcols,
-            xs: lxs,
+            count: places + deepest,
             none,
             deepest,
             gaps,
-        }
-    }
-
-    /// How much wider than one column place `c`'s area is: "no place
-    /// set"'s holds every sub-column.
-    pub fn wider(&self, c: usize) -> f64 {
-        if Some(c) == self.none {
-            self.deepest as f64 * SUB_PITCH
-        } else {
-            0.0
         }
     }
 
@@ -345,8 +328,8 @@ mod tests {
     /// real place): it never starts and ends at the same x (a curl off a
     /// column's edge back into it) or turns back on its way, the part
     /// inside "no place set"'s area runs under no box but its own two, the
-    /// lines on one side of a box leave it in the order they head to (none
-    /// crosses another at the box); and no two boxes overlap.
+    /// ports on one side of a box stand in the order their lines head to;
+    /// and no two boxes overlap.
     fn runs_left_to_right(g: &Graph, p: &Placed) {
         let Some(none) = p.none else {
             return;
@@ -398,22 +381,35 @@ mod tests {
                 );
             }
             let [start, first, last, end] = heads(&geo.d);
-            sides.push(((e.from, start.0.round() as i64), (start.1, first.1)));
-            sides.push(((e.to, end.0.round() as i64), (end.1, last.1)));
+            // Where it heads: the gap it passes, else the other box.
+            let (to, back) = if first == end {
+                (p.nodes[e.to].mid_y(), p.nodes[e.from].mid_y())
+            } else {
+                (first.1, last.1)
+            };
+            sides.push(((e.from, start.0.round() as i64), (start.1, to)));
+            sides.push(((e.to, end.0.round() as i64), (end.1, back)));
         }
+        // The lines of one port (one arrow, or all that leave) head to
+        // their middle; the ports stand in the order of those.
         sides.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.0.total_cmp(&b.1.0)));
-        for w in sides.windows(2) {
-            if w[0].0 == w[1].0 {
-                assert!(
-                    w[0].1.1 <= w[1].1.1 + 0.5,
-                    "lines cross at {}'s side: ports {:.1} {:.1} head to {:.1} {:.1}",
-                    name(w[0].0.0),
-                    w[0].1.0,
-                    w[1].1.0,
-                    w[0].1.1,
-                    w[1].1.1
-                );
-            }
+        let ports: Vec<((usize, i64), f64, f64)> = sides
+            .chunk_by(|a, b| a.0 == b.0 && (a.1.0 - b.1.0).abs() < 0.1)
+            .map(|c| {
+                let middle = c.iter().map(|s| s.1.1).sum::<f64>() / c.len() as f64;
+                (c[0].0, c[0].1.0, middle)
+            })
+            .collect();
+        for w in ports.windows(2) {
+            assert!(
+                w[0].0 != w[1].0 || w[0].2 <= w[1].2 + 0.5,
+                "lines cross at {}'s side: ports {:.1} {:.1} head to {:.1} {:.1}",
+                name(w[0].0.0),
+                w[0].1,
+                w[1].1,
+                w[0].2,
+                w[1].2
+            );
         }
         for (i, a) in p.nodes.iter().enumerate() {
             for (k, b) in p.nodes.iter().enumerate().skip(i + 1) {

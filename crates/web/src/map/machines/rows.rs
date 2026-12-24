@@ -11,11 +11,8 @@ use super::super::views::{
 };
 use super::super::{Graph, NodeKind, State};
 
-/// A row's name line, a part's (under its service) and a line of words
-/// under either, in px.
-pub const ROW_H: f64 = 22.0;
-pub const SUB_H: f64 = 20.0;
-pub const UNDER_H: f64 = 15.0;
+/// A row's name line, in px.
+pub const ROW_H: f64 = 24.0;
 
 /// A line of words under a row: why it is in trouble, or its legs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,13 +30,6 @@ pub struct Entry {
     pub under: Vec<Under>,
 }
 
-impl Entry {
-    /// Its height in the frame.
-    pub fn height(&self) -> f64 {
-        (if self.sub { SUB_H } else { ROW_H }) + self.under.len() as f64 * UNDER_H
-    }
-}
-
 /// A note of the machine's own, a row with no box: its title, its word,
 /// the line under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,12 +38,6 @@ pub struct Note {
     pub word: &'static str,
     pub why: &'static str,
     pub state: State,
-}
-
-impl Note {
-    pub fn height(&self) -> f64 {
-        ROW_H + UNDER_H
-    }
 }
 
 /// A PC's Dante-leg filter that reads open (#272): the machine's note.
@@ -537,7 +521,7 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     // entry's word (`off`, `not working`), red, never "fault" (a presenter
     // whose stage TV is off is no fault of the presenter's).
     // With trouble of its own, its own word ("warning", "fault"), red.
-    if let Some((word, _)) = n.ready.first() {
+    if let Some(word) = n.ready.first().map(|r| r.word) {
         let own = own_state(g, i, machine_of(g, i).is_none()).0;
         let own = match n.kind {
             NodeKind::Device | NodeKind::Missing => {
@@ -607,7 +591,7 @@ mod tests {
             e.state = State::Bad;
         }
         settle(&mut full);
-        let g = only(&full, Layer::Audio);
+        let g = only(&full, Layer::Intercom);
         let rows = drawn(&g);
         let at = rows.iter().find(|r| r.0 == "phone-ana").unwrap();
         assert_eq!(at.2, ["card MGXU is not on the box"]);
@@ -640,7 +624,7 @@ mod tests {
             e.state = State::Bad;
         }
         settle(&mut full);
-        let g = only(&full, Layer::Audio);
+        let g = only(&full, Layer::Intercom);
         let rows = drawn(&g);
         let at = rows.iter().find(|r| r.0 == "phone-ana").unwrap();
         assert!(at.2.is_empty(), "{rows:?}");
@@ -698,12 +682,15 @@ mod tests {
     fn a_services_parts_stand_under_it_and_its_fine_legs_are_one_line() {
         let g = only(&machine_rig(), Layer::Intercom);
         let rows = drawn(&g);
-        // The hub: its Dante device (a leg names it) and its own leg box
-        // under it, no line to either.
+        // The hub: its own leg box under it, no line to it. Its Dante
+        // device, fine, is Audio's (#345).
         let hub = rows.iter().position(|r| r.0 == "10.9.9.9:8790").unwrap();
         assert!(!rows[hub].1);
-        assert_eq!(rows[hub + 1], ("desk".to_owned(), true, Vec::new()));
-        assert!(rows.iter().any(|r| r.0 == "phone-ana" && r.1), "{rows:?}");
+        assert_eq!(rows[hub + 1], ("phone-ana".to_owned(), true, Vec::new()));
+        assert!(rows.iter().all(|r| r.0 != "desk"), "{rows:?}");
+        // On the whole graph the device stands under its service.
+        let all = drawn(&machine_rig());
+        assert!(all.iter().any(|r| r.0 == "desk" && r.1), "{all:?}");
         // Its leg in trouble to another box is a line of its own; fine,
         // the one line with the count.
         // (The hub's leg to the vdisplay, another service of the frame, is
@@ -718,15 +705,10 @@ mod tests {
             e.state = State::Ok;
         }
         settle(&mut fine);
-        // The same in every view: read on the whole graph.
-        for layer in Layer::ALL {
-            let rows = drawn(&only(&fine, layer));
+        // Read on the whole graph, the same in the view that has it.
+        for rows in [drawn(&fine), drawn(&only(&fine, Layer::Intercom))] {
             let at = rows.iter().find(|r| r.0 == "10.9.9.9:8790").unwrap();
-            assert_eq!(
-                at.2,
-                ["cam1, screen: 2 intercom links ok"],
-                "{layer:?} {rows:?}"
-            );
+            assert_eq!(at.2, ["cam1, screen: 2 intercom links ok"], "{rows:?}");
         }
         // Every row of the machine once.
         let m = machine_node_of(&g, "strih").unwrap();
@@ -750,8 +732,7 @@ mod tests {
             e.state = State::Bad;
         }
         settle(&mut full);
-        // In a view that does not draw the leg too.
-        let g = only(&full, Layer::Audio);
+        let g = only(&full, Layer::Intercom);
         let phone = g.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
         let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
         assert_eq!(row_word(&g, hub), ("1 part down".to_owned(), State::Bad));
@@ -789,20 +770,27 @@ mod tests {
             e.trouble = Some("no audio".into());
         }
         settle(&mut full);
-        for layer in Layer::ALL {
+        // In Audio the device alone; in Intercom too, for its service's
+        // leg into it, under that service. The head counts them once.
+        for (layer, sub) in [(Layer::Audio, false), (Layer::Intercom, true)] {
             let g = only(&full, layer);
             let m = machine_node_of(&g, "strih").unwrap();
-            // The head counts the hub with its part once.
             assert_eq!(summary(&g, m), ("1 problem".to_owned(), "bad"), "{layer:?}");
             let rows = drawn(&g);
             let at = rows.iter().find(|r| r.0 == "desk").unwrap();
-            assert!(at.1, "{layer:?}");
+            assert_eq!(at.1, sub, "{layer:?}");
             assert_eq!(at.2, ["clock unlocked", "desk: no audio"], "{layer:?}");
         }
+        assert!(
+            only(&full, Layer::Video)
+                .nodes
+                .iter()
+                .all(|n| n.name != "desk")
+        );
     }
 
     #[test]
-    fn a_services_leg_into_its_part_in_trouble_is_the_parts_trouble_in_every_view() {
+    fn a_services_leg_into_its_part_in_trouble_is_the_parts_trouble_where_it_stands() {
         // Only the hub's leg into the desk is bad (the desk itself is
         // fine), and the hub's phone is down.
         let mut full = machine_rig();
@@ -822,27 +810,31 @@ mod tests {
         }
         full.nodes[phone].health = Some(State::Bad);
         settle(&mut full);
-        for layer in Layer::ALL {
+        for layer in [Layer::Audio, Layer::Intercom] {
             let g = only(&full, layer);
             let desk = g.nodes.iter().position(|n| n.name == "desk").unwrap();
-            let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
-            let phone = g.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
             assert_eq!(row_word(&g, desk).1, State::Bad, "{layer:?}");
             let m = machine_node_of(&g, "strih").unwrap();
             assert_eq!(summary(&g, m), ("1 problem".to_owned(), "bad"), "{layer:?}");
             assert_eq!(node_state(&g, m).0, State::Bad, "{layer:?}");
-            // "Problems only" keeps them bright in every view.
-            for i in [m, hub, desk, phone] {
+            // "Problems only" keeps them bright.
+            for i in [m, desk] {
                 assert!(
                     super::super::super::in_trouble(&g, i),
                     "{layer:?} {}",
                     g.nodes[i].name
                 );
             }
-            // The phone's box is chosen as its leg in every view.
-            let sel = super::super::super::node_sel(&g, phone).unwrap();
-            assert!(super::super::super::has(&g, &sel), "{layer:?}");
         }
+        // The hub and its phone in Intercom, the phone chosen as its leg.
+        let g = only(&full, Layer::Intercom);
+        let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
+        let phone = g.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
+        for i in [hub, phone] {
+            assert!(super::super::super::in_trouble(&g, i));
+        }
+        let sel = super::super::super::node_sel(&g, phone).unwrap();
+        assert!(super::super::super::has(&g, &sel));
     }
 
     #[test]
@@ -862,40 +854,41 @@ mod tests {
             g.nodes[r].unreachable = true;
         }
         assert_eq!(summary(&g, m), ("not answering".to_owned(), "bad"));
-        let hub = service_node_of(&g, "10.9.9.9:8790").unwrap();
-        assert_eq!(row_word(&g, hub), ("not answering".to_owned(), State::Bad));
+        let vdisplay = service_node_of(&g, "10.0.7.21:9000").unwrap();
+        assert_eq!(
+            row_word(&g, vdisplay),
+            ("not answering".to_owned(), State::Bad)
+        );
         // Not answering is no reason line: the word says it.
-        assert!(reason(&g, hub).is_empty());
+        assert!(reason(&g, vdisplay).is_empty());
         for r in rows_of(&g, m) {
             g.nodes[r].unreachable = false;
             g.nodes[r].off = true;
         }
         assert_eq!(summary(&g, m), ("off".to_owned(), "off"));
-        assert_eq!(row_word(&g, hub), ("off".to_owned(), State::Unknown));
+        assert_eq!(row_word(&g, vdisplay), ("off".to_owned(), State::Unknown));
     }
 
     #[test]
-    fn a_long_name_never_runs_into_the_heads_word() {
-        // SNV 17.12.2026: "mediabox-besiedk…" under "not answering".
+    fn a_long_machine_name_is_whole_on_its_head_inside_its_frame() {
+        // SNV 17.12.2026: "mediabox-besiedk…"; the owner, 24.12.2026
+        // (#345): "texty su urezane".
         let mut g = only(&machine_rig(), Layer::Video);
         let m = machine_node_of(&g, "strih").unwrap();
-        for r in rows_of(&g, m) {
-            g.nodes[r].unreachable = true;
+        g.nodes[m].name = "mediabox-besiedka-with-a-long-name-snv".into();
+        let p = super::super::super::layout(&g);
+        let s = super::super::super::svg(&g, &p, None);
+        let at = s
+            .find(&format!(r#"data-machine="{}""#, g.nodes[m].name))
+            .unwrap();
+        let head = &s[at..at + s[at..].find("</g>").unwrap()];
+        let name: Vec<String> = super::super::super::testkit::texts(head);
+        assert_eq!(name.concat(), g.nodes[m].name);
+        assert!(name.len() > 1, "{name:?}");
+        for line in &name {
+            let px = super::super::super::text::width(line, super::super::super::text::NAME_PX);
+            assert!(px + 24.0 <= p.nodes[m].w, "{line}: {px} px");
         }
-        g.nodes[m].name = "mediabox-besiedka-snv".into();
-        let s = super::super::super::svg(&g, &super::super::super::layout(&g), None);
-        let at = s.find(r#"data-machine="mediabox-besiedka-snv""#).unwrap();
-        let head = &s[at..];
-        let text = |class: &str| -> String {
-            let i = head.find(&format!(r#"<text class="{class}"#)).unwrap();
-            let open = i + head[i..].find('>').unwrap() + 1;
-            head[open..open + head[open..].find('<').unwrap()].to_owned()
-        };
-        let (name, sum) = (text("name"), text("sum"));
-        assert_eq!(sum, "not answering");
-        // 13 px bold and 12 px bold, between the frame's 12 and 10 px edges.
-        let px = name.chars().count() as f64 * 7.8 + 6.0 + sum.chars().count() as f64 * 7.0;
-        assert!(px <= 195.0 - 22.0, "{name:?} {sum:?}: {px} px");
     }
 
     #[test]

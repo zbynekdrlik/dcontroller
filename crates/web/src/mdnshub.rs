@@ -63,8 +63,9 @@ mod tests {
         }
     }
 
-    /// Each device's state and words on the Map, and the Network tile.
-    fn seen(services: &[Service]) -> (Vec<(State, String)>, crate::pages::Tile) {
+    /// Each device's state and words on the Map, and the Map's problems
+    /// (their box and their words).
+    fn seen(services: &[Service]) -> (Vec<(State, String)>, Vec<(String, String)>) {
         let d = rig();
         let mut g = map::build(&d, None, Span::default());
         crate::services::with_services(&mut g, services, &d, None);
@@ -73,18 +74,19 @@ mod tests {
             .iter()
             .map(|x| map::node_state(&g, map::node_of(&g, &x.name).unwrap()))
             .collect();
-        let [_, _, _, net] = crate::pages::device_tiles(&d, None, services);
-        (states, net)
+        let found = map::problems::problems(&map::only(&g, map::Layer::Audio))
+            .into_iter()
+            .map(|p| (p.name, p.words))
+            .collect();
+        (states, found)
     }
 
     #[test]
     fn a_device_past_its_pcs_hub_is_amber_on_its_box_and_in_the_strip() {
-        let (states, net) = seen(&[hub()]);
+        let (states, found) = seen(&[hub()]);
         assert_eq!(states[0], (State::Warn, PAST_HUB.to_owned()));
         assert_eq!((states[1].0, states[2].0), (State::Ok, State::Ok));
-        assert_eq!((net.class, net.value.as_str()), ("warn", PAST_HUB));
-        assert!(net.sub.starts_with("player · "), "{}", net.sub);
-        assert_eq!(net.href, "#map/device/player");
+        assert_eq!(found, [("player".to_owned(), PAST_HUB.to_owned())]);
     }
 
     #[test]
@@ -94,31 +96,10 @@ mod tests {
         let mut bad = hub();
         bad.health = Some("bad".into());
         for services in [vec![], vec![silent], vec![bad]] {
-            let (states, net) = seen(&services);
+            let (states, found) = seen(&services);
             assert!(states.iter().all(|s| s.0 == State::Ok), "{states:?}");
-            assert_eq!(net.class, "ok");
+            assert!(found.iter().all(|p| p.1 != PAST_HUB), "{found:?}");
         }
-    }
-
-    #[test]
-    fn an_open_dante_firewall_leads_the_tile_and_both_are_named() {
-        let mut d = rig();
-        d.devices[1].leg_filter = Some("open".into());
-        d.devices[2].dstack = Some("0.6.280".into());
-        d.devices[2].dstack_pin = Some("0.6.298".into());
-        let [_, _, _, net] = crate::pages::device_tiles(&d, None, &[hub()]);
-        assert_eq!(
-            (net.class, net.value.as_str()),
-            ("bad", "1 Dante firewall off")
-        );
-        assert!(
-            net.sub.starts_with(&format!(
-                "tray · {PAST_HUB}: player · 1 device off its pinned dstack: elsewhere · "
-            )),
-            "{}",
-            net.sub
-        );
-        assert_eq!(net.href, "#map/device/tray");
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::borrow::Borrow;
 use super::{Edge, Graph, Placed, Rect, Sel, State, esc};
 
 /// A label's height.
-pub const HEIGHT: f64 = 20.0;
+pub const HEIGHT: f64 = 21.0;
 
 /// Where a line's label may sit, best first (each a centre), and its width.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,7 +34,7 @@ pub enum Rank {
 
 /// How far a label may move off its line to find room: on it first, then
 /// a line's height at a time above and below.
-const OFF_LINE: [f64; 9] = [0.0, 22.0, -22.0, 44.0, -44.0, 66.0, -66.0, 88.0, -88.0];
+const OFF_LINE: [f64; 9] = [0.0, 23.0, -23.0, 46.0, -46.0, 69.0, -69.0, 92.0, -92.0];
 
 /// The labels kept, per line (`None`: not drawn). `ranks[k]` is line `k`'s
 /// claim; within a rank the widest goes first (it has the fewest places),
@@ -128,38 +128,63 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
         at: Vec::new(),
         w: 0.0,
     };
-    let spots: Vec<&Spots> = p
+    let ranks = ranks(g, chosen, hover);
+    // The lines that end in one arrow carry one label (#345): the chosen
+    // line's, else that of a line pointed at or of a chosen box, else the
+    // first's.
+    let speaks = |k: usize| {
+        let claim = |j: usize| {
+            (
+                !chosen.is_some_and(|c| c.same(&g.edges[j].sel)),
+                ranks[j],
+                j,
+            )
+        };
+        (0..p.edges.len())
+            .filter(|&j| p.edges[j].bundle == p.edges[k].bundle)
+            .min_by_key(|&j| claim(j))
+            == Some(k)
+    };
+    // The chosen line says all it has: a wider label on the same places.
+    let full: Vec<Option<Spots>> = p
         .edges
         .iter()
         .zip(&g.edges)
         .map(|(geo, e)| {
-            if super::machines::rows::hidden_leg(g, e) {
+            (chosen.is_some_and(|c| c.same(&e.sel)) && !e.more.is_empty()).then(|| Spots {
+                at: geo.spots.at.clone(),
+                w: super::label_width(e, true),
+            })
+        })
+        .collect();
+    let spots: Vec<&Spots> = p
+        .edges
+        .iter()
+        .zip(&g.edges)
+        .enumerate()
+        .map(|(k, (geo, e))| {
+            if super::machines::rows::hidden_leg(g, e) || !speaks(k) {
                 &none
             } else {
-                &geo.spots
+                full[k].as_ref().unwrap_or(&geo.spots)
             }
         })
         .collect();
-    place(
-        &spots,
-        &ranks(g, chosen, hover),
-        &p.nodes,
-        p.width,
-        p.height,
-    )
+    place(&spots, &ranks, &p.nodes, p.width, p.height)
 }
 
 /// A kept label as SVG: the line's label, and the audio it lost. It lies
 /// in the labels' own layer (over every line, #206), so it carries its
 /// line's `look` (state, chosen, pointed, stepped back: the style sheet
 /// colours and dims it as its line) and its line's choice, `data-edge`
-/// (`hash`, escaped), which a click on it takes.
-pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str) -> String {
+/// (`hash`, escaped), which a click on it takes. `chosen`: its line is the
+/// chosen one, its label says all ([`Edge::shown`]).
+pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str, chosen: bool) -> String {
     // What is wrong, after the latency when there is one (#213: a line
     // whose latency is not known says only what is wrong): what it lost in
     // red, else a JPEG XS line's quality trouble in its state's colour
     // (#245).
-    let shown = e.shown();
+    let shown = e.shown(chosen);
     let sep = if shown.is_empty() { "" } else { " · " };
     let lost = match (&e.lost, &e.trouble) {
         (Some(t), _) => format!(r#"<tspan class="lost">{sep}{}</tspan>"#, esc(t)),
@@ -178,7 +203,7 @@ pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str) -> String {
         l.w,
         l.h,
         l.x + l.w / 2.0,
-        l.y + 14.0,
+        l.y + 15.0,
         esc(&shown),
     )
 }
@@ -211,8 +236,8 @@ mod tests {
         assert_eq!(
             kept,
             [
-                Some(r(80.0, 40.0, 40.0, HEIGHT)),
-                Some(r(280.0, 40.0, 40.0, HEIGHT))
+                Some(r(80.0, 39.5, 40.0, HEIGHT)),
+                Some(r(280.0, 39.5, 40.0, HEIGHT))
             ]
         );
     }
@@ -229,7 +254,7 @@ mod tests {
             600.0,
             200.0,
         );
-        assert_eq!(kept, [Some(r(80.0, 62.0, 40.0, HEIGHT))]);
+        assert_eq!(kept, [Some(r(80.0, 62.5, 40.0, HEIGHT))]);
     }
 
     #[test]
@@ -248,14 +273,14 @@ mod tests {
             600.0,
             400.0,
         );
-        assert_eq!(kept, [None, Some(r(280.0, 190.0, 40.0, HEIGHT)), None]);
+        assert_eq!(kept, [None, Some(r(280.0, 189.5, 40.0, HEIGHT)), None]);
     }
 
     #[test]
     fn trouble_then_focus_then_the_rest_are_served_first_whatever_their_order() {
         // Three lines want one place, room for one label only (a box above
         // and below, the canvas' own edges): the rank decides who has it.
-        let walls = [r(0.0, 0.0, 600.0, 90.0), r(0.0, 111.0, 600.0, 300.0)];
+        let walls = [r(0.0, 0.0, 600.0, 89.5), r(0.0, 110.5, 600.0, 300.0)];
         let one = || at(300.0, 100.0, 60.0);
         let spots = [one(), one(), one()];
         let take = |ranks: [Rank; 3]| {
@@ -284,7 +309,7 @@ mod tests {
         // Room for one label, between two boxes; two lines in trouble want
         // it. The second's first spot is under a box (drawn over the lines,
         // it would hide the label): it lies over the first label instead.
-        let walls = [r(0.0, 0.0, 600.0, 90.0), r(0.0, 111.0, 600.0, 300.0)];
+        let walls = [r(0.0, 0.0, 600.0, 89.5), r(0.0, 110.5, 600.0, 300.0)];
         let spots = [
             at(300.0, 100.0, 60.0),
             Spots {
@@ -299,14 +324,14 @@ mod tests {
             600.0,
             400.0,
         );
-        let one = Some(r(270.0, 90.0, 60.0, HEIGHT));
+        let one = Some(r(270.0, 89.5, 60.0, HEIGHT));
         assert_eq!(kept, [one, one]);
     }
 
     #[test]
     fn within_a_rank_the_widest_goes_first() {
         // Room for one: the wide label (late packets counted) has it.
-        let walls = [r(0.0, 0.0, 600.0, 90.0), r(0.0, 111.0, 600.0, 300.0)];
+        let walls = [r(0.0, 0.0, 600.0, 89.5), r(0.0, 110.5, 600.0, 300.0)];
         let spots = [at(300.0, 100.0, 30.0), at(300.0, 100.0, 90.0)];
         let kept = place(&spots, &[Rank::Rest, Rank::Rest], &walls, 600.0, 400.0);
         assert_eq!(
@@ -320,9 +345,9 @@ mod tests {
         // At the right edge: pushed in, not cut. Over the bottom: dropped.
         let spots = [at(598.0, 50.0, 40.0), at(300.0, 195.0, 40.0)];
         let kept = place(&spots, &[Rank::Rest, Rank::Rest], &[], 600.0, 200.0);
-        assert_eq!(kept[0], Some(r(556.0, 40.0, 40.0, HEIGHT)));
-        // 195 → moved up a line's height: 173 - 10 = 163, inside.
-        assert_eq!(kept[1], Some(r(280.0, 163.0, 40.0, HEIGHT)));
+        assert_eq!(kept[0], Some(r(556.0, 39.5, 40.0, HEIGHT)));
+        // Moved up a line's height: inside.
+        assert_eq!(kept[1], Some(r(280.0, 161.5, 40.0, HEIGHT)));
         let low = place(
             &[at(300.0, 195.0, 40.0)],
             &[Rank::Rest],
@@ -334,8 +359,9 @@ mod tests {
     }
 
     /// A dense rig (#206): `n` devices that each send and receive, each
-    /// subscribed to the next `k`, every connection measured at 13.04 ms;
-    /// the first one's line from the second has late packets.
+    /// subscribed to the next `k`, every sender's connections measured at a
+    /// latency of its own (13.00 ms, 13.01 ms …: no two lines into one box
+    /// share a label, #345); the first one's line from the second loses packets all the time.
     fn dense(n: usize, k: usize) -> Graph {
         let names: Vec<String> = (0..n).map(|i| format!("d{i:02}")).collect();
         let devices = (0..n)
@@ -352,8 +378,15 @@ mod tests {
         let links = (0..n)
             .flat_map(|i| (1..=k).map(move |j| (i, (i + j) % n)))
             .map(|(to, from)| {
-                let late = if (from, to) == (1, 0) { 3 } else { 0 };
-                sum(&names[from], &names[to], 13_040, 4000, late, late)
+                let late = if (from, to) == (1, 0) { 3000 } else { 0 };
+                sum(
+                    &names[from],
+                    &names[to],
+                    13_000 + 10 * from as u32,
+                    4000,
+                    late,
+                    late,
+                )
             })
             .collect();
         let l = Links {
@@ -403,9 +436,13 @@ mod tests {
         let g = dense(16, 5);
         let p = layout(&g);
         let calm = of(&g, &p, None, None);
+        // Lines that end in one arrow share one label (#345).
+        let said = |kept: &[Option<Rect>], k: usize| {
+            (0..kept.len()).any(|j| p.edges[j].bundle == p.edges[k].bundle && kept[j].is_some())
+        };
         // A box whose line lost its label in the dense view.
         let k = (0..g.edges.len())
-            .find(|&k| calm[k].is_none())
+            .find(|&k| !said(&calm, k))
             .expect("a dropped label");
         let name = g.nodes[g.edges[k].to].name.clone();
         let mine = |kept: &[Option<Rect>]| {
@@ -413,7 +450,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| g.nodes[e.from].name == name || g.nodes[e.to].name == name)
-                .all(|(i, _)| kept[i].is_some())
+                .all(|(i, _)| said(kept, i))
         };
         assert!(!mine(&calm));
         let pointed = of(&g, &p, None, Some(&name));

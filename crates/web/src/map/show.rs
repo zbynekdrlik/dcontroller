@@ -8,7 +8,7 @@
 
 use dcontroller_api::{DeviceShow, MapShow};
 
-use super::views::{machine_of, rows_of, sub};
+use super::views::{machine_of, rows_of, sub, unit};
 use super::{Graph, NodeKind, in_trouble, placed_at};
 
 /// The chips' state: the boxes left out drawn again.
@@ -62,18 +62,31 @@ pub fn hidden_hover(sources: &[(String, String)]) -> String {
 /// network, whichever setting left it out, with its words
 /// ([`super::Node::hidden_sources`]): said on its box instead of the
 /// lines. A source left out while on (quiet) leaves no mark.
+///
+/// On a rig whose boxes have places, an absent device with none is left out
+/// with the offline ones (#345): nobody said where it belongs, so it took a
+/// column of its own for a box that is not there. One the event needs, or
+/// one the owner set to show always, is drawn.
 pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
-    if shows.is_empty() {
-        return Drawn {
-            graph: g.clone(),
-            ..Drawn::default()
-        };
-    }
-    let setting = |name: &str| {
+    let setting = |i: usize| {
+        let n = &g.nodes[i];
         shows
             .iter()
-            .find(|s| s.device.eq_ignore_ascii_case(name))
-            .map_or(MapShow::Always, |s| s.show)
+            .find(|s| s.device.eq_ignore_ascii_case(&n.name))
+            .map_or_else(
+                || {
+                    let homeless = n.kind == NodeKind::Missing
+                        && !g.places.is_empty()
+                        && n.ready.is_empty()
+                        && placed_at(g, unit(g, i)).is_none();
+                    if homeless {
+                        MapShow::WhenOn
+                    } else {
+                        MapShow::Always
+                    }
+                },
+                |s| s.show,
+            )
     };
     // Each top box's reason to be left out, before the chips.
     let why: Vec<Option<Out>> = (0..g.nodes.len())
@@ -82,7 +95,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
             if !matches!(n.kind, NodeKind::Device | NodeKind::Missing) {
                 return None;
             }
-            match setting(&n.name) {
+            match setting(i) {
                 MapShow::Always => None,
                 MapShow::WhenOn => (n.kind == NodeKind::Missing).then_some(Out::Offline),
                 MapShow::OnProblem => (!in_trouble(g, i)).then_some(Out::Quiet),
@@ -358,7 +371,7 @@ mod tests {
         );
         assert_eq!(all.graph, fine);
         // Its line loses audio (red): drawn, not counted.
-        let red = audio(12);
+        let red = audio(1200);
         let d = apply(&red, &shows, Reveal::default());
         assert_eq!(d.graph, red);
         assert!(d.quiet.is_empty());

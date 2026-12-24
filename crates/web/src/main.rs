@@ -547,6 +547,14 @@ fn App() -> impl IntoView {
         Some(Err(_)) => "server not reachable".to_owned(),
         None => "connecting…".to_owned(),
     };
+    // The Map's strip says the network's mDNS and the clocks itself: one
+    // trouble is said once (#345).
+    let on_map = move || view_now.get() == View::Map;
+    let md_line = move |line: fn(&dcontroller_api::Mdns) -> Option<String>| {
+        (!on_map())
+            .then(|| md.0.with(|m| m.as_ref().and_then(line)))
+            .flatten()
+    };
     // The menu is closed until asked for: the page has the whole width (#122).
     let menu = RwSignal::new(false);
     view! {
@@ -573,13 +581,13 @@ fn App() -> impl IntoView {
                 <span class="grow"></span>
                 <span class="version" data-testid="version">{VERSION}</span>
             </header>
-            {move || md.0.with(|m| m.as_ref().and_then(mdns::alarm)).map(|line| view! {
+            {move || md_line(mdns::alarm).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="mdns-alarm">{line}</p>
             })}
-            {move || md.0.with(|m| m.as_ref().and_then(mdns::browser_alarm)).map(|line| view! {
+            {move || md_line(mdns::browser_alarm).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="browser-alarm">{line}</p>
             })}
-            {move || md.0.with(|m| m.as_ref().and_then(mdns::floor_alarm)).map(|line| view! {
+            {move || md_line(mdns::floor_alarm).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="floor-alarm">{line}</p>
             })}
             {move || open_alarms.with(|l| (!l.is_empty()).then(|| l.clone())).map(|l| view! {
@@ -594,9 +602,15 @@ fn App() -> impl IntoView {
                 </p>
             })}
             {move || clk.0.with(|c| match c {
-                // Said by its alarm during a production (#259).
-                _ if open_alarms.with(|l| l.clock) => None,
-                Some(Ok(c)) => dcontroller_api::lock_alarm(c),
+                // Said by its alarm during a production (#259), and by the
+                // Map's own strip.
+                _ if open_alarms.with(|l| l.clock) || on_map() => None,
+                Some(Ok(c)) => dcontroller_api::lock_alarm(c, |node| {
+                    devices.with(|d| match d {
+                        Some(Ok(d)) => clock::pc_name(d, node),
+                        _ => clock::node_label(node).to_owned(),
+                    })
+                }),
                 _ => None,
             }).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="dsync-alarm"><a href="#clock" data-testid="dsync-alarm-open">{line}</a></p>

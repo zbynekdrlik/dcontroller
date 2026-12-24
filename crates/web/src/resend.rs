@@ -792,7 +792,7 @@ mod tests {
         let s = map::svg(&g, &map::layout(&g), None);
         assert!(
             s.contains(r#"data-testid="map-node-resend""#)
-                && s.contains(">resend: no answer</text>"),
+                && testkit::says(&s, "resend: no answer"),
             "{s}"
         );
         let hover = "lost packets are not asked again from mbc-snv";

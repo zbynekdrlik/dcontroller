@@ -85,26 +85,26 @@ h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.1rem; margin-bottom: 1.2rem; min-width: 0; }
 .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; margin-bottom: 0.8rem; }
 .panel-head h2 { font-size: 1.05rem; }
-/* The Map's status strip (#122): beside the burger and the title; a dot,
-   the name and the figure; the small text when pointed at. A tile never
-   cuts its text (#213): the strip wraps to a second row instead, and
-   pushes the page down (it is in the head row's grid, not laid over it). */
-.tiles { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-height: 34px; min-width: 0;
-  padding: 0 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-s); margin-bottom: 0.7rem; }
-.tile { display: flex; align-items: center; gap: 0.45rem; padding: 3px 9px; flex: 0 1 auto; max-width: 100%; text-decoration: none;
-  border-radius: 6px; white-space: nowrap; position: relative; font-size: 0.86rem; }
-.tile::before { content: ""; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ok); }
+/* The Map's status strip (#345): what is wrong, each with its whole words;
+   it wraps to more rows and never cuts. `idle` is no alarm: grey. */
+.tiles { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; min-height: 34px; min-width: 0; margin-bottom: 0.7rem; }
+.tile { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; padding: 5px 12px 5px 26px; max-width: 100%; text-decoration: none;
+  position: relative; font-size: 0.95rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-s); }
+.tile::before { content: ""; width: 9px; height: 9px; border-radius: 50%; position: absolute; left: 10px; top: 0.83rem; background: var(--ok); }
+.tile.idle::before { background: none; border: 1.5px solid var(--muted); }
 .tile.warn::before { background: var(--warn); }
 .tile.bad::before { background: var(--bad); }
-.tile:hover, .tile:focus-visible { background: var(--surface-3); }
-.tile-title { color: var(--muted); }
-.tile-value, .tile-value.long { font-weight: 650; min-width: 0; white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+a.tile:hover, a.tile:focus-visible { border-color: var(--accent); }
+.tile-title { font-weight: 650; }
+.tile-value, .tile-sub { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tile-sub { color: var(--muted); }
 .tile.bad .tile-value { color: var(--bad); }
 .tile.warn .tile-value { color: var(--warn); }
-.tile-sub { display: none; position: absolute; left: 0; top: calc(100% + 2px); z-index: 8; width: 300px; white-space: normal; padding: 8px 10px;
-  background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--radius-s); color: var(--text); font-size: 0.82rem;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 50%); }
-.tile:hover .tile-sub, .tile:focus-visible .tile-sub { display: block; }
+.tile.ok { color: var(--ok); font-weight: 600; }
+/* A view's button counts its troubles, in the worst one's colour. */
+.seg-count { display: inline-block; min-width: 1.35em; margin-left: 0.45em; padding: 0 0.4em; border-radius: 999px; font-weight: 700;
+  color: var(--bg); background: var(--warn); }
+.seg-count.bad { background: var(--bad); }
 /* On a wide screen the strip stands in the head row, between the title
    and the version: the page head's items and the strip share one grid
    row, which grows when the strip wraps. */
@@ -335,9 +335,11 @@ details.bridge-details > summary { cursor: pointer; color: var(--muted); margin:
 /* The map (#122): the schema of devices and connections, and the chosen
    connection's figures. */
 .map-wrap { overflow-x: auto; }
-/* The schema takes the width; a tall one stops at the screen's height. */
-svg.map { width: 100%; min-width: 860px; max-height: calc(100vh - 150px); display: block; }
-svg.map .col-title { fill: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+/* The schema takes the width and is as high as it needs (#345): one unit
+   is one pixel or more (`map::fit`), so a size here is the size read;
+   nothing under 13px. */
+svg.map { width: 100%; display: block; }
+svg.map .col-title { fill: var(--muted); font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.08em; }
 /* One frame for every kind of box (#213, owner 8.12.2026): a box is
    chosen by a click and dragged to a place like any other; colour only
    for its own trouble; an absent device dimmed. */
@@ -347,22 +349,17 @@ svg.map .node:hover rect { stroke: var(--accent); stroke-width: 2; }
 svg.map .node.warn rect { stroke: var(--warn); stroke-width: 2; }
 svg.map .node.bad rect { stroke: var(--bad); stroke-width: 2; }
 svg.map .node.missing > * { opacity: 0.55; }
-svg.map .node text { pointer-events: none; fill: var(--text); font-size: 13.5px; font-weight: 650; }
-svg.map .node text.sub { fill: var(--muted); font-size: 11px; font-weight: 400; }
-svg.map .node text.sub.bad { fill: var(--bad); font-weight: 700; }
-svg.map .node text.sub.warn { fill: var(--warn); font-weight: 700; }
-svg.map .node text.badge { fill: var(--muted); font-size: 10px; font-weight: 700; }
+svg.map .node text { pointer-events: none; fill: var(--text); font-size: 15px; font-weight: 650; }
+svg.map .node text.sub { fill: var(--muted); font-size: 13px; font-weight: 400; }
+svg.map .node text.sub.bad { fill: var(--bad); font-weight: 600; }
+svg.map .node text.sub.warn { fill: var(--warn); font-weight: 600; }
+svg.map .node text.badge { fill: var(--muted); font-size: 13px; font-weight: 600; }
 svg.map .node text.badge.bad { fill: var(--bad); }
 svg.map .node text.badge.warn { fill: var(--warn); }
-/* A leg's own box (#198) holds one line, its name: the same frame. */
-svg.map .node.leg text.name { font-size: 12px; font-weight: 600; }
-/* A machine (#260; #280 mockup v1, owner 17.12.2026): a frame like every
-   box, its parts as rows inside it, the same in every view. Its head: its
-   name, what it says (ok / N problems / not answering) and its addresses.
-   A row has no frame of its own: a line over it, a dot (green ok, amber,
-   red; hollow grey only "off" / "not answering" / "offline", always with
-   the word), its name and version, its word at the right; what is wrong
-   in words under it. A part stands in under its service. A machine with
+/* A machine (#260, #280): a frame like every box with its name, its parts
+   as rows inside it: a dot (green ok, amber, red; hollow grey only off,
+   offline or not answering, always with the word), the name, what is wrong
+   in whole words under it (#345: what is fine is not said). A machine with
    no name yet says its address in the muted colour. */
 svg.map .node.row rect { fill: transparent; stroke: none; }
 svg.map .node.row:hover rect { fill: var(--accent-soft); }
@@ -371,20 +368,11 @@ svg.map .node .dot.ok { fill: var(--ok); }
 svg.map .node .dot.warn { fill: var(--warn); }
 svg.map .node .dot.bad { fill: var(--bad); }
 svg.map .node .dot.off { fill: none; stroke: var(--muted); stroke-width: 1.5; }
-svg.map .node.row text.name, svg.map .node.machine g text.name { font-size: 12px; font-weight: 600; }
-svg.map .node.row.sub text.name { font-size: 11px; font-weight: 500; }
-svg.map .node text tspan.ver { fill: var(--muted); font-weight: 500; font-size: 11px; }
-svg.map .node text.badge.ok { fill: var(--ok); }
+svg.map .node.row text.name, svg.map .node.machine g text.name { font-size: 14px; font-weight: 550; }
 svg.map .node text.badge.off { fill: var(--muted); }
-svg.map text.why { font-size: 10.5px; font-weight: 500; fill: var(--muted); pointer-events: none; }
-svg.map text.why.warn { fill: var(--warn); }
-svg.map text.why.bad { fill: var(--bad); }
-svg.map .node.machine text.sum { font-size: 12px; font-weight: 700; }
-svg.map .node.machine text.sum.ok { fill: var(--ok); }
-svg.map .node.machine text.sum.warn { fill: var(--warn); }
-svg.map .node.machine text.sum.bad { fill: var(--bad); }
-svg.map .node.machine text.sum.off { fill: var(--muted); }
-svg.map .node.machine text.addr { font-size: 10.5px; fill: var(--muted); }
+svg.map .node text.why { font-size: 13px; font-weight: 500; fill: var(--muted); }
+svg.map .node text.why.warn { fill: var(--warn); }
+svg.map .node text.why.bad { fill: var(--bad); }
 /* A machine's services in its panel (#260 step 3): state, switch, answer. */
 .svc-switches { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .svc-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -411,7 +399,7 @@ svg.map marker.arrow.warn path { fill: var(--warn); }
 svg.map marker.arrow.bad path { fill: var(--bad); }
 svg.map marker.arrow.unknown path { fill: var(--muted); }
 svg.map .lbl rect { fill: var(--bg); stroke: currentColor; stroke-width: 1; }
-svg.map .lbl text { fill: var(--text); font-size: 11px; font-weight: 600; text-anchor: middle; pointer-events: none; }
+svg.map .lbl text { fill: var(--text); font-size: 13px; font-weight: 600; text-anchor: middle; pointer-events: none; }
 svg.map .lbl text .lost { fill: var(--bad); }
 /* A JPEG XS line's quality trouble (#245): in its line's state colour. */
 svg.map .lbl text .trouble.warn { fill: var(--warn); }
@@ -525,7 +513,6 @@ table.changes td:first-child { white-space: nowrap; }
 @media (max-width: 44rem) {
   /* The status strip wraps on a phone; an item's small text is its
      title there (no pointer to hold over it), and the item leads on. */
-  .tile-sub { display: none !important; }
   .figs { grid-template-columns: 1fr 1fr; }
   .fig .v { font-size: 1.15rem; }
   .panel { padding: 0.7rem 0.75rem; }

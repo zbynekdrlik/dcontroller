@@ -17,8 +17,12 @@ mod paths;
 mod places;
 pub(crate) use places::placed_at;
 pub use places::{place_of, placed_as, placed_under};
+pub mod problems;
+#[cfg(test)]
+mod readable;
 pub mod show;
 mod subcols;
+mod text;
 use subcols::Slot;
 #[cfg(test)]
 pub(crate) mod testkit;
@@ -333,10 +337,9 @@ pub struct Node {
     pub leg_lines: Vec<(State, String)>,
     pub leg: Option<(Sel, State)>,
     /// The event set's entries not ok that this box is (#294,
-    /// `readiness::with_readiness`), each its state's word (`off`, `not
-    /// working`) and its words (`<name>: <why>`): a bad of its own state,
-    /// said on its box and its row. Empty for every other box.
-    pub ready: Vec<(&'static str, String)>,
+    /// `readiness::with_readiness`): a bad of its own state, said on its
+    /// box and its row. Empty for every other box.
+    pub ready: Vec<crate::readiness::Need>,
 }
 
 /// The rig service a video node's box is too ([`Node::program`]).
@@ -461,9 +464,12 @@ pub struct Sender {
 /// only: one style for every kind, #206) and its arrows (at the service's
 /// end, at the far end).
 impl Edge {
-    /// The plain text of its Map label (#245): its label, then `more`.
-    pub fn shown(&self) -> String {
-        [self.label.as_str(), self.more.as_str()]
+    /// The plain text of its Map label (#245): its label, and `more` too
+    /// while the line is `chosen` or has no label else (#345: at rest a
+    /// line says its latency and what is wrong, the rest is one click away).
+    pub fn shown(&self, chosen: bool) -> String {
+        let more = chosen || self.label.is_empty();
+        [self.label.as_str(), if more { &self.more } else { "" }]
             .into_iter()
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
@@ -478,7 +484,7 @@ impl Edge {
 
     /// Whether its Map label has anything to say (#206: else no label).
     pub fn has_text(&self) -> bool {
-        !self.shown().is_empty() || self.wrong().is_some()
+        !self.shown(true).is_empty() || self.wrong().is_some()
     }
 }
 
@@ -693,18 +699,16 @@ pub struct Figures {
     pub late: u64,
 }
 
-/// A connection's state in a window: red with late packets in it, green
-/// otherwise. Late packets earlier than the window are no colour. Its
+/// A connection's state in a window: its late packets by their rate a
+/// minute, on the owner's scale for a camera's lost pictures
+/// ([`dcontroller_api::capture_state`], #345): up to 1 a minute no
+/// colour (its hover and its table say the count), above 1 amber, 3 and
+/// more red. Late packets earlier than the window are no colour. Its
 /// headroom (the peak against the latency) is a figure in the hover, the
 /// Links table and the chart, never a colour: amber on a line that plays
 /// fine only scares (owner, 7.12.2026, #206; #142 had amber at 90 %).
-/// A Dante link reports nothing short of a late packet, so it has no amber.
 pub fn link_state(l: &LinkSummary, span: Span) -> State {
-    if span.late(l) > 0 {
-        State::Bad
-    } else {
-        State::Ok
-    }
+    dcontroller_api::capture_state(span.late(l), 0, span.secs().unsigned_abs())
 }
 
 /// A window's peak as a share of its latency, per mille.
@@ -724,7 +728,8 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
             .iter()
             .find(|x| x.device.eq_ignore_ascii_case(&n.name))
             .map(|x| {
-                let state = match x.health().0 {
+                // Only a trouble that lasts (#345).
+                let state = match x.lasting().0 {
                     "ok" => State::Ok,
                     "warn" => State::Warn,
                     _ => State::Bad,
@@ -816,28 +821,6 @@ pub fn encoder_name(c: &dcontroller_api::VideoConn) -> String {
         .into_iter()
         .find(|t| !t.trim().is_empty())
         .map_or_else(|| "Encoder".to_owned(), Clone::clone)
-}
-
-/// The JPEG XS outputs whose node judges them warn or bad now (#245: the
-/// strih's program encoder), for the rig's connections tile: `node ·
-/// name`, the quality's words and the state, worst first; a node left out
-/// of the Map (#182) names none.
-pub fn encoder_troubles(v: &dcontroller_api::VideoReport) -> Vec<(String, String, State)> {
-    let mut out: Vec<(String, String, State)> = v
-        .connections
-        .iter()
-        .filter(|c| c.direction == "out" && !left_out(v, &c.node))
-        .filter_map(|c| {
-            let q = quality_state(c).filter(|q| *q >= State::Warn)?;
-            Some((
-                format!("{} · {}", c.node, encoder_name(c)),
-                quality_now(c, q),
-                q,
-            ))
-        })
-        .collect();
-    out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-    out
 }
 
 /// A JPEG XS link's bits per pixel as its line and panel show it (#245):
@@ -1180,25 +1163,43 @@ pub fn capture_badge(c: &dcontroller_api::VideoCapture, span: Span) -> (String, 
     }
 }
 
-/// The camera nodes whose capture loss in the window is amber or red
-/// ([`capture_state`]), the worst first, then the most lost: for the
-/// rig's health strip.
-pub fn capture_losses(v: &dcontroller_api::VideoReport, span: Span) -> Vec<(String, u64, State)> {
-    let mut out: Vec<(String, u64, State)> = v
-        .nodes
+/// The channels of `ch` subscribed to `source` that do not receive while
+/// it is listed (#345): how many, and in words each by its name, one its
+/// source has no more as such.
+fn deaf(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> Option<(usize, String)> {
+    let from = d
+        .devices
         .iter()
-        .filter_map(|n| {
-            let c = n.capture.as_ref()?;
-            let state = capture_state(c, span);
-            (state >= State::Warn).then(|| (n.name.clone(), capture_lost(c, span), state))
-        })
+        .find(|x| x.name.eq_ignore_ascii_case(source))?;
+    let deaf: Vec<&dcontroller_api::Source> = ch
+        .rx
+        .iter()
+        .filter(|r| r.state.is_some() && !r.receiving())
+        .filter_map(|r| r.source.as_ref())
+        .filter(|s| s.device.eq_ignore_ascii_case(source))
         .collect();
-    out.sort_by(|a, b| {
-        b.2.cmp(&a.2)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    out
+    let gone = |s: &dcontroller_api::Source| {
+        from.channels.as_ref().is_some_and(|c| {
+            !c.tx.is_empty()
+                && !c.tx.iter().any(|t| {
+                    t.label.eq_ignore_ascii_case(&s.channel)
+                        || format!("{:02}", t.channel) == s.channel
+                })
+        })
+    };
+    let (gone, silent): (Vec<_>, Vec<_>) = deaf.iter().partition(|s| gone(s));
+    let named = |what: &str, all: &[&dcontroller_api::Source]| {
+        let names: Vec<&str> = all.iter().map(|s| s.channel.as_str()).collect();
+        (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
+    };
+    let words: Vec<String> = [
+        named("source has no channel", &gone),
+        named("not received", &silent),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!deaf.is_empty()).then(|| (deaf.len(), words.join(" · ")))
 }
 
 /// The summary of the connection `from` into `to`, the names' case aside.
@@ -1368,7 +1369,16 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             for c in &bad {
                 title.push_str(&format!(" · {}", c.text()));
             }
-            let late = sum.map_or(0, |s| span.late(s));
+            // Subscribed channels that do not receive though their source
+            // is on the network (#345): the line says which.
+            let deaf = deaf(d, ch, &source).filter(|_| !off && bad.is_empty());
+            if let Some((_, words)) = &deaf {
+                title.push_str(&format!(" · {words}"));
+            }
+            // Said on the line once they colour it (#345).
+            let late = sum
+                .filter(|s| link_state(s, span) >= State::Warn)
+                .map_or(0, |s| span.late(s));
             // Its resend link (#219), only while the receiver is listed.
             let rs = crate::resend::on_line(
                 crate::resend::line_of(links, &source, &dev.name).filter(|_| !off),
@@ -1384,6 +1394,23 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             } else {
                 sum.map_or(State::Unknown, |s| link_state(s, span))
             };
+            let state = if deaf.is_some() {
+                state.max(State::Warn)
+            } else {
+                state
+            };
+            // On the line's label their count, whole in the strip.
+            let short = deaf.as_ref().map(|(n, _)| format!("{n} not received"));
+            let lost = match (text.lost, &short) {
+                (Some(lost), Some(short)) => Some(format!("{lost} · {short}")),
+                (lost, _) => lost,
+            };
+            let words = match (text.words, deaf) {
+                (Some(w), Some((_, d))) => Some(format!("{w} · {d}")),
+                (None, Some((_, d))) if late > 0 => Some(format!("{} late · {d}", num(late))),
+                (None, Some((_, d))) => Some(d),
+                (w, None) => w,
+            };
             g.edges.push(Edge {
                 senders: Vec::new(),
                 sel: Sel::Link {
@@ -1394,7 +1421,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 to,
                 state,
                 label: text.label,
-                lost: text.lost,
+                lost,
                 title,
                 weight: sum.map_or((0, 0), |s| {
                     let f = span.figures(s);
@@ -1402,9 +1429,9 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 }),
                 uncarried: bad.len(),
                 leg: None,
-                words: text.words,
+                words,
                 more: String::new(),
-                trouble: None,
+                trouble: short,
             });
         }
     }
@@ -1496,144 +1523,12 @@ pub fn worst(g: &Graph) -> Option<&Edge> {
         })
 }
 
-/// The worst Dante or video connection, as [`worst`], a rig service's leg
-/// (#198) aside: the rig's tile speaks of the connections the Map measures.
-pub fn worst_connection(g: &Graph) -> Option<&Edge> {
-    g.edges
-        .iter()
-        .filter(|e| e.leg.is_none())
-        .fold(None, |best: Option<&Edge>, e| match best {
-            Some(b) if (b.state, b.weight) >= (e.state, e.weight) => Some(b),
-            _ => Some(e),
-        })
-}
-
 /// Every connection, the worst first (most lost, then the peak closest to
 /// its latency), equals in the graph's order.
 pub fn worst_first(g: &Graph) -> Vec<&Edge> {
     let mut all: Vec<&Edge> = g.edges.iter().collect();
     all.sort_by_key(|e| std::cmp::Reverse((e.state, e.weight)));
     all
-}
-
-/// The connections in the window shown, in one line (#122 step 3).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Health {
-    /// Dante connections, and how many of them are measured.
-    pub links: usize,
-    pub measured: usize,
-    /// Measured ones that lost nothing in the window.
-    pub clean: usize,
-    /// Those that lost audio in the window, worst first: name and count.
-    pub lost: Vec<(String, u64)>,
-    /// Video connections that lost frames in the window (#124), worst
-    /// first: `source → sink` and the frames.
-    pub lost_video: Vec<(String, u64)>,
-    /// Those with channels no live flow carries (#163): name and count.
-    pub uncarried: Vec<(String, usize)>,
-    /// Video connections with frames duplicated or skipped in the window,
-    /// more than one a minute
-    /// (a Dante link has no amber, #206).
-    pub warn: usize,
-    /// Video lines whose quality makes their state (#245,
-    /// [`video_line_state`]): their node judges the link now worse than
-    /// its frames in the window say (none lost; some may be duplicated or
-    /// skipped). `source → sink`, the quality's words and the state, worst
-    /// first.
-    pub quality: Vec<(String, String, State)>,
-    /// Bridges, and their underruns in the window.
-    pub bridges: usize,
-    pub underruns: u64,
-}
-
-pub fn health(g: &Graph) -> Health {
-    let mut h = Health::default();
-    for e in worst_first(g) {
-        match &e.sel {
-            Sel::Link { from, to } => {
-                h.links += 1;
-                if e.uncarried > 0 {
-                    h.uncarried.push((format!("{from} → {to}"), e.uncarried));
-                    h.measured += 1;
-                    if e.weight.0 > 0 {
-                        h.lost.push((format!("{from} → {to}"), e.weight.0));
-                    }
-                    continue;
-                }
-                match e.state {
-                    State::Unknown => continue,
-                    State::Bad => h.lost.push((format!("{from} → {to}"), e.weight.0)),
-                    // A Dante link has no amber (#206).
-                    State::Warn | State::Ok => {}
-                }
-                h.measured += 1;
-                if e.state != State::Bad {
-                    h.clean += 1;
-                }
-            }
-            Sel::Bridge { to_dante, .. } => {
-                if *to_dante {
-                    h.bridges += 1;
-                }
-                h.underruns += e.weight.0;
-            }
-            // A video connection is one more of the rig's (#124): it is
-            // clean without frames lost in the window.
-            Sel::Video { .. } => {
-                h.links += 1;
-                let name = format!("{} → {}", g.nodes[e.from].name, g.nodes[e.to].name);
-                // A video line's words are its quality's when the quality
-                // makes its state (#245, `video_line_state`).
-                match (e.state, &e.words) {
-                    (State::Unknown, _) => continue,
-                    (State::Bad | State::Warn, Some(w)) => {
-                        h.quality.push((name, w.clone(), e.state));
-                    }
-                    (State::Bad, None) => h.lost_video.push((name, e.weight.0)),
-                    (State::Warn, None) => h.warn += 1,
-                    (State::Ok, _) => {}
-                }
-                h.measured += 1;
-                if e.state != State::Bad {
-                    h.clean += 1;
-                }
-            }
-            // A leg (#198): its health is its own, as its service reports
-            // it; no figure to count here.
-            Sel::Device { .. }
-            | Sel::Service { .. }
-            | Sel::Leg { .. }
-            | Sel::Asio { .. }
-            | Sel::Machine { .. } => {}
-        }
-    }
-    h
-}
-
-/// The connections tile's words for the video lines whose quality makes
-/// their state (#245, [`Health::quality`]) while the worst of them is
-/// `state`: the worst with its quality's words, then how many more of
-/// that state; `None` when none is that bad.
-pub fn quality_words(q: &[(String, String, State)], state: State) -> Option<String> {
-    trouble_words("video", q, state)
-}
-
-/// The connections tile's words for the JPEG XS outputs in trouble
-/// ([`encoder_troubles`]) while the worst of them is `state`, as
-/// [`quality_words`]: `encoder <node> · <name> (<words>)`.
-pub fn encoder_words(q: &[(String, String, State)], state: State) -> Option<String> {
-    trouble_words("encoder", q, state)
-}
-
-fn trouble_words(what: &str, q: &[(String, String, State)], state: State) -> Option<String> {
-    let (name, words, worst) = q.first()?;
-    (*worst == state).then(|| {
-        let more = match q.iter().filter(|x| x.2 == state).count() {
-            1 => String::new(),
-            k => format!(" and {} more", k - 1),
-        };
-        format!("{what} {name} ({words}){more}")
-    })
 }
 
 /// The edge `sel` names, if the graph has it.
@@ -1721,23 +1616,30 @@ pub fn edges_of(g: &Graph, node: usize) -> [Vec<&Edge>; 3] {
 
 // ---- layout ----
 
-pub const WIDTH: f64 = 1300.0;
-/// Four columns: sends; two for the devices that send and receive, split
-/// so that most of their connections run between the two instead of
-/// looping inside one (#142); receives.
-const COL_X: [f64; 4] = [30.0, 385.0, 740.0, 1075.0];
-const BOX_W: f64 = 195.0;
-const BOX_H: f64 = 58.0;
-/// A leg's own box (#198): one line, its name.
-const LEG_H: f64 = 30.0;
-/// The room an arc out of a box's left side needs on the canvas.
-const ARC_ROOM: f64 = 90.0;
-const GAP: f64 = 26.0;
+/// A box's width. One unit of the drawing is one pixel or more on the
+/// screen (#345), so this is what the words get.
+const BOX_W: f64 = 232.0;
+/// A Dante device's box with its name alone.
+const BOX_H: f64 = 39.0;
+/// Between two columns: room for the lines, their labels and the arcs
+/// inside one; a wide page gives more, up to `COL_GAP_MAX`.
+const COL_GAP: f64 = 104.0;
+const COL_GAP_MAX: f64 = 230.0;
+/// The room beside the first and the last column: where a line runs as an
+/// arc there, else.
+const ARC_ROOM: f64 = 104.0;
+const EDGE_ROOM: f64 = 28.0;
+/// The most a small view is enlarged on a big screen.
+const SCALE_MAX: f64 = 1.4;
+/// A line's room on a box's side: one with a label, one without.
+const PORT_LABEL: f64 = 24.0;
+const PORT_BARE: f64 = 9.0;
+const GAP: f64 = 18.0;
 /// Room between a bridge and its ASIO side, for the two lines' labels.
 const ASIO_GAP: f64 = 72.0;
 const TOP: f64 = 46.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,
@@ -1761,11 +1663,16 @@ impl Rect {
 pub struct Geo {
     pub d: String,
     pub spots: labels::Spots,
+    /// The first line of those that end in one arrow with it (#345): they
+    /// carry one label.
+    pub bundle: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Placed {
     pub width: f64,
+    /// The width it needs at one pixel a unit: a narrower page scrolls.
+    pub least: f64,
     pub height: f64,
     pub nodes: Vec<Rect>,
     /// Each node's column: 0 sends, 1 and 2 send and receive, 3 receives;
@@ -1783,24 +1690,18 @@ pub struct Placed {
 
 /// What stands over the devices no place was given to.
 pub const NO_PLACE: &str = "no place set";
-/// From one place's column to the next: room for the lines, their labels
-/// and the arcs between two devices of one place.
-const PLACE_PITCH: f64 = BOX_W + 190.0;
-const PLACE_EDGE: f64 = 120.0;
 
 /// The columns of a map laid out by places.
 struct Places {
     /// Each box's place.
     cols: Vec<usize>,
-    /// Where each place's column starts.
-    xs: Vec<f64>,
     names: Vec<String>,
     /// "no place set"'s place, when a box stands there.
     none: Option<usize>,
 }
 
-/// With places set: each node's column, where the columns start, their
-/// names and "no place set"'s column. A place stands where it was first
+/// With places set: each node's column, the columns' names and "no place
+/// set"'s column. A place stands where it was first
 /// used; a device with no place goes to a last column of its own; an ASIO
 /// side stays under its bridge.
 fn by_place(g: &Graph) -> Places {
@@ -1829,15 +1730,7 @@ fn by_place(g: &Graph) -> Places {
     // An attached box (an ASIO side, a rig service, a leg's own box, a
     // machine's row) stands with the box it hangs from at the top.
     let cols = (0..g.nodes.len()).map(|i| col(root(g, i))).collect();
-    let xs = (0..names.len())
-        .map(|c| PLACE_EDGE + c as f64 * PLACE_PITCH)
-        .collect();
-    Places {
-        cols,
-        xs,
-        names,
-        none,
-    }
+    Places { cols, names, none }
 }
 
 /// The box `i` hangs from at the top: itself when it is attached to none.
@@ -1951,23 +1844,15 @@ enum Side {
 /// for a line that keeps to no side (a bridge's way straight down to its
 /// ASIO side). Across two columns: out of the facing sides. Inside one: an
 /// arc at the right going down, at the left going up.
-fn sides_of(
-    g: &Graph,
-    e: &Edge,
-    cols: &[usize],
-    xs: &[f64],
-    rects: &[Rect],
-) -> Option<(Side, Side)> {
+fn sides_of(g: &Graph, e: &Edge, cols: &[usize], rects: &[Rect]) -> Option<(Side, Side)> {
     // A bridge that is a machine's row (#260): its ASIO side stands under
     // the frame, so its two ways run as arcs at the frame's sides (a
     // straight line would cross the rows below it): into Dante on the left,
-    // out of it on the right; both on the right where the left side has no
-    // room for an arc (the first column of a map with no place).
+    // out of it on the right.
     if let Sel::Bridge { to_dante, .. } = e.sel {
         let device = if to_dante { e.to } else { e.from };
-        let left = to_dante && xs[cols[device]] >= ARC_ROOM;
         return machine_of(g, device).map(|_| {
-            if left {
+            if to_dante {
                 (Side::Left, Side::Left)
             } else {
                 (Side::Right, Side::Right)
@@ -1987,59 +1872,165 @@ fn sides_of(
     })
 }
 
-fn label_width(e: &Edge) -> f64 {
+fn label_width(e: &Edge, chosen: bool) -> f64 {
     // " · " between the latency (and bpp) and what is wrong, when there
     // are both.
-    let shown = e.shown().chars().count();
+    let shown = e.shown(chosen).chars().count();
     let sep = if shown == 0 { 0 } else { 3 };
     let chars = shown + e.wrong().map_or(0, |l| l.chars().count() + sep);
-    chars as f64 * 6.4 + 18.0
+    chars as f64 * text::SMALL_PX + 16.0
 }
 
-/// Where everything sits: the boxes in their columns (the places, with
-/// "no place set" in sub-columns by its own lines, or the four columns of
-/// who sends and receives), each ordered to keep its lines short, a
-/// bridge's ASIO side right under it; the lines as curves between the
-/// columns (straight through a gap of their own past a sub-column), as arcs
-/// inside one, as a loop for a device subscribed to itself; the places each
-/// line's label may take, best first (which labels are drawn is
-/// [`labels::of`]'s, #206).
+/// Which lines end in one arrow at a receiver (#345), per line the first
+/// line of its group: the Dante lines of one state and one latency into one
+/// side of one box. They are one thing to say, so they carry one label; a
+/// line in trouble always stands alone.
+fn bundles(g: &Graph, sides: &[Option<(Side, Side)>]) -> Vec<usize> {
+    let key = |k: usize| {
+        let e = &g.edges[k];
+        let one = matches!(e.sel, Sel::Link { .. })
+            && e.from != e.to
+            && e.wrong().is_none()
+            && matches!(e.state, State::Ok | State::Unknown);
+        one.then(|| (e.to, sides[k].map(|s| s.1), e.state, e.shown(false)))
+    };
+    (0..g.edges.len())
+        .map(|k| {
+            let mine = key(k);
+            (0..k)
+                .find(|&j| mine.is_some() && key(j) == mine)
+                .unwrap_or(k)
+        })
+        .collect()
+}
+
+/// How the lines share box `node`'s side `side`, top to bottom: each port
+/// with its lines and its room. The lines leaving a box leave by one port;
+/// those coming in end by their bundle, each with room for its label.
+/// Ordered by where they head, so none crosses another at the box.
+fn ports(
+    g: &Graph,
+    sides: &[Option<(Side, Side)>],
+    bundle: &[usize],
+    (node, side): (usize, Side),
+    toward: &dyn Fn(usize) -> f64,
+) -> Vec<(Vec<usize>, f64)> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut into: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (k, e) in g.edges.iter().enumerate() {
+        let Some((a, z)) = sides[k] else { continue };
+        if e.from == node && a == side {
+            out.push(k);
+        }
+        if e.to == node && z == side {
+            match into.iter_mut().find(|(b, _)| *b == bundle[k]) {
+                Some((_, ks)) => ks.push(k),
+                None => into.push((bundle[k], vec![k])),
+            }
+        }
+    }
+    let mut all: Vec<(Vec<usize>, f64)> = into
+        .into_iter()
+        .map(|(b, ks)| {
+            let room = if g.edges[b].has_text() {
+                PORT_LABEL
+            } else {
+                PORT_BARE
+            };
+            (ks, room)
+        })
+        .collect();
+    if !out.is_empty() {
+        all.push((out, PORT_BARE));
+    }
+    let mean = |ks: &[usize]| ks.iter().map(|&k| toward(k)).sum::<f64>() / ks.len() as f64;
+    all.sort_by(|a, b| {
+        mean(&a.0)
+            .total_cmp(&mean(&b.0))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    all
+}
+
+/// [`layout_in`] on the narrowest page.
+#[cfg(test)]
 pub fn layout(g: &Graph) -> Placed {
+    layout_in(g, 0.0)
+}
+
+/// The layout for a page `room` wide with `high` of its window free for
+/// the Map (#345): one unit is one pixel or more, never less. The columns
+/// spread over the width; a small view on a big screen is enlarged while
+/// it still fits the window whole.
+pub fn fit(g: &Graph, room: f64, high: f64) -> Placed {
+    let least = layout_in(g, 0.0);
+    let scale = (room / least.width)
+        .min(high / least.height)
+        .clamp(1.0, SCALE_MAX);
+    Placed {
+        least: least.width,
+        ..layout_in(g, room / scale)
+    }
+}
+
+/// Where everything sits, at least `room` wide: the boxes in their columns
+/// (the places, with "no place set" in sub-columns by its own lines, or the
+/// four columns of who sends and receives), each ordered to keep its lines
+/// short, a bridge's ASIO side right under it; the lines as curves between
+/// the columns (straight through a gap of their own past a sub-column), as
+/// arcs inside one, as a loop for a device subscribed to itself; the places
+/// each line's label may take, best first (which labels are drawn is
+/// [`labels::of`]'s, #206).
+pub fn layout_in(g: &Graph, room: f64) -> Placed {
     // A place anywhere on the rig: every view stands by places, a box with
     // none in "no place set" (#213). Only a rig with no place at all is
     // laid out by who sends and who receives.
     let placed = !g.places.is_empty() && !g.nodes.is_empty();
-    let Places {
-        cols,
-        xs,
-        names,
-        none,
-    } = if placed {
+    let Places { cols, names, none } = if placed {
         by_place(g)
     } else {
         Places {
             cols: columns(g),
-            xs: COL_X.to_vec(),
             names: Vec::new(),
             none: None,
         }
     };
+    let places = if placed { names.len() } else { 4 };
     // "no place set" in sub-columns by its own lines (#213, `subcols`).
-    let grid = subcols::Grid::of(g, &cols, &xs, none);
-    let (lcols, lxs) = (&grid.cols, &grid.xs);
-    let width = if placed {
-        (PLACE_EDGE * 2.0
-            + BOX_W
-            + (xs.len() - 1) as f64 * PLACE_PITCH
-            + grid.deepest as f64 * subcols::SUB_PITCH)
-            .max(900.0)
-    } else {
-        WIDTH
+    let grid = subcols::Grid::of(g, &cols, places, none);
+    let lcols = &grid.cols;
+    // The columns' starts: the gaps between them take what the page gives,
+    // the rest stands beside them.
+    let beside = |c: usize| {
+        let arc = |e: &Edge| {
+            lcols[e.from] == c
+                && lcols[e.to] == c
+                && !machines::rows::hidden_leg(g, e)
+                && (e.from == e.to || subcols::across(e) || machine_of(g, e.from).is_some())
+        };
+        if g.edges.iter().any(arc) {
+            ARC_ROOM
+        } else {
+            EDGE_ROOM
+        }
     };
+    let (left, right) = (beside(0), beside(grid.count - 1));
+    let boxes_w = grid.count as f64 * BOX_W;
+    let gaps = (grid.count - 1) as f64;
+    let gap = if gaps > 0.0 {
+        ((room - left - right - boxes_w) / gaps).clamp(COL_GAP, COL_GAP_MAX)
+    } else {
+        COL_GAP
+    };
+    let used = left + right + boxes_w + gaps * gap;
+    let width = used.max(room);
+    let lxs: Vec<f64> = (0..grid.count)
+        .map(|c| (width - used) / 2.0 + left + c as f64 * (BOX_W + gap))
+        .collect();
     let lower = |i: usize| g.nodes[i].name.to_lowercase();
     // A column's order: its devices (an ASIO side follows its bridge), in
     // "no place set" every box heading a stack of its own, and the gaps.
-    let mut boxes: Vec<Vec<usize>> = vec![Vec::new(); lxs.len()];
+    let mut boxes: Vec<Vec<usize>> = vec![Vec::new(); grid.count];
     for i in 0..g.nodes.len() {
         if grid.sub.head[i] {
             boxes[lcols[i]].push(i);
@@ -2068,8 +2059,27 @@ pub fn layout(g: &Graph) -> Placed {
         a.sort_by_key(|&k| g.nodes[k].kind != NodeKind::Asio);
         a
     };
-    // The boxes and each gap's height, column by column; each column
-    // centred on the tallest.
+    // The room each box needs for the lines at its sides (#345): which side
+    // a line inside one column takes is not known yet, so both.
+    let least: Vec<f64> = {
+        let flat = vec![Rect::default(); g.nodes.len()];
+        let sides: Vec<_> = g
+            .edges
+            .iter()
+            .map(|e| sides_of(g, e, lcols, &flat))
+            .collect();
+        let bundle = bundles(g, &sides);
+        let need = |node: usize, side: Side| -> f64 {
+            ports(g, &sides, &bundle, (node, side), &|_| 0.0)
+                .iter()
+                .map(|p| p.1)
+                .sum()
+        };
+        (0..g.nodes.len())
+            .map(|i| need(i, Side::Left).max(need(i, Side::Right)))
+            .collect()
+    };
+    // The boxes and each gap's height, column by column from the top.
     let place = |order: &[Vec<Slot>]| -> (Vec<Rect>, Vec<f64>, f64) {
         let mut rects = vec![
             Rect {
@@ -2104,7 +2114,8 @@ pub fn layout(g: &Graph) -> Placed {
                         // the frame, in the rows' order.
                         // Its rows and their parts (#280) stand inside it,
                         // a leg's own box too.
-                        let (frame, each) = machines::frame(g, k, lxs[c], y, BOX_W);
+                        let (frame, each) =
+                            machines::frame(g, k, (lxs[c], y), BOX_W, &|i| least[i]);
                         rects[k] = frame;
                         for &(row, r) in &each {
                             rects[row] = r;
@@ -2123,12 +2134,7 @@ pub fn layout(g: &Graph) -> Placed {
                     if g.nodes[k].kind == NodeKind::Asio {
                         y += ASIO_GAP - GAP;
                     }
-                    // A leg's own box has a second line only in trouble.
-                    let h = if g.nodes[k].kind == NodeKind::Leg && g.nodes[k].lines[0].is_empty() {
-                        LEG_H
-                    } else {
-                        BOX_H
-                    };
+                    let h = boxes::height(g, k, BOX_W).max(least[k] + 8.0);
                     rects[k] = Rect {
                         x: lxs[c],
                         y,
@@ -2142,12 +2148,11 @@ pub fn layout(g: &Graph) -> Placed {
             heights[c] = (y - GAP).max(0.0);
         }
         let tallest = heights.iter().copied().fold(BOX_H, f64::max);
-        let down = |c: usize| TOP + (tallest - heights[c]) / 2.0;
-        for (i, r) in rects.iter_mut().enumerate() {
-            r.y += down(lcols[i]);
+        for r in &mut rects {
+            r.y += TOP;
         }
-        for (k, y) in gy.iter_mut().enumerate() {
-            *y += down(grid.gaps[k].1);
+        for y in &mut gy {
+            *y += TOP;
         }
         (rects, gy, TOP + tallest + 24.0)
     };
@@ -2157,7 +2162,7 @@ pub fn layout(g: &Graph) -> Placed {
     // end up at the same height. A gap goes by its line's two ends. With
     // places only the sub-columns of "no place set" are ordered so.
     let turns: Vec<usize> = match grid.none {
-        Some(c) => (c..lxs.len()).collect(),
+        Some(c) => (c..grid.count).collect(),
         None if placed => Vec::new(),
         None => vec![1, 2, 0, 3],
     };
@@ -2205,72 +2210,89 @@ pub fn layout(g: &Graph) -> Placed {
             (rects, gy, height) = place(&order);
         }
     }
-    // The sides a line leaves and enters by.
-    let sides = |e: &Edge| sides_of(g, e, lcols, lxs, &rects);
-    // Where line `k` heads from `node`: the gap it keeps nearest to it
-    // (#213), else its other end.
-    let toward = |k: usize, node: usize, other: usize| -> f64 {
-        grid.gaps_of(k)
-            .into_iter()
-            .min_by_key(|&(c, _)| c.abs_diff(lcols[node]))
-            .map_or_else(|| rects[other].mid_y(), |(_, i)| gy[i])
-    };
-    // A line's height on a box's side: the side's lines spread out, in the
-    // order of where they head, so none crosses another at the box.
-    let port = |node: usize, side: Side, edge: usize| -> f64 {
-        let mut here: Vec<(f64, usize)> = g
-            .edges
+    // The sides a line leaves and enters by, and the lines that end in one.
+    let sides: Vec<Option<(Side, Side)>> = g
+        .edges
+        .iter()
+        .map(|e| sides_of(g, e, lcols, &rects))
+        .collect();
+    let bundle = bundles(g, &sides);
+    let passed = passes(g, &grid, &rects, &gy);
+    // Where line `k` heads from `node`: where it passes the column nearest
+    // to it (#213), else its other end.
+    let toward = |k: usize, node: usize| -> f64 {
+        let e = &g.edges[k];
+        let other = if e.from == node { e.to } else { e.from };
+        passed[k]
             .iter()
-            .enumerate()
-            .filter_map(|(k, e)| {
-                let (a, z) = sides(e)?;
-                if e.from == node && a == side {
-                    Some((toward(k, node, e.to), k))
-                } else if e.to == node && z == side {
-                    Some((toward(k, node, e.from), k))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        here.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        let at = here.iter().position(|&(_, k)| k == edge).unwrap_or(0);
-        rects[node].y + rects[node].h * (at + 1) as f64 / (here.len() + 1) as f64
+            .min_by_key(|(c, _)| c.abs_diff(lcols[node]))
+            .map_or_else(|| rects[other].mid_y(), |&(_, y)| y)
+    };
+    // A line's height on a box's side: its port's, the ports in the middle
+    // of the side.
+    let port = |node: usize, side: Side, edge: usize| -> f64 {
+        let all = ports(g, &sides, &bundle, (node, side), &|k| toward(k, node));
+        let sum: f64 = all.iter().map(|p| p.1).sum();
+        // Every port the same share more than it needs.
+        let more = ((rects[node].h - sum) / (all.len() + 1) as f64).max(0.0);
+        let mut y = rects[node].y;
+        for (ks, room) in &all {
+            y += more;
+            // Out and in may share a box's side: the end meant is `node`'s.
+            if ks.contains(&edge) {
+                return y + room / 2.0;
+            }
+            y += room;
+        }
+        rects[node].mid_y()
     };
     // Per line: its path, the places its label may sit, the label's width.
     let mut edges: Vec<Geo> = Vec::with_capacity(g.edges.len());
     for (k, e) in g.edges.iter().enumerate() {
         let (a, z) = (rects[e.from], rects[e.to]);
-        let lw = label_width(e);
+        let lw = label_width(e, false);
         // The path, and where its label may sit, best first.
         let (d, spots): (String, Vec<(f64, f64)>) =
-            if let (Sel::Bridge { to_dante, .. }, None) = (&e.sel, sides(e)) {
+            if let (Sel::Bridge { to_dante, .. }, None) = (&e.sel, sides[k]) {
                 paths::bridge(a, z, *to_dante)
             } else if e.from == e.to {
                 paths::self_loop(a, lw)
             } else {
-                let (sa, sz) = sides(e).unwrap_or((Side::Right, Side::Left));
+                let (sa, sz) = sides[k].unwrap_or((Side::Right, Side::Left));
                 let x1 = if sa == Side::Right { a.x + a.w } else { a.x };
                 let x2 = if sz == Side::Right { z.x + z.w } else { z.x };
                 let (y1, y2) = (port(e.from, sa, k), port(e.to, sz, k));
                 if sa == sz {
-                    // Inside one column: an arc out of the side and back.
-                    paths::arc((x1, y1), (x2, y2), sa == Side::Right)
+                    // Inside one column: an arc out of the side and back,
+                    // its label beside the boxes.
+                    let (d, mut spots) = paths::arc((x1, y1), (x2, y2), sa == Side::Right);
+                    let out = (lw / 2.0 + 14.0) * if sa == Side::Right { 1.0 } else { -1.0 };
+                    let at = spots.iter().map(|&(x, y)| {
+                        let off = x - x1;
+                        (x1 + if off.abs() < out.abs() { out } else { off }, y)
+                    });
+                    spots = at.collect();
+                    (d, spots)
                 } else {
-                    // Across: straight through the gap it keeps in each
-                    // sub-column it passes, in the way it runs (#213).
-                    let mut via = grid.gaps_of(k);
+                    // Across: straight between the boxes of each column it
+                    // passes, in the way it runs (#213, #345).
+                    let mut via = passed[k].clone();
                     if sa == Side::Left {
                         via.reverse();
                     }
                     let mut points = vec![(x1, y1)];
-                    for (c, i) in via {
+                    for (c, y) in via {
                         let (l, r) = (lxs[c], lxs[c] + BOX_W);
                         let (into, out) = if sa == Side::Right { (l, r) } else { (r, l) };
-                        points.extend([(into, gy[i]), (out, gy[i])]);
+                        points.extend([(into, y), (out, y)]);
                     }
                     points.push((x2, y2));
-                    paths::through(&points)
+                    let (d, mut spots) = paths::through(&points);
+                    // First beside its receiver's arrow (#345): the latency
+                    // is the receiver's, and the labels stand in a column.
+                    let off = (lw / 2.0 + 16.0) * if sz == Side::Left { -1.0 } else { 1.0 };
+                    spots.insert(0, (x2 + off, y2));
+                    (d, spots)
                 }
             };
         // A line with no text (a rig service's leg, #206) has no place for
@@ -2279,14 +2301,16 @@ pub fn layout(g: &Graph) -> Placed {
         edges.push(Geo {
             d,
             spots: labels::Spots { at: spots, w: lw },
+            bundle: bundle[k],
         });
     }
     let (titles, areas) = if placed {
-        heads(names, &xs, &grid, height)
+        heads(names, &lxs, &grid, height)
     } else {
-        (sides_titles(&cols), Vec::new())
+        (sides_titles(&cols, &lxs), Vec::new())
     };
     Placed {
+        least: width,
         width,
         height,
         nodes: rects,
@@ -2296,6 +2320,77 @@ pub fn layout(g: &Graph) -> Placed {
         areas,
         none: grid.none,
     }
+}
+
+/// How far apart two lines pass between the same two boxes.
+const PASS_STEP: f64 = 4.0;
+
+/// Where each line passes the columns between its two ends, per line
+/// (column, height) from the left: the gap it keeps in a sub-column of "no
+/// place set" (`gy`, [`subcols::Grid::gaps`]), and in any other column the
+/// room between two boxes (or under the last) nearest to its straight way
+/// (#345): a line behind a box reads as that box's.
+fn passes(g: &Graph, grid: &subcols::Grid, rects: &[Rect], gy: &[f64]) -> Vec<Vec<(usize, f64)>> {
+    let mut out: Vec<Vec<(usize, f64)>> = (0..g.edges.len())
+        .map(|k| {
+            grid.gaps_of(k)
+                .into_iter()
+                .map(|(c, i)| (c, gy[i]))
+                .collect()
+        })
+        .collect();
+    for c in 0..grid.count {
+        // The column's boxes top to bottom: a machine by its frame.
+        let mut col: Vec<&Rect> = (0..g.nodes.len())
+            .filter(|&i| {
+                grid.cols[i] == c
+                    && machine_of(g, i).is_none()
+                    && machines::rows::framed(g, i).is_none()
+            })
+            .map(|i| &rects[i])
+            .collect();
+        col.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let Some(last) = col.last() else {
+            continue;
+        };
+        let rooms: Vec<f64> = col
+            .windows(2)
+            .map(|w| (w[0].y + w[0].h + w[1].y) / 2.0)
+            .chain([last.y + last.h + GAP / 2.0])
+            .collect();
+        // Each line's room: the nearest to its straight way.
+        let mut through: Vec<(usize, usize, f64)> = Vec::new();
+        for (k, e) in g.edges.iter().enumerate() {
+            let (a, z) = (grid.cols[e.from], grid.cols[e.to]);
+            let kept = out[k].iter().any(|p| p.0 == c);
+            if !subcols::across(e) || machines::rows::hidden_leg(g, e) || kept {
+                continue;
+            }
+            if c <= a.min(z) || c >= a.max(z) {
+                continue;
+            }
+            let t = (c as f64 - a as f64) / (z as f64 - a as f64);
+            let (y1, y2) = (rects[e.from].mid_y(), rects[e.to].mid_y());
+            let way = y1 + (y2 - y1) * t;
+            let near = (0..rooms.len())
+                .min_by(|&i, &j| (rooms[i] - way).abs().total_cmp(&(rooms[j] - way).abs()))
+                .unwrap_or(0);
+            through.push((near, k, way));
+        }
+        for (r, room) in rooms.iter().enumerate() {
+            let mut mine: Vec<&(usize, usize, f64)> = through.iter().filter(|x| x.0 == r).collect();
+            mine.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)));
+            let step = PASS_STEP.min((GAP - 4.0) / mine.len().max(1) as f64);
+            for (n, &&(_, k, _)) in mine.iter().enumerate() {
+                let off = (n as f64 - (mine.len() - 1) as f64 / 2.0) * step;
+                out[k].push((c, room + off));
+            }
+        }
+    }
+    for p in &mut out {
+        p.sort_by_key(|x| x.0);
+    }
+    out
 }
 
 /// With places: each place's title over its column and its area, "no
@@ -2311,14 +2406,19 @@ fn heads(
         .enumerate()
         .map(|(c, n)| (xs[c] - 8.0, n))
         .collect();
-    let areas = xs
-        .iter()
-        .enumerate()
-        .map(|(c, &x)| Rect {
-            x: x - 20.0,
-            y: 4.0,
-            w: BOX_W + 40.0 + grid.wider(c),
-            h: height - 8.0,
+    let areas = (0..xs.len() - grid.deepest)
+        .map(|c| {
+            let last = if Some(c) == grid.none {
+                c + grid.deepest
+            } else {
+                c
+            };
+            Rect {
+                x: xs[c] - 20.0,
+                y: 4.0,
+                w: xs[last] - xs[c] + BOX_W + 40.0,
+                h: height - 8.0,
+            }
         })
         .collect();
     (titles, areas)
@@ -2326,7 +2426,7 @@ fn heads(
 
 /// With no place: the titles of the columns in use; the two middle columns
 /// share one, over the first in use.
-fn sides_titles(cols: &[usize]) -> Vec<(f64, String)> {
+fn sides_titles(cols: &[usize], xs: &[f64]) -> Vec<(f64, String)> {
     let middle = if cols.contains(&1) { 1 } else { 2 };
     [
         "sends",
@@ -2337,7 +2437,7 @@ fn sides_titles(cols: &[usize]) -> Vec<(f64, String)> {
     .iter()
     .enumerate()
     .filter(|(i, _)| cols.contains(i) && (!matches!(i, 1 | 2) || *i == middle))
-    .map(|(i, t)| (COL_X[i], (*t).to_owned()))
+    .map(|(i, t)| (xs[i], (*t).to_owned()))
     .collect()
 }
 
@@ -2349,16 +2449,6 @@ pub fn esc(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}
-
-/// `name` cut to what a box holds.
-pub(super) fn short(name: &str, max: usize) -> String {
-    if name.chars().count() <= max {
-        name.to_owned()
-    } else {
-        let cut: String = name.chars().take(max - 1).collect();
-        format!("{cut}…")
-    }
 }
 
 /// More connections than this and the lines are drawn thinner. A line
@@ -2420,12 +2510,13 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     // The labels that fit, trouble first (#206).
     let kept = labels::of(g, p, chosen, hover);
     let mut s = format!(
-        r#"<svg class="map{}{}{}{}{}" viewBox="0 0 {:.0} {:.0}" role="img" aria-label="Devices and their connections">"#,
+        r#"<svg class="map{}{}{}{}{}" style="min-width:{:.0}px" viewBox="0 0 {:.0} {:.0}" role="img" aria-label="Devices and their connections">"#,
         if chosen.is_some() { " has-sel" } else { "" },
         if device.is_some() { " has-device" } else { "" },
         if dense { " dense" } else { "" },
         if show.problems { " problems" } else { "" },
         if hover.is_some() { " focus-on" } else { "" },
+        p.least,
         p.width,
         p.height
     );
@@ -2527,7 +2618,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         );
         // Its label, when it fits (#206).
         if let Some(l) = kept[k] {
-            lbls.push_str(&labels::svg(e, &l, &look, &hash));
+            lbls.push_str(&labels::svg(e, &l, &look, &hash, on(e)));
         }
         let (leg, leg_attrs, arrows) = marks(e);
         // Every kind of line drawn alike (#213): its state is its look.
@@ -2606,7 +2697,7 @@ mod tests {
         assert_eq!(names, ["cam3", "strih"]);
         assert_eq!(g.edges.len(), 1);
         assert!(matches!(&g.edges[0].sel, Sel::Video { id } if id == "b"));
-        assert!(health(&g).lost_video.is_empty());
+        assert!(testkit::wrong(&g).is_empty());
         assert_eq!(video_trouble(&v), None);
         assert!(left_out(&v, "cam2") && !left_out(&v, "cam3"));
     }
@@ -2817,11 +2908,8 @@ mod tests {
             1,
             "{out}"
         );
-        assert!(out.contains(">same name: 3 devices</text>"), "{out}");
-        assert!(
-            out.contains("<title>desk (same name: 3 devices)</title>"),
-            "{out}"
-        );
+        assert!(testkit::says(&out, "same name: 3 devices"), "{out}");
+        assert!(out.contains("<title>desk (same name: 3 devices)"), "{out}");
         // Without the warning no box says it.
         let g = build(&net(), None, Span::H1);
         assert!(!svg(&g, &layout(&g), None).contains("same name"));
@@ -3045,18 +3133,14 @@ mod tests {
         assert_eq!(badge("cam3"), Some(("capture ok".to_owned(), State::Ok)));
         // An OBS box counts no capture: no badge.
         assert_eq!(badge("strih"), None);
-        // A camera with no line has no box; the strip still names it.
+        // A camera nothing shows has no box.
         assert!(g.nodes.iter().all(|n| n.name != "cam9"));
-        // By the rate (#292): cam2's 20 a minute is red in the hour, cam9's
-        // 8 are amber in 5 minutes (1.6 a minute) and nothing in the hour.
-        assert_eq!(
-            capture_losses(&v, Span::H1),
-            [("cam2".to_owned(), 1200, State::Bad)]
-        );
-        assert_eq!(
-            capture_losses(&v, Span::M5),
-            [("cam9".to_owned(), 8, State::Warn)]
-        );
+        // By the rate (#292): 20 a minute is red in the hour.
+        assert!(testkit::wrong(&g).contains(&(
+            "cam2".to_owned(),
+            "capture 1 200 lost".to_owned(),
+            State::Bad
+        )));
         // In 5 minutes cam2 lost nothing: its badge says so.
         let mut g5 = build(&net(), None, Span::M5);
         with_video(&mut g5, &v, Span::M5);
@@ -3082,7 +3166,10 @@ mod tests {
         // 2 in the hour: said, no colour (#292).
         assert_eq!(n.capture, Some(("capture 2 lost".to_owned(), State::Ok)));
         let out = svg(&gd, &layout(&gd), None);
-        assert!(out.contains(r#"data-testid="map-node-capture""#), "{out}");
+        assert!(!out.contains("map-node-capture"), "{out}");
+        // A loss that is a trouble is a line of its box (#345).
+        let out = svg(&g, &layout(&g), None);
+        assert!(testkit::says(&out, "capture 1 200 lost"), "{out}");
     }
 
     #[test]
@@ -3173,10 +3260,17 @@ mod tests {
                 id: "jxs:cam3->strih".into()
             })
         );
-        let h = health(&g);
-        assert_eq!(h.lost_video, [("cam3 → strih".to_owned(), 2)]);
-        // The amber count is video's own (#206): "b" duplicated or skipped.
-        assert_eq!(h.warn, 1);
+        // Both are the rig's problems, in words.
+        let wrong = testkit::wrong(&g);
+        assert_eq!(
+            wrong[0],
+            (
+                "cam3 → strih".to_owned(),
+                "2 damaged".to_owned(),
+                State::Bad
+            )
+        );
+        assert_eq!(wrong.iter().filter(|w| w.2 == State::Warn).count(), 1);
         let s = svg(&g, &layout(&g), None);
         // A video line is drawn like every line (#213): no look of its kind.
         assert!(!s.contains(r#" video" data-testid="map-edge""#));
@@ -3217,7 +3311,9 @@ mod tests {
             g.edges.remove(0)
         };
         let e = edge(on.clone(), Span::M5);
-        assert_eq!(e.shown(), "163 ms · 8 bpp · \u{21bb} 1 280");
+        assert_eq!(e.shown(true), "163 ms · 8 bpp · \u{21bb} 1 280");
+        // At rest its label is its latency alone (#345).
+        assert_eq!(e.shown(false), "163 ms");
         assert_eq!(e.lost.as_deref(), Some("14 damaged"));
         assert_eq!(e.state, State::Bad);
         assert!(
@@ -3230,7 +3326,7 @@ mod tests {
         assert!(e.title.contains("401 slices lost"), "{}", e.title);
         // It follows the Map's window.
         let hour = edge(on.clone(), Span::H1);
-        assert_eq!(hour.shown(), "163 ms · 8 bpp · \u{21bb} 9 000");
+        assert_eq!(hour.shown(true), "163 ms · 8 bpp · \u{21bb} 9 000");
         // Slices alone are no damaged picture.
         assert_eq!((hour.lost, hour.state), (None, State::Ok));
         // No window of its node's: no mark, as no bpp.
@@ -3241,7 +3337,7 @@ mod tests {
             },
             Span::M5,
         );
-        assert_eq!(stale.shown(), "163 ms");
+        assert_eq!(stale.shown(true), "163 ms");
         // No reserve: no mark. Not published: neither mark nor words.
         let off = edge(
             VideoConn {
@@ -3250,7 +3346,7 @@ mod tests {
             },
             Span::M5,
         );
-        assert_eq!(off.shown(), "163 ms · 8 bpp");
+        assert_eq!(off.shown(true), "163 ms · 8 bpp");
         let old = edge(
             VideoConn {
                 resend_hold_ms: None,
@@ -3259,7 +3355,7 @@ mod tests {
             },
             Span::M5,
         );
-        assert_eq!(old.shown(), "163 ms · 8 bpp");
+        assert_eq!(old.shown(true), "163 ms · 8 bpp");
         assert!(!old.title.contains("resend"), "{}", old.title);
     }
 
@@ -3480,9 +3576,9 @@ mod tests {
             (e("lost").lost.as_deref(), e("lost").trouble.as_deref()),
             (Some("3 damaged"), None)
         );
-        assert_eq!(e("warn").shown(), "36 ms · 4.5 bpp");
-        assert_eq!(e("nolat").shown(), "4 bpp");
-        assert!(e("nowin").has_text() && e("nowin").shown().is_empty());
+        assert_eq!(e("warn").shown(true), "36 ms · 4.5 bpp");
+        assert_eq!(e("nolat").shown(false), "4 bpp");
+        assert!(e("nowin").has_text() && e("nowin").shown(true).is_empty());
         assert_eq!(
             e("warn").words.as_deref(),
             Some("quality now: 25.0 fps, below 27")
@@ -3502,41 +3598,34 @@ mod tests {
                 .title
                 .ends_with(" · no window yet (cap 4) · no window line yet")
         );
-        // The rig's tile: a line lost frames, three have their state from
-        // their quality, the worst first; "and N more" counts its state's.
-        let h = health(&g);
-        assert_eq!(h.lost_video, [("cam3 → strih".to_owned(), 3)]);
-        assert_eq!(
-            h.quality
+        // The rig's problems: one line lost frames, three have their state
+        // from their quality, in its words, the worst first.
+        let wrong = testkit::wrong(&g);
+        let line = |name: &str| {
+            wrong
                 .iter()
-                .map(|q| (q.0.as_str(), q.2))
-                .collect::<Vec<_>>(),
-            [
-                ("cam5 → strih", State::Bad),
-                ("cam6 → strih", State::Bad),
-                ("cam2 → strih", State::Warn),
-            ]
-        );
-        assert_eq!((h.warn, h.measured, h.clean), (0, 7, 4));
+                .find(|w| w.0 == name)
+                .map(|w| (w.1.as_str(), w.2))
+        };
+        assert_eq!(line("cam3 → strih"), Some(("3 damaged", State::Bad)));
         assert_eq!(
-            quality_words(&h.quality, State::Bad).as_deref(),
-            Some("video cam5 → strih (quality now: no frames in the last 5 s window) and 1 more")
+            line("cam5 → strih"),
+            Some(("quality now: no frames in the last 5 s window", State::Bad))
         );
-        assert_eq!(quality_words(&h.quality, State::Warn), None);
         assert_eq!(
-            quality_words(&h.quality[2..], State::Warn).as_deref(),
-            Some("video cam2 → strih (quality now: 25.0 fps, below 27)")
+            line("cam2 → strih"),
+            Some(("quality now: 25.0 fps, below 27", State::Warn))
         );
-        assert_eq!(quality_words(&[], State::Bad), None);
-        // The drawing's labels: the bpp after the latency, the quality's
-        // trouble in its state's colour, frames lost in red.
+        assert_eq!(wrong.last().map(|w| w.0.as_str()), Some("cam2 → strih"));
+        // The drawing's labels: the latency, the quality's trouble in its
+        // state's colour, frames lost in red.
         let s = svg(&g, &layout(&g), None);
         assert!(
-            s.contains(r#">36 ms · 4.5 bpp<tspan class="trouble warn"> · 25 fps</tspan><"#),
+            s.contains(r#">36 ms<tspan class="trouble warn"> · 25 fps</tspan><"#),
             "{s}"
         );
         assert!(
-            s.contains(r#">36 ms · 4 bpp<tspan class="lost"> · 3 damaged</tspan><"#),
+            s.contains(r#">36 ms<tspan class="lost"> · 3 damaged</tspan><"#),
             "{s}"
         );
         assert!(
@@ -3606,11 +3695,8 @@ mod tests {
         assert_eq!(state, (State::Ok, "ok".to_owned()));
         assert_eq!(n, 1);
         let s = svg(&g, &layout(&g), None);
-        assert!(
-            s.contains(r#"data-testid="map-node-out" data-state="ok""#),
-            "{s}"
-        );
-        assert!(s.contains(">out 8 bpp</text>"), "{s}");
+        // Fine: its panel's figure, no word on its box (#345).
+        assert!(!s.contains("out 8 bpp"), "{s}");
         // The worst output: its trouble in a few words, the box warn.
         let (badge, state, n, g) = with(vec![
             out("camera-box JPEG XS program", "ok", &[]),
@@ -3621,9 +3707,10 @@ mod tests {
         assert_eq!(n, 2);
         let s = svg(&g, &layout(&g), None);
         assert!(
-            s.contains(r#"class="badge warn" data-testid="map-node-out""#),
+            s.contains(r#"class="sub warn" data-testid="map-node-out""#),
             "{s}"
         );
+        assert!(testkit::says(&s, "out 25 fps"), "{s}");
         assert!(s.contains(r#"class="node video warn"#), "{s}");
         // A silent node's output: bad, its bpp no longer said.
         let (badge, state, _, _) = with(vec![out(
@@ -3645,45 +3732,6 @@ mod tests {
         let (badge, state, n, _) = with(vec![bare.clone()]);
         assert_eq!((badge, state.0, n), (None, State::Ok, 0));
 
-        // The rig's connections tile names the outputs in trouble, worst
-        // first, by node and name; a node left out of the Map names none.
-        let report = |outs: Vec<VideoConn>| VideoReport {
-            connections: outs,
-            ..VideoReport::default()
-        };
-        let mut v = report(vec![
-            out("camera-box JPEG XS program", "ok", &[]),
-            out("program 2", "warn", &["25.0 fps, below 27"]),
-            out("program 3", "bad", &[]),
-            bare.clone(),
-        ]);
-        let t = encoder_troubles(&v);
-        assert_eq!(
-            t,
-            [
-                (
-                    "strih · program 3".to_owned(),
-                    "quality now: bad".to_owned(),
-                    State::Bad
-                ),
-                (
-                    "strih · program 2".to_owned(),
-                    "quality now: 25.0 fps, below 27".to_owned(),
-                    State::Warn
-                ),
-            ]
-        );
-        assert_eq!(
-            encoder_words(&t, State::Bad).as_deref(),
-            Some("encoder strih · program 3 (quality now: bad)")
-        );
-        assert_eq!(encoder_words(&t, State::Warn), None);
-        assert_eq!(
-            encoder_words(&t[1..], State::Warn).as_deref(),
-            Some("encoder strih · program 2 (quality now: 25.0 fps, below 27)")
-        );
-        v.left_out = vec!["STRIH".into()];
-        assert!(encoder_troubles(&v).is_empty());
         // Its name: its input's, else its id, else "Encoder".
         let named = |input: &str, id: &str| {
             encoder_name(&VideoConn {
@@ -3739,8 +3787,8 @@ mod tests {
                 .all(|n| n.dsync.is_none())
         );
         let s = svg(&g, &layout(&g), None);
-        assert!(s.contains(r#"data-testid="map-node-dsync""#));
-        assert!(s.contains(">dsync locked</text>"));
+        // Fine: no word on its box (#345).
+        assert!(!s.contains("dsync locked"), "{s}");
         let lost = ClockNode {
             ready: false,
             ..locked
@@ -3981,10 +4029,14 @@ mod tests {
         assert_eq!(e.uncarried, 1);
         // Another link of the same receiver stays as it was.
         assert_eq!(edge(&g, "player", "desk").uncarried, 0);
-        let h = health(&g);
-        assert_eq!(h.uncarried, [("desk → amp".to_owned(), 1)]);
-        assert!(h.lost.is_empty());
-        assert_eq!(h.clean, 0);
+        assert_eq!(
+            testkit::wrong(&g),
+            [(
+                "desk → amp".to_owned(),
+                "1 not carried".to_owned(),
+                State::Bad
+            )]
+        );
         // Not yet confirmed: nothing.
         let amp = d.devices.iter_mut().find(|x| x.name == "amp").unwrap();
         amp.carriage[0].flagged = false;
@@ -4260,10 +4312,12 @@ mod tests {
         // (#142)...
         assert_eq!(edge(&g, "desk", "amp").state, State::Ok);
         assert_eq!(edge(&g, "bridge", "stream").state, State::Ok);
-        // ...and red in the 6 h window, which counts them (#200).
+        // ...and two in the 6 h window, which counts them (#200), are the
+        // hover's: up to one a minute is no colour and no word (#345).
         let day = build(&net(), Some(&l), Span::H6);
         let e = edge(&day, "bridge", "stream");
-        assert_eq!((e.state, e.lost.as_deref()), (State::Bad, Some("2 late")));
+        assert_eq!((e.state, e.lost.as_deref()), (State::Ok, None));
+        assert!(e.title.contains("late packets 2"), "{}", e.title);
         // Not recorded: no figures, the line is still there.
         let unknown = edge(&g, "desk", "stage");
         assert_eq!(unknown.state, State::Unknown);
@@ -4289,11 +4343,17 @@ mod tests {
         assert!(order.windows(2).all(|w| w[0] >= w[1]), "{order:?}");
         assert_eq!(worst_first(&g)[0].sel, bad.sel);
         assert_eq!(worst_first(&g).len(), g.edges.len());
-        let h = health(&g);
-        assert_eq!((h.links, h.measured, h.clean, h.warn), (7, 4, 3, 0));
-        assert_eq!(h.lost, [("player → bridge".to_owned(), 67_004)]);
-        assert_eq!((h.bridges, h.underruns), (1, 2));
-        assert_eq!(health(&Graph::default()), Health::default());
+        let wrong = testkit::wrong(&g);
+        assert_eq!(
+            wrong[0],
+            (
+                "player → bridge".to_owned(),
+                "67 004 late".to_owned(),
+                State::Bad
+            )
+        );
+        assert!(wrong.iter().any(|w| w.1 == "2 underruns"), "{wrong:?}");
+        assert!(testkit::wrong(&Graph::default()).is_empty());
         // The worst shows when nothing is chosen.
         assert_eq!(worst(&g).map(|e| &e.sel), Some(&bad.sel));
         assert!(
@@ -4351,7 +4411,7 @@ mod tests {
         let kept: Vec<Rect> = all.into_iter().flatten().collect();
         assert!(!kept.is_empty());
         for (i, l) in kept.iter().enumerate() {
-            assert!(l.x >= 0.0 && l.x + l.w <= WIDTH, "label {i} on canvas");
+            assert!(l.x >= 0.0 && l.x + l.w <= p.width, "label {i} on canvas");
             assert!(l.y >= 0.0 && l.y + l.h <= p.height, "label {i} on canvas");
             assert!(!p.nodes.iter().any(|n| n.hits(l)), "label {i} on a box");
             for o in &kept[i + 1..] {
@@ -4375,7 +4435,7 @@ mod tests {
         };
         let l = Links {
             links: vec![
-                sum("src", "rx00", 1000, 2000, 5, 5),
+                sum("src", "rx00", 1000, 2000, 500, 500),
                 sum("src", "rx01", 1000, 100, 0, 0),
             ],
             ..Links::default()
@@ -4416,7 +4476,6 @@ mod tests {
         let mut g = build(&d, None, Span::H1);
         // No place set: the columns of who sends and who receives.
         let p = layout(&g);
-        assert_eq!(p.width, WIDTH);
         assert!(p.areas.is_empty());
         assert_eq!(p.titles[0].1, "sends");
         // A place anywhere on the rig, even of a device not in this view:
@@ -4517,7 +4576,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dante_link_is_green_or_red_never_amber_for_its_headroom() {
+    fn a_dante_links_colour_is_its_late_packets_rate_never_its_headroom() {
         // A rig, 7.12.2026 (#206): a wireless mic receiver into the IEM mixer, a peak of
         // 625 µs at a 666 µs latency (94 %), no late packet in any window.
         // The owner: amber that scares while it plays fine is useless.
@@ -4532,10 +4591,19 @@ mod tests {
         (l.peak_us, l.peak_6h_us) = (666, 666);
         assert_eq!(link_state(&l, Span::H1), State::Ok);
         assert_eq!(link_state(&l, Span::H6), State::Ok);
-        // Late packets are red, whatever the peak.
-        l.late_1h = 1;
+        // Late packets by their rate, whatever the peak (#345): up to one a
+        // minute no colour, then amber, from three a minute red.
         (l.peak_us, l.latency_us) = (100, 666);
-        assert_eq!(link_state(&l, Span::H1), State::Bad);
+        for (late, want) in [
+            (1, State::Ok),
+            (60, State::Ok),
+            (61, State::Warn),
+            (179, State::Warn),
+            (180, State::Bad),
+        ] {
+            l.late_1h = late;
+            assert_eq!(link_state(&l, Span::H1), want, "{late} in the hour");
+        }
         // On the Map: a green line whose hover still names the headroom.
         let d = Devices {
             devices: vec![
@@ -4558,9 +4626,8 @@ mod tests {
             "{}",
             e.title
         );
-        // Nothing to count as "close to the latency" in the rig's line.
-        let h = health(&g);
-        assert_eq!((h.measured, h.clean, h.warn), (1, 1, 0));
+        // Close to the latency is no problem of the rig's.
+        assert!(testkit::wrong(&g).is_empty());
     }
 
     #[test]
@@ -4576,9 +4643,9 @@ mod tests {
         (l.peak_5m_us, l.latency_5m_us) = (900, 5000);
         assert_eq!(link_state(&l, Span::M5), State::Ok);
         // Late again a minute ago: red in both.
-        l.late_5m = 3;
+        l.late_5m = 30;
         assert_eq!(link_state(&l, Span::M5), State::Bad);
-        assert_eq!(Span::M5.late(&l), 3);
+        assert_eq!(Span::M5.late(&l), 30);
         assert_eq!((Span::M5.label(), Span::M5.words()), ("5 min", "5 minutes"));
         assert_eq!(Span::ALL[0], Span::M5);
         // A bridge: its underruns of the hour do not colour the 5 minutes.
@@ -4612,9 +4679,9 @@ mod tests {
 
     #[test]
     fn the_strip_and_the_worst_first_count_late_packets_in_the_window() {
-        // #235: the Map opens on 5 min. The Connections tile's "losing
-        // audio" count and the worst-first order speak of the window shown,
-        // as the line's own label does, never of the hour.
+        // #235: the Map opens on 5 min. The strip's words and the
+        // worst-first order speak of the window shown, as the line's own
+        // label does, never of the hour.
         let d = Devices {
             devices: vec![
                 dev("desk", 1, &[Some("pc"), Some("player")]),
@@ -4631,18 +4698,20 @@ mod tests {
             links: vec![pc, player],
             ..Links::default()
         };
-        let lost = |span| health(&build(&d, Some(&links), span)).lost;
-        let named = |v: &[(&str, u64)]| -> Vec<(String, u64)> {
-            v.iter().map(|&(n, c)| (n.to_owned(), c)).collect()
+        let lines = |span| -> Vec<(String, String)> {
+            testkit::wrong(&build(&d, Some(&links), span))
+                .into_iter()
+                .map(|w| (w.0, w.1))
+                .collect()
         };
-        assert_eq!(
-            lost(Span::M5),
-            named(&[("player → desk", 7), ("pc → desk", 3)])
-        );
-        assert_eq!(
-            lost(Span::H1),
-            named(&[("pc → desk", 500), ("player → desk", 9)])
-        );
+        let named = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|&(n, w)| (n.to_owned(), w.to_owned()))
+                .collect()
+        };
+        // 7 late in 5 minutes are amber: more than one a minute.
+        assert_eq!(lines(Span::M5), named(&[("player → desk", "7 late")]));
+        assert_eq!(lines(Span::H1), named(&[("pc → desk", "500 late")]));
     }
 
     #[test]
@@ -4739,8 +4808,9 @@ mod tests {
         assert!(!s.contains("amp<1>"));
         assert!(s.contains(r##"class="edge bad sel" data-testid="map-edge" data-edge="#map/link/player/bridge" data-from="player" data-to="bridge" data-state="bad""##));
         assert!(s.contains(r#"<tspan class="lost"> · 67 004 late</tspan>"#));
-        assert!(s.contains(">PTP GM</text>"));
-        assert!(s.contains(r#"class="badge bad""#));
+        // The device the Dante clock comes from, one that lost it.
+        assert!(testkit::says(&s, "clock"), "{s}");
+        assert!(s.contains(r#"class="sub bad" data-testid="map-node-clock""#));
         assert_eq!(s.matches(" rel\"").count(), 2);
         assert!(s.contains(r#"class="node asio""#));
         assert!(s.contains(r#"class="node missing""#));
@@ -4797,9 +4867,9 @@ mod tests {
     }
 
     #[test]
-    fn a_device_off_its_pinned_dstack_is_amber_and_says_both_versions() {
-        // #277: `dstack` against `dstack_pin`; another maker's device and
-        // a device on its pin say nothing.
+    fn a_device_off_its_pinned_dstack_is_no_trouble_of_the_map() {
+        // #277: `dstack` against `dstack_pin`. Its panel and the Network
+        // page say it; the rig plays, so the Map has no colour (#345).
         let mut old = testkit::dev("listen", 0, &[Some("desk")]);
         old.dstack = Some("0.6.280".into());
         old.dstack_pin = Some("0.6.299".into());
@@ -4812,34 +4882,16 @@ mod tests {
         };
         let g = build(&d, None, Span::default());
         let at = |n: &str| node_of(&g, n).unwrap();
+        assert_eq!(node_state(&g, at("listen")).0, State::Ok);
         assert_eq!(
-            node_state(&g, at("listen")),
-            (State::Warn, "dstack 0.6.280, pinned 0.6.299".to_owned())
+            g.nodes[at("listen")].dstack_off.as_deref(),
+            Some("dstack 0.6.280, pinned 0.6.299")
         );
         assert_eq!(node_state(&g, at("desk")).0, State::Ok);
         assert_eq!(node_state(&g, at("ptp")).0, State::Ok);
         assert_eq!(g.nodes[at("desk")].dstack.as_deref(), Some("0.6.299"));
         assert_eq!(g.nodes[at("ptp")].dstack, None);
-        // As a machine's row (#280): its version muted after its name, its
-        // words the line under it, the head's one problem amber.
-        let mut m = testkit::machine_rig();
-        let row = node_of(&m, "bridge").unwrap();
-        m.nodes[row].dstack = Some("0.6.280".into());
-        m.nodes[row].dstack_off = Some("dstack 0.6.280, pinned 0.6.299".into());
-        let a = only(&m, Layer::Audio);
-        let s = svg(&a, &layout(&a), None);
-        assert!(s.contains(r#"<tspan class="ver"> 0.6.280</tspan>"#), "{s}");
-        // The line under the row, cut to the frame; the hover whole.
-        assert!(
-            s.contains(r#"data-testid="map-row-why""#) && s.contains(">dstack 0.6.280, pinned"),
-            "{s}"
-        );
-        assert!(s.contains("dstack 0.6.280, pinned 0.6.299</title>"), "{s}");
-        let daw = views::machine_node_of(&a, "daw").unwrap();
-        assert_eq!(
-            machines::rows::summary(&a, daw),
-            ("1 problem".to_owned(), "warn")
-        );
+        assert!(testkit::wrong(&g).is_empty());
     }
 
     #[test]
@@ -4879,8 +4931,9 @@ mod tests {
         let s = svg(&a, &layout(&a), None);
         assert!(s.contains(r#"data-testid="map-machine-note""#), "{s}");
         assert!(
-            s.contains(">other programs' traffic can …</text>")
-                && s.contains("Dante firewall off: other programs' traffic can reach the Dante network</title>"),
+            s.contains(
+                "Dante firewall off: other programs' traffic can reach the Dante network</title>"
+            ),
             "{s}"
         );
         assert!(
@@ -4888,8 +4941,7 @@ mod tests {
             "{s}"
         );
         assert!(
-            s.contains(r#"<text class="sum warn" data-testid="map-machine-sum""#)
-                && s.contains(">1 problem</text>"),
+            s.contains(r#"<g class="node machine warn" data-testid="map-node" data-node="daw""#),
             "{s}"
         );
     }

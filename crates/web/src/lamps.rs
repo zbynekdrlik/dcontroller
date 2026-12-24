@@ -112,24 +112,6 @@ pub fn with_lamps(g: &mut Graph, troubles: &[(String, Trouble)]) {
     }
 }
 
-/// The strip's words for the cameras' lights (#265): each kind of trouble
-/// with every camera it has, WiFi first (`tally light on WiFi: cam3, cam5 ·
-/// no tally light: cam7`); `None` for none.
-pub fn tile_words(troubles: &[(String, Trouble)]) -> Option<String> {
-    let said: Vec<String> = [Trouble::Wifi, Trouble::Missing]
-        .into_iter()
-        .filter_map(|kind| {
-            let names: Vec<&str> = troubles
-                .iter()
-                .filter(|(_, t)| *t == kind)
-                .map(|(n, _)| n.as_str())
-                .collect();
-            (!names.is_empty()).then(|| format!("{}: {}", kind.words(), names.join(", ")))
-        })
-        .collect();
-    (!said.is_empty()).then(|| said.join(" · "))
-}
-
 /// A box's hover (`title`, what the pointer shows over it): its own, then
 /// [`LAMP_HOVER`] on a line of its own while its camera's light is not on
 /// its cambox (#265, #192: the action in a hover, never on the page).
@@ -375,22 +357,22 @@ mod tests {
             "{svg}"
         );
         assert!(
-            svg.contains(r#"data-testid="map-node-lamp" data-lamp="wifi" "#),
+            svg.contains(r#"data-testid="map-node-lamp" data-state="warn" data-lamp="wifi" "#),
             "{svg}"
         );
         // The action is the box's own hover (where the pointer lands), on a
         // line after its name; its third line carries no hover of its own.
         assert!(
             svg.contains(&format!(
-                r##"data-node="cam3" data-place="" data-drag="cam3" data-top data-sel="#map/device/cam3"><title>cam3{}</title>"##,
+                r##"data-node="cam3" data-place="" data-drag="cam3" data-top data-sel="#map/device/cam3"><title>cam3 · video · cambox{}</title>"##,
                 map::esc(&format!("\n{LAMP_HOVER}"))
             )),
             "{svg}"
         );
-        assert!(svg.contains(">tally light on WiFi</text>"), "{svg}");
+        assert!(map::testkit::says(&svg, "tally light on WiFi"), "{svg}");
         assert_eq!(svg.matches(&map::esc(LAMP_HOVER)).count(), 1, "{svg}");
         assert!(
-            svg.contains(r##"data-node="cam7" data-place="" data-drag="cam7" data-top data-sel="#map/device/cam7"><title>cam7</title>"##),
+            svg.contains(r##"data-node="cam7" data-place="" data-drag="cam7" data-top data-sel="#map/device/cam7"><title>cam7 · video · cambox</title>"##),
             "{svg}"
         );
         assert_eq!(svg.matches(r#"data-testid="map-node-lamp""#).count(), 1);
@@ -401,26 +383,6 @@ mod tests {
         assert_eq!(
             map::node_state(&g2, cam3),
             (State::Bad, "capture 4 lost · no tally light".to_owned())
-        );
-    }
-
-    #[test]
-    fn the_strip_names_every_camera_by_its_kind_of_trouble() {
-        let t = |n: &str, k| (n.to_owned(), k);
-        assert_eq!(tile_words(&[]), None);
-        assert_eq!(
-            tile_words(&[t("cam7", Trouble::Missing)]).as_deref(),
-            Some("no tally light: cam7")
-        );
-        assert_eq!(
-            tile_words(&[
-                t("cam2", Trouble::Missing),
-                t("cam3", Trouble::Wifi),
-                t("cam5", Trouble::Wifi),
-                t("cam7", Trouble::Missing),
-            ])
-            .as_deref(),
-            Some("tally light on WiFi: cam3, cam5 · no tally light: cam2, cam7")
         );
     }
 

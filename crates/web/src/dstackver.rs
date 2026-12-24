@@ -6,7 +6,7 @@
 //! the rig runs pinned builds, and a release turned every one of them
 //! amber (owner, 17.12.2026). Pure.
 
-use dcontroller_api::{Device, Devices};
+use dcontroller_api::Device;
 
 /// A device's dstack version and, when it is not the pinned one, the words
 /// its box says: `dstack 0.6.280, pinned 0.6.298`.
@@ -22,26 +22,10 @@ pub fn of(dev: &Device) -> (Option<String>, Option<String>) {
     (Some(v.to_owned()), off)
 }
 
-/// The listed devices off their pin, by name, in the list's order.
-pub fn off_pin(d: &Devices) -> Vec<&str> {
-    d.devices
-        .iter()
-        .filter(|x| of(x).1.is_some())
-        .map(|x| x.name.as_str())
-        .collect()
-}
-
-/// The Network tile's words for `n` devices off their pin (`n` > 0).
-pub fn tile_words(n: usize) -> String {
-    match n {
-        1 => "1 device off its pinned dstack".to_owned(),
-        n => format!("{n} devices off their pinned dstack"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dcontroller_api::Devices;
 
     fn dev(name: &str, v: Option<&str>, pin: Option<&str>) -> Device {
         Device {
@@ -77,8 +61,5 @@ mod tests {
         assert_eq!(said(2).1.as_deref(), Some("dstack 0.6.305, pinned 0.6.298"));
         assert_eq!(said(3), (Some("0.6.301".into()), None));
         assert_eq!(said(4), (None, None));
-        assert_eq!(off_pin(&d), ["old", "newer"]);
-        assert_eq!(tile_words(1), "1 device off its pinned dstack");
-        assert_eq!(tile_words(2), "2 devices off their pinned dstack");
     }
 }

@@ -247,14 +247,17 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
     devices.chain(services).collect()
 }
 
-/// The alarm line every page shows while a dsync clock has lost its lock
-/// ([`lost_clocks`]) and has been in trouble for [`HELD_MS`], `None` while
-/// none has.
-pub fn lock_alarm(c: &Clocks) -> Option<String> {
+/// The alarm line every page but the Map (its strip says it) shows while a
+/// dsync clock has lost its lock ([`lost_clocks`]) and has been in trouble
+/// for [`HELD_MS`], a PC's node as `pc` names it; `None` while none has.
+pub fn lock_alarm(c: &Clocks, pc: impl Fn(&str) -> String) -> Option<String> {
     let lost: Vec<String> = lost_clocks(c)
         .iter()
         .filter(|l| l.held && !l.brief)
-        .map(|l| format!("{} ({})", l.name(), l.why))
+        .map(|l| match l.device {
+            true => format!("{} ({})", l.node, l.why),
+            false => format!("{} ({})", pc(l.node), l.why),
+        })
         .collect();
     (!lost.is_empty()).then(|| format!("dsync clock lost its lock: {}", lost.join(", ")))
 }
@@ -262,6 +265,10 @@ pub fn lock_alarm(c: &Clocks) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn label(node: &str) -> String {
+        node_label(node).to_owned()
+    }
     #[test]
     fn a_lost_lock_is_an_alarm_and_a_silent_or_travelling_node_is_not() {
         use crate::{ClockNode, DsyncNode, Follower, ServicePoll};
@@ -288,8 +295,8 @@ mod tests {
             services: vec![svc("mbc.lan:8898", true)],
             ..Clocks::default()
         };
-        assert_eq!(lock_alarm(&c), None);
-        assert_eq!(lock_alarm(&Clocks::default()), None);
+        assert_eq!(lock_alarm(&c, label), None);
+        assert_eq!(lock_alarm(&Clocks::default(), label), None);
         // Silent, travelling and away, on a newer schema: no lost lock.
         c.services.push(DsyncNode {
             error: Some("no route".into()),
@@ -304,7 +311,7 @@ mod tests {
             schema: Some(2),
             ..svc("newer:8898", true)
         });
-        assert_eq!(lock_alarm(&c), None);
+        assert_eq!(lock_alarm(&c, label), None);
         // A service that says it is not locked, one over dsync's phase line,
         // one with its own alarm, and a device whose follower lost it.
         c.services.push(DsyncNode {
@@ -345,7 +352,7 @@ mod tests {
             ..svc("trip:8898", false)
         });
         assert_eq!(
-            lock_alarm(&c).unwrap(),
+            lock_alarm(&c, label).unwrap(),
             "dsync clock lost its lock: mbc-snv (follower not locked), sp2 (dsync service: no reply), foh.lan (PTP not locked (mode ACQ)), far.lan (phase error 51.0 µs (dsync alarms at 50)), alarm.lan (clock alarm: holdover), trip (PTP not locked (mode LOCK))"
         );
     }
@@ -376,16 +383,16 @@ mod tests {
             services: vec![node("foh.lan:8898", 0)],
             ..Clocks::default()
         };
-        assert_eq!(lock_alarm(&c), None);
+        assert_eq!(lock_alarm(&c, label), None);
         c.nodes.push(device("mbc-snv", HELD_MS));
         c.services.push(node("mbc.lan:8898", HELD_MS));
         assert_eq!(
-            lock_alarm(&c).unwrap(),
+            lock_alarm(&c, label).unwrap(),
             "dsync clock lost its lock: mbc-snv (follower not locked), mbc.lan (PTP not locked (mode ACQ))"
         );
         // Another cause since a moment: in trouble for a minute all the same.
         c.nodes[1].unwell_ms = Some(0);
-        assert!(lock_alarm(&c).unwrap().contains("mbc-snv"));
+        assert!(lock_alarm(&c, label).unwrap().contains("mbc-snv"));
         // The alarms' judge has its own waits: it is given all four.
         let lost = lost_clocks(&c);
         assert_eq!((lost.len(), lost.iter().any(|l| l.brief)), (4, false));
@@ -449,12 +456,12 @@ mod tests {
             ..Clocks::default()
         };
         let brief = c(59_000);
-        assert_eq!(lock_alarm(&brief), None);
+        assert_eq!(lock_alarm(&brief, label), None);
         let l = lost_clocks(&brief);
         assert_eq!((l.len(), l[0].brief), (1, true));
         let long = c(HOLDOVER_LOST_MS);
         assert_eq!(
-            lock_alarm(&long).unwrap(),
+            lock_alarm(&long, label).unwrap(),
             "dsync clock lost its lock: dsg (in holdover: no PTP heard, running on its own)"
         );
         assert!(!lost_clocks(&long)[0].brief);
