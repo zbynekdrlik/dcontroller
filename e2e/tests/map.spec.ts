@@ -1040,6 +1040,7 @@ test("a connection with its peak close to the latency and no late packet is gree
   await expect(line.locator("title")).toContainText("worst peak 9.40 ms at latency 10.00 ms");
   await expect(page.locator(".legend")).not.toContainText("near the latency");
   await expect(page.locator(".legend i.warn")).toHaveCount(1);
+  await page.unrouteAll({ behavior: "wait" });
   expect(msgs).toEqual([]);
 });
 
@@ -1108,5 +1109,7 @@ test("late packets the box's config accepts for their sender colour nothing and 
   const cell = page.locator(`[data-testid="cell"][data-rx="${DEVICE}"][data-tx="${DEVICE}"]`);
   await expect(cell).toHaveAttribute("title", /late packets in the last 5 minutes, accepted/);
   await expect(cell).toHaveClass(/\bok\b/);
+  // A poll still in its handler as the test ends fails it.
+  await page.unrouteAll({ behavior: "wait" });
   expect(msgs).toEqual([]);
 });
