@@ -12,6 +12,8 @@ const DEVICE = "dc-e2e-device";
 const BRIDGE = "dc-e2e-bridge";
 
 test("the map is the start page: every device a box, every connection a line, a click shows that connection's chart or that device's detail", async ({ page }) => {
+  // First on a fresh server it waits out the clock's minute (below).
+  test.setTimeout(180_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -53,10 +55,11 @@ test("the map is the start page: every device a box, every connection a line, a 
   const lineLabel = map.locator(`[data-testid="map-label"][data-edge="#map/link/${DEVICE}/${DEVICE}"]`);
   await expect(lineLabel.locator("text")).toContainText("10 ms");
   // #124: a dstack device's box carries its own dsync clock next to the
-  // Dante PTP word, as the device says it (/api/clocks).
+  // Dante PTP word, as the device says it (/api/clocks), once its trouble
+  // has lasted a minute (HELD_MS, #345): alone, this test starts the server.
   await expect(map.locator(`[data-testid="map-node"][data-node="${DEVICE}"] [data-testid="map-node-dsync"]`)).toHaveText(
     /^dsync(: no PTP| locked| no time)$/,
-    { timeout: 30_000 },
+    { timeout: 90_000 },
   );
 
   // #142: the colours speak of a window, 5 min by default (#235: what is
