@@ -73,7 +73,7 @@ test("a small view keeps every line's label", async ({ page }) => {
 });
 
 // The dense rig: the server's real answers passed on with the fakes.
-async function dense(page: Page) {
+async function dense(page: Page, k = K) {
   await page.route("**/api/devices", async (route) => {
     const res = await route.fetch();
     const body = await res.json();
@@ -90,7 +90,7 @@ async function dense(page: Page) {
       d.carriage = [];
       d.channels = {
         tx: structuredClone(tx),
-        rx: Array.from({ length: K }, (_, j) => ({
+        rx: Array.from({ length: k }, (_, j) => ({
           ...structuredClone(rx0),
           channel: j + 1,
           label: `In ${j + 1}`,
@@ -106,7 +106,7 @@ async function dense(page: Page) {
     const body = await res.json();
     const own = body.links.find((l: any) => l.from === DEVICE && l.to === DEVICE);
     for (let i = 0; i < N; i++) {
-      for (let j = 1; j <= K; j++) {
+      for (let j = 1; j <= k; j++) {
         const l = structuredClone(own);
         l.from = name((i + j) % N);
         l.to = name(i);
@@ -122,13 +122,15 @@ async function dense(page: Page) {
   await page.goto("/#map");
   const bad = map(page).locator(`[data-testid="map-edge"][data-from="${BAD.from}"][data-to="${BAD.to}"]`);
   await expect(bad).toHaveAttribute("data-state", "bad", { timeout: 40_000 });
-  await expect.poll(async () => (await lines(page)).filter((l) => l.from.startsWith("dc-e2e-rig-")).length, { timeout: 30_000 }).toBe(N * K);
+  await expect.poll(async () => (await lines(page)).filter((l) => l.from.startsWith("dc-e2e-rig-")).length, { timeout: 30_000 }).toBe(N * k);
 }
 
 test("a dense view keeps the trouble label and drops some; pointing at a box brings its lines' labels back", async ({ page }) => {
   const msgs = watch(page);
+  // Denser than a rig: one label per group of lines leaves room at K (#345).
+  const k = 9;
   await measured(page);
-  await dense(page);
+  await dense(page, k);
   const badLabel = label(page, BAD.from, BAD.to);
 
   // Dense: the trouble label stays, some others give way.
@@ -146,8 +148,8 @@ test("a dense view keeps the trouble label and drops some; pointing at a box bri
   await expect(map(page).locator("svg.map")).toHaveClass(/\bfocus-on\b/);
   await expect.poll(async () => (await lines(page)).filter((l) => mine(l) && !l.label).length).toBe(0);
   const pointed = await lines(page);
-  expect(pointed.filter(mine).length).toBe(K + K);
-  await expect(map(page).locator('[data-testid="map-edge"].focus')).toHaveCount(K + K);
+  expect(pointed.filter(mine).length).toBe(k + k);
+  await expect(map(page).locator('[data-testid="map-edge"].focus')).toHaveCount(k + k);
   await expect(badLabel).toHaveCount(1);
 
   // The pointer away: the view as it was.
