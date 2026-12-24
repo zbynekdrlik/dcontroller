@@ -697,6 +697,19 @@ fn a_cameras_leg_to_a_strih_that_is_off_is_no_trouble_in_its_panel_either() {
         crate::services::leg_now(Some(v), &all, &all[0], &[], &all[0].links()[0])
     };
     assert_eq!(leg(&cut(NO_HOST, 120)), (State::Unknown, None));
+    // Nor before the server ever read the strih's lines (it started while
+    // the strih was off): no line to lie on, a leg box of its own.
+    let mut never = cut(NO_HOST, 7200);
+    never.connections.clear();
+    for age in [None, Some(120), Some(7200)] {
+        never.nodes[1].age_s = age;
+        assert_eq!(leg(&never), (State::Unknown, None), "{age:?}");
+        let mut g = build(&Devices::default(), None, Span::M5);
+        with_video(&mut g, &never, Span::M5);
+        crate::services::with_services(&mut g, &all, &Devices::default(), Some(&never));
+        let said = wrong(&only(&g, Layer::Video));
+        assert!(said.is_empty(), "{age:?}: {said:?}");
+    }
     // The strih is there: the camera's words count.
     let mut v = cut("", 1);
     v.nodes[1].error = None;

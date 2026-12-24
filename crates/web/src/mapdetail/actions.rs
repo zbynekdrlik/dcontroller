@@ -540,6 +540,10 @@ mod tests {
         let dev = |name: &str| Device {
             name: name.into(),
             read_at: Some(100),
+            clock: Some(dcontroller_api::Clock {
+                frequency_ppb: -1200,
+                ..dcontroller_api::Clock::default()
+            }),
             ..Device::default()
         };
         let d = Devices {
@@ -554,12 +558,20 @@ mod tests {
         };
         let mut later = d.clone();
         later.devices[0].read_at = Some(103);
+        later.devices[0].clock.as_mut().unwrap().frequency_ppb = -1199;
         later.absent[0].ago_s = 150;
         for name in ["desk", "rack"] {
             assert!(Card::of(&d, name) == Card::of(&later, name), "{name}");
         }
         assert!(Card::of(&d, "DESK").found.is_some());
         assert!(Card::of(&d, "rack").absent.is_some());
+        // Said in hours, then in days.
+        for (a, b) in [(7200, 7260), (3 * 86_400, 3 * 86_400 + 7200)] {
+            let mut at = [d.clone(), d.clone()];
+            at[0].absent[0].ago_s = a;
+            at[1].absent[0].ago_s = b;
+            assert!(Card::of(&at[0], "rack") == Card::of(&at[1], "rack"), "{a}");
+        }
         // What it says changed: the next minute, the device itself.
         later.absent[0].ago_s = 180;
         later.devices[0].error = Some("no answer".into());
