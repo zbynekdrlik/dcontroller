@@ -55,6 +55,9 @@ const MACHINE: &str = "machine";
 
 /// A rig service that does not answer, in its state's words (#260).
 pub const UNREACHABLE: &str = "unreachable";
+/// What a service's box says while its PC is off (#345), as an absent
+/// Dante device's.
+pub const GONE: &str = "not on the network";
 
 /// A rig service the Intercom view shows (#198), by the app it names.
 pub fn is_intercom(app: Option<&str>) -> bool {
@@ -142,7 +145,15 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
     for m in (0..g.nodes.len()).filter(|&m| g.nodes[m].kind == NodeKind::Machine) {
         keep[m] = rows_of(g, m).into_iter().any(|r| keep[r]);
     }
-    sub(g, &keep, keep_edge)
+    let mut out = sub(g, &keep, keep_edge);
+    // A camera standing here as a line's end only: its picture's troubles
+    // (its tally light, its capture) are the Video view's.
+    if layer != Layer::Video {
+        for n in out.nodes.iter_mut().filter(|n| n.kind == NodeKind::Video) {
+            (n.lamp, n.capture, n.out) = (None, None, None);
+        }
+    }
+    out
 }
 
 /// The machine box `i` is a row of (#260): the box it hangs from, when
@@ -287,6 +298,10 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
     if n.unreachable {
         return (State::Bad, UNREACHABLE.to_owned());
     }
+    // Its PC off or not on the network: no trouble (#345).
+    if n.gone {
+        return (State::Unknown, GONE.to_owned());
+    }
     if let Some(h) = n.health {
         // A leg's own box in trouble says why (its leg's words); any other
         // box its own word, its problems being its panel's figures and list.
@@ -371,6 +386,9 @@ pub(super) fn named_troubles(n: &Node, firewall: bool) -> Vec<(&'static str, Sta
     if let Some(count) = n.same_name {
         let words = format!("same name: {count} devices");
         trouble.push(("map-node-same-name", State::Bad, words));
+    }
+    if n.silent {
+        trouble.push(("map-node-silent", State::Warn, "not answering".to_owned()));
     }
     // Its PC's Dante-leg filter reads open (#272).
     if n.leg_open && firewall {

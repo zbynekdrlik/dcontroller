@@ -224,7 +224,7 @@ pub fn dress(
     .collect::<Vec<_>>();
     let words = rs.map(|r| {
         let first = if late > 0 {
-            format!("late packets in the last {}", span.words())
+            format!("{} late in the last {}", map::num(late), span.words())
         } else if measured {
             "no late packets".to_owned()
         } else {
@@ -487,7 +487,7 @@ mod tests {
         assert!(d.trouble);
         assert_eq!(
             d.words.as_deref(),
-            Some("late packets in the last hour · 4 still missing in the last hour · resend on")
+            Some("2 late in the last hour · 4 still missing in the last hour · resend on")
         );
         // No latency known: only the resend part.
         let d = dress(on.as_ref(), String::new(), 0, false, 0, map::Span::H1);

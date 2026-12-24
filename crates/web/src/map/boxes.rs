@@ -8,7 +8,7 @@
 //! click on it chooses (`data-sel`). Pure: [`super::svg_with`] calls it.
 
 use super::text::{NAME_H, NAME_PX, SMALL_H, SMALL_PX, width, wrap};
-use super::views::{named_troubles, with_program};
+use super::views::{GONE, named_troubles, with_program};
 use super::{
     Graph, Node, NodeKind, Placed, State, drag_owner, esc, in_trouble, machine_of, machines,
     node_sel, show,
@@ -69,6 +69,8 @@ fn lines(g: &Graph, i: usize) -> Vec<Line> {
     }
     if n.unreachable {
         out.push(Line::new("map-node-why", State::Bad, "not answering"));
+    } else if n.gone {
+        out.push(Line::new("map-node-why", State::Unknown, GONE));
     } else if n.off {
         out.push(Line::new("map-node-why", State::Unknown, "off"));
     }

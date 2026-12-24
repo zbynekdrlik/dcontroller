@@ -253,3 +253,17 @@ fn a_subscribed_channel_that_does_not_come_is_said_with_its_name() {
     }
     assert!(testkit::wrong(&build(&with(&iem), Some(&l), Span::M5)).is_empty());
 }
+
+#[test]
+fn a_device_that_does_not_answer_says_so_on_its_box() {
+    let (mut d, places) = hall();
+    d.devices[2].error = Some("timed out".into());
+    let mut g = build(&d, Some(&links(0)), Span::H1);
+    g.places = places;
+    assert_eq!(
+        testkit::wrong(&g),
+        [("desk-b".to_owned(), "not answering".to_owned(), State::Warn)]
+    );
+    let s = svg(&g, &layout(&g), None);
+    assert!(testkit::says(&s, "not answering"), "{s}");
+}

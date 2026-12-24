@@ -702,6 +702,24 @@ fn what_keeps_a_pc_running_is_no_row_until_it_is_in_trouble() {
         g.nodes[status].lines[1] = about.into();
         assert_eq!(there(&g, "10.9.9.9:8893"), want, "{about}");
     }
+    // Its row is then the service that does not run, with what is wrong.
+    let v = only(&g, Layer::Audio);
+    let s = svg(&v, &layout(&v), None);
+    let said = |words| super::testkit::says(&s, words);
+    assert!(said("dsync") && said("not running"), "{s}");
+    // A camera standing in the Intercom view as a leg's end: its tally
+    // light is the picture's (#345).
+    let cam1 = video_node_of(&g, "cam1").unwrap();
+    g.nodes[cam1].lamp = Some(crate::lamps::Trouble::Missing);
+    let lamp = |l: Layer| {
+        only(&g, l)
+            .nodes
+            .iter()
+            .find(|n| n.name == "cam1")
+            .map(|n| n.lamp.is_some())
+    };
+    assert_eq!(lamp(Layer::Video), Some(true));
+    assert_eq!(lamp(Layer::Intercom), Some(false));
 }
 
 #[test]

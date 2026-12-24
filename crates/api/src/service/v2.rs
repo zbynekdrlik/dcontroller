@@ -60,6 +60,19 @@ impl Service {
     pub fn unreachable(&self) -> bool {
         self.error.is_some() && self.state().0 == "bad"
     }
+
+    /// Nothing answers at its address (#345): its PC is off or not on the
+    /// network (`EHOSTUNREACH`, `ENETUNREACH`, as `std::io::Error` words
+    /// them in the last ask's error). A refused or timed-out ask is not
+    /// this: the PC may be there and the service down.
+    pub fn gone(&self) -> bool {
+        const NO_HOST: [&str; 2] = ["(os error 113)", "(os error 101)"];
+        self.unreachable()
+            && self
+                .error
+                .as_deref()
+                .is_some_and(|e| NO_HOST.iter().any(|n| e.contains(n)))
+    }
 }
 
 /// The host a service is asked at names the machine `name`: `stream-snv.lan`
@@ -107,6 +120,19 @@ mod tests {
         };
         assert!(!fresh.unreachable());
         assert!(!s(Some("on"), None).unreachable());
+        // Its PC off, or the PC there and the service down (#345), as the
+        // reader words the error under it.
+        let gone = |code: i32| {
+            let e = std::io::Error::from_raw_os_error(code);
+            Service {
+                error: Some(format!("Connection Failed: Connect error: {e}")),
+                ..s(Some("on"), None)
+            }
+            .gone()
+        };
+        assert!(gone(113) && gone(101));
+        assert!(!gone(111) && !gone(110));
+        assert!(!down.gone() && !fresh.gone() && !s(Some("on"), None).gone());
         // Its v2 fields are the contract's, not shown as its own.
         let v2 = Service {
             status: json!({"app": "capture", "health": "ok", "contract": 2,

@@ -14,7 +14,7 @@
 use dcontroller_api::machines::name_of;
 pub use dcontroller_api::machines::{Kind, Part, group, parts_of};
 use dcontroller_api::machines::{Machine, goes_by, went_by};
-use dcontroller_api::service::Service;
+use dcontroller_api::service::{MACHINE_APP, Service};
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
 use super::text::{NAME_H, NAME_PX, SMALL_H, SMALL_PX, wrap};
@@ -122,7 +122,7 @@ fn face(g: &Graph, m: usize, e: &rows::Entry, w: f64) -> Face {
         .filter(|u| u.state != State::Ok)
         .map(|u| (u.state, wrap(&u.text, w - ROW_X - ROW_END, SMALL_PX)))
         .collect();
-    let gone = n.unreachable || n.off || n.kind == NodeKind::Missing;
+    let gone = n.unreachable || n.off || n.gone || n.kind == NodeKind::Missing;
     let said = under.iter().any(|u| u.0 >= State::Warn);
     let right = if gone || (state >= State::Warn && !said) {
         word
@@ -353,6 +353,19 @@ pub(super) fn app_name(n: &Node) -> String {
     }
 }
 
+/// The service a PC's own word (its machine service's one problem,
+/// `<app>: …`) is about, and what it says of it; `None` for any other box,
+/// and for a PC that says more than one thing.
+pub(super) fn about(n: &Node) -> Option<(&str, &str)> {
+    let speaks = n.app.as_deref() == Some(MACHINE_APP)
+        && n.problems.is_empty()
+        && n.health.is_some_and(|h| h >= State::Warn);
+    speaks
+        .then(|| n.lines[1].split_once(": "))
+        .flatten()
+        .filter(|(app, _)| !app.contains(' '))
+}
+
 /// Row `i` of its machine in `g`.
 pub fn row(g: &Graph, i: usize) -> Row {
     let n = &g.nodes[i];
@@ -435,7 +448,7 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         .service()
         .map_or_else(String::new, |id| format!(r#" data-service="{}""#, esc(id)));
     // Grey only off or not answering, always with its word (#280).
-    let dot = if n.unreachable || n.off || n.kind == NodeKind::Missing {
+    let dot = if n.unreachable || n.off || n.gone || n.kind == NodeKind::Missing {
         "off"
     } else {
         match state {
@@ -499,7 +512,11 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
     format!(
         r#"<g class="node{kind} row{}{marks}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot {dot}" cx="{:.1}" cy="{:.1}" r="4.5"/>{names}{right}{under}</g>"#,
         if entry.sub { " sub" } else { "" },
-        if n.off { " off" } else { "" },
+        match (n.off, n.gone) {
+            (true, _) => " off",
+            (_, true) => " missing",
+            _ => "",
+        },
         esc(&n.name),
         esc(&hover),
         r.x,
@@ -572,6 +589,10 @@ fn label(g: &Graph, m: usize, i: usize) -> String {
     let n = &g.nodes[i];
     let same = g.nodes[m].name.eq_ignore_ascii_case(&n.name);
     match (n.kind, &n.app) {
+        // What a PC says of one of its services that has no row (#345).
+        (NodeKind::Service, _) if about(n).is_some() => {
+            about(n).map_or_else(String::new, |a| a.0.to_owned())
+        }
         (NodeKind::Service, _) => app_name(n),
         (NodeKind::Video, _) if same => n.program.as_ref().map_or_else(
             || {

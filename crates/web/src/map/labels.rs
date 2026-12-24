@@ -20,6 +20,9 @@ pub const HEIGHT: f64 = 21.0;
 pub struct Spots {
     pub at: Vec<(f64, f64)>,
     pub w: f64,
+    /// The same without what is wrong, for a line in trouble whose whole
+    /// label has no room (#345); `None`: it has no shorter one.
+    pub short: Option<Box<Spots>>,
 }
 
 /// A line's claim on room for its label: the first served first.
@@ -35,6 +38,8 @@ pub enum Rank {
 /// How far a label may move off its line to find room: on it first, then
 /// a line's height at a time above and below.
 const OFF_LINE: [f64; 9] = [0.0, 23.0, -23.0, 46.0, -46.0, 69.0, -69.0, 92.0, -92.0];
+/// How many of them still read as at the line.
+const NEAR: usize = 3;
 
 /// The labels kept, per line (`None`: not drawn). `ranks[k]` is line `k`'s
 /// claim; within a rank the widest goes first (it has the fewest places),
@@ -57,34 +62,44 @@ pub fn place<S: Borrow<Spots>>(
     });
     let mut kept: Vec<Option<Rect>> = vec![None; spots.len()];
     for k in order {
-        let Spots { at, w } = spots[k].borrow();
+        let Spots { at, w, short } = spots[k].borrow();
         let Some(&first) = at.first() else {
             continue;
         };
         // A label stays on the schema: an arc at the edge has its own
         // beside it, not half past the edge.
-        let boxed = |(x, y): (f64, f64)| Rect {
+        let boxed = |w: f64, (x, y): (f64, f64)| Rect {
             x: (x - w / 2.0).clamp(4.0, (width - w - 4.0).max(4.0)),
             y: y - HEIGHT / 2.0,
-            w: *w,
+            w,
             h: HEIGHT,
         };
         // Off the boxes and on the canvas; free: off the kept labels too.
         let clear =
             |r: &Rect| r.y >= 0.0 && r.y + r.h <= height && !boxes.iter().any(|b| b.hits(r));
         let free = |r: &Rect| clear(r) && !kept.iter().flatten().any(|o| o.hits(r));
-        let tries = || {
-            OFF_LINE
+        let whole = (at.as_slice(), *w);
+        let short = short.as_ref().map(|s| (s.at.as_slice(), s.w));
+        let tries = |(at, w): (&[(f64, f64)], f64), off: usize, ok: &dyn Fn(&Rect) -> bool| {
+            OFF_LINE[..off]
                 .iter()
-                .flat_map(|&dy| at.iter().map(move |&(x, y)| boxed((x, y + dy))))
+                .flat_map(|&dy| at.iter().map(move |&(x, y)| boxed(w, (x, y + dy))))
+                .find(|r| ok(r))
         };
-        kept[k] = match (tries().find(free), ranks[k]) {
-            (Some(r), _) => Some(r),
+        let all = OFF_LINE.len();
+        // The whole label at its line; the short one before a whole one far
+        // off its line or over another label.
+        let mut found = tries(whole, NEAR, &free)
+            .or_else(|| tries(short?, all, &free))
+            .or_else(|| tries(whole, all, &free));
+        if found.is_none() && ranks[k] == Rank::Trouble {
             // The boxes are drawn over the lines: a label under one would
             // not be seen.
-            (None, Rank::Trouble) => Some(tries().find(clear).unwrap_or_else(|| boxed(first))),
-            (None, _) => None,
-        };
+            found = tries(whole, all, &clear)
+                .or_else(|| tries(short?, all, &clear))
+                .or_else(|| Some(boxed(short.map_or(*w, |s| s.1), first)));
+        }
+        kept[k] = found;
     }
     kept
 }
@@ -127,6 +142,7 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
     let none = Spots {
         at: Vec::new(),
         w: 0.0,
+        short: None,
     };
     let ranks = ranks(g, chosen, hover);
     // The lines that end in one arrow carry one label (#345): the chosen
@@ -154,6 +170,7 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
             (chosen.is_some_and(|c| c.same(&e.sel)) && !e.more.is_empty()).then(|| Spots {
                 at: geo.spots.at.clone(),
                 w: super::label_width(e, true),
+                short: geo.spots.short.clone(),
             })
         })
         .collect();
@@ -184,9 +201,13 @@ pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str, chosen: bool) -> String {
     // whose latency is not known says only what is wrong): what it lost in
     // red, else a JPEG XS line's quality trouble in its state's colour
     // (#245).
-    let shown = e.shown(chosen);
+    let shown = e.shown(chosen && l.w >= super::label_width(e, true));
     let sep = if shown.is_empty() { "" } else { " · " };
+    // Without them where the whole label had no room (#345): its colour
+    // stays, the strip says the words.
+    let whole = l.w >= super::label_width(e, false);
     let lost = match (&e.lost, &e.trouble) {
+        _ if !whole => String::new(),
         (Some(t), _) => format!(r#"<tspan class="lost">{sep}{}</tspan>"#, esc(t)),
         (None, Some(t)) => format!(
             r#"<tspan class="trouble {}">{sep}{}</tspan>"#,
@@ -226,6 +247,7 @@ mod tests {
         Spots {
             at: vec![(x, y)],
             w,
+            short: None,
         }
     }
 
@@ -305,6 +327,42 @@ mod tests {
     }
 
     #[test]
+    fn a_trouble_label_too_wide_for_the_room_at_its_line_says_only_its_latency() {
+        // SNV 24.12.2026 (#345): "893 ms · 235 never arrived" in the gap
+        // between two columns lay under the next column's box, cut.
+        let walls = [r(0.0, 0.0, 100.0, 400.0), r(200.0, 0.0, 400.0, 400.0)];
+        let one = |w: f64, short: Option<f64>| Spots {
+            short: short.map(|s| Box::new(at(150.0, 100.0, s))),
+            ..at(150.0 + w / 2.0 - 45.0, 100.0, w)
+        };
+        let put = |s: Spots| place(&[s], &[Rank::Trouble], &walls, 600.0, 400.0)[0].unwrap();
+        assert_eq!(put(one(180.0, Some(60.0))), r(120.0, 89.5, 60.0, HEIGHT));
+        // Room for the whole one: whole.
+        assert_eq!(put(one(90.0, Some(60.0))), r(105.0, 89.5, 90.0, HEIGHT));
+        // Drawn so: the latency in the line's colour, no words cut.
+        let d = Devices {
+            devices: vec![dev("a", 2, &[]), dev("b", 0, &[Some("a")])],
+            ..Devices::default()
+        };
+        let l = Links {
+            links: vec![sum("a", "b", 1000, 100, 5000, 5000)],
+            ..Links::default()
+        };
+        let g = build(&d, Some(&l), Span::H1);
+        let e = &g.edges[0];
+        let label = |w: f64| super::svg(e, &r(0.0, 0.0, w, HEIGHT), "bad", "#x", false);
+        let whole = super::super::label_width(e, false);
+        assert!(
+            label(whole).contains(r#">1 ms<tspan class="lost"> · 5 000 late</tspan></text>"#),
+            "{}",
+            label(whole)
+        );
+        let short = super::super::short_width(e).unwrap();
+        assert!(short < whole);
+        assert!(label(short).contains(">1 ms</text>"), "{}", label(short));
+    }
+
+    #[test]
     fn a_trouble_label_with_no_free_place_lies_off_the_boxes_over_another_label() {
         // Room for one label, between two boxes; two lines in trouble want
         // it. The second's first spot is under a box (drawn over the lines,
@@ -315,6 +373,7 @@ mod tests {
             Spots {
                 at: vec![(300.0, 300.0), (300.0, 100.0)],
                 w: 60.0,
+                short: None,
             },
         ];
         let kept = place(

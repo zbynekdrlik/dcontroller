@@ -28,7 +28,7 @@ pub fn problems(g: &Graph) -> Vec<Problem> {
         .filter(|e| e.state >= State::Warn && !rows::hidden_leg(g, e))
         .map(|e| Problem {
             state: e.state,
-            name: format!("{} → {}", name(g, e.from), name(g, e.to)),
+            name: format!("{} → {}", end(g, e.from), end(g, e.to)),
             words: e
                 .words
                 .as_deref()
@@ -92,9 +92,22 @@ fn name(g: &Graph, i: usize) -> String {
             if n.app.as_deref() == Some(MACHINE_APP) {
                 return g.nodes[m].name.clone();
             }
-            format!("{} {}", g.nodes[m].name, app_name(n))
+            let app = n
+                .program
+                .as_ref()
+                .map_or_else(|| app_name(n), |p| p.app.clone());
+            format!("{} {app}", g.nodes[m].name)
         }
         _ => boxes::name_of(n).to_owned(),
+    }
+}
+
+/// A line's end as the list names it: a video node by its own name (its
+/// PC's), every other box as [`name`].
+fn end(g: &Graph, i: usize) -> String {
+    match g.nodes[i].kind {
+        NodeKind::Video => g.nodes[i].name.clone(),
+        _ => name(g, i),
     }
 }
 
@@ -176,6 +189,25 @@ mod tests {
             wrong(&g),
             [said("10.0.7.21:9000", "not answering", State::Bad)]
         );
+    }
+
+    #[test]
+    fn a_pc_off_the_network_is_grey_and_no_trouble() {
+        // SNV 24.12.2026 (#345): the besiedka's mediabox was switched off
+        // and stood in the list four times, in red.
+        let mut g = machine_rig();
+        let vdisplay = service_node_of(&g, "10.0.7.21:9000").unwrap();
+        g.nodes[vdisplay].gone = true;
+        let v = only(&g, Layer::Video);
+        assert!(wrong(&v).is_empty(), "{:?}", wrong(&v));
+        let s = super::super::svg(&v, &super::super::layout(&v), None);
+        assert!(super::super::testkit::says(&s, "offline"), "{s}");
+        assert!(!s.contains("node machine bad"), "{s}");
+        // Needed by the event: the event set says so, the box is red.
+        g.nodes[vdisplay].ready = vec![need("off", "screen: off")];
+        let v = only(&g, Layer::Video);
+        let s = super::super::svg(&v, &super::super::layout(&v), None);
+        assert!(s.contains("node machine bad"), "{s}");
     }
 
     #[test]

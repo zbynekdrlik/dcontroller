@@ -222,10 +222,13 @@ fn reason(g: &Graph, i: usize) -> Vec<Under> {
             .into_iter()
             .filter_map(|(state, text)| said(state, text))
             .collect(),
-        NodeKind::Service if n.ready.is_empty() => said(state, n.lines[1].clone())
-            .into_iter()
-            .chain(more)
-            .collect(),
+        NodeKind::Service if n.ready.is_empty() => said(
+            state,
+            super::about(n).map_or_else(|| n.lines[1].clone(), |a| a.1.to_owned()),
+        )
+        .into_iter()
+        .chain(more)
+        .collect(),
         NodeKind::Service => {
             let own = n.health.unwrap_or(State::Unknown);
             let again = words.contains(n.lines[1].as_str());
@@ -429,7 +432,11 @@ pub fn summary(g: &Graph, m: usize) -> (String, &'static str) {
     if !rows.is_empty() && rows.iter().all(|&r| g.nodes[r].unreachable) {
         return ("not answering".to_owned(), "bad");
     }
-    if !rows.is_empty() && rows.iter().all(|&r| g.nodes[r].off) {
+    let away = |r: &usize| {
+        let n = &g.nodes[*r];
+        n.off || n.gone || n.kind == NodeKind::Missing
+    };
+    if !rows.is_empty() && rows.iter().all(away) {
         // Red while the event needs one of them (#294).
         let needed = rows.iter().any(|&r| !g.nodes[r].ready.is_empty());
         return ("off".to_owned(), if needed { "bad" } else { "off" });
@@ -468,6 +475,15 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
     let n = &g.nodes[i];
     if n.unreachable {
         return ("not answering".to_owned(), State::Bad);
+    }
+    if n.gone {
+        // Its PC off (#345); red only while the event needs it (#294).
+        let needed = if n.ready.is_empty() {
+            State::Unknown
+        } else {
+            State::Bad
+        };
+        return ("offline".to_owned(), needed);
     }
     if n.kind == NodeKind::Leg {
         // A leg's own box: its leg's state, its words in trouble.

@@ -192,8 +192,8 @@ fn named(names: impl IntoIterator<Item = String>) -> String {
 }
 
 /// The rig's own troubles that no box and no line of the Map says (#345),
-/// from the device list and the clocks: devices that do not answer, the
-/// clock (each PC as `pc` names it), links slow or down.
+/// from the device list and the clocks: the clock (each PC as `pc` names
+/// it), links slow or down.
 pub(crate) fn rig_troubles(
     d: &Devices,
     dsync: Option<&dcontroller_api::Clocks>,
@@ -210,16 +210,6 @@ pub(crate) fn rig_troubles(
             hover: String::new(),
         });
     };
-    let failing = named(
-        d.devices
-            .iter()
-            .filter(|x| x.error.is_some())
-            .map(|x| x.name.clone()),
-    );
-    if !failing.is_empty() {
-        let words = format!("not answering: {failing}");
-        say("tile-devices", "Devices", words, "warn", "#map/devices");
-    }
     if let Some((words, class)) = clock::trouble(&clock::rows(d), dsync, pc) {
         say("tile-clock", "Clock", words, class, "#clock");
     }

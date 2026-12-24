@@ -253,6 +253,9 @@ pub struct Node {
     pub kind: NodeKind,
     /// Two small lines under the name.
     pub lines: [String; 2],
+    /// A Dante device that is on the network and does not answer the box's
+    /// reads (`Device.error`): what is drawn of it is what it said last.
+    pub silent: bool,
     /// The clock's word and whether it is good.
     pub badge: Option<(String, bool)>,
     /// Its own dsync clock (the device's follower or its PC's service,
@@ -303,6 +306,10 @@ pub struct Node {
     /// A rig service that does not answer (its config entry or its machine
     /// service names it, #260): said so, still shown.
     pub unreachable: bool,
+    /// A rig service whose PC is off or not on the network (#345,
+    /// `Service::gone`): grey as an absent Dante device, no trouble; what
+    /// the event needs is the event set's (`ready`).
+    pub gone: bool,
     /// A machine its services name (contract v2, #260): the name it went
     /// by before their word (`machines::went_by`: the operator's name, else
     /// its address or its video node's), whose stored place it stands in
@@ -396,6 +403,8 @@ impl Node {
             rx: 0,
             off: false,
             unreachable: false,
+            gone: false,
+            silent: false,
             went_by: None,
             lamp: None,
             leg_open: false,
@@ -918,6 +927,16 @@ pub fn missing_words(c: &dcontroller_api::VideoConn, m: dcontroller_api::Missing
     .join(" · ")
 }
 
+/// A video line's frames shown twice and left out, as its label says them.
+fn uneven_words(dup: u64, skip: u64) -> String {
+    [(dup, "duplicated"), (skip, "skipped")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{} {what}", num(n)))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// The place of the Map's window `span` in a link's per-window counts.
 fn video_slot(span: Span) -> usize {
     Span::ALL.iter().position(|s| *s == span).unwrap_or(0)
@@ -1029,7 +1048,13 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
         });
         // What is wrong: frames lost, else its quality's trouble while the
         // quality alone makes its state (#213: a line in trouble says why).
-        let trouble = (lost == 0 && words.is_some()).then(|| quality_short(c));
+        // …else its frames shown twice or left out (#345).
+        let trouble = if words.is_some() {
+            Some(quality_short(c))
+        } else {
+            (state >= State::Warn).then(|| uneven_words(dup, skip))
+        }
+        .filter(|_| lost == 0);
         let latency = if label.is_empty() {
             "not measured"
         } else {
@@ -1237,6 +1262,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         });
         let (dstack, dstack_off) = crate::dstackver::of(dev);
         g.nodes.push(Node {
+            silent: dev.error.is_some(),
             badge,
             tx,
             rx,
@@ -1881,6 +1907,14 @@ fn label_width(e: &Edge, chosen: bool) -> f64 {
     chars as f64 * text::SMALL_PX + 16.0
 }
 
+/// How wide the label of a line in trouble is without its words (#345:
+/// where the whole one has no room, the strip says them); `None` for a line
+/// whose label says one thing only.
+fn short_width(e: &Edge) -> Option<f64> {
+    let shown = e.shown(false).chars().count();
+    (shown > 0 && e.wrong().is_some()).then(|| shown as f64 * text::SMALL_PX + 16.0)
+}
+
 /// Which lines end in one arrow at a receiver (#345), per line the first
 /// line of its group: the Dante lines of one state and one latency into one
 /// side of one box. They are one thing to say, so they carry one label; a
@@ -2250,9 +2284,8 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
     let mut edges: Vec<Geo> = Vec::with_capacity(g.edges.len());
     for (k, e) in g.edges.iter().enumerate() {
         let (a, z) = (rects[e.from], rects[e.to]);
-        let lw = label_width(e, false);
-        // The path, and where its label may sit, best first.
-        let (d, spots): (String, Vec<(f64, f64)>) =
+        // The path, and where a label `lw` wide may sit, best first.
+        let way = |lw: f64| -> (String, Vec<(f64, f64)>) {
             if let (Sel::Bridge { to_dante, .. }, None) = (&e.sel, sides[k]) {
                 paths::bridge(a, z, *to_dante)
             } else if e.from == e.to {
@@ -2294,13 +2327,27 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
                     spots.insert(0, (x2 + off, y2));
                     (d, spots)
                 }
-            };
+            }
+        };
+        let lw = label_width(e, false);
+        let (d, spots) = way(lw);
         // A line with no text (a rig service's leg, #206) has no place for
         // a label, even in trouble.
         let spots = if !e.has_text() { Vec::new() } else { spots };
+        let short = short_width(e).map(|w| {
+            Box::new(labels::Spots {
+                at: way(w).1,
+                w,
+                short: None,
+            })
+        });
         edges.push(Geo {
             d,
-            spots: labels::Spots { at: spots, w: lw },
+            spots: labels::Spots {
+                at: spots,
+                w: lw,
+                short,
+            },
             bundle: bundle[k],
         });
     }
@@ -3080,6 +3127,39 @@ mod tests {
             ..c(3, 0)
         };
         assert_eq!(video_state(&unmeasured, Span::M5), State::Unknown);
+        // The amber line says why (#345).
+        let graph_of = |c: &dcontroller_api::VideoConn| {
+            let mut g = Graph::default();
+            let v = dcontroller_api::VideoReport {
+                nodes: ["cam", "strih"]
+                    .map(|n| dcontroller_api::VideoNode {
+                        name: n.into(),
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                connections: vec![dcontroller_api::VideoConn {
+                    id: "x".into(),
+                    node: "strih".into(),
+                    source: "cam".into(),
+                    sink: "strih".into(),
+                    direction: "in".into(),
+                    kind: "ndi".into(),
+                    ..c.clone()
+                }],
+                ..Default::default()
+            };
+            with_video(&mut g, &v, Span::M5);
+            g
+        };
+        assert_eq!(uneven_words(230, 0), "230 duplicated");
+        assert_eq!(uneven_words(230, 4), "230 duplicated · 4 skipped");
+        let g = graph_of(&c(230, 4));
+        assert_eq!(g.edges[0].state, State::Warn);
+        assert_eq!(
+            g.edges[0].trouble.as_deref(),
+            Some("230 duplicated · 4 skipped")
+        );
+        assert!(graph_of(&c(3, 0)).edges[0].trouble.is_none());
     }
 
     #[test]
@@ -4795,7 +4875,8 @@ mod tests {
         });
         let l = links();
         let g = build(&d, Some(&l), Span::H1);
-        let p = layout(&g);
+        // A page wide enough for a trouble label's words (#345).
+        let p = fit(&g, 1900.0, 100.0);
         let chosen = Sel::Link {
             from: "player".into(),
             to: "bridge".into(),

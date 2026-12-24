@@ -104,8 +104,11 @@ fn with_legs(
 ) {
     let lamps = s.lamps().unwrap_or_default();
     let passing = passing(s);
+    let gone = s.gone() && !passing;
     for l in s.links() {
         let (state, weak) = match leg_state(&lamps, &l) {
+            // Its PC is off (#345): its last status says nothing of now.
+            _ if gone => (State::Unknown, None),
             (State::Warn | State::Bad, _) if passing => (State::Ok, None),
             leg => leg,
         };
@@ -162,7 +165,10 @@ fn with_legs(
             state,
             // Its latency when the service names it (#213: every line
             // carries its latency when it is known); else no label.
-            label: l.latency_us.map_or_else(String::new, map::ms_short),
+            label: l
+                .latency_us
+                .filter(|_| !gone)
+                .map_or_else(String::new, map::ms_short),
             lost: None,
             title: l.title(),
             weight: (0, 0),
@@ -360,17 +366,19 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
 /// (#259): the node's words with the service's version, its health and
 /// problem beside the node's own, off or not answering as a service's box.
 fn on_node(n: &mut Node, s: &Service) {
+    let gone = s.gone() && !passing(s);
     let program = map::Program {
         id: s.id.clone(),
         app: s.name(),
         version: s.version.clone(),
-        health: state_of(s),
+        health: if gone { State::Unknown } else { state_of(s) },
         words: s.lasting().1,
     };
-    let unreachable = s.unreachable() && !passing(s);
+    let unreachable = s.unreachable() && !passing(s) && !gone;
     n.lines[0] = format!("video · {}", program.label());
-    n.off = s.off() && !unreachable;
+    n.off = s.off() && !unreachable && !gone;
     n.unreachable = unreachable;
+    n.gone = gone;
     n.program = Some(program);
 }
 
@@ -405,8 +413,9 @@ pub fn with_services(
         };
         // Contract v2 (#260): switched off, or not answering. An off one
         // that is fine says "off" on its second line, as its row does.
-        let unreachable = s.unreachable() && !passing(s);
-        let off = s.off() && !unreachable;
+        let gone = s.gone() && !passing(s);
+        let unreachable = s.unreachable() && !passing(s) && !gone;
+        let off = s.off() && !unreachable && !gone;
         let (state, words) = s.lasting();
         let second = if off && state == "ok" {
             "off".to_owned()
@@ -422,12 +431,13 @@ pub fn with_services(
             _ => Vec::new(),
         };
         g.nodes.push(Node {
-            health: Some(state_of(s)),
+            health: Some(if gone { State::Unknown } else { state_of(s) }),
             app: s.app.clone(),
             problems,
             of,
             off,
             unreachable,
+            gone,
             ..Node::new(s.id.clone(), NodeKind::Service, [app, second])
         });
     }
