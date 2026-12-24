@@ -334,7 +334,7 @@ mod tests {
         );
         assert_eq!(
             trouble(&[], Some(&c), &label),
-            Some(("dsync not locked: lost".to_owned(), "bad"))
+            Some(("dsync not answering: lost".to_owned(), "bad"))
         );
         assert_eq!(trouble(&[], Some(&Clocks::default()), &label), None);
         // The page names a node without dsync's own port; another port stays.
@@ -400,6 +400,24 @@ mod tests {
             trouble(&[], Some(&two), &foh),
             Some(("dsync not locked: foh".to_owned(), "bad"))
         );
+        // One that does not answer is not "not locked"; one whose PC is off
+        // is no trouble (24.12.2026: the besiedka's PC, off, stood here red).
+        let silent = |e: &str| {
+            let mut c = c(HELD_MS);
+            c.services[0] = DsyncNode {
+                node: "foh.lan:8898".into(),
+                error: Some(e.into()),
+                unwell_ms: Some(HELD_MS),
+                ..DsyncNode::default()
+            };
+            trouble(&[], Some(&c), &foh)
+        };
+        assert_eq!(
+            silent("connection refused"),
+            Some(("dsync not answering: foh".to_owned(), "bad"))
+        );
+        let off = "Connection Failed: Connect error: No route to host (os error 113)";
+        assert_eq!(silent(off), None);
         // A device's own clock (`dsg`) is its box's word.
         assert_eq!(
             trouble(&[], Some(&c(HELD_MS)), &label),

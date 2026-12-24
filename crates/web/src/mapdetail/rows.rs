@@ -284,6 +284,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_amber_line_never_has_a_green_chip() {
+        // Late packets colour a Dante line amber from the second a minute
+        // (#345); its panel said "no late packets" in green.
+        let span = map::Span::M5;
+        assert_eq!(
+            chip_in(map::State::Warn, Kind::Dante, span),
+            (
+                "chip warn",
+                format!("late packets in the last {}", span.words())
+            )
+        );
+        for kind in [Kind::Dante, Kind::Video, Kind::Bridge, Kind::Leg] {
+            let (class, words) = chip_in(map::State::Warn, kind, span);
+            assert_eq!(class, "chip warn", "{kind:?}: {words}");
+        }
+    }
+
+    #[test]
     fn a_chip_names_the_window_shown_for_every_kind() {
         // #235: the Map opens on 5 min; a bridge's state follows the window
         // (`Span::underruns`, #200), so its words do too.

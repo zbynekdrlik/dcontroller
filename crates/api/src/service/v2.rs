@@ -130,8 +130,9 @@ mod tests {
             }
             .gone()
         };
-        assert!(gone(113) && gone(101));
-        assert!(!gone(111) && !gone(110));
+        assert!(gone(113));
+        // 101 is this box's own network that is down: the PC may be on.
+        assert!(!gone(101) && !gone(111) && !gone(110));
         assert!(!down.gone() && !fresh.gone() && !s(Some("on"), None).gone());
         // Its v2 fields are the contract's, not shown as its own.
         let v2 = Service {

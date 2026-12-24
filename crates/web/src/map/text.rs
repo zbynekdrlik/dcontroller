@@ -48,9 +48,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_text_is_as_wide_as_its_letters() {
+        // Each text's width at 15 px bold, in px: the wider of Noto Sans
+        // and Liberation Sans (Arial's widths), measured 24.12.2026.
+        for (t, px) in [
+            ("YAMAHA-DM7-COMPACT-FOH-A", 232.5),
+            ("stage-rack-tascam", 138.2),
+            ("strih-snv-vswitcher", 143.9),
+            ("engineer-snv", 97.9),
+            ("MGXU MOBILE", 109.1),
+            ("intercom-hub", 102.1),
+            ("mwmwm WWW", 117.3),
+            ("ilillliii.local", 80.7),
+            ("10.77.9.24:8910", 111.5),
+            ("presenter-snv-stage-display", 208.1),
+        ] {
+            let est = width(t, NAME_PX);
+            assert!(est >= px && est <= px * 1.2, "{t}: {est} for {px}");
+        }
+    }
+
+    #[test]
     fn words_go_on_in_the_next_line_and_none_is_lost() {
+        // Room for `max` digits.
         let lines = |t: &str, max: usize| wrap(t, max as f64 * 7.0 + 1.0, 7.0);
-        assert_eq!(lines("short", 10), ["short"]);
+        assert_eq!(lines("12345", 10), ["12345"]);
         assert_eq!(lines("", 10), [""]);
         assert_eq!(
             lines("strih PC: not on the Dante network", 20),
@@ -62,7 +84,7 @@ mod tests {
             ["foh-abl-yamaha-", "accelerator"]
         );
         // No sign at all: where the room ends.
-        assert_eq!(lines("abcdefghijklmno", 10), ["abcdefghij", "klmno"]);
+        assert_eq!(lines("123456789012345", 10), ["1234567890", "12345"]);
         for t in [
             "cam2 shading control: /camera/cam2/shading is not answering since 12:01",
             "intercom-cambox: intercom-cambox.service is inactive although it starts at boot",
@@ -71,7 +93,8 @@ mod tests {
             for max in 5..40 {
                 let all = lines(t, max);
                 assert!(
-                    all.iter().all(|l| l.chars().count() <= max),
+                    all.iter()
+                        .all(|l| width(l, 7.0) <= max as f64 * 7.0 + 1.0 || l.chars().count() <= 4),
                     "{max}: {all:?}"
                 );
                 let bare = |s: &str| s.replace(' ', "");

@@ -267,3 +267,75 @@ fn a_device_that_does_not_answer_says_so_on_its_box() {
     let s = svg(&g, &layout(&g), None);
     assert!(testkit::says(&s, "not answering"), "{s}");
 }
+
+/// Where a line's path begins.
+fn start(d: &str) -> (f64, f64) {
+    let (x, y) = d[1..].split_once([',', ' ']).unwrap();
+    let y = y
+        .split(|c: char| c.is_ascii_alphabetic() || c == ' ' || c == ',')
+        .next()
+        .unwrap();
+    (x.trim().parse().unwrap(), y.trim().parse().unwrap())
+}
+
+#[test]
+fn every_line_ends_at_its_box_however_many_it_has() {
+    // Boxes of one column joined by arcs, others from the columns beside
+    // it, at many latencies (each its own arrow): a box is as high as the
+    // side with the most of them needs.
+    let mut seed = 7u64;
+    let mut pick = |m: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) as usize) % m
+    };
+    for rig in 0..60 {
+        let n = 6 + pick(14);
+        let names: Vec<String> = (0..n).map(|i| format!("dev{i}")).collect();
+        let mut all = Vec::new();
+        let devices = (0..n)
+            .map(|i| {
+                let rx: Vec<Option<&str>> = (0..pick(5))
+                    .map(|_| Some(names[pick(n)].as_str()))
+                    .collect();
+                for s in rx.iter().flatten() {
+                    let lat = [1000, 2000, 250, 5000][pick(4)];
+                    let late = if pick(8) == 0 { 5000 } else { 0 };
+                    all.push(sum(s, &names[i], lat, 1, late, 0));
+                }
+                dev(&names[i], 2, &rx)
+            })
+            .collect();
+        let d = Devices {
+            devices,
+            ..Devices::default()
+        };
+        let l = Links {
+            links: all,
+            ..Links::default()
+        };
+        let mut g = build(&d, Some(&l), Span::H1);
+        g.places = names
+            .iter()
+            .map(|x| (x.clone(), format!("P{}", pick(4))))
+            .collect();
+        let p = layout(&g);
+        for (e, geo) in g.edges.iter().zip(&p.edges) {
+            if e.from == e.to {
+                continue;
+            }
+            for (y, b) in [
+                (start(&geo.d).1, p.nodes[e.from]),
+                (end(&geo.d).1, p.nodes[e.to]),
+            ] {
+                assert!(
+                    y >= b.y - 0.5 && y <= b.y + b.h + 0.5,
+                    "rig {rig}: {} → {} at {y} off {b:?}",
+                    g.nodes[e.from].name,
+                    g.nodes[e.to].name
+                );
+            }
+        }
+    }
+}

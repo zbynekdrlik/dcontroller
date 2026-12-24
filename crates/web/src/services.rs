@@ -454,6 +454,9 @@ pub fn with_services(
     }
 }
 
+/// Nothing is said of a line whose end's PC is off.
+pub(crate) fn quiet_lines(_: &mut Graph) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

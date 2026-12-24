@@ -8,6 +8,8 @@
 
 use dcontroller_api::{Devices, LinkSummary, Links};
 
+#[cfg(test)]
+mod agree;
 mod boxes;
 pub mod labels;
 pub mod machines;

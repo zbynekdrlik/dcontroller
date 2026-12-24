@@ -44,13 +44,13 @@ pub fn by_view(
 
 /// What the strip says while nothing is wrong: how many of the view's
 /// connections are good. `None`: the view has no connection.
-pub fn calm(g: &map::Graph) -> Option<String> {
+pub fn calm(g: &map::Graph) -> Option<(String, &'static str)> {
     let ok = g.edges.iter().filter(|e| e.state == map::State::Ok).count();
     match (ok, g.edges.len()) {
         (_, 0) => None,
-        (0, _) => Some("nothing measured yet".to_owned()),
-        (1, _) => Some("1 connection good".to_owned()),
-        (n, _) => Some(format!("{n} connections good")),
+        (0, _) => Some(("nothing measured yet".to_owned(), "ok")),
+        (1, _) => Some(("1 connection good".to_owned(), "ok")),
+        (n, _) => Some((format!("{n} connections good"), "ok")),
     }
 }
 
@@ -101,7 +101,7 @@ pub fn strip(
     let good = (!wrong)
         .then(|| graph.with(calm))
         .flatten()
-        .map(|words| view! { <span class="tile ok" data-testid="tile-good">{words}</span> });
+        .map(|(words, class)| view! { <span class=format!("tile {class}") data-testid="tile-good">{words}</span> });
     let rest = here.len().saturating_sub(FIRST);
     let shown = if more.get() { here.len() } else { FIRST };
     let list = here
@@ -172,11 +172,13 @@ mod tests {
         }
         let n = g.edges.len();
         assert!(n > 1);
-        assert_eq!(calm(&g), Some(format!("{n} connections good")));
+        let good = |words: String| Some((words, "ok"));
+        assert_eq!(calm(&g), good(format!("{n} connections good")));
         g.edges.truncate(1);
-        assert_eq!(calm(&g).as_deref(), Some("1 connection good"));
+        assert_eq!(calm(&g), good("1 connection good".to_owned()));
+        // Not green: nothing is known to be good.
         g.edges[0].state = State::Unknown;
-        assert_eq!(calm(&g).as_deref(), Some("nothing measured yet"));
+        assert_eq!(calm(&g), Some(("nothing measured yet".to_owned(), "idle")));
         g.edges.clear();
         assert_eq!(calm(&g), None);
     }
