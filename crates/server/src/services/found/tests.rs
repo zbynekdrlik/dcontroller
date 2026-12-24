@@ -486,7 +486,9 @@ fn a_listed_service_its_machine_says_is_not_running_is_not_asked() {
     // read. So is one switched off that answers (its state read): its row
     // is where it is switched on again. One that does not run is left out
     // only when its machine's problems name it, or when it is switched off
-    // on purpose (inactive, its unit disabled or masked).
+    // on purpose: inactive, its unit disabled or masked, or one that starts
+    // at boot and that its machine does not name (#353: held back by its own
+    // start condition).
     let unit = |active: &str, enabled: &str| {
         serde_json::json!({"active": active, "state": null,
             "units": [{"name": "x.service", "enabled": enabled, "active": active}]})
@@ -532,6 +534,14 @@ fn a_listed_service_its_machine_says_is_not_running_is_not_asked() {
         // Switched off on purpose.
         (unit("inactive", "disabled"), "", false),
         (unit("inactive", "masked"), "", false),
+        // Held back by its own start condition (#353).
+        (unit("inactive", "enabled"), "", false),
+        (unit("inactive", "enabled-runtime"), "", false),
+        (
+            unit("inactive", "enabled"),
+            "x: x-mdns.service is inactive although it starts at boot (enabled)",
+            false,
+        ),
     ] {
         let mut one = entry.clone();
         one["id"] = "x".into();
@@ -909,6 +919,9 @@ struct Now {
     state: Option<&'static str>,
     /// Its machine service answers.
     machine: bool,
+    /// Its own start condition holds it back (#353): it starts at boot and
+    /// its machine says nothing of it.
+    aside: bool,
 }
 
 /// What its row and its machine's must say at each read of a step.
@@ -948,7 +961,7 @@ impl Life {
             e["state"] = now.state.into();
         });
         let mut v: Value = serde_json::from_str(&body).unwrap();
-        let named = now.enabled == "enabled" && now.active != "active";
+        let named = now.enabled == "enabled" && now.active != "active" && !now.aside;
         v["health"] = if named { "warn" } else { "ok" }.into();
         v["problems"] = if named {
             let what = format!(
@@ -1028,6 +1041,7 @@ fn a_service_has_a_voice_through_its_whole_life_and_is_never_red_when_switched_o
             enabled,
             state: Some("on"),
             machine: true,
+            aside: false,
         };
         let dead = Now {
             active: if enabled == "unknown" {
@@ -1086,6 +1100,20 @@ fn a_service_has_a_voice_through_its_whole_life_and_is_never_red_when_switched_o
         life.step("comes back", runs, again, Want::Up);
         life.step("is switched off at once", off, 1, Want::Off);
         life.step("and on", runs, again, Want::Up);
+        // cam2's intercom from EVENT to TEST and back (#353).
+        if enabled == "enabled" {
+            let aside = Now {
+                active: "inactive",
+                state: None,
+                aside: true,
+                ..runs
+            };
+            life.step("stands aside", aside, 4 * long, Want::Off);
+            life.step("its machine dies", silent(aside), long, Want::Off);
+            life.step("the machine returns", aside, long, Want::Off);
+            life.step("is started", runs, again, Want::Up);
+            life.step("dies", dead, long, Want::Down(MISSES));
+        }
     }
 }
 
