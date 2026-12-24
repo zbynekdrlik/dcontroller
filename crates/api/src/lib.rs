@@ -1692,6 +1692,161 @@ impl RxChannel {
     }
 }
 
+/// `GET /api/mdns`: who sends how much mDNS on the Dante leg, as dstack's
+/// meter counts it on the server's own Dante address (dstack #289): one
+/// closed minute at a time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mdns {
+    /// The meter runs (discovery has our Dante address and the meter
+    /// opened there).
+    pub running: bool,
+    /// Why it does not run, when it does not.
+    pub error: Option<String>,
+    /// A source over this many datagrams a second (averaged over the
+    /// minute) is an alarm.
+    pub cap_per_s: u64,
+    /// The last closed minute; `None` before the first.
+    pub minute: Option<MdnsMinute>,
+    /// The lowest dstack version allowed on the network (dstack #321).
+    pub floor: String,
+    /// The dstack peers below the floor the meter heard within the last
+    /// hour (dstack #321): an alarm while any is listed.
+    #[serde(default)]
+    pub below_floor: Vec<BelowFloor>,
+}
+
+/// A dstack binary below the network floor (dstack #321).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BelowFloor {
+    /// `peer` (a dstack device on the network) or `client` (a local client
+    /// of a device, e.g. dtray).
+    pub kind: String,
+    /// Its Dante name.
+    pub name: String,
+    /// The address its answer came from (a peer's).
+    pub address: Option<String>,
+    /// Its dstack version.
+    pub version: String,
+}
+
+/// A host that refreshes Dante records every ~96 s (dstack #319): a
+/// program there browses Dante, and every Dante host answers it at once.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MdnsBrowser {
+    /// Its IPv4 address.
+    pub source: String,
+    /// The listed Dante devices at that address, as for a sender.
+    pub devices: Vec<String>,
+    /// Its refresh cycle as measured, seconds (one decimal).
+    pub period_s: f64,
+}
+
+/// One closed minute of the mDNS meter.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MdnsMinute {
+    /// When the server read it (unix seconds).
+    pub at: u64,
+    /// Every datagram to the group that minute, a second.
+    pub per_s: f64,
+    /// The loudest sources (at most 5), loudest first.
+    pub top: Vec<MdnsSender>,
+    /// Every source over the cap, loudest first: the alarm.
+    pub over_cap: Vec<MdnsSender>,
+    /// The hosts refreshing Dante records on the 96 s cycle, by address:
+    /// an alarm while any is listed.
+    #[serde(default)]
+    pub browsers: Vec<MdnsBrowser>,
+}
+
+/// One source of mDNS datagrams.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MdnsSender {
+    /// Its IPv4 address.
+    pub source: String,
+    /// The listed Dante devices at that address (the sender may be another
+    /// program on the same PC), sorted; `this server` for our own address.
+    pub devices: Vec<String>,
+    pub per_s: f64,
+}
+
+/// `GET /api/far`: the far senders' bridges dcontroller hosts (#190). A far
+/// sender (a PC on Wi-Fi, dsend `--bridge`) sends its audio over routed IP
+/// to a bridge on this box, which plays it into a Dante TX device of its
+/// own (dstack's `dstack-far`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Far {
+    /// One per configured far sender, in the config's order.
+    pub bridges: Vec<FarBridge>,
+}
+
+/// One far sender's bridge.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FarBridge {
+    /// The far sender's name (the config's `sender`).
+    pub sender: String,
+    /// The bridge's Dante device name, `<sender>-bridge`.
+    pub device: String,
+    /// The far sender's address: the bridge takes only its datagrams.
+    pub sender_ip: String,
+    /// Where the bridge listens for the stream (`dsend --bridge <this>`).
+    pub stream: String,
+    /// Its process writes its status (within the last 5 s).
+    pub running: bool,
+    /// Why it ended by itself, when it did.
+    pub ended: Option<String>,
+    /// A stream plays (the sender sends).
+    pub playing: bool,
+    /// The far buffer and its fill now, ms.
+    pub buffer_ms: f64,
+    pub fill_ms: f64,
+    /// The release line's rate move against the sender's clock, ppm.
+    pub ppm: f64,
+    /// The counts of the last minute, and since the bridge started.
+    pub minute: FarCounts,
+    pub total: FarCounts,
+    /// `ok`, `warn`, `bad`, or `idle` (running, no stream).
+    pub state: String,
+    /// What is wrong, in a few words; empty when nothing is.
+    pub note: String,
+}
+
+/// A bridge's counts (dstack-far's far buffer and player).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarCounts {
+    /// Packets that came.
+    pub received: u64,
+    /// Packets missing at first.
+    pub lost: u64,
+    /// Missing packets a resend brought in time.
+    pub recovered: u64,
+    /// Packets that came after their release.
+    pub too_late: u64,
+    /// Packets never heard: played as silence.
+    pub concealed: u64,
+    /// The Dante player's FIFO ran dry.
+    pub underruns: u64,
+    /// Times the far buffer waited and grew (a stall, or a resend after
+    /// its release; dstack-far v0.6.286, #249): a gap each, nothing lost.
+    #[serde(default)]
+    pub holds: u64,
+}
+
+/// `POST /api/far`: start, stop or restart a far sender's bridge (#190).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarAction {
+    pub sender: String,
+    /// `start`, `stop` or `restart`.
+    pub action: String,
+}
+
+/// `POST /api/far`'s answer: always 200, `ok: false` with the reason for a
+/// refusal (the page shows it; no error status the browser would log).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarReply {
+    pub ok: bool,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2036,159 +2191,4 @@ mod tests {
         rx.state = Some("connected".into());
         assert!(rx.receiving());
     }
-}
-
-/// `GET /api/mdns`: who sends how much mDNS on the Dante leg, as dstack's
-/// meter counts it on the server's own Dante address (dstack #289): one
-/// closed minute at a time.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Mdns {
-    /// The meter runs (discovery has our Dante address and the meter
-    /// opened there).
-    pub running: bool,
-    /// Why it does not run, when it does not.
-    pub error: Option<String>,
-    /// A source over this many datagrams a second (averaged over the
-    /// minute) is an alarm.
-    pub cap_per_s: u64,
-    /// The last closed minute; `None` before the first.
-    pub minute: Option<MdnsMinute>,
-    /// The lowest dstack version allowed on the network (dstack #321).
-    pub floor: String,
-    /// The dstack peers below the floor the meter heard within the last
-    /// hour (dstack #321): an alarm while any is listed.
-    #[serde(default)]
-    pub below_floor: Vec<BelowFloor>,
-}
-
-/// A dstack binary below the network floor (dstack #321).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct BelowFloor {
-    /// `peer` (a dstack device on the network) or `client` (a local client
-    /// of a device, e.g. dtray).
-    pub kind: String,
-    /// Its Dante name.
-    pub name: String,
-    /// The address its answer came from (a peer's).
-    pub address: Option<String>,
-    /// Its dstack version.
-    pub version: String,
-}
-
-/// A host that refreshes Dante records every ~96 s (dstack #319): a
-/// program there browses Dante, and every Dante host answers it at once.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct MdnsBrowser {
-    /// Its IPv4 address.
-    pub source: String,
-    /// The listed Dante devices at that address, as for a sender.
-    pub devices: Vec<String>,
-    /// Its refresh cycle as measured, seconds (one decimal).
-    pub period_s: f64,
-}
-
-/// One closed minute of the mDNS meter.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct MdnsMinute {
-    /// When the server read it (unix seconds).
-    pub at: u64,
-    /// Every datagram to the group that minute, a second.
-    pub per_s: f64,
-    /// The loudest sources (at most 5), loudest first.
-    pub top: Vec<MdnsSender>,
-    /// Every source over the cap, loudest first: the alarm.
-    pub over_cap: Vec<MdnsSender>,
-    /// The hosts refreshing Dante records on the 96 s cycle, by address:
-    /// an alarm while any is listed.
-    #[serde(default)]
-    pub browsers: Vec<MdnsBrowser>,
-}
-
-/// One source of mDNS datagrams.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct MdnsSender {
-    /// Its IPv4 address.
-    pub source: String,
-    /// The listed Dante devices at that address (the sender may be another
-    /// program on the same PC), sorted; `this server` for our own address.
-    pub devices: Vec<String>,
-    pub per_s: f64,
-}
-
-/// `GET /api/far`: the far senders' bridges dcontroller hosts (#190). A far
-/// sender (a PC on Wi-Fi, dsend `--bridge`) sends its audio over routed IP
-/// to a bridge on this box, which plays it into a Dante TX device of its
-/// own (dstack's `dstack-far`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Far {
-    /// One per configured far sender, in the config's order.
-    pub bridges: Vec<FarBridge>,
-}
-
-/// One far sender's bridge.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct FarBridge {
-    /// The far sender's name (the config's `sender`).
-    pub sender: String,
-    /// The bridge's Dante device name, `<sender>-bridge`.
-    pub device: String,
-    /// The far sender's address: the bridge takes only its datagrams.
-    pub sender_ip: String,
-    /// Where the bridge listens for the stream (`dsend --bridge <this>`).
-    pub stream: String,
-    /// Its process writes its status (within the last 5 s).
-    pub running: bool,
-    /// Why it ended by itself, when it did.
-    pub ended: Option<String>,
-    /// A stream plays (the sender sends).
-    pub playing: bool,
-    /// The far buffer and its fill now, ms.
-    pub buffer_ms: f64,
-    pub fill_ms: f64,
-    /// The release line's rate move against the sender's clock, ppm.
-    pub ppm: f64,
-    /// The counts of the last minute, and since the bridge started.
-    pub minute: FarCounts,
-    pub total: FarCounts,
-    /// `ok`, `warn`, `bad`, or `idle` (running, no stream).
-    pub state: String,
-    /// What is wrong, in a few words; empty when nothing is.
-    pub note: String,
-}
-
-/// A bridge's counts (dstack-far's far buffer and player).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FarCounts {
-    /// Packets that came.
-    pub received: u64,
-    /// Packets missing at first.
-    pub lost: u64,
-    /// Missing packets a resend brought in time.
-    pub recovered: u64,
-    /// Packets that came after their release.
-    pub too_late: u64,
-    /// Packets never heard: played as silence.
-    pub concealed: u64,
-    /// The Dante player's FIFO ran dry.
-    pub underruns: u64,
-    /// Times the far buffer waited and grew (a stall, or a resend after
-    /// its release; dstack-far v0.6.286, #249): a gap each, nothing lost.
-    #[serde(default)]
-    pub holds: u64,
-}
-
-/// `POST /api/far`: start, stop or restart a far sender's bridge (#190).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FarAction {
-    pub sender: String,
-    /// `start`, `stop` or `restart`.
-    pub action: String,
-}
-
-/// `POST /api/far`'s answer: always 200, `ok: false` with the reason for a
-/// refusal (the page shows it; no error status the browser would log).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FarReply {
-    pub ok: bool,
-    pub message: String,
 }

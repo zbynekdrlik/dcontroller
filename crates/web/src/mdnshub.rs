@@ -65,7 +65,9 @@ mod tests {
 
     /// Each device's state and words on the Map, and the Map's problems
     /// (their box and their words).
-    fn seen(services: &[Service]) -> (Vec<(State, String)>, Vec<(String, String)>) {
+    type Seen = (Vec<(State, String)>, Vec<(String, String)>);
+
+    fn seen(services: &[Service]) -> Seen {
         let d = rig();
         let mut g = map::build(&d, None, Span::default());
         crate::services::with_services(&mut g, services, &d, None);
