@@ -199,18 +199,19 @@ pub fn service_order(c: &Clocks) -> Vec<&dcontroller_api::DsyncNode> {
 }
 
 /// The dsync clocks in a few words for the rig's clock tile: empty when
-/// there is none to speak of; `true` when one has no usable time.
+/// there is none to speak of; `true` when one has had no usable time for a
+/// minute (#345: most such troubles pass within seconds).
 pub fn rig_summary(c: &Clocks) -> (String, bool) {
     let node_bad: Vec<&str> = c
         .nodes
         .iter()
-        .filter(|n| n.health().0 == "bad")
+        .filter(|n| n.lasting().0 == "bad")
         .map(|n| n.device.as_str())
         .collect();
     let service_bad: Vec<&str> = c
         .services
         .iter()
-        .filter(|n| n.health().0 == "bad")
+        .filter(|n| n.lasting().0 == "bad")
         .map(|n| n.node.as_str())
         .collect();
     let expected = c.services.iter().filter(|n| n.health().0 != "none").count();
@@ -320,6 +321,36 @@ mod tests {
             Some("laptop:8898")
         );
         assert_eq!(rig_summary(&c), ("dsync 2 of 2 locked".to_owned(), false));
+    }
+
+    #[test]
+    fn the_rigs_clock_tile_is_red_only_for_a_trouble_that_lasts() {
+        use dcontroller_api::{DsyncNode, HELD_MS};
+        let c = |ms: u64| Clocks {
+            nodes: vec![ClockNode {
+                device: "dsg".into(),
+                source: "none".into(),
+                ready: true,
+                ill_ms: Some(ms),
+                ..ClockNode::default()
+            }],
+            services: vec![DsyncNode {
+                node: "foh.lan:8898".into(),
+                ptp_phase_locked: Some(false),
+                unwell_ms: Some(ms),
+                ..DsyncNode::default()
+            }],
+            ..Clocks::default()
+        };
+        // For a moment: counted as not locked, no trouble yet.
+        assert_eq!(
+            rig_summary(&c(50_000)),
+            ("dsync 0 of 2 locked".to_owned(), false)
+        );
+        assert_eq!(
+            rig_summary(&c(HELD_MS)),
+            ("dsync not locked: dsg, foh.lan:8898".to_owned(), true)
+        );
     }
 
     #[test]
