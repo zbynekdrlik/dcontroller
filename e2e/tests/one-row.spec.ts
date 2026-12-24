@@ -91,10 +91,11 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await expect(row(VIDEO.obs)).toBeVisible({ timeout: 90_000 });
     const all = [VIDEO.obs, DOWN, SERVICE.at, INTERCOM.at, DEVICE, VDISPLAY.at, NOSETTINGS.at];
     // Each view its own rows (#345); the machine's own service only while
-    // it says something is wrong, beside whichever part of it stands there.
+    // it says something is wrong, beside whichever part of it stands there;
+    // the hub's Dante device in Intercom only while its leg is in trouble.
     const shown: [string, string[]][] = [
       ["audio", [DEVICE]],
-      ["intercom", [INTERCOM.at, DEVICE]],
+      ["intercom", [INTERCOM.at]],
       ["video", [VIDEO.obs, DOWN, SERVICE.at, VDISPLAY.at, NOSETTINGS.at]],
     ];
     for (const [v, its] of shown) {

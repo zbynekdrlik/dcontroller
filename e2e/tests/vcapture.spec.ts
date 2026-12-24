@@ -47,8 +47,11 @@ test("a camera's JPEG XS leg from vcapture is the strih's line, never a second o
   await expect(line.locator("path.hit > title")).toContainText(`sender: ${detail}`, { timeout: 40_000 });
   // No leg of its own: one line between the two boxes.
   await expect(page.locator(`[data-testid="map-edge"][data-edge^="#map/leg/${enc(id)}"]`)).toHaveCount(0);
-  // Its row in the camera's PC box still says the leg (review 2 of PR #291).
-  await expect(page.locator('[data-testid="map-row-why"]', { hasText: /^jxs: 1 link ok$/ })).toHaveCount(1);
+  // A leg that is fine is no line under its row (#345): the row's hover says
+  // it (review 2 of PR #291).
+  const row = page.getByTestId("map").locator(`.node.row[data-node="${id}"]`);
+  await expect(row.locator("title").first()).toContainText("jxs: 1 link ok");
+  await expect(row.getByTestId("map-row-why").filter({ hasText: "jxs" })).toHaveCount(0);
   // The service's panel: its leg's row opens that line, never a leg.
   await page.goto(`/#map/service/${enc(id)}`);
   await expect(page.getByTestId("map-title")).toContainText(id, { timeout: 30_000 });

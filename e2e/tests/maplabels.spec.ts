@@ -4,7 +4,8 @@ import { problem, scrollTo } from "../env";
 // #206 (owner, 7.12.2026): a Map line keeps its label (its latency) only
 // where it fits, off every box and every other label. The lines in trouble
 // go first and always keep theirs; then the lines of the box pointed at or
-// chosen; then the rest. A small view keeps every label, a dense one only
+// chosen; then the rest. Lines that end in one arrow and say the same share
+// one label (#345: `data-group`). A small view keeps every label, a dense one only
 // those that fit.
 //
 // The suite's namespace is a small rig. The dense one is the server's real
@@ -33,17 +34,19 @@ const map = (page: Page) => page.getByTestId("map");
 const label = (page: Page, from: string, to: string) =>
   map(page).locator(`[data-testid="map-label"][data-edge="#map/link/${from}/${to}"]`);
 
-// Lines and whether each has its label, read in one go: the drawing is
-// replaced whenever its data or the pointed box changes.
+// Lines and whether each has its label (its own or its group's), read in one
+// go: the drawing is replaced whenever its data or the pointed box changes.
 async function lines(page: Page): Promise<{ from: string; to: string; label: boolean }[]> {
   return map(page)
     .locator("svg.map")
     .evaluate((svg) => {
       const kept = new Set([...svg.querySelectorAll('[data-testid="map-label"]')].map((l) => l.getAttribute("data-edge")));
-      return [...svg.querySelectorAll('[data-testid="map-edge"]')].map((e) => ({
+      const edges = [...svg.querySelectorAll('[data-testid="map-edge"]')];
+      const said = new Set(edges.filter((e) => kept.has(e.getAttribute("data-edge"))).map((e) => e.getAttribute("data-group")));
+      return edges.map((e) => ({
         from: e.getAttribute("data-from") ?? "",
         to: e.getAttribute("data-to") ?? "",
-        label: kept.has(e.getAttribute("data-edge")),
+        label: said.has(e.getAttribute("data-group")),
       }));
     });
 }
@@ -229,7 +232,8 @@ test("a label lies over every line and under every box; a click on it chooses it
     }
     return { seen, out };
   });
-  expect(covered.seen).toBeGreaterThan(10);
+  // (One label per group of lines, in letters big enough to read.)
+  expect(covered.seen).toBeGreaterThan(5);
   expect(covered.out).toEqual([]);
   // Its line's colour: a good label edged green, the trouble one red.
   const edgeColour = (l: Locator) => l.locator("rect").evaluate((r) => getComputedStyle(r).stroke);

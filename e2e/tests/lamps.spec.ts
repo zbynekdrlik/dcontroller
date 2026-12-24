@@ -88,7 +88,7 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     // No light for it at all: its box warns, the action in its hover.
     await expect(lampLine).toHaveAttribute("data-lamp", "none", { timeout: 40_000 });
     await expect(lampLine).toHaveText("no tally light");
-    await expect(box.locator(":scope > title")).toHaveText(`${VIDEO.cam} ${HOVER}`);
+    await expect(box.locator(":scope > title")).toHaveText(`${VIDEO.cam} · video · cambox ${HOVER}`);
     await expect(box).toHaveClass(/\bwarn\b/);
     await expect(said).toHaveClass(/\bwarn\b/, { timeout: 30_000 });
     await expect(said.locator(".tile-value")).toHaveText("no tally light");

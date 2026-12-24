@@ -34,7 +34,7 @@ async function startHub(): Promise<Server> {
 }
 
 test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row and one alarm", async ({ page }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(420_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -91,7 +91,8 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
     await live(1);
     await new Promise((done) => hub!.close(done));
     hub = null;
-    await expect(row(HUB).getByTestId("map-row-words")).toHaveText("not answering", { timeout: 30_000 });
+    // A minute on the page (#345: what passes by itself is no colour).
+    await expect(row(HUB).getByTestId("map-row-words")).toHaveText("not answering", { timeout: 120_000 });
     await expect(device.locator("title").first()).not.toContainText("mDNS not through");
     await expect(page.getByTestId("map-tiles-top")).not.toContainText("mDNS not through");
     type Alarm = { key: string; words: string; project: string };
