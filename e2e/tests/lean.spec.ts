@@ -113,12 +113,14 @@ test("the menu: every-day pages on top, the rest under a closed Advanced, each p
 });
 
 test("the strip says what is wrong in whole words, each a link to it, and nothing that is fine", async ({ page }) => {
+  test.setTimeout(180_000);
   const msgs = watchConsole(page);
   await page.goto("/#map");
   const strip = page.getByTestId("map-tiles-top");
   // Nothing fine is said (#345): no entry of the strip is a good one, and a
   // device that answers is not in it.
-  await expect(strip.getByTestId("tile-clock")).toBeVisible({ timeout: 30_000 });
+  // (The silent dsync stand-in is said once it has been silent a minute.)
+  await expect(strip.getByTestId("tile-clock")).toBeVisible({ timeout: 100_000 });
   const good = async () => strip.locator("a.tile").evaluateAll((l) => l.filter((t) => t.classList.contains("ok")).map((t) => (t as HTMLElement).dataset.testid));
   expect(await good()).toEqual([]);
   await expect(strip).not.toContainText("not answering");

@@ -478,8 +478,9 @@ test("a device gets a place: the map draws the places as areas, the change is lo
       expect((await page.request.post("/api/place", { data: { device, place: "" } })).status()).toBe(200);
     }
   };
-  // A source that is not on the network: a box of the audio view (the Map's
-  // default, #124) that stays in "no place set" (the camera was one).
+  // A source that is not on the network, a box of the audio view (the Map's
+  // default, #124): with places set it has none and is only counted as
+  // offline (#345).
   const LOOSE = "dc-e2e-loose";
   const loose = (source: { channel: string; device: string } | null) =>
     page.request.post("/api/subscription", { data: { rx_device: DEVICE, rx_channel: 3, source } });
@@ -532,14 +533,15 @@ test("a device gets a place: the map draws the places as areas, the change is lo
     await page.getByTestId("place-input").fill("FOH");
     await page.getByTestId("place-save").click();
     await expect(page.getByTestId("place-note")).toHaveText(`${BRIDGE}: in FOH`);
-    await expect(map.locator(".col-title")).toHaveText(["Stage", "FOH", "no place set"]);
+    await expect(map.locator(".col-title")).toHaveText(["Stage", "FOH"]);
+    await expect(node(LOOSE)).toHaveCount(0);
     expect(await inside(BRIDGE, 1)).toBe(true);
     expect(await inside("SoundGrid", 1)).toBe(true);
     await page.screenshot({ path: "test-results/map-places.png", fullPage: true });
 
     // It stays after a reload, and the change is in the log.
     await page.reload();
-    await expect(map.locator('[data-testid="map-area"]')).toHaveCount(3, { timeout: 40_000 });
+    await expect(map.locator('[data-testid="map-area"]')).toHaveCount(2, { timeout: 40_000 });
     await expect(page.getByTestId("place-input")).toHaveValue("FOH");
     const log = await page.request.get("/api/changes").then((r) => r.json());
     const made = log.find((e: any) => e.kind === "place" && e.rx_device === BRIDGE);

@@ -91,17 +91,18 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await expect(row(VIDEO.obs)).toBeVisible({ timeout: 90_000 });
     const all = [VIDEO.obs, DOWN, SERVICE.at, INTERCOM.at, DEVICE, VDISPLAY.at, NOSETTINGS.at];
     // Each view its own rows (#345); the machine's own service only while
-    // it says something is wrong, beside whichever part of it stands there;
-    // the hub's Dante device in Intercom only while its leg is in trouble.
+    // it says something is wrong (a minute long), its own failed unit
+    // beside whichever part of it stands there; the hub's Dante device in
+    // Intercom only while its leg is in trouble.
     const shown: [string, string[]][] = [
-      ["audio", [DEVICE]],
-      ["intercom", [INTERCOM.at]],
+      ["audio", [DEVICE, SERVICE.at]],
+      ["intercom", [INTERCOM.at, SERVICE.at]],
       ["video", [VIDEO.obs, DOWN, SERVICE.at, VDISPLAY.at, NOSETTINGS.at]],
     ];
     for (const [v, its] of shown) {
       await page.getByTestId(`map-layer-${v}`).click();
       await expect(page.getByTestId(`map-layer-${v}`)).toHaveAttribute("aria-pressed", "true");
-      await expect.poll(rows, { timeout: 30_000, message: v }).toEqual(expect.arrayContaining(its));
+      await expect.poll(rows, { timeout: 100_000, message: v }).toEqual(expect.arrayContaining(its));
       const others = all.filter((id) => !its.includes(id) && id !== SERVICE.at);
       expect((await rows()).filter((id) => others.includes(id ?? "")), v).toEqual([]);
     }
@@ -114,14 +115,20 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await expect(map.locator(`[data-node="${OBS}"]`)).toHaveCount(0);
     await expect(map.locator(`[data-service="${OBS}"]`)).toHaveCount(1);
 
-    // The stopped one: its machine's row says it, in amber; the other
-    // problem of the machine too.
+    // The stopped one: its machine's row says it in its own view, in amber,
+    // and the machine's own problem in every one.
+    const failed = /^rig-awake\.service is failed /;
+    await expect(row(SERVICE.at).getByTestId("map-row-words")).toHaveText("warning");
+    await expect(why(SERVICE.at)).toHaveText([failed]);
+    await page.getByTestId("map-layer-intercom").click();
     await expect(row(SERVICE.at).getByTestId("map-row-words")).toHaveText("warning");
     await expect(why(SERVICE.at)).toHaveCount(2);
     await expect(why(SERVICE.at).first()).toHaveText(/^intercom-cambox: /);
+    await expect(why(SERVICE.at).last()).toHaveText(failed);
     await expect(why(SERVICE.at).first()).toHaveClass(/\bwarn\b/);
     expect(await row(SERVICE.at).locator("title").first().textContent()).toContain(cam2.problems[0]);
     // The one that runs and does not answer stays a problem.
+    await page.getByTestId("map-layer-video").click();
     await expect(row(DOWN).getByTestId("map-row-words")).toHaveText("not answering");
 
     // The OBS's own problem under its one row.

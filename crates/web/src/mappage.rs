@@ -852,7 +852,7 @@ pub fn MapPage() -> impl IntoView {
                         }}</span>
                         <span title="Late packets: three a minute or more, or a bridge's underruns: audio lost. On the Video view: frames damaged or lost in the window, or a JPEG XS link its node judges bad in its newest 5 s."><i class="bad"></i>{move || match m.layer.get() {
                             map::Layer::Video => format!("frames damaged or lost in the last {}", m.span.get().words()),
-                            _ => "3 or more".to_owned(),
+                            _ => format!("3+ a minute in the last {}", m.span.get().words()),
                         }}</span>
                         <span><i class="unknown"></i>"not measured"</span>
                     </div>

@@ -292,15 +292,14 @@ test("parts joined to a machine stand in one frame as rows, each view its own; a
       await expect(box(id)).toHaveCount(0);
     };
     for (const id of PICTURE) await named(id);
-    // The intercom: the hub with its Dante device under it, by its name
-    // with "Dante" (#280), and its own leg box (the phone) inside the
-    // frame, no line to it; what its other legs reach.
+    // The intercom: the hub with its own leg box (the phone) inside the
+    // frame, no line to it; what its other legs reach. Its Dante device
+    // stands here only while the hub's leg into it is in trouble (#345).
     await view(page, "intercom");
     await expect(row(INTERCOM.at)).toBeVisible();
     await named(INTERCOM.at);
     await expect(row(INTERCOM.at).locator("text.name")).toContainText("intercom");
-    await expect(row(DEVICE)).toHaveClass(/\bsub\b/);
-    await expect(row(DEVICE).locator("text.name")).toHaveText(new RegExp(`^Dante ${DEVICE}`));
+    await expect(row(DEVICE)).toHaveCount(0);
     await expect(map.locator('.node.leg.row[data-node="phone-e2e"]')).toHaveClass(/\bsub\b/);
     await expect(map.locator('g.edge[data-to="phone-e2e"]')).toHaveCount(0);
     for (const id of [VIDEO.obs, VDISPLAY.at, NOSETTINGS.at]) await expect(row(id), id).toHaveCount(0);

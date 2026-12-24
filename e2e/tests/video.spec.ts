@@ -217,8 +217,9 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await page.getByTestId("map-layer-audio").click();
   await expect(page).toHaveURL(/#map\/links$/);
   await expect(page.getByTestId("map-links-panel")).toBeVisible();
-  // A Dante line has no amber (#206): the Audio legend has no such key.
-  await expect(page.locator(".legend i.warn")).toHaveCount(0);
+  // A Dante line's amber is its late packets by the minute (#345).
+  await expect(page.locator(".legend i.warn")).toHaveCount(1);
+  await expect(page.locator(".legend")).toContainText("late a minute");
   await expect(row).toHaveCount(0);
   await expect(page.locator('[data-testid="map-links"] [data-edge^="#map/link/"]').first()).toBeVisible();
   expect(msgs).toEqual([]);

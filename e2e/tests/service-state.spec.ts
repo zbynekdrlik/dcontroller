@@ -67,7 +67,8 @@ test("a service that names its machine stands in it; it is switched off and on i
     const shown: [string, string[]][] = [
       ["audio", [DEVICE]],
       ["video", [SERVICE.at, VDISPLAY.at, NOSETTINGS.at]],
-      ["intercom", [INTERCOM.at]],
+      // The hub's screen leg ends at the double's service.
+      ["intercom", [INTERCOM.at, SERVICE.at]],
     ];
     for (const [view, rows] of shown) {
       await page.getByTestId(`map-layer-${view}`).click();
