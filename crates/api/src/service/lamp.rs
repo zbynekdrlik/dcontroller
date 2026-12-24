@@ -208,6 +208,38 @@ mod tests {
     }
 
     #[test]
+    fn a_lamp_not_in_use_is_no_lamp_and_no_letters_light() {
+        // #345: an old light's leg kept in the list as `off` is no
+        // working light of its camera, nor one on WiFi.
+        let s = svc(json!({
+            "app": "strih-tally", "health": "ok",
+            "set_number": "PUT /api/tally/<A-Z>/number",
+            "links": [
+                {"id": "a", "to": "cam3", "kind": "tally", "driven_by": "wifi", "state": "off"},
+                {"id": "b", "to": "cam7", "kind": "tally", "driven_by": "cambox", "state": "on"},
+                {"id": "c1", "to": "cam5", "kind": "tally", "letter": "C", "health": "ok",
+                    "state": "off"},
+                {"id": "c2", "to": "cam2", "kind": "tally", "letter": "C", "health": "warn"},
+                {"id": "d", "to": "cam6", "kind": "tally", "letter": "D", "state": "off"},
+            ],
+        }));
+        let to: Vec<String> = s.lamps().unwrap().into_iter().map(|l| l.to).collect();
+        assert_eq!(to, ["cam7", "cam2"]);
+        let lights: Vec<(String, bool, Option<String>)> = s
+            .tally_lights()
+            .into_iter()
+            .map(|t| (t.letter, t.connected, t.camera))
+            .collect();
+        assert_eq!(
+            lights,
+            [
+                ("C".to_owned(), true, Some("cam2".to_owned())),
+                ("D".to_owned(), false, None),
+            ]
+        );
+    }
+
+    #[test]
     fn a_lamp_is_weak_only_on_wifi_below_minus_70() {
         let lamp = |by: Option<&str>, rssi: Option<i64>| Lamp {
             id: "x".into(),
