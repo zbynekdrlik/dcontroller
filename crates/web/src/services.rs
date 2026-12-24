@@ -140,7 +140,7 @@ pub fn now(s: &Service) -> (State, &'static str, String) {
 /// of its kind: the kind leads its hover (#206, owner 7.12.2026). A weak
 /// lamp's words are also its label (#265). A leg not in use (`Link::off`,
 /// #345: a camera of the other venue in the hub's list) makes no box of its
-/// own; to a box the Map has it is a grey line that says "off".
+/// own; to a box the Map has it is a grey line, "off" in its panel.
 fn with_legs(
     g: &mut Graph,
     services: &[Service],

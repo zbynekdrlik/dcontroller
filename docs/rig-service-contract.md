@@ -37,7 +37,7 @@ A reader ignores fields it does not know. A writer never changes the meaning of 
    - `to` is a name on the Map.
    - `kind` is free text: vban, dante, hdmi and so on.
    - `latency_ms` is the leg's one-way latency in ms. Leave it out when unknown.
-   - `state` is optional; without it the leg is `on`. Say `off` for a leg nobody uses now: what it reaches is not at this venue (a camera that has no address here), or it is switched off on purpose. dcontroller then draws a grey line that says "off" to a box the Map has and no box where it has none, and judges nothing by the leg's `health`. A leg that is used and broken stays `on` with `health: "bad"` and its reason in `problems`: never `off`.
+   - `state` is optional; without it the leg is `on`. Say `off` for a leg nobody uses now: what it reaches is not at this venue (a camera that has no address here), or it is switched off on purpose. dcontroller then draws a grey line to a box the Map has and no box where it has none, says "off" in the panels, and judges nothing by the leg's `health`. A leg that is used and broken stays `on` with `health: "bad"` and its reason in `problems`: never `off`.
 
 ## 2. The machine it runs on (new)
 

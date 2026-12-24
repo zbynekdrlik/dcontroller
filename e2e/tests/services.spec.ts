@@ -334,7 +334,7 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
 // A leg not in use (#345, owner 24.12.2026: the hub at SNV showed four
 // cameras of the other venue as green rows): its service says `state: off`.
 // What the Map has no box for gets none; to a box it has the line is grey
-// and says "off"; the service's panel lists it as off, with nothing to open.
+// with no label; its panel and its service's say off, nothing to open there.
 test("a leg not in use is no green row on the Map, and its service's panel says off", async ({ page }) => {
   test.setTimeout(120_000);
   const msgs: string[] = [];
@@ -358,7 +358,7 @@ test("a leg not in use is no green row on the Map, and its service's panel says 
     await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveCount(0, { timeout: 30_000 });
     await expect(edge("phone")).toHaveCount(0);
     await expect(edge("cam")).toHaveAttribute("data-state", "unknown", { timeout: 30_000 });
-    await expect(label("cam")).toHaveText("off");
+    await expect(label("cam")).toHaveCount(0);
     await expect(edge("desk")).toHaveAttribute("data-state", "ok");
 
     await page.goto(`/#map/service/${encodeURIComponent(INTERCOM.at)}`);
