@@ -109,6 +109,9 @@ struct Camera {
     damaged: Value,
     lost: Value,
     dropped: Value,
+    /// Those of `dropped` whose slot has a newer one: the camera sends
+    /// more than the program takes (zbynekdrlik/vswitcher#50).
+    surplus: Value,
     repeated: Value,
     /// From the capture to the program (asked for in #329); a line without
     /// it is not measured.
@@ -182,6 +185,14 @@ fn line(camera: String, c: Camera, node: &str, run_id: &str) -> ConnRead {
         _ => ("", None),
     };
     let judged = !ndi && !health.is_empty();
+    // Late is what missed its slot, never a faster camera's surplus. NDI
+    // comes at the camera's own rate: without the surplus said, nobody
+    // knows how many were late (#355).
+    let late = match (c.dropped.as_u64(), c.surplus.as_u64()) {
+        (Some(dropped), Some(surplus)) => json!(dropped.saturating_sub(surplus)),
+        (_, None) if ndi => Value::Null,
+        _ => c.dropped,
+    };
     ConnRead {
         id: format!("{kind}:{node}:{input}"),
         source: camera,
@@ -193,7 +204,7 @@ fn line(camera: String, c: Camera, node: &str, run_id: &str) -> ConnRead {
         frames_lost: count(&c.lost),
         slices_concealed: count(&c.damaged),
         frames_duplicated: count(&c.repeated),
-        jxs_dropped_unread: c.dropped,
+        jxs_dropped_unread: late,
         frames_received: c.received,
         resend_hold_ms: c.resend_hold_ms,
         jxs_asked_datagrams: c.asked,
