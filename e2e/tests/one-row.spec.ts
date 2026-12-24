@@ -47,7 +47,7 @@ function watchConsole(page: Page): string[] {
 }
 
 test("a PC box has one row per app: the OBS's video node and service, the config's service a machine lists elsewhere, none for a stopped one", async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(480_000);
   const msgs = watchConsole(page);
   const fake = (path: string, data?: object) => page.request.post(`http://${SERVICE.at}${path}`, data ? { data } : {});
   const obs = (problem?: string) => page.request.get(`http://${VIDEO.nodes}/_test/obs${problem ? `?problem=${encodeURIComponent(problem)}` : ""}`);
@@ -75,7 +75,10 @@ test("a PC box has one row per app: the OBS's video node and service, the config
   expect((await obs()).ok()).toBe(true);
   await expect.poll(ids, { timeout: 30_000 }).toEqual([...CONFIG].sort());
   try {
-    const listed = [entry(strih, "obs", OBS), entry(strih, "strih-tally", TWICE, NOSETTINGS.app), stopped, entry(cam5, "bkshading-relay", DOWN)];
+    // Its own status service too, as every real one lists itself: a problem
+    // under that id is the PC's own.
+    const own = entry(cam2, "mediabox-status", SERVICE.at);
+    const listed = [entry(strih, "obs", OBS), entry(strih, "strih-tally", TWICE, NOSETTINGS.app), stopped, entry(cam5, "bkshading-relay", DOWN), own];
     expect((await fake("/_test/status", machine(listed))).ok()).toBe(true);
     // Found: the OBS and the one that does not answer, nothing else.
     await expect.poll(ids, { timeout: 30_000 }).toEqual([...CONFIG, OBS, DOWN].sort());
@@ -131,9 +134,9 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await page.getByTestId("map-layer-video").click();
     await expect(row(DOWN).getByTestId("map-row-words")).toHaveText("not answering");
 
-    // The OBS's own problem under its one row.
+    // The OBS's own problem under its one row, once it has lasted a minute.
     expect((await obs(PROBLEM)).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("warning", { timeout: 30_000 });
+    await expect(one.getByTestId("map-row-words")).toHaveText("warning", { timeout: 90_000 });
     const said = why(VIDEO.obs).filter({ hasText: PROBLEM });
     await expect(said).toHaveCount(1);
     await expect(said).toHaveClass(/\bwarn\b/);
@@ -179,7 +182,7 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     const dead = { ...alive, active: "inactive", state: null, health: null, units: [{ ...alive.units[0], active: "inactive" }] };
     expect((await obsDies()).ok()).toBe(true);
     expect((await fake("/_test/status", machine([dead, ...rest]))).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("not answering", { timeout: 30_000 });
+    await expect(one.getByTestId("map-row-words")).toHaveText("not answering", { timeout: 90_000 });
     await expect.poll(async () => (await services()).find((s) => s.id === OBS)?.age_s ?? -1, { timeout: 30_000 }).toBeGreaterThan(14);
     await expect(one.getByTestId("map-row-words")).toHaveText("not answering");
     // It is back.

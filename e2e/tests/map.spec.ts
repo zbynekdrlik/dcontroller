@@ -89,7 +89,7 @@ test("the map is the start page: every device a box, every connection a line, a 
   // lines in trouble; nothing that is fine.
   const top = page.getByTestId("map-tiles-top");
   await expect(top.getByTestId("tile-clock")).toContainText("Clock", { timeout: 30_000 });
-  await expect(top.getByTestId("tile-clock")).toContainText("dsync not locked: ");
+  await expect(top.getByTestId("tile-clock")).toContainText("dsync newer than dcontroller reads: ");
   await expect(top.getByTestId("tile-clock")).toContainText(DSYNC.down);
   await expect(top.getByTestId("tile-clock")).toHaveClass(/\bbad\b/);
   // Class and testid read in one go (a tile's element is reused by

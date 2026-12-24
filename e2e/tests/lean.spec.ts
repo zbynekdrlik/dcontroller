@@ -123,7 +123,10 @@ test("the strip says what is wrong in whole words, each a link to it, and nothin
   await expect(strip.getByTestId("tile-clock")).toBeVisible({ timeout: 100_000 });
   const good = async () => strip.locator("a.tile").evaluateAll((l) => l.filter((t) => t.classList.contains("ok")).map((t) => (t as HTMLElement).dataset.testid));
   expect(await good()).toEqual([]);
-  await expect(strip).not.toContainText("not answering");
+  // (The clock's entry may name the silent dsync stand-in: only the device's
+  // own entry is looked at.)
+  const silent = problem(page, DEVICE).filter({ hasText: "not answering" });
+  await expect(silent).toHaveCount(0);
 
   // A device that does not answer: the strip names it (warn) and opens it;
   // the server's real answer, that one device's error set.
@@ -147,7 +150,7 @@ test("the strip says what is wrong in whole words, each a link to it, and nothin
   // Answering again: the entry goes.
   await page.unroute("**/api/devices");
   await page.goto("/#map");
-  await expect(strip).not.toContainText("not answering", { timeout: 15_000 });
+  await expect(silent).toHaveCount(0, { timeout: 15_000 });
 
   // Each other trouble in its words, with its way to it: the server's real
   // answers passed on with one figure changed.
