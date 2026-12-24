@@ -16,6 +16,7 @@ pub mod history;
 pub mod infopoll;
 pub mod known;
 pub mod latency;
+pub mod losses;
 pub mod machine;
 pub mod mapshow;
 pub mod mdns;
@@ -263,6 +264,8 @@ pub struct Shared {
     pub mdns: std::sync::Arc<mdns::Watch>,
     /// Every dstack device's newest clock figures (#124).
     pub clocks: clocks::Latest,
+    /// Every dstack device's newest loss figures (#340).
+    pub losses: losses::Latest,
     /// Every configured dsync service node's newest status (#124).
     pub dsync: dsync::Latest,
     pub video: video::Latest,
@@ -700,6 +703,10 @@ async fn clocks_now(State(s): State<Shared>) -> axum::Json<dcontroller_api::Cloc
         services: dsync::snapshot(&s.dsync, now),
         ..clocks::snapshot(&s.clocks, now)
     })
+}
+
+async fn losses_now(State(s): State<Shared>) -> axum::Json<dcontroller_api::losses::Losses> {
+    axum::Json(losses::snapshot(&s.losses, std::time::Instant::now()))
 }
 
 /// A page or thing opened (#142): kept so the design can follow use.
@@ -1256,6 +1263,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/usage", get(usage).post(record_use))
         .route("/api/usage/controls", post(record_controls))
         .route("/api/clocks", get(clocks_now))
+        .route("/api/losses", get(losses_now))
         .route("/api/meters/{device}", get(meter_report))
         .route("/api/levels", get(levels_report))
         .route("/api/mdns", get(mdns_report))

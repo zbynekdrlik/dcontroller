@@ -159,6 +159,8 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     );
     let clocks = dcontroller::clocks::Latest::default();
     dcontroller::clocks::start(Arc::clone(&dante), Arc::clone(&clocks), Arc::clone(&stop));
+    let losses = dcontroller::losses::Latest::default();
+    dcontroller::losses::start(Arc::clone(&dante), Arc::clone(&losses), Arc::clone(&stop));
     let dsync = dcontroller::dsync::Latest::default();
     dcontroller::dsync::start(
         &cfg.dsync_nodes,
@@ -242,6 +244,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         far,
         elsewhere,
         clocks,
+        losses,
         dsync,
         video,
         dante,

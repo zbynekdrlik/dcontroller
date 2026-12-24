@@ -10,6 +10,7 @@ fn shared(history: Arc<Store>, alarms: Alarms) -> Shared {
     let log = std::env::temp_dir().join("dc-alarms-no-change-is-logged.jsonl");
     Shared {
         clocks: Arc::default(),
+        losses: Arc::default(),
         dsync: Arc::default(),
         video: Arc::default(),
         dante: Arc::default(),

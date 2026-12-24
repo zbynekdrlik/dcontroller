@@ -477,7 +477,7 @@ pub fn automatic_links(d: &Device) -> bool {
 
 /// Whether `d` runs dstack `first` or newer (its ARC record's
 /// `dstack_vers`).
-fn runs(d: &Device, first: Version) -> bool {
+pub(crate) fn runs(d: &Device, first: Version) -> bool {
     d.txt
         .get(VERSION_KEY)
         .and_then(|v| Version::parse(v))
