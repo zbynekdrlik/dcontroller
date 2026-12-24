@@ -3,7 +3,7 @@
 //! went by before its services named it, else in its first part's. Pure:
 //! read off the graph's `places` (name, place); nothing here writes one.
 
-use super::{Graph, NodeKind, machine_node_of, root};
+use super::{Graph, NodeKind, machine_node_of, root, rows_of};
 
 /// Where box `i`'s place is kept in `g.places`: under its own name. A
 /// machine (#260) with no place of its own takes the place kept under the
@@ -21,6 +21,20 @@ pub(crate) fn placed_at(g: &Graph, i: usize) -> Option<usize> {
     place_at(g, &n.name)
         .or_else(|| n.went_by.as_deref().and_then(|w| place_at(g, w)))
         .or_else(|| n.parts.iter().find_map(|p| place_at(g, p)))
+}
+
+/// Whether box `i` has a place by its own name, the one it went by, or a
+/// row view `g` itself has: a place only another view's part gives its PC
+/// ([`placed_at`]) is no reason to draw a device that is not there (#345).
+pub(super) fn placed_here(g: &Graph, i: usize) -> bool {
+    let n = &g.nodes[i];
+    place_at(g, &n.name).is_some()
+        || n.went_by
+            .as_deref()
+            .is_some_and(|w| place_at(g, w).is_some())
+        || rows_of(g, i)
+            .into_iter()
+            .any(|r| place_at(g, &g.nodes[r].name).is_some())
 }
 
 /// Where the place of the name `name` is kept in `g.places`. A name

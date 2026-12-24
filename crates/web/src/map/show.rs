@@ -8,8 +8,9 @@
 
 use dcontroller_api::{DeviceShow, MapShow};
 
+use super::places::placed_here;
 use super::views::{machine_of, rows_of, sub, unit};
-use super::{Graph, NodeKind, State, in_trouble, placed_at};
+use super::{Graph, NodeKind, State, in_trouble};
 
 /// The chips' state: the boxes left out drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -98,7 +99,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
                         && n.ready.is_empty()
                         && !n.elsewhere
                         && !in_trouble(g, i)
-                        && placed_at(g, unit(g, i)).is_none();
+                        && !placed_here(g, unit(g, i));
                     if homeless {
                         MapShow::WhenOn
                     } else {
@@ -495,5 +496,36 @@ mod tests {
             before.width
         );
         assert!(!after.titles.iter().any(|(_, t)| t == "Stage"));
+    }
+
+    #[test]
+    fn a_device_off_the_network_is_drawn_for_a_place_of_its_own_view_only() {
+        // #345: a PC stands by the place of any of its parts, in every
+        // view; a place its video node has draws no Dante device that is
+        // not there and has none.
+        let mut g = super::super::testkit::machine_rig();
+        let gone = |g: &Graph, name: &str| {
+            let i = g.nodes.iter().position(|n| n.name == name).unwrap();
+            (i, g.nodes[i].of)
+        };
+        let (desk, m) = gone(&g, "desk");
+        assert!(m.is_some(), "a row of `strih`");
+        g.nodes[desk].kind = NodeKind::Missing;
+        g.edges.retain(|e| e.from != desk && e.to != desk);
+        let off = |places: &[&str]| {
+            let mut g = g.clone();
+            g.places = places
+                .iter()
+                .map(|p| ((*p).to_owned(), "Regie".to_owned()))
+                .collect();
+            apply(&only(&g, Layer::Audio), &[], Reveal::default()).offline
+        };
+        let hidden = off(&["10.9.9.9:8790"]);
+        assert!(hidden.contains(&"desk".to_owned()), "{hidden:?}");
+        // Its own place, its PC's.
+        for place in ["desk", "strih"] {
+            let hidden = off(&[place]);
+            assert!(!hidden.contains(&"desk".to_owned()), "{place}: {hidden:?}");
+        }
     }
 }

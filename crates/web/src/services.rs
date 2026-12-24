@@ -224,9 +224,7 @@ fn with_legs(
                 kind: l.kind.clone(),
                 arrows: l.arrows(),
             }),
-            words: weak
-                .clone()
-                .or_else(|| (l.off && !gone).then(|| "off".to_owned())),
+            words: weak.clone().or_else(|| l.off.then(|| "off".to_owned())),
             more: String::new(),
             trouble: weak,
         });

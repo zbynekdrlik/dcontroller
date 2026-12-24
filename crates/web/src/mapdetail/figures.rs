@@ -186,7 +186,8 @@ fn service(d: Detail, id: &str, whole: bool) -> AnyView {
         let (state, word, why) = crate::services::now(x);
         let ill = state >= map::State::Warn;
         let lamps = x.lamps().unwrap_or_default();
-        let legs = x.links();
+        // Those in use (#345): the rest is no connection of now.
+        let legs: Vec<_> = x.links().into_iter().filter(|l| !l.off).collect();
         let bad_legs = legs
             .iter()
             .filter(|l| {

@@ -101,8 +101,8 @@ impl Service {
     /// Its lamps (#265), in its status's order: `None` while they are
     /// unknown — no tally service (its status names no `set_number`), not
     /// answering, or switched off — so unknown is never a fault. A lamp is
-    /// a leg ([`leg_entries`]) of kind [`LAMP_KIND`]. Fields of the wrong
-    /// type read as missing.
+    /// a leg ([`leg_entries`]) of kind [`LAMP_KIND`] that is in use
+    /// ([`super::Link::off`]). Fields of the wrong type read as missing.
     pub fn lamps(&self) -> Option<Vec<Lamp>> {
         if !takes_tally(&self.status) || self.error.is_some() || self.off() {
             return None;
@@ -110,6 +110,7 @@ impl Service {
         let lamps = leg_entries(&self.status)
             .into_iter()
             .filter(|(_, _, v)| v.get("kind").and_then(Value::as_str) == Some(LAMP_KIND))
+            .filter(|(_, _, v)| !super::leg_off(v))
             .map(|(id, to, v)| Lamp {
                 id,
                 to,
@@ -205,6 +206,38 @@ mod tests {
         let of_lamps: Vec<(String, String)> =
             lamps.iter().map(|l| (l.id.clone(), l.to.clone())).collect();
         assert_eq!(of_lamps, legs);
+    }
+
+    #[test]
+    fn a_lamp_not_in_use_is_no_lamp_and_no_letters_light() {
+        // #345: an old light's leg kept in the list as `off` is no
+        // working light of its camera, nor one on WiFi.
+        let s = svc(json!({
+            "app": "strih-tally", "health": "ok",
+            "set_number": "PUT /api/tally/<A-Z>/number",
+            "links": [
+                {"id": "a", "to": "cam3", "kind": "tally", "driven_by": "wifi", "state": "off"},
+                {"id": "b", "to": "cam7", "kind": "tally", "driven_by": "cambox", "state": "on"},
+                {"id": "c1", "to": "cam5", "kind": "tally", "letter": "C", "health": "ok",
+                    "state": "off"},
+                {"id": "c2", "to": "cam2", "kind": "tally", "letter": "C", "health": "warn"},
+                {"id": "d", "to": "cam6", "kind": "tally", "letter": "D", "state": "off"},
+            ],
+        }));
+        let to: Vec<String> = s.lamps().unwrap().into_iter().map(|l| l.to).collect();
+        assert_eq!(to, ["cam7", "cam2"]);
+        let lights: Vec<(String, bool, Option<String>)> = s
+            .tally_lights()
+            .into_iter()
+            .map(|t| (t.letter, t.connected, t.camera))
+            .collect();
+        assert_eq!(
+            lights,
+            [
+                ("C".to_owned(), true, Some("cam2".to_owned())),
+                ("D".to_owned(), false, None),
+            ]
+        );
     }
 
     #[test]
