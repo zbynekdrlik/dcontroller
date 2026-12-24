@@ -42,17 +42,24 @@ async function middleOf(l: Locator): Promise<{ x: number; y: number }> {
 // there, no box, line or label (the drawing can be higher than the window,
 // #345, so a corner of it can be off the screen).
 async function free(page: Page): Promise<{ x: number; y: number }> {
-  const at = await page.getByTestId("map").locator("svg.map").evaluate((svg) => {
-    const b = svg.getBoundingClientRect();
-    for (let y = Math.min(b.bottom, innerHeight) - 24; y > Math.max(b.top, 0); y -= 12) {
-      for (let x = Math.max(b.left, 0) + 4; x < Math.min(b.right, innerWidth) - 4; x += 24) {
-        if (document.elementFromPoint(x, y) === svg) return { x, y };
-      }
-    }
-    return null;
-  });
-  if (!at) throw new Error("no free point on the drawing");
-  return at;
+  for (let i = 0; i < 50; i++) {
+    const at = await page
+      .getByTestId("map")
+      .locator("svg.map")
+      .evaluate((svg) => {
+        const b = svg.getBoundingClientRect();
+        for (let y = Math.min(b.bottom, innerHeight) - 24; y > Math.max(b.top, 0); y -= 12) {
+          for (let x = Math.max(b.left, 0) + 4; x < Math.min(b.right, innerWidth) - 4; x += 24) {
+            if (document.elementFromPoint(x, y) === svg) return { x, y };
+          }
+        }
+        return null;
+      })
+      .catch(() => null);
+    if (at) return at;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("no free point on the drawing");
 }
 
 // A point on a line itself (a curve's box has its centre off the curve)

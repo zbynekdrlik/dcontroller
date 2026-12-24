@@ -109,7 +109,8 @@ test("the clock tab lists every device's clock status as the server read it", as
   await expect(up.getByTestId("dsync-service-state")).toHaveText("locked · phase error 3.2 µs");
   await expect(up).toContainText("LOCK");
   await expect(up).toContainText("00:1d:c1:aa:bb:cc · 10.199.0.200");
-  await expect(down).toHaveAttribute("data-state", "bad");
+  // A trouble counts once it lasts a minute (#345).
+  await expect(down).toHaveAttribute("data-state", "bad", { timeout: 75_000 });
   await expect(down.getByTestId("dsync-service-state")).toContainText("no answer");
   // The one in trouble reads first.
   await expect(page.getByTestId("dsync-service").first()).toHaveAttribute("data-name", DSYNC.down);
@@ -124,7 +125,7 @@ test("the clock tab lists every device's clock status as the server read it", as
   await expect(up.getByTestId("dsync-service-version")).toHaveText("0.9.4");
   // A node that never answered says nothing of its dsync, old or not.
   await expect(down.getByTestId("dsync-service-version")).toHaveText("–");
-  await expect(newer).toHaveAttribute("data-state", "bad");
+  await expect(newer).toHaveAttribute("data-state", "bad", { timeout: 75_000 });
   await expect(newer.getByTestId("dsync-service-state")).toHaveText(
     "its status is schema 2, newer than this dcontroller reads (1): update dcontroller",
   );

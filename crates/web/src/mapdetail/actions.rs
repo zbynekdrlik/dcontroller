@@ -235,10 +235,16 @@ pub(super) fn node_of_service(
     })
 }
 
-/// What a device's actions read of the drawing and of the lines' figures,
-/// which change with every read.
+/// What the actions read of the drawing and of the lines' figures, which
+/// change with every read. Read there, every read made the actions anew: a
+/// button replaced between its press and its release took no click
+/// (`resend.spec.ts` on a busy machine).
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Drawn {
+    /// A Dante line's receiver answers for its resend link (#219).
+    resend: bool,
+    /// A video line's two ends.
+    ends: Option<(String, String)>,
     /// It is a video node with a box of its own.
     video_box: bool,
     /// The rig service that is the same program (#259, an OBS box's).
@@ -249,14 +255,31 @@ pub(super) struct Drawn {
     orphans: Vec<String>,
 }
 
-/// [`Drawn`] of the device chosen.
+/// [`Drawn`] of what is chosen.
 pub(super) fn drawn_of(
     all: Memo<map::Graph>,
     m: super::MapCtl,
     shown: Memo<Option<map::Sel>>,
 ) -> Drawn {
-    let Some(map::Sel::Device { name }) = shown.get() else {
-        return Drawn::default();
+    let name = match shown.get() {
+        Some(map::Sel::Device { name }) => name,
+        Some(map::Sel::Link { from, to }) => {
+            let resend = m.links.with(|l| {
+                crate::resend::switchable(l.as_ref().and_then(|r| r.as_ref().ok()), &from, &to)
+            });
+            return Drawn {
+                resend,
+                ..Drawn::default()
+            };
+        }
+        Some(map::Sel::Video { id }) => {
+            return Drawn {
+                ends: super::rows::video_of(m, &id)
+                    .map(|c| (map::video_from(&c).to_owned(), c.sink)),
+                ..Drawn::default()
+            };
+        }
+        _ => return Drawn::default(),
     };
     all.with(|g| {
         let node = map::video_node_of(g, &name).map(|i| &g.nodes[i]);
@@ -275,6 +298,8 @@ pub(super) fn drawn_of(
             Some(on.map(|x| x.from.clone()).collect())
         });
         Drawn {
+            resend: false,
+            ends: None,
             video_box: node.is_some(),
             program: node.and_then(|n| n.program.as_ref()).map(|p| p.id.clone()),
             orphans: orphans.unwrap_or_default(),
@@ -301,10 +326,7 @@ pub(super) fn actions(d: Detail) -> AnyView {
             let changes = format!("#changes/{}", map::encode(&to));
             // Its resend switch (#219): only when the receiver answers and
             // the switch does something.
-            let answers = d.m.links.with(|l| {
-                crate::resend::switchable(l.as_ref().and_then(|r| r.as_ref().ok()), &from, &to)
-            });
-            let switch = answers.then(|| view! { <crate::resend::Switch from=from.clone() to=to.clone()/> });
+            let switch = d.drawn.get().resend.then(|| view! { <crate::resend::Switch from=from.clone() to=to.clone()/> });
             view! {
                 {switch}
                 <a class="act" href=dev(&to) data-testid="map-act-latency">{format!("Change the latency of {to}")}</a>
@@ -319,9 +341,11 @@ pub(super) fn actions(d: Detail) -> AnyView {
             <a class="act" href=dev(&device) data-testid="map-act-device">{format!("Device {device}")}</a>
         }
         .into_any(),
-        map::Sel::Video { id } => super::rows::video_of(d.m, &id)
-            .map(|c| {
-                let (a, b) = (map::video_from(&c).to_owned(), c.sink);
+        map::Sel::Video { .. } => d
+            .drawn
+            .get()
+            .ends
+            .map(|(a, b)| {
                 view! {
                     <a class="act" href=dev(&a) data-testid="map-act-from">{format!("Device {a}")}</a>
                     <a class="act" href=dev(&b) data-testid="map-act-to">{format!("Device {b}")}</a>
@@ -390,6 +414,7 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         video_box,
         program,
         orphans,
+        ..
     } = d.drawn.get();
     // Renamed outside dcontroller, receivers left on the old name (#217):
     // on the card of either name.

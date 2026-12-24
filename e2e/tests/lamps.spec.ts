@@ -126,7 +126,8 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     await expect(box).toBeVisible({ timeout: 30_000 });
     await expect(lampLine).toHaveCount(0, { timeout: 30_000 });
     await expect(box).not.toHaveClass(/\b(warn|bad)\b/);
-    await expect(box.locator(":scope > title")).toHaveText(VIDEO.cam);
+    // Its hover says what it is, nothing wrong (#345).
+    await expect(box.locator(":scope > title")).toHaveText(`${VIDEO.cam} · video · cambox`);
     await expect(page.getByTestId("map-state")).toHaveText("ok");
     await expect(page.getByTestId("map-state")).not.toHaveAttribute("title", /./);
     await expect(leg).toHaveAttribute("data-state", "ok");

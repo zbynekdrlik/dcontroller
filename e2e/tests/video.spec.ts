@@ -386,13 +386,11 @@ test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its
   await expect(quality.locator(".s")).toHaveText("no window yet (cap 4)");
   await expect(quality).toHaveClass(/\bbad\b/);
 
-  // The OBS box: its program output's quality is its badge, ok, and a
-  // figure of its panel.
+  // The OBS box: its program output's quality is a figure of its panel, no
+  // word on the box while it is fine (#345).
   const obs = map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"]`);
-  const out = obs.locator('[data-testid="map-node-out"]');
-  await expect(out).toHaveText("out 8 bpp");
-  await expect(out).toHaveAttribute("data-state", "ok");
-  await expect(out).not.toHaveClass(/\b(warn|bad)\b/);
+  await expect(obs).toBeVisible();
+  await expect(obs.locator('[data-testid="map-node-out"]')).toHaveCount(0);
   await obs.locator("rect").first().click({ force: true });
   await expect(page.getByTestId("map-title")).toHaveText(VIDEO.obs);
   const encoder = page.getByTestId("map-fig-encoder");
