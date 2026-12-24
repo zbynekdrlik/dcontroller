@@ -241,6 +241,7 @@ mod tests {
         let id = Some([7; 8]);
         assert_eq!(id_to_ask(&dev(id, Some("0.6.332"))), id);
         assert_eq!(id_to_ask(&dev(id, Some("0.7.0"))), id);
+        assert_eq!(id_to_ask(&dev(id, Some("1.0.0"))), id);
         assert_eq!(id_to_ask(&dev(id, Some("0.6.331"))), None);
         assert_eq!(id_to_ask(&dev(id, None)), None);
         assert_eq!(id_to_ask(&dev(None, Some("0.6.332"))), None);

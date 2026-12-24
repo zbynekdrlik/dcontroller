@@ -592,6 +592,7 @@ fn only_a_dstack_device_that_answers_the_resend_state_is_asked() {
     };
     assert!(answers_resend(&dev(&[(VERSION_KEY, "0.6.271")])));
     assert!(answers_resend(&dev(&[(VERSION_KEY, "0.6.267")])));
+    assert!(answers_resend(&dev(&[(VERSION_KEY, "1.0.0")])));
     // An older dstack, Dante hardware, a version that does not read.
     assert!(!answers_resend(&dev(&[(VERSION_KEY, "0.6.264")])));
     assert!(!answers_resend(&dev(&[("mf", "Audinate")])));
@@ -599,6 +600,7 @@ fn only_a_dstack_device_that_answers_the_resend_state_is_asked() {
     // From v0.6.313 its links are automatic.
     assert!(automatic_links(&dev(&[(VERSION_KEY, "0.6.313")])));
     assert!(automatic_links(&dev(&[(VERSION_KEY, "0.7.0")])));
+    assert!(automatic_links(&dev(&[(VERSION_KEY, "1.0.0")])));
     assert!(!automatic_links(&dev(&[(VERSION_KEY, "0.6.312")])));
     assert!(!automatic_links(&dev(&[("mf", "Audinate")])));
 }
