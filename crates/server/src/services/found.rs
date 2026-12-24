@@ -159,7 +159,7 @@ pub enum Stopped {
 /// unit that failed, or one whose `enabled` it cannot read (OBS's, the
 /// operator's user unit), is dead with no problem said, so it is asked and
 /// says so itself. An `inactive` one that starts at boot and that it does
-/// not name stands aside, held back by its own start condition (#353:
+/// not name, though its answer carries the list `problems`, stands aside, held back by its own start condition (#353:
 /// cam2's intercom while the rig stands in TEST): off on purpose too. One
 /// whose status the machine read answers (switched off by its own state,
 /// §3, or running outside its unit): its row is where it is seen and
@@ -299,15 +299,22 @@ impl Slot {
 /// with it, so it has no row in trouble: not in the reads before it goes,
 /// nor while its machine service, silent itself, leaves open whether it was
 /// started since. Once it answers, the word on it is its own again.
+/// One that stands aside only while its machine says so now: its condition
+/// lifts by itself (TEST to EVENT), and one that then did not start would
+/// have no voice (#355).
 pub(super) fn unshown(slots: &[Slot]) -> Vec<String> {
     let mut out = Vec::new();
     for lister in slots.iter() {
-        let Some((word, _)) = lister.word_now() else {
+        let Some((word, now)) = lister.word_now() else {
             continue;
         };
         let off = not_running(&word.service)
             .into_iter()
-            .filter(|(_, why)| matches!(why, Stopped::Off | Stopped::Aside));
+            .filter(|(_, why)| match why {
+                Stopped::Off => true,
+                Stopped::Aside => now,
+                Stopped::Named => false,
+            });
         for (id, _) in off {
             if slots.iter().any(|s| {
                 s.service.id.eq_ignore_ascii_case(&id)

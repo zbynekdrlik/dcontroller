@@ -1072,7 +1072,11 @@ test("late packets the box's config accepts for their sender colour nothing and 
   await page.route(`**/api/history/${DEVICE}?*`, async (route) => {
     const res = await route.fetch();
     const body = await res.json();
-    for (const f of body.flows) if (f.sources.includes(DEVICE)) f.late_total = 71;
+    for (const f of body.flows)
+      if (f.sources.includes(DEVICE)) {
+        f.late_total = 71;
+        f.peak_us = 2 * f.latency_us;
+      }
     await route.fulfill({ response: res, json: body });
   });
   const open = async (hash: string) => page.evaluate((h) => (location.hash = h), hash);
@@ -1086,6 +1090,7 @@ test("late packets the box's config accepts for their sender colour nothing and 
   await expect(page.getByTestId("map-title")).toHaveText(`${DEVICE} \u2192 ${DEVICE}`);
   await page.getByTestId("map-details-open").click();
   await expect(page.getByTestId("map-late")).toHaveClass(/\bbad\b/);
+  await expect(page.getByTestId("map-worst")).toHaveClass(/\bbad\b/);
   await expect(page.getByTestId("lat-source-late")).toHaveClass(/\bbad\b/);
 
   accepted = true;
@@ -1100,11 +1105,18 @@ test("late packets the box's config accepts for their sender colour nothing and 
   await expect(page.getByTestId("lat-source-late")).toHaveText("71");
   await expect(page.getByTestId("lat-source-late")).not.toHaveClass(/\b(warn|bad)\b/);
   await expect(page.getByTestId("map-late")).not.toHaveClass(/\b(warn|bad)\b/);
+  await expect(page.getByTestId("map-worst")).toContainText("over the latency");
+  await expect(page.getByTestId("map-worst")).not.toHaveClass(/\b(warn|bad)\b/);
   // The connections' table of the Map, and Routing's cross-point.
   await open("#map/links");
   const row = page.getByTestId("map-links").locator(`[data-edge="#map/link/${DEVICE}/${DEVICE}"]`);
   await expect(row.getByTestId("late-packets")).toHaveText("71");
   for (const f of [row.getByTestId("late-packets"), row.getByTestId("late-seconds")]) await expect(f).not.toHaveClass(/\b(warn|bad)\b/);
+  // The devices' table never says "no late packets" over some.
+  await open("#map/devices");
+  const drow = page.locator(`[data-testid="map-device-row"][data-name="${DEVICE}"]`);
+  await expect(drow).toBeVisible();
+  await expect(drow).not.toContainText("no late packets");
   await open("#routing");
   const cell = page.locator(`[data-testid="cell"][data-rx="${DEVICE}"][data-tx="${DEVICE}"]`);
   await expect(cell).toHaveAttribute("title", /late packets in the last 5 minutes, accepted/);

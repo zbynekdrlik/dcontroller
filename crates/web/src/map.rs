@@ -755,12 +755,14 @@ pub fn link_state(l: &LinkSummary, span: Span) -> State {
 }
 
 /// The state of `late` packets in `secs` ([`link_state`]), wherever their
-/// count stands: a line, a table, a figure of its panel.
+/// count stands: a line, a table, a figure of its panel. At least a minute,
+/// so one packet in a chart zoomed to seconds is no colour. A chart's red
+/// bars are no state: they are the late packets themselves, any of them.
 pub fn late_state(late: u64, accepted: bool, secs: i64) -> State {
     if accepted {
         return State::Ok;
     }
-    dcontroller_api::capture_state(late, 0, secs.unsigned_abs())
+    dcontroller_api::capture_state(late, 0, secs.unsigned_abs().max(60))
 }
 
 /// A window's peak as a share of its latency, per mille.
@@ -4787,6 +4789,18 @@ mod tests {
         assert_eq!(s.matches(r#"data-testid="map-area""#).count(), 3);
         assert!(s.contains(">Stage</text>") && s.contains(">no place set</text>"));
         assert!(s.contains(&format!(r#"viewBox="0 0 {:.0} "#, p.width)));
+    }
+
+    #[test]
+    fn one_late_packet_in_a_short_zoom_is_no_colour() {
+        // A chart zoomed to 20 s around it: 1 in 20 s is not 3 a minute.
+        assert_eq!(late_state(1, false, 20), State::Ok);
+        assert_eq!(late_state(2, false, 20), State::Warn);
+        assert_eq!(late_state(3, false, 20), State::Bad);
+        assert_eq!(late_state(1, false, 0), State::Ok);
+        assert_eq!(late_state(5, false, 300), State::Ok);
+        assert_eq!(late_state(6, false, 300), State::Warn);
+        assert_eq!(late_state(9999, true, 20), State::Ok);
     }
 
     #[test]

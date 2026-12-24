@@ -18,7 +18,7 @@ mod rows;
 mod tables;
 mod words;
 
-pub(crate) use rows::{Row, chip, kind_of, links_head, num_class, row_marked, row_of};
+pub(crate) use rows::{Row, links_head, num_class, row_marked, row_of, worst_chip};
 use rows::{box_chip, video_of};
 
 /// What every part of the panel reads: the whole rig, the view shown, the

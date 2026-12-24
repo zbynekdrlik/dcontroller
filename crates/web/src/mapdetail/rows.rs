@@ -27,11 +27,6 @@ pub(crate) fn kind_of(sel: &map::Sel) -> Kind {
 }
 
 /// A state's chip, in the window shown (#200, #235).
-pub(crate) fn chip(state: map::State, kind: Kind) -> (&'static str, String) {
-    chip_in(state, kind, expect_context::<MapCtl>().span.get_untracked())
-}
-
-/// [`chip`] in a given window.
 fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, String) {
     match (state, kind) {
         (map::State::Ok, Kind::Leg) => ("chip ok", "ok".to_owned()),
@@ -72,8 +67,29 @@ fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, Str
 /// A line's chip: its kind's words for its state, or the line's own when
 /// they say more (#219: still missing, the resend link).
 pub(crate) fn edge_chip(e: &map::Edge) -> (&'static str, String) {
-    let (class, text) = chip(e.state, kind_of(&e.sel));
-    (class, e.words.clone().unwrap_or(text))
+    edge_chip_in(e, expect_context::<MapCtl>().span.get_untracked())
+}
+
+/// [`edge_chip`] in a given window.
+fn edge_chip_in(e: &map::Edge, span: map::Span) -> (&'static str, String) {
+    let (class, text) = chip_in(e.state, kind_of(&e.sel), span);
+    // A channel no flow carries (#163) is no late packet.
+    let uncarried = || e.lost.clone().filter(|_| e.uncarried > 0);
+    (class, e.words.clone().or_else(uncarried).unwrap_or(text))
+}
+
+/// The chip of the worst of a device's connections, `late` the late packets
+/// one has in the window: of two alike the one with more of them, so a
+/// device never says "no late packets" over some (#355).
+pub(crate) fn worst_chip(
+    edges: &[&map::Edge],
+    late: impl Fn(&map::Edge) -> u64,
+    span: map::Span,
+) -> Option<(&'static str, String)> {
+    let worst = edges
+        .iter()
+        .max_by_key(|e| (e.state, late(e), kind_of(&e.sel)))?;
+    Some(edge_chip_in(worst, span))
 }
 
 /// A rig service's leg (#198) as the service last reported it.
@@ -311,6 +327,115 @@ mod tests {
             let (class, words) = chip_in(map::State::Warn, kind, span);
             assert_eq!(class, "chip warn", "{kind:?}: {words}");
         }
+    }
+
+    #[test]
+    fn a_devices_worst_connection_says_its_own_words() {
+        use crate::map::testkit::{dev, sum};
+        // The desk's three connections: `late` of the hour on each line.
+        let said = |a: u64, b: u64, accepted: bool| {
+            let mut links = dcontroller_api::Links {
+                links: vec![
+                    sum("mics", "desk", 1000, 400, a, a),
+                    sum("player", "desk", 1000, 400, b, b),
+                    sum("stage", "desk", 1000, 400, 0, 0),
+                ],
+                ..Default::default()
+            };
+            links.links[1].late_accepted = accepted;
+            let net = dcontroller_api::Devices {
+                devices: vec![
+                    dev("desk", 0, &[Some("mics"), Some("player"), Some("stage")]),
+                    dev("mics", 1, &[]),
+                    dev("player", 1, &[]),
+                    dev("stage", 1, &[]),
+                ],
+                ..Default::default()
+            };
+            let span = map::Span::H1;
+            let g = map::build(&net, Some(&links), span);
+            let edges: Vec<&map::Edge> = g.edges.iter().collect();
+            assert_eq!(edges.len(), 3);
+            let late = |e: &map::Edge| match &e.sel {
+                map::Sel::Link { from, to } => {
+                    map::summary_of(Some(&links), from, to).map_or(0, |s| span.late(s))
+                }
+                _ => 0,
+            };
+            worst_chip(&edges, late, span).unwrap()
+        };
+        let ok = |words: &str| ("chip ok", words.to_owned());
+        assert_eq!(said(0, 0, false), ok("no late packets"));
+        // Too few for a colour, on either line, and any number accepted.
+        assert_eq!(said(7, 0, false), ok("7 late in the last hour"));
+        assert_eq!(said(0, 7, false), ok("7 late in the last hour"));
+        assert_eq!(
+            said(0, 900, true),
+            ok("900 late in the last hour, accepted")
+        );
+        // A line in a colour comes first, whatever is accepted beside it.
+        assert_eq!(
+            said(61, 900, true),
+            ("chip warn", "late packets in the last hour".to_owned())
+        );
+        assert_eq!(
+            said(0, 900, false),
+            ("chip bad", "late packets in the last hour".to_owned())
+        );
+        assert_eq!(worst_chip(&[], |_| 0, map::Span::H1), None);
+    }
+
+    /// The line desk → amp, `late` of the hour on it, accepted.
+    fn line(late: u64) -> map::Edge {
+        use crate::map::testkit::{dev, sum};
+        let mut s = sum("desk", "amp", 1000, 400, late, late);
+        s.late_accepted = true;
+        let links = dcontroller_api::Links {
+            links: vec![s],
+            ..Default::default()
+        };
+        let net = dcontroller_api::Devices {
+            devices: vec![dev("amp", 0, &[Some("desk")]), dev("desk", 1, &[])],
+            ..Default::default()
+        };
+        map::build(&net, Some(&links), map::Span::H1)
+            .edges
+            .remove(0)
+    }
+
+    #[test]
+    fn a_clean_bridge_beside_a_line_with_late_packets_does_not_speak_for_both() {
+        let dante = line(71);
+        let bridge = map::Edge {
+            sel: map::Sel::Bridge {
+                device: "amp".into(),
+                to_dante: true,
+            },
+            words: None,
+            ..line(0)
+        };
+        let late = |e: &map::Edge| if e.words.is_some() { 71 } else { 0 };
+        for edges in [[&dante, &bridge], [&bridge, &dante]] {
+            assert_eq!(
+                worst_chip(&edges, late, map::Span::H1),
+                Some(("chip ok", "71 late in the last hour, accepted".to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_with_a_channel_no_flow_carries_never_says_late_packets() {
+        // #163: red with no late packet; its chip said "late packets".
+        let e = map::Edge {
+            state: map::State::Bad,
+            lost: Some("1 not carried".into()),
+            uncarried: 1,
+            ..line(0)
+        };
+        assert_eq!(
+            edge_chip_in(&e, map::Span::M5),
+            ("chip bad", "1 not carried".to_owned())
+        );
     }
 
     #[test]
