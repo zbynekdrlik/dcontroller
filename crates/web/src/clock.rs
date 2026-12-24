@@ -388,6 +388,17 @@ mod tests {
             ..Clocks::default()
         };
         assert_eq!(trouble(&[], Some(&c(50_000)), &label), None);
+        // Two services on one PC: that PC, once.
+        let mut two = c(HELD_MS);
+        two.services.push(DsyncNode {
+            node: "foh.lan:18899".into(),
+            ..two.services[0].clone()
+        });
+        let foh = |_: &str| "foh".to_owned();
+        assert_eq!(
+            trouble(&[], Some(&two), &foh),
+            Some(("dsync not locked: foh".to_owned(), "bad"))
+        );
         // A device's own clock (`dsg`) is its box's word.
         assert_eq!(
             trouble(&[], Some(&c(HELD_MS)), &label),

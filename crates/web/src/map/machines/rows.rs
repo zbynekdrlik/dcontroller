@@ -651,6 +651,34 @@ mod tests {
     }
 
     #[test]
+    fn each_thing_wrong_with_a_row_is_a_line_of_its_own_in_its_own_colour() {
+        // As on a box standing alone (#345): the camera's light is amber
+        // beside a loss that is red.
+        let mut g = machine_rig();
+        let cam = (0..g.nodes.len())
+            .find(|&i| {
+                g.nodes[i].kind == NodeKind::Video
+                    && g.nodes[i].program.is_none()
+                    && machine_of(&g, i).is_some()
+            })
+            .expect("a video node in a PC");
+        g.nodes[cam].out = None;
+        g.nodes[cam].capture = Some(("capture 17 lost".to_owned(), State::Bad));
+        g.nodes[cam].lamp = Some(crate::lamps::Trouble::Missing);
+        let said: Vec<(State, String)> = reason(&g, cam)
+            .into_iter()
+            .map(|u| (u.state, u.text))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (State::Bad, "capture 17 lost".to_owned()),
+                (State::Warn, "no tally light".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn a_video_nodes_dante_audio_loss_stays_said_in_its_frame() {
         let mut g = only(&machine_rig(), Layer::Video);
         let strih = g
