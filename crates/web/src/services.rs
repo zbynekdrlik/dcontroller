@@ -78,6 +78,10 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
 /// [`Lamp::weak`]; `lamps` is its service's [`Service::lamps`], none while
 /// it does not answer) at least warn, with its signal in its words.
 pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
+    // Not in use (#345): no reading, a lamp's last signal none either.
+    if l.off {
+        return (State::Unknown, None);
+    }
     let state = word_state(l.state());
     match lamps.iter().find(|x| x.id == l.id).and_then(Lamp::weak) {
         Some(dbm) => (state.max(State::Warn), Some(crate::lamps::weak_words(dbm))),
@@ -138,7 +142,9 @@ pub fn now(s: &Service) -> (State, &'static str, String) {
 /// state ([`leg_state`]), an arrow per way; drawn like every other line,
 /// labelled with its latency when the service names it (#213) and no style
 /// of its kind: the kind leads its hover (#206, owner 7.12.2026). A weak
-/// lamp's words are also its label (#265).
+/// lamp's words are also its label (#265). A leg not in use (`Link::off`,
+/// #345: a camera of the other venue in the hub's list) makes no box of its
+/// own; to a box the Map has it is a grey line, "off" in its panel.
 fn with_legs(
     g: &mut Graph,
     services: &[Service],
@@ -175,6 +181,7 @@ fn with_legs(
         }
         let (to, own) = match leg_target(g, services, from, &l.to) {
             Some(i) => (i, false),
+            None if l.off => continue,
             None => (own_box(g, from, &l), true),
         };
         if own && state >= State::Warn {
@@ -207,7 +214,7 @@ fn with_legs(
             // carries its latency when it is known); else no label.
             label: l
                 .latency_us
-                .filter(|_| !gone)
+                .filter(|_| !gone && !l.off)
                 .map_or_else(String::new, map::ms_short),
             lost: None,
             title: l.title(),
@@ -217,7 +224,7 @@ fn with_legs(
                 kind: l.kind.clone(),
                 arrows: l.arrows(),
             }),
-            words: weak.clone(),
+            words: weak.clone().or_else(|| l.off.then(|| "off".to_owned())),
             more: String::new(),
             trouble: weak,
         });
@@ -340,13 +347,16 @@ fn port_of(id: &str) -> Option<u16> {
 }
 
 /// Where the service panel's row of a leg leads: its line, the video line
-/// it is (#289), none when it draws nothing.
+/// it is (#289), none when it draws nothing or is not in use (#345).
 pub fn leg_hash(
     video: Option<&VideoReport>,
     services: &[Service],
     s: &Service,
     l: &Link,
 ) -> Option<String> {
+    if l.off {
+        return None;
+    }
     match drawn(video, services, s, l) {
         Drawn::Own => Some(
             Sel::Leg {
@@ -1384,6 +1394,66 @@ mod tests {
     }
 
     #[test]
+    fn a_leg_not_in_use_is_no_green_row_and_a_grey_line_to_a_box_the_map_has() {
+        // SNV 24.12.2026: the hub's rows cam1, cam4, cam6 and cam7
+        // were green at a venue that has none of them ("never heard").
+        let (mut g, d) = graph();
+        let leg = |id: &str, to: &str, state: &str| {
+            serde_json::json!({"id": id, "to": to, "kind": "vban", "direction": "both",
+                "health": "ok", "state": state, "detail": "never heard", "latency_ms": 16.0})
+        };
+        let mut h = hub(serde_json::json!([
+            leg("cam1", "cam1", "off"),
+            leg("cam2", "cambox2", "off"),
+            leg("cutters", "cutters", "on"),
+        ]));
+        h.id = "10.0.7.99:8790".into();
+        h.host = "10.0.7.99".into();
+        with_services(&mut g, std::slice::from_ref(&h), &d, None);
+        // What the Map has no box for makes none.
+        assert!(!g.nodes.iter().any(|n| n.name == "cam1"));
+        assert!(g.nodes.iter().any(|n| n.name == "cutters"));
+        // To a box it has: grey, "off", no latency, no trouble.
+        let ids: Vec<&Sel> = g
+            .edges
+            .iter()
+            .filter(|e| e.leg.is_some())
+            .map(|e| &e.sel)
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        let line = |id: &str| {
+            let sel = Sel::Leg {
+                service: h.id.clone(),
+                id: id.into(),
+            };
+            g.edges.iter().find(|e| e.sel == sel).unwrap()
+        };
+        let cam2 = line("cam2");
+        assert_eq!(
+            (cam2.state, cam2.words.as_deref(), cam2.label.as_str()),
+            (State::Unknown, Some("off"), "")
+        );
+        assert_eq!(cam2.trouble, None);
+        assert_eq!(line("cutters").state, State::Ok);
+        assert!(lines_wrong(&g).is_empty());
+        // No reading of it counts, a weak lamp's signal neither.
+        let weak = Lamp {
+            id: "cam1".into(),
+            to: "cam1".into(),
+            driven_by: Some("wifi".into()),
+            rssi_dbm: Some(-80),
+        };
+        let cam1 = &h.links()[0];
+        assert_eq!(
+            leg_now(None, &[], &h, &[weak], cam1),
+            (State::Unknown, None)
+        );
+        // Its service's panel lists it; what is not drawn leads nowhere.
+        assert_eq!(leg_hash(None, &[], &h, &h.links()[0]), None);
+        assert!(leg_hash(None, &[], &h, &h.links()[2]).is_some());
+    }
+
+    #[test]
     fn the_intercom_view_keeps_the_intercom_its_legs_and_what_they_reach() {
         let (mut g, d) = graph();
         let links = serde_json::json!([
@@ -1550,6 +1620,7 @@ mod leg_words {
             problems: problems.iter().map(|p| (*p).to_owned()).collect(),
             detail: String::new(),
             latency_us: None,
+            off: false,
         }
     }
 

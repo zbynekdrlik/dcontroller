@@ -77,6 +77,10 @@ pub struct Link {
     /// `None` when the service names none, or names no number of ms.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency_us: Option<u32>,
+    /// Its `state` is `off` (#345): what it reaches is not at this venue or
+    /// the leg is not used, so its health says nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 /// A leg's `latency_ms` as µs: a finite number from 0 up to an hour;
@@ -88,9 +92,9 @@ fn latency_us(v: &Value) -> Option<u32> {
 
 impl Link {
     /// Its state word: `ok`, `warn`, `bad` as the service says, else
-    /// `unknown`.
+    /// `unknown`; so is one not in use ([`Link::off`]).
     pub fn state(&self) -> &'static str {
-        match self.health.as_deref() {
+        match self.health.as_deref().filter(|_| !self.off) {
             Some("ok") => "ok",
             Some("warn") => "warn",
             Some("bad") => "bad",
@@ -201,6 +205,11 @@ pub fn takes_tally(status: &Value) -> bool {
     status.get(TALLY_COMMAND).is_some_and(|v| !v.is_null())
 }
 
+/// Whether a status's leg says it is not in use ([`Link::off`], #345).
+fn leg_off(v: &Value) -> bool {
+    v.get("state").and_then(Value::as_str) == Some("off")
+}
+
 /// The tally lights a status reports (#246), by letter from A: none unless
 /// it names [`TALLY_COMMAND`]. A link with no letter (an old light) is no
 /// light; a `wanted` letter with no light connected is listed unconnected.
@@ -244,7 +253,11 @@ pub fn tally_lights_with(status: &Value, seen: &BTreeMap<String, String>) -> Vec
             .and_then(Value::as_str)
             .and_then(tally_letter)
         {
-            by_letter.entry(letter).or_default().push(v);
+            let lit = by_letter.entry(letter).or_default();
+            // One not in use is a letter with no light connected (#345).
+            if !leg_off(v) {
+                lit.push(v);
+            }
         }
     }
     let drivers = status.get(TALLY_DRIVERS).and_then(Value::as_object);
@@ -429,6 +442,7 @@ impl Service {
                     .unwrap_or_default(),
                 detail: word(v, "detail").unwrap_or_default(),
                 latency_us: latency_us(v),
+                off: leg_off(v),
             });
         }
         out
@@ -1045,6 +1059,17 @@ mod tests {
             ..Link::default()
         };
         assert_eq!(down.arrows(), (false, true));
+        // A leg not in use (#345) has no health, whatever its service says.
+        let unused = Service {
+            status: json!({"links": [
+                {"id": "cam1", "to": "cam1", "health": "ok", "state": "off"},
+                {"id": "cam2", "to": "cam2", "health": "ok", "state": "on"},
+                {"id": "cam3", "to": "cam3", "health": "ok", "state": 1}
+            ]}),
+            ..Service::default()
+        };
+        let said: Vec<(bool, &str)> = unused.links().iter().map(|l| (l.off, l.state())).collect();
+        assert_eq!(said, [(true, "unknown"), (false, "ok"), (false, "ok")]);
         // `links` is the contract's: not shown again as an own field.
         assert_eq!(
             s.own_fields(),

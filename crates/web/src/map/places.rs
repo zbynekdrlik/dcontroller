@@ -11,7 +11,8 @@ use super::{Graph, NodeKind, machine_node_of, root, rows_of};
 /// operator's name for it, or its address, so contract v2's word drops no
 /// placed machine to "no place set"), else the place of its first part
 /// that has one, in its rows' order (its video node, its Dante devices by
-/// name, its services).
+/// name, its services), drawn in this view or not (`Node.parts`): one
+/// place in every view (#345).
 pub(crate) fn placed_at(g: &Graph, i: usize) -> Option<usize> {
     let n = &g.nodes[i];
     if n.kind != NodeKind::Machine {
@@ -19,11 +20,21 @@ pub(crate) fn placed_at(g: &Graph, i: usize) -> Option<usize> {
     }
     place_at(g, &n.name)
         .or_else(|| n.went_by.as_deref().and_then(|w| place_at(g, w)))
-        .or_else(|| {
-            rows_of(g, i)
-                .into_iter()
-                .find_map(|r| place_at(g, &g.nodes[r].name))
-        })
+        .or_else(|| n.parts.iter().find_map(|p| place_at(g, p)))
+}
+
+/// Whether box `i` has a place by its own name, the one it went by, or a
+/// row view `g` itself has: a place only another view's part gives its PC
+/// ([`placed_at`]) is no reason to draw a device that is not there (#345).
+pub(super) fn placed_here(g: &Graph, i: usize) -> bool {
+    let n = &g.nodes[i];
+    place_at(g, &n.name).is_some()
+        || n.went_by
+            .as_deref()
+            .is_some_and(|w| place_at(g, w).is_some())
+        || rows_of(g, i)
+            .into_iter()
+            .any(|r| place_at(g, &g.nodes[r].name).is_some())
 }
 
 /// Where the place of the name `name` is kept in `g.places`. A name
@@ -58,8 +69,8 @@ pub fn placed_under(g: &Graph, name: &str) -> Vec<String> {
         )
         .map(|(d, _)| d.clone())
         .collect();
-    for r in rows_of(g, i) {
-        if let Some(k) = place_at(g, &g.nodes[r].name)
+    for part in &g.nodes[i].parts {
+        if let Some(k) = place_at(g, part)
             && !all.contains(&g.places[k].0)
         {
             all.push(g.places[k].0.clone());

@@ -246,6 +246,7 @@ pub fn with_machines(
                     tx: rows.iter().map(|r| r.tx).sum(),
                     rx: rows.iter().map(|r| r.rx).sum(),
                     went_by: stands_by(&parts, &machines, &went, &placed, m),
+                    parts: rows.iter().map(|r| r.name.clone()).collect(),
                     ..Node::new(
                         machines[m].name.clone(),
                         NodeKind::Machine,
@@ -294,8 +295,7 @@ pub fn with_machines(
 /// a machine that reads its place under that name; a box that is no part,
 /// a leg's or an ASIO side's, reads no place of its own and counts for
 /// nothing), and a name two machines went by stays with the first (so a
-/// drawing that pins a place under its machine's name, `show::apply`, and
-/// a place taken away, `placed_under`, touch one machine). `placed` says
+/// place taken away, `placed_under`, touches one machine). `placed` says
 /// whether a name has a stored place.
 fn stands_by(
     parts: &[Part],

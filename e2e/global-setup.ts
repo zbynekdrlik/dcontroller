@@ -847,7 +847,8 @@ function startVdisplay(at: string): Promise<Server> {
 
 // The intercom hub's test double (#198): its legs in `links`. Each leg's
 // health is the hub's own word; `POST /_test/link?id=<leg>&health=<word>`
-// sets one (a "bad" leg carries a problem). Two legs name their latency
+// sets one (a "bad" leg carries a problem), `&state=off` says it is not in
+// use (#345). Two legs name their latency
 // (`latency_ms`, airuleset#1453), two do not. Its settings are the real
 // hub's (#213, intercom-hub 1.9.51's own `/api/schema` and a config of
 // that shape, `e2e/fixtures/intercom-*.json`): a group of items with the
@@ -900,6 +901,8 @@ function startIntercom(at: string): Promise<Server> {
           else {
             leg.health = health;
             leg.problems = health === "bad" ? ["no packets for 4 s"] : [];
+            const state = url.searchParams.get("state");
+            links = links.map((l) => (l === leg && state ? { ...l, state } : l));
             send(200, { ok: true });
           }
         } else if (at === "POST /_test/live") {
