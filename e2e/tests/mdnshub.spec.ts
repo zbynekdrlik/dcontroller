@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { INTERCOM, SERVICE, routed } from "../env";
+import { INTERCOM, SERVICE, problem, routed } from "../env";
 
 // A PC's mDNS hub (#307, dstack's `dmdns`, dstack#612). The rig service's
 // double is the PC's machine service and lists the hub, which answers with
@@ -34,7 +34,7 @@ async function startHub(): Promise<Server> {
 }
 
 test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row and one alarm", async ({ page }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(420_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -49,7 +49,7 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
   const own = entry("mediabox-status", "machine", SERVICE.at);
   const row = (name: string) => page.getByTestId("map").locator(`.node.row[data-node="${name}"]`);
   const device = row(SERVICE.device);
-  const tile = page.getByTestId("map-tiles-top").getByTestId("tile-network");
+  const said = problem(page, SERVICE.device);
 
   // dstack-dev announces itself: its real ARC record says so.
   await expect
@@ -70,26 +70,29 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
     await expect(page.getByTestId("map-tiles-top")).not.toContainText("mDNS not through");
 
     // Its hub runs: the device is amber, its row and the strip say what
-    // to do; the hub is a row that is ok.
+    // to do; the hub itself is well, so no view says anything of it (#345:
+    // what only keeps a PC running is a row while it is in trouble).
     hub = await startHub();
     await says([own, entry("dmdns", "dmdns", HUB)]);
-    // The line under its row is cut to the frame (the stand-in's dsync is on
-    // it too), its hover whole.
     await expect(device.getByTestId("map-row-why").filter({ hasText: "mDNS not" })).toHaveClass(/\bwarn\b/, { timeout: 40_000 });
     await expect(device.locator("title").first()).toContainText(WORDS);
-    await expect(tile).toHaveClass(/\bwarn\b/);
-    await expect(tile.locator(".tile-value")).toHaveText(WORDS);
-    await expect(tile.locator(".tile-sub")).toContainText(SERVICE.device);
-    await expect(tile).toHaveAttribute("href", `#map/device/${SERVICE.device}`);
+    await expect(said).toHaveClass(/\b(warn|bad)\b/);
+    await expect(said.locator(".tile-value")).toContainText(WORDS);
+    await expect(said).toHaveAttribute("href", `#map/device/${SERVICE.device}`);
+    expect((await hubs()).map((h) => h.error)).toEqual([null]);
+    await expect(row(HUB)).toHaveCount(0);
     await page.getByTestId("map-layer-video").click();
-    await expect(row(HUB).getByTestId("map-row-words")).toHaveText("ok");
+    await expect(row(SERVICE.at).or(page.getByTestId("map").locator(".node.video").first()).first()).toBeVisible();
+    await expect(row(HUB)).toHaveCount(0);
+    await page.getByTestId("map-layer-audio").click();
 
     // It dies during a production: its row says it, the device's no longer
     // asks for a restart; one alarm, and the page's line says it.
     await live(1);
     await new Promise((done) => hub!.close(done));
     hub = null;
-    await expect(row(HUB).getByTestId("map-row-words")).toHaveText("not answering", { timeout: 30_000 });
+    // A minute on the page (#345: what passes by itself is no colour).
+    await expect(row(HUB).getByTestId("map-row-words")).toHaveText("not answering", { timeout: 120_000 });
     await expect(device.locator("title").first()).not.toContainText("mDNS not through");
     await expect(page.getByTestId("map-tiles-top")).not.toContainText("mDNS not through");
     type Alarm = { key: string; words: string; project: string };

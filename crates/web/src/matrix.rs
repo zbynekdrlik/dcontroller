@@ -495,8 +495,8 @@ mod tests {
         };
         let links = Links {
             links: vec![
-                link("Desk", "amp", 12, 12),
-                link("desk", "rec", 0, 3),
+                link("Desk", "amp", 1200, 1200),
+                link("desk", "rec", 0, 3000),
                 link("desk", "pa", 0, 0),
             ],
             ..Links::default()

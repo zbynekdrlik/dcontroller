@@ -8,9 +8,14 @@ use dcontroller_api::{Devices, VideoReport};
 
 use crate::map::{self, Edge, Graph, LegLine, Node, NodeKind, Sel, State};
 
-/// A service's state word as the Map's colour.
+/// A service's state as the Map's colour: only a trouble that lasts (#345).
 pub fn state_of(s: &Service) -> State {
-    word_state(s.state().0)
+    word_state(s.lasting().0)
+}
+
+/// Its trouble has not lasted yet (#345): the Map draws it as before, fine.
+fn passing(s: &Service) -> bool {
+    s.ill() && s.lasting().0 == "ok"
 }
 
 fn word_state(word: &str) -> State {
@@ -83,35 +88,48 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
     }
 }
 
-/// Every service's legs in trouble with their words, worst first, for the
-/// strip's connections tile: (the leg's end, its words, its state).
-pub fn leg_troubles(
-    services: &[Service],
+/// Service `s`'s leg as it counts now (#345), on the Map and in the panel
+/// alike: [`leg_state`], but nothing of a service whose PC is off (its last
+/// status is no reading of now) nor of a picture's leg whose other end is
+/// off (its line is not measured, [`map::end_off`], or was never read), and
+/// no trouble while the service's own has not lasted yet.
+pub fn leg_now(
     video: Option<&VideoReport>,
-) -> Vec<(String, String, State)> {
-    let mut out: Vec<(String, String, State)> = services
-        .iter()
-        .flat_map(|s| {
-            let lamps = s.lamps().unwrap_or_default();
-            s.links()
-                .into_iter()
-                // A leg that is a video line counts as that line (#289).
-                .filter(move |l| drawn(video, services, s, l) == Drawn::Own)
-                .filter_map(move |l| {
-                    let (state, words) = leg_state(&lamps, &l);
-                    (state >= State::Warn).then(|| {
-                        (
-                            l.to.clone(),
-                            words.unwrap_or_else(|| l.state().to_owned()),
-                            state,
-                        )
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    out.sort_by_key(|l| std::cmp::Reverse(l.2));
-    out
+    services: &[Service],
+    s: &Service,
+    lamps: &[Lamp],
+    l: &Link,
+) -> (State, Option<String>) {
+    let end_off = || match drawn(video, services, s, l) {
+        Drawn::Video(id) => video.is_some_and(|v| {
+            let mut line = v.connections.iter().filter(|c| c.id == id);
+            line.any(|c| map::end_off(v, c))
+        }),
+        // A picture whose line was never read: the box it goes to, by the
+        // leg's name. Any other leg is measured by who says it.
+        Drawn::Own | Drawn::Nothing => {
+            l.kind.eq_ignore_ascii_case("jpeg-xs") && video.is_some_and(|v| map::pc_off(v, &l.to))
+        }
+    };
+    match leg_state(lamps, l) {
+        _ if s.gone() || end_off() => (State::Unknown, None),
+        (State::Warn | State::Bad, _) if passing(s) => (State::Ok, None),
+        leg => leg,
+    }
+}
+
+/// What service `s` is now, in a word, its colour and why, for its panel as
+/// its box draws it (#345): switched off or its PC off is no trouble,
+/// whatever its last status said.
+pub fn now(s: &Service) -> (State, &'static str, String) {
+    let (word, why) = s.lasting();
+    if s.gone() {
+        (State::Unknown, "offline", why)
+    } else if s.off() && (!s.unreachable() || passing(s)) {
+        (State::Unknown, "off", why)
+    } else {
+        (word_state(word), word, why)
+    }
 }
 
 /// One service's legs into the graph: a line from its box (`from`) to what
@@ -129,8 +147,9 @@ fn with_legs(
     from: usize,
 ) {
     let lamps = s.lamps().unwrap_or_default();
+    let gone = s.gone();
     for l in s.links() {
-        let (state, weak) = leg_state(&lamps, &l);
+        let (state, weak) = leg_now(video, services, s, &lamps, &l);
         // A camera's JPEG XS leg is the strih's line of the same link (#289).
         match drawn(video, services, s, &l) {
             Drawn::Nothing => continue,
@@ -175,6 +194,8 @@ fn with_legs(
         }
         g.edges.push(Edge {
             senders: Vec::new(),
+            source_left: false,
+            quiet: false,
             sel: Sel::Leg {
                 service: s.id.clone(),
                 id: l.id.clone(),
@@ -184,7 +205,10 @@ fn with_legs(
             state,
             // Its latency when the service names it (#213: every line
             // carries its latency when it is known); else no label.
-            label: l.latency_us.map_or_else(String::new, map::ms_short),
+            label: l
+                .latency_us
+                .filter(|_| !gone)
+                .map_or_else(String::new, map::ms_short),
             lost: None,
             title: l.title(),
             weight: (0, 0),
@@ -337,8 +361,8 @@ pub fn leg_hash(
 }
 
 /// A camera's JPEG XS leg on the strih's line (#289): the line takes the
-/// leg's state when it is worse, with the leg's words, so the strip counts
-/// it as a video line's quality (#245, `map::health`); a sender's ok never
+/// leg's state when it is worse, with the leg's words, so the strip lists
+/// it as a video line's trouble (`map/problems.rs`); a sender's ok never
 /// makes a line its receiver does not measure clean. Its hover says what
 /// the sender says.
 /// `who`: `sender`, or `receiver` for the program that takes it (#329).
@@ -382,16 +406,19 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
 /// (#259): the node's words with the service's version, its health and
 /// problem beside the node's own, off or not answering as a service's box.
 fn on_node(n: &mut Node, s: &Service) {
+    let gone = s.gone();
     let program = map::Program {
         id: s.id.clone(),
         app: s.name(),
         version: s.version.clone(),
-        health: state_of(s),
-        words: s.state().1,
+        health: if gone { State::Unknown } else { state_of(s) },
+        words: s.lasting().1,
     };
+    let unreachable = s.unreachable() && !passing(s) && !gone;
     n.lines[0] = format!("video · {}", program.label());
-    n.off = s.off() && !s.unreachable();
-    n.unreachable = s.unreachable();
+    n.off = s.off() && !unreachable && !gone;
+    n.unreachable = unreachable;
+    n.gone = gone;
     n.program = Some(program);
 }
 
@@ -426,26 +453,31 @@ pub fn with_services(
         };
         // Contract v2 (#260): switched off, or not answering. An off one
         // that is fine says "off" on its second line, as its row does.
-        let off = s.off() && !s.unreachable();
-        let (state, words) = s.state();
+        let gone = s.gone();
+        let unreachable = s.unreachable() && !passing(s) && !gone;
+        let off = s.off() && !unreachable && !gone;
+        let (state, words) = s.lasting();
         let second = if off && state == "ok" {
             "off".to_owned()
         } else {
-            words
+            of_the_pc(s, &words)
         };
         // Its machine's only voice for a service that does not run (#259),
         // while it answers: what it said before is old news.
         let problems = match s.app.as_deref() {
-            Some(MACHINE_APP) if !s.unreachable() => s.problems.iter().skip(1).cloned().collect(),
+            Some(MACHINE_APP) if !s.unreachable() && !passing(s) => {
+                s.problems.iter().skip(1).map(|p| of_the_pc(s, p)).collect()
+            }
             _ => Vec::new(),
         };
         g.nodes.push(Node {
-            health: Some(state_of(s)),
+            health: Some(if gone { State::Unknown } else { state_of(s) }),
             app: s.app.clone(),
             problems,
             of,
             off,
-            unreachable: s.unreachable(),
+            unreachable,
+            gone,
             ..Node::new(s.id.clone(), NodeKind::Service, [app, second])
         });
     }
@@ -454,12 +486,29 @@ pub fn with_services(
             with_legs(g, services, video, s, from);
         }
     }
+    map::quiet_lines(g);
     // A device past its PC's mDNS hub (#307).
     for name in crate::mdnshub::past(d, services) {
         if let Some(i) = map::node_of(g, name) {
             g.nodes[i].past_hub = true;
         }
     }
+}
+
+/// What machine service `s` says (contract v2 §4: `<id>: <what is wrong>`),
+/// without the id when it is its own: then it is of the PC itself, no
+/// service's (#345).
+fn of_the_pc(s: &Service, words: &str) -> String {
+    let own = s.status.get("services").and_then(|l| {
+        l.as_array()?
+            .iter()
+            .find(|x| x.get("app").and_then(|a| a.as_str()) == Some(MACHINE_APP))?
+            .get("id")?
+            .as_str()
+    });
+    own.and_then(|id| words.strip_prefix(id)?.strip_prefix(": "))
+        .unwrap_or(words)
+        .to_owned()
 }
 
 #[cfg(test)]
@@ -483,6 +532,14 @@ mod tests {
             age_s: Some(1),
             ..Service::default()
         }
+    }
+
+    /// The lines among the rig's problems: name, words, state.
+    fn lines_wrong(g: &Graph) -> Vec<(String, String, State)> {
+        map::testkit::wrong(g)
+            .into_iter()
+            .filter(|w| w.0.contains(" → "))
+            .collect()
     }
 
     fn graph() -> (Graph, Devices) {
@@ -569,7 +626,7 @@ mod tests {
             svg.contains(r#"<g class="node service warn" data-testid="map-node" data-node="10.0.7.21:9000" data-service="10.0.7.21:9000""#),
             "{svg}"
         );
-        assert!(svg.contains(">vdisplay 0.1.33</text>"));
+        assert!(map::testkit::says(&svg, "vdisplay"), "{svg}");
         // A service that is no intercom is the Video view's (#213), never
         // the Audio one's, wherever its host stands.
         for id in ["10.9.9.9:1", "10.0.7.21:9000"] {
@@ -734,13 +791,10 @@ mod tests {
         let ndi = video_line(&g, CAM2_NDI);
         assert_eq!((ndi.state, ndi.words.is_none()), (State::Ok, true));
         assert!(!ndi.title.contains("sender"), "{}", ndi.title);
-        let h = map::health(&g);
         assert_eq!(
-            h.quality,
-            vec![("cam2 → strih-snv".to_owned(), cap.to_owned(), State::Warn)]
+            lines_wrong(&g),
+            [("cam2 → strih-snv".to_owned(), cap.to_owned(), State::Warn)]
         );
-        assert!(h.lost_video.is_empty(), "{:?}", h.lost_video);
-        assert_eq!(h.warn, 0, "no frames duplicated or skipped");
         assert_eq!(
             video_line(&g, "jxs:strih-snv:JXS cam3 src").state,
             State::Ok
@@ -840,11 +894,9 @@ mod tests {
             (cam4.state, cam4.words.as_deref()),
             (State::Bad, Some("no picture"))
         );
-        let h = map::health(&g);
-        assert!(h.lost_video.is_empty(), "{:?}", h.lost_video);
         assert_eq!(
-            h.quality,
-            vec![(
+            lines_wrong(&g),
+            [(
                 "cam4 → strih-snv".to_owned(),
                 "no picture".to_owned(),
                 State::Bad
@@ -869,12 +921,8 @@ mod tests {
             Some("the sender says bad")
         );
         // The strip: the merged leg is its video line's, never a leg too.
-        assert_eq!(
-            leg_troubles(&services, Some(&v)),
-            vec![("strih-snv".to_owned(), "starting".to_owned(), State::Warn)]
-        );
-        // With no video read, every leg is its own line, so counted.
-        assert_eq!(leg_troubles(&services, None).len(), 2);
+        let said: Vec<String> = lines_wrong(&g).into_iter().map(|w| w.1).collect();
+        assert_eq!(said, ["the sender says bad", "starting"]);
     }
 
     #[test]
@@ -956,7 +1004,7 @@ mod tests {
             );
             assert!(!line.title.contains("sender"), "{}", line.title);
             assert_eq!(legs_of(&g, "10.77.9.62:8896"), 0, "never a second line");
-            assert!(leg_troubles(std::slice::from_ref(&cam2), Some(&v)).is_empty());
+            assert!(lines_wrong(&g).is_empty());
         }
         // A report the graph was not built from: no line of its own either.
         let cam2 = vcapture("10.77.9.62:8896", Some("cam2"), jxs_leg("warn", &["x"]));
@@ -1006,7 +1054,7 @@ mod tests {
         let g = video_rig(&v, std::slice::from_ref(&cam5));
         assert_eq!(legs_of(&g, "10.77.9.65:8896"), 0);
         assert!(!g.nodes.iter().any(|n| n.kind == NodeKind::Leg));
-        assert!(leg_troubles(std::slice::from_ref(&cam5), Some(&v)).is_empty());
+        assert!(lines_wrong(&g).is_empty());
         assert_eq!(leg_hash(Some(&v), &[], &cam5, &cam5.links()[0]), None);
         // Two cameras on one PC (one host): each vcapture is its own
         // machine's camera, never the first node at the host; a node left
@@ -1079,7 +1127,7 @@ mod tests {
         );
         let g = video_rig(&v, std::slice::from_ref(&lone));
         assert_eq!(legs_of(&g, "10.77.9.75:8896"), 0);
-        assert!(leg_troubles(std::slice::from_ref(&lone), Some(&v)).is_empty());
+        assert!(lines_wrong(&g).is_empty());
     }
 
     #[test]
@@ -1395,8 +1443,8 @@ mod tests {
         );
         assert!(
             svg.contains(r#"data-testid="map-node-leg-down""#)
-                && svg.contains(r#">no packets for 4 s</text>"#)
-                && svg.contains("<title>phone-ana: no packets for 4 s</title>"),
+                && map::testkit::says(&svg, "no packets for 4 s")
+                && svg.contains("<title>phone-ana · no packets for 4 s</title>"),
             "{svg}"
         );
         // The ok leg's box (cambox2 is a video node here) stays as it was.
@@ -1455,51 +1503,6 @@ mod tests {
             p.nodes[phone].h < p.nodes[hub].h,
             "a leg's own box is small"
         );
-    }
-
-    #[test]
-    fn a_bad_leg_is_never_the_rigs_worst_connection() {
-        let (mut g, d) = graph();
-        let links = serde_json::json!([
-            {"id": "ana", "to": "phone-ana", "kind": "webrtc", "direction": "up", "health": "bad"}
-        ]);
-        g.edges.push(Edge {
-            senders: Vec::new(),
-            sel: Sel::Link {
-                from: "stage-io".into(),
-                to: "cambox2".into(),
-            },
-            from: 0,
-            to: 1,
-            state: State::Warn,
-            label: String::new(),
-            lost: None,
-            title: String::new(),
-            weight: (0, 0),
-            uncarried: 0,
-            leg: None,
-            words: None,
-            more: String::new(),
-            trouble: None,
-        });
-        with_services(&mut g, &[hub(links)], &d, None);
-        assert!(
-            map::worst(&g).unwrap().leg.is_some(),
-            "the bad leg is worse"
-        );
-        assert!(matches!(
-            map::worst_connection(&g).unwrap().sel,
-            Sel::Link { .. }
-        ));
-        // Only legs: no connection of the rig's.
-        let (mut g2, d2) = graph();
-        with_services(
-            &mut g2,
-            &[hub(serde_json::json!([{"to": "phone-b", "health": "bad"}]))],
-            &d2,
-            None,
-        );
-        assert_eq!(map::worst_connection(&g2), None);
     }
 
     #[test]

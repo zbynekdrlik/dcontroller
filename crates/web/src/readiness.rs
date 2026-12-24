@@ -1,11 +1,13 @@
 //! The venue's event set on the Map (#294, owner 18.12.2026: the stage
 //! display, the shading notebook and resolume-pp were off during a rig
-//! test and nothing said so): `tile-event` shows while anything the event
-//! needs is off or not doing its job (`mapstrip::shows`), red, its
-//! headline the counts, its sub each one by name with why, its link the
-//! first one's box on the Map (a wired link's: the Switch ports page); and each one's own box (its service, its
-//! Dante device, absent too, its video node) or video line is red with
-//! its words where it stands ([`with_readiness`]). Pure: the words come
+//! test and nothing said so). While the venue is to be ready
+//! (`Readiness.due`: a production runs or it is the event's day, #345)
+//! `tile-event` names in red everything that is off or not doing its job,
+//! its link the first one's box on the Map (a wired link's: the Switch
+//! ports page), and each one's own box (its service, its Dante device,
+//! absent too, its video node) or video line is red with its words
+//! ([`with_readiness`]). On any other day a machine that is off is no
+//! fault: a grey tile counts them, no box is coloured. Pure: the words come
 //! from `/api/readiness`, which the server judges.
 
 use dcontroller_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
@@ -52,54 +54,73 @@ fn href(item: Option<&ReadyItem>) -> String {
     item.map_or_else(|| "#map".to_owned(), |i| hash(&i.read))
 }
 
-/// The strip's event tile: `None` while the box names no event set; `ok`
-/// (hidden by `mapstrip::shows`) while every entry is; else `bad` with
-/// the counts (`2 off · 1 not working`) and each entry not ok by name and
-/// why, in the config's order.
+/// The strip's event tile: `None` while nothing of the event set is wrong
+/// (or the box names none). While the event is due ([`Readiness::due`]) red
+/// with each entry not ok by name, in the config's order; else grey, how
+/// many are not ready. Its hover says why.
 pub fn tile(r: &Readiness) -> Option<Tile> {
-    if r.items.is_empty() {
+    let not_ok: Vec<&ReadyItem> = r.not_ok().collect();
+    if not_ok.is_empty() {
         return None;
     }
-    let not_ok: Vec<&ReadyItem> = r.not_ok().collect();
-    let count = |s: ReadyState| not_ok.iter().filter(|i| i.state == s).count();
-    let value = match (count(ReadyState::Off), count(ReadyState::Idle)) {
-        (0, 0) => format!("{} ready", r.items.len()),
-        (off, 0) => format!("{off} off"),
-        (0, idle) => format!("{idle} not working"),
-        (off, idle) => format!("{off} off · {idle} not working"),
-    };
-    let sub = if not_ok.is_empty() {
-        "every machine and screen on".to_owned()
-    } else {
+    let words = if r.due {
         not_ok
             .iter()
-            .map(|i| format!("{} {}: {}", i.name, word(i.state), why(i)))
+            .map(|i| format!("{} {}", i.name, word(i.state)))
             .collect::<Vec<_>>()
             .join(" · ")
+    } else {
+        format!("{} not ready", not_ok.len())
     };
     Some(Tile {
         id: "tile-event",
-        title: "Event".to_owned(),
-        value,
-        sub,
-        class: if not_ok.is_empty() { "ok" } else { "bad" },
+        title: "Event",
+        words,
+        class: if r.due { "bad" } else { "idle" },
         href: href(not_ok.first().copied()),
+        hover: not_ok
+            .iter()
+            .map(|i| format!("{} {}: {}", i.name, word(i.state), i.why))
+            .collect::<Vec<_>>()
+            .join("\n"),
     })
 }
 
-/// Why an entry is not ok: the judge's words, else its state's word.
+/// Why an entry is not ok: the judge's words, else its state's word (a
+/// status's path and value are for its hover: they say nothing to an
+/// operator, #345).
 fn why(i: &ReadyItem) -> &str {
-    if i.why.is_empty() {
+    if i.why.is_empty() || i.why.starts_with('/') {
         word(i.state)
     } else {
         &i.why
     }
 }
 
-/// An entry's words on its box, its row and its line's hover: `<name>:
-/// <why>`.
-pub fn box_words(i: &ReadyItem) -> String {
-    format!("{}: {}", i.name, why(i))
+/// An entry not ok on the box it is about (`Node.ready`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Need {
+    /// Its state's word: `off`, `not working`.
+    pub word: &'static str,
+    /// What the box and its row say: `<name>: <why>`, in words.
+    pub says: String,
+    /// The judge's why whole, for the hover: a status's path and value too.
+    pub whole: String,
+}
+
+impl Need {
+    pub fn of(i: &ReadyItem) -> Self {
+        let whole = if i.why.is_empty() {
+            word(i.state)
+        } else {
+            &i.why
+        };
+        Self {
+            word: word(i.state),
+            says: format!("{}: {}", i.name, why(i)),
+            whole: format!("{}: {whole}", i.name),
+        }
+    }
 }
 
 /// Each entry not ok on what its read names on the Map (#294), the box
@@ -116,14 +137,18 @@ pub fn box_words(i: &ReadyItem) -> String {
 /// nothing (the strip still says it); an entry ok
 /// changes nothing. A box keeps each entry's state word (`off`, `not
 /// working`): a PC row says it while nothing of its own is wrong.
+/// Nothing while the event is not due (#345).
 pub fn with_readiness(g: &mut Graph, r: &Readiness) {
+    if !r.due {
+        return;
+    }
     for item in r.not_ok() {
         if item.read.kind == ReadKind::VideoLine {
             on_line(g, item);
             continue;
         }
         if let Some(b) = map::chosen_box(g, Some(&sel(&item.read))) {
-            g.nodes[b].ready.push((word(item.state), box_words(item)));
+            g.nodes[b].ready.push(Need::of(item));
         }
     }
 }
@@ -142,7 +167,7 @@ fn on_line(g: &mut Graph, item: &ReadyItem) {
         e.words = Some(why(item).to_owned());
         e.trouble = Some(why(item).to_owned());
     }
-    e.title.push_str(&format!(" · {}", box_words(item)));
+    e.title.push_str(&format!(" · {}", Need::of(item).whole));
 }
 
 /// A box's hover (`title`): its own, then each entry not ok it is on a
@@ -150,7 +175,7 @@ fn on_line(g: &mut Graph, item: &ReadyItem) {
 pub fn with_hover(n: &map::Node, hover: String) -> String {
     n.ready
         .iter()
-        .fold(hover, |all, (_, words)| format!("{all}\n{words}"))
+        .fold(hover, |all, need| format!("{all}\n{}", need.whole))
 }
 
 /// Failed reads of `/api/readiness` in a row after which the tile says
@@ -205,16 +230,16 @@ impl Now {
     }
 }
 
-/// The event tile while `/api/readiness` does not read: amber, the error
-/// in its sub, so a read that fails never looks like a ready event.
+/// The event tile while `/api/readiness` does not read: amber, with the
+/// error, so a read that fails never looks like a ready event.
 pub fn unread(error: &str) -> Tile {
     Tile {
         id: "tile-event",
-        title: "Event".to_owned(),
-        value: "not read".to_owned(),
-        sub: error.to_owned(),
+        title: "Event",
+        words: format!("not read: {error}"),
         class: "warn",
         href: "#map".to_owned(),
+        hover: String::new(),
     }
 }
 

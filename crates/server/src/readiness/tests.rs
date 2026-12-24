@@ -208,6 +208,51 @@ fn the_box_config_reads_its_event_set_and_refuses_one_that_names_an_unknown_serv
 }
 
 #[test]
+fn the_box_config_names_the_weekdays_of_its_events_and_refuses_another_word() {
+    let days = |line: &str| {
+        crate::Config::parse(&format!("web_dir = \"d\"\n{line}\n"))
+            .map(|c| weekdays(&c.event_days).unwrap())
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(days("").unwrap(), []);
+    assert_eq!(
+        days(r#"event_days = ["sunday", "wednesday"]"#).unwrap(),
+        [Weekday::Sunday, Weekday::Wednesday]
+    );
+    for odd in ["Sunday", "sun", "nedela", ""] {
+        assert_eq!(
+            days(&format!("event_days = [\"sunday\", {odd:?}]")).unwrap_err(),
+            format!(
+                "event_days: {odd:?} is no weekday (monday, tuesday, wednesday, thursday, \
+                 friday, saturday, sunday)"
+            )
+        );
+    }
+}
+
+#[test]
+fn the_event_set_is_due_on_its_weekdays_by_the_local_clock_and_while_a_production_runs() {
+    use api::Production::{Off, On, Unknown};
+    let sunday = [Weekday::Sunday];
+    // 26.12.2026, a Saturday, 23:59:59 and midnight in Bratislava: 23:00
+    // UTC is Sunday already.
+    let midnight = 1_798_326_000;
+    assert!(!due(None, &sunday, midnight - 1));
+    assert!(due(None, &sunday, midnight));
+    assert!(due(Some(Off), &sunday, midnight + 86_399));
+    assert!(!due(Some(Off), &sunday, midnight + 86_400));
+    // In summer the day begins at 22:00 UTC: 28.6.2026.
+    assert!(!due(None, &sunday, 1_782_597_599));
+    assert!(due(None, &sunday, 1_782_597_600));
+    // A production on any day; one nobody could read is none.
+    assert!(due(Some(On), &sunday, midnight - 1));
+    assert!(due(Some(On), &[], midnight));
+    for p in [None, Some(Off), Some(Unknown)] {
+        assert!(!due(p, &[], midnight), "{p:?}");
+    }
+}
+
+#[test]
 fn a_service_is_ok_while_it_answers_healthy_and_on_off_when_silent_or_switched_off() {
     let e = || on_service(DISPLAY, "stage display");
     let ok = answering(DISPLAY, Some("ok"), &[], json!({}));

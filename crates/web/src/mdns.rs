@@ -135,54 +135,36 @@ pub fn summary(m: &Mdns) -> (String, bool) {
     }
 }
 
-/// The mDNS tile of the Map (#142): a word, a line and the tile's class
-/// (`ok`, `warn`, `bad`). A flood, a 96 s browser or a binary below the
-/// floor is `bad`, in that order; a meter that does not run is `warn`.
-pub fn tile(m: &Mdns) -> (String, String, &'static str) {
+/// What is wrong with the network's mDNS (#142), for the Map's strip: its
+/// words and its class. A flood, a 96 s browser or a binary below the floor
+/// is `bad`, in that order; a meter that does not run is `warn`. `None`:
+/// nothing (the first minute still counting too).
+pub fn trouble(m: &Mdns) -> Option<(String, &'static str)> {
     let Some(min) = &m.minute else {
-        return if m.running {
-            (
-                "counting".into(),
-                "the first minute is not over yet".into(),
-                "ok",
-            )
-        } else {
-            (
-                "not counted".into(),
-                m.error.clone().unwrap_or_else(|| "not started".into()),
-                "warn",
-            )
-        };
+        return (!m.running).then(|| {
+            let why = m.error.as_deref().unwrap_or("not started");
+            (format!("not counted: {why}"), "warn")
+        });
     };
     if let Some(s) = min.over_cap.first() {
         let more = match min.over_cap.len() {
             1 => String::new(),
             n => format!(" and {} more", n - 1),
         };
-        return (
-            "flood".into(),
-            format!("{}{more} over the cap of {}/s", sender_text(s), m.cap_per_s),
-            "bad",
+        let words = format!(
+            "flood: {}{more} over the cap of {}/s",
+            sender_text(s),
+            m.cap_per_s
         );
+        return Some((words, "bad"));
     }
     if let Some(b) = min.browsers.first() {
-        return ("96 s browsing".into(), browser_text(b), "bad");
+        return Some((format!("96 s browsing: {}", browser_text(b)), "bad"));
     }
-    if let Some(b) = m.below_floor.first() {
-        return (
-            "old dstack".into(),
-            format!("{} below {}", below_text(b), m.floor),
-            "bad",
-        );
-    }
-    (
-        "quiet".into(),
-        format!(
-            "{:.1}/s last minute · cap {}/s a sender",
-            min.per_s, m.cap_per_s
-        ),
-        "ok",
-    )
+    m.below_floor.first().map(|b| {
+        let words = format!("old dstack: {} below {}", below_text(b), m.floor);
+        (words, "bad")
+    })
 }
 
 #[cfg(test)]
@@ -215,15 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn the_map_tile_names_the_worst_mdns_trouble_first() {
-        assert_eq!(
-            tile(&mdns(Vec::new())),
-            (
-                "quiet".to_owned(),
-                "85.5/s last minute · cap 50/s a sender".to_owned(),
-                "ok"
-            )
-        );
+    fn the_maps_strip_names_the_worst_mdns_trouble_and_nothing_while_it_is_quiet() {
+        let said = |m: &Mdns| trouble(m).unwrap();
+        assert_eq!(trouble(&mdns(Vec::new())), None);
         let mut m = mdns(vec![
             sender("10.0.0.7", &["mixer"], 80.5),
             sender("10.0.0.8", &[], 60.0),
@@ -236,10 +212,9 @@ mod tests {
             });
         }
         assert_eq!(
-            tile(&m),
+            said(&m),
             (
-                "flood".to_owned(),
-                "10.0.0.7 (mixer) 80.5/s and 1 more over the cap of 50/s".to_owned(),
+                "flood: 10.0.0.7 (mixer) 80.5/s and 1 more over the cap of 50/s".to_owned(),
                 "bad"
             )
         );
@@ -247,12 +222,8 @@ mod tests {
             min.over_cap.clear();
         }
         assert_eq!(
-            tile(&m),
-            (
-                "96 s browsing".to_owned(),
-                "10.0.0.5 every 96.0 s".to_owned(),
-                "bad"
-            )
+            said(&m),
+            ("96 s browsing: 10.0.0.5 every 96.0 s".to_owned(), "bad")
         );
         let off = Mdns {
             running: false,
@@ -260,18 +231,14 @@ mod tests {
             ..Mdns::default()
         };
         assert_eq!(
-            tile(&off),
-            (
-                "not counted".to_owned(),
-                "no Dante address".to_owned(),
-                "warn"
-            )
+            said(&off),
+            ("not counted: no Dante address".to_owned(), "warn")
         );
         let starting = Mdns {
             running: true,
             ..Mdns::default()
         };
-        assert_eq!(tile(&starting).2, "ok");
+        assert_eq!(trouble(&starting), None);
     }
 
     #[test]

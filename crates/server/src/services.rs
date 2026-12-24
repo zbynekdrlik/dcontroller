@@ -48,6 +48,10 @@ pub const ASKS_AT_ONCE: usize = 16;
 /// How long a round's askers run before there are twice as many, while
 /// asks are left ([`at_once`]).
 pub const HURRY: Duration = Duration::from_millis(50);
+/// A service's reads this far apart say nothing of the time between them
+/// (#345): three asks of the slowest asked, a silent service a machine
+/// service listed ([`found::DOWN_EVERY`]).
+const GAP: Duration = Duration::from_secs(3 * found::DOWN_EVERY.as_secs());
 /// The port of an address that names none (the contract names no port of
 /// its own: plain HTTP's).
 pub const PORT: u16 = 80;
@@ -195,6 +199,7 @@ pub fn parse(id: &str, body: &str) -> Result<svc::Service, String> {
         state,
         switchable: o.get("switchable").and_then(Value::as_bool),
         listed_by: None,
+        unwell_ms: None,
     })
 }
 
@@ -249,18 +254,6 @@ pub struct Answer {
     pub body: String,
 }
 
-/// A transport error in words (the cause under it: "Network Error" alone
-/// says nothing).
-fn transport(t: &ureq::Transport) -> String {
-    let cause = std::error::Error::source(t).map(|s| format!(": {s}"));
-    format!(
-        "{}{}{}",
-        t.kind(),
-        t.message().map_or_else(String::new, |m| format!(": {m}")),
-        cause.unwrap_or_default()
-    )
-}
-
 /// Sends one request with `headers` (`If-Match`, a switch's or the rig
 /// test's `Authorization`: never logged); any HTTP status is an [`Answer`],
 /// only a request that got none is `Err`.
@@ -282,7 +275,7 @@ pub(crate) fn send(
     };
     let resp = match got {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-        Err(ureq::Error::Transport(t)) => return Err(transport(&t)),
+        Err(ureq::Error::Transport(t)) => return Err(crate::noanswer::words(&t)),
     };
     let code = resp.status();
     let etag = resp.header("ETag").map(str::to_owned);
@@ -516,6 +509,7 @@ impl Services {
                 age_s: s.at.map(|t| {
                     i64::try_from(now.saturating_duration_since(t).as_secs()).unwrap_or(i64::MAX)
                 }),
+                unwell_ms: s.service.unwell_ms.map(crate::unwell::said),
                 ..s.service.clone()
             })
             .collect()
@@ -565,6 +559,11 @@ impl Services {
                 debug!(service = %id, "service: a read started before the one taken, dropped");
                 return false;
             }
+            // Its count before this read, and how long ago the read before
+            // it was.
+            let before = s
+                .started
+                .map(|k| (s.service.unwell_ms, started.saturating_duration_since(k)));
             s.started = Some(started);
             let answered = read.is_ok();
             let was = s.service.state().0;
@@ -581,6 +580,7 @@ impl Services {
             }
             s.service.tally_drivers = s.drivers.clone();
             s.service.listed_by.clone_from(&s.listed_by);
+            s.service.unwell_ms = crate::unwell::count(s.service.ill(), before, GAP);
             let (now, why) = s.service.state();
             if was != now {
                 if now == "ok" {

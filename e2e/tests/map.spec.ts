@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { DSYNC, nav, root, run } from "../env";
+import { DSYNC, nav, problem, root, run } from "../env";
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -68,14 +68,13 @@ test("the map is the start page: every device a box, every connection a line, a 
   const sum = (await page.request.get("/api/links").then((r) => r.json())).links.find(
     (l: any) => l.from === DEVICE && l.to === DEVICE,
   );
-  // Late packets only: a peak close to the latency is no colour (#206).
-  const want = (late: number) => (late > 0 ? "bad" : "ok");
+  // Late packets only, by their rate a minute (#345): up to one none, three
+  // and more red; a peak close to the latency is no colour (#206). More can
+  // come between the two reads: never better than the first read says.
+  const least = sum.late_6h >= 3 * 360 ? ["bad"] : sum.late_6h > 360 ? ["warn", "bad"] : ["ok", "warn", "bad"];
   await range(21600).click();
   await expect(range(21600)).toHaveClass(/\bon\b/);
-  await expect(line).toHaveAttribute(
-    "data-state",
-    new RegExp(`^(${want(sum.late_6h)}|bad)$`),
-  );
+  await expect(line).toHaveAttribute("data-state", new RegExp(`^(${least.join("|")})$`));
   await expect(page.locator(".legend")).toContainText("in the last 6 hours");
   // #192: the legend is the colour key only; how to click and drag is its hover.
   await expect(page.locator(".legend")).not.toContainText("click a device");
@@ -85,28 +84,31 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(range(3600)).toHaveClass(/\bon\b/);
   await expect(page.locator(".legend")).toContainText("in the last hour");
 
-  // The network's hour at a glance (#221, mockup v2): Connections and
-  // Clock always, every other tile only while it is not ok.
+  // What is wrong, in whole words (#345): the rig's clock (the suite's
+  // second dsync node has nothing behind it), then the view's boxes and
+  // lines in trouble; nothing that is fine.
   const top = page.getByTestId("map-tiles-top");
-  // The Dante device's own connection and the stand-in video one (#124).
-  await expect(top.getByTestId("tile-connections").locator(".tile-value")).toHaveText(/^\d+ \/ 2$/, { timeout: 40_000 });
-  await expect(top.getByTestId("tile-clock")).toContainText("Clock");
-  // The clock tile counts the dsync clocks too (#124): the suite's second
-  // dsync node has nothing behind it, so the rig's clock is in trouble.
-  await expect(top.getByTestId("tile-clock")).toContainText(`dsync not locked: ${DSYNC.down}`, { timeout: 30_000 });
+  await expect(top.getByTestId("tile-clock")).toContainText("Clock", { timeout: 30_000 });
+  await expect(top.getByTestId("tile-clock")).toContainText("dsync newer than dcontroller reads: ");
+  await expect(top.getByTestId("tile-clock")).toContainText(DSYNC.down);
   await expect(top.getByTestId("tile-clock")).toHaveClass(/\bbad\b/);
-  // The bridge's underruns, the devices, subscriptions, network and mDNS:
-  // shown only in trouble (each forced into it in `lean.spec.ts`).
   // Class and testid read in one go (a tile's element is reused by
   // position when another comes before it, lean.spec.ts).
   const okTiles = await top.locator("a.tile").evaluateAll((l) => l.filter((t) => t.classList.contains("ok")).map((t) => (t as HTMLElement).dataset.testid));
-  expect(okTiles.filter((id) => id !== "tile-connections" && id !== "tile-clock")).toEqual([]);
+  expect(okTiles).toEqual([]);
+  // The test devices hear no PTP in the namespace: named, in words, each a
+  // link to its box.
+  await expect(problem(page, BRIDGE)).toContainText("dsync: no PTP");
+  await expect(problem(page, BRIDGE)).toHaveAttribute("href", `#map/device/${BRIDGE}`);
+  // The view's button counts what the view has in trouble.
+  await expect(page.getByTestId("map-layer-audio").getByTestId("map-layer-count")).toHaveText(/^[1-9]\d*$/);
   // None cuts its text (#213, owner 8.12.2026: the strip wraps instead,
   // here at 1280 px).
   const cut = await top.locator(".tile").evaluateAll((l) =>
     l.flatMap((t) => [...t.querySelectorAll(".tile-title, .tile-value")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => (e as HTMLElement).innerText)),
   );
   expect(cut).toEqual([]);
+  expect(await top.innerText()).not.toContain("…");
   // The Map's bar has no Schema / Links / Devices switch (#221): the Map
   // is the drawing, its tables are the menu's "Map as tables".
   await expect(page.getByTestId("map-view")).toHaveCount(0);
@@ -325,19 +327,16 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   await nav(page, "map");
   await expect(node(DEVICE)).toBeVisible();
 
-  // The status strip: one thin row, level with the title; the small text
-  // of an item shows when it is pointed at.
+  // The status strip: its first row level with the title, its words whole
+  // on as many rows as they take (#345), here at most three.
   const strip = (await page.getByTestId("map-tiles-top").boundingBox())!;
+  const first = (await page.getByTestId("map-tiles-top").locator(".tile").first().boundingBox())!;
   const title = (await page.locator(".page-head h1").boundingBox())!;
-  expect(strip.height).toBeLessThanOrEqual(36);
-  expect(Math.abs(strip.y + strip.height / 2 - (title.y + title.height / 2))).toBeLessThan(6);
-  const conn = page.getByTestId("tile-connections");
-  await expect(conn.locator(".tile-sub")).toBeHidden();
-  await conn.hover();
-  await expect(conn.locator(".tile-sub")).toBeVisible();
-  // The schema starts right under it and ends on the screen.
+  expect(strip.height).toBeLessThanOrEqual(120);
+  expect(Math.abs(first.y + first.height / 2 - (title.y + title.height / 2))).toBeLessThan(6);
+  // The schema starts right under it and the buttons, and ends on the screen.
   const drawn = (await map.locator("svg.map").boundingBox())!;
-  expect(drawn.y).toBeLessThan(130);
+  expect(drawn.y).toBeLessThan(strip.y + strip.height + 100);
   expect(drawn.y + drawn.height).toBeLessThanOrEqual(900);
 
   // A click on a device: the others step back, the page stays where it is.
@@ -479,8 +478,9 @@ test("a device gets a place: the map draws the places as areas, the change is lo
       expect((await page.request.post("/api/place", { data: { device, place: "" } })).status()).toBe(200);
     }
   };
-  // A source that is not on the network: a box of the audio view (the Map's
-  // default, #124) that stays in "no place set" (the camera was one).
+  // A source that is not on the network, a box of the audio view (the Map's
+  // default, #124): with places set it has none and is only counted as
+  // offline (#345).
   const LOOSE = "dc-e2e-loose";
   const loose = (source: { channel: string; device: string } | null) =>
     page.request.post("/api/subscription", { data: { rx_device: DEVICE, rx_channel: 3, source } });
@@ -533,14 +533,15 @@ test("a device gets a place: the map draws the places as areas, the change is lo
     await page.getByTestId("place-input").fill("FOH");
     await page.getByTestId("place-save").click();
     await expect(page.getByTestId("place-note")).toHaveText(`${BRIDGE}: in FOH`);
-    await expect(map.locator(".col-title")).toHaveText(["Stage", "FOH", "no place set"]);
+    await expect(map.locator(".col-title")).toHaveText(["Stage", "FOH"]);
+    await expect(node(LOOSE)).toHaveCount(0);
     expect(await inside(BRIDGE, 1)).toBe(true);
     expect(await inside("SoundGrid", 1)).toBe(true);
     await page.screenshot({ path: "test-results/map-places.png", fullPage: true });
 
     // It stays after a reload, and the change is in the log.
     await page.reload();
-    await expect(map.locator('[data-testid="map-area"]')).toHaveCount(3, { timeout: 40_000 });
+    await expect(map.locator('[data-testid="map-area"]')).toHaveCount(2, { timeout: 40_000 });
     await expect(page.getByTestId("place-input")).toHaveValue("FOH");
     const log = await page.request.get("/api/changes").then((r) => r.json());
     const made = log.find((e: any) => e.kind === "place" && e.rx_device === BRIDGE);
@@ -651,6 +652,14 @@ test("a device is dragged on the map: to a new place, into another place, up and
     await drag(DEVICE, async () => middle((await page.getByTestId("map-new-place").boundingBox())!));
     await expect.poll(stored).toEqual([`${DEVICE}@Stage`]);
     await expect(map.locator(".col-title")).toHaveText(["Stage", "no place set"]);
+    // On a rig with places, a device that is off and that nobody placed is
+    // left out (#345); its chip counts the two and draws them again.
+    const offline = page.getByTestId("map-reveal-offline");
+    await expect(offline).toHaveText("2 offline");
+    await expect(node(LOOSE)).toHaveCount(0);
+    await offline.click();
+    await expect(node(LOOSE)).toHaveClass(/\bmissing\b/);
+    await expect(node(ELSE)).toHaveClass(/\bmissing\b/);
     // A drag is not a click: no device was chosen.
     await expect(page).toHaveURL(/#map$/);
 
@@ -679,6 +688,7 @@ test("a device is dragged on the map: to a new place, into another place, up and
     await page.reload();
     await expect(node(DEVICE)).toBeVisible({ timeout: 40_000 });
     await expect.poll(async () => (await box(node(BRIDGE))).y < (await box(node(DEVICE))).y).toBe(true);
+    await offline.click();
 
     // The places themselves: a place is taken by its name and put before
     // another. A second place first, by the field's route.
@@ -752,6 +762,10 @@ test("the box of a device that is not on the network is dragged to a place like 
   try {
     expect((await subscribe({ channel: "Mic", device: OFF })).status()).toBe(200);
     expect((await place(DEVICE, "Stage")).status()).toBe(200);
+    // Off and with no place on a rig that has them: drawn by its chip (#345).
+    const offline = page.getByTestId("map-reveal-offline");
+    await expect(offline).toHaveText("1 offline", { timeout: 40_000 });
+    await offline.click();
     await expect(node(OFF)).toHaveClass(/\bmissing\b/, { timeout: 40_000 });
     await expect(map.locator('[data-testid="map-area"][data-place="Stage"]')).toHaveCount(1, { timeout: 30_000 });
     // The pointer over the middle of its box is over the box.
@@ -1018,10 +1032,10 @@ test("a connection with its peak close to the latency and no late packet is gree
     await expect(line).toHaveAttribute("data-state", "ok");
   }
   // The headroom stays a figure on the line's hover, never a colour (the
-  // rig line's count is map::tests' `h.warn`); the Audio legend has no
-  // amber key.
+  // rig line's count is map::tests' `h.warn`); the Audio legend's one
+  // amber key is the late packets' (#345).
   await expect(line.locator("title")).toContainText("worst peak 9.40 ms at latency 10.00 ms");
   await expect(page.locator(".legend")).not.toContainText("near the latency");
-  await expect(page.locator(".legend i.warn")).toHaveCount(0);
+  await expect(page.locator(".legend i.warn")).toHaveCount(1);
   expect(msgs).toEqual([]);
 });

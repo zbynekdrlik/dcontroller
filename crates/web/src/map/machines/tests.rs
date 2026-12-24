@@ -6,7 +6,7 @@
 use dcontroller_api::service::Service;
 use dcontroller_api::{Absent, Devices, MachineJoin, VideoConn, VideoNode, VideoReport};
 
-use super::super::testkit::{dev, machine_rig, rig_facts};
+use super::super::testkit::{self, dev, machine_rig, rig_facts};
 use super::super::{
     Graph, Layer, NodeKind, Sel, Span, State, build, edge_of, layout, only, rows_of, svg,
     with_video,
@@ -855,33 +855,16 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
     let a = only(&g, Layer::Audio);
     let s = svg(&a, &layout(&a), None);
     assert!(
-        s.contains(r#"<text class="badge bad" data-testid="map-node-hidden" data-count="1""#),
+        s.contains(r#"data-testid="map-node-hidden" data-count="1""#),
         "{s}"
     );
-    // Drawn (#280): a Dante device's trouble is the line under its row,
-    // its mark at the right whole.
+    // Drawn (#345): a Dante device's trouble is the line under its row,
+    // whole, then its sources left out, named in their hover.
     assert!(
-        s.contains("<title>gone: not on the network · not drawn</title>+1 off</text>"),
+        s.contains("<title>gone: not on the network · not drawn</title>1 source offline</text>"),
         "{s}"
     );
-    assert!(s.contains(">clock unlocked</text>"), "{s}");
-    assert!(s.contains("clock unlocked +1 off</title>"), "{s}");
-    let long = Row {
-        label: "desk".into(),
-        words: "same name: 2 devices +12 off".into(),
-        state: State::Bad,
-        hidden: 12,
-    };
-    assert_eq!(said(&long), "same name: … +12 off");
-    assert_eq!(said(&long).chars().count(), 20);
-    assert_eq!(
-        said(&calm("desk", "12 sources offline")),
-        "12 sources offline"
-    );
-    assert_eq!(
-        said(&calm("desk", "a trouble said in far too many words")),
-        "a trouble said in f…"
-    );
+    assert!(testkit::says(&s, "clock unlocked"), "{s}");
     g.nodes[desk].hidden_sources.clear();
     assert_eq!(
         row(&g, desk),

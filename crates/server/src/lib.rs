@@ -22,6 +22,7 @@ pub mod mapshow;
 pub mod mdns;
 pub mod meters;
 pub mod netcfg;
+pub mod noanswer;
 pub mod othernet;
 pub mod readiness;
 pub mod reroute;
@@ -34,6 +35,7 @@ pub mod sni;
 pub mod switches;
 pub mod tiers;
 pub mod tls;
+pub mod unwell;
 pub mod video;
 pub mod who;
 
@@ -145,6 +147,12 @@ pub struct Config {
     /// the box's config.
     #[serde(default)]
     pub event: Vec<readiness::Entry>,
+    /// The weekdays of the venue's events (#345), `event_days =
+    /// ["sunday"]`: on them, as while a production runs (`[alarms]`), the
+    /// event set is due (`GET /api/readiness` `due`). A site fact: in the
+    /// box's config.
+    #[serde(default)]
+    pub event_days: Vec<String>,
     /// The on-demand rig test (#259 step 3): `[rig_test] url, venue,
     /// token_file` names dev1's rig server, this box's venue and the
     /// bearer token's file; the page starts the venue's test through it
@@ -180,6 +188,7 @@ impl Config {
         far::check(&cfg.far_bridges, &cfg.far_control).map_err(anyhow::Error::msg)?;
         let service_ids = services::check(&cfg.services).map_err(anyhow::Error::msg)?;
         readiness::check(&cfg.event, &service_ids).map_err(anyhow::Error::msg)?;
+        readiness::weekdays(&cfg.event_days).map_err(anyhow::Error::msg)?;
         if let Some(e) = cfg.event.iter().find(|e| e.link.is_some())
             && cfg.switches.is_none()
         {

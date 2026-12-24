@@ -41,6 +41,14 @@ fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, Str
             "chip bad",
             format!("late packets in the last {}", span.words()),
         ),
+        (map::State::Warn, Kind::Dante) => (
+            "chip warn",
+            format!("late packets in the last {}", span.words()),
+        ),
+        (map::State::Warn, Kind::Bridge) => (
+            "chip warn",
+            format!("underruns in the last {}", span.words()),
+        ),
         (map::State::Bad, Kind::Video) => (
             "chip bad",
             format!("frames damaged or lost in the last {}", span.words()),
@@ -53,12 +61,9 @@ fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, Str
             "chip warn",
             format!("frames duplicated or skipped in the last {}", span.words()),
         ),
-        // A Dante line or a bridge has no amber (#206).
-        (map::State::Ok | map::State::Warn, Kind::Dante) => {
-            ("chip ok", "no late packets".to_owned())
-        }
+        (map::State::Ok, Kind::Dante) => ("chip ok", "no late packets".to_owned()),
         (map::State::Ok, Kind::Video) => ("chip ok", "no frames damaged or lost".to_owned()),
-        (map::State::Ok | map::State::Warn, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
+        (map::State::Ok, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
         (map::State::Unknown, Kind::Leg) => ("chip none", "unknown".to_owned()),
         (map::State::Unknown, _) => ("chip none", "not measured".to_owned()),
     }
@@ -282,6 +287,24 @@ pub(crate) fn box_chip(state: map::State, word: String) -> (&'static str, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_amber_line_never_has_a_green_chip() {
+        // Late packets colour a Dante line amber from the second a minute
+        // (#345); its panel said "no late packets" in green.
+        let span = map::Span::M5;
+        assert_eq!(
+            chip_in(map::State::Warn, Kind::Dante, span),
+            (
+                "chip warn",
+                format!("late packets in the last {}", span.words())
+            )
+        );
+        for kind in [Kind::Dante, Kind::Video, Kind::Bridge, Kind::Leg] {
+            let (class, words) = chip_in(map::State::Warn, kind, span);
+            assert_eq!(class, "chip warn", "{kind:?}: {words}");
+        }
+    }
 
     #[test]
     fn a_chip_names_the_window_shown_for_every_kind() {

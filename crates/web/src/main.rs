@@ -547,6 +547,14 @@ fn App() -> impl IntoView {
         Some(Err(_)) => "server not reachable".to_owned(),
         None => "connecting…".to_owned(),
     };
+    // The Map's strip says the network's mDNS and the clocks itself: one
+    // trouble is said once (#345).
+    let on_map = move || view_now.get() == View::Map;
+    let md_line = move |line: fn(&dcontroller_api::Mdns) -> Option<String>| {
+        (!on_map())
+            .then(|| md.0.with(|m| m.as_ref().and_then(line)))
+            .flatten()
+    };
     // The menu is closed until asked for: the page has the whole width (#122).
     let menu = RwSignal::new(false);
     view! {
@@ -573,13 +581,13 @@ fn App() -> impl IntoView {
                 <span class="grow"></span>
                 <span class="version" data-testid="version">{VERSION}</span>
             </header>
-            {move || md.0.with(|m| m.as_ref().and_then(mdns::alarm)).map(|line| view! {
+            {move || md_line(mdns::alarm).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="mdns-alarm">{line}</p>
             })}
-            {move || md.0.with(|m| m.as_ref().and_then(mdns::browser_alarm)).map(|line| view! {
+            {move || md_line(mdns::browser_alarm).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="browser-alarm">{line}</p>
             })}
-            {move || md.0.with(|m| m.as_ref().and_then(mdns::floor_alarm)).map(|line| view! {
+            {move || md_line(mdns::floor_alarm).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="floor-alarm">{line}</p>
             })}
             {move || open_alarms.with(|l| (!l.is_empty()).then(|| l.clone())).map(|l| view! {
@@ -594,9 +602,15 @@ fn App() -> impl IntoView {
                 </p>
             })}
             {move || clk.0.with(|c| match c {
-                // Said by its alarm during a production (#259).
-                _ if open_alarms.with(|l| l.clock) => None,
-                Some(Ok(c)) => dcontroller_api::lock_alarm(c),
+                // Said by its alarm during a production (#259), and by the
+                // Map's own strip.
+                _ if open_alarms.with(|l| l.clock) || on_map() => None,
+                Some(Ok(c)) => dcontroller_api::lock_alarm(c, |node| {
+                    devices.with(|d| match d {
+                        Some(Ok(d)) => clock::pc_name(d, node),
+                        _ => clock::node_label(node).to_owned(),
+                    })
+                }),
                 _ => None,
             }).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="dsync-alarm"><a href="#clock" data-testid="dsync-alarm-open">{line}</a></p>
@@ -2153,7 +2167,6 @@ fn clock_rows(c: &dcontroller_api::Clock) -> Vec<(&'static str, String)> {
     let mut rows = vec![
         ("Clock role", clock::role(c)),
         ("Clock sync", c.sync.clone()),
-        ("Frequency offset", clock::ppb(c.frequency_ppb)),
     ];
     if !c.leads() {
         rows.push(("Clock master", c.master.clone()));
@@ -2653,7 +2666,7 @@ fn DsyncServices() -> impl IntoView {
         let rows = clock::service_order(&c)
             .into_iter()
             .map(|n| {
-                let (state, why) = n.health();
+                let (state, why) = clock::service_now(n);
                 let gm = match (&n.gm_uuid, &n.gm_source_ip) {
                     (Some(id), Some(ip)) => format!("{id} · {ip}"),
                     (Some(id), None) => id.clone(),
@@ -2845,6 +2858,18 @@ fn DsyncClocks(d: Devices) -> impl IntoView {
 #[component]
 fn DeviceBody(dev: Device) -> impl IntoView {
     let flows_name = dev.name.clone();
+    // Its clock's frequency moves by itself: read here, so the card around
+    // it stays as it is (#345).
+    let devices = expect_context::<Ctl>().devices;
+    let clocked = StoredValue::new(dev.name.clone());
+    let frequency = move || {
+        devices.with(|d| {
+            let d = d.as_ref()?.as_ref().ok()?;
+            let now = d.devices.iter().find(|x| x.name == clocked.get_value())?;
+            Some(clock::ppb(now.clock.as_ref()?.frequency_ppb))
+        })
+    };
+    let has_clock = dev.clock.is_some();
     view! {
         {Some({
             let mut rows = settings_rows(&dev.settings.clone().unwrap_or_default(), dev.info.as_ref());
@@ -2854,6 +2879,7 @@ fn DeviceBody(dev: Device) -> impl IntoView {
         }).filter(|r| !r.is_empty()).map(|rows| view! {
             <table class="settings" data-testid="settings-table">
                 {rows.into_iter().map(|(k, v)| view! { <tr><th>{k}</th><td>{v}</td></tr> }).collect_view()}
+                {has_clock.then(|| view! { <tr><th>"Frequency offset"</th><td>{frequency}</td></tr> })}
             </table>
         })}
         <div class="actions">

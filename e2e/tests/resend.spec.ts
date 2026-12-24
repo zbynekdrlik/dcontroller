@@ -258,12 +258,16 @@ test("a resend link is on by itself, recovers what the network lost, shows what 
     await follows(SOURCE, RENAMED);
     // The re-routed line's switch is still off.
     await page.goto(`/#map/link/${RENAMED}/${RESEND}`);
+    await expect(page.getByTestId("map-title")).toHaveText(`${RENAMED} → ${RESEND}`, { timeout: 30_000 });
     await expect(page.getByTestId("map-resend")).toHaveText("Resend: off", { timeout: 30_000 });
     // Renamed back: the link follows back on the confirmed re-route.
     await known(RENAMED);
     await follows(RENAMED, SOURCE);
 
+    // The line is on the page only from its next read after the re-route:
+    // till then the panel shows the worst line, the old name's.
     await page.goto(`/${LINE}`);
+    await expect(page.getByTestId("map-title")).toHaveText(`${SOURCE} → ${RESEND}`, { timeout: 30_000 });
     await expect(button).toHaveText("Resend: off", { timeout: 30_000 });
     await press("on");
     await expect.poll(async () => (await line())?.state, { timeout: 30_000 }).toBe("granted");

@@ -60,6 +60,24 @@ impl Service {
     pub fn unreachable(&self) -> bool {
         self.error.is_some() && self.state().0 == "bad"
     }
+
+    /// Its PC is off or not on the network (#345, [`no_host`]), for longer
+    /// than what passes by itself ([`crate::HELD_MS`]).
+    pub fn gone(&self) -> bool {
+        self.unreachable()
+            && self.error.as_deref().is_some_and(no_host)
+            && self.lasting().0 == "bad"
+    }
+}
+
+/// Whether a failed ask's `error` says that nothing is at the address
+/// (`EHOSTUNREACH`, as `std::io::Error` words it, #345): the PC is off or
+/// not on the network. The one rule for a rig service, a dsync node and a
+/// video node. A refused or timed-out ask is not this (the PC may be there
+/// and the service down), nor is `ENETUNREACH`: that is this box's own
+/// network.
+pub fn no_host(error: &str) -> bool {
+    error.contains("(os error 113)")
 }
 
 /// The host a service is asked at names the machine `name`: `stream-snv.lan`
@@ -107,6 +125,27 @@ mod tests {
         };
         assert!(!fresh.unreachable());
         assert!(!s(Some("on"), None).unreachable());
+        // Its PC off, or the PC there and the service down (#345), as the
+        // reader words the error under it.
+        let gone = |code: i32| {
+            let e = std::io::Error::from_raw_os_error(code);
+            Service {
+                error: Some(format!("Connection Failed: Connect error: {e}")),
+                ..s(Some("on"), None)
+            }
+            .gone()
+        };
+        assert!(gone(113));
+        // Not said before it lasts (#345): until then nothing is.
+        let since = |ms: u64| Service {
+            error: Some(std::io::Error::from_raw_os_error(113).to_string()),
+            unwell_ms: Some(ms),
+            ..s(Some("on"), None)
+        };
+        assert!(!since(59_000).gone() && since(60_000).gone());
+        // 101 is this box's own network that is down: the PC may be on.
+        assert!(!gone(101) && !gone(111) && !gone(110));
+        assert!(!down.gone() && !fresh.gone() && !s(Some("on"), None).gone());
         // Its v2 fields are the contract's, not shown as its own.
         let v2 = Service {
             status: json!({"app": "capture", "health": "ok", "contract": 2,

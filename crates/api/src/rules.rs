@@ -2,7 +2,8 @@
 //! step 5), once for both: a line's lost and repeated pictures, a camera's
 //! loss at its capture, a dsync clock that lost its lock. Pure.
 
-use crate::{Clocks, DSYNC_SCHEMA};
+use crate::service::Service;
+use crate::{ClockNode, Clocks, DSYNC_SCHEMA, DsyncNode};
 
 /// How a connection did in a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -124,6 +125,9 @@ pub struct LostClock<'a> {
     /// In holdover for less than [`HOLDOVER_LOST_MS`]: no lost lock yet,
     /// though one of many that lost it at once.
     pub brief: bool,
+    /// In trouble for [`HELD_MS`]: said on the page. The alarms' judge has
+    /// its own waits.
+    pub held: bool,
 }
 
 /// A device's clock in holdover (no PTP heard) this long has lost its lock
@@ -138,6 +142,67 @@ impl LostClock<'_> {
         } else {
             node_label(self.node)
         }
+    }
+}
+
+/// A trouble counts on the page once it has lasted this long (#345: of 160
+/// troubles of SNV's dsync nodes in 3 days 126 were over within a minute).
+pub const HELD_MS: u64 = 60_000;
+
+/// Whether a state word says trouble: `ok`, `none` and `unknown` do not.
+fn trouble(state: &str) -> bool {
+    matches!(state, "warn" | "bad")
+}
+
+/// `state` and its words as they count: a trouble that has not lasted
+/// [`HELD_MS`] is `ok`, its words said as passing. One an older server did
+/// not count (`None`) counts at once.
+fn lasting((state, why): (&'static str, String), ill_ms: Option<u64>) -> (&'static str, String) {
+    if trouble(state) && ill_ms.is_some_and(|ms| ms < HELD_MS) {
+        ("ok", format!("for a moment: {why}"))
+    } else {
+        (state, why)
+    }
+}
+
+impl ClockNode {
+    /// Its health is not ok: what [`ClockNode::ill_ms`] counts.
+    pub fn ill(&self) -> bool {
+        trouble(self.health().0)
+    }
+
+    /// [`ClockNode::health`] with only a trouble that lasts ([`HELD_MS`]).
+    pub fn lasting(&self) -> (&'static str, String) {
+        lasting(self.health(), self.ill_ms)
+    }
+}
+
+impl DsyncNode {
+    /// Its health is not ok, a travelling node that is away aside: what
+    /// [`DsyncNode::unwell_ms`] counts.
+    pub fn ill(&self) -> bool {
+        trouble(self.health().0)
+    }
+
+    /// [`DsyncNode::health`] with only a trouble that lasts ([`HELD_MS`]).
+    pub fn lasting(&self) -> (&'static str, String) {
+        lasting(self.health(), self.unwell_ms)
+    }
+}
+
+impl Service {
+    /// It is in trouble and not switched off on purpose: what
+    /// [`Service::unwell_ms`] counts. One switched off that does not answer
+    /// any more is in trouble like any (as the Map reads it: unreachable,
+    /// not off).
+    pub fn ill(&self) -> bool {
+        trouble(self.state().0) && (!self.off() || self.unreachable())
+    }
+
+    /// [`Service::state`] with only a trouble that lasts ([`HELD_MS`]). It
+    /// says nothing of a service switched off: ask [`Service::off`] first.
+    pub fn lasting(&self) -> (&'static str, String) {
+        lasting(self.state(), self.unwell_ms)
     }
 }
 
@@ -165,6 +230,7 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
             node: &n.device,
             why,
             brief,
+            held: n.lasting().0 != "ok",
         })
     });
     let services = c.services.iter().filter_map(|n| {
@@ -175,18 +241,23 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
             node: &n.node,
             why,
             brief: false,
+            held: n.lasting().0 != "ok",
         })
     });
     devices.chain(services).collect()
 }
 
-/// The alarm line every page shows while a dsync clock has lost its lock
-/// ([`lost_clocks`]), `None` while none has.
-pub fn lock_alarm(c: &Clocks) -> Option<String> {
+/// The alarm line every page but the Map (its strip says it) shows while a
+/// dsync clock has lost its lock ([`lost_clocks`]) and has been in trouble
+/// for [`HELD_MS`], a PC's node as `pc` names it; `None` while none has.
+pub fn lock_alarm(c: &Clocks, pc: impl Fn(&str) -> String) -> Option<String> {
     let lost: Vec<String> = lost_clocks(c)
         .iter()
-        .filter(|l| !l.brief)
-        .map(|l| format!("{} ({})", l.name(), l.why))
+        .filter(|l| l.held && !l.brief)
+        .map(|l| match l.device {
+            true => format!("{} ({})", l.node, l.why),
+            false => format!("{} ({})", pc(l.node), l.why),
+        })
         .collect();
     (!lost.is_empty()).then(|| format!("dsync clock lost its lock: {}", lost.join(", ")))
 }
@@ -194,6 +265,10 @@ pub fn lock_alarm(c: &Clocks) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn label(node: &str) -> String {
+        node_label(node).to_owned()
+    }
     #[test]
     fn a_lost_lock_is_an_alarm_and_a_silent_or_travelling_node_is_not() {
         use crate::{ClockNode, DsyncNode, Follower, ServicePoll};
@@ -220,8 +295,8 @@ mod tests {
             services: vec![svc("mbc.lan:8898", true)],
             ..Clocks::default()
         };
-        assert_eq!(lock_alarm(&c), None);
-        assert_eq!(lock_alarm(&Clocks::default()), None);
+        assert_eq!(lock_alarm(&c, label), None);
+        assert_eq!(lock_alarm(&Clocks::default(), label), None);
         // Silent, travelling and away, on a newer schema: no lost lock.
         c.services.push(DsyncNode {
             error: Some("no route".into()),
@@ -236,7 +311,7 @@ mod tests {
             schema: Some(2),
             ..svc("newer:8898", true)
         });
-        assert_eq!(lock_alarm(&c), None);
+        assert_eq!(lock_alarm(&c, label), None);
         // A service that says it is not locked, one over dsync's phase line,
         // one with its own alarm, and a device whose follower lost it.
         c.services.push(DsyncNode {
@@ -277,9 +352,50 @@ mod tests {
             ..svc("trip:8898", false)
         });
         assert_eq!(
-            lock_alarm(&c).unwrap(),
+            lock_alarm(&c, label).unwrap(),
             "dsync clock lost its lock: mbc-snv (follower not locked), sp2 (dsync service: no reply), foh.lan (PTP not locked (mode ACQ)), far.lan (phase error 51.0 µs (dsync alarms at 50)), alarm.lan (clock alarm: holdover), trip (PTP not locked (mode LOCK))"
         );
+    }
+
+    /// #345, SNV 21.-24.12.2026: 126 of 160 troubles of the dsync nodes
+    /// were over within a minute, each a red line on every page.
+    #[test]
+    fn the_red_line_names_only_clocks_that_lost_their_lock_a_minute_ago() {
+        use crate::Follower;
+        let node = |name: &str, ms: u64| DsyncNode {
+            node: name.into(),
+            ptp_phase_locked: Some(false),
+            mode: Some("ACQ".into()),
+            unwell_ms: Some(ms),
+            ..DsyncNode::default()
+        };
+        let device = |name: &str, ms: u64| ClockNode {
+            device: name.into(),
+            source: "follower".into(),
+            ready: true,
+            follower: Some(Follower::default()),
+            unwell_ms: Some(ms),
+            ill_ms: Some(ms),
+            ..ClockNode::default()
+        };
+        let mut c = Clocks {
+            nodes: vec![device("dsg", 50_000)],
+            services: vec![node("foh.lan:8898", 0)],
+            ..Clocks::default()
+        };
+        assert_eq!(lock_alarm(&c, label), None);
+        c.nodes.push(device("mbc-snv", HELD_MS));
+        c.services.push(node("mbc.lan:8898", HELD_MS));
+        assert_eq!(
+            lock_alarm(&c, label).unwrap(),
+            "dsync clock lost its lock: mbc-snv (follower not locked), mbc.lan (PTP not locked (mode ACQ))"
+        );
+        // Another cause since a moment: in trouble for a minute all the same.
+        c.nodes[1].unwell_ms = Some(0);
+        assert!(lock_alarm(&c, label).unwrap().contains("mbc-snv"));
+        // The alarms' judge has its own waits: it is given all four.
+        let lost = lost_clocks(&c);
+        assert_eq!((lost.len(), lost.iter().any(|l| l.brief)), (4, false));
     }
 
     #[test]
@@ -340,12 +456,12 @@ mod tests {
             ..Clocks::default()
         };
         let brief = c(59_000);
-        assert_eq!(lock_alarm(&brief), None);
+        assert_eq!(lock_alarm(&brief, label), None);
         let l = lost_clocks(&brief);
         assert_eq!((l.len(), l[0].brief), (1, true));
         let long = c(HOLDOVER_LOST_MS);
         assert_eq!(
-            lock_alarm(&long).unwrap(),
+            lock_alarm(&long, label).unwrap(),
             "dsync clock lost its lock: dsg (in holdover: no PTP heard, running on its own)"
         );
         assert!(!lost_clocks(&long)[0].brief);
@@ -369,5 +485,84 @@ mod tests {
         assert_eq!(capture_state(15, 0, 300), State::Bad);
         assert_eq!(capture_state(3, 20, 300), State::Bad);
         assert_eq!(capture_state(1, 20, 300), State::Ok);
+    }
+
+    #[test]
+    fn a_trouble_counts_once_it_has_lasted_a_minute() {
+        // A dsync node that lost its lock.
+        let dsync = |ms| DsyncNode {
+            ptp_phase_locked: Some(false),
+            mode: Some("ACQ".into()),
+            unwell_ms: ms,
+            ..DsyncNode::default()
+        };
+        let lost = "PTP not locked (mode ACQ)";
+        let passing = ("ok", format!("for a moment: {lost}"));
+        assert!(dsync(None).ill());
+        assert_eq!(dsync(Some(0)).lasting(), passing);
+        assert_eq!(dsync(Some(HELD_MS - 1)).lasting(), passing);
+        assert_eq!(dsync(Some(HELD_MS)).lasting(), ("bad", lost.to_owned()));
+        // An older server counts nothing: as it was before.
+        assert_eq!(dsync(None).lasting(), ("bad", lost.to_owned()));
+        // Not in trouble: its own word, a travelling node's too.
+        let away = DsyncNode {
+            error: Some("no route".into()),
+            may_be_off: true,
+            ..DsyncNode::default()
+        };
+        assert!(!away.ill());
+        assert_eq!(away.lasting(), away.health());
+
+        // A device's clock by the count over any cause, never by the one
+        // that starts anew with each cause.
+        let clock = |unwell, ill| ClockNode {
+            source: "none".into(),
+            ready: true,
+            unwell_ms: Some(unwell),
+            ill_ms: ill,
+            ..ClockNode::default()
+        };
+        assert!(clock(0, None).ill());
+        assert_eq!(
+            clock(90_000, Some(50_000)).lasting(),
+            ("ok", "for a moment: no clock source".to_owned())
+        );
+        assert_eq!(clock(0, Some(HELD_MS)).lasting(), clock(0, None).health());
+        assert_eq!(clock(0, None).lasting().0, "bad");
+    }
+
+    #[test]
+    fn a_service_off_on_purpose_is_in_no_trouble_and_one_that_warns_has_to_last() {
+        let service = |health: &str, state: &str, ms| Service {
+            health: Some(health.into()),
+            problems: vec!["disk nearly full".into()],
+            state: Some(state.into()),
+            age_s: Some(1),
+            unwell_ms: ms,
+            ..Service::default()
+        };
+        let why = "disk nearly full".to_owned();
+        assert_eq!(
+            service("warn", "on", Some(50_000)).lasting(),
+            ("ok", format!("for a moment: {why}"))
+        );
+        assert_eq!(
+            service("warn", "on", Some(HELD_MS)).lasting(),
+            ("warn", why.clone())
+        );
+        assert_eq!(service("bad", "on", None).lasting(), ("bad", why.clone()));
+        assert_eq!(service("ok", "on", None).lasting(), ("ok", why));
+        // What it is no trouble to be: well, unknown, switched off.
+        assert!(service("warn", "on", None).ill());
+        assert!(!service("ok", "on", None).ill());
+        assert!(!service("odd", "on", None).ill());
+        assert!(!service("bad", "off", None).ill());
+        assert!(!Service::default().ill());
+        // Switched off, and then silent: nobody knows it is off any more.
+        let gone = Service {
+            error: Some("timed out".into()),
+            ..service("ok", "off", None)
+        };
+        assert!(gone.ill());
     }
 }

@@ -41,73 +41,177 @@ impl Layer {
 }
 
 /// The apps whose services the Intercom view shows (#198): a hub of
-/// intercom v1.9.50 and later names itself `intercom-hub`.
-pub const INTERCOM: [&str; 2] = ["intercom", "intercom-hub"];
+/// intercom v1.9.50 and later names itself `intercom-hub`; a camera's end
+/// of it is `intercom-cambox`.
+pub const INTERCOM: [&str; 3] = ["intercom", "intercom-hub", "intercom-cambox"];
+
+/// The apps that keep a PC's Dante audio running, no signal of their own
+/// (#345): its clock service, its mDNS hub, its listener.
+const AUDIO_HELPERS: [&str; 3] = ["dsync", "dmdns", "dlisten"];
+
+/// A PC's own status service (contract v2 §4): it speaks for the PC, not
+/// for a signal (#345).
+const MACHINE: &str = "machine";
 
 /// A rig service that does not answer, in its state's words (#260).
 pub const UNREACHABLE: &str = "unreachable";
+/// What a service's box says while its PC is off (#345), as an absent
+/// Dante device's.
+pub const GONE: &str = "not on the network";
 
 /// A rig service the Intercom view shows (#198), by the app it names.
 pub fn is_intercom(app: Option<&str>) -> bool {
     app.is_some_and(|a| INTERCOM.contains(&a))
 }
 
-/// `g` as one view shows it (#213): a box stands in its subsystem's view,
-/// and in any view as the end of a line drawn there. Audio holds the Dante
-/// devices, the absent ones and the ASIO sides, with the Dante lines and
-/// the bridges' ways; Video the video nodes and every rig service that is
-/// no intercom, with the video lines and those services' legs; Intercom
-/// the [`INTERCOM`] services and their legs. A box attached to one the
-/// view does not show stands alone there. A machine (#260) stands in
-/// every view with all its rows (#280).
+/// The view a rig service belongs to (#345): the intercom's in Intercom,
+/// what keeps a PC's Dante running in Audio, every other in Video.
+fn service_layer(app: Option<&str>) -> Layer {
+    match app {
+        _ if is_intercom(app) => Layer::Intercom,
+        Some(a) if AUDIO_HELPERS.contains(&a) => Layer::Audio,
+        _ => Layer::Video,
+    }
+}
+
+/// A service that carries no signal: said only while it is in trouble
+/// (#345); its machine's panel lists it always.
+fn helper(app: Option<&str>) -> bool {
+    app.is_some_and(|a| a == MACHINE || AUDIO_HELPERS.contains(&a))
+}
+
+/// `g` as one view shows it (#345, owner 24.12.2026: with Audio chosen, no
+/// box and no row that has nothing to do with audio): a box stands in its
+/// subsystem's view, and in any view as the end of a line drawn there.
+/// Audio holds the Dante devices, the absent ones and the ASIO sides, with
+/// the Dante lines and the bridges' ways; Video the video nodes and the
+/// services of the picture, with the video lines and those services' legs;
+/// Intercom the [`INTERCOM`] services and their legs. A service that
+/// carries no signal ([`helper`]) stands only while it is in trouble. A
+/// box attached to one the view does not show stands alone there. A
+/// machine (#260) stands where one of its parts does, with those parts.
 pub fn only(g: &Graph, layer: Layer) -> Graph {
-    let intercom =
-        |i: usize| g.nodes[i].kind == NodeKind::Service && is_intercom(g.nodes[i].app.as_deref());
-    // A service's view: the Intercom one for an intercom, else Video.
-    let service_layer = |i: usize| {
-        if intercom(i) {
-            Layer::Intercom
-        } else {
-            Layer::Video
-        }
-    };
+    let app = |i: usize| g.nodes[i].app.as_deref();
     let keep_edge = |e: &Edge| match &e.sel {
         Sel::Link { .. } | Sel::Bridge { .. } => layer == Layer::Audio,
         Sel::Video { .. } => layer == Layer::Video,
-        Sel::Leg { .. } => layer == service_layer(e.from),
+        Sel::Leg { .. } => layer == service_layer(app(e.from)),
         Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } | Sel::Machine { .. } => false,
     };
-    let own = |i: usize| match g.nodes[i].kind {
-        NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
-        NodeKind::Video => layer == Layer::Video,
-        NodeKind::Service => layer == service_layer(i),
-        // A leg's own box stands with its leg only; a machine with its
-        // parts (below).
-        NodeKind::Leg | NodeKind::Machine => false,
+    let own = |i: usize| belongs(g, i, layer);
+    // A leg to a part in its service's own frame is no line (#280): it
+    // brings that part into the view only to say the leg's trouble.
+    let line = |e: &Edge| {
+        keep_edge(e) && (e.state >= State::Warn || !super::machines::rows::hidden_leg(g, e))
     };
     let mut keep: Vec<bool> = (0..g.nodes.len())
         .map(|i| {
             own(i)
                 || g.edges
                     .iter()
-                    .any(|e| keep_edge(e) && (e.from == i || e.to == i))
+                    .any(|e| line(e) && (e.from == i || e.to == i))
         })
         .collect();
-    // Every machine stands in every view, whole (#280, owner 17.12.2026:
-    // a view changes only the lines drawn, never a box or a row): its
-    // frame, every row, the boxes of its services' own legs.
-    for m in (0..g.nodes.len()).filter(|&m| g.nodes[m].kind == NodeKind::Machine) {
-        keep[m] = true;
-        for r in rows_of(g, m) {
-            keep[r] = true;
-        }
+    // What the PC says of itself (#345), each thing where it belongs: of
+    // one of its services in that service's view, else beside whichever
+    // part of it the view shows.
+    let mut told: Vec<(&str, Vec<String>)> = Vec::new();
+    for i in (0..g.nodes.len()).filter(|&i| app(i) == Some(MACHINE)) {
+        let n = &g.nodes[i];
+        let beside = beside(g, i, layer);
+        let here: Vec<String> = std::iter::once(&n.lines[1])
+            .chain(&n.problems)
+            .filter(|p| service_said(g, i, p).map_or(beside, |a| layer == service_layer(Some(a))))
+            .cloned()
+            .collect();
+        keep[i] = !here.is_empty() && in_trouble(g, i);
+        told.push((&n.name, here));
     }
-    for (i, k) in keep.iter_mut().enumerate() {
+    // A service's own leg boxes stand in its frame with it (#280).
+    for i in 0..g.nodes.len() {
         if super::machines::rows::framed(g, i).is_some() {
-            *k = true;
+            keep[i] = g.nodes[i].of.is_some_and(|s| keep[s]);
         }
     }
-    sub(g, &keep, keep_edge)
+    for m in (0..g.nodes.len()).filter(|&m| g.nodes[m].kind == NodeKind::Machine) {
+        keep[m] = rows_of(g, m).into_iter().any(|r| keep[r]);
+    }
+    let mut out = sub(g, &keep, keep_edge);
+    for n in &mut out.nodes {
+        // A box that stands here as a line's end, or that two networks
+        // share: a picture's troubles are Video's, a Dante device's not
+        // (the intercom runs over Dante: there they stay).
+        if layer != Layer::Video {
+            (n.lamp, n.capture, n.out) = (None, None, None);
+        }
+        if layer == Layer::Video && n.kind == NodeKind::Device {
+            (n.same_name, n.dsync, n.resend_missing) = (None, None, None);
+            (n.silent, n.leg_open, n.past_hub) = (false, false, false);
+            n.badge = n.badge.take().filter(|b| b.1);
+        }
+        let mine = told
+            .iter_mut()
+            .find(|t| n.kind == NodeKind::Service && t.0 == n.name && !t.1.is_empty());
+        if let Some((_, here)) = mine {
+            n.problems = here.split_off(1);
+            n.lines[1] = here.remove(0);
+        }
+    }
+    out
+}
+
+/// Box `i` is one of view `layer`'s own, whatever lines the view draws.
+fn belongs(g: &Graph, i: usize, layer: Layer) -> bool {
+    let app = g.nodes[i].app.as_deref();
+    match g.nodes[i].kind {
+        // A camera that is a Dante device too is one box: its picture's
+        // troubles are said in Video.
+        NodeKind::Device if picture(&g.nodes[i]) => layer != Layer::Intercom,
+        NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
+        NodeKind::Video => layer == Layer::Video,
+        NodeKind::Service => layer == service_layer(app) && (!helper(app) || in_trouble(g, i)),
+        // A leg's own box stands with its leg only; a machine with its
+        // parts.
+        NodeKind::Leg | NodeKind::Machine => false,
+    }
+}
+
+/// Whether view `layer` says what the PC of its status service `i` says of
+/// itself: beside any other part of it the view shows; alone, or with no
+/// other part in any view, everywhere.
+fn beside(g: &Graph, i: usize, layer: Layer) -> bool {
+    let shows = |l: Layer| other_rows(g, i).any(|r| belongs(g, r, l));
+    shows(layer) || !Layer::ALL.into_iter().any(shows)
+}
+
+/// The rows of box `i`'s PC but itself.
+fn other_rows(g: &Graph, i: usize) -> impl Iterator<Item = usize> {
+    machine_of(g, i)
+        .map_or_else(Vec::new, |m| rows_of(g, m))
+        .into_iter()
+        .filter(move |&r| r != i)
+}
+
+/// A box says something of a picture: its capture, what it sends, its
+/// tally light.
+fn picture(n: &Node) -> bool {
+    n.capture.is_some() || n.out.is_some() || n.lamp.is_some()
+}
+
+/// The service of its PC that `problem` of machine service `i` is about
+/// (contract v2 §4: `<id>: <what is wrong>`): a word before the colon that
+/// names an app the views know, one the PC has a row of, or, on a PC with
+/// something in Video (where an app nobody knows belongs), one whose unit
+/// the words name. `None`: the PC's own, said beside what it shows (#345: a
+/// failed Dante program of a PC with no picture was said only in Video, in
+/// a box of its own).
+fn service_said<'a>(g: &Graph, i: usize, problem: &'a str) -> Option<&'a str> {
+    let (a, what) = problem.split_once(": ")?;
+    let known = is_intercom(Some(a))
+        || AUDIO_HELPERS.contains(&a)
+        || other_rows(g, i).any(|r| g.nodes[r].app.as_deref() == Some(a))
+        || (what.contains(".service") && other_rows(g, i).any(|r| belongs(g, r, Layer::Video)));
+    (!a.contains(' ') && known).then_some(a)
 }
 
 /// The machine box `i` is a row of (#260): the box it hangs from, when
@@ -222,14 +326,14 @@ pub fn state_of(g: &Graph, i: usize, firewall: bool) -> (State, String) {
 /// it), the entries' words first, then its own trouble's words when it
 /// has one of its own (a bare state word, its words while it is fine or
 /// only off the network, say nothing more).
-fn with_ready(ready: &[(&str, String)], own: (State, String)) -> (State, String) {
+fn with_ready(ready: &[crate::readiness::Need], own: (State, String)) -> (State, String) {
     if ready.is_empty() {
         return own;
     }
     let (state, words) = own;
     let mut said = ready
         .iter()
-        .map(|r| r.1.as_str())
+        .map(|r| r.says.as_str())
         .collect::<Vec<_>>()
         .join(" · ");
     // A service that does not answer: its entry says so already; nor what
@@ -251,6 +355,10 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
     // A rig service that does not answer is said so (#260): its row stays.
     if n.unreachable {
         return (State::Bad, UNREACHABLE.to_owned());
+    }
+    // Its PC off or not on the network: no trouble (#345).
+    if n.gone {
+        return (State::Unknown, GONE.to_owned());
     }
     if let Some(h) = n.health {
         // A leg's own box in trouble says why (its leg's words); any other
@@ -301,11 +409,7 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
                 // Fine, with those of its parts that are off the network.
                 Some(State::Ok) => (
                     State::Ok,
-                    match rows
-                        .iter()
-                        .filter(|r| g.nodes[r.0].kind == NodeKind::Missing)
-                        .count()
-                    {
+                    match rows.iter().filter(|r| away(&g.nodes[r.0])).count() {
                         0 => "ok".to_owned(),
                         off => format!("ok · {off} of {} parts offline", rows.len()),
                     },
@@ -326,56 +430,77 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
     }
 }
 
+/// A box that is not on the network: an absent Dante device, a service or a
+/// video node whose PC is off.
+pub fn away(n: &Node) -> bool {
+    n.gone || n.kind == NodeKind::Missing
+}
+
 /// One thing wrong with a box: its state and its words.
 type Trouble = (State, String);
 
 /// What is wrong with a device's or a video node's box itself, each with
-/// its words.
-fn troubles(n: &Node, firewall: bool) -> Vec<Trouble> {
-    let mut trouble: Vec<Trouble> = Vec::new();
+/// its words and what its line on the box is called (`data-testid`).
+pub(super) fn named_troubles(n: &Node, firewall: bool) -> Vec<(&'static str, State, String)> {
+    let mut trouble: Vec<(&'static str, State, String)> = Vec::new();
+    // Its PC is off (#345): what was read before says nothing of now.
+    if n.gone {
+        return trouble;
+    }
     if let Some(count) = n.same_name {
-        trouble.push((State::Bad, format!("same name: {count} devices")));
+        let words = format!("same name: {count} devices");
+        trouble.push(("map-node-same-name", State::Bad, words));
+    }
+    if n.silent {
+        trouble.push(("map-node-silent", State::Warn, "not answering".to_owned()));
     }
     // Its PC's Dante-leg filter reads open (#272).
     if n.leg_open && firewall {
-        trouble.push((State::Bad, crate::leg::OPEN.to_owned()));
+        trouble.push(("map-node-leg", State::Bad, crate::leg::OPEN.to_owned()));
     }
     if let Some((text, false)) = &n.badge {
-        trouble.push((State::Bad, text.clone()));
+        trouble.push(("map-node-clock", State::Bad, text.clone()));
     }
     // Its capture loss by its rate (#292).
     if let Some((text, st)) = n.capture.as_ref().filter(|c| c.1 >= State::Warn) {
-        trouble.push((*st, text.clone()));
+        trouble.push(("map-node-capture", *st, text.clone()));
     }
     if let Some((text, st)) = n.dsync.as_ref().filter(|d| d.1 >= State::Warn) {
-        trouble.push((*st, text.clone()));
+        trouble.push(("map-node-dsync", *st, text.clone()));
     }
     if let Some((text, st)) = n.out.as_ref().filter(|o| o.1 >= State::Warn) {
-        trouble.push((*st, text.clone()));
+        trouble.push(("map-node-out", *st, text.clone()));
     }
     // A camera's tally light not on its cambox's USB (#265).
     if let Some(t) = n.lamp {
-        trouble.push((State::Warn, t.words().to_owned()));
+        trouble.push(("map-node-lamp", State::Warn, t.words().to_owned()));
     }
     // Past its PC's mDNS hub (#307).
     if n.past_hub {
-        trouble.push((State::Warn, crate::mdnshub::PAST_HUB.to_owned()));
+        let words = crate::mdnshub::PAST_HUB.to_owned();
+        trouble.push(("map-node-mdns", State::Warn, words));
     }
     // Its lost packets are not asked again (#164).
     if let Some(m) = &n.resend_missing {
-        trouble.push((State::Warn, m.words.clone()));
+        trouble.push(("map-node-resend", State::Warn, m.words.clone()));
     }
-    // Off the dstack the rig's pin names (#277).
-    if let Some(w) = &n.dstack_off {
-        trouble.push((State::Warn, w.clone()));
-    }
+    // A dstack version off the rig's pin (#277) is no trouble of the rig
+    // (#345): its panel and the Network page say it.
     trouble
+}
+
+/// [`named_troubles`] by their state and words.
+fn troubles(n: &Node, firewall: bool) -> Vec<Trouble> {
+    named_troubles(n, firewall)
+        .into_iter()
+        .map(|(_, state, words)| (state, words))
+        .collect()
 }
 
 /// [`troubles`], and what the rig service that is the same program (#259)
 /// says is wrong, in its own words; words the node says already are one
 /// trouble, at the worse of the two states.
-fn with_program(n: &Node, firewall: bool) -> (Vec<Trouble>, Option<Trouble>) {
+pub(super) fn with_program(n: &Node, firewall: bool) -> (Vec<Trouble>, Option<Trouble>) {
     let mut own = troubles(n, firewall);
     let Some(p) = n.program.as_ref().filter(|p| p.health >= State::Warn) else {
         return (own, None);
@@ -394,21 +519,21 @@ fn joined(trouble: Vec<Trouble>) -> Option<Trouble> {
     Some((worst, words.join(" · ")))
 }
 
-/// A video node's row with its service (#259), each with a line of its own
-/// so that neither cuts the other: what the event set finds (#294), the
-/// node's own trouble, the service's problem.
+/// A device's or a video node's row, a line for each thing wrong with it
+/// (#345): what the event set finds (#294), its own troubles, the problem
+/// of the service that is the same program (#259).
 pub(super) fn by_line(n: &Node) -> Vec<Trouble> {
-    let ready: Vec<Trouble> = n.ready.iter().map(|r| (State::Bad, r.1.clone())).collect();
+    let ready: Vec<Trouble> = n
+        .ready
+        .iter()
+        .map(|r| (State::Bad, r.says.clone()))
+        .collect();
     // What an entry says already (its why is often the service's own
     // first problem).
     let told = |words: &str| ready.iter().any(|r| r.1.contains(words));
     let (own, program) = with_program(n, false);
     let program = program.filter(|t| !told(&t.1));
-    joined(ready.clone())
-        .into_iter()
-        .chain(joined(own))
-        .chain(program)
-        .collect()
+    ready.iter().cloned().chain(own).chain(program).collect()
 }
 
 /// Whether box `i` of `g` is in trouble: its own state (above) or one of

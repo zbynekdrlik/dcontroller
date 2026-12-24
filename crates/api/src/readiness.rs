@@ -15,6 +15,11 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Readiness {
     pub items: Vec<ReadyItem>,
+    /// The venue is to be ready now: a production runs, or today is one of
+    /// the weekdays the box's config names (`event_days`, #345). Else what
+    /// is not ok is only off for the week.
+    #[serde(default)]
+    pub due: bool,
 }
 
 impl Readiness {
@@ -124,8 +129,10 @@ mod tests {
                     },
                 },
             ],
+            due: true,
         };
         let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["due"], true);
         assert_eq!(v["items"][0]["state"], "idle");
         assert_eq!(v["items"][0]["read"]["kind"], "service");
         assert_eq!(v["items"][0]["read"]["pointer"], "/connected");
@@ -145,6 +152,7 @@ mod tests {
         // An item that names no state is never ready.
         let bare: Readiness = serde_json::from_str(r#"{"items": [{"name": "tv"}]}"#).unwrap();
         assert_eq!(bare.items[0].state, ReadyState::Off);
+        assert!(!bare.due);
         assert_eq!(bare.not_ok().count(), 1);
     }
 }

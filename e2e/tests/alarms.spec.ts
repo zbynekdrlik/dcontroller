@@ -51,6 +51,10 @@ test("what goes wrong during a production is an alarm on every page until it end
   const line = page.getByTestId("alarms");
   await expect(page.getByTestId("map")).toBeVisible();
   await expect(line).toHaveCount(0);
+  // The event set is no alarm while no event is near (#345).
+  const event = page.getByTestId("map-tiles-top").getByTestId("tile-event");
+  await expect(event).toHaveClass(/\bidle\b/, { timeout: 30_000 });
+  await expect(event.locator(".tile-value")).toHaveText("1 not ready");
 
   try {
     // It starts, and a clock loses its lock.
@@ -70,6 +74,9 @@ test("what goes wrong during a production is an alarm on every page until it end
     await expect(line).toContainText(`${EVENT.missing} off: not on the Dante network`);
     await expect(page.getByTestId("dsync-alarm")).toHaveCount(0);
     await expect(line.getByTestId("alarm-open")).toHaveCount(4);
+    // A production makes it due: red, by name.
+    await expect(event).toHaveClass(/\bbad\b/, { timeout: 15_000 });
+    await expect(event.locator(".tile-value")).toHaveText(`${EVENT.missing} off`);
     await tell(`${DSYNC.up}/lock?locked=1`, "GET");
     await tell(`${VIDEO.nodes}/_test/still?on=1`, "GET");
     for (const slug of PAGES) {

@@ -71,12 +71,11 @@ pub struct Reads {
     pub dante_at: std::collections::HashMap<String, String>,
 }
 
-/// A unix time as Bratislava's clock shows it, `HH:MM`: CET, and CEST
-/// from the last Sunday of March to the last Sunday of October, 01:00 UTC.
-pub fn local_hhmm(unix: i64) -> String {
-    let Ok(t) = time::OffsetDateTime::from_unix_timestamp(unix) else {
-        return String::new();
-    };
+/// A unix time as Bratislava's clock shows it (its date and time; the
+/// offset stays UTC's): CET, and CEST from the last Sunday of March to the
+/// last Sunday of October, 01:00 UTC.
+pub fn local(unix: i64) -> Option<time::OffsetDateTime> {
+    let t = time::OffsetDateTime::from_unix_timestamp(unix).ok()?;
     let last_sunday = |month| {
         let first = time::Date::from_calendar_date(t.year(), month, 1).ok()?;
         let next = first.replace_month(month.next()).ok()?;
@@ -98,8 +97,14 @@ pub fn local_hhmm(unix: i64) -> String {
         (Some(from), Some(to)) => unix >= from && unix < to,
         _ => false,
     };
-    let local = t + time::Duration::hours(if summer { 2 } else { 1 });
-    format!("{:02}:{:02}", local.hour(), local.minute())
+    t.checked_add(time::Duration::hours(if summer { 2 } else { 1 }))
+}
+
+/// A unix time by [`local`], `HH:MM`.
+pub fn local_hhmm(unix: i64) -> String {
+    local(unix).map_or_else(String::new, |t| {
+        format!("{:02}:{:02}", t.hour(), t.minute())
+    })
 }
 
 /// OBS started again (its run changed) during a production: an alarm of

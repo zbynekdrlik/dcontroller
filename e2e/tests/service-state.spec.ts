@@ -59,12 +59,23 @@ test("a service that names its machine stands in it; it is switched off and on i
 
     // Its word names the machine: the service, the test device at an
     // address it lists and the services that hang from the device are its
-    // rows, with no join stored.
+    // rows, with no join stored. Each view shows the rows of its own
+    // network only (#345, owner 24.12.2026: with Audio chosen, no service
+    // that has nothing to do with audio).
     await page.goto("/#map");
-    await page.getByTestId("map-layer-video").click();
-    await expect(frame).toBeVisible({ timeout: 40_000 });
-    for (const id of [SERVICE.at, DEVICE, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at]) {
-      await expect(row(id)).toHaveAttribute("data-drag", MACHINE);
+    const everywhere = [DEVICE, SERVICE.at, VDISPLAY.at, NOSETTINGS.at, INTERCOM.at];
+    const shown: [string, string[]][] = [
+      ["audio", [DEVICE]],
+      ["video", [SERVICE.at, VDISPLAY.at, NOSETTINGS.at]],
+      // The hub's screen leg ends at the double's service.
+      ["intercom", [INTERCOM.at, SERVICE.at]],
+    ];
+    for (const [view, rows] of shown) {
+      await page.getByTestId(`map-layer-${view}`).click();
+      await expect(frame, view).toBeVisible({ timeout: 40_000 });
+      for (const id of rows) await expect(row(id), `${view}: ${id}`).toHaveAttribute("data-drag", MACHINE);
+      const other = everywhere.filter((id) => !rows.includes(id) && !(view === "intercom" && id === DEVICE));
+      for (const id of other) await expect(row(id), `${view}: ${id}`).toHaveCount(0);
     }
     expect(await joins()).toEqual([]);
 
@@ -95,6 +106,9 @@ test("a service that names its machine stands in it; it is switched off and on i
     await expect(name.getByTestId("machine-said")).toHaveText("named by its services");
     await expect(sw).toHaveAttribute("data-state", "on");
     await expect(sw.getByTestId("svc-switch")).toHaveText("Switch off…");
+    // The service's row stands in the Video view, the panel stays open.
+    await page.getByTestId("map-layer-video").click();
+    await expect(row(SERVICE.at)).toBeVisible();
     for (const id of [INTERCOM.at, VDISPLAY.at, NOSETTINGS.at]) {
       await expect(switchOf(id)).toHaveAttribute("data-state", "on");
       await expect(switchOf(id).getByTestId("svc-switch")).toHaveCount(0);

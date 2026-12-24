@@ -154,215 +154,76 @@ pub(crate) fn dev_links(names: &[String]) -> impl IntoView + use<> {
         .collect_view()
 }
 
-pub(crate) fn tile(
-    id: &'static str,
-    title: impl Into<String>,
-    value: String,
-    sub: String,
-    class: &'static str,
-    href: String,
-) -> impl IntoView {
-    let size = if value.chars().count() > 12 {
-        "tile-value long"
-    } else {
-        "tile-value"
-    };
-    let title = title.into();
-    let hover = value.clone();
-    let whole = sub.clone();
-    view! {
-        <a class=format!("tile {class}") href=href data-testid=id>
-            <span class="tile-title">{title}</span>
-            <span class=size title=hover>{value}</span>
-            <span class="tile-sub" title=whole>{sub}</span>
-        </a>
-    }
-}
-
-/// A tile of the Map's strip as data (#221): the strip shows it or not by
-/// its class (`mapstrip::shows`) before it draws it.
+/// One trouble of the rig in the Map's strip as data (#345): what it is
+/// about, what is wrong in whole words, where it is seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tile {
     pub id: &'static str,
-    pub title: String,
-    pub value: String,
-    pub sub: String,
+    pub title: &'static str,
+    pub words: String,
+    /// `warn`, `bad`, or `idle`: said, no alarm.
     pub class: &'static str,
     pub href: String,
+    /// More than the words say, when there is more.
+    pub hover: String,
 }
 
 impl Tile {
     pub fn view(self) -> AnyView {
-        tile(
-            self.id, self.title, self.value, self.sub, self.class, self.href,
-        )
+        view! {
+            <a class=format!("tile {}", self.class) href=self.href data-testid=self.id title=self.hover>
+                <span class="tile-title">{self.title}</span>
+                <span class="tile-value">{self.words}</span>
+            </a>
+        }
         .into_any()
     }
 }
 
-/// The tiles that come from the device list alone, for the map: devices, subscriptions, clock, network.
-pub(crate) fn device_tiles(
+/// Names for a trouble's words: each once, in order.
+fn named(names: impl IntoIterator<Item = String>) -> String {
+    let mut all: Vec<String> = Vec::new();
+    for n in names {
+        if !all.contains(&n) {
+            all.push(n);
+        }
+    }
+    all.join(", ")
+}
+
+/// The rig's own troubles that no box and no line of the Map says (#345),
+/// from the device list and the clocks: the clock (each PC as `pc` names
+/// it), links slow or down.
+pub(crate) fn rig_troubles(
     d: &Devices,
     dsync: Option<&dcontroller_api::Clocks>,
-    services: &[dcontroller_api::service::Service],
-) -> [Tile; 4] {
-    let read = d.devices.iter().filter(|x| x.channels.is_some()).count();
-    let failing = d.devices.iter().filter(|x| x.error.is_some()).count();
-    let subs: Vec<&RxChannel> = d
-        .devices
-        .iter()
-        .filter_map(|x| x.channels.as_ref())
-        .flat_map(|c| c.rx.iter())
-        .filter(|r| r.source.is_some())
-        .collect();
-    let not_rx = subs.iter().filter(|r| !r.receiving()).count();
-    let uncarried = crate::carriage::flagged(d).len();
-    let crow = clock::rows(d);
-    let (cline, cwarn) = clock::summary(&crow);
-    // The dsync clocks join the Dante ones in the one clock tile (#124): a
-    // node that lost its lock is the rig's problem wherever it shows.
-    let (cline, cclass) = match dsync.map(clock::rig_summary) {
-        Some((line, bad)) if !line.is_empty() => (
-            format!("{cline} · {line}"),
-            if bad {
-                "bad"
-            } else if cwarn {
-                "warn"
-            } else {
-                "ok"
-            },
-        ),
-        _ => (cline, if cwarn { "warn" } else { "ok" }),
+    pc: &dyn Fn(&str) -> String,
+) -> Vec<Tile> {
+    let mut out = Vec::new();
+    let mut say = |id, title, words, class, href: &str| {
+        out.push(Tile {
+            id,
+            title,
+            words,
+            class,
+            href: href.to_owned(),
+            hover: String::new(),
+        });
     };
-    let leader = clock::leaders(&crow).first().map(|s| (*s).to_owned());
-    let nrow = net::rows(d);
-    let (_, nwarn) = net::summary(&nrow);
-    let slow = nrow.iter().filter(|r| r.warn).count();
-    let nread = nrow.iter().filter(|r| r.primary.is_some()).count();
-    // A PC's Dante-leg filter open (#272): the tile's alarm, a link to
-    // the first such device.
-    let legs = crate::leg::open_devices(d);
-    // Devices past their PC's mDNS hub (#307): amber, after an open leg.
-    let past = crate::mdnshub::past(d, services);
-    // Devices off the dstack the rig's pin names (#277): amber, last.
-    let old = crate::dstackver::off_pin(d);
-    [
-        Tile {
-            id: "tile-devices",
-            title: "Devices".to_owned(),
-            value: format!("{}", d.devices.len()),
-            sub: {
-                // As in the mockup (#142): since when the list is as it is.
-                let since = match crate::devlist::all_since(d) {
-                    crate::devlist::Joined::AtStart => {
-                        "all there since dcontroller started".to_owned()
-                    }
-                    crate::devlist::Joined::At(t) => {
-                        format!("all there since {}", time_text(t as i64))
-                    }
-                };
-                if failing > 0 {
-                    format!("{read} read · {failing} not answering · {since}")
-                } else {
-                    format!("{read} read, all answering · {since}")
-                }
-            },
-            class: if failing > 0 { "warn" } else { "ok" },
-            href: "#map/devices".to_owned(),
-        },
-        Tile {
-            id: "tile-subs",
-            title: "Subscriptions".to_owned(),
-            value: format!("{}", subs.len()),
-            sub: match (not_rx, uncarried) {
-                (0, 0) => "all receiving".to_owned(),
-                (n, 0) => format!("{n} not receiving"),
-                (0, u) => format!("{u} not carried by any live flow"),
-                (n, u) => format!("{n} not receiving · {u} not carried by any live flow"),
-            },
-            class: if uncarried > 0 {
-                "bad"
-            } else if not_rx > 0 {
-                "warn"
-            } else {
-                "ok"
-            },
-            href: "#routing".to_owned(),
-        },
-        Tile {
-            id: "tile-clock",
-            title: "Clock".to_owned(),
-            value: leader.unwrap_or_else(|| "no leader".to_owned()),
-            sub: cline,
-            class: cclass,
-            href: "#clock".to_owned(),
-        },
-        Tile {
-            id: "tile-network",
-            title: "Network".to_owned(),
-            // An open leg is the tile's headline (its sub shows only on
-            // hover), the devices named under it.
-            value: if !legs.is_empty() {
-                crate::leg::tile_words(legs.len())
-            } else if !past.is_empty() {
-                crate::mdnshub::PAST_HUB.to_owned()
-            } else if !old.is_empty() {
-                crate::dstackver::tile_words(old.len())
-            } else {
-                format!("{nread} links")
-            },
-            sub: {
-                let links = if slow > 0 {
-                    format!("{slow} slow or down")
-                } else {
-                    "every link at full speed".to_owned()
-                };
-                // The headline's devices by name alone, the rest with
-                // their words.
-                let mut named: Vec<String> = Vec::new();
-                for (names, words) in [
-                    (&legs, crate::leg::tile_words(legs.len())),
-                    (&past, crate::mdnshub::PAST_HUB.to_owned()),
-                ] {
-                    if !names.is_empty() {
-                        let all = names.join(", ");
-                        named.push(if named.is_empty() {
-                            all
-                        } else {
-                            format!("{words}: {all}")
-                        });
-                    }
-                }
-                if !old.is_empty() {
-                    named.push(format!(
-                        "{}: {}",
-                        crate::dstackver::tile_words(old.len()),
-                        old.join(", ")
-                    ));
-                }
-                if named.is_empty() {
-                    links
-                } else {
-                    format!("{} · {nread} links, {links}", named.join(" · "))
-                }
-            },
-            class: if !legs.is_empty() {
-                "bad"
-            } else if nwarn || !past.is_empty() || !old.is_empty() {
-                "warn"
-            } else {
-                "ok"
-            },
-            href: legs.first().or(past.first()).or(old.first()).map_or_else(
-                || "#network".to_owned(),
-                |name| {
-                    map::Sel::Device {
-                        name: (*name).to_owned(),
-                    }
-                    .hash()
-                },
-            ),
-        },
-    ]
+    if let Some((words, class)) = clock::trouble(&clock::rows(d), dsync, pc) {
+        say("tile-clock", "Clock", words, class, "#clock");
+    }
+    let slow = named(
+        net::rows(d)
+            .into_iter()
+            .filter(|r| r.warn)
+            .map(|r| r.device),
+    );
+    if !slow.is_empty() {
+        let words = format!("link slow or down: {slow}");
+        say("tile-network", "Network", words, "warn", "#network");
+    }
+    out
 }
 
 /// The latency history of one receiver: a chart per range with zoom, and
