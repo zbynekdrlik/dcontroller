@@ -324,7 +324,7 @@ fn a_machine_says_every_problem_of_its_machine_service_in_amber() {
                 "warning",
                 &[
                     "intercom-cambox: intercom-cambox.service is inactive although it starts at boot (enabled)",
-                    "mediabox-status: rig-awake.service is failed although it starts at boot (enabled)",
+                    "rig-awake.service is failed although it starts at boot (enabled)",
                 ]
             ),
         ]

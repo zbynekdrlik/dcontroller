@@ -228,6 +228,10 @@ fn a_source_that_went_off_a_while_ago_is_counted_one_just_lost_is_amber() {
 #[test]
 fn each_problem_a_pc_says_stands_in_the_view_it_is_about() {
     let mut m = svc("10.0.0.5:8000", "machine", "bad", serde_json::json!([]));
+    m.status["services"] = serde_json::json!([
+        {"id": "vcapture", "app": "vcapture"},
+        {"id": "mediabox-status", "app": "machine"},
+    ]);
     m.problems = vec![
         "intercom-cambox: intercom-cambox.service is inactive".into(),
         "vcapture: vcapture.service is failed".into(),
@@ -268,6 +272,12 @@ fn each_problem_a_pc_says_stands_in_the_view_it_is_about() {
         ]
     );
     assert_eq!(words(&[capture]), ["", capture, ""]);
+    // Of its status service itself: the PC's own, without that prefix.
+    let own = "rig-awake.service is failed";
+    assert_eq!(
+        words(&["mediabox-status: rig-awake.service is failed"]),
+        [own, own, own]
+    );
     assert_eq!(words(&[intercom]), ["", "", intercom]);
 }
 
