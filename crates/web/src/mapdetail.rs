@@ -71,7 +71,7 @@ pub fn MapDetail(
         ctl,
         place: Memo::new(move |_| actions::place_of(graph, shown)),
         node: Memo::new(move |_| actions::node_of_service(graph, shown)),
-        drawn: Memo::new(move |_| actions::drawn_of(all, m, shown)),
+        drawn: Memo::new(move |_| actions::drawn_of(all, m, ctl, shown)),
     };
     let chart_ref = NodeRef::<leptos::html::Div>::new();
     let wired = StoredValue::new(false);

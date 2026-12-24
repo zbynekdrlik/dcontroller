@@ -90,17 +90,25 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
 
 /// Service `s`'s leg as it counts now (#345), on the Map and in the panel
 /// alike: [`leg_state`], but nothing of a service whose PC is off (its last
-/// status is no reading of now), and no trouble while the service's own has
-/// not lasted yet.
+/// status is no reading of now) nor of a picture's leg whose other end is
+/// off (its line is not measured, [`map::end_off`]), and no trouble while
+/// the service's own has not lasted yet.
 pub fn leg_now(
-    _video: Option<&VideoReport>,
-    _services: &[Service],
+    video: Option<&VideoReport>,
+    services: &[Service],
     s: &Service,
     lamps: &[Lamp],
     l: &Link,
 ) -> (State, Option<String>) {
+    let end_off = || match drawn(video, services, s, l) {
+        Drawn::Video(id) => video.is_some_and(|v| {
+            let mut line = v.connections.iter().filter(|c| c.id == id);
+            line.any(|c| map::end_off(v, c))
+        }),
+        Drawn::Own | Drawn::Nothing => false,
+    };
     match leg_state(lamps, l) {
-        _ if s.gone() => (State::Unknown, None),
+        _ if s.gone() || end_off() => (State::Unknown, None),
         (State::Warn | State::Bad, _) if passing(s) => (State::Ok, None),
         leg => leg,
     }
@@ -113,7 +121,7 @@ pub fn now(s: &Service) -> (State, &'static str, String) {
     let (word, why) = s.lasting();
     if s.gone() {
         (State::Unknown, "offline", why)
-    } else if s.off() && !s.unreachable() {
+    } else if s.off() && (!s.unreachable() || passing(s)) {
         (State::Unknown, "off", why)
     } else {
         (word_state(word), word, why)

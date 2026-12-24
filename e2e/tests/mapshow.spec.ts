@@ -169,7 +169,7 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     ]);
     expect(posted.length).toBe(5);
   } finally {
-    await page.unroute("**/api/links");
+    await page.unroute("**/api/devices");
     for (const device of [GONE, DEVICE]) await page.request.post("/api/map-show", { data: { device, show: "always" } });
     await subscribe(null);
   }

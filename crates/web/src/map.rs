@@ -1080,8 +1080,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .chain(&c.quality_problems)
             .map(|t| format!(" · {t}"))
             .collect();
-        // The node that reads it is silent as its PC is off (#345).
-        let quiet = pc_off(v, &c.node);
+        let quiet = end_off(v, c);
         g.edges.push(Edge {
             senders: Vec::new(),
             source_left: false,
@@ -1182,6 +1181,15 @@ pub fn pc_off(v: &dcontroller_api::VideoReport, name: &str) -> bool {
         .any(|n| n.name.eq_ignore_ascii_case(name) && n.away())
 }
 
+/// Nobody measures connection `c` now (#345): the PC that reads it, the one
+/// that sends it or the one that receives it is off. Whichever kind of box
+/// that end is: a camera that is a Dante device too is no video box.
+pub fn end_off(v: &dcontroller_api::VideoReport, c: &dcontroller_api::VideoConn) -> bool {
+    [c.node.as_str(), video_from(c), c.sink.as_str()]
+        .iter()
+        .any(|n| pc_off(v, n))
+}
+
 /// `name` is left out of the Map (#182), the case aside.
 pub fn left_out(v: &dcontroller_api::VideoReport, name: &str) -> bool {
     v.left_out(name)
@@ -1259,7 +1267,6 @@ fn left(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> Option<u64
     let mut takes = ch
         .rx
         .iter()
-        .filter(|r| r.state.is_some())
         .filter(|r| {
             r.source
                 .as_ref()

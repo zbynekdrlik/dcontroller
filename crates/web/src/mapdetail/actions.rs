@@ -253,12 +253,59 @@ pub(super) struct Drawn {
     /// from them now (#219): switched off here, the only place left for them
     /// (an automatic link goes with its flow).
     orphans: Vec<String>,
+    card: Card,
+}
+
+/// What a device's card and actions show of it: without what changes by
+/// itself with every read (when it was read, how many seconds ago an absent
+/// one was heard).
+#[derive(Clone, Default, PartialEq)]
+struct Card {
+    found: Option<dcontroller_api::Device>,
+    /// Not on the network: its last record, if this server listed it before
+    /// (#122).
+    absent: Option<dcontroller_api::Absent>,
+    /// Renamed outside dcontroller, receivers left on the old name (#217):
+    /// on the card of either name.
+    renamed: Option<dcontroller_api::Renamed>,
+    /// Two or more devices answer under this name (#169).
+    twins: Option<dcontroller_api::SameName>,
+}
+
+impl Card {
+    fn of(d: &dcontroller_api::Devices, name: &str) -> Self {
+        let mut found = d
+            .devices
+            .iter()
+            .find(|v| hist::same_name(&v.name, name))
+            .cloned();
+        if let Some(f) = &mut found {
+            f.read_at = None;
+        }
+        let mut absent = d
+            .absent
+            .iter()
+            .find(|v| hist::same_name(&v.device.name, name))
+            .filter(|_| found.is_none())
+            .cloned();
+        if let Some(a) = &mut absent {
+            // Said in minutes at the finest ([`map::ago_text`]).
+            a.ago_s -= a.ago_s % 60;
+        }
+        Self {
+            found,
+            absent,
+            renamed: crate::renamed::of(d, name).cloned(),
+            twins: crate::samename::of(d, name).cloned(),
+        }
+    }
 }
 
 /// [`Drawn`] of what is chosen.
 pub(super) fn drawn_of(
     all: Memo<map::Graph>,
     m: super::MapCtl,
+    ctl: super::Ctl,
     shown: Memo<Option<map::Sel>>,
 ) -> Drawn {
     let name = match shown.get() {
@@ -281,6 +328,10 @@ pub(super) fn drawn_of(
         }
         _ => return Drawn::default(),
     };
+    let card = ctl.devices.with(|x| match x {
+        Some(Ok(d)) => Card::of(d, &name),
+        _ => Card::default(),
+    });
     all.with(|g| {
         let node = map::video_node_of(g, &name).map(|i| &g.nodes[i]);
         let orphans = m.links.with(|l| {
@@ -303,6 +354,7 @@ pub(super) fn drawn_of(
             video_box: node.is_some(),
             program: node.and_then(|n| n.program.as_ref()).map(|p| p.id.clone()),
             orphans: orphans.unwrap_or_default(),
+            card,
         }
     })
 }
@@ -392,41 +444,19 @@ pub(super) fn actions(d: Detail) -> AnyView {
 /// A device's, an absent device's or a video node's actions: its place,
 /// its card (settings, rename), or the way to forget it or leave it out.
 fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
-    let found = d.ctl.devices.with(|x| match x {
-        Some(Ok(x)) => x
-            .devices
-            .iter()
-            .find(|v| hist::same_name(&v.name, name))
-            .cloned(),
-        _ => None,
-    });
-    // Not on the network: its last record, if this server listed it
-    // before (#122).
-    let absent = d.ctl.devices.with(|x| match x {
-        Some(Ok(x)) if found.is_none() => x
-            .absent
-            .iter()
-            .find(|v| hist::same_name(&v.device.name, name))
-            .cloned(),
-        _ => None,
-    });
     let Drawn {
         video_box,
         program,
         orphans,
+        card:
+            Card {
+                found,
+                absent,
+                renamed,
+                twins,
+            },
         ..
     } = d.drawn.get();
-    // Renamed outside dcontroller, receivers left on the old name (#217):
-    // on the card of either name.
-    let renamed = d.ctl.devices.with(|x| match x {
-        Some(Ok(x)) => crate::renamed::of(x, name).cloned(),
-        _ => None,
-    });
-    // Two or more devices answer under this name (#169).
-    let twins = d.ctl.devices.with(|x| match x {
-        Some(Ok(x)) => crate::samename::of(x, name).cloned(),
-        _ => None,
-    });
     let changes = format!("#changes/{}", map::encode(name));
     // Its addressing (#224) and port mode (#268): set, and the reboot that
     // applies them.
@@ -498,4 +528,43 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {body}
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Card;
+    use dcontroller_api::{Absent, Device, Devices};
+
+    #[test]
+    fn a_card_is_the_same_while_only_time_passes() {
+        let dev = |name: &str| Device {
+            name: name.into(),
+            read_at: Some(100),
+            ..Device::default()
+        };
+        let d = Devices {
+            devices: vec![dev("desk")],
+            absent: vec![Absent {
+                device: dev("rack"),
+                last_seen: 10,
+                ago_s: 120,
+                elsewhere: None,
+            }],
+            ..Devices::default()
+        };
+        let mut later = d.clone();
+        later.devices[0].read_at = Some(103);
+        later.absent[0].ago_s = 150;
+        for name in ["desk", "rack"] {
+            assert!(Card::of(&d, name) == Card::of(&later, name), "{name}");
+        }
+        assert!(Card::of(&d, "DESK").found.is_some());
+        assert!(Card::of(&d, "rack").absent.is_some());
+        // What it says changed: the next minute, the device itself.
+        later.absent[0].ago_s = 180;
+        later.devices[0].error = Some("no answer".into());
+        for name in ["desk", "rack"] {
+            assert!(Card::of(&d, name) != Card::of(&later, name), "{name}");
+        }
+    }
 }
