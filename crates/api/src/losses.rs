@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 ///   again in between and there is no difference;
 /// - `rx.packets` must have moved as the window's length asks: a flow that
 ///   stopped altogether is no gap;
+/// - a read is up to 5 s old, older while the device does not answer
+///   (`age_s`): the read before a window must be made before its start, the
+///   one after it (`now - age_s`) some seconds after its end, 10 s for the
+///   app's part, which its app hands over now and then;
 /// - the counts say where, they are not to be added up: one lost piece of
 ///   audio can be in several.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +51,8 @@ pub struct RxLosses {
     /// Runs of frames that never came, and their frames.
     pub gaps: u64,
     pub lost_frames: u64,
-    /// When the newest of those runs began; `None` before any.
+    /// When the newest of those runs began; `None`: none since the device's
+    /// first second.
     pub last_lost_unix_ms: Option<u64>,
     /// Datagrams the PC's kernel dropped at the unicast flows; `None`: not
     /// known (off Linux).

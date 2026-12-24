@@ -4,9 +4,9 @@
 //! newest read per device for `GET /api/losses`, which camera-box's rig
 //! test reads before and after its recording.
 //!
-//! Only a dstack device from v0.6.332 on answers. A device is asked by its
-//! id: several share one PC's address, and an ask without an id is answered
-//! by any of them.
+//! Only a dstack device from v0.6.332 on answers, and only such a one is
+//! asked. A device is asked by its id: several share one PC's address, and
+//! an ask without an id is answered by any of them.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use dcontroller_api::losses as api;
+use dstack::discover::Device;
 use dstack::info::{LossFigures, client};
+use dstack::network_floor::Version;
 use tracing::{info, warn};
 
 use crate::dante::Shared;
@@ -25,12 +27,21 @@ use crate::infopoll::{Cadence, Heard, Poll};
 const READ_EVERY: Duration = Duration::from_secs(5);
 /// How long one request waits for its reply.
 const WAIT: Duration = Duration::from_millis(300);
-/// How long a device that did not answer waits before it is asked again.
-const RETRY_QUIET: Duration = Duration::from_secs(300);
+/// How long a device that did not answer waits before it is asked again:
+/// short, since only devices that know the request are asked.
+const RETRY_QUIET: Duration = Duration::from_secs(30);
 /// Unanswered reads in a row after which a device is taken as gone quiet.
 const MISSES: u32 = 5;
 /// A read older than this is no longer listed, seconds.
 const STALE_S: u64 = 60;
+
+/// The first dstack that answers.
+const FIRST: Version = Version::new(0, 6, 332);
+
+/// How to ask `d`: its id, from a device that knows the request.
+fn id_to_ask(d: &Device) -> Option<[u8; 8]> {
+    d.device_id.filter(|_| crate::resend::runs(d, FIRST))
+}
 
 /// The newest read per device (by its name in lower case), and when.
 pub type Latest = Arc<RwLock<HashMap<String, (api::LossNode, Instant)>>>;
@@ -110,7 +121,7 @@ fn run(dante: &Shared, latest: &Latest, stop: &AtomicBool) {
             dante,
             stop,
             |s, d| {
-                let id = d.device_id?;
+                let id = id_to_ask(d)?;
                 Some(client::loss_figures(s, *d.arc.ip(), Some(id), WAIT))
             },
             |d, heard| heard_from(latest, &d.name, heard),
@@ -212,6 +223,27 @@ mod tests {
         ] {
             assert_eq!(n.pointer(at), Some(&serde_json::Value::Null), "{at}");
         }
+    }
+
+    #[test]
+    fn only_a_device_with_an_id_that_knows_the_request_is_asked() {
+        let dev = |id: Option<[u8; 8]>, version: Option<&str>| Device {
+            name: "x".into(),
+            arc: "10.0.0.1:4440".parse().unwrap(),
+            dbc: None,
+            cmc: None,
+            device_id: id,
+            txt: version
+                .map(|v| (dstack::announce::VERSION_KEY.to_owned(), v.to_owned()))
+                .into_iter()
+                .collect(),
+        };
+        let id = Some([7; 8]);
+        assert_eq!(id_to_ask(&dev(id, Some("0.6.332"))), id);
+        assert_eq!(id_to_ask(&dev(id, Some("0.7.0"))), id);
+        assert_eq!(id_to_ask(&dev(id, Some("0.6.331"))), None);
+        assert_eq!(id_to_ask(&dev(id, None)), None);
+        assert_eq!(id_to_ask(&dev(None, Some("0.6.332"))), None);
     }
 
     #[test]

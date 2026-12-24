@@ -5,6 +5,7 @@ const DEVICE = "dc-e2e-device";
 // The loss counts of a dstack device (#340): camera-box's rig test reads
 // them over the API before and after its recording. No page shows them.
 test("the API gives a dstack device's loss counts, and a later read is newer", async ({ request }) => {
+  test.setTimeout(90_000);
   const read = async () =>
     (await request.get("/api/losses").then((r) => r.json())).nodes.find((n: { device: string }) => n.device === DEVICE);
   await expect.poll(async () => (await read())?.device, { timeout: 40_000 }).toBe(DEVICE);
