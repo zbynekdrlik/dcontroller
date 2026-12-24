@@ -714,6 +714,20 @@ fn a_cameras_leg_to_a_strih_that_is_off_is_no_trouble_in_its_panel_either() {
     let mut v = cut("", 1);
     v.nodes[1].error = None;
     assert_eq!(leg(&v), (State::Bad, Some("no receiver answers".into())));
+    // Only a picture runs to the PC the video reader asks: sound to a
+    // Dante device of that name, or a light of its own on the camera, is
+    // measured by who says it.
+    let legs = serde_json::json!([{"id": "pgm", "to": "strih", "kind": "dante",
+        "direction": "up", "health": "bad", "problems": ["no audio"]}]);
+    let hub = [svc("10.0.0.6:8790", "intercom-hub", "ok", legs)];
+    let sound = crate::services::leg_now(
+        Some(&cut(NO_HOST, 120)),
+        &hub,
+        &hub[0],
+        &[],
+        &hub[0].links()[0],
+    );
+    assert_eq!(sound, (State::Bad, Some("no audio".into())));
 }
 
 #[test]
