@@ -73,7 +73,9 @@ pub(crate) fn edge_chip(e: &map::Edge) -> (&'static str, String) {
 /// [`edge_chip`] in a given window.
 fn edge_chip_in(e: &map::Edge, span: map::Span) -> (&'static str, String) {
     let (class, text) = chip_in(e.state, kind_of(&e.sel), span);
-    (class, e.words.clone().unwrap_or(text))
+    // A channel no flow carries (#163) is no late packet.
+    let uncarried = || e.lost.clone().filter(|_| e.uncarried > 0);
+    (class, e.words.clone().or_else(uncarried).unwrap_or(text))
 }
 
 /// The chip of the worst of a device's connections, `late` the late packets
@@ -86,7 +88,7 @@ pub(crate) fn worst_chip(
 ) -> Option<(&'static str, String)> {
     let worst = edges
         .iter()
-        .max_by_key(|e| (e.state, kind_of(&e.sel), late(e)))?;
+        .max_by_key(|e| (e.state, late(e), kind_of(&e.sel)))?;
     Some(edge_chip_in(worst, span))
 }
 
