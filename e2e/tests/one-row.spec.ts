@@ -180,7 +180,9 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await expect(sw).toHaveAttribute("data-state", "on");
     await expect(sw).toContainText("obs v0.4.90");
 
-    // The problem gone, the row is ok again.
+    // The problem gone, the row is ok again, in its own view (the Dante
+    // device's panel opened Audio).
+    await page.getByTestId("map-layer-video").click();
     expect((await obs()).ok()).toBe(true);
     await fine();
 
