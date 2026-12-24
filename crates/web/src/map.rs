@@ -4790,6 +4790,18 @@ mod tests {
     }
 
     #[test]
+    fn one_late_packet_in_a_short_zoom_is_no_colour() {
+        // A chart zoomed to 20 s around it: 1 in 20 s is not 3 a minute.
+        assert_eq!(late_state(1, false, 20), State::Ok);
+        assert_eq!(late_state(2, false, 20), State::Warn);
+        assert_eq!(late_state(3, false, 20), State::Bad);
+        assert_eq!(late_state(1, false, 0), State::Ok);
+        assert_eq!(late_state(5, false, 300), State::Ok);
+        assert_eq!(late_state(6, false, 300), State::Warn);
+        assert_eq!(late_state(9999, true, 20), State::Ok);
+    }
+
+    #[test]
     fn the_map_window_is_the_charts_range_and_opens_on_5_minutes() {
         // #200: one choice, four windows, each the length of a chart range.
         assert_eq!(Span::ALL.map(Span::label), ["5 min", "1 h", "3 h", "6 h"]);

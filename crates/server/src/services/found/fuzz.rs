@@ -96,8 +96,9 @@ struct Svc {
     /// What it is this read: answers, its main unit's `active`.
     answers: bool,
     active: &'static str,
-    /// Its machine's entry of it this read says it is switched off on
-    /// purpose ([`Svc::off`]), nothing read.
+    /// Its machine's entry of it this read says it is switched off by hand,
+    /// nothing read. One held back by its condition is not: that word
+    /// counts only while its machine says it.
     said_off: bool,
 }
 
@@ -280,7 +281,7 @@ impl Rig {
             }
             // Its own status, read by the machine: now and then not.
             let read = s.answers && !self.rng.one_in(6);
-            let meant = matches!(s.main_enabled(), "disabled" | "masked") || s.does == Does::Aside;
+            let meant = matches!(s.main_enabled(), "disabled" | "masked");
             s.said_off = !read && s.active == "inactive" && meant;
             if running(s.active) && !read {
                 problems.push(format!(
@@ -409,7 +410,8 @@ impl Rig {
             // machine listed it so.
             if s.off() {
                 seen.off_listed |= listed;
-                if seen.off_listed && row == Some("bad") {
+                let said = listed || s.does != Does::Aside;
+                if seen.off_listed && said && row == Some("bad") {
                     wrong.push("switched off on purpose, red");
                 }
             } else {

@@ -1122,7 +1122,9 @@ fn a_service_has_a_voice_through_its_whole_life_and_is_never_red_when_switched_o
                 ..runs
             };
             life.step("stands aside", aside, 4 * long, Want::Off);
-            life.step("its machine dies", silent(aside), long, Want::Off);
+            // The condition may lift while nobody speaks (TEST to EVENT):
+            // its machine's last word excuses it no longer (#355).
+            life.step("its machine dies", silent(aside), long, Want::Down(MISSES));
             life.step("the machine returns", aside, long, Want::Off);
             life.step("is started", runs, again, Want::Up);
             life.step("dies", dead, long, Want::Down(MISSES));
