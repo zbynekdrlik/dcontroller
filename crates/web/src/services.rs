@@ -78,6 +78,10 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
 /// [`Lamp::weak`]; `lamps` is its service's [`Service::lamps`], none while
 /// it does not answer) at least warn, with its signal in its words.
 pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
+    // Not in use (#345): no reading, a lamp's last signal none either.
+    if l.off {
+        return (State::Unknown, None);
+    }
     let state = word_state(l.state());
     match lamps.iter().find(|x| x.id == l.id).and_then(Lamp::weak) {
         Some(dbm) => (state.max(State::Warn), Some(crate::lamps::weak_words(dbm))),
@@ -1393,7 +1397,7 @@ mod tests {
 
     #[test]
     fn a_leg_not_in_use_is_no_green_row_and_a_grey_line_to_a_box_the_map_has() {
-        // Owner 24.12.2026 (SNV): the hub's rows cam1, cam4, cam6 and cam7
+        // SNV 24.12.2026: the hub's rows cam1, cam4, cam6 and cam7
         // were green at a venue that has none of them ("never heard").
         let (mut g, d) = graph();
         let leg = |id: &str, to: &str, state: &str| {
@@ -1434,8 +1438,18 @@ mod tests {
         assert_eq!(cam2.trouble, None);
         assert_eq!(line("cutters").state, State::Ok);
         assert!(lines_wrong(&g).is_empty());
-        // The strip counts no connection that is not in use.
-        assert_eq!(leg_now(None, &[], &h, &[], &h.links()[0]).0, State::Unknown);
+        // No reading of it counts, a weak lamp's signal neither.
+        let weak = Lamp {
+            id: "cam1".into(),
+            to: "cam1".into(),
+            driven_by: Some("wifi".into()),
+            rssi_dbm: Some(-80),
+        };
+        let cam1 = &h.links()[0];
+        assert_eq!(
+            leg_now(None, &[], &h, &[weak], cam1),
+            (State::Unknown, None)
+        );
         // Its service's panel lists it; what is not drawn leads nowhere.
         assert_eq!(leg_hash(None, &[], &h, &h.links()[0]), None);
         assert!(leg_hash(None, &[], &h, &h.links()[2]).is_some());

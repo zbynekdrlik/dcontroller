@@ -331,7 +331,7 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
   expect(msgs).toEqual([]);
 });
 
-// A leg not in use (#345, owner 24.12.2026: the hub at SNV showed four
+// A leg not in use (#345, 24.12.2026: the hub at SNV showed four
 // cameras of the other venue as green rows): its service says `state: off`.
 // What the Map has no box for gets none; to a box it has the line is grey
 // with no label; its panel and its service's say off, nothing to open there.

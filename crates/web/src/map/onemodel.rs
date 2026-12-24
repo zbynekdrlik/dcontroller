@@ -1057,7 +1057,7 @@ fn a_machine_takes_its_own_place_else_its_first_parts_and_its_rows_stand_with_it
 
 #[test]
 fn a_machine_stands_in_one_place_in_every_view_also_where_the_part_it_stands_by_is_not_drawn() {
-    // Owner 24.12.2026 (SNV): the PC `resolume-snv` has its place by its
+    // SNV 24.12.2026: the PC `resolume-snv` has its place by its
     // Dante device, so Audio had it on stage and Video, which draws no
     // Dante device, under "no place set". Here `strih` by the desk's.
     let mut g = super::testkit::machine_rig();
