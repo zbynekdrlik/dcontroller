@@ -138,9 +138,10 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await expect(why(SERVICE.at).last()).toHaveText(failed);
     await expect(why(SERVICE.at).first()).toHaveClass(/\bwarn\b/);
     expect(await row(SERVICE.at).locator("title").first().textContent()).toContain(cam2.problems[0]);
-    // The one that runs and does not answer stays a problem.
+    // The one that runs and does not answer is a problem from its first
+    // minute on.
     await page.getByTestId("map-layer-video").click();
-    await expect(row(DOWN).getByTestId("map-row-words")).toHaveText("not answering");
+    await expect(row(DOWN).getByTestId("map-row-words")).toHaveText("not answering", { timeout: 90_000 });
 
     // The OBS's own problem under its one row, once it has lasted a minute.
     expect((await obs(PROBLEM)).ok()).toBe(true);
