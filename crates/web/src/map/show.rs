@@ -66,7 +66,8 @@ pub fn hidden_hover(sources: &[(String, String)]) -> String {
 /// On a rig whose boxes have places, an absent device with none is left out
 /// with the offline ones (#345): nobody said where it belongs, so it took a
 /// column of its own for a box that is not there. One the event needs, or
-/// one the owner set to show always, is drawn.
+/// one the owner set to show always, is drawn; so is one heard on another
+/// network (#188): it is there, and plugged in wrong.
 pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
     let setting = |i: usize| {
         let n = &g.nodes[i];
@@ -78,6 +79,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
                     let homeless = n.kind == NodeKind::Missing
                         && !g.places.is_empty()
                         && n.ready.is_empty()
+                        && !n.elsewhere
                         && placed_at(g, unit(g, i)).is_none();
                     if homeless {
                         MapShow::WhenOn

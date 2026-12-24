@@ -461,7 +461,7 @@ body.map-dragging { cursor: grabbing; user-select: none; }
 /* A box looked for by name: marked in the text colour, never a state's
    (#213: colour on a box is its own trouble). */
 svg.map .node.hit rect { stroke: var(--text); stroke-width: 2.6; }
-.bar-group { display: inline-flex; align-items: center; gap: 0.5rem; }
+.bar-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 input.find { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-s); color: var(--text);
   font: inherit; font-size: 0.82rem; padding: 0.28rem 0.6rem; width: 10rem; }
 input.find:focus { outline: none; border-color: var(--accent); }

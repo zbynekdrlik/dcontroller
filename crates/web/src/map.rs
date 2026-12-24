@@ -310,6 +310,9 @@ pub struct Node {
     /// `Service::gone`): grey as an absent Dante device, no trouble; what
     /// the event needs is the event set's (`ready`).
     pub gone: bool,
+    /// An absent device heard on another network the box listens on (#188):
+    /// plugged in wrong, so its box is drawn whoever placed it.
+    pub elsewhere: bool,
     /// A machine its services name (contract v2, #260): the name it went
     /// by before their word (`machines::went_by`: the operator's name, else
     /// its address or its video node's), whose stored place it stands in
@@ -404,6 +407,7 @@ impl Node {
             off: false,
             unreachable: false,
             gone: false,
+            elsewhere: false,
             silent: false,
             went_by: None,
             lamp: None,
@@ -1303,6 +1307,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         g.nodes.push(Node {
             tx: a.device.channels.as_ref().map_or(1, |c| c.tx.len()),
             rx: a.device.channels.as_ref().map_or(0, |c| c.rx.len()),
+            elsewhere: a.elsewhere.is_some(),
             ..Node::new(a.device.name.clone(), NodeKind::Missing, lines)
         });
         gone.push((g.nodes.len() - 1, &a.device));
