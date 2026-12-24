@@ -521,12 +521,10 @@ mod tests {
                     .to_owned()
             )
         );
-        // A Dante link has no amber of its own (owner, 7.12.2026, #206):
-        // without late packets it is green.
-        assert_eq!(
-            point(Cell::Ok(1), Some(State::Warn), map::Span::H1).0,
-            "cell ok"
-        );
+        // Amber as on the Map (#345: from the second late packet a minute).
+        let (class, words) = point(Cell::Ok(1), Some(State::Warn), map::Span::H1);
+        assert_eq!(class, "cell warn");
+        assert!(words.contains("late packets in the last hour"), "{words}");
         assert_eq!(
             point(Cell::Ok(1), Some(State::Ok), map::Span::H1),
             (

@@ -543,6 +543,12 @@ fn a_listed_service_its_machine_says_is_not_running_is_not_asked() {
             "x: x-mdns.service is inactive although it starts at boot (enabled)",
             false,
         ),
+        // Its unit is named, only not under its id.
+        (
+            unit("inactive", "enabled"),
+            "X: x.service is inactive although it starts at boot (enabled)",
+            true,
+        ),
         // In other words: it may be the service itself.
         (
             unit("inactive", "enabled"),
@@ -1495,4 +1501,39 @@ fn a_service_its_machine_lists_no_more_goes_after_three_answers_answering_or_not
     says(&services, machine, &unlisted);
     services.find_listed();
     assert!(!ids(&services).contains(&tally.to_owned()));
+}
+
+#[test]
+fn a_machine_that_says_no_problems_at_all_lets_no_service_stand_aside() {
+    // An answer without `problems`, or with one that is no list, says
+    // nothing of a stopped service (#353): it is asked.
+    let (machine, id) = ("10.77.9.62:8893", "10.77.9.62:8793");
+    let aside = with_entry(CAM2, "intercom-cambox", |e| {
+        e["active"] = "inactive".into();
+        e["units"][0]["enabled"] = "enabled".into();
+        e["state"] = Value::Null;
+        e["health"] = Value::Null;
+    });
+    let mut v: Value = serde_json::from_str(&aside).unwrap();
+    for (problems, asked) in [
+        (Some(serde_json::json!([])), false),
+        (Some(Value::Null), true),
+        (Some("none".into()), true),
+        (None, true),
+    ] {
+        match &problems {
+            Some(p) => v["problems"] = p.clone(),
+            None => {
+                v.as_object_mut().unwrap().remove("problems");
+            }
+        }
+        let services = Services::new(&[machine.to_owned()]);
+        says(&services, machine, &v.to_string());
+        services.find_listed();
+        assert_eq!(
+            ids(&services).contains(&id.to_owned()),
+            asked,
+            "{problems:?}"
+        );
+    }
 }
