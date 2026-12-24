@@ -669,6 +669,14 @@ impl Span {
         }
     }
 
+    /// The window in words with what the late packets counted over it are:
+    /// accepted (#351) or nothing more to say.
+    pub fn late_words(self, l: &LinkSummary) -> String {
+        let accepted = l.late_accepted && self.late(l) > 0;
+        let more = if accepted { ", accepted" } else { "" };
+        format!("in the last {}{more}", self.words())
+    }
+
     /// Seconds with a late packet in the window (#200).
     pub fn late_s(self, l: &LinkSummary) -> u64 {
         match self {
@@ -740,7 +748,12 @@ pub struct Figures {
 /// headroom (the peak against the latency) is a figure in the hover, the
 /// Links table and the chart, never a colour: amber on a line that plays
 /// fine only scares (owner, 7.12.2026, #206; #142 had amber at 90 %).
+/// Late packets the box's config accepts for their sender are no colour
+/// either (#351): nobody at the rig can do anything about them.
 pub fn link_state(l: &LinkSummary, span: Span) -> State {
+    if l.late_accepted {
+        return State::Ok;
+    }
     dcontroller_api::capture_state(span.late(l), 0, span.secs().unsigned_abs())
 }
 
@@ -1479,14 +1492,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 Some(s) => {
                     let f = span.figures(s);
                     format!(
-                        "{} → {} · {chans} · latency {} · worst peak {} at latency {} · late packets {} in the last {}",
+                        "{} → {} · {chans} · latency {} · worst peak {} at latency {} · late packets {} {}",
                         g.nodes[from].name,
                         dev.name,
                         ms(s.latency_us),
                         ms(f.peak_us),
                         ms(f.latency_us),
                         num(f.late),
-                        span.words()
+                        span.late_words(s)
                     )
                 }
                 None if idle && !off => format!(
@@ -1534,13 +1547,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             if let Some(r) = &rs {
                 title.push_str(&r.title);
             }
+            let window = sum.map_or_else(String::new, |s| span.late_words(s));
             let text = crate::resend::dress(
                 rs.as_ref(),
                 label,
                 (late, coloured),
                 sum.is_some(),
                 bad.len(),
-                span,
+                &window,
             );
             let state = if text.trouble {
                 State::Bad
@@ -1577,7 +1591,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 label: text.label,
                 lost,
                 title,
-                weight: sum.map_or((0, 0), |s| {
+                weight: sum.filter(|s| !s.late_accepted).map_or((0, 0), |s| {
                     let f = span.figures(s);
                     (f.late, per_mille(f))
                 }),

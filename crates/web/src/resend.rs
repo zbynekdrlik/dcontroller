@@ -192,15 +192,16 @@ pub struct Dressed {
 
 /// The line's text from its `latency` label, its late packets in the
 /// window and whether they are enough to colour it (`measured`: it has
-/// figures), its `uncarried` channels (#163,
-/// which win: the line says "N not carried") and its resend part.
+/// figures), its `uncarried` channels (#163, which win: the line says "N
+/// not carried") and its resend part; `window` in words
+/// (`map::Span::late_words`).
 pub fn dress(
     rs: Option<&OnLine>,
     latency: String,
     (late, coloured): (u64, bool),
     measured: bool,
     uncarried: usize,
-    span: map::Span,
+    window: &str,
 ) -> Dressed {
     let label = [Some(latency), rs.and_then(|r| r.label.clone())]
         .into_iter()
@@ -227,7 +228,7 @@ pub fn dress(
     let few = late > 0 && !coloured;
     let words = (rs.is_some() || few).then(|| {
         let first = if late > 0 {
-            format!("{} late in the last {}", map::num(late), span.words())
+            format!("{} late {window}", map::num(late))
         } else if measured {
             "no late packets".to_owned()
         } else {
@@ -490,7 +491,7 @@ mod tests {
             (2, true),
             true,
             0,
-            map::Span::H1,
+            "in the last hour",
         );
         assert_eq!(d.label, "13 ms · \u{21bb} 1 280");
         assert_eq!(d.lost.as_deref(), Some("2 late · 4 missing"));
@@ -506,12 +507,19 @@ mod tests {
             (0, false),
             false,
             0,
-            map::Span::H1,
+            "in the last hour",
         );
         assert_eq!(d.label, "\u{21bb} 1 280");
         assert!(d.words.unwrap().starts_with("not measured · "));
         // No resend part: the line as before.
-        let d = dress(None, "13 ms".into(), (0, false), true, 0, map::Span::H1);
+        let d = dress(
+            None,
+            "13 ms".into(),
+            (0, false),
+            true,
+            0,
+            "in the last hour",
+        );
         assert_eq!(
             (d.label.as_str(), d.lost, d.trouble, d.words),
             ("13 ms", None, false, None)
@@ -523,7 +531,7 @@ mod tests {
             (0, false),
             true,
             1,
-            map::Span::H1,
+            "in the last hour",
         );
         assert_eq!(
             (d.lost.as_deref(), d.trouble, d.words),

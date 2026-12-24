@@ -434,9 +434,11 @@ fn link(d: Detail, from: &str, to: &str) -> AnyView {
         d.m.links
             .with(|l| map::summary_of(l.as_ref().and_then(|r| r.as_ref().ok()), from, to).cloned());
     let span = d.m.span.get();
+    // Its late packets are no trouble (#351): no figure of them is red.
+    let accepted = sum.as_ref().is_some_and(|s| s.late_accepted);
     let last = sum.as_ref().map_or_else(
         || "not measured".to_owned(),
-        |s| format!("{} in the last {}", map::num(span.late(s)), span.words()),
+        |s| format!("{} {}", map::num(span.late(s)), span.late_words(s)),
     );
     match d.h.data.get() {
         None => {
@@ -474,8 +476,8 @@ fn link(d: Detail, from: &str, to: &str) -> AnyView {
             view! {
                 {tile("map-latency", format!("Latency (set on {to})"), if lat.is_empty() { "–".to_owned() } else { lat }, "a packet later than this is not played".to_owned(), false)}
                 {tile("map-typical", "Typical lateness".to_owned(), hist::typical_us(&s).map_or_else(|| "–".to_owned(), hist::ms), "most packets arrive this late".to_owned(), false)}
-                {tile("map-worst", "Worst peak".to_owned(), hist::ms(s.peak_us), if over { "over the latency".to_owned() } else { share }, over)}
-                {tile("map-late", "Late packets (not played)".to_owned(), map::num(s.late_total), format!("in this range · {last}"), s.late_total > 0)}
+                {tile("map-worst", "Worst peak".to_owned(), hist::ms(s.peak_us), if over { "over the latency".to_owned() } else { share }, over && !accepted)}
+                {tile("map-late", "Late packets (not played)".to_owned(), map::num(s.late_total), format!("in this range · {last}"), s.late_total > 0 && !accepted)}
                 {resend(d, &hd, from, to)}
             }
             .into_any()

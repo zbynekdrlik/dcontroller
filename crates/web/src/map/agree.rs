@@ -479,6 +479,8 @@ fn late_packets_that_are_accepted_are_no_trouble_and_still_counted() {
     assert_eq!((e.state, e.lost.as_deref()), (State::Ok, None));
     let says = "late packets 71 in the last 5 minutes, accepted";
     assert!(e.title.contains(says), "{}", e.title);
+    let words = Some("71 late in the last 5 minutes, accepted");
+    assert_eq!((e.words.as_deref(), e.weight), (words, (0, 0)));
     // A trouble of another kind keeps its colour.
     let mut deaf = d.clone();
     let ch = deaf.devices[1].channels.as_mut().unwrap();

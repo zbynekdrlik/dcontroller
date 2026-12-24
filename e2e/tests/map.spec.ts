@@ -1039,3 +1039,46 @@ test("a connection with its peak close to the latency and no late packet is gree
   await expect(page.locator(".legend i.warn")).toHaveCount(1);
   expect(msgs).toEqual([]);
 });
+
+test("late packets the box's config accepts for their sender colour nothing and stay counted; any other line's are red (#351)", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await expect
+    .poll(async () => (await page.request.get("/api/links").then((r) => r.json())).links.some((l: any) => l.from === DEVICE && l.to === DEVICE), {
+      timeout: 40_000,
+    })
+    .toBe(true);
+  // The quiet network makes no late packet: the real answer with 71 of them.
+  let accepted = false;
+  await page.route("**/api/links", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const l of body.links) {
+      if (l.from !== DEVICE || l.to !== DEVICE) continue;
+      expect(l.late_accepted).toBe(false);
+      l.late_accepted = accepted;
+      l.late_5m = 71;
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+
+  const line = page.getByTestId("map").locator(`[data-testid="map-edge"][data-from="${DEVICE}"][data-to="${DEVICE}"]`);
+  const strip = page.locator("a.tile", { hasText: "71 late" });
+  await page.goto("/#map");
+  await expect(line).toHaveAttribute("data-state", "bad", { timeout: 40_000 });
+  await expect(strip).toHaveCount(1);
+
+  accepted = true;
+  await expect(line).toHaveAttribute("data-state", "ok", { timeout: 30_000 });
+  await expect(strip).toHaveCount(0);
+  await expect(line.locator("title")).toContainText("late packets 71 in the last 5 minutes, accepted");
+  // Its panel counts them all the same.
+  await line.locator("path.hit").dispatchEvent("click");
+  await expect(page.getByTestId("map-title")).toHaveText(`${DEVICE} \u2192 ${DEVICE}`);
+  await expect(page.getByTestId("map-late")).toContainText("71 in the last 5 minutes, accepted");
+  await expect(page.getByTestId("map-state")).not.toHaveClass(/\b(warn|bad)\b/);
+  expect(msgs).toEqual([]);
+});

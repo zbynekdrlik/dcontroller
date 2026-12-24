@@ -823,6 +823,10 @@ async fn links(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Li
     let now = history::unix_now();
     tokio::task::spawn_blocking(move || {
         let mut l = s.history.links(now)?;
+        for line in &mut l.links {
+            let named = |n: &String| n.eq_ignore_ascii_case(&line.from);
+            line.late_accepted = s.late_accepted.iter().any(named);
+        }
         // The resend links (#219): each line's state and windows.
         let (listed, hardware) = {
             let d = s.dante.read().unwrap_or_else(|e| e.into_inner());
