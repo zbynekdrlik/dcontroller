@@ -4,9 +4,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU16};
 
 use dcontroller_api as api;
-use dstack::arc::client::{REPLY_TIMEOUT, Udp};
+use dstack::arc::client::{REPLY_TIMEOUT, ReadError, Udp};
 use dstack::arc::control::Call;
-use dstack::arc::flows;
+use dstack::arc::flows::{self, CreateError};
 use dstack::ctl::Requests;
 use tracing::{info, warn};
 
@@ -33,22 +33,57 @@ fn create(c: &mut impl Call, device: &str, channels: &[u16]) -> Result<Created, 
         .collect::<Vec<_>>()
         .join("; ");
     info!(%device, %slot, %before, "multicast: sending");
-    let made = flows::create_multicast(c, slot, channels, flows::OPTIONS[0])
-        .map_err(|e| format!("device: {e}"))?;
-    let after = flows::list_tx_flows(c).map_err(|e| format!("list back: {e}"))?;
-    let flow = after
-        .flows
-        .into_iter()
-        .find(|f| f.local_id == made.local_id && f.multicast())
-        .ok_or_else(|| format!("created in slot {slot}, but the list does not show it"))?;
-    Ok(Created { before, flow })
+    let silent = match flows::create_multicast(c, slot, channels, flows::OPTIONS[0]) {
+        Ok(_) => None,
+        Err(CreateError::Read(e @ ReadError::Timeout { .. })) => Some(e),
+        Err(e) => return Err(format!("device: {e}")),
+    };
+    let after = list_back(c, silent.as_ref())?;
+    let ours = |f: &flows::TxFlow| f.local_id == slot && f.multicast() && f.channels == channels;
+    let flow = after.flows.into_iter().find(ours);
+    match (flow, silent) {
+        (Some(flow), _) => Ok(Created { before, flow }),
+        (None, None) => Err(format!(
+            "created in slot {slot}, but the list does not show it"
+        )),
+        (None, Some(e)) => Err(format!(
+            "no answer from the device, and it lists no such flow: {e}"
+        )),
+    }
 }
+
+/// The device's flows after a change it accepted, or did not answer
+/// (`silent`, #348). A missing answer says nothing of the change: a device
+/// answers once it has saved it, and a slow save outlasts the wait. It is
+/// never sent again; the list is asked for up to [`LISTS`] times then, as a
+/// device that still saves does not answer that either.
+fn list_back(c: &mut impl Call, silent: Option<&ReadError>) -> Result<flows::Flows, String> {
+    let mut listed = flows::list_tx_flows(c);
+    if let Some(e) = silent {
+        for _ in 1..LISTS {
+            if !matches!(listed, Err(ReadError::Timeout { .. })) {
+                break;
+            }
+            listed = flows::list_tx_flows(c);
+        }
+        return listed.map_err(|l| {
+            format!("not known whether it was done: the device answers nothing: {e}; {l}")
+        });
+    }
+    listed.map_err(|e| format!("the device accepted, but the list back failed: {e}"))
+}
+
+/// How often the list is asked for after a missing answer.
+const LISTS: usize = 3;
 
 /// Deletes the flow in `slot` and lists again: whether it is gone.
 fn delete(c: &mut impl Call, slot: u16) -> Result<bool, String> {
-    flows::delete_multicast(c, slot).map_err(|e| format!("device: {e}"))?;
-    let after = flows::list_tx_flows(c)
-        .map_err(|e| format!("the device accepted, but the list back failed: {e}"))?;
+    let silent = match flows::delete_multicast(c, slot) {
+        Ok(()) => None,
+        Err(e @ ReadError::Timeout { .. }) => Some(e),
+        Err(e) => return Err(format!("device: {e}")),
+    };
+    let after = list_back(c, silent.as_ref())?;
     Ok(!after.flows.iter().any(|f| f.local_id == slot))
 }
 
@@ -208,7 +243,7 @@ impl Changes {
             Ok(false) => {
                 entry.name_after = Some(flow.clone());
                 fail(format!(
-                    "the device accepted, but slot {} is still listed",
+                    "the device was asked, but slot {} is still listed",
                     req.slot
                 ))
             }
@@ -227,7 +262,6 @@ impl Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dstack::arc::client::ReadError;
     use dstack::arc::flows::TxFlow;
 
     /// A device with TX flows that does what it is asked and answers a
