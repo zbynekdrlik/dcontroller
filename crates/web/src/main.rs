@@ -2167,7 +2167,6 @@ fn clock_rows(c: &dcontroller_api::Clock) -> Vec<(&'static str, String)> {
     let mut rows = vec![
         ("Clock role", clock::role(c)),
         ("Clock sync", c.sync.clone()),
-        ("Frequency offset", clock::ppb(c.frequency_ppb)),
     ];
     if !c.leads() {
         rows.push(("Clock master", c.master.clone()));
@@ -2859,6 +2858,18 @@ fn DsyncClocks(d: Devices) -> impl IntoView {
 #[component]
 fn DeviceBody(dev: Device) -> impl IntoView {
     let flows_name = dev.name.clone();
+    // Its clock's frequency moves by itself: read here, so the card around
+    // it stays as it is (#345).
+    let devices = expect_context::<Ctl>().devices;
+    let clocked = StoredValue::new(dev.name.clone());
+    let frequency = move || {
+        devices.with(|d| {
+            let d = d.as_ref()?.as_ref().ok()?;
+            let now = d.devices.iter().find(|x| x.name == clocked.get_value())?;
+            Some(clock::ppb(now.clock.as_ref()?.frequency_ppb))
+        })
+    };
+    let has_clock = dev.clock.is_some();
     view! {
         {Some({
             let mut rows = settings_rows(&dev.settings.clone().unwrap_or_default(), dev.info.as_ref());
@@ -2868,6 +2879,7 @@ fn DeviceBody(dev: Device) -> impl IntoView {
         }).filter(|r| !r.is_empty()).map(|rows| view! {
             <table class="settings" data-testid="settings-table">
                 {rows.into_iter().map(|(k, v)| view! { <tr><th>{k}</th><td>{v}</td></tr> }).collect_view()}
+                {has_clock.then(|| view! { <tr><th>"Frequency offset"</th><td>{frequency}</td></tr> })}
             </table>
         })}
         <div class="actions">

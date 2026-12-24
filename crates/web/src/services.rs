@@ -90,9 +90,9 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
 
 /// Service `s`'s leg as it counts now (#345), on the Map and in the panel
 /// alike: [`leg_state`], but nothing of a service whose PC is off (its last
-/// status is no reading of now) nor of a picture's leg whose other end is
-/// off (its line is not measured, [`map::end_off`]), and no trouble while
-/// the service's own has not lasted yet.
+/// status is no reading of now) nor of a leg whose other end is off (a
+/// picture's line then is not measured, [`map::end_off`]), and no trouble
+/// while the service's own has not lasted yet.
 pub fn leg_now(
     video: Option<&VideoReport>,
     services: &[Service],
@@ -105,7 +105,8 @@ pub fn leg_now(
             let mut line = v.connections.iter().filter(|c| c.id == id);
             line.any(|c| map::end_off(v, c))
         }),
-        Drawn::Own | Drawn::Nothing => false,
+        // A leg of its own: the box it goes to by the leg's name.
+        Drawn::Own | Drawn::Nothing => video.is_some_and(|v| map::pc_off(v, &l.to)),
     };
     match leg_state(lamps, l) {
         _ if s.gone() || end_off() => (State::Unknown, None),

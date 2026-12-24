@@ -113,10 +113,15 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     // The OBS's one row: its node's name, ok, the service's version in its
     // hover.
     const one = row(VIDEO.obs);
+    const fine = async () => {
+      await expect(one.locator("circle.dot")).toHaveClass(/\bok\b/, { timeout: 40_000 });
+      await expect(one.getByTestId("map-row-words")).toHaveCount(0);
+    };
     await expect(one).toHaveAttribute("data-service", OBS);
     await expect(one.locator("text.name")).toHaveText(VIDEO.obs);
     await expect(one.locator(":scope > title")).toContainText("v0.4.90");
-    await expect(one.getByTestId("map-row-words")).toHaveText("ok");
+    // Fine: its dot green and no word (#345).
+    await fine();
     await expect(map.locator(`[data-node="${OBS}"]`)).toHaveCount(0);
     await expect(map.locator(`[data-service="${OBS}"]`)).toHaveCount(1);
 
@@ -175,7 +180,7 @@ test("a PC box has one row per app: the OBS's video node and service, the config
 
     // The problem gone, the row is ok again.
     expect((await obs()).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("ok", { timeout: 30_000 });
+    await fine();
 
     // The OBS dies: its machine says its unit is inactive and no problem of
     // it. Its row stays (one slot, its age counted on) and says it.
@@ -190,7 +195,7 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     // It is back.
     expect((await obs()).ok()).toBe(true);
     expect((await fake("/_test/status", machine(listed))).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("ok", { timeout: 40_000 });
+    await fine();
   } finally {
     await obs();
     // Listed no more (it lists itself alone, as a machine service always

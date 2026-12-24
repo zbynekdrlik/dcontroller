@@ -580,6 +580,17 @@ pub fn ago_text(s: u64) -> String {
     }
 }
 
+/// `s` as coarse as [`ago_text`] says it, so what shows it is the same
+/// until its words change.
+pub fn ago_step(s: u64) -> u64 {
+    let unit = match s {
+        0..3600 => 60,
+        3600..86_400 => 3600,
+        _ => 86_400,
+    };
+    s - s % unit
+}
+
 /// `n` with a space between thousands.
 pub fn num(n: u64) -> String {
     let digits = n.to_string();
@@ -4500,6 +4511,9 @@ mod tests {
         assert_eq!(ago_text(59), "just now");
         assert_eq!(ago_text(5 * 60), "5 min ago");
         assert_eq!(ago_text(3 * 86_400), "3 days ago");
+        for s in [0, 59, 60, 3599, 3600, 7260, 86_399, 86_400, 200_000] {
+            assert_eq!(ago_text(ago_step(s)), ago_text(s), "{s}");
+        }
     }
 
     #[test]

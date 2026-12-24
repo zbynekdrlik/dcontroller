@@ -257,8 +257,8 @@ pub(super) struct Drawn {
 }
 
 /// What a device's card and actions show of it: without what changes by
-/// itself with every read (when it was read, how many seconds ago an absent
-/// one was heard).
+/// itself (when it was read, its clock's frequency, which its row reads
+/// itself, how many seconds ago an absent one was heard).
 #[derive(Clone, Default, PartialEq)]
 struct Card {
     found: Option<dcontroller_api::Device>,
@@ -281,6 +281,9 @@ impl Card {
             .cloned();
         if let Some(f) = &mut found {
             f.read_at = None;
+            if let Some(c) = &mut f.clock {
+                c.frequency_ppb = 0;
+            }
         }
         let mut absent = d
             .absent
@@ -289,8 +292,7 @@ impl Card {
             .filter(|_| found.is_none())
             .cloned();
         if let Some(a) = &mut absent {
-            // Said in minutes at the finest ([`map::ago_text`]).
-            a.ago_s -= a.ago_s % 60;
+            a.ago_s = map::ago_step(a.ago_s);
         }
         Self {
             found,
