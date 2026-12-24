@@ -197,13 +197,16 @@ fn PlaceEdit(
     }
 }
 
-/// The name a drag of the chosen box moves, in the view shown (#213: a box
-/// standing under another moves that one), whether it is another's, and
-/// the place that name stands in now (#260: a machine with no place of its
-/// own stands in a part's). A leg that ends at a box of its own: that box's.
-fn place_of(d: Detail) -> Option<(String, bool, String)> {
-    d.graph.with(|g| {
-        let sel = d.shown.get()?;
+/// The name a drag of the chosen box moves, whether it is another's, and
+/// the place that name stands in now.
+pub(super) type Place = (String, bool, String);
+
+/// The chosen box's [`Place`] in the view shown (#213: a box standing under
+/// another moves that one; #260: a machine with no place of its own stands
+/// in a part's). A leg that ends at a box of its own: that box's.
+pub(super) fn place_of(graph: Memo<map::Graph>, shown: Memo<Option<map::Sel>>) -> Option<Place> {
+    graph.with(|g| {
+        let sel = shown.get()?;
         let i = match &sel {
             map::Sel::Leg { .. } => map::edge_of(g, &sel)
                 .map(|e| e.to)
@@ -214,6 +217,147 @@ fn place_of(d: Detail) -> Option<(String, bool, String)> {
         let other = owner != g.nodes[i].name;
         let standing = map::place_of(g, i).unwrap_or_default().to_owned();
         Some((owner, other, standing))
+    })
+}
+
+/// The video node that is the chosen service's program (#259: an OBS box's
+/// service is its node's part, and the node is what stands in a machine).
+pub(super) fn node_of_service(
+    graph: Memo<map::Graph>,
+    shown: Memo<Option<map::Sel>>,
+) -> Option<String> {
+    let Some(map::Sel::Service { id }) = shown.get() else {
+        return None;
+    };
+    graph.with(|g| {
+        let n = &g.nodes[map::service_node_of(g, &id)?];
+        n.program.as_ref().map(|_| n.name.clone())
+    })
+}
+
+/// What the actions read of the drawing and of the lines' figures, which
+/// change with every read. Read there, every read made the actions anew: a
+/// button replaced between its press and its release took no click
+/// (`resend.spec.ts` on a busy machine).
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Drawn {
+    /// A Dante line's receiver answers for its resend link (#219).
+    resend: bool,
+    /// A video line's two ends.
+    ends: Option<(String, String)>,
+    /// It is a video node with a box of its own.
+    video_box: bool,
+    /// The rig service that is the same program (#259, an OBS box's).
+    program: Option<String>,
+    /// The sources of its resend links that are on though it has no line
+    /// from them now (#219): switched off here, the only place left for them
+    /// (an automatic link goes with its flow).
+    orphans: Vec<String>,
+    card: Card,
+}
+
+/// What a device's card and actions show of it: without what changes by
+/// itself (when it was read, its clock's frequency, which its row reads
+/// itself, how many seconds ago an absent one was heard).
+#[derive(Clone, Default, PartialEq)]
+struct Card {
+    found: Option<dcontroller_api::Device>,
+    /// Not on the network: its last record, if this server listed it before
+    /// (#122).
+    absent: Option<dcontroller_api::Absent>,
+    /// Renamed outside dcontroller, receivers left on the old name (#217):
+    /// on the card of either name.
+    renamed: Option<dcontroller_api::Renamed>,
+    /// Two or more devices answer under this name (#169).
+    twins: Option<dcontroller_api::SameName>,
+}
+
+impl Card {
+    fn of(d: &dcontroller_api::Devices, name: &str) -> Self {
+        let mut found = d
+            .devices
+            .iter()
+            .find(|v| hist::same_name(&v.name, name))
+            .cloned();
+        if let Some(f) = &mut found {
+            f.read_at = None;
+            if let Some(c) = &mut f.clock {
+                c.frequency_ppb = 0;
+            }
+        }
+        let mut absent = d
+            .absent
+            .iter()
+            .find(|v| hist::same_name(&v.device.name, name))
+            .filter(|_| found.is_none())
+            .cloned();
+        if let Some(a) = &mut absent {
+            a.ago_s = map::ago_step(a.ago_s);
+        }
+        Self {
+            found,
+            absent,
+            renamed: crate::renamed::of(d, name).cloned(),
+            twins: crate::samename::of(d, name).cloned(),
+        }
+    }
+}
+
+/// [`Drawn`] of what is chosen.
+pub(super) fn drawn_of(
+    all: Memo<map::Graph>,
+    m: super::MapCtl,
+    ctl: super::Ctl,
+    shown: Memo<Option<map::Sel>>,
+) -> Drawn {
+    let name = match shown.get() {
+        Some(map::Sel::Device { name }) => name,
+        Some(map::Sel::Link { from, to }) => {
+            let resend = m.links.with(|l| {
+                crate::resend::switchable(l.as_ref().and_then(|r| r.as_ref().ok()), &from, &to)
+            });
+            return Drawn {
+                resend,
+                ..Drawn::default()
+            };
+        }
+        Some(map::Sel::Video { id }) => {
+            return Drawn {
+                ends: super::rows::video_of(m, &id)
+                    .map(|c| (map::video_from(&c).to_owned(), c.sink)),
+                ..Drawn::default()
+            };
+        }
+        _ => return Drawn::default(),
+    };
+    let card = ctl.devices.with(|x| match x {
+        Some(Ok(d)) => Card::of(d, &name),
+        _ => Card::default(),
+    });
+    all.with(|g| {
+        let node = map::video_node_of(g, &name).map(|i| &g.nodes[i]);
+        let orphans = m.links.with(|l| {
+            let l = l.as_ref().and_then(|r| r.as_ref().ok());
+            crate::resend::device_of(l, &name)?;
+            let on = l?.resend.iter().filter(|x| {
+                let line = map::Sel::Link {
+                    from: x.from.clone(),
+                    to: name.clone(),
+                };
+                x.on && !x.automatic
+                    && x.to.eq_ignore_ascii_case(&name)
+                    && map::edge_of(g, &line).is_none()
+            });
+            Some(on.map(|x| x.from.clone()).collect())
+        });
+        Drawn {
+            resend: false,
+            ends: None,
+            video_box: node.is_some(),
+            program: node.and_then(|n| n.program.as_ref()).map(|p| p.id.clone()),
+            orphans: orphans.unwrap_or_default(),
+            card,
+        }
     })
 }
 
@@ -228,7 +372,7 @@ pub(super) fn actions(d: Detail) -> AnyView {
         }
         .hash()
     };
-    let place = place_of(d).map(|(name, other, standing)| {
+    let place = d.place.get().map(|(name, other, standing)| {
         view! { <PlaceEdit device=name named=other standing=standing all=d.all/> }
     });
     match sel {
@@ -236,10 +380,7 @@ pub(super) fn actions(d: Detail) -> AnyView {
             let changes = format!("#changes/{}", map::encode(&to));
             // Its resend switch (#219): only when the receiver answers and
             // the switch does something.
-            let answers = d.m.links.with(|l| {
-                crate::resend::switchable(l.as_ref().and_then(|r| r.as_ref().ok()), &from, &to)
-            });
-            let switch = answers.then(|| view! { <crate::resend::Switch from=from.clone() to=to.clone()/> });
+            let switch = d.drawn.get().resend.then(|| view! { <crate::resend::Switch from=from.clone() to=to.clone()/> });
             view! {
                 {switch}
                 <a class="act" href=dev(&to) data-testid="map-act-latency">{format!("Change the latency of {to}")}</a>
@@ -254,9 +395,11 @@ pub(super) fn actions(d: Detail) -> AnyView {
             <a class="act" href=dev(&device) data-testid="map-act-device">{format!("Device {device}")}</a>
         }
         .into_any(),
-        map::Sel::Video { id } => super::rows::video_of(d.m, &id)
-            .map(|c| {
-                let (a, b) = (map::video_from(&c).to_owned(), c.sink);
+        map::Sel::Video { .. } => d
+            .drawn
+            .get()
+            .ends
+            .map(|(a, b)| {
                 view! {
                     <a class="act" href=dev(&a) data-testid="map-act-from">{format!("Device {a}")}</a>
                     <a class="act" href=dev(&b) data-testid="map-act-to">{format!("Device {b}")}</a>
@@ -271,13 +414,7 @@ pub(super) fn actions(d: Detail) -> AnyView {
         // A tally service's lights (#246) are its actions: each light's
         // number is set here, not under the closed details.
         map::Sel::Service { id } => {
-            // An OBS box's service is its video node's part (#259): the
-            // node is what stands in a machine. Read off the view's graph,
-            // as its place: one thing the form below is drawn again for.
-            let node = d.graph.with(|g| {
-                let n = &g.nodes[map::service_node_of(g, &id)?];
-                n.program.as_ref().map(|_| n.name.clone())
-            });
+            let node = d.node.get();
             let part = node.clone().unwrap_or_else(|| id.clone());
             view! {
                 {node.map(|n| view! { <a class="act" href=dev(&n) data-testid="map-act-device">{format!("Device {n}")}</a> })}
@@ -309,66 +446,20 @@ pub(super) fn actions(d: Detail) -> AnyView {
 /// A device's, an absent device's or a video node's actions: its place,
 /// its card (settings, rename), or the way to forget it or leave it out.
 fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
-    let found = d.ctl.devices.with(|x| match x {
-        Some(Ok(x)) => x
-            .devices
-            .iter()
-            .find(|v| hist::same_name(&v.name, name))
-            .cloned(),
-        _ => None,
-    });
-    // Not on the network: its last record, if this server listed it
-    // before (#122).
-    let absent = d.ctl.devices.with(|x| match x {
-        Some(Ok(x)) if found.is_none() => x
-            .absent
-            .iter()
-            .find(|v| hist::same_name(&v.device.name, name))
-            .cloned(),
-        _ => None,
-    });
-    let video_box = d.all.with(|g| map::video_node_of(g, name).is_some());
-    // The rig service that is the same program (#259, an OBS box's).
-    let program = d.all.with(|g| {
-        let n = &g.nodes[map::video_node_of(g, name)?];
-        n.program.as_ref().map(|p| p.id.clone())
-    });
-    // Renamed outside dcontroller, receivers left on the old name (#217):
-    // on the card of either name.
-    let renamed = d.ctl.devices.with(|x| match x {
-        Some(Ok(x)) => crate::renamed::of(x, name).cloned(),
-        _ => None,
-    });
-    // Two or more devices answer under this name (#169).
-    let twins = d.ctl.devices.with(|x| match x {
-        Some(Ok(x)) => crate::samename::of(x, name).cloned(),
-        _ => None,
-    });
+    let Drawn {
+        video_box,
+        program,
+        orphans,
+        card:
+            Card {
+                found,
+                absent,
+                renamed,
+                twins,
+            },
+        ..
+    } = d.drawn.get();
     let changes = format!("#changes/{}", map::encode(name));
-    // Its resend links on from a source it has no line from now (#219):
-    // switched off here, the only place left for them (an automatic link
-    // goes with its flow).
-    let orphans: Vec<String> = d.m.links.with(|l| {
-        let l = l.as_ref().and_then(|r| r.as_ref().ok());
-        if crate::resend::device_of(l, name).is_none() {
-            return Vec::new();
-        }
-        l.map(|l| {
-            l.resend
-                .iter()
-                .filter(|x| x.on && !x.automatic && x.to.eq_ignore_ascii_case(name))
-                .filter(|x| {
-                    let line = map::Sel::Link {
-                        from: x.from.clone(),
-                        to: name.to_owned(),
-                    };
-                    d.all.with(|g| map::edge_of(g, &line).is_none())
-                })
-                .map(|x| x.from.clone())
-                .collect()
-        })
-        .unwrap_or_default()
-    });
     // Its addressing (#224) and port mode (#268): set, and the reboot that
     // applies them.
     let net = found
@@ -439,4 +530,55 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {body}
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Card;
+    use dcontroller_api::{Absent, Device, Devices};
+
+    #[test]
+    fn a_card_is_the_same_while_only_time_passes() {
+        let dev = |name: &str| Device {
+            name: name.into(),
+            read_at: Some(100),
+            clock: Some(dcontroller_api::Clock {
+                frequency_ppb: -1200,
+                ..dcontroller_api::Clock::default()
+            }),
+            ..Device::default()
+        };
+        let d = Devices {
+            devices: vec![dev("desk")],
+            absent: vec![Absent {
+                device: dev("rack"),
+                last_seen: 10,
+                ago_s: 120,
+                elsewhere: None,
+            }],
+            ..Devices::default()
+        };
+        let mut later = d.clone();
+        later.devices[0].read_at = Some(103);
+        later.devices[0].clock.as_mut().unwrap().frequency_ppb = -1199;
+        later.absent[0].ago_s = 150;
+        for name in ["desk", "rack"] {
+            assert!(Card::of(&d, name) == Card::of(&later, name), "{name}");
+        }
+        assert!(Card::of(&d, "DESK").found.is_some());
+        assert!(Card::of(&d, "rack").absent.is_some());
+        // Said in hours, then in days.
+        for (a, b) in [(7200, 7260), (3 * 86_400, 3 * 86_400 + 7200)] {
+            let mut at = [d.clone(), d.clone()];
+            at[0].absent[0].ago_s = a;
+            at[1].absent[0].ago_s = b;
+            assert!(Card::of(&at[0], "rack") == Card::of(&at[1], "rack"), "{a}");
+        }
+        // What it says changed: the next minute, the device itself.
+        later.absent[0].ago_s = 180;
+        later.devices[0].error = Some("no answer".into());
+        for name in ["desk", "rack"] {
+            assert!(Card::of(&d, name) != Card::of(&later, name), "{name}");
+        }
+    }
 }

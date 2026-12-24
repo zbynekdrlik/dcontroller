@@ -27,7 +27,7 @@ async function clickLine(page: Page, line: Locator) {
 const svc = (path: string, init?: RequestInit) => fetch(`http://${SERVICE.at}${path}`, init);
 
 test("a rig service is seen, set up and logged from the Map", async ({ page }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(270_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -48,8 +48,9 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     await expect(page.locator(`svg.map g.node[data-node="${SERVICE.device}"]`)).toBeVisible({ timeout: 30_000 });
     await expect(node).toHaveCount(0);
     await page.getByTestId("map-layer-video").click();
-    // Coloured by its own health, named by the app it says it is.
-    await expect(node).toHaveClass(/\bwarn\b/, { timeout: 30_000 });
+    // Coloured by its own health once that has lasted a minute (#345),
+    // named by the app it says it is.
+    await expect(node).toHaveClass(/\bwarn\b/, { timeout: 90_000 });
     await expect(node).toContainText("e2e-display 1.2.3");
     await expect(node).toContainText("NDI source not found: CAM 1");
     // Its host (the test device on the same address) has no line on the
@@ -660,6 +661,15 @@ test("vdisplay's CPU cores are typed as numbers apart, refused by name, saved as
       await expect(panel.getByTestId("svc-note")).toHaveText(why);
       await expect(page.getByTestId("svc-change")).toHaveCount(0);
     }
+
+    // Another box of the Map changes meanwhile: what is typed stays (it
+    // was read anew with every change of the drawing, 24.12.2026).
+    await typed("2 3");
+    const cam = page.locator('[data-testid="map-node"][data-node="cam-e2e"]');
+    expect((await page.request.post("/api/place", { data: { device: "cam-e2e", place: "Draft" } })).status()).toBe(200);
+    await expect(cam).toHaveAttribute("data-place", "Draft", { timeout: 30_000 });
+    await expect(cpus).toHaveValue(/^2,? 3$/);
+    expect((await page.request.post("/api/place", { data: { device: "cam-e2e", place: "" } })).status()).toBe(200);
 
     // Two cores, spaces or commas: the confirm says them as numbers, the
     // service gets a list, the log says it so.

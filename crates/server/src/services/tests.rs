@@ -214,6 +214,42 @@ fn a_read_started_before_the_one_in_the_slot_is_dropped_whoever_read_it() {
 }
 
 #[test]
+fn how_long_a_service_is_in_trouble_goes_on_through_a_change_of_cause() {
+    let id = "cam2:80";
+    let services = Services::new(&[id.to_owned()]);
+    let start = Instant::now();
+    let read = |body: Result<&str, &str>, s: u64| {
+        let read = body.map_err(str::to_owned).and_then(|b| parse(id, b));
+        services.take_in(id, start + Duration::from_secs(s), read);
+        let slots = services.slots.read().unwrap();
+        slots[0].service.unwell_ms
+    };
+    let said = || services.snapshot(start)[0].unwell_ms;
+    let (ok, warn, bad, off) = (
+        r#"{"health": "ok"}"#,
+        r#"{"health": "warn", "problems": ["warm"]}"#,
+        r#"{"health": "bad", "problems": ["no picture"]}"#,
+        r#"{"health": "bad", "state": "off"}"#,
+    );
+    // Not asked yet, then well.
+    assert_eq!(said(), None);
+    assert_eq!(read(Ok(ok), 0), None);
+    assert_eq!(read(Ok(warn), 2), Some(0));
+    assert_eq!(read(Ok(bad), 14), Some(12_000));
+    // The answer says it in steps: the page compares two answers.
+    assert_eq!(said(), Some(10_000));
+    // Silent from here on, asked every `DOWN_EVERY` as one found is.
+    for s in [16, 18, 20, 35, 50, 65] {
+        assert_eq!(read(Err("timed out"), s), Some((s - 2) * 1000));
+    }
+    assert_eq!(said(), Some(api::HELD_MS));
+    assert_eq!(read(Ok(bad), 200), Some(0), "the reader stood still");
+    assert_eq!(read(Ok(off), 202), None, "switched off on purpose");
+    assert_eq!(read(Ok(bad), 204), Some(0));
+    assert_eq!(read(Ok(ok), 206), None);
+}
+
+#[test]
 fn one_unanswered_ask_does_not_make_an_answering_service_silent() {
     let now = Instant::now();
     let mut slot = parse("cam:8790", STATUS).unwrap();

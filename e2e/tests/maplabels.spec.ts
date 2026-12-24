@@ -1,10 +1,11 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { scrollTo } from "../env";
+import { problem, scrollTo } from "../env";
 
 // #206 (owner, 7.12.2026): a Map line keeps its label (its latency) only
 // where it fits, off every box and every other label. The lines in trouble
 // go first and always keep theirs; then the lines of the box pointed at or
-// chosen; then the rest. A small view keeps every label, a dense one only
+// chosen; then the rest. Lines that end in one arrow and say the same share
+// one label (#345: `data-group`). A small view keeps every label, a dense one only
 // those that fit.
 //
 // The suite's namespace is a small rig. The dense one is the server's real
@@ -33,17 +34,20 @@ const map = (page: Page) => page.getByTestId("map");
 const label = (page: Page, from: string, to: string) =>
   map(page).locator(`[data-testid="map-label"][data-edge="#map/link/${from}/${to}"]`);
 
-// Lines and whether each has its label, read in one go: the drawing is
-// replaced whenever its data or the pointed box changes.
+// Lines and whether each has its label (its own or its group's), read in one
+// go: the drawing is replaced whenever its data or the pointed box changes.
 async function lines(page: Page): Promise<{ from: string; to: string; label: boolean }[]> {
   return map(page)
     .locator("svg.map")
     .evaluate((svg) => {
       const kept = new Set([...svg.querySelectorAll('[data-testid="map-label"]')].map((l) => l.getAttribute("data-edge")));
-      return [...svg.querySelectorAll('[data-testid="map-edge"]')].map((e) => ({
+      const group = (e: Element) => e.querySelector("path.hit")!.getAttribute("data-group");
+      const edges = [...svg.querySelectorAll('[data-testid="map-edge"]')];
+      const said = new Set(edges.filter((e) => kept.has(e.getAttribute("data-edge"))).map(group));
+      return edges.map((e) => ({
         from: e.getAttribute("data-from") ?? "",
         to: e.getAttribute("data-to") ?? "",
-        label: kept.has(e.getAttribute("data-edge")),
+        label: said.has(group(e)),
       }));
     });
 }
@@ -69,7 +73,7 @@ test("a small view keeps every line's label", async ({ page }) => {
 });
 
 // The dense rig: the server's real answers passed on with the fakes.
-async function dense(page: Page) {
+async function dense(page: Page, k = K) {
   await page.route("**/api/devices", async (route) => {
     const res = await route.fetch();
     const body = await res.json();
@@ -86,7 +90,7 @@ async function dense(page: Page) {
       d.carriage = [];
       d.channels = {
         tx: structuredClone(tx),
-        rx: Array.from({ length: K }, (_, j) => ({
+        rx: Array.from({ length: k }, (_, j) => ({
           ...structuredClone(rx0),
           channel: j + 1,
           label: `In ${j + 1}`,
@@ -102,11 +106,12 @@ async function dense(page: Page) {
     const body = await res.json();
     const own = body.links.find((l: any) => l.from === DEVICE && l.to === DEVICE);
     for (let i = 0; i < N; i++) {
-      for (let j = 1; j <= K; j++) {
+      for (let j = 1; j <= k; j++) {
         const l = structuredClone(own);
         l.from = name((i + j) % N);
         l.to = name(i);
-        const late = l.from === BAD.from && l.to === BAD.to ? 3 : 0;
+        // Six a minute in every window: a loss is coloured by its rate (#345).
+        const late = l.from === BAD.from && l.to === BAD.to ? 6 * 360 : 0;
         for (const k of ["late_5m", "late_1h", "late_3h", "late_6h", "late_s_5m", "late_s_1h", "late_s_3h", "late_s_6h"]) l[k] = late;
         body.links.push(l);
       }
@@ -117,38 +122,87 @@ async function dense(page: Page) {
   await page.goto("/#map");
   const bad = map(page).locator(`[data-testid="map-edge"][data-from="${BAD.from}"][data-to="${BAD.to}"]`);
   await expect(bad).toHaveAttribute("data-state", "bad", { timeout: 40_000 });
-  await expect.poll(async () => (await lines(page)).filter((l) => l.from.startsWith("dc-e2e-rig-")).length, { timeout: 30_000 }).toBe(N * K);
+  await expect.poll(async () => (await lines(page)).filter((l) => l.from.startsWith("dc-e2e-rig-")).length, { timeout: 30_000 }).toBe(N * k);
 }
 
-test("a dense view keeps the trouble label and drops some; pointing at a box brings its lines' labels back", async ({ page }) => {
+test("a dense view says each group of lines once, no label over another; pointing at a box labels its lines", async ({ page }) => {
   const msgs = watch(page);
+  // Every box takes from nine others: 147 lines, more than any rig has.
+  const k = 9;
   await measured(page);
-  await dense(page);
+  await dense(page, k);
   const badLabel = label(page, BAD.from, BAD.to);
-
-  // Dense: the trouble label stays, some others give way.
   await expect(badLabel.locator("text")).toContainText("late");
-  const calm = await lines(page);
-  const dropped = calm.filter((l) => !l.label);
-  expect(dropped.length).toBeGreaterThan(0);
-  expect(calm.filter((l) => l.label).length).toBeGreaterThan(0);
 
-  // Pointing at a box whose line lost its label: every line of that box
-  // comes forward with its label; the trouble label stays.
-  const box = dropped.find((l) => l.to.startsWith("dc-e2e-rig-"))!.to;
+  // One label for lines that run together (#345), none over another.
+  const labels = map(page).getByTestId("map-label");
+  const calm = await map(page)
+    .locator("svg.map")
+    .evaluate((svg) => {
+      const group = new Map([...svg.querySelectorAll('[data-testid="map-edge"]')].map((e) => [e.getAttribute("data-edge"), e.querySelector("path.hit")!.getAttribute("data-group")]));
+      const said = [...svg.querySelectorAll('[data-testid="map-label"]')];
+      const boxes = said.map((l) => l.getBoundingClientRect());
+      const over = boxes.flatMap((a, i) => boxes.slice(i + 1).filter((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
+      return { lines: group.size, groups: new Set(group.values()).size, said: said.map((l) => group.get(l.getAttribute("data-edge"))), over: over.length };
+    });
+  expect(calm.lines).toBeGreaterThan(N * k);
+  expect(calm.said.length).toBeGreaterThan(0);
+  expect(calm.said.length).toBeLessThanOrEqual(calm.groups);
+  expect(new Set(calm.said).size, "a group said twice").toBe(calm.said.length);
+  expect(calm.over).toBe(0);
+
+  // Pointing at a box: every line of it comes forward, each group of them
+  // said; the trouble label stays.
+  const box = name(5);
   const mine = (l: { from: string; to: string }) => l.from === box || l.to === box;
   await map(page).locator(`g.node[data-node="${box}"]`).hover();
   await expect(map(page).locator("svg.map")).toHaveClass(/\bfocus-on\b/);
   await expect.poll(async () => (await lines(page)).filter((l) => mine(l) && !l.label).length).toBe(0);
   const pointed = await lines(page);
-  expect(pointed.filter(mine).length).toBe(K + K);
-  await expect(map(page).locator('[data-testid="map-edge"].focus')).toHaveCount(K + K);
+  expect(pointed.filter(mine).length).toBe(k + k);
+  await expect(map(page).locator('[data-testid="map-edge"].focus')).toHaveCount(k + k);
   await expect(badLabel).toHaveCount(1);
 
   // The pointer away: the view as it was.
   await page.mouse.move(2, 2);
   await expect(map(page).locator("svg.map")).not.toHaveClass(/\bfocus-on\b/);
-  await expect.poll(async () => (await lines(page)).filter((l) => !l.label).length).toBe(dropped.length);
+  await expect(labels).toHaveCount(calm.said.length);
+  expect(msgs).toEqual([]);
+});
+
+// The owner, 24.12.2026 (#345): "texty su urezane", "cele to je hroze
+// malicke takze bez toho ze si to priblizim tak nic nevidim". On a laptop's
+// screen, a rig of 18 devices: every letter of the drawing at least 13 px
+// high on the screen, every name whole, nothing cut; what is wrong is said
+// in the strip in the same words.
+test("on a laptop every text of the Map is whole and big enough to read", async ({ page }) => {
+  const msgs = watch(page);
+  await measured(page);
+  await page.setViewportSize({ width: 1536, height: 760 });
+  await dense(page);
+  const svg = map(page).locator("svg.map");
+  const drawn = await svg.evaluate((s) => {
+    const k = (s as SVGSVGElement).getScreenCTM()!.a;
+    const texts = [...s.querySelectorAll("text")].map((t) => ({ px: parseFloat(getComputedStyle(t).fontSize) * k, words: [...t.childNodes].filter((c) => c.nodeName !== "title").map((c) => c.textContent).join("") }));
+    return {
+      small: texts.filter((t) => t.px < 13).map((t) => `${t.px.toFixed(1)} px: ${t.words}`),
+      cut: texts.filter((t) => t.words.includes("…")).map((t) => t.words),
+      out: [...s.querySelectorAll('g.node:not(.machine)')].flatMap((g) => {
+        const r = g.querySelector("rect")!.getBoundingClientRect();
+        return [...g.querySelectorAll("text")].filter((t) => t.getBoundingClientRect().right > r.right + 1).map((t) => t.textContent);
+      }),
+      names: [...s.querySelectorAll("g.node text.name")].map((t) => t.textContent),
+    };
+  });
+  expect(drawn.small).toEqual([]);
+  expect(drawn.cut).toEqual([]);
+  expect(drawn.out).toEqual([]);
+  for (let i = 0; i < N; i++) expect(drawn.names.some((n) => n?.startsWith(name(i))), name(i)).toBe(true);
+  // The one line in trouble, in words, with its way to it.
+  const said = problem(page, `${BAD.from} → ${BAD.to}`);
+  await expect(said).toHaveClass(/\bbad\b/);
+  await expect(said.locator(".tile-value")).toHaveText(/^\d[\d ]* late$/);
+  await expect(said).toHaveAttribute("href", `#map/link/${BAD.from}/${BAD.to}`);
   expect(msgs).toEqual([]);
 });
 
@@ -192,7 +246,8 @@ test("a label lies over every line and under every box; a click on it chooses it
     }
     return { seen, out };
   });
-  expect(covered.seen).toBeGreaterThan(10);
+  // (One label per group of lines, in letters big enough to read.)
+  expect(covered.seen).toBeGreaterThan(5);
   expect(covered.out).toEqual([]);
   // Its line's colour: a good label edged green, the trouble one red.
   const edgeColour = (l: Locator) => l.locator("rect").evaluate((r) => getComputedStyle(r).stroke);

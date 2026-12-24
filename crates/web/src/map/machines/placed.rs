@@ -128,11 +128,10 @@ fn a_placed_machine_its_services_name_anew_keeps_its_place_until_the_new_name_ha
         rows(&g, "fohabl"),
         [ABL[0], ABL[1], ABL[2], "10.77.9.30:9250"]
     );
-    // It stands where the operator put it, in every view it is drawn in,
-    // and the panel says so.
+    // It stands where the operator put it, in the view it is drawn in, and
+    // the panel says so.
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
     assert_eq!(drawn_in(&g, Layer::Audio, "fohabl"), "FOH");
-    assert_eq!(drawn_in(&g, Layer::Video, "fohabl"), "FOH");
     // A box dropped before it lands before it: its place is kept under
     // `foh-snv`. Its place taken away takes that one too, or it would stay.
     assert_eq!(placed_as(&g, "fohabl"), "foh-snv");
@@ -179,7 +178,6 @@ fn a_machine_placed_by_its_address_keeps_that_place_when_its_services_name_it() 
     assert_eq!(rows(&g, "fohabl").len(), 7);
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
     assert_eq!(drawn_in(&g, Layer::Audio, "fohabl"), "FOH");
-    assert_eq!(drawn_in(&g, Layer::Video, "fohabl"), "FOH");
     assert_eq!(placed_as(&g, "fohabl"), "10.77.7.30");
     // A part of it then joined to the services' word (its panel offers
     // only that name; nothing moves a place): it still stands in FOH.
@@ -236,10 +234,8 @@ fn a_name_two_machines_went_by_keeps_its_place_for_the_first() {
     );
     assert_eq!(standing(&g, "fohabl"), Some("FOH"));
     assert_eq!(standing(&g, "fohyam"), None);
-    for layer in [Layer::Audio, Layer::Video] {
-        assert_eq!(drawn_in(&g, layer, "fohabl"), "FOH", "{layer:?}");
-        assert_eq!(drawn_in(&g, layer, "fohyam"), "", "{layer:?}");
-    }
+    assert_eq!(drawn_in(&g, Layer::Audio, "fohabl"), "FOH");
+    assert_eq!(drawn_in(&g, Layer::Audio, "fohyam"), "");
     assert_eq!(placed_under(&g, "fohabl"), ["foh-snv"]);
     assert_eq!(placed_under(&g, "fohyam"), ["fohyam"]);
 

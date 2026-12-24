@@ -8,8 +8,8 @@
 
 use dcontroller_api::{DeviceShow, MapShow};
 
-use super::views::{machine_of, rows_of, sub};
-use super::{Graph, NodeKind, in_trouble, placed_at};
+use super::views::{machine_of, rows_of, sub, unit};
+use super::{Graph, NodeKind, State, in_trouble, placed_at};
 
 /// The chips' state: the boxes left out drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -48,6 +48,22 @@ pub fn hidden_words(count: usize) -> String {
     }
 }
 
+/// A device the owner shows only while it is on is off as a matter of
+/// course (#255): a line from it that says its source left the network
+/// ([`super::Edge::source_left`]) says nothing wrong (#345).
+pub fn expected_off(g: &mut Graph, shows: &[DeviceShow]) {
+    for e in &mut g.edges {
+        let from = &g.nodes[e.from];
+        let course = from.kind == NodeKind::Missing
+            && shows
+                .iter()
+                .any(|s| s.show == MapShow::WhenOn && s.device.eq_ignore_ascii_case(&from.name));
+        if course && e.source_left {
+            (e.state, e.words, e.trouble, e.lost) = (State::Unknown, None, None, None);
+        }
+    }
+}
+
 /// The hover of a receiver's mark: each source left out with its own
 /// words ("not on the network", "on another network", #188).
 pub fn hidden_hover(sources: &[(String, String)]) -> String {
@@ -62,18 +78,35 @@ pub fn hidden_hover(sources: &[(String, String)]) -> String {
 /// network, whichever setting left it out, with its words
 /// ([`super::Node::hidden_sources`]): said on its box instead of the
 /// lines. A source left out while on (quiet) leaves no mark.
+///
+/// On a rig whose boxes have places, an absent device with none is left out
+/// with the offline ones (#345): nobody said where it belongs, so it took a
+/// column of its own for a box that is not there. One the event needs, or
+/// one the owner set to show always, is drawn; so is one heard on another
+/// network (#188): it is there, and plugged in wrong; and one that just
+/// left while a receiver takes from it (its line is in trouble).
 pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
-    if shows.is_empty() {
-        return Drawn {
-            graph: g.clone(),
-            ..Drawn::default()
-        };
-    }
-    let setting = |name: &str| {
+    let setting = |i: usize| {
+        let n = &g.nodes[i];
         shows
             .iter()
-            .find(|s| s.device.eq_ignore_ascii_case(name))
-            .map_or(MapShow::Always, |s| s.show)
+            .find(|s| s.device.eq_ignore_ascii_case(&n.name))
+            .map_or_else(
+                || {
+                    let homeless = n.kind == NodeKind::Missing
+                        && !g.places.is_empty()
+                        && n.ready.is_empty()
+                        && !n.elsewhere
+                        && !in_trouble(g, i)
+                        && placed_at(g, unit(g, i)).is_none();
+                    if homeless {
+                        MapShow::WhenOn
+                    } else {
+                        MapShow::Always
+                    }
+                },
+                |s| s.show,
+            )
     };
     // Each top box's reason to be left out, before the chips.
     let why: Vec<Option<Out>> = (0..g.nodes.len())
@@ -82,7 +115,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
             if !matches!(n.kind, NodeKind::Device | NodeKind::Missing) {
                 return None;
             }
-            match setting(&n.name) {
+            match setting(i) {
                 MapShow::Always => None,
                 MapShow::WhenOn => (n.kind == NodeKind::Missing).then_some(Out::Offline),
                 MapShow::OnProblem => (!in_trouble(g, i)).then_some(Out::Quiet),
@@ -358,7 +391,7 @@ mod tests {
         );
         assert_eq!(all.graph, fine);
         // Its line loses audio (red): drawn, not counted.
-        let red = audio(12);
+        let red = audio(1200);
         let d = apply(&red, &shows, Reveal::default());
         assert_eq!(d.graph, red);
         assert!(d.quiet.is_empty());
@@ -381,6 +414,35 @@ mod tests {
         assert_eq!(off.quiet, ["tascam"]);
         assert!(off.offline.is_empty());
         assert_eq!(marked(&off.graph, "desk"), ["tascam"]);
+    }
+
+    #[test]
+    fn a_device_heard_on_another_network_is_drawn_though_nobody_placed_it() {
+        // The rig has places, the two absent devices none: off, they are
+        // left out with the offline ones. One plugged into the wrong network
+        // is there, and wrong (#188): its box says so.
+        let placed = |d: &Devices| {
+            let mut g = only(&build(d, Some(&links(0)), Span::H1), Layer::Audio);
+            g.places = vec![("desk".into(), "Stage".into())];
+            apply(&g, &[], Reveal::default())
+        };
+        let mut d = rig();
+        let off = placed(&d);
+        assert_eq!(off.offline, ["tascam", "dsg"]);
+        assert!(node_of(&off.graph, "dsg").is_none());
+        d.absent[1].elsewhere = Some(dcontroller_api::Elsewhere {
+            address: "10.77.9.20".into(),
+            interface: "enp2s0".into(),
+        });
+        let heard = placed(&d);
+        assert_eq!(heard.offline, ["tascam"]);
+        let i = node_of(&heard.graph, "dsg").expect("its box");
+        assert_eq!(heard.graph.nodes[i].lines[0], "on another network");
+        // The owner's own setting for it still counts.
+        let mut g = only(&build(&d, Some(&links(0)), Span::H1), Layer::Audio);
+        g.places = vec![("desk".into(), "Stage".into())];
+        let set = apply(&g, &[set("dsg", MapShow::WhenOn)], Reveal::default());
+        assert!(node_of(&set.graph, "dsg").is_none());
     }
 
     #[test]

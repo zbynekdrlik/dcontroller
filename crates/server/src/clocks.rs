@@ -97,6 +97,7 @@ pub fn node(device: &str, f: &ClockFigures) -> api::ClockNode {
             grandmaster: x.grandmaster.map(mac),
         }),
         unwell_ms: None,
+        ill_ms: None,
     }
 }
 
@@ -109,14 +110,19 @@ const GAP: Duration = Duration::from_secs(2 * READ_EVERY.as_secs() * (MISSES as 
 /// read that said it (`before`: the read before it, and how long ago),
 /// `None` while it is. Another cause, or a gap in the reads, starts anew.
 fn unwell(new: &api::ClockNode, before: Option<(&api::ClockNode, Duration)>) -> Option<u64> {
-    let cause = new.unwell()?;
-    let so_far = before
-        .filter(|(b, ago)| b.unwell() == Some(cause) && *ago <= GAP)
-        .and_then(|(b, ago)| {
-            let ago = u64::try_from(ago.as_millis()).unwrap_or(u64::MAX);
-            b.unwell_ms.map(|ms| ms.saturating_add(ago))
-        });
-    Some(so_far.unwrap_or(0))
+    let cause = new.unwell();
+    let same = before.filter(|(b, _)| b.unwell() == cause);
+    crate::unwell::count(
+        cause.is_some(),
+        same.map(|(b, ago)| (b.unwell_ms, ago)),
+        GAP,
+    )
+}
+
+/// For how long the health of `new` has not been ok, for any cause: as
+/// [`unwell`], but only a gap in the reads starts it anew (#345).
+fn ill(new: &api::ClockNode, before: Option<(&api::ClockNode, Duration)>) -> Option<u64> {
+    crate::unwell::count(new.ill(), before.map(|(b, ago)| (b.ill_ms, ago)), GAP)
 }
 
 /// Every device read within [`STALE_S`], by name, each with its read's age.
@@ -128,6 +134,7 @@ pub fn snapshot(latest: &Latest, now: Instant) -> api::Clocks {
             let age = now.saturating_duration_since(*at).as_secs();
             (age <= STALE_S).then(|| api::ClockNode {
                 age_s: i64::try_from(age).unwrap_or(i64::MAX),
+                ill_ms: n.ill_ms.map(crate::unwell::said),
                 ..n.clone()
             })
         })
@@ -196,7 +203,10 @@ fn heard_from(latest: &Latest, device: &str, heard: Heard<ClockFigures>) {
             let mut new = node(device, &f);
             let mut map = latest.write().unwrap_or_else(|e| e.into_inner());
             let key = device.to_ascii_lowercase();
-            new.unwell_ms = unwell(&new, map.get(&key).map(|(n, at)| (n, at.elapsed())));
+            let before = map.get(&key).map(|(n, at)| (n, at.elapsed()));
+            new.unwell_ms = unwell(&new, before);
+            // After it: the health reads how long one cause has lasted.
+            new.ill_ms = ill(&new, before);
             // A change of health is worth a line: it is the event.
             let before = map.get(&key).map(|(n, _)| n.health());
             if before.as_ref().is_some_and(|b| *b != new.health()) {
@@ -312,6 +322,68 @@ mod tests {
         let mut before = with(false, false);
         before.unwell_ms = Some(4_000);
         assert_eq!(unwell(&settling, Some((&before, RETRY_QUIET))), Some(0));
+    }
+
+    #[test]
+    fn how_long_a_clock_is_in_trouble_goes_on_through_a_change_of_cause() {
+        let latest = Latest::default();
+        let (holdover, lost) = {
+            let mut h = figures();
+            h.follower.as_mut().unwrap().holdover = true;
+            let mut l = figures();
+            l.follower.as_mut().unwrap().locked = false;
+            (h, l)
+        };
+        let read = |f: &ClockFigures| {
+            heard_from(
+                &latest,
+                "Dsg",
+                Heard::Reply {
+                    value: *f,
+                    first: false,
+                    asked: Instant::now(),
+                },
+            );
+        };
+        // The newest read put `s` seconds back.
+        let earlier = |s: u64| {
+            let mut m = latest.write().unwrap();
+            let at = &mut m.get_mut("dsg").unwrap().1;
+            *at = at.checked_sub(Duration::from_secs(s)).unwrap();
+        };
+        // Both counts in whole tens of seconds: the test's own time aside.
+        let counts = || {
+            let m = latest.read().unwrap();
+            let n = &m["dsg"].0;
+            let tens = |ms: u64| ms / 10_000;
+            (n.unwell_ms.map(tens), n.ill_ms.map(tens))
+        };
+        read(&figures());
+        assert_eq!(counts(), (None, None));
+        read(&holdover);
+        for _ in 0..3 {
+            earlier(20);
+            read(&holdover);
+        }
+        assert_eq!(counts(), (Some(6), Some(6)));
+        // The PTP leader is back, the clock not locked yet: another cause.
+        earlier(20);
+        read(&lost);
+        assert_eq!(counts(), (Some(0), Some(8)));
+        // The answer says it in steps, a minute at most, and it lasts.
+        let said = &snapshot(&latest, Instant::now()).nodes[0];
+        assert_eq!(said.ill_ms, Some(api::HELD_MS));
+        assert_eq!(said.lasting(), said.health());
+        read(&figures());
+        assert_eq!(counts(), (None, None));
+        // Not read for longer than the reader's misses take: anew.
+        read(&lost);
+        earlier(20);
+        read(&lost);
+        assert_eq!(counts(), (Some(2), Some(2)));
+        earlier(GAP.as_secs() + 1);
+        read(&lost);
+        assert_eq!(counts(), (Some(0), Some(0)));
     }
 
     #[test]

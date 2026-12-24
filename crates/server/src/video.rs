@@ -229,11 +229,12 @@ impl Quality {
     }
 
     /// The quality a report gives of a link its node has not reported for
-    /// `age_s` (#245): past [`MISSES`] reads, `bad`, "not read for N s",
+    /// `age_s` (#245): from [`api::HELD_MS`] on (#345: a trouble counts on
+    /// the page once it lasts), `bad`, "not read for N s",
     /// whatever its node last said (the node is silent; its last window is
     /// no reading of now). A link with no quality keeps none.
     pub fn at_age(self, age_s: u64) -> Self {
-        if self.is_none() || age_s <= u64::from(MISSES) * READ_EVERY.as_secs() {
+        if self.is_none() || age_s.saturating_mul(1000) < api::HELD_MS {
             return self;
         }
         Quality {
@@ -930,15 +931,7 @@ fn ask(agent: &ureq::Agent, url: &str) -> Result<String, String> {
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("HTTP {code}"),
-            ureq::Error::Transport(t) => {
-                let cause = std::error::Error::source(&t).map(|s| format!(": {s}"));
-                format!(
-                    "{}{}{}",
-                    t.kind(),
-                    t.message().map_or_else(String::new, |m| format!(": {m}")),
-                    cause.unwrap_or_default()
-                )
-            }
+            ureq::Error::Transport(t) => crate::noanswer::words(&t),
         })?
         .into_string()
         .map_err(|e| format!("not read: {e}"))
@@ -1656,12 +1649,14 @@ mod tests {
     #[test]
     fn a_silent_nodes_links_turn_bad_with_how_long_they_were_not_read() {
         let q = quality(&parse_node(QUALITY).unwrap().connections[0]);
-        // Up to MISSES reads: as its node last said.
-        assert_eq!(q.clone().at_age(30), q);
-        let old = q.clone().at_age(45);
+        // For a minute, as any trouble (#345): as its node last said.
+        for age in [30, 45, 59] {
+            assert_eq!(q.clone().at_age(age), q);
+        }
+        let old = q.clone().at_age(60);
         assert_eq!(
             (old.health.as_deref(), old.problems.as_slice()),
-            (Some("bad"), ["not read for 45 s".to_owned()].as_slice())
+            (Some("bad"), ["not read for 60 s".to_owned()].as_slice())
         );
         assert_eq!((old.bpp, old.detail), (q.bpp, q.detail));
         // A link with no quality keeps none.
@@ -1672,9 +1667,9 @@ mod tests {
     fn the_report_gives_each_link_its_quality_and_a_silent_nodes_bad() {
         let history = crate::history::Store::memory().unwrap();
         let latest: Latest = Arc::default();
-        let long_ago = Instant::now().checked_sub(Duration::from_secs(45)).unwrap();
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(65)).unwrap();
         for mut c in parse_node(QUALITY).unwrap().connections {
-            // The program output was last reported 45 s ago.
+            // The program output was last reported 65 s ago.
             let at = if c.direction == "out" {
                 long_ago
             } else {
@@ -1711,7 +1706,7 @@ mod tests {
         assert_eq!((pgm.received, pgm.counts_received), (None, false));
         assert_eq!(pgm.quality_problems.len(), 1);
         assert!(
-            pgm.quality_problems[0].starts_with("not read for 4"),
+            pgm.quality_problems[0].starts_with("not read for 6"),
             "{:?}",
             pgm.quality_problems
         );

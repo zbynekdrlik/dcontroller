@@ -6,10 +6,12 @@ import { EVENT, SERVICE, SWITCHES, VIDEO } from "../env";
 // said so). The suite's config names seven things an event needs
 // (`EVENT` in `env.ts`): the rig service's double, the test device, the
 // OBS stand-in, its JPEG XS input from the camera, a Dante device nobody
-// runs, and two wired links: the camera's port and the test device's. The strip's event tile names the missing one, red; the
-// double switched off (contract v2, its own API with the box's token, as
-// another client would) is named beside it, and its row in its PC's frame
-// is red with its words where it stands; back on, it leaves the tile.
+// runs, and two wired links: the camera's port and the test device's. The
+// strip's event tile counts what is not ready in grey until the event is due
+// (#345), then names the missing one, red; the double switched off (contract
+// v2, its own API with the box's token, as another client would) is named
+// beside it, and its row in its PC's frame is red with its words where it
+// stands; back on, it leaves the tile.
 // Each entry not ok is its own box's or line's trouble too: the real
 // answer passed on with three entries not ok in the judge's own words, the
 // test device's box, the OBS node's box and the camera line are red with
@@ -48,29 +50,44 @@ test("the event tile names what is off and why, red; a service switched off join
   expect(items.find((i) => i.name === EVENT.deviceLink)!.why).toBe(`1000 Mbit/s on ${SWITCHES.sw1} ether1`);
   expect(items.find((i) => i.name === EVENT.missing)!.read).toEqual({ kind: "device", target: EVENT.missingDevice });
 
+  // No event is near (#345: the suite runs no production and its config
+  // names no event day): the strip counts what is not ready, in grey, the
+  // whole words in its hover, and no box is red for it.
   await page.goto("/#map");
   const tile = page.getByTestId("map-tiles-top").getByTestId("tile-event");
   await expect(tile).toBeVisible({ timeout: 30_000 });
-  await expect(tile).toHaveClass(/\bbad\b/);
+  await expect(tile).toHaveClass(/\bidle\b/);
   await expect(tile.locator(".tile-title")).toHaveText("Event");
-  await expect(tile.locator(".tile-value")).toHaveText("1 off");
-  const sub = tile.locator(".tile-sub");
-  await expect(sub).toHaveText(`${EVENT.missing} off: not on the Dante network`);
-  // Its sub shows where the pointer is (hover-only on a wide screen).
-  await tile.hover();
-  await expect(sub).toBeVisible();
+  await expect(tile.locator(".tile-value")).toHaveText("1 not ready");
+  await expect(tile).toHaveAttribute("title", `${EVENT.missing} off: not on the Dante network`);
   await expect(tile).toHaveAttribute("href", `#map/device/${EVENT.missingDevice}`);
   // A tile appearing before it in a full run could move it between a
   // pointer's aim and its press: the click goes to the element itself.
   await tile.dispatchEvent("click");
   await expect(page).toHaveURL(new RegExp(`#map/device/${EVENT.missingDevice}$`));
 
+  // From here the event is due: the server's real answers passed on with
+  // that said (a real production says it in `alarms.spec.ts`).
+  let forge = false;
+  await page.route("**/api/readiness", async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as { due: boolean; items: Item[] };
+    json.due = true;
+    for (const i of forge ? json.items : []) {
+      if (forged[i.name]) Object.assign(i, { state: forged[i.name][0], why: forged[i.name][1] });
+    }
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/#map");
+  await expect(tile).toHaveClass(/\bbad\b/, { timeout: 30_000 });
+  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.missing} off`);
+
   // Each entry not ok on its own box or line (#294), in the judge's own
   // words: the real answer passed on with the test device off (the
   // namespace's device is always listed), the OBS node not read and its
   // camera line receiving nothing, as the server says them. The device's
   // box (a lone Dante device on the Audio view) is red, its third line the
-  // entry's words cut to the box, its hover and its panel's state whole;
+  // entry's words, its hover and its panel's state the same;
   // on the Video view the OBS box likewise and the camera line red with
   // the entry in its hover; the strip names all three.
   const map = page.getByTestId("map");
@@ -83,25 +100,15 @@ test("the event tile names what is off and why, red; a service switched off join
     [EVENT.line]: ["idle", "no frames received in the newest read"],
   };
   const words = (name: string) => `${name}: ${forged[name][1]}`;
-  // The box's third line holds 32 characters, the rest in its hover.
-  const cut = (s: string) => (s.length <= 32 ? s : `${s.slice(0, 31)}…`);
-  await page.route("**/api/readiness", async (route) => {
-    const response = await route.fetch();
-    const json = (await response.json()) as { items: Item[] };
-    for (const i of json.items) {
-      if (forged[i.name]) Object.assign(i, { state: forged[i.name][0], why: forged[i.name][1] });
-    }
-    await route.fulfill({ response, json });
-  });
+  forge = true;
   await page.goto("/#map");
-  await expect(tile.locator(".tile-value")).toHaveText("3 off · 1 not working", { timeout: 30_000 });
-  for (const name of [EVENT.device, EVENT.obs, EVENT.line]) await expect(sub).toContainText(name);
+  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.device} off · ${EVENT.obs} off · ${EVENT.line} not working · ${EVENT.missing} off`, { timeout: 30_000 });
   await expect(deviceBox).toHaveClass(/\bbad\b/, { timeout: 30_000 });
-  await expect(deviceBox.getByTestId("map-node-ready")).toHaveText(cut(words(EVENT.device)));
+  await expect(deviceBox.getByTestId("map-node-ready")).toHaveText(words(EVENT.device));
   await expect(deviceBox.locator(":scope > title")).toContainText(words(EVENT.device));
   await page.getByTestId("map-layer-video").click();
   await expect(obsBox).toHaveClass(/\bbad\b/, { timeout: 30_000 });
-  await expect(obsBox.getByTestId("map-node-ready")).toHaveText(cut(words(EVENT.obs)));
+  await expect(obsBox.getByTestId("map-node-ready")).toHaveText(words(EVENT.obs));
   const line = map.locator(`[data-testid="map-edge"][data-edge="${videoEdge(VIDEO.conn)}"]`);
   await expect(line).toHaveAttribute("data-state", "bad");
   await expect(line.locator("title")).toContainText(words(EVENT.line));
@@ -110,10 +117,10 @@ test("the event tile names what is off and why, red; a service switched off join
   const state = page.getByTestId("map-state");
   await expect(state).toContainText(words(EVENT.device), { timeout: 30_000 });
   await expect(state).toHaveClass(/\bbad\b/);
-  await page.unroute("**/api/readiness");
-  // The real answer again: no box keeps an entry.
+  forge = false;
+  // The real states again: no box keeps an entry.
   await page.goto("/#map");
-  await expect(tile.locator(".tile-value")).toHaveText("1 off", { timeout: 30_000 });
+  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.missing} off`, { timeout: 30_000 });
   await expect(deviceBox).toBeVisible();
   await expect(deviceBox.getByTestId("map-node-ready")).toHaveCount(0);
 
@@ -128,8 +135,8 @@ test("the event tile names what is off and why, red; a service switched off join
     await expect.poll(states, { timeout: 30_000 }).toMatchObject({ [EVENT.display]: "off" });
     await page.goto("/#map");
     // The page reads the event set with the Map's other reads (10 s).
-    await expect(tile.locator(".tile-value")).toHaveText("2 off", { timeout: 30_000 });
-    await expect(sub).toHaveText(`${EVENT.display} off: switched off · ${EVENT.missing} off: not on the Dante network`);
+    await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.display} off · ${EVENT.missing} off`, { timeout: 30_000 });
+    await expect(tile).toHaveAttribute("title", `${EVENT.display} off: switched off\n${EVENT.missing} off: not on the Dante network`);
     // The first one in the config's order is the one it links: the
     // service's box.
     await expect(tile).toHaveAttribute("href", `#map/service/${SERVICE.at.replace(":", "%3A")}`);
@@ -137,6 +144,7 @@ test("the event tile names what is off and why, red; a service switched off join
     // Where it stands (#294): its row in its PC's frame (v2 names the
     // machine) says "off" in red, its dot still hollow (it is off), the
     // entry's words first under it and in its hover; the frame is red.
+    await page.getByTestId("map-layer-video").click();
     const frame = map.locator(`.node.machine[data-machine="${SERVICE.machine}"]`);
     const row = map.locator(`.node.row[data-node="${SERVICE.at}"]`);
     await expect(frame).toHaveClass(/\bbad\b/, { timeout: 30_000 });
@@ -158,9 +166,7 @@ test("the event tile names what is off and why, red; a service switched off join
       .toBeNull();
   }
   // Back on: only the missing one again.
-  await expect(tile.locator(".tile-value")).toHaveText("1 off", { timeout: 30_000 });
-  await expect(sub).not.toContainText(EVENT.display);
-  for (const name of [EVENT.device, EVENT.obs, EVENT.line]) await expect(sub).not.toContainText(name);
+  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.missing} off`, { timeout: 30_000 });
   expect(msgs).toEqual([]);
 });
 
@@ -183,17 +189,17 @@ test("a wired link under its declared speed is named with its port, and leaves w
   await expect.poll(link, { timeout: 90_000 }).toBe(well);
   const words = `10 Mbit/s on ${SWITCHES.sw2} ether3, wanted 1000`;
   const tile = page.getByTestId("map-tiles-top").getByTestId("tile-event");
-  const sub = tile.locator(".tile-sub");
   try {
     expect((await sw("/_test/speed?mbit=10")).ok()).toBe(true);
     await expect.poll(link, { timeout: 60_000 }).toBe(`idle: ${words}`);
     await page.goto("/#map");
-    await expect(sub).toContainText(`${EVENT.link} not working: ${words}`, { timeout: 30_000 });
-    await expect(tile).toHaveClass(/\bbad\b/);
+    await expect(tile.locator(".tile-value")).toHaveText("2 not ready", { timeout: 30_000 });
+    await expect(tile).toHaveAttribute("title", new RegExp(`${EVENT.link} not working: ${words}`));
   } finally {
     expect((await sw("/_test/reset")).ok()).toBe(true);
   }
   await expect.poll(link, { timeout: 60_000 }).toBe(well);
-  await expect(sub).not.toContainText(EVENT.link, { timeout: 30_000 });
+  await expect(tile.locator(".tile-value")).toHaveText("1 not ready", { timeout: 30_000 });
+  await expect(tile).not.toHaveAttribute("title", new RegExp(EVENT.link));
   expect(msgs).toEqual([]);
 });

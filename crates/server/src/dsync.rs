@@ -128,6 +128,7 @@ pub fn parse(node: &str, body: &str) -> Result<api::DsyncNode, String> {
         alarm,
         may_be_off: false,
         schema,
+        unwell_ms: None,
     })
 }
 
@@ -138,17 +139,8 @@ fn ask(agent: &ureq::Agent, node: &str) -> Result<api::DsyncNode, String> {
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("HTTP {code}"),
-            // Without the URL (the node is named next to it), with the
-            // cause under it: "Network Error" alone says nothing.
-            ureq::Error::Transport(t) => {
-                let cause = std::error::Error::source(&t).map(|s| format!(": {s}"));
-                format!(
-                    "{}{}{}",
-                    t.kind(),
-                    t.message().map_or_else(String::new, |m| format!(": {m}")),
-                    cause.unwrap_or_default()
-                )
-            }
+            // Without the URL: the node is named next to it.
+            ureq::Error::Transport(t) => crate::noanswer::words(&t),
         })?
         .into_string()
         .map_err(|e| format!("status not read: {e}"))?;
@@ -166,6 +158,7 @@ pub fn snapshot(latest: &Latest, now: Instant) -> Vec<api::DsyncNode> {
             age_s: at.map(|t| {
                 i64::try_from(now.saturating_duration_since(t).as_secs()).unwrap_or(i64::MAX)
             }),
+            unwell_ms: n.unwell_ms.map(crate::unwell::said),
             ..n.clone()
         })
         .collect()
@@ -200,15 +193,15 @@ pub fn start(
     *latest.write().unwrap_or_else(|e| e.into_inner()) = nodes
         .iter()
         .map(|(n, may_be_off)| {
-            (
-                api::DsyncNode {
-                    node: n.clone(),
-                    error: Some("not asked yet".to_owned()),
-                    may_be_off: *may_be_off,
-                    ..api::DsyncNode::default()
-                },
-                None,
-            )
+            let mut n = api::DsyncNode {
+                node: n.clone(),
+                error: Some("not asked yet".to_owned()),
+                may_be_off: *may_be_off,
+                ..api::DsyncNode::default()
+            };
+            // Counted from here: a start puts no node in trouble at once.
+            n.unwell_ms = crate::unwell::count(n.ill(), None, Duration::ZERO);
+            (n, None)
         })
         .collect();
     let nodes: Vec<String> = nodes.into_iter().map(|(n, _)| n).collect();
@@ -316,10 +309,34 @@ pub fn take(
     }
 }
 
+/// A node's reads this far apart say nothing of the time between them:
+/// three rounds with every one of `nodes` silent, asked one after another.
+/// Less, and a rig that is off as a whole would start every count anew.
+fn gap(nodes: usize) -> Duration {
+    let waits = WAIT.saturating_mul(u32::try_from(nodes).unwrap_or(u32::MAX));
+    READ_EVERY.saturating_add(waits).saturating_mul(3)
+}
+
+/// Counts for how long the node has been in trouble (#345), its newest
+/// ask's outcome just taken in at `now` ([`take`]): `before` is its count
+/// before that, `asked` when the ask before it was taken in.
+fn counted(
+    slot: &mut api::DsyncNode,
+    before: Option<u64>,
+    asked: &mut Option<Instant>,
+    now: Instant,
+    gap: Duration,
+) {
+    let ago = asked.map(|t| now.saturating_duration_since(t));
+    slot.unwell_ms = crate::unwell::count(slot.ill(), ago.map(|ago| (before, ago)), gap);
+    *asked = Some(now);
+}
+
 fn run(nodes: &[String], latest: &Latest, history: &crate::history::Store, stop: &AtomicBool) {
     let names = Names::default();
     let agent = agent_with(names.clone());
     let mut misses = vec![0u32; nodes.len()];
+    let mut asked: Vec<Option<Instant>> = vec![None; nodes.len()];
     let mut stored = 0i64;
     while !stop.load(Ordering::Relaxed) {
         for (i, node) in nodes.iter().enumerate() {
@@ -336,7 +353,9 @@ fn run(nodes: &[String], latest: &Latest, history: &crate::history::Store, stop:
                 continue;
             };
             let was = slot.clone();
-            take(slot, at, &mut misses[i], read, Instant::now());
+            let now = Instant::now();
+            take(slot, at, &mut misses[i], read, now);
+            counted(slot, was.unwell_ms, &mut asked[i], now, gap(nodes.len()));
             let after = slot.health();
             // A change of state is the event worth a line.
             if turned(&was, slot) {
@@ -565,6 +584,49 @@ mod tests {
     }
 
     #[test]
+    fn how_long_a_node_is_in_trouble_goes_on_through_a_change_of_cause() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut slot = parse("pc:8898", STATUS).unwrap();
+        let (mut answered, mut misses, mut asked) = (Some(start), 0, Some(start));
+        let mut read = |status: Result<&str, &str>, s: u64| {
+            let was = slot.unwell_ms;
+            let status = status
+                .map_err(str::to_owned)
+                .and_then(|b| parse("pc:8898", b));
+            take(&mut slot, &mut answered, &mut misses, status, at(s));
+            counted(&mut slot, was, &mut asked, at(s), gap(1));
+            slot.unwell_ms
+        };
+        let lost = STATUS.replace(
+            r#""ptp_phase_locked": true"#,
+            r#""ptp_phase_locked": false"#,
+        );
+        assert_eq!(read(Ok(STATUS), 5), None);
+        assert_eq!(read(Ok(&lost), 10), Some(0));
+        assert_eq!(read(Ok(&lost), 15), Some(5_000));
+        // Its asks fail: first its last answer stands, then the error.
+        assert_eq!(read(Err("timed out"), 22), Some(12_000));
+        assert_eq!(read(Err("timed out"), 29), Some(19_000));
+        assert_eq!(read(Err("timed out"), 36), Some(26_000));
+        assert_eq!(read(Ok(&lost), 41), Some(31_000));
+        // The reader stood still for longer than three rounds.
+        assert_eq!(read(Ok(&lost), 41 + gap(1).as_secs() + 1), Some(0));
+        assert_eq!(read(Ok(STATUS), 70), None);
+        // One lost ask of a node that is well is no trouble.
+        assert_eq!(read(Err("timed out"), 77), None);
+    }
+
+    #[test]
+    fn a_rig_off_as_a_whole_is_still_counted_from_read_to_read() {
+        // Every node silent: a round takes a wait each.
+        for n in [1, 8, 20] {
+            let round = READ_EVERY + WAIT * n;
+            assert!(gap(n as usize) >= round * 2, "{n} nodes");
+        }
+    }
+
+    #[test]
     fn a_nodes_name_is_looked_up_once_and_again_only_after_a_failure() {
         // dsync traced the one-in-twenty failed asks to DNS lookups timing
         // out on the client: the reader looked the name up on every ask.
@@ -669,7 +731,10 @@ mod tests {
                 None,
             ),
         ];
+        latest.write().unwrap()[0].0.unwell_ms = Some(34_567);
         let s = snapshot(&latest, now);
+        // Said in steps: the page compares two answers.
+        assert_eq!((s[0].unwell_ms, s[1].unwell_ms), (Some(30_000), None));
         assert_eq!((s[0].age_s, s[0].mode.as_deref()), (Some(42), Some("LOCK")));
         assert_eq!(s[0].health(), ("bad", "no answer: timed out".to_owned()));
         assert_eq!((s[1].age_s, s[1].health().0), (None, "bad"));

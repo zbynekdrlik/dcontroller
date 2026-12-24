@@ -21,7 +21,6 @@ const TWICE = `${routed.ip}:18781`;
 const STOPPED = `${routed.ip}:18782`;
 const DOWN = `${routed.ip}:18783`;
 const CONFIG = [SERVICE.at, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at];
-// Short enough to stand whole in the row (a line is cut to the frame).
 const PROBLEM = "recording disk 95 % full";
 
 type Unit = { name: string; load: string; enabled: string; active: string };
@@ -48,7 +47,7 @@ function watchConsole(page: Page): string[] {
 }
 
 test("a PC box has one row per app: the OBS's video node and service, the config's service a machine lists elsewhere, none for a stopped one", async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(480_000);
   const msgs = watchConsole(page);
   const fake = (path: string, data?: object) => page.request.post(`http://${SERVICE.at}${path}`, data ? { data } : {});
   const obs = (problem?: string) => page.request.get(`http://${VIDEO.nodes}/_test/obs${problem ? `?problem=${encodeURIComponent(problem)}` : ""}`);
@@ -76,7 +75,10 @@ test("a PC box has one row per app: the OBS's video node and service, the config
   expect((await obs()).ok()).toBe(true);
   await expect.poll(ids, { timeout: 30_000 }).toEqual([...CONFIG].sort());
   try {
-    const listed = [entry(strih, "obs", OBS), entry(strih, "strih-tally", TWICE, NOSETTINGS.app), stopped, entry(cam5, "bkshading-relay", DOWN)];
+    // Its own status service too, as every real one lists itself: a problem
+    // under that id is the PC's own.
+    const own = entry(cam2, "mediabox-status", SERVICE.at);
+    const listed = [entry(strih, "obs", OBS), entry(strih, "strih-tally", TWICE, NOSETTINGS.app), stopped, entry(cam5, "bkshading-relay", DOWN), own];
     expect((await fake("/_test/status", machine(listed))).ok()).toBe(true);
     // Found: the OBS and the one that does not answer, nothing else.
     await expect.poll(ids, { timeout: 30_000 }).toEqual([...CONFIG, OBS, DOWN].sort());
@@ -86,38 +88,64 @@ test("a PC box has one row per app: the OBS's video node and service, the config
 
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
     await expect(frame).toBeVisible({ timeout: 40_000 });
     // The OBS's node comes with the first good read of the node list.
     await expect(row(VIDEO.obs)).toBeVisible({ timeout: 90_000 });
     const all = [VIDEO.obs, DOWN, SERVICE.at, INTERCOM.at, DEVICE, VDISPLAY.at, NOSETTINGS.at];
-    for (const v of ["audio", "video", "intercom"]) {
+    // Each view its own rows (#345); the machine's own service only while
+    // it says something is wrong (a minute long), its own failed unit
+    // beside whichever part of it stands there; the hub's Dante device in
+    // Intercom only while its leg is in trouble.
+    const shown: [string, string[]][] = [
+      ["audio", [DEVICE, SERVICE.at]],
+      ["intercom", [INTERCOM.at, SERVICE.at]],
+      ["video", [VIDEO.obs, DOWN, SERVICE.at, VDISPLAY.at, NOSETTINGS.at]],
+    ];
+    for (const [v, its] of shown) {
       await page.getByTestId(`map-layer-${v}`).click();
       await expect(page.getByTestId(`map-layer-${v}`)).toHaveAttribute("aria-pressed", "true");
-      await expect.poll(rows, { timeout: 30_000 }).toEqual(all);
+      await expect.poll(rows, { timeout: 100_000, message: v }).toEqual(expect.arrayContaining(its));
+      const others = all.filter((id) => !its.includes(id) && id !== SERVICE.at);
+      expect((await rows()).filter((id) => others.includes(id ?? "")), v).toEqual([]);
     }
-    await page.getByTestId("map-layer-video").click();
 
-    // The OBS's one row: its node's name, the service's version, ok.
+    // The OBS's one row: its node's name, ok, the service's version in its
+    // hover.
     const one = row(VIDEO.obs);
+    const fine = async () => {
+      await expect(one.locator("circle.dot")).toHaveClass(/\bok\b/, { timeout: 40_000 });
+      await expect(one.getByTestId("map-row-words")).toHaveCount(0);
+    };
     await expect(one).toHaveAttribute("data-service", OBS);
-    await expect(one.locator("text.name")).toHaveText(`${VIDEO.obs} v0.4.90`);
-    await expect(one.getByTestId("map-row-words")).toHaveText("ok");
+    await expect(one.locator("text.name")).toHaveText(VIDEO.obs);
+    await expect(one.locator(":scope > title")).toContainText("v0.4.90");
+    // Fine: its dot green and no word (#345).
+    await fine();
     await expect(map.locator(`[data-node="${OBS}"]`)).toHaveCount(0);
     await expect(map.locator(`[data-service="${OBS}"]`)).toHaveCount(1);
 
-    // The stopped one: its machine's row says it, in amber; the other
-    // problem of the machine too.
-    await expect(row(SERVICE.at).getByTestId("map-row-words")).toHaveText("warning");
+    // The stopped one: its machine's row says it in its own view, in amber,
+    // and the machine's own problem in every one. The line under a row says
+    // why, so no word stands at its right (#345).
+    const failed = /^rig-awake\.service is failed /;
+    await expect(row(SERVICE.at).locator("circle.dot")).toHaveClass(/\bwarn\b/);
+    await expect(why(SERVICE.at)).toHaveText([failed]);
+    await page.getByTestId("map-layer-intercom").click();
+    await expect(row(SERVICE.at).locator("circle.dot")).toHaveClass(/\bwarn\b/);
     await expect(why(SERVICE.at)).toHaveCount(2);
     await expect(why(SERVICE.at).first()).toHaveText(/^intercom-cambox: /);
+    await expect(why(SERVICE.at).last()).toHaveText(failed);
     await expect(why(SERVICE.at).first()).toHaveClass(/\bwarn\b/);
     expect(await row(SERVICE.at).locator("title").first().textContent()).toContain(cam2.problems[0]);
-    // The one that runs and does not answer stays a problem.
-    await expect(row(DOWN).getByTestId("map-row-words")).toHaveText("not answering");
+    // The one that runs and does not answer is a problem from its first
+    // minute on.
+    await page.getByTestId("map-layer-video").click();
+    await expect(row(DOWN).getByTestId("map-row-words")).toHaveText("not answering", { timeout: 90_000 });
 
-    // The OBS's own problem under its one row.
+    // The OBS's own problem under its one row, once it has lasted a minute.
     expect((await obs(PROBLEM)).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("warning", { timeout: 30_000 });
+    await expect(one.locator("circle.dot")).toHaveClass(/\bwarn\b/, { timeout: 90_000 });
     const said = why(VIDEO.obs).filter({ hasText: PROBLEM });
     await expect(said).toHaveCount(1);
     await expect(said).toHaveClass(/\bwarn\b/);
@@ -152,9 +180,11 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await expect(sw).toHaveAttribute("data-state", "on");
     await expect(sw).toContainText("obs v0.4.90");
 
-    // The problem gone, the row is ok again.
+    // The problem gone, the row is ok again, in its own view (the Dante
+    // device's panel opened Audio).
+    await page.getByTestId("map-layer-video").click();
     expect((await obs()).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("ok", { timeout: 30_000 });
+    await fine();
 
     // The OBS dies: its machine says its unit is inactive and no problem of
     // it. Its row stays (one slot, its age counted on) and says it.
@@ -163,13 +193,13 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     const dead = { ...alive, active: "inactive", state: null, health: null, units: [{ ...alive.units[0], active: "inactive" }] };
     expect((await obsDies()).ok()).toBe(true);
     expect((await fake("/_test/status", machine([dead, ...rest]))).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("not answering", { timeout: 30_000 });
+    await expect(one.getByTestId("map-row-words")).toHaveText("not answering", { timeout: 90_000 });
     await expect.poll(async () => (await services()).find((s) => s.id === OBS)?.age_s ?? -1, { timeout: 30_000 }).toBeGreaterThan(14);
     await expect(one.getByTestId("map-row-words")).toHaveText("not answering");
     // It is back.
     expect((await obs()).ok()).toBe(true);
     expect((await fake("/_test/status", machine(listed))).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("ok", { timeout: 40_000 });
+    await fine();
   } finally {
     await obs();
     // Listed no more (it lists itself alone, as a machine service always

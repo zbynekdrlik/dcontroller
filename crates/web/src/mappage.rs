@@ -399,6 +399,11 @@ pub fn MapPage() -> impl IntoView {
                         .collect();
                 }
             });
+            m.places.with(|p| {
+                if let Some(p) = p {
+                    map::show::expected_off(&mut g, &p.shows);
+                }
+            });
             // The machines (#260), last, once every part is there.
             with_machines(m, &g, &d)
         }
@@ -414,14 +419,13 @@ pub fn MapPage() -> impl IntoView {
             return;
         };
         let now = m.layer.get_untracked();
-        // (Bright: a machine's row of another view stands here dimmed.)
         let other = all.with(|g| {
-            if map::bright(&map::only(g, now), &c) {
+            if map::has(&map::only(g, now), &c) {
                 return None;
             }
             map::Layer::ALL
                 .into_iter()
-                .find(|&l| l != now && map::bright(&map::only(g, l), &c))
+                .find(|&l| l != now && map::has(&map::only(g, l), &c))
         });
         if let Some(other) = other {
             m.layer.set(other);
@@ -486,7 +490,39 @@ pub fn MapPage() -> impl IntoView {
             })
         })
     });
-    let placed = Memo::new(move |_| drawn.with(|d| map::layout(&d.graph)));
+    // The page's room for the Map (#345): its width, and what the window
+    // has under the head and the toolbar. The drawing takes it at one
+    // pixel a unit or more, never smaller.
+    let map_ref = NodeRef::<leptos::html::Div>::new();
+    let room = RwSignal::new((0.0, 0.0));
+    let measure = move || {
+        let wide = map_ref
+            .try_get_untracked()
+            .flatten()
+            .map_or(0, |el| el.client_width());
+        let high = window()
+            .inner_height()
+            .ok()
+            .and_then(|h| h.as_f64())
+            .unwrap_or(0.0);
+        let now = (f64::from(wide), high - 150.0);
+        // Not while the Map is not the view shown (no width).
+        if wide > 0 && room.get_untracked() != now {
+            room.set(now);
+        }
+    };
+    Effect::new(move |_| {
+        m.view.track();
+        if map_ref.get().is_some() {
+            request_animation_frame(measure);
+        }
+    });
+    let resized = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || resized.remove());
+    let placed = Memo::new(move |_| {
+        let (wide, high) = room.get();
+        drawn.with(|d| map::fit(&d.graph, wide, high))
+    });
     let drawing = move || {
         let show = map::Show {
             problems: m.problems.get(),
@@ -564,19 +600,13 @@ pub fn MapPage() -> impl IntoView {
     let status = move || match ctl.devices.get() {
         None => "Loading…".to_owned(),
         Some(Err(e)) => format!("Server not reachable: {e}"),
-        Some(Ok(d)) => {
-            let line = status_line(&d);
-            let lines = graph.with(|g| g.edges.len());
-            match lines {
-                0 => format!("{line} · nothing is subscribed yet"),
-                1 => format!("{line} · 1 connection"),
-                n => format!("{line} · {n} connections"),
-            }
-        }
+        // Only what keeps the Map empty (#345): discovery off or still
+        // searching.
+        Some(Ok(d)) if !d.enabled || d.devices.is_empty() => status_line(&d),
+        Some(Ok(_)) => String::new(),
     };
     // A box or a place's name dragged on the schema (`drag.rs`): the place
     // and the position are stored, and the map is drawn by what came back.
-    let map_ref = NodeRef::<leptos::html::Div>::new();
     let drag_wired = StoredValue::new(false);
     Effect::new(move |_| {
         let Some(el) = map_ref.get() else {
@@ -589,8 +619,15 @@ pub fn MapPage() -> impl IntoView {
         let wrap: web_sys::Element = el.unchecked_into();
         crate::drag::install(wrap, move |d| spawn_local(dropped(m, all, d)));
     });
-    // The rig at a glance: the status strip (`mapstrip.rs`).
-    let tiles_top = move || crate::mapstrip::strip(all);
+    // What is wrong, in words (#345, `mapstrip.rs`): each view's troubles.
+    let found = Memo::new(move |_| {
+        m.video.with(|v| {
+            let v = v.as_ref().and_then(|v| v.as_ref().ok());
+            all.with(|g| crate::mapstrip::by_view(g, v))
+        })
+    });
+    let more = RwSignal::new(false);
+    let tiles_top = move || crate::mapstrip::strip(all, graph, found, more);
     // Every connection, the worst first.
     let table = move || {
         let links = m.links.get();
@@ -711,7 +748,7 @@ pub fn MapPage() -> impl IntoView {
             let gone = m
                 .chosen
                 .get_untracked()
-                .is_some_and(|c| all.with_untracked(|g| !map::bright(&map::only(g, l), &c)));
+                .is_some_and(|c| all.with_untracked(|g| !map::has(&map::only(g, l), &c)));
             if gone {
                 m.chosen.set(None);
                 // The address of what shows (#221: `#map` is the drawing).
@@ -719,10 +756,19 @@ pub fn MapPage() -> impl IntoView {
             }
             m.layer.set(l);
         };
+        // Its troubles (#345): how many, in the worst one's colour.
+        let count = move || {
+            found.with(|f| {
+                let p = f.iter().find(|x| x.0 == l).map(|x| x.1.as_slice())?;
+                let worst = p.iter().map(|x| x.state).max()?;
+                let class = format!("seg-count {}", worst.class());
+                Some(view! { <span class=class data-testid="map-layer-count">{p.len()}</span> })
+            })
+        };
         view! {
             <button data-testid=id data-value=label aria-pressed=move || (m.layer.get() == l).to_string()
                 class=move || if m.layer.get() == l { "seg on" } else { "seg" }
-                on:click=pick>{label}</button>
+                on:click=pick>{label}{count}</button>
         }
     };
     view! {
@@ -769,14 +815,6 @@ pub fn MapPage() -> impl IntoView {
             </span>
             <span class="status" data-testid="status">{status}</span>
         </div>
-        // On the Video view, why it may be empty or short (#124).
-        {move || (m.layer.get() == map::Layer::Video && m.view.get() != MapView::Devices)
-            .then(|| m.video.with(|v| match v {
-                Some(Ok(v)) => map::video_trouble(v),
-                _ => None,
-            }))
-            .flatten()
-            .map(|line| view! { <p class="trouble" data-testid="map-video-trouble">{line}</p> })}
         {move || (m.layer.get() == map::Layer::Video && m.view.get() != MapView::Devices)
             .then(|| view! { <LeftOut/> })}
         <section class="panel" data-testid="map-links-panel"
@@ -807,13 +845,14 @@ pub fn MapPage() -> impl IntoView {
             } else {
                 view! {
                     <div class="legend" title="Number on a line: its latency, none when not known. Click a box: only its connections stay bright. Drag a box or a place's name to move it.">
-                        <span title="No late packets in the window chosen on the right."><i class="ok"></i>"ok"</span>
-                        {move || (m.layer.get() == map::Layer::Video).then(|| view! {
-                            <span title="More than one frame a minute duplicated or skipped in the window: nothing lost. Or quality now: a JPEG XS link its node judges warn in its newest 5 s."><i class="warn"></i>"duplicated or skipped"</span>
-                        })}
-                        <span title="Late packets (underruns for a bridge): audio lost. On the Video view: frames damaged or lost in the window, or quality now: a JPEG XS link its node judges bad in its newest 5 s."><i class="bad"></i>{move || match m.layer.get() {
+                        <span title="At most one late packet a minute in the window chosen on the right. On the Video view: no frame damaged or lost."><i class="ok"></i>"ok"</span>
+                        <span title="Late packets: more than one a minute in the window. A channel that is not received, a source that left the network. On the Video view: more than one frame a minute duplicated or skipped, nothing lost; or a JPEG XS link its node judges warn in its newest 5 s."><i class="warn"></i>{move || match m.layer.get() {
+                            map::Layer::Video => "duplicated or skipped".to_owned(),
+                            _ => "over 1 late a minute".to_owned(),
+                        }}</span>
+                        <span title="Late packets: three a minute or more, or a bridge's underruns: audio lost. On the Video view: frames damaged or lost in the window, or a JPEG XS link its node judges bad in its newest 5 s."><i class="bad"></i>{move || match m.layer.get() {
                             map::Layer::Video => format!("frames damaged or lost in the last {}", m.span.get().words()),
-                            _ => format!("lost in the last {}", m.span.get().words()),
+                            _ => format!("3+ a minute in the last {}", m.span.get().words()),
                         }}</span>
                         <span><i class="unknown"></i>"not measured"</span>
                     </div>

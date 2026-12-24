@@ -365,6 +365,11 @@ pub struct Service {
     /// box's config names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listed_by: Option<String>,
+    /// For how long it has been in trouble ([`Service::ill`]) for any cause
+    /// without a break, ms, as the server saw it read after read, in steps
+    /// of 10 s up to [`crate::HELD_MS`] (#345); `None` while it is not.
+    #[serde(default)]
+    pub unwell_ms: Option<u64>,
 }
 
 /// What [`Service::state`] says before the reader asked it once.

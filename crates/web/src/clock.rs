@@ -3,7 +3,7 @@
 //! so it is tested on the host.
 
 pub use dcontroller_api::node_label;
-use dcontroller_api::{Clock, ClockNode, Clocks, Devices};
+use dcontroller_api::{Clock, ClockNode, Clocks, Devices, DsyncNode};
 
 /// One device's row in the clock view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +187,7 @@ pub fn dsync_summary(c: &Clocks) -> (String, bool) {
 /// The dsync service nodes with the troubled ones on top, each group in
 /// the config's order.
 pub fn service_order(c: &Clocks) -> Vec<&dcontroller_api::DsyncNode> {
-    let rank = |n: &dcontroller_api::DsyncNode| match n.health().0 {
+    let rank = |n: &dcontroller_api::DsyncNode| match service_now(n).0 {
         "bad" => 0,
         "warn" => 1,
         "none" => 3,
@@ -198,51 +198,108 @@ pub fn service_order(c: &Clocks) -> Vec<&dcontroller_api::DsyncNode> {
     v
 }
 
-/// The dsync clocks in a few words for the rig's clock tile: empty when
-/// there is none to speak of; `true` when one has no usable time.
-pub fn rig_summary(c: &Clocks) -> (String, bool) {
-    let node_bad: Vec<&str> = c
-        .nodes
-        .iter()
-        .filter(|n| n.health().0 == "bad")
-        .map(|n| n.device.as_str())
-        .collect();
-    let service_bad: Vec<&str> = c
-        .services
-        .iter()
-        .filter(|n| n.health().0 == "bad")
-        .map(|n| n.node.as_str())
-        .collect();
-    let expected = c.services.iter().filter(|n| n.health().0 != "none").count();
-    if c.nodes.is_empty() && expected == 0 {
-        return (String::new(), false);
+/// A PC's dsync node by the name the owner knows (#345): the Dante device
+/// at its address when it is the only one there, else the node as the
+/// box's config names it.
+pub fn pc_name(d: &Devices, node: &str) -> String {
+    let host = node.rsplit_once(':').map_or(node, |(h, _)| h);
+    let mut there = d.devices.iter().filter(|x| {
+        x.address
+            .rsplit_once(':')
+            .map_or(x.address.as_str(), |(h, _)| h)
+            == host
+    });
+    match (there.next(), there.next()) {
+        (Some(x), None) => x.name.clone(),
+        _ => node_label(node).to_owned(),
     }
-    let bad: Vec<&str> = node_bad.into_iter().chain(service_bad).collect();
-    if !bad.is_empty() {
-        return (format!("dsync not locked: {}", bad.join(", ")), true);
+}
+
+/// What is wrong with the rig's clock (#345), for the Map's strip: no Dante
+/// clock leader or several, devices that do not follow it, PCs whose dsync
+/// is not locked or does not answer for a minute (a device's own dsync
+/// clock is its box's word), each as `pc` names it. A clock on its backup
+/// (NTP only, a fallback) still gives time: the Clock page says it, the
+/// Map does not. `None`: nothing.
+pub fn trouble(
+    rows: &[Row],
+    dsync: Option<&Clocks>,
+    pc: &dyn Fn(&str) -> String,
+) -> Option<(String, &'static str)> {
+    let dante = match leaders(rows).as_slice() {
+        // No device tells its clock: nothing to judge.
+        [] if rows.iter().all(|r| r.clock.is_none()) => None,
+        [] => Some("no Dante clock leader answers".to_owned()),
+        [_] => {
+            let off: Vec<&str> = rows
+                .iter()
+                .filter(|r| r.warn)
+                .map(|r| r.device.as_str())
+                .collect();
+            (!off.is_empty()).then(|| format!("not synchronized: {}", off.join(", ")))
+        }
+        many => Some(format!("several Dante clock leaders: {}", many.join(", "))),
+    };
+    // Each PC once; one that is off is no trouble (its boxes say so).
+    let pcs = |what: &str, which: &dyn Fn(&DsyncNode) -> bool| {
+        let mut names: Vec<String> = Vec::new();
+        for n in dsync.into_iter().flat_map(|c| &c.services) {
+            let name = pc(&n.node);
+            if service_now(n).0 == "bad" && which(n) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
+    };
+    // One on a newer status is not read at all: its lock is not known.
+    let newer = |n: &DsyncNode| n.schema.is_some_and(|s| s > dcontroller_api::DSYNC_SCHEMA);
+    let pcs: Vec<String> = [
+        pcs("dsync not locked", &|n| n.error.is_none() && !newer(n)),
+        pcs("dsync newer than dcontroller reads", &|n| {
+            n.error.is_none() && newer(n)
+        }),
+        pcs("dsync not answering", &|n| n.error.is_some()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let class = if pcs.is_empty() { "warn" } else { "bad" };
+    let words: Vec<String> = dante.into_iter().chain(pcs).collect();
+    (!words.is_empty()).then(|| (words.join(" · "), class))
+}
+
+/// A PC's dsync service as it counts now, on the Clock page as in the tile
+/// (#345): only a trouble that lasts, and none (`none`) of a PC that is off.
+pub fn service_now(n: &DsyncNode) -> (&'static str, String) {
+    if n.gone() {
+        ("none", "PC off".to_owned())
+    } else {
+        n.lasting()
     }
-    let locked = c.nodes.iter().filter(|n| n.health().0 == "ok").count()
-        + c.services.iter().filter(|n| n.health().0 == "ok").count();
-    (
-        format!("dsync {locked} of {} locked", c.nodes.len() + expected),
-        false,
-    )
 }
 
 /// One line for the service nodes: how many are locked, who is not.
 pub fn service_summary(c: &Clocks) -> (String, bool) {
-    let bad: Vec<&str> = c
-        .services
-        .iter()
-        .filter(|n| n.health().0 == "bad")
-        .map(|n| n.node.as_str())
-        .collect();
-    let good = c.services.iter().filter(|n| n.health().0 == "ok").count();
-    // A travelling node that is away is not expected: it is not counted.
-    let away = c.services.iter().filter(|n| n.health().0 == "none").count();
-    let mut line = format!("{good} of {} service nodes locked", c.services.len() - away);
+    let is = |word: &'static str| c.services.iter().filter(move |n| service_now(n).0 == word);
+    let bad: Vec<&str> = is("bad").map(|n| n.node.as_str()).collect();
+    let good = is("ok").count();
+    // A travelling node that is away, and one whose PC is off, are not
+    // expected: they are not counted.
+    let off = c.services.iter().filter(|n| n.gone()).count();
+    let away = is("none").count() - off;
+    let of = c.services.len() - away - off;
+    let mut line = format!(
+        "{good} of {of} service node{} locked",
+        if of == 1 { "" } else { "s" }
+    );
     if !bad.is_empty() {
         line.push_str(&format!(" · in trouble: {}", bad.join(", ")));
+    }
+    if off > 0 {
+        line.push_str(&format!(
+            " · {off} PC{} off",
+            if off == 1 { "" } else { "s" }
+        ));
     }
     if away > 0 {
         line.push_str(&format!(
@@ -257,6 +314,31 @@ pub fn service_summary(c: &Clocks) -> (String, bool) {
 mod tests {
     use super::*;
     use dcontroller_api::Device;
+
+    fn label(node: &str) -> String {
+        node_label(node).to_owned()
+    }
+
+    #[test]
+    fn a_pc_is_named_by_the_one_device_at_its_address() {
+        let at = |name: &str, address: &str| Device {
+            name: name.into(),
+            address: address.into(),
+            ..Device::default()
+        };
+        let d = Devices {
+            devices: vec![
+                at("keys", "10.0.0.9:4440"),
+                at("player", "10.0.0.5:4440"),
+                at("listen", "10.0.0.5:4441"),
+            ],
+            ..Devices::default()
+        };
+        assert_eq!(pc_name(&d, "10.0.0.9:8898"), "keys");
+        // Two devices on one PC: neither is its name.
+        assert_eq!(pc_name(&d, "10.0.0.5:8898"), "10.0.0.5");
+        assert_eq!(pc_name(&d, "mixer.lan:8898"), "mixer.lan");
+    }
 
     #[test]
     fn service_nodes_read_troubles_first_in_the_configs_order() {
@@ -286,10 +368,10 @@ mod tests {
             )
         );
         assert_eq!(
-            rig_summary(&c),
-            ("dsync not locked: lost:8898".to_owned(), true)
+            trouble(&[], Some(&c), &label),
+            Some(("dsync not locked: lost".to_owned(), "bad"))
         );
-        assert_eq!(rig_summary(&Clocks::default()), (String::new(), false));
+        assert_eq!(trouble(&[], Some(&Clocks::default()), &label), None);
         // The page names a node without dsync's own port; another port stays.
         assert_eq!(node_label("mixer.lan:8898"), "mixer.lan");
         assert_eq!(node_label("127.0.0.1:18898"), "127.0.0.1:18898");
@@ -319,7 +401,126 @@ mod tests {
             service_order(&c).last().map(|n| n.node.as_str()),
             Some("laptop:8898")
         );
-        assert_eq!(rig_summary(&c), ("dsync 2 of 2 locked".to_owned(), false));
+        assert_eq!(trouble(&[], Some(&c), &label), None);
+    }
+
+    #[test]
+    fn the_clock_page_and_the_tile_judge_a_pc_alike() {
+        use dcontroller_api::{DSYNC_SCHEMA, DsyncNode};
+        let at = |n: DsyncNode| {
+            let c = Clocks {
+                services: vec![
+                    DsyncNode {
+                        node: "ok.lan:8898".into(),
+                        mode: Some("LOCK".into()),
+                        ptp_phase_locked: Some(true),
+                        ..DsyncNode::default()
+                    },
+                    DsyncNode {
+                        node: "foh.lan:8898".into(),
+                        ..n
+                    },
+                ],
+                ..Clocks::default()
+            };
+            (service_summary(&c), trouble(&[], Some(&c), &label))
+        };
+        let off = |ms: Option<u64>, e: &str| DsyncNode {
+            error: Some(e.into()),
+            unwell_ms: ms,
+            ..DsyncNode::default()
+        };
+        let no_host = "Connect error: No route to host (os error 113)";
+        // Its PC is off: counted, no fault on the page nor on the tile.
+        assert_eq!(
+            at(off(Some(60_000), no_host)),
+            (
+                ("1 of 1 service node locked · 1 PC off".to_owned(), false),
+                None
+            )
+        );
+        // For a moment: neither.
+        let ((words, bad), tile) = at(off(Some(10_000), "timed out"));
+        assert!(!bad && tile.is_none(), "{words}");
+        // It lasts: both.
+        assert_eq!(
+            at(off(Some(60_000), "timed out")),
+            (
+                (
+                    "1 of 2 service nodes locked · in trouble: foh.lan:8898".to_owned(),
+                    true
+                ),
+                Some(("dsync not answering: foh.lan".to_owned(), "bad"))
+            )
+        );
+        // A newer dsync: its lock is not known, dcontroller is behind.
+        let newer = DsyncNode {
+            schema: Some(DSYNC_SCHEMA + 1),
+            ..DsyncNode::default()
+        };
+        assert_eq!(
+            at(newer).1,
+            Some((
+                "dsync newer than dcontroller reads: foh.lan".to_owned(),
+                "bad"
+            ))
+        );
+    }
+
+    #[test]
+    fn the_rigs_clock_tile_names_only_a_pc_whose_trouble_lasts() {
+        use dcontroller_api::{DsyncNode, HELD_MS};
+        let c = |ms: u64| Clocks {
+            nodes: vec![ClockNode {
+                device: "dsg".into(),
+                source: "none".into(),
+                ready: true,
+                ill_ms: Some(ms),
+                ..ClockNode::default()
+            }],
+            services: vec![DsyncNode {
+                node: "foh.lan:8898".into(),
+                ptp_phase_locked: Some(false),
+                unwell_ms: Some(ms),
+                ..DsyncNode::default()
+            }],
+            ..Clocks::default()
+        };
+        assert_eq!(trouble(&[], Some(&c(50_000)), &label), None);
+        // Two services on one PC: that PC, once.
+        let mut two = c(HELD_MS);
+        two.services.push(DsyncNode {
+            node: "foh.lan:18899".into(),
+            ..two.services[0].clone()
+        });
+        let foh = |_: &str| "foh".to_owned();
+        assert_eq!(
+            trouble(&[], Some(&two), &foh),
+            Some(("dsync not locked: foh".to_owned(), "bad"))
+        );
+        // One that does not answer is not "not locked"; one whose PC is off
+        // is no trouble (24.12.2026: the besiedka's PC, off, stood here red).
+        let silent = |e: &str| {
+            let mut c = c(HELD_MS);
+            c.services[0] = DsyncNode {
+                node: "foh.lan:8898".into(),
+                error: Some(e.into()),
+                unwell_ms: Some(HELD_MS),
+                ..DsyncNode::default()
+            };
+            trouble(&[], Some(&c), &foh)
+        };
+        assert_eq!(
+            silent("connection refused"),
+            Some(("dsync not answering: foh".to_owned(), "bad"))
+        );
+        let off = "Connection Failed: Connect error: No route to host (os error 113)";
+        assert_eq!(silent(off), None);
+        // A device's own clock (`dsg`) is its box's word.
+        assert_eq!(
+            trouble(&[], Some(&c(HELD_MS)), &label),
+            Some(("dsync not locked: foh.lan".to_owned(), "bad"))
+        );
     }
 
     #[test]

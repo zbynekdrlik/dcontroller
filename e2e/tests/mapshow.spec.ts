@@ -114,25 +114,26 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     await quiet.click();
     await expect(node(GONE)).toHaveCount(0);
 
-    // Its line in trouble (red: late packets in the window) draws it with
-    // no chip. The quiet namespace loses nothing, so the server's own
-    // figures are passed on with the test device's line cloned as one
-    // from it, late (#206's way: `route.fetch()`, one line changed).
-    await expect
-      .poll(async () => ((await page.request.get("/api/links").then((r) => r.json())).links as { to: string }[]).some((l) => l.to === DEVICE), { timeout: 40_000 })
-      .toBe(true);
-    await page.route("**/api/links", async (route) => {
+    // Its line in trouble (it left the network two minutes ago while its
+    // receiver takes from it: amber, #345) draws it with no chip. The suite's
+    // absent source was never on the network, so the server's own answer is
+    // passed on with it as one that just left (#206's way).
+    await page.route("**/api/devices", async (route) => {
       const response = await route.fetch();
       const json = await response.json();
-      const own = json.links.find((l: { from: string; to: string }) => l.to === DEVICE);
-      json.links.push({ ...own, from: GONE, to: DEVICE, late_5m: 7, late_1h: 7, late_3h: 7, late_6h: 7 });
+      const own = json.devices.find((d: { name: string }) => d.name === DEVICE);
+      const at = Math.floor(Date.now() / 1000) - 120;
+      json.absent = [
+        ...(json.absent ?? []).filter((a: { device: { name: string } }) => a.device.name !== GONE),
+        { device: { ...structuredClone(own), name: GONE, address: "10.199.0.250:4440", channels: { rx: [], tx: [] } }, last_seen: at, ago_s: 120 },
+      ];
       await route.fulfill({ response, json });
     });
     await expect(node(GONE)).toHaveCount(1, { timeout: 30_000 });
-    await expect(line).toHaveAttribute("data-state", "bad");
+    await expect(line).toHaveAttribute("data-state", "warn");
     await expect(quiet).toHaveCount(0);
     await expect(mark).toHaveCount(0);
-    await page.unroute("**/api/links");
+    await page.unroute("**/api/devices");
     await expect(node(GONE)).toHaveCount(0, { timeout: 30_000 });
     await expect(quiet).toHaveText("1 quiet");
 
@@ -168,9 +169,44 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     ]);
     expect(posted.length).toBe(5);
   } finally {
-    await page.unroute("**/api/links");
+    await page.unroute("**/api/devices");
     for (const device of [GONE, DEVICE]) await page.request.post("/api/map-show", { data: { device, show: "always" } });
     await subscribe(null);
   }
+  expect(msgs).toEqual([]);
+});
+
+// The server counts how long ago an absent device was heard, so with one
+// absent every read differs. The chosen device's own actions stay the same
+// elements meanwhile: one made anew between a press and its release took no
+// click, and a half-typed value was lost (#345).
+test("a chosen device's actions stay in place while another device's time runs", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  let reads = 0;
+  await page.route("**/api/devices", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const own = json.devices.find((d: { name: string }) => d.name === DEVICE);
+    reads += 1;
+    json.absent = [
+      ...(json.absent ?? []),
+      { device: { ...structuredClone(own), name: GONE, address: "10.199.0.250:4440", channels: { rx: [], tx: [] } }, last_seen: 1000, ago_s: 7200 + reads },
+    ];
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/#map");
+  await expect(page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${DEVICE}"]`)).toBeVisible({ timeout: 40_000 });
+  await page.goto(`/#map/device/${DEVICE}`);
+  const edit = page.locator(`[data-testid="map-show"][data-device="${DEVICE}"]`);
+  await expect(edit).toBeVisible();
+  await edit.evaluate((e) => ((e as HTMLElement).dataset.same = "yes"));
+  const from = reads;
+  await expect.poll(() => reads, { timeout: 40_000 }).toBeGreaterThan(from + 3);
+  await expect(edit).toHaveAttribute("data-same", "yes");
   expect(msgs).toEqual([]);
 });
