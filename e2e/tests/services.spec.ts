@@ -661,6 +661,15 @@ test("vdisplay's CPU cores are typed as numbers apart, refused by name, saved as
       await expect(page.getByTestId("svc-change")).toHaveCount(0);
     }
 
+    // Another box of the Map changes meanwhile: what is typed stays (it
+    // was read anew with every change of the drawing, 24.12.2026).
+    await typed("2 3");
+    const cam = page.locator('[data-testid="map-node"][data-node="cam-e2e"]');
+    expect((await page.request.post("/api/place", { data: { device: "cam-e2e", place: "Draft" } })).status()).toBe(200);
+    await expect(cam).toHaveAttribute("data-place", "Draft", { timeout: 30_000 });
+    await expect(cpus).toHaveValue(/^2,? 3$/);
+    expect((await page.request.post("/api/place", { data: { device: "cam-e2e", place: "" } })).status()).toBe(200);
+
     // Two cores, spaces or commas: the confirm says them as numbers, the
     // service gets a list, the log says it so.
     const saved = async (text: string, change: string) => {
