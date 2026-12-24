@@ -178,6 +178,36 @@ async fn the_event_set_is_judged_by_name_in_the_configs_order_with_why() {
     );
 }
 
+/// #345: a set not ready is red on the page only when the venue is to be
+/// ready. Every weekday named: due today, whatever day the test runs on.
+#[tokio::test]
+async fn the_set_is_due_on_a_weekday_the_config_names_with_no_production() {
+    let cfg = Config::parse(
+        "web_dir = \"d\"\nevent_days = [\"monday\", \"tuesday\", \"wednesday\", \"thursday\", \
+         \"friday\", \"saturday\", \"sunday\"]\n[[event]]\nname = \"amp\"\ndevice = \"amp\"\n",
+    )
+    .unwrap();
+    for (days, due) in [(cfg.event_days, true), (Vec::new(), false)] {
+        let days = dcontroller::readiness::weekdays(&days).unwrap();
+        let shared = dcontroller::Shared {
+            readiness: Arc::new(
+                dcontroller::readiness::Event::new(cfg.event.clone()).on_days(days),
+            ),
+            ..off()
+        };
+        let d = web();
+        let res = app(d.path(), shared)
+            .oneshot(Request::get("/api/readiness").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let r: dcontroller_api::Readiness = serde_json::from_slice(&body).unwrap();
+        assert_eq!(r.due, due);
+        // Judged the same either way.
+        assert_eq!(r.items[0].state, dcontroller_api::ReadyState::Off);
+    }
+}
+
 #[tokio::test]
 async fn a_box_with_no_event_set_answers_an_empty_one_and_nothing_writes_it() {
     let d = web();
@@ -187,7 +217,10 @@ async fn a_box_with_no_event_set_answers_an_empty_one_and_nothing_writes_it() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(std::str::from_utf8(&body).unwrap(), r#"{"items":[]}"#);
+    assert_eq!(
+        std::str::from_utf8(&body).unwrap(),
+        r#"{"items":[],"due":false}"#
+    );
     // A read only: the set lives in the box's config.
     let (status, _) = post_as_op(off(), "/api/readiness", "{}").await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);

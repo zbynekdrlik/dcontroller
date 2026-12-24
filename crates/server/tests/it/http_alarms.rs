@@ -54,6 +54,17 @@ async fn get(shared: Shared) -> (serde_json::Value, api::Alarms) {
     (v, a)
 }
 
+/// Whether `GET /api/readiness` says the event set is due (#345).
+async fn due(shared: Shared) -> bool {
+    let dir = web();
+    let res = app(dir.path(), shared)
+        .oneshot(Request::get("/api/readiness").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice::<api::Readiness>(&body).unwrap().due
+}
+
 fn row(key: &str, start: i64, end: i64) -> api::Alarm {
     api::Alarm {
         key: key.into(),
@@ -99,6 +110,7 @@ async fn the_open_alarms_and_those_of_the_last_days_newest_first() {
     let (v, a) = get(shared.clone()).await;
     assert_eq!((a.production, a.judged_s), (None, None));
     assert!(v["production"].is_null());
+    assert!(!due(shared.clone()).await);
 
     let now = unix_now();
     let day = 86_400;
@@ -124,6 +136,7 @@ async fn the_open_alarms_and_those_of_the_last_days_newest_first() {
     }
     let (v, a) = get(shared.clone()).await;
     assert_eq!(a.production, Some(api::Production::On));
+    assert!(due(shared.clone()).await);
     assert!(a.judged_s.is_some());
     assert_eq!(a.open.len(), 1, "{v}");
     assert_eq!(v["open"][0]["key"], "event:stage display");

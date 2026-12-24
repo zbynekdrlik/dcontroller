@@ -114,6 +114,15 @@ impl Alarms {
         }
     }
 
+    /// The production as the judge last said it; `None` without `[alarms]`
+    /// and before its first look.
+    pub fn production(&self) -> Option<api::Production> {
+        self.said
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .production
+    }
+
     /// The answer of `GET /api/alarms` at `now`, the ended ones apart.
     fn answer(&self, now: Instant) -> api::Alarms {
         let said = self.said.read().unwrap_or_else(|e| e.into_inner());

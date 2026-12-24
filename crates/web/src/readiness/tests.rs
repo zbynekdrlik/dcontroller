@@ -18,7 +18,10 @@ fn item(name: &str, state: ReadyState, why: &str, kind: ReadKind, target: &str) 
 }
 
 fn set(items: Vec<ReadyItem>) -> Readiness {
-    Readiness { items }
+    Readiness {
+        items,
+        ..Readiness::default()
+    }
 }
 
 #[test]
