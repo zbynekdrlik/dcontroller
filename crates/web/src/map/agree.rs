@@ -184,7 +184,7 @@ fn a_source_that_went_off_a_while_ago_is_counted_one_just_lost_is_amber() {
         rx[2].state = Some("connected".into());
         desk
     };
-    let view = |ago_s: u64| {
+    let all = |ago_s: u64| {
         let d = Devices {
             devices: vec![desk(), dev("player", 2, &[])],
             absent: vec![Absent {
@@ -196,33 +196,66 @@ fn a_source_that_went_off_a_while_ago_is_counted_one_just_lost_is_amber() {
             ..Devices::default()
         };
         let l = Links {
-            links: vec![sum("player", "desk", 1000, 100, 0, 0)],
+            // The recorder keeps a connection for an hour after its last
+            // packet, clean; `mixer`'s lost some in that hour.
+            links: vec![
+                sum("player", "desk", 1000, 100, 0, 0),
+                sum("mixer", "desk", 1000, 100, 3, 0),
+            ],
             ..Links::default()
         };
-        let mut g = build(&d, Some(&l), Span::M5);
+        let mut g = build(&d, Some(&l), Span::H1);
         g.places = vec![
             ("desk".into(), "FOH".into()),
             ("player".into(), "FOH".into()),
         ];
-        only(&g, Layer::Audio)
+        g
     };
+    let view = |ago_s: u64| only(&all(ago_s), Layer::Audio);
     // Its application starts anew: nothing yet.
     assert!(wrong(&view(20)).is_empty());
     // Gone for minutes: said, and its box is drawn though no place is its.
     let lost = view(180);
     assert_eq!(
         wrong(&lost),
-        [said("mixer → desk", "source off the network", State::Warn)]
+        [said(
+            "mixer → desk",
+            "3 late in the last hour · source off the network",
+            State::Warn
+        )]
     );
+    // One shown only while it is on is off as a matter of course, whatever
+    // else its line says.
+    let mut course = all(180);
+    show::expected_off(
+        &mut course,
+        &[dcontroller_api::DeviceShow {
+            device: "mixer".into(),
+            show: dcontroller_api::MapShow::WhenOn,
+        }],
+    );
+    assert!(wrong(&only(&course, Layer::Audio)).is_empty());
     let drawn = show::apply(&lost, &[], show::Reveal::default());
     assert!(node_of(&drawn.graph, "mixer").is_some());
-    // Switched off long ago: no trouble, and the calm word is no "all good".
-    let old = view(3600);
-    assert!(wrong(&old).is_empty());
-    assert_eq!(
-        crate::mapstrip::calm(&old),
-        Some(("1 connection good · 1 source off".to_owned(), "ok"))
-    );
+    // Switched off long ago: no trouble, and nothing arrives, so its line is
+    // no good one either, whatever the last hour's figures say.
+    for ago_s in [700, 3000, 7200] {
+        let old = view(ago_s);
+        assert!(wrong(&old).is_empty(), "{ago_s}");
+        let line = Sel::Link {
+            from: "mixer".into(),
+            to: "desk".into(),
+        };
+        assert_eq!(
+            edge_of(&old, &line).map(|e| e.state),
+            Some(State::Unknown),
+            "{ago_s}"
+        );
+        assert_eq!(
+            crate::mapstrip::calm(&old),
+            Some(("1 connection good · 1 source off".to_owned(), "ok"))
+        );
+    }
 }
 
 #[test]
@@ -422,5 +455,128 @@ fn late_packets_too_few_for_a_colour_are_still_counted() {
     assert_eq!(
         (many.state, many.lost.as_deref()),
         (State::Warn, Some("9 late"))
+    );
+}
+
+/// `strih` receives `cam1`'s picture over JPEG XS and does not answer since
+/// `age_s`, `error` being what its last ask said.
+fn cut(error: &str, age_s: i64) -> dcontroller_api::VideoReport {
+    let node = |name: &str, kind: &str| dcontroller_api::VideoNode {
+        name: name.into(),
+        kind: kind.into(),
+        ..Default::default()
+    };
+    dcontroller_api::VideoReport {
+        nodes: vec![
+            node("cam1", "cambox"),
+            dcontroller_api::VideoNode {
+                error: Some(error.into()),
+                age_s: Some(age_s),
+                ..node("strih", "obs")
+            },
+        ],
+        connections: vec![dcontroller_api::VideoConn {
+            id: "v1".into(),
+            node: "strih".into(),
+            source: "cam1".into(),
+            sink: "strih".into(),
+            kind: "jxs".into(),
+            direction: "in".into(),
+            quality_health: Some("bad".into()),
+            quality_problems: vec![format!("not read for {age_s} s")],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+const NO_HOST: &str = "Connection Failed: Connect error: No route to host (os error 113)";
+
+#[test]
+fn a_video_pc_switched_off_is_no_trouble_from_its_first_second() {
+    // Its receiver's record, whichever box the receiver is: a video node, a
+    // Dante device, or a source nobody hears any more.
+    let rigs: [(&str, Devices); 3] = [
+        ("a video node", Devices::default()),
+        (
+            "a Dante device",
+            Devices {
+                devices: vec![dev("strih", 2, &[])],
+                ..Devices::default()
+            },
+        ),
+        (
+            "an absent device",
+            Devices {
+                devices: vec![dev("desk", 0, &[Some("strih")])],
+                ..Devices::default()
+            },
+        ),
+    ];
+    for (what, d) in &rigs {
+        for age in [31, 45, 59, 60, 120, 7200] {
+            // Nothing is there: its PC is off.
+            let v = cut(NO_HOST, age);
+            assert_eq!(video_trouble(&v), None, "{what} {age}");
+            // With the services read, and before their first answer.
+            for read in [false, true] {
+                let mut g = build(d, None, Span::M5);
+                with_video(&mut g, &v, Span::M5);
+                if read {
+                    crate::services::with_services(&mut g, &[], d, Some(&v));
+                }
+                let said = wrong(&only(&g, Layer::Video));
+                assert!(said.is_empty(), "{what} {age} {read}: {said:?}");
+            }
+        }
+        // It answers no more though its PC is there: said once it lasts.
+        for (age, counts) in [(45, false), (60, true), (120, true)] {
+            let v = cut("timed out", age);
+            assert_eq!(video_trouble(&v).is_some(), counts, "{what} {age}");
+        }
+    }
+}
+
+#[test]
+fn a_cameras_row_says_nothing_of_a_receiver_that_is_off() {
+    let legs = serde_json::json!([{"id": "jxs", "to": "strih", "kind": "jpeg-xs",
+        "direction": "up", "health": "bad", "problems": ["no receiver answers"]}]);
+    let mut cap = svc("10.0.0.5:8896", "vcapture", "ok", legs);
+    cap.machine.as_mut().unwrap().name = "cam1".into();
+    let v = cut(NO_HOST, 120);
+    let d = Devices::default();
+    let mut g = build(&d, None, Span::M5);
+    with_video(&mut g, &v, Span::M5);
+    crate::services::with_services(&mut g, std::slice::from_ref(&cap), &d, Some(&v));
+    let g = machines::with_machines(&g, &d, Some(&v), &[cap], &[]);
+    let view = only(&g, Layer::Video);
+    assert!(wrong(&view).is_empty(), "{:?}", wrong(&view));
+    let s = draw(&view);
+    assert!(says(&s, "vcapture"), "{:?}", texts(&s));
+    let of_it: Vec<String> = texts(&s)
+        .into_iter()
+        .filter(|t| t.contains("no receiver answers"))
+        .collect();
+    assert!(of_it.is_empty(), "{of_it:?}");
+}
+
+#[test]
+fn a_failed_program_nobody_knows_is_said_beside_what_its_pc_shows() {
+    let failed = "dante-input: dante-input.service is failed";
+    let mut m = svc("10.0.0.5:8000", "machine", "bad", serde_json::json!([]));
+    m.problems = vec![failed.into()];
+    let mut dante = dev("pc1-dante", 2, &[]);
+    dante.address = "10.0.0.5:4440".into();
+    let d = Devices {
+        devices: vec![dante],
+        ..Devices::default()
+    };
+    // A PC with only a Dante device: in Audio, and no box in Video for it.
+    let g = grouped(&[m], &d);
+    assert_eq!(
+        Layer::ALL.map(|l| wrong(&only(&g, l)).len()),
+        [1, 0, 0],
+        "{:?}",
+        Layer::ALL.map(|l| wrong(&only(&g, l)))
     );
 }

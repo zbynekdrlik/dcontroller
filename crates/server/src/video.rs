@@ -1656,12 +1656,14 @@ mod tests {
     #[test]
     fn a_silent_nodes_links_turn_bad_with_how_long_they_were_not_read() {
         let q = quality(&parse_node(QUALITY).unwrap().connections[0]);
-        // Up to MISSES reads: as its node last said.
-        assert_eq!(q.clone().at_age(30), q);
-        let old = q.clone().at_age(45);
+        // For a minute, as any trouble (#345): as its node last said.
+        for age in [30, 45, 59] {
+            assert_eq!(q.clone().at_age(age), q);
+        }
+        let old = q.clone().at_age(60);
         assert_eq!(
             (old.health.as_deref(), old.problems.as_slice()),
-            (Some("bad"), ["not read for 45 s".to_owned()].as_slice())
+            (Some("bad"), ["not read for 60 s".to_owned()].as_slice())
         );
         assert_eq!((old.bpp, old.detail), (q.bpp, q.detail));
         // A link with no quality keeps none.
@@ -1672,9 +1674,9 @@ mod tests {
     fn the_report_gives_each_link_its_quality_and_a_silent_nodes_bad() {
         let history = crate::history::Store::memory().unwrap();
         let latest: Latest = Arc::default();
-        let long_ago = Instant::now().checked_sub(Duration::from_secs(45)).unwrap();
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(65)).unwrap();
         for mut c in parse_node(QUALITY).unwrap().connections {
-            // The program output was last reported 45 s ago.
+            // The program output was last reported 65 s ago.
             let at = if c.direction == "out" {
                 long_ago
             } else {
@@ -1711,7 +1713,7 @@ mod tests {
         assert_eq!((pgm.received, pgm.counts_received), (None, false));
         assert_eq!(pgm.quality_problems.len(), 1);
         assert!(
-            pgm.quality_problems[0].starts_with("not read for 4"),
+            pgm.quality_problems[0].starts_with("not read for 6"),
             "{:?}",
             pgm.quality_problems
         );

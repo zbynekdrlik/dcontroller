@@ -382,6 +382,69 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_page_and_the_tile_judge_a_pc_alike() {
+        use dcontroller_api::{DSYNC_SCHEMA, DsyncNode};
+        let at = |n: DsyncNode| {
+            let c = Clocks {
+                services: vec![
+                    DsyncNode {
+                        node: "ok.lan:8898".into(),
+                        mode: Some("LOCK".into()),
+                        ptp_phase_locked: Some(true),
+                        ..DsyncNode::default()
+                    },
+                    DsyncNode {
+                        node: "foh.lan:8898".into(),
+                        ..n
+                    },
+                ],
+                ..Clocks::default()
+            };
+            (service_summary(&c), trouble(&[], Some(&c), &label))
+        };
+        let off = |ms: Option<u64>, e: &str| DsyncNode {
+            error: Some(e.into()),
+            unwell_ms: ms,
+            ..DsyncNode::default()
+        };
+        let no_host = "Connect error: No route to host (os error 113)";
+        // Its PC is off: counted, no fault on the page nor on the tile.
+        assert_eq!(
+            at(off(Some(60_000), no_host)),
+            (
+                ("1 of 1 service node locked · 1 PC off".to_owned(), false),
+                None
+            )
+        );
+        // For a moment: neither.
+        let ((words, bad), tile) = at(off(Some(10_000), "timed out"));
+        assert!(!bad && tile.is_none(), "{words}");
+        // It lasts: both.
+        assert_eq!(
+            at(off(Some(60_000), "timed out")),
+            (
+                (
+                    "1 of 2 service nodes locked · in trouble: foh.lan:8898".to_owned(),
+                    true
+                ),
+                Some(("dsync not answering: foh.lan".to_owned(), "bad"))
+            )
+        );
+        // A newer dsync: its lock is not known, dcontroller is behind.
+        let newer = DsyncNode {
+            schema: Some(DSYNC_SCHEMA + 1),
+            ..DsyncNode::default()
+        };
+        assert_eq!(
+            at(newer).1,
+            Some((
+                "dsync newer than dcontroller reads: foh.lan".to_owned(),
+                "bad"
+            ))
+        );
+    }
+
+    #[test]
     fn the_rigs_clock_tile_names_only_a_pc_whose_trouble_lasts() {
         use dcontroller_api::{DsyncNode, HELD_MS};
         let c = |ms: u64| Clocks {

@@ -133,6 +133,13 @@ mod tests {
             .gone()
         };
         assert!(gone(113));
+        // Not said before it lasts (#345): until then nothing is.
+        let since = |ms: u64| Service {
+            error: Some(std::io::Error::from_raw_os_error(113).to_string()),
+            unwell_ms: Some(ms),
+            ..s(Some("on"), None)
+        };
+        assert!(!since(59_000).gone() && since(60_000).gone());
         // 101 is this box's own network that is down: the PC may be on.
         assert!(!gone(101) && !gone(111) && !gone(110));
         assert!(!down.gone() && !fresh.gone() && !s(Some("on"), None).gone());
