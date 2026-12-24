@@ -141,6 +141,12 @@ pub struct Config {
     /// Site facts: in the box's config.
     #[serde(default)]
     pub tally_wifi: Vec<String>,
+    /// The Dante senders whose late packets are accepted (#351, first a
+    /// fallback on a PC whose own work must not wait for it),
+    /// `late_accepted = ["<device>", ...]`: their lines get no colour for
+    /// them. Site facts: in the box's config.
+    #[serde(default)]
+    pub late_accepted: Vec<String>,
     /// The venue's event set (#294): every machine and screen an event
     /// needs, `[[event]] name` with one read (`service`, `device`, `video`,
     /// `video_line`, `screen` or `link`), judged by `GET /api/readiness`. Site facts: in
@@ -306,6 +312,9 @@ pub struct Shared {
     /// The cameras whose tally light may run on WiFi (#292, config
     /// `tally_wifi`), given with the video report.
     pub tally_wifi: std::sync::Arc<Vec<String>>,
+    /// The senders whose late packets are accepted (#351, config
+    /// `late_accepted`), marked on their lines by `/api/links`.
+    pub late_accepted: std::sync::Arc<Vec<String>>,
     /// The venue's event set and what the log last said of it (#294).
     pub readiness: std::sync::Arc<readiness::Event>,
     /// The rig test's forwarding to dev1's rig server (#259 step 3).
@@ -814,6 +823,10 @@ async fn links(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Li
     let now = history::unix_now();
     tokio::task::spawn_blocking(move || {
         let mut l = s.history.links(now)?;
+        for line in &mut l.links {
+            let named = |n: &String| n.eq_ignore_ascii_case(&line.from);
+            line.late_accepted = s.late_accepted.iter().any(named);
+        }
         // The resend links (#219): each line's state and windows.
         let (listed, hardware) = {
             let d = s.dante.read().unwrap_or_else(|e| e.into_inner());

@@ -287,6 +287,52 @@ async fn the_video_report_names_the_cameras_whose_tally_may_run_on_wifi() {
     assert!(v.wifi_tally("CAM3") && !v.wifi_tally("cam6"));
 }
 
+#[tokio::test]
+async fn the_links_mark_the_senders_whose_late_packets_are_accepted() {
+    // #351: a site list in the box's config.
+    use dcontroller::history::{FlowInfo, Sample, unix_now};
+    let c = Config::parse("web_dir = \"d\"\nlate_accepted = [\"foh-send-snv\"]").unwrap();
+    assert_eq!(c.late_accepted, ["foh-send-snv"]);
+    let d = web();
+    let shared = dcontroller::Shared {
+        late_accepted: std::sync::Arc::new(c.late_accepted),
+        ..off()
+    };
+    let now = unix_now();
+    for (slot, from) in [(1, "FOH-send-snv"), (2, "band-snv")] {
+        let flow = FlowInfo {
+            latency_us: 1000,
+            rate: 96_000,
+            channels: vec!["01".into()],
+            sources: vec![from.into()],
+        };
+        shared
+            .history
+            .set_flow("card", slot, &flow, now - 60)
+            .unwrap();
+        let sample = Sample {
+            slot,
+            t: now - 5,
+            peak_us: 1500,
+            late: 7,
+        };
+        shared.history.add("card", &[sample]).unwrap();
+    }
+    let res = app(d.path(), shared)
+        .oneshot(Request::get("/api/links").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let l: dcontroller_api::Links = serde_json::from_slice(&body).unwrap();
+    let mut marks: Vec<_> = l
+        .links
+        .iter()
+        .map(|l| (l.from.as_str(), l.late_5m, l.late_accepted))
+        .collect();
+    marks.sort_unstable();
+    assert_eq!(marks, [("FOH-send-snv", 7, true), ("band-snv", 7, false)]);
+}
+
 #[test]
 fn config_defaults_and_rejects_unknown_keys() {
     let c = Config::parse("web_dir = \"/srv/web\"").unwrap();

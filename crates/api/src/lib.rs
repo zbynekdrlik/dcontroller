@@ -1481,6 +1481,10 @@ pub struct LinkSummary {
     /// The source device (`?` when the flow names none) and the receiver.
     pub from: String,
     pub to: String,
+    /// Its late packets are accepted (#351): the box's config names its
+    /// sender (`late_accepted`). They are counted, never a trouble.
+    #[serde(default)]
+    pub late_accepted: bool,
     /// Flows recorded in the last hour.
     pub flows: u16,
     /// The largest per-second peak in the last hour, µs, and the latency of

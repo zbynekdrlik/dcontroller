@@ -87,6 +87,8 @@ Alarms (#259 step 5, design comment 7892129919, `.claude/rules/alarms.md`): the 
 
 When the event set is due (#345): `event_days = ["sunday"]` in the same config, a top-level key, so above the first `[section]` (full English weekday names in lower case; the same care at a rollback), names the weekdays of the venue's events. `GET /api/readiness` says `due: true` the whole of such a day by Bratislava's clock, and while a production runs (`[alarms]`); without the key only a production decides.
 
+Late packets nobody can do anything about (#351): `late_accepted = ["foh-send-snv"]`, a top-level key too, names the Dante senders whose late packets were accepted for good. Their lines on the Map and in Routing get no colour for them, the line's panel keeps the count with the word "accepted"; every other trouble of such a line keeps its colour. Name a sender only after the owner's yes, with the ticket that says why (foh-send-snv: zbynekdrlik/dstack#675), and rename it here when the device is renamed. Never judge by silence instead: outside an event every line is silent, a faulty one too.
+
 Dante tests: the E2E uses dstack's device binary as a real Dante device. A read against the site's devices runs on the box after each deploy (the device list must show them). A test that changes a device needs the owner's approval, unless the device is ours. A browser check after a deploy opens a fresh page each time and closes it after: a tab left open keeps the old version's code, and its polls fail while nothing serves it.
 
 ## rig/

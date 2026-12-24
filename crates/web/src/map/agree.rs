@@ -458,6 +458,36 @@ fn late_packets_too_few_for_a_colour_are_still_counted() {
     );
 }
 
+#[test]
+fn late_packets_that_are_accepted_are_no_trouble_and_still_counted() {
+    // #351: foh-send-snv, a fallback whose late packets the owner accepted.
+    let d = Devices {
+        devices: vec![dev("a", 2, &[]), dev("b", 0, &[Some("a")])],
+        ..Devices::default()
+    };
+    let line = |accepted: bool, d: &Devices| {
+        let mut s = sum("a", "b", 1000, 100, 0, 0);
+        (s.late_5m, s.latency_5m_us, s.late_accepted) = (71, 1000, accepted);
+        let l = Links {
+            links: vec![s],
+            ..Links::default()
+        };
+        build(d, Some(&l), Span::M5).edges.remove(0)
+    };
+    assert_eq!(line(false, &d).state, State::Bad);
+    let e = line(true, &d);
+    assert_eq!((e.state, e.lost.as_deref()), (State::Ok, None));
+    let says = "late packets 71 in the last 5 minutes, accepted";
+    assert!(e.title.contains(says), "{}", e.title);
+    let words = Some("71 late in the last 5 minutes, accepted");
+    assert_eq!((e.words.as_deref(), e.weight), (words, (0, 0)));
+    // A trouble of another kind keeps its colour.
+    let mut deaf = d.clone();
+    let ch = deaf.devices[1].channels.as_mut().unwrap();
+    ch.rx[0].state = Some("error".into());
+    assert!(line(true, &deaf).state >= State::Warn);
+}
+
 /// `strih` receives `cam1`'s picture over JPEG XS and does not answer since
 /// `age_s`, `error` being what its last ask said.
 fn cut(error: &str, age_s: i64) -> dcontroller_api::VideoReport {
