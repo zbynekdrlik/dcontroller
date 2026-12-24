@@ -4,12 +4,88 @@
 use std::sync::atomic::{AtomicBool, AtomicU16};
 
 use dcontroller_api as api;
-use dstack::arc::client::{REPLY_TIMEOUT, Udp};
+use dstack::arc::client::{REPLY_TIMEOUT, ReadError, Udp};
+use dstack::arc::control::Call;
+use dstack::arc::flows::{self, CreateError};
 use dstack::ctl::Requests;
 use tracing::{info, warn};
 
 use super::{Changes, now};
 use crate::dante::{self, Shared};
+
+/// A multicast flow made: the device's TX flows before it, in words, and
+/// the flow as the device lists it.
+#[derive(Debug)]
+struct Created {
+    before: String,
+    flow: flows::TxFlow,
+}
+
+/// Makes a multicast flow of `channels` on `device` in the lowest free slot
+/// and reads it back: the device names its group only in the list.
+fn create(c: &mut impl Call, device: &str, channels: &[u16]) -> Result<Created, String> {
+    let listed = flows::list_tx_flows(c).map_err(|e| format!("list before: {e}"))?;
+    let slot = crate::flows::free_slot(&listed);
+    let before = listed
+        .flows
+        .iter()
+        .map(crate::flows::text)
+        .collect::<Vec<_>>()
+        .join("; ");
+    info!(%device, %slot, %before, "multicast: sending");
+    let silent = match flows::create_multicast(c, slot, channels, flows::OPTIONS[0]) {
+        Ok(_) => None,
+        Err(CreateError::Read(e @ ReadError::Timeout { .. })) => Some(e),
+        Err(e) => return Err(format!("device: {e}")),
+    };
+    let after = list_back(c, silent.as_ref())?;
+    let ours = |f: &flows::TxFlow| f.local_id == slot && f.multicast() && f.channels == channels;
+    let flow = after.flows.into_iter().find(ours);
+    match (flow, silent) {
+        (Some(flow), _) => Ok(Created { before, flow }),
+        (None, None) => Err(format!(
+            "created in slot {slot}, but the list does not show it"
+        )),
+        (None, Some(e)) => Err(format!(
+            "no answer from the device, and it lists no such flow: {e}"
+        )),
+    }
+}
+
+/// The device's flows after a change it accepted, or did not answer
+/// (`silent`, #348). A missing answer says nothing of the change: a device
+/// answers once it has saved it, and a slow save outlasts the wait. It is
+/// never sent again; the list is asked for up to [`LISTS`] times then, as a
+/// device that still saves does not answer that either.
+fn list_back(c: &mut impl Call, silent: Option<&ReadError>) -> Result<flows::Flows, String> {
+    let mut listed = flows::list_tx_flows(c);
+    if let Some(e) = silent {
+        for _ in 1..LISTS {
+            if !matches!(listed, Err(ReadError::Timeout { .. })) {
+                break;
+            }
+            listed = flows::list_tx_flows(c);
+        }
+        return listed.map_err(|l| {
+            format!("not confirmed: the device answers nothing, it may have done it: {e}; {l}")
+        });
+    }
+    listed.map_err(|e| format!("the device accepted, but the list back failed: {e}"))
+}
+
+/// How often the list is asked for after a missing answer.
+const LISTS: usize = 3;
+
+/// Deletes the flow in `slot` and lists again: whether it is gone.
+fn delete(c: &mut impl Call, slot: u16) -> Result<bool, String> {
+    let silent = match flows::delete_multicast(c, slot) {
+        Ok(()) => None,
+        Err(e @ ReadError::Timeout { .. }) => Some(e),
+        Err(e) => return Err(format!("device: {e}")),
+    };
+    let after = list_back(c, silent.as_ref())?;
+    Ok(!after.flows.iter().any(|f| f.local_id == slot))
+}
 
 impl Changes {
     /// Runs one confirmed multicast create by `user`: lists the device's TX
@@ -63,29 +139,10 @@ impl Changes {
             name_asked: Some(asked),
             ..api::ChangeEntry::default()
         };
-        let run = || -> Result<(String, dstack::arc::flows::TxFlow), String> {
-            use dstack::arc::flows;
+        let run = || -> Result<Created, String> {
             let mut udp = Udp::open(ip, device.arc, &seq, REPLY_TIMEOUT, &requests, &stop)
                 .map_err(|e| format!("socket: {e}"))?;
-            let before = flows::list_tx_flows(&mut udp).map_err(|e| format!("list before: {e}"))?;
-            let slot = crate::flows::free_slot(&before);
-            let listed = before
-                .flows
-                .iter()
-                .map(crate::flows::text)
-                .collect::<Vec<_>>()
-                .join("; ");
-            info!(device = %device.name, %slot, before = %listed, "multicast: sending");
-            let made = flows::create_multicast(&mut udp, slot, &req.channels, flows::OPTIONS[0])
-                .map_err(|e| format!("device: {e}"))?;
-            // The group: the device names it only in the list.
-            let after = flows::list_tx_flows(&mut udp).map_err(|e| format!("list back: {e}"))?;
-            let flow = after
-                .flows
-                .into_iter()
-                .find(|f| f.local_id == made.local_id && f.multicast())
-                .ok_or_else(|| format!("created in slot {slot}, but the list does not show it"))?;
-            Ok((listed, flow))
+            create(&mut udp, &device.name, &req.channels)
         };
         let result = match run() {
             Err(message) => api::ChangeResult {
@@ -93,7 +150,7 @@ impl Changes {
                 message,
                 channel: None,
             },
-            Ok((before, flow)) => {
+            Ok(Created { before, flow }) => {
                 entry.name_before = Some(before);
                 let text = crate::flows::text(&flow);
                 entry.name_after = Some(text.clone());
@@ -125,7 +182,6 @@ impl Changes {
         user: &str,
         req: &api::MulticastDelete,
     ) -> api::ChangeResult {
-        use dstack::arc::flows;
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         info!(%user, device = %req.device, slot = req.slot, "multicast delete: asked");
         let fail = |message: String| api::ChangeResult {
@@ -174,28 +230,23 @@ impl Changes {
             ..api::ChangeEntry::default()
         };
         info!(device = %device.name, %flow, "multicast delete: sending");
-        let result = match flows::delete_multicast(&mut udp, req.slot) {
-            Err(e) => fail(format!("device: {e}")),
-            Ok(()) => match flows::list_tx_flows(&mut udp) {
-                Err(e) => fail(format!(
-                    "the device accepted, but the list back failed: {e}"
-                )),
-                Ok(after) if after.flows.iter().any(|f| f.local_id == req.slot) => {
-                    entry.name_after = Some(flow.clone());
-                    fail(format!(
-                        "the device accepted, but slot {} is still listed",
-                        req.slot
-                    ))
+        let result = match delete(&mut udp, req.slot) {
+            Err(e) => fail(e),
+            Ok(true) => {
+                entry.name_after = Some("gone".into());
+                api::ChangeResult {
+                    ok: true,
+                    message: format!("done, gone from the device's list: {flow}"),
+                    channel: None,
                 }
-                Ok(_) => {
-                    entry.name_after = Some("gone".into());
-                    api::ChangeResult {
-                        ok: true,
-                        message: format!("done, gone from the device's list: {flow}"),
-                        channel: None,
-                    }
-                }
-            },
+            }
+            Ok(false) => {
+                entry.name_after = Some(flow.clone());
+                fail(format!(
+                    "the device was asked, but slot {} is still listed",
+                    req.slot
+                ))
+            }
         };
         entry.ok = result.ok;
         entry.message = result.message.clone();
@@ -205,5 +256,127 @@ impl Changes {
             warn!(error = %e, "changes log: entry not written (it is in the journal above)");
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dstack::arc::flows::TxFlow;
+
+    /// A device with TX flows that does what it is asked and answers a
+    /// create or a delete only when `answers`, then no list for `busy` asks
+    /// (it still saves).
+    #[derive(Default)]
+    struct Card {
+        flows: Vec<TxFlow>,
+        answers: bool,
+        /// It does what it is asked.
+        does: bool,
+        busy: usize,
+        asked: Vec<u16>,
+    }
+
+    fn multicast(slot: u16) -> TxFlow {
+        TxFlow {
+            id: slot,
+            local_id: slot,
+            flags: flows::MULTICAST,
+            channels: vec![1, 2],
+            fpp: 32,
+            bits: 24,
+            destinations: vec!["239.255.1.2:4321".parse().unwrap()],
+        }
+    }
+
+    impl Call for Card {
+        fn call(&mut self, op: u16, _: &[u8]) -> Result<(u16, Vec<u8>), ReadError> {
+            self.asked.push(op);
+            let ok = |flows: &[TxFlow]| Ok((1, flows::list_reply_body(flows)));
+            match op {
+                flows::LIST if self.asked.len() > 1 && self.busy > 0 => {
+                    self.busy -= 1;
+                    Err(ReadError::Timeout { op })
+                }
+                flows::LIST => ok(&self.flows),
+                _ => {
+                    if self.does && op == flows::CREATE {
+                        self.flows.push(multicast(1));
+                    } else if self.does {
+                        self.flows.clear();
+                    }
+                    if self.answers {
+                        ok(&self.flows)
+                    } else {
+                        Err(ReadError::Timeout { op })
+                    }
+                }
+            }
+        }
+    }
+
+    fn sent(card: &Card, op: u16) -> usize {
+        card.asked.iter().filter(|a| **a == op).count()
+    }
+
+    #[test]
+    fn a_flow_made_is_read_back_also_when_its_answer_never_came() {
+        for (answers, busy) in [(true, 0), (false, 0), (false, 2)] {
+            let mut card = Card {
+                answers,
+                busy,
+                does: true,
+                ..Card::default()
+            };
+            let made = create(&mut card, "card", &[1, 2]).unwrap();
+            assert_eq!(made.flow, multicast(1), "{answers} {busy}");
+            assert_eq!(sent(&card, flows::CREATE), 1);
+        }
+    }
+
+    #[test]
+    fn a_flow_that_is_not_there_after_a_missing_answer_is_said_so() {
+        let mut card = Card::default();
+        let why = create(&mut card, "card", &[1, 2]).unwrap_err();
+        assert_eq!(
+            why,
+            "no answer from the device, and it lists no such flow: 0x2601: no reply within the wait"
+        );
+        // It answers nothing at all: whether it made the flow is open.
+        let mut card = Card {
+            busy: 9,
+            ..Card::default()
+        };
+        let why = create(&mut card, "card", &[1, 2]).unwrap_err();
+        assert!(why.starts_with("not confirmed"), "{why}");
+        assert_eq!(sent(&card, flows::CREATE), 1);
+        assert_eq!(sent(&card, flows::LIST), 1 + 3);
+    }
+
+    #[test]
+    fn a_flow_deleted_is_gone_also_when_its_answer_never_came() {
+        for (answers, does, busy) in [(true, true, 0), (false, true, 2), (false, false, 0)] {
+            let mut card = Card {
+                flows: vec![multicast(1)],
+                answers,
+                does,
+                busy,
+                asked: vec![flows::LIST],
+            };
+            let gone = delete(&mut card, 1);
+            assert_eq!(gone, Ok(does), "{answers} {does} {busy}");
+            assert_eq!(sent(&card, flows::DELETE), 1);
+        }
+        let mut card = Card {
+            flows: vec![multicast(1)],
+            busy: 9,
+            asked: vec![flows::LIST],
+            ..Card::default()
+        };
+        assert!(
+            delete(&mut card, 1)
+                .unwrap_err()
+                .starts_with("not confirmed")
+        );
     }
 }
