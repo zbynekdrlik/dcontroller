@@ -125,24 +125,35 @@ async function dense(page: Page, k = K) {
   await expect.poll(async () => (await lines(page)).filter((l) => l.from.startsWith("dc-e2e-rig-")).length, { timeout: 30_000 }).toBe(N * k);
 }
 
-test("a dense view keeps the trouble label and drops some; pointing at a box brings its lines' labels back", async ({ page }) => {
+test("a dense view says each group of lines once, no label over another; pointing at a box labels its lines", async ({ page }) => {
   const msgs = watch(page);
-  // Denser than a rig: one label per group of lines leaves room at K (#345).
+  // Every box takes from nine others: 147 lines, more than any rig has.
   const k = 9;
   await measured(page);
   await dense(page, k);
   const badLabel = label(page, BAD.from, BAD.to);
-
-  // Dense: the trouble label stays, some others give way.
   await expect(badLabel.locator("text")).toContainText("late");
-  const calm = await lines(page);
-  const dropped = calm.filter((l) => !l.label);
-  expect(dropped.length).toBeGreaterThan(0);
-  expect(calm.filter((l) => l.label).length).toBeGreaterThan(0);
 
-  // Pointing at a box whose line lost its label: every line of that box
-  // comes forward with its label; the trouble label stays.
-  const box = dropped.find((l) => l.to.startsWith("dc-e2e-rig-"))!.to;
+  // One label for lines that run together (#345), none over another.
+  const labels = map(page).getByTestId("map-label");
+  const calm = await map(page)
+    .locator("svg.map")
+    .evaluate((svg) => {
+      const group = new Map([...svg.querySelectorAll('[data-testid="map-edge"]')].map((e) => [e.getAttribute("data-edge"), e.querySelector("path.hit")!.getAttribute("data-group")]));
+      const said = [...svg.querySelectorAll('[data-testid="map-label"]')];
+      const boxes = said.map((l) => l.getBoundingClientRect());
+      const over = boxes.flatMap((a, i) => boxes.slice(i + 1).filter((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
+      return { lines: group.size, groups: new Set(group.values()).size, said: said.map((l) => group.get(l.getAttribute("data-edge"))), over: over.length };
+    });
+  expect(calm.lines).toBeGreaterThan(N * k);
+  expect(calm.said.length).toBeGreaterThan(0);
+  expect(calm.said.length).toBeLessThanOrEqual(calm.groups);
+  expect(new Set(calm.said).size, "a group said twice").toBe(calm.said.length);
+  expect(calm.over).toBe(0);
+
+  // Pointing at a box: every line of it comes forward, each group of them
+  // said; the trouble label stays.
+  const box = name(5);
   const mine = (l: { from: string; to: string }) => l.from === box || l.to === box;
   await map(page).locator(`g.node[data-node="${box}"]`).hover();
   await expect(map(page).locator("svg.map")).toHaveClass(/\bfocus-on\b/);
@@ -155,7 +166,7 @@ test("a dense view keeps the trouble label and drops some; pointing at a box bri
   // The pointer away: the view as it was.
   await page.mouse.move(2, 2);
   await expect(map(page).locator("svg.map")).not.toHaveClass(/\bfocus-on\b/);
-  await expect.poll(async () => (await lines(page)).filter((l) => !l.label).length).toBe(dropped.length);
+  await expect(labels).toHaveCount(calm.said.length);
   expect(msgs).toEqual([]);
 });
 
