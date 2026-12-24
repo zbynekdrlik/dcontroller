@@ -238,12 +238,13 @@ pub fn trouble(
         }
         many => Some(format!("several Dante clock leaders: {}", many.join(", "))),
     };
-    let pcs: Vec<String> = dsync
-        .into_iter()
-        .flat_map(|c| &c.services)
-        .filter(|n| n.lasting().0 == "bad")
-        .map(|n| pc(&n.node))
-        .collect();
+    let mut pcs: Vec<String> = Vec::new();
+    for n in dsync.into_iter().flat_map(|c| &c.services) {
+        let name = pc(&n.node);
+        if n.lasting().0 == "bad" && !pcs.contains(&name) {
+            pcs.push(name);
+        }
+    }
     let class = if pcs.is_empty() { "warn" } else { "bad" };
     let pcs = (!pcs.is_empty()).then(|| format!("dsync not locked: {}", pcs.join(", ")));
     let words: Vec<String> = dante.into_iter().chain(pcs).collect();

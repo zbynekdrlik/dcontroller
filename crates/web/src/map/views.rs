@@ -455,9 +455,9 @@ fn joined(trouble: Vec<Trouble>) -> Option<Trouble> {
     Some((worst, words.join(" · ")))
 }
 
-/// A video node's row with its service (#259), each with a line of its own
-/// so that neither cuts the other: what the event set finds (#294), the
-/// node's own trouble, the service's problem.
+/// A device's or a video node's row, a line for each thing wrong with it
+/// (#345): what the event set finds (#294), its own troubles, the problem
+/// of the service that is the same program (#259).
 pub(super) fn by_line(n: &Node) -> Vec<Trouble> {
     let ready: Vec<Trouble> = n
         .ready
@@ -469,11 +469,7 @@ pub(super) fn by_line(n: &Node) -> Vec<Trouble> {
     let told = |words: &str| ready.iter().any(|r| r.1.contains(words));
     let (own, program) = with_program(n, false);
     let program = program.filter(|t| !told(&t.1));
-    joined(ready.clone())
-        .into_iter()
-        .chain(joined(own))
-        .chain(program)
-        .collect()
+    ready.iter().cloned().chain(own).chain(program).collect()
 }
 
 /// Whether box `i` of `g` is in trouble: its own state (above) or one of

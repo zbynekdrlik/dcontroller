@@ -201,9 +201,9 @@ fn own_legs(g: &Graph, s: usize) -> Vec<usize> {
 /// Why row `i` is in trouble, in its own words, when that says more than
 /// its state's word: a service's first problem, a box's own trouble. What
 /// the event set finds wrong with it first (#294), even while it does not
-/// answer (its word says only that), then a service's own problem on a
-/// line of its own in its own colour, so neither cuts the other. An OBS
-/// box's row alike (#259): its node's trouble, then its service's. A
+/// answer (its word says only that), then a service's own problem. Each
+/// is a line of its own in its own colour, as on a box standing alone. A
+/// video node's row alike (#259), with its program's service last. A
 /// machine service's row says every problem: it speaks for the services of
 /// its machine that do not run, which have no row.
 fn reason(g: &Graph, i: usize) -> Vec<Under> {
@@ -218,7 +218,7 @@ fn reason(g: &Graph, i: usize) -> Vec<Under> {
     };
     let more = n.problems.iter().filter_map(|p| said(state, p.clone()));
     match n.kind {
-        _ if n.program.is_some() => by_line(n)
+        NodeKind::Video | NodeKind::Device => by_line(n)
             .into_iter()
             .filter_map(|(state, text)| said(state, text))
             .collect(),
