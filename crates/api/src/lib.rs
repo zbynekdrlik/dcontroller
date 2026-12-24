@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod chan;
+pub mod losses;
 pub mod netcfg;
 mod rename;
 pub mod resend;

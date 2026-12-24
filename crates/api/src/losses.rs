@@ -1,0 +1,88 @@
+//! How much audio each dstack device lost since its start (#340), as the
+//! device itself counts it (dstack #673, `info::loss_figures`).
+
+use serde::{Deserialize, Serialize};
+
+/// `GET /api/losses`: every dstack device's newest loss figures. A device
+/// that does not answer the request (no dstack device, a dstack before
+/// v0.6.332, one gone quiet) is not listed.
+///
+/// What was lost in a window is the difference of two reads of one device:
+///
+/// - `run_start_unix_ms` must be the same in both, else the device started
+///   again in between and there is no difference;
+/// - `rx.packets` must have moved as the window's length asks: a flow that
+///   stopped altogether is no gap;
+/// - the counts say where, they are not to be added up: one lost piece of
+///   audio can be in several.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Losses {
+    /// Unix seconds.
+    pub now: i64,
+    pub nodes: Vec<LossNode>,
+}
+
+/// One device's counts since its start; they only grow while it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LossNode {
+    pub device: String,
+    /// Seconds since dcontroller read them.
+    pub age_s: i64,
+    /// When the device started and when it read these counts, both on its
+    /// own PC's clock.
+    pub run_start_unix_ms: u64,
+    pub read_unix_ms: u64,
+    pub rx: RxLosses,
+    pub tx: TxLosses,
+    /// `None`: no engine of the stack touches a channel.
+    pub engine: Option<EngineLosses>,
+    /// `None`: the app hands no counts over.
+    pub app: Option<AppLosses>,
+}
+
+/// What did not reach the device, or came too late.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RxLosses {
+    pub packets: u64,
+    /// Runs of frames that never came, and their frames.
+    pub gaps: u64,
+    pub lost_frames: u64,
+    /// When the newest of those runs began; `None` before any.
+    pub last_lost_unix_ms: Option<u64>,
+    /// Datagrams the PC's kernel dropped at the unicast flows; `None`: not
+    /// known (off Linux).
+    pub unicast_drops: Option<u64>,
+    /// Came after their place was read: heard as silence.
+    pub late_packets: u64,
+}
+
+/// What the device did not send as it should.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxLosses {
+    pub packets: u64,
+    /// Flow schedules started again.
+    pub restarts: u64,
+    /// Packets not sent.
+    pub send_errors: u64,
+    /// Samples of one channel sent as silence, no audio was there: also
+    /// while a channel's source has nothing yet.
+    pub silent_samples: u64,
+}
+
+/// The stack's engine: blocks it skipped, and its new starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineLosses {
+    pub missed: u64,
+    pub restarts: u64,
+}
+
+/// The app's own blocks (dasio: the ASIO host's), as of its last hand-over.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLosses {
+    /// Blocks the app never got, after its start-up.
+    pub missed: u64,
+    /// Blocks answered too late and so sent as silence, after its start-up.
+    pub late: u64,
+    /// Both of them while the app started up: no fault.
+    pub startup_missed: u64,
+}
