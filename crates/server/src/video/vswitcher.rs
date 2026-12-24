@@ -447,6 +447,38 @@ mod tests {
         assert_eq!(delta(Some(&Counters::of("r1", c)), &then).0, 3);
     }
 
+    /// The pictures taken too late that `camera` counts.
+    fn late(camera: &str) -> Option<u64> {
+        let r = read(
+            &format!(r#"[{{"camera": "cam2", "signal": "ok", {camera}}}]"#),
+            "strih-a",
+            &vswitcher("on"),
+            &["cam2"],
+            0,
+        )
+        .unwrap();
+        Counters::of("r1", &r.connections[0]).late
+    }
+
+    #[test]
+    fn a_faster_cameras_surplus_is_never_a_late_picture() {
+        // strih-snv, 24.12.2026 21:27 CET, vswitcher 1.1.0: 60 pictures a
+        // second into a program of 30, nothing late (#355).
+        let live = r#""way": "ndi", "received": 191209, "shown": 95604,
+            "repeated": 0, "dropped": 95604, "offClock": 0, "latencyMs": 80"#;
+        assert_eq!(late(live), None);
+        assert_eq!(late(&format!(r#"{live}, "surplus": 95604"#)), Some(0));
+        assert_eq!(late(&format!(r#"{live}, "surplus": 95601"#)), Some(3));
+        // JPEG XS comes at the program's own rate; said, it counts there too.
+        let jxs = r#""way": "jpeg-xs", "damaged": 0, "lost": 0, "dropped": 7"#;
+        assert_eq!(late(jxs), Some(7));
+        assert_eq!(late(&format!(r#"{jxs}, "surplus": 5"#)), Some(2));
+        // Never below none, and no count of another type.
+        assert_eq!(late(&format!(r#"{jxs}, "surplus": 9"#)), Some(0));
+        assert_eq!(late(r#""way": "ndi", "dropped": "x", "surplus": 1"#), None);
+        assert_eq!(late(r#""way": "ndi", "dropped": 4, "surplus": null"#), None);
+    }
+
     #[test]
     fn an_answer_that_is_no_list_of_cameras_is_a_node_not_read() {
         let e = read(r#"{"error": "off"}"#, "strih-a", &vswitcher("on"), &[], 0).unwrap_err();
