@@ -1,4 +1,4 @@
-import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
+import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
 import { SERVICE, asPerson, nav, problem } from "../env";
 
 // The lean UI (#221, mockup v2 approved 9.12.2026): the every-day pages on
